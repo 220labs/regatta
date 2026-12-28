@@ -4141,7 +4141,8 @@ def cmd_answers(a, ctx):
                 print("%s %s %s%s" % (r["k"], r["item"], r["rel"], " taken by %s" % r["taken"].get("entry") if r.get("taken") else ""))
         return 0
     keys = answer_keys(a.key or [])
-    if not keys:
+    left = verb == "took" and a.left   # --entry's own rows, whatever their keys: its fire goes on without them
+    if not keys and not left:
         raise Refused("dispatch-queue answers %s: --key K… names the rows" % verb, 2)
     if verb == "took" and not a.entry:
         raise Refused("dispatch-queue answers took: --entry ID names the entry that took them", 2)
@@ -4152,6 +4153,12 @@ def cmd_answers(a, ctx):
         if verb == "drop":
             body["rows"] = [x for x in body["rows"] if x.get("k") not in keys or int(_num(x.get("t"))) > keys[x["k"]]]
             return body if body["rows"] else None   # the last row's drop takes the file with it
+        if left:
+            mine = [x for x in body["rows"] if _as_dict(x.get("taken")).get("entry") == a.entry and not x["taken"].get("left")
+                    and "%s %s" % (x.get("item"), x.get("rel")) not in (a.applied or [])]
+            for x in mine:
+                x["taken"]["left"] = True
+            return body if mine else KEEP
         for x in body["rows"]:
             if x.get("k") in keys:
                 x["taken"] = {"entry": a.entry, "host": host_name(), "at": now()}
@@ -17286,12 +17293,20 @@ def _wip_continuation_note(note: Optional[str]) -> bool:
     return bool(isinstance(note, str) and _WIP_RESUME_NOTE_RE.search(note.strip()))
 
 
+def _answers_alone(rp: str, bsha: str, ref: str, path: str) -> bool:
+    """Whether PATH's changes since BSHA are answer commits alone, each proved by answerspast.py: a fire applies the
+    owner's answers before its run starts, so they are no work of the step (answer-road-redo S3)."""
+    rc, out = git_in(rp, "log", "--no-show-signature", "-n", "21", "--format=%H %P", "%s..%s" % (bsha, ref), "--", path, timeout=10)
+    rows = [ln.split() for ln in out.splitlines()] if rc == 0 else []
+    return 0 < len(rows) <= 20 and all(len(r) == 2 and answers_past(rp, r[1], r[0]) for r in rows)
+
+
 def _step_already_started(repo: str, branch: str, brief_text: str) -> bool:
     """True when BRANCH's current brief already started (matching run record or post-brief work commits)."""
     rp_path = _wip_repo_root(repo or ".")
     rp = str(rp_path)
     raw = (brief_text or "").encode("utf-8")
-    cur_blob = hashlib.sha1(b"blob %d\0" % len(raw) + raw).hexdigest()
+    blobs = {hashlib.sha1(b"blob %d\0" % len(raw) + raw).hexdigest()}
     m = re.fullmatch(r"claude/[^/]+/\d{4}-\d{2}-\d{2}-(.+)", branch or "")
     topic = m.group(1) if m else ""
     ref = _wip_branch_ref(rp, branch) if (rp_path / ".git").exists() and topic else None
@@ -17303,18 +17318,22 @@ def _step_already_started(repo: str, branch: str, brief_text: str) -> bool:
         if briefs:
             rc_bl, bl_out = git_in(rp, "rev-parse", "%s:%s" % (ref, briefs[-1]), timeout=10)
             if rc_bl == 0 and bl_out.strip():
-                cur_blob = bl_out.strip()
-            rc_lg, lg_out = git_in(rp, "log", "-1", "--format=%H%x1f%ct", ref, "--", briefs[-1], timeout=10)
-            if rc_lg == 0 and "\x1f" in lg_out:
-                sh_s, ct_s = lg_out.strip().split("\x1f", 1)
-                bsha, bct = sh_s, (int(ct_s) if ct_s.isdigit() else 0)
+                blobs = {bl_out.strip()}
+            rc_lg, lg_out = git_in(rp, "log", "--no-show-signature", "-n", "21", "--format=%H %ct %P", ref, "--", briefs[-1], timeout=10)
+            wrote = [ln.split() for ln in lg_out.splitlines()] if rc_lg == 0 else []
+            # an answer a fire put into the brief is no new brief: the one under it is what the step started on
+            under = next((w for w in wrote if len(w) != 3 or not answers_past(rp, w[2], w[0])), None)
+            if under:
+                bsha, bct = under[0], (int(under[1]) if under[1].isdigit() else 0)
+                rc_bl, bl_out = git_in(rp, "rev-parse", "%s:%s" % (bsha, briefs[-1]), timeout=10)
+                blobs |= {bl_out.strip()} if rc_bl == 0 and bl_out.strip() else set()
     for r in records():
         if (r.get("branch") != branch or r.get("probe")
                 or str(_wip_repo_root(str(r.get("repo") or "/nonexistent"))) != rp):
             continue
         rblob = r.get("brief_blob")
         if rblob:
-            if rblob == cur_blob:
+            if rblob in blobs:
                 return True
         elif not str(r.get("topic") or "").startswith("finish-") and (not bct or int(_num(r.get("started"))) >= bct):
             return True
@@ -17335,6 +17354,8 @@ def _step_already_started(repo: str, branch: str, brief_text: str) -> bool:
               for rm in _WIP_ROUTED_BY_RE.finditer(b or "") for d in rm.group(1).split(",")}
     for p in extra:
         if p not in routed:
+            if _answers_alone(rp, bsha, ref, p):
+                continue
             return True
         rc_p, pdiff = git_in(rp, "diff", "--no-ext-diff", "--no-color", "--no-renames", "-U0", bsha, ref, "--", p, timeout=10)
         if rc_p != 0:
@@ -19625,15 +19646,17 @@ def branch_word(qid, e):
 
 def branch_asks(e, end):
     """True where a vendor build's fire has a word on E's own branch that no spent plan may hide (run-vendor asks it before
-    the login's limits, dispatch's stored_vendor before that): an answer in the
-    store (one marked taken too, which the fire writes again where its run ended without applying it), a Redesign? or Cap
-    park question only the owner or a Claude run acts on. The fire then parks the entry on its ask or turns it to Claude.
-    What does not read is no question (False): the hold stands; None where END (time.monotonic()) came first. What reads
+    the login's limits, dispatch's stored_fire before that): an answer in the
+    store (one another entry took too, which the fire applies where none has yet; never one E's own fire took, which it applied
+    before it was refused and the store keeps until its run's end), a Redesign? or Cap park question only the owner or a
+    Claude run acts on. The fire then applies the answer, and parks the entry on its ask
+    or turns it to Claude where a question is left. What does not read is no question (False): the hold stands; None where END (time.monotonic()) came first. What reads
     no origin is fire_first's. Not asked at all: a step of another clone's doc
     whose ship note no vendor turn may read, as only the fire writes that note: it waits for the plan's reset."""
     repo, branch = str(repo_path(e["repo"])), str(e.get("branch") or "")
     try:
-        if home() and answers_store().rows(repo_word(repo), branch):
+        own = e.get("id")
+        if home() and any(not own or row_taken(r).get("entry") != own for r in answers_store().rows(repo_word(repo), branch)):
             return True
     except (Refused, Unreachable, Torn, OSError):
         pass
@@ -23007,8 +23030,9 @@ def claim_refusal(e, store=None):
                 "next step, a fix round): no review vouches for that brief, so it never runs from the fleet or a node. "
                 "Land the branch first, or restore the seed's brief and `.review` before writing the next one (overhead-s7)"), True
     # a host-local store's entry (`local=…`) no other host claims: a marker this host does not know is final
-    v = common.spawn_gate(repo, ref, None, origin, topic=topic_of(branch), node=node, note=bool(flag_values(args, "--note")),
-                          here_only=store.startswith("local="))
+    # answers a fire applied before it handed the entry back stand in the brief: judged under them (answerspast.spawn_gate)
+    v = answers_reader().spawn_gate(repo, ref, None, origin, topic=topic_of(branch), node=node,
+                                    note=bool(flag_values(args, "--note")), here_only=store.startswith("local="))
     if v.why and not v.final and (store.startswith("local=") or shared) and ref is None:
         # its branch not here, in a queue no other host claims: the claim never fetches and a pruned branch never
         # returns, so handed back it looped hourly, --origin or not (the seventh review's WRONG). A node's own run,
@@ -24690,15 +24714,22 @@ def resume_ceiling(repo, branch, guarded):
     return ceiling, where
 
 
+def row_taken(r):
+    """Row R's `taken` mark, {} where none stands: a fire that could not apply its rows and went on without them says so
+    (`answers took --left`), and no run of that entry will. Its end's notice still reads the entry in the mark."""
+    mark = _as_dict(r.get("taken"))
+    return {} if mark.get("left") else mark
+
+
 def resume_in_hand(repo, branch):
     """The entry id that took every stored answer of BRANCH (all rows taken, by one id), else None: no rows, a row not
-    taken, rows taken by two entries, or a store that did not read (the put goes on)."""
+    taken or left by the run that took it (row_taken), rows taken by two entries, or a store that did not read (the put goes on)."""
     try:
         url = home()
         rows = Answers(url).rows(repo_word(repo), branch) if url else []
     except Exception:   # noqa: BLE001
         return None
-    ids = {(r.get("taken") or {}).get("entry") for r in rows}
+    ids = {row_taken(r).get("entry") for r in rows}
     return ids.pop() if rows and len(ids) == 1 and None not in ids and "" not in ids else None
 
 
@@ -24751,10 +24782,18 @@ def resume_refused(why, code):
                    "end and for that to clear (helm's outbox retries it)" % why, FOR_NOW)
 
 
+def answers_reader():
+    """answerspast.py, or the core alone (its gate, no answers read) where that file does not load."""
+    try:
+        return common.load_source("answerspast", str(HERE / "answerspast.py"))
+    except (Exception, SystemExit):   # noqa: BLE001  # cq: broad-except the gate then judges the tip as it stands
+        return common
+
+
 def answers_past(repo, old, new):
     """answerspast.py's verdict, the one a claimed finish's start asks too; a reader that does not load is no proof."""
     try:
-        return common.load_source("answerspast", str(HERE / "answerspast.py")).answers_past(repo, old, new)
+        return answers_reader().answers_past(repo, old, new)
     except (Exception, SystemExit):   # noqa: BLE001  # cq: broad-except not past: the evidence goes, as for any commit
         return False
 
@@ -24802,8 +24841,8 @@ def waiting_rels(repo, branch, guarded, put_at=0, own=None):
     if home():
         try:
             rels = row_rels(r for r in answers_store().rows(repo_word(repo), branch)
-                            if not 0 < _num(_as_dict(r.get("taken")).get("at")) < _num(put_at)
-                            and not (own and _as_dict(r.get("taken")).get("entry") == own))
+                            if not 0 < _num(row_taken(r).get("at")) < _num(put_at)
+                            and not (own and row_taken(r).get("entry") == own))
         except (Unreachable, Torn) as x:
             raise resume_refused("the answer store did not read (%s), so what the parked finish's answer asks for cannot be "
                                  "told" % x, FOR_NOW)
@@ -36537,6 +36576,8 @@ def main(argv=None):
     an.add_argument("--json", action="store_true")
     an.add_argument("--key", action="append")
     an.add_argument("--entry")
+    an.add_argument("--left", action="store_true")   # took: ENTRY's fire goes on without the rows it took…
+    an.add_argument("--applied", action="append")   # …bar each `D<n> <rel>` it did apply
     lr = sub.add_parser("raise")
     ctxargs(lr)
     lr.add_argument("--repo", required=True)

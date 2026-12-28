@@ -256,13 +256,16 @@ def _unchanged_restore(wt: Union[str, Path], base: str, sha: str, subject: str, 
 
 def _brief_wrote(wt: Union[str, Path], base: str, brief: str, net: Set[str], tip: str = "HEAD",
                  curated: bool = True) -> Optional[str]:
-    """Newest commit in BASE..TIP that wrote BRIEF for real, ignoring merges (their paths are main's), deletions and
-    unchanged launcher restores."""
+    """Newest commit in BASE..TIP that wrote BRIEF for real, ignoring merges (their paths are main's), deletions,
+    unchanged launcher restores, and the owner's answers with the questions they settle: a fire puts an answer into the
+    brief itself (answer-road-redo S3), and neither makes it a later step's."""
+    import answerspast
     import vendorlib as v
     first_parents = set(v.git(wt, "rev-list", "--first-parent", base + ".." + tip).split())
     log = v.git(wt, "-c", "log.showSignature=false", "log", "--no-merges", "--no-renames",
                 "--format=%H%x1f%s%x1e", base + ".." + tip, "--", ":(literal)" + brief)
     skipped: Set[str] = set()
+    settled: Set[str] = set()
     for rec in log.split("\x1e"):
         rec = rec.strip("\n")
         if not rec:
@@ -275,6 +278,10 @@ def _brief_wrote(wt: Union[str, Path], base: str, brief: str, net: Set[str], tip
         restored = _unchanged_restore(wt, base, sha, subject, brief, first_parents, net, curated)
         if restored:
             skipped.update(restored)
+            continue
+        answers = answerspast.answered(wt, sha, brief)
+        settled |= answers
+        if answers or (settled and answerspast.only_asks(wt, sha, brief, settled)):
             continue
         return sha
     return None

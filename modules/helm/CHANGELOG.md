@@ -36,6 +36,10 @@
   answers `queued`. Any other act files too, and only asks; `--source editor` alone still grants nothing. An act's id files
   once. A text that was refused, or whose box closed, comes back in the next one; a second box takes over what the open one held; one whose outcome is unknown is never offered again. Running the CLI moved to
   `vscode/src/cli.ts`. `tests/idea_capture_cases.py`, `vscode/src/test/idea.test.ts`.
+- `ask stored --entry <id>` keeps the rows that entry's own earlier fire put on origin until its run ends (`--end`), and
+  counts none of them: dropped, a late resume put for one started a spare build (answer-road-redo S3).
+- `ask stored --keep` reads the answer store and drops nothing: a fire's second read, after it merged main
+  (answer-road-redo S3, 2026-12-27; `tests/test_ask.sh`).
 - `stalls.judge_after_cards` drops an `after-gone` card once the queue says its predecessor can land again
   (`after-revived`), and shows the predecessor's merged redo as evidence of its own (ev26-dead-waits, 2026-12-27).
 - zero-limits-split S1 (2026-12-26): the Engine room says `paused` for a host whose run cap is 0, with the runs still going

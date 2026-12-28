@@ -818,7 +818,7 @@ class Admission(unittest.TestCase):
     def test_a_question_on_the_branch_is_claimed_past_a_spent_agy_plan(self):
         """The fire asks the branch before the login's limits: a hold may not hide a standing question, an answer in the
         store or a branch no vendor reads. What does not read is no question. A claim somebody waits on asks nothing."""
-        q, t, e = self.q, int(time.time()), self.entry(args=["--harness", "agy"], needs=["agy"])
+        q, t, e = self.q, int(time.time()), self.entry(args=["--harness", "agy"], needs=["agy"], id="typed")
         self.cached(self.builder()["a"], 99, lift=5 * 86400)
         said = [3, ""]
         asked, one = self.asks(lambda b: said), {"fleet:tide--typed": e}
@@ -841,10 +841,16 @@ class Admission(unittest.TestCase):
             self.assertEqual(claims(t + 4 * q.SKIP), (False, 1), "an empty store")
             rows.append({"k": "1", "taken": {"entry": "dead"}})
             self.assertEqual(claims(t + 6 * q.SKIP), (True, 0), "one a run took and never applied: the fire writes it again")
+            rows[:] = [{"k": "1", "taken": {"entry": "typed"}}]
+            self.assertEqual(claims(t + 8 * q.SKIP), (False, 1), "one its own fire applied before a refusal: no word left, the hold stands")
+            rows.append({"k": "2"})
+            self.assertEqual(claims(t + 10 * q.SKIP), (True, 0), "a newer answer beside it")
+            rows[:] = [{"k": "1", "taken": {"entry": "typed", "left": True}}]
+            self.assertEqual(claims(t + 12 * q.SKIP), (True, 0), "one its own fire went on without")
             store.return_value.rows.side_effect = q.Unreachable("down")
-            self.assertEqual(claims(t + 8 * q.SKIP), (False, 1))
+            self.assertEqual(claims(t + 14 * q.SKIP), (False, 1))
         with patch.object(q.hold_mod(), "branch_scope", return_value="no vendor turn"):
-            self.assertEqual(claims(t + 10 * q.SKIP, no_live_pick=True), (True, 0), "its name reads no origin: any pass judges it")
+            self.assertEqual(claims(t + 16 * q.SKIP, no_live_pick=True), (True, 0), "its name reads no origin: any pass judges it")
 
     def test_a_branchs_word_takes_the_next_slot_by_rank(self):
         """The ask comes after its pass filled the slot: the word stands for the next pass, one somebody waits on too."""

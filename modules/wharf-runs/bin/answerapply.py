@@ -2,6 +2,7 @@
 """The one scripted road for owner answers before a build or finish starts (answer-road-redo S2).
 
     answerapply.py --ask ASK --repo R --branch B --worktree WT [--entry ID] [--budget S] [--session SID]
+    answerapply.py tail WT      (read only: `applied <item> <rel>` for each answer at the branch's tip)
 
 Applies waiting store rows (`ask stored --write`) and WT's own non-feedback pending rows together in a clean
 disposable detached worktree at WT's HEAD (`pre`), running `ask apply --json --repo R --branch B` with
@@ -14,7 +15,8 @@ consumed pending rows; WT's pending rows go once origin holds the commit, whethe
 
 Exit taxonomy:
   0  applied             at least one answer committed and confirmed on origin (or locally for forge=none)
-  1  will_recur          tree/repo fault on WT (no HEAD, wrong branch, dirty, open op, corrupt) or row `will_recur`
+  1  will_recur          tree/repo fault on WT (no HEAD, wrong branch, dirty, open op, corrupt, an index.lock
+                         older than LOCK_OLD) or row `will_recur`
                          (a pending row whose doc git ignores among them), or a damaged answers-store-drops.json
   2  usage               bad arguments
   3  none_waiting        store read cleanly (or this host has none) and 0 rows applied (none waited, or every row was settled/dropped)
@@ -29,9 +31,12 @@ Exit taxonomy:
                          still be moving WT's tree, as after a 5 (a SIGHUP ignored at the start, nohup's, stays ignored)
 
 Stdout: `== ...` log lines (including dropped and kept rows, never the answer's words), then on exit 0 (and an origin
-5) one `applied <item> <rel>` line per item whose doc commit changed. Stderr passes `ask`'s and a refused push's own
-through, which may hold the answer's words; a reader gone from either changes nothing. With --entry, the store rows that
-would apply are marked taken by it once read, and one still in the store after the run stays so.
+5) one `applied <item> <rel>` line per item whose doc commit changed. A `tip <sha>` line names the commit built on the
+worktree's HEAD, answers alone, before its push: a branch found at any other tip holds someone else's work. The
+`holds <item> <rel>` lines under it name that commit's answers, applied only where the branch is found at it. Stderr
+passes `ask`'s and a refused push's own through, which may hold the answer's words; a reader gone from either changes
+nothing. With --entry, the store rows that would apply are marked taken by it once read, and one still in the store after
+the run stays so.
 Stdlib and its sibling stalecopy only, Python 3.9+.
 """
 import argparse
@@ -61,12 +66,14 @@ STORED_TIMEOUT = 120.0
 APPLY_TIMEOUT = 120.0
 PUSH_TIMEOUT = 90.0
 PUSH_MIN = 10.0             # seconds of --budget a push needs left before starting
+LOCK_OLD = 3600             # seconds an index.lock stands before a fire no longer waits it out
 ORIGIN_HOLDS_TIMEOUT = 3.0  # fixed seconds outside --budget for ls-remote confirmation after push failure
 CLEANUP_TIMEOUT = 15.0      # fixed seconds outside --budget for disposable worktree cleanup
 TREE_MOVE_WAIT = 60.0       # seconds WT's fast-forward is waited on (autofinish-run's TREE_MOVE_MAX_S); never killed
 INTAKE_LOCK_WAIT = 10.0     # seconds to wait for WT's intake.lock, which every writer holds only briefly
 APPLY_LOCK_WAIT = 2.0       # seconds the disposable worktree's apply.lock is asked for again (a sibling's adopt pass)
 STREAM_WAIT = 10.0          # seconds in all a full non-blocking stdout or stderr is waited on before it is given up
+TAIL_MAX = 200              # commits `tail` reads back from HEAD
 NOT_STARTED = 127           # run_cmd's code for a program that did not start
 OWNER_FILE = "owner.json"
 OWNER_TTL = 2 * 3600
@@ -92,6 +99,7 @@ NO_STORE_RE = re.compile(r"no queue home here \(wharf-runs/queue-repo\)|answers:
 # its own drop of a row origin holds: applied past it, a newer answer would later be overwritten by that row
 STORED_DROP_FAIL_RE = re.compile(r"(?m)^ask stored: the drop did not land")
 STORED_UNREAD_RE = re.compile(r"its history does not read, so whether it is held is unknown")
+ANSWERED_RE = re.compile(r"(\S.*)#(D\d+)")   # helm's Ask-Answered trailer: `<rel>#D<n>` (answerspast.py's NAMED_RE)
 UNSETTLED_REFS = ("rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD")
 
 
@@ -119,6 +127,31 @@ def budget_left() -> Optional[float]:
 def _one_line(text: Any, most: int = 300) -> str:
     """TEXT folded to one line and cut: a reason holds git's or a hook's lines, and the callers parse stdout by line."""
     return " ".join(str(text or "").split())[:most]
+
+
+def tail(wt: str) -> int:
+    """`answerapply.py tail WT`: the answers at the branch's tip that no run has worked past, oldest first: HEAD's
+    first-parent commits back to the first that is neither an answer's nor feedback's (`Board-Event:`, the same apply's),
+    merges of main passed over. A fire pushes the answers and
+    may then hand its entry back (a usage limit, the cap, a vendor arm that fell back to Claude), and the next fire, on
+    any host, finds them in the doc with no row waiting: only the branch still says which are new to its run."""
+    rc, out, _ = run_git(wt, "log", "--no-show-signature", "--first-parent", "-n", str(TAIL_MAX),
+                         "--format=%x01%P%x00%(trailers:key=Ask-Answered,valueonly,unfold)%x00%(trailers:key=Board-Event,valueonly)",
+                         "HEAD", timeout=30.0)
+    if rc != 0:
+        return 4
+    found = []  # type: List[Tuple[str, str]]
+    for record in out.split("\x01")[1:]:
+        parents, said, feedback = (record.split("\x00") + ["", ""])[:3]
+        if len(parents.split()) > 1:
+            continue
+        named = [m.group(2, 1) for m in (ANSWERED_RE.fullmatch(ln.strip()) for ln in said.splitlines()) if m]
+        if not named and not feedback.strip():
+            break
+        found = named + found
+    for item, rel in dict.fromkeys(found):
+        print("applied %s %s" % (item, rel))
+    return 0
 
 
 def _push_why(err: str, rc: int) -> str:
@@ -283,6 +316,23 @@ def _index_locked(wt: str, use_budget: bool = True) -> Tuple[bool, Optional[int]
     return os.path.lexists(full), None
 
 
+def _say_locked(wt: str) -> int:
+    """The exit for WT's index.lock, said: 5, git moves the tree; 1 where the lock has stood past LOCK_OLD: a killed git's,
+    or a commit left open in an editor or a hook, the same at every try until a person looks, so its path is named."""
+    rc, out, _ = run_git(wt, "rev-parse", "--git-path", "index.lock", timeout=15.0)
+    path = os.path.join(wt, out.strip())
+    try:
+        old = rc == 0 and bool(out.strip()) and time.time() - os.lstat(path).st_mtime > LOCK_OLD
+    except OSError:
+        old = False
+    if old:
+        print("== an index.lock over %d min old holds the tree: end the commit left open there or, once no git runs in it, "
+              "remove %s" % (LOCK_OLD // 60, path))
+        return 1
+    print("== %s has git moving the tree (index.lock held): skipping apply" % wt)
+    return 5
+
+
 def check_wt_ready(wt: str, branch: str, claude_dir: str, own_session: str) -> Tuple[Optional[int], str]:
     """Validate WT under apply.lock before touching the store. Returns (exit_code_or_None, pre_sha)."""
     holder = wt_holder(claude_dir, own_session)
@@ -306,8 +356,7 @@ def check_wt_ready(wt: str, branch: str, claude_dir: str, own_session: str) -> T
         print("== %s index.lock could not be checked: nothing applied" % wt)
         return lrc, ""
     if locked:
-        print("== %s has git moving the tree (index.lock held): skipping apply" % wt)
-        return 5, ""
+        return _say_locked(wt), ""
     rc, st_out, err = run_git(wt, "--no-optional-locks", "status", "--porcelain", timeout=30.0)
     if rc != 0:
         print("== %s status could not be read: nothing applied" % wt)
@@ -315,8 +364,7 @@ def check_wt_ready(wt: str, branch: str, claude_dir: str, own_session: str) -> T
     if st_out.strip():
         locked, lrc = _index_locked(wt)
         if locked:
-            print("== %s has git moving the tree (index.lock held): skipping apply" % wt)
-            return 5, ""
+            return _say_locked(wt), ""
         if lrc is not None:
             print("== %s index.lock could not be checked: nothing applied" % wt)
             return lrc, ""
@@ -1455,6 +1503,9 @@ def _finish_applied(
     candidates: Sequence[Dict[str, Any]],
     unsaved: Set[Tuple[Any, ...]],
 ) -> int:
+    print("tip " + push_sha)   # whatever comes of the push: a caller tells these commits from anyone else's by it
+    for item, rel in applied:   # and by these what it holds, where an exit 4 landed after all
+        print("holds %s %s" % (item, rel))
     has_origin, err_rc, err_msg = _has_origin(args.worktree)
     if has_origin is None:
         print("== could not read remote.origin.url (%s): worktree untouched" % err_msg)
@@ -1774,6 +1825,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
 
 def _run(argv: Optional[Sequence[str]]) -> int:
+    words = list(sys.argv[1:] if argv is None else argv)
+    if len(words) == 2 and words[0] == "tail":
+        return tail(words[1])
     ap = argparse.ArgumentParser(prog="answerapply.py", description=__doc__.split("\n\n")[0])
     ap.add_argument("--ask", required=True, help="helm's ask executable")
     ap.add_argument("--repo", required=True, help="the store's repo path")

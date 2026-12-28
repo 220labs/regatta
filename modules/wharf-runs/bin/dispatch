@@ -444,8 +444,8 @@
 #               (its args, env, needs and pin), a new answer never carried by it. Takes --on here (the guarded road,
 #               no --answer) and --needs alone; exit 0 queued, kept or in hand, 7 refused for good, 4 refused for now.
 #               With no queue home, the answer is the run's worktree's pending row (helm's ask pend) and the run a
-#               one-shot. Every build's fire reads the store (S7: helm's ask stored): rows that would apply turn a
-#               vendor build to Claude, are written for the run's ask apply, and are dropped once origin answers them.
+#               one-shot. Every build's fire reads the store (helm's ask stored) and applies, commits and pushes the rows
+#               that wait before the run starts, whichever builder it is (bin/answerapply.py; answer-road-redo S3).
 #
 # Limits (review of 2026-10-05: nothing bounded an unattended chain):
 #   - a run is ended at DISPATCH_MAX_H hours (default 8) even if never idle, and caffeinate ends with it;
@@ -3329,7 +3329,7 @@ ssid="${CLAUDE_CODE_SESSION_ID:-}"; [ "$fired" = 1 ] && ssid=""
 spawn_judge() {   # REPO REF — 0: sets origin_scope and origin_marker; 1: sets spawn_why and spawn_final
   local out rc caller nl=$'\n'
   spawn_why=""; spawn_final=0; spawn_inside_dir=""
-  out=$(python3 -I -B - "$core" "$1" "$2" "${DISPATCH_ORIGIN:-$PWD}" "$origin_marker" "$stopic" "$note" "$start" "$squeue" "$ssid" "${branch:-}" "${dry:-0}" <<'PY' 2>/dev/null
+  out=$(python3 -I -B - "$core" "$1" "$2" "${DISPATCH_ORIGIN:-$PWD}" "$origin_marker" "$stopic" "$note" "$start" "$squeue" "$ssid" "${branch:-}" "${dry:-0}" "$here/bin" <<'PY' 2>/dev/null
 import os, sys
 # a folder's own bytes reach bash, whatever the locale: a name no UTF-8 reads (Linux) must never turn this verdict's
 # exit into a crash's 1, which spawn_nocore may read as nothing to judge
@@ -3338,8 +3338,13 @@ sys.path.insert(0, sys.argv[1])
 import common
 here, sid = sys.argv[4], sys.argv[10]
 cwds = common.caller_dirs(here, sid)
-v = common.spawn_gate(sys.argv[2], sys.argv[3] or None, cwds, sys.argv[5] or None, topic=sys.argv[6] or None,
-                      node=sys.argv[9] or None, note=bool(sys.argv[7]), start=sys.argv[8] == "1")
+gate = common.spawn_gate
+try:   # answers an earlier fire applied stand in the brief: judged under them (answer-road-redo S3)
+    gate = common.load_source("answerspast", os.path.join(sys.argv[13], "answerspast.py")).spawn_gate
+except (Exception, SystemExit):
+    pass   # the tip as it stands
+v = gate(sys.argv[2], sys.argv[3] or None, cwds, sys.argv[5] or None, topic=sys.argv[6] or None,
+         node=sys.argv[9] or None, note=bool(sys.argv[7]), start=sys.argv[8] == "1")
 if v.why:
     print(v.why)
     # the caller's folder that put it inside a confidential scope, from the gate's own read (Spawn.caller), named
@@ -6867,84 +6872,236 @@ queue_declined() {   # REASON [CODE] [fixable]: follow this run's end word with 
   python3 "$Q" ended --repo "$repo" --branch "$branch" --session "$sid" \
     --launch-reason "$1" --launch-code "$code" ${fix[@]+"${fix[@]}"} "${qctx[@]}"
 }
-# ask-resume-road S7 (docs/ask-resume-road-2026-11-06.md, "The fire path"): every build asks the answer store, through
-# helm's `ask stored` (helm owns the D-list reader and the pending rows; dispatch-queue's verbs read no doc). Three calls:
-# 1, before the vendor branch, only for a vendor build: rows that would apply here cancel the arm ("stored answers → the
-# Claude road", run_vendor's fallback doing the rest); 2, on the Claude road, after the second spawn_judge and outside
-# the start lock (the read is a fetch): the rows written as the worktree's pending rows and marked taken by the claimed
-# entry, one prompt line each; 3, at the run's end, under the qback guard: what origin answers dropped, one notice per
-# taken row nothing applied. A store that does not read (4) hands a --resumed entry back for now, since it exists
-# because an answer waits, and lets any other fire go on, said; so does no helm here, said once.
-stored_n=0; stored_rc=0; stored_wait=""; stored_said=0; stored_none_said=0; qeid=""; qpin=""
+# answer-road-redo S3 (docs/answer-road-redo-2026-12-22.md; ask-resume-road S7 before it): the owner's stored answers reach
+# the branch before the run, by one scripted road for a Claude, a Codex and an Antigravity build. Two calls: stored_fire,
+# once a fire, before the fire's merge of main (so its push carries the answers and what this branch already held, never a
+# fresh merge; with a brief to restore, --after's merge and that brief go first and with it) and before anything reads the brief,
+# the no-pick hold, a Redesign? or Cap park question or the arm, so an answer that came between the draw and the fire is
+# read by each; stored_end, at the run's end, under the qback guard: what origin answers dropped, one notice per taken row
+# nothing applied. The store is read by helm's `ask stored`, the rows applied by bin/answerapply.py. No waiting answer
+# turns a vendor build to Claude; one that leaves a question no vendor acts on does, by run-vendor's own pre-flight or
+# arm_question. A store that does not read hands a --resumed entry back for now, since it exists because an answer waits,
+# and lets any other fire go on, said; so does no helm here.
+stored_n=0; stored_rc=0; stored_wait=""; qeid=""; qpin=""
+stored_fired=0; stored_applied=""; stored_went=""; stored_pre=""   # stored_pre: the tip before the answers, what the spawn check judges
+stored_left=0   # 1: an answer of stored_wait may still wait past stored_fire
 stored_ready() { [ -n "$p_ask" ] && [ -n "$p_helm" ]; }
-stored_call() {   # [--write|--end]: helm's ask stored; stored_rc its exit, stored_n its count, stored_wait its `wait` lines
+stored_call() {   # [--end|--keep]: helm's ask stored; stored_rc its exit, stored_n its count, stored_wait its `wait` lines
   local out
   out=$("$p_ask" stored --repo "$repo" --branch "$branch" --worktree "$wt" ${qeid:+--entry "$qeid"} "$@" < /dev/null); stored_rc=$?
   stored_n=$(printf '%s\n' "$out" | head -1)
   case "$stored_n" in ''|*[!0-9]*) stored_n=0; [ "$stored_rc" = 0 ] && stored_rc=4;; esac
   stored_wait=$(printf '%s\n' "$out" | sed -n 's/^wait //p')
-  printf '%s\n' "$out" | sed -n 's/^wrote /== the answer store: wrote /p'
 }
-stored_back() {   # WHY: a --resumed entry handed back for now (the cap's waiting words), under the queue's hand-back code
-  # for an unread store: this host skipped, longer at each repeat, and the entry parked at the bound until it reads
-  set_fail_class wait store-unread
-  queue_refused "a resumed entry's answers wait in the store, and $1 on $self_host — the next step waits for a run to end and for the store to read" skip \
-    || echo "FAILED: a resumed entry's answers wait in the store, and $1; the next step waits for a run to end"
+stored_rows() {   # the waiting rows as the log names them: `<rel> D<n>; …`
+  printf '%s\n' "$stored_wait" | sed -n -E 's/^(D[0-9]+) (.+)$/\2 \1/p' | paste -sd ';' - | sed 's/;/; /g'
+}
+stored_waits() {   # the run's prompt told of stored_wait's rows, which this branch does not hold
+  local rows; rows=$(stored_rows)
+  [ -z "$rows" ] || stored_applied="${stored_applied:+$stored_applied }Answered, and not written on this branch yet: $rows. The launcher writes each at the branch's next run: leave open what rests on it, and ask none of it again."
+}
+stored_back() {   # WHY CODE [WHOSE]: an entry handed back for now (the cap's waiting words), under the queue's hand-back
+  # code: this host skipped, longer at each repeat, and the entry parked at the bound until the store reads (S8)
+  local whose="${3:-a resumed entry}" till=""
+  [ "$2" != store-unread ] || till=" and for the store to read"
+  set_fail_class wait "$2"
+  queue_refused "$whose's answers wait in the store, and $1 on $self_host — the next step waits for a run to end$till" skip \
+    || echo "FAILED: $whose's answers wait in the store, and $1; the next step waits for a run to end"
   exit 1
 }
-stored_none() {   # no helm (its ask) here: a --resumed entry handed back; any other fire goes on with no call, said once
-  [ "$resumed" = 0 ] || stored_back "helm (its ask) is not installed"
-  [ "$stored_none_said" = 1 ] || echo "== no helm here (its ask): the answer store is not read at this fire"
-  stored_none_said=1
+stored_leave() {   # this fire goes on without rows an apply of its entry took: a resume for them is not in hand here
+  local ln went=()   # what did go in stays this run's
+  stored_left=1
+  [ -n "$qeid" ] || return 0
+  while IFS= read -r ln; do [ -z "$ln" ] || went+=(--applied "$ln"); done < <(printf '%s\n' "$stored_went")
+  python3 "$Q" answers took --repo "$repo" --branch "$branch" --entry "$qeid" --left ${went[@]+"${went[@]}"} ${qctx[@]+"${qctx[@]}"} > /dev/null 2>&1 \
+    || echo "== the store could not be told that this fire goes on without them"
 }
-stored_unread() {   # a store that did not read (ask stored's 4)
-  [ "$resumed" = 0 ] || stored_back "the store did not read (ask stored exit $stored_rc)"
-  [ "$stored_said" = 1 ] || echo "== the answer store did not read (ask stored exit $stored_rc): this fire goes on; its rows wait for the branch's next fire"
-  stored_said=1
-}
-# call 1: a vendor build with rows waiting that would apply here takes the Claude road (vendor_cancelled); on a builder
-# row (wharf-runs/only, no Claude login) an entry pinned here by type or login can be met by no Claude run, so it is
-# failed with its card naming the rows, never handed back to wait for no host; a held pin goes back as run_vendor's
-# fallback keeps it (that host's sweep releases it once its work is pushed)
-stored_vendor() {
-  # an arm cancelled before this call (switched off, the brief off the coin, a fenced repo) asks too: with answers
-  # waiting, its fallback must take the Claude road, never the draw's wait for its vendor
-  vendor_pending || return 0
-  if ! stored_ready; then stored_none; return 0; fi
-  stored_call
-  if [ "$stored_n" -gt 0 ]; then
-    local rows; rows=$(printf '%s\n' "$stored_wait" | sed -n -E 's/^(D[0-9]+) (.+)$/\2 \1/p' | paste -sd ';' - | sed 's/;/; /g')
-    if [ -n "$fromq" ] && [ -f "${REGATTA_CONFIG:-$HOME/.config/regatta}/wharf-runs/only" ]; then
-      case "$qpin" in typed|login)
-        # the exit's cleanup sends `failed` with this line: the entry ends with its queue-failed card
-        set_fail_class job refused-for-good
-        echo "FAILED: refused for good, answers wait for this branch ($rows), which a Claude run applies, and its entry is pinned ($qpin) to $self_host, a builder row no Claude run starts on; the answers stay in the store"
-        exit 2;;
-      esac
+stored_fire() {
+  [ "$stored_fired$dry" = 00 ] || return 0
+  # a claimed remedy is no run of the answers': its own launcher moves the tip, and they wait for the build after it
+  if [ -n "${remedy_code:-}" ] && [ -n "$fromq" ] && ! vendor_pending; then return 0; fi
+  stored_fired=1
+  if stored_ready; then
+    stored_call
+    if [ "$stored_rc" != 0 ]; then
+      [ "$resumed" = 0 ] || stored_back "the store did not read (ask stored exit $stored_rc)" store-unread
+      # with rows counted (a host with no store: the worktree's own), stored_apply says what comes of them
+      [ "$stored_n" -gt 0 ] || echo "== the answer store did not read (ask stored exit $stored_rc): this fire goes on; its rows wait for the branch's next fire"
     fi
-    echo "== answers wait for this branch ($rows): the vendor arm is cancelled, a Claude run applies them"
-    vendor_cancelled=1; vendor_cancel_why="answers wait for this branch, which a Claude run applies"
-  elif [ "$stored_rc" != 0 ]; then
-    stored_unread
+    [ "$stored_n" -eq 0 ] || stored_apply
+  else
+    [ "$resumed" = 0 ] || stored_back "helm (its ask) is not installed" store-unread
+    echo "== no helm here (its ask): the answer store is not read at this fire"
   fi
+  stored_note
 }
-# call 2: the waiting rows written into this worktree for the run's `ask apply`, marked taken by the claimed entry
-stored_write() {
-  if ! stored_ready; then stored_none; return 0; fi
-  stored_call --write
-  [ "$stored_rc" = 0 ] || stored_unread
-  stored_prompt=""
+# a child this shell waits on (qkid) is stopped with it: a claimed job's own traps do that, and a job with no claim gets
+# them for the wait, or a stopped job's child would work on, commit and push
+lend_traps() {
+  [ -z "$fromq${landq:-}" ] || return 0
+  trap '[ -z "$qkid" ] || kill "$qkid" 2>/dev/null; exit 143' TERM
+  trap '[ -z "$qkid" ] || kill "$qkid" 2>/dev/null; exit 129' HUP
+  trap '[ -z "$qkid" ] || kill "$qkid" 2>/dev/null; exit 130' INT
+}
+unlend_traps() { [ -n "$fromq${landq:-}" ] || trap - TERM HUP INT; }
+# the waiting rows applied, committed and pushed by answerapply.py (its header has the exits). Before it, what no push may
+# follow: a merge run left at work in this tree, and a run the spawn check refuses (confidential-reach S6). Its stderr may
+# hold an answer's words, so that stays in the worktree's own git dir, never in this log. A child the shell waits on, as
+# after() is: the trap (lent to a job with no claim) stops it, and it takes its own disposable worktree away
+stored_apply() {
+  local rows gd out arc pre why now behind recur
+  rows=$(stored_rows)
+  merge_run_left || exit 1
+  if screen_live; then   # its tree never moves under it, as base_merge has it
+    [ "$resumed" = 0 ] || stored_back "$sl_why" apply-retry
+    stored_leave
+    echo "== answers not applied: $sl_why; they ($rows) wait in the store for the branch's next fire"
+    return 0
+  fi
+  if ! spawn_judge "$wt" HEAD; then spawn_back; fi
+  pre=$(git -C "$wt" rev-parse HEAD 2>/dev/null)
+  gd="$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null)/claude"
+  mkdir -p "$gd" 2>/dev/null; rm -f "$gd/answers-fire.out" "$gd/answers-fire.err" 2>/dev/null
+  # a claimed build says `waiting`, as after() and a merge run do: a slow apply is no stalled claim
+  [ -z "$fromq" ] || python3 "$Q" waiting "$fromq" --label "${DISPATCH_LABEL:-}" ${qctx[@]+"${qctx[@]}"}
+  lend_traps
+  (umask 077; : > "$gd/answers-fire.out"; : > "$gd/answers-fire.err")   # these two alone: git writes the docs under the caller's umask
+  python3 "$here/bin/answerapply.py" --ask "$p_ask" --repo "$repo" --branch "$branch" --worktree "$wt" \
+    ${qeid:+--entry "$qeid"} --session "${sid:-}" < /dev/null > "$gd/answers-fire.out" 2> "$gd/answers-fire.err" & qkid=$!
+  wait "$qkid"; arc=$?; qkid=""
+  unlend_traps
+  out=$(cat "$gd/answers-fire.out" 2>/dev/null)
+  printf '%s\n' "$out" | sed -n '/^== /p'
+  stored_went=$(printf '%s\n' "$out" | sed -n 's/^applied //p')   # `D<n> <rel>` lines, as stored_wait's
+  why=$(printf '%s\n' "$out" | sed -n 's/^== //p' | tail -n 1)
+  recur=$(printf '%s\n' "$out" | sed -n 's/^== \(kept .*(will_recur).*\)/\1/p' | tail -n 1)
+  # the row to mend beside the last line, which a later fault of the tree may have said
+  if [ "$arc" = 1 ] && [ -n "$recur" ] && [ "$why" != "$recur" ]; then why="$recur; $why"; fi
+  [ ! -s "$gd/answers-fire.err" ] || echo "== what git and ask said of it: $gd/answers-fire.err"
+  # python's own 1 (a crash before main) and the shell's (a file that does not open) say no line: this host's fault, no
+  # verdict on the tree or a row
+  [ "$arc" != 1 ] || [ -n "$why" ] || { arc=4; why="answerapply.py did not run (exit 1, no word)"; }
+  case "$arc" in
+    0|3) ;;
+    # 5 is a live lock, or git still writing this tree after an answer went in; above 128, a cut one: git may be too
+    5) case "$out" in *"git is still moving"*|*"git moving the tree"*|*"index.lock held"*) stored_wait_tree "git still writes $wt";; esac;;
+    1) # a fault of this tree or of a row, the same at every try: refused once, for a person to mend
+       set_fail_class job refused-for-good
+       echo "FAILED: refused for good, answers that wait for this branch could not be applied on $self_host: ${why:-answerapply exit 1} ($rows); not running — mend that, then dispatch again"
+       exit 1;;
+    *) [ "$arc" -le 128 ] || stored_wait_tree "the apply was cut (exit $arc)";;
+  esac
+  # origin may hold the answers though this tree does not (a push whose answer was lost, a lock taken since): a run
+  # started behind it would fork the branch
+  stored_behind; behind=$?
+  case "$behind$arc" in
+    0*) stored_wait_tree "origin's $branch is past $wt";;
+    20|23) ;;   # nothing of these answers is in flight: an origin that is away holds no fire
+    24|25) # nor where no `tip` line came, printed before every push; another apply at work here may be pushing
+       ! printf '%s\n' "$out" | grep -e '^tip ' -e '(apply\.lock held)' > /dev/null || stored_wait_tree "origin did not say whether it is past $wt";;
+    2*) stored_wait_tree "origin did not say whether it is past $wt";;
+  esac
+  now=$(git -C "$wt" rev-parse HEAD 2>/dev/null)
+  if [ "$now" != "$pre" ]; then
+    # a commit of anyone else's that came with them moves what this fire settled so far (the brief, the WIP gate) and
+    # what the spawn check has to judge: the next fire reads that tip from its start. answerapply.py's `tip` line names
+    # the commit it built on PRE, answers alone
+    [ "$now" = "$(printf '%s\n' "$out" | sed -n 's/^tip //p' | tail -n 1)" ] \
+      || stored_wait_tree "$branch moved by more than its answers meanwhile"
+    stored_pre="$pre"; att_tip="$now"   # the attempt's own work starts after the answers
+    # a push that landed and reported failure (a 4) names no item applied: this tree stands on its commit, so they are in
+    [ -n "$stored_went" ] || stored_went=$(printf '%s\n' "$out" | sed -n 's/^holds //p')
+  fi
+  # what went in waits no more: a row the store lists for that item after the merge is a newer answer
+  [ -z "$stored_went" ] || stored_wait=$(printf '%s\n' "$stored_wait" | grep -vxF -- "$stored_went")
+  case "$arc" in
+    # some went in and others wait on: kept (one that will recur is refused by the next fire, alone), or never reached
+    0) case "$out" in *"== kept "*"(may_pass_next_time)"*|*"== kept "*"(will_recur)"*|*"== ask apply did not finish cleanly"*) stored_leave;; esac;;
+    3) echo "== none of the waiting answers ($rows) is left to apply";;
+    *) if [ -n "$stored_went" ]; then   # as a 0: what went in is this run's, and only what is left waits
+         echo "== the push of the answers said it failed, but $branch holds them ($(printf '%s\n' "$stored_went" | paste -sd ';' - | sed 's/;/; /g'))"
+         [ -n "$stored_wait" ] || return 0
+         rows=$(stored_rows)
+       else
+         [ "$resumed" = 0 ] || stored_back "they could not be applied yet (${why:-answerapply exit $arc})" apply-retry
+       fi
+       stored_leave
+       echo "== the run goes on: the answers not applied ($rows) wait in the store for the branch's next fire";;
+  esac
+}
+after_judged() {   # PRE: an --after merge that moved HEAD off PRE may hold text a merge run typed, which no review read:
+  # HEAD is what the spawn check judges then, as with no answer applied. answerspast.py's gate steps over the answers under it
+  [ "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" = "$1" ] || stored_pre=""
+}
+stored_merged() {   # PRE: the fire's merge of main (HEAD was PRE) may bring in an item whose answer waits, and one may have come
+  # since the store was read: said, never applied by this fire, whose push would carry the merge; stored_settles knows it too
+  local was="$stored_wait" n="$stored_n" rc="$stored_rc" new=""
+  [ "$stored_fired" = 1 ] && stored_ready || return 0
+  [ "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" != "$1" ] || return 0
+  stored_call --keep   # the run holds the rows it applied until its end, or a late resume for them starts a spare one
+  [ "$stored_rc" != 0 ] || new=$(printf '%s\n' "$stored_wait" | grep -vxF -- "$was")
+  stored_n="$n"; stored_rc="$rc"; stored_wait="$was"
+  [ -n "$new" ] || return 0
+  stored_wait="$new"
+  echo "== answers read after the merge of main ($(stored_rows)) wait in the store for the branch's next fire"
+  stored_waits
+  [ "$stored_left" = 0 ] || stored_wait=$(printf '%s\n' "$was" "$new")
+  stored_left=1
+}
+stored_settles() {   # WHY: it names an item open for the owner whose answer still waits (stored_left)
   local item rel
+  [ "${stored_left:-0}" = 1 ] || return 1
   while read -r item rel; do
-    [ -n "$item" ] && stored_prompt="$stored_prompt
-Your skipper answered $item of $rel after the run that relayed it ended; \`$p_ask apply\` writes it."
+    case "$item" in D[0-9]*) ;; *) continue;; esac
+    case "$1" in *"open for the owner: $rel $item"|*"open for the owner: $rel $item"[!0-9]*) return 0;; esac
   done < <(printf '%s\n' "$stored_wait")
+  return 1
 }
-# call 3: the run's end; a fire with no claimed entry passes no --entry, so drops only, no notice. A run whose claim moved,
+stored_wait_tree() {   # WHY: no run may start in this tree yet, whatever it was fired for
+  set_fail_class wait apply-retry
+  queue_refused "answers are being applied to $branch on $self_host, and $1 — the next step waits for a run to end" skip \
+    || echo "FAILED: answers are being applied to $branch, and $1; the next step waits for a run to end"
+  exit 1
+}
+stored_behind() {   # 0: origin's branch holds a commit this worktree lacks and could not take; 1: it does not; 2: unread
+  local gd rc frc
+  [ "${dforge:-}" != none ] || return 1
+  git -C "$repo" fetch -q origin "$branch" 2>/dev/null; frc=$?
+  git -C "$wt" merge-base --is-ancestor "origin/$branch" HEAD 2>/dev/null; rc=$?
+  if [ "$rc" != 1 ]; then
+    [ "$frc$rc" != 00 ] || return 1
+    [ "$frc" = 0 ] || git -C "$repo" ls-remote --exit-code origin "refs/heads/$branch" > /dev/null 2>&1
+    [ "$?" != 2 ] || return 1   # origin answered: it has no such branch
+    return 2
+  fi
+  gd="$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null)/claude"
+  lock_live "$gd"; [ "$?" = 3 ] || return 0
+  ! git -C "$wt" merge -q --ff-only "origin/$branch" > /dev/null 2>&1
+}
+# the prompt's note, one text for every builder, read from the branch: the answers at its tip that no run has worked past
+# (answerapply.py's tail). An earlier fire's are among them, applied and then handed back (a usage limit, the cap, a vendor
+# arm that fell back to Claude on another host): the doc holds those, no row waits, and nothing else would tell the run
+stored_note() {
+  local item rel said="" tail trc
+  stored_applied=""
+  tail=$(python3 "$here/bin/answerapply.py" tail "$wt" < /dev/null 2>/dev/null); trc=$?
+  if [ "$trc" != 0 ]; then
+    echo "== which answers stand at the branch's tip could not be read (answerapply.py tail exit $trc): the prompt names this fire's alone"
+    tail=$(printf '%s\n' "$stored_went" | sed 's/^/applied /')
+  fi
+  while read -r item rel; do
+    [ -z "$item" ] || said="${said:+$said, }$item of $rel"
+  done < <(printf '%s\n' "$tail" | sed -n 's/^applied //p')
+  [ -z "$said" ] || stored_applied="Answered on this branch since its last build commit: $said. Each item's Answer line holds the answer and says by whom: read it there, and act on it unless the branch shows that is done."
+  [ "$stored_left" = 0 ] || stored_waits   # what the apply left: its box is empty here, and the run would ask or decide it anew
+}
+# the run's end; a fire with no claimed entry passes no --entry, so drops only, no notice. A run whose claim moved,
 # or that a requeue ended, wrote no end of its entry: the entry runs on elsewhere, so this end files no notice either
-stored_end() {
+# A vendor run that ended on anything but a done build says `quiet`: its entry may go on to another fire, which applies them
+stored_end() {   # [quiet]
   stored_ready || return 0
-  if [ "${claim_lost:-0}" = 1 ] || requeued_end || lease_lost_end; then
+  if [ -n "${1:-}" ] || [ "${claim_lost:-0}" = 1 ] || requeued_end || lease_lost_end; then
     "$p_ask" stored --repo "$repo" --branch "$branch" --worktree "$wt" --end < /dev/null > /dev/null
     return 0
   fi
@@ -8321,7 +8478,7 @@ owner_unsure() {
 # A brief that is not valid UTF-8 answers 4, on purpose (landing-review-edges): keel held cannot judge it, a vendor's
 # launcher and the hand-over's claim refuse it, and a dispatch that reads it on the branch refuses it before any run
 # (its needs: line cannot be read). One met only here, on the fetched tip, the Claude road refuses for good, unless a
-# standing hit or stored answers require Claude (a park answer does not: `build-review stands` cannot read
+# standing hit requires Claude (a park answer does not: `build-review stands` cannot read
 # this same brief, so claude_excepted does not ask it).
 landing_brief() {
   python3 -I -B -c 'import sys
@@ -8339,7 +8496,7 @@ sys.exit(0 if hit else 1)' "$here/bin" "$1" 2>/dev/null
 
 run_vendor() {
   local vrc why vflags=() menv=() claude_only="" coin="" ask_park="" ask_why="" oclass=""
-  if ! spawn_judge "$wt" "${bm_pre:-HEAD}"; then spawn_back; fi
+  if ! spawn_judge "$wt" "${stored_pre:-${bm_pre:-HEAD}}"; then spawn_back; fi
   if [ "${vendor_cancelled:-0}" = 1 ]; then
     vrc=3; why="${vendor_cancel_why:-the vendor arm was disabled before fire}"
   else
@@ -8446,6 +8603,12 @@ run_vendor() {
   [ -z "$ask_lead" ] || ask_lead="${ask_lead%%): *} — "
   if [ "$ask_park" = 1 ]; then
     if [ -n "$fromq" ]; then
+      # the owner answered this very question in a row the fire could not apply yet: an ask park would wait for an answer
+      # already given, so the entry goes back for a fire that applies it (answer-road-redo S3)
+      if [ "${stored_left:-0}" = 1 ] && stored_settles "$why"; then
+        [ -z "${bm_tip:-}" ] || base_unmerge
+        stored_back "one of them settles the question its vendor waits on" apply-retry "this branch"
+      fi
       if [ -f "${REGATTA_CONFIG:-$HOME/.config/regatta}/wharf-runs/only" ]; then
         # an entry pinned here by type or login cannot run on Claude after the owner answers (`vendor-fallback --park-ask`
         # turns it to Claude while keeping the pin, stranding it unclaimable): refuse for good, as every other Claude-only road
@@ -8493,12 +8656,11 @@ run_vendor() {
   # starts on a builder row: it asks with no class, so its draw stands here as every pinned draw does (the fix round)
   case "${qpin:-}${qheld:-}" in typed*|login*|*held) [ ! -f "${REGATTA_CONFIG:-$HOME/.config/regatta}/wharf-runs/only" ] || oclass="";; esac
   # review-vendors: a vendor landing review round waits on its vendor road even when draw-override is claude (R2),
-  # unless Claude is explicitly needed (e.g. stored_vendor waiting answers or confidential-scope branch).
+  # unless Claude is explicitly needed (e.g. a confidential-scope branch).
   if [ "$vrc" = 3 ] && [ -z "$claude_only${vendor_cancel_why:-}" ] \
       && { [ "$(python3 "$here/bin/buildercoin.py" override ${oclass:+--brief-class="$oclass" --repo="${repo:-}" --needs="${needs:-}" --here="${self_host:-}"} --why "$why" 2>/dev/null)" != claude ] \
            || { [ -n "${brief:-}" ] && [ -f "$brief" ] && { landing_brief "$brief"; [ "$?" != 1 ]; }; }; }; then
     # a draw stands (buildercoin's OVERRIDE_KEY): a failed pre-flight waits for its vendor, never a Claude run in its place.
-    # Not an arm call 1 cancelled for waiting answers (S7): only a Claude run applies them, so waiting would wait for ever.
     # A login past its limits (agybuild's preflight words for LimitsSpent) skips this host the hour, pinned here or not,
     # as a pick past its limits does, or a vendor limit's held pin re-claims it at every sweep until the reset (account-drain S5);
     # its class is S5's after-turn limit's, a wait (vendor_limit_op), never an arm end of the pre-flight (queue-no-eat S4).
@@ -8527,7 +8689,7 @@ run_vendor() {
       # claude_only or a scope-named branch (R4's vendor_cancel_why): both are Claude-only, so a builder-row pin strands them
       if [ -n "$claude_only${vendor_cancel_why:-}" ] && [ -f "${REGATTA_CONFIG:-$HOME/.config/regatta}/wharf-runs/only" ]; then
         # an entry pinned here by type or login can be met by no Claude run (this row has no Claude login, and the
-        # fallback keeps its pin): failed with its card, as stored_vendor fails waiting answers, never queued as a
+        # fallback keeps its pin): failed with its card, never queued as a
         # Claude job no host claims (the pin leads the line: the queue keeps 200 characters); a held or no pin goes back below
         case "${qpin:-}" in typed|login)
           [ -z "${bm_tip:-}" ] || base_unmerge
@@ -8646,7 +8808,7 @@ run_vendor() {
   # DISPATCH_SHIP_REF: the commit this fire read the ship's tier at (an --after conflict left to run-vendor's merge reads
   # main's doc), so run-vendor's own read of the effective brief agrees with this one (principal-draw's landing review)
   env -u DISPATCH_MODE -u REGATTA_QUEUE_ACTOR -u AUTOFINISH_SWEEP -u SESSIONPIPE_LAUNCHED_BY -u DISPATCH_QUEUE_JOB -u DISPATCH_QUEUE_LEASE -u DISPATCH_QUEUE_SPAWN -u DISPATCH_SHIP_REF "DISPATCH_LAUNCHED_BY=${launchby:-}" "${chain[@]}" ${menv[@]+"${menv[@]}"} \
-    ${sm_left_ref:+"DISPATCH_SHIP_REF=$sm_left_ref"} \
+    ${sm_left_ref:+"DISPATCH_SHIP_REF=$sm_left_ref"} DISPATCH_ANSWERS_APPLIED="${stored_applied:-}" \
   python3 "$here/bin/run-vendor" "$wt" --cli "$vendor_cli" --model "$model" --effort "$effort" \
     --origin "${origin_marker:-${origin_held:-}}" --record "$state" --brief "$brief" --timeout "$max_s" \
     ${shape_word:+--shape "$shape_word"}; vrc=$?
@@ -8700,6 +8862,7 @@ with open(p + ".tip", "w") as f: json.dump(s, f)
 os.replace(p + ".tip", p)' "$state" "$(git -C "$wt" rev-parse HEAD)" || echo "== the run's record keeps the tip it ended on"
   fi
   queue_ended vendor
+  if [ "$vrc" = 0 ]; then stored_end; else stored_end quiet; fi
   attempt_close
   # the hand-over first: off the queue it alone writes the `launch` that keeps the report silent on a no-commit hold
   # going to its landing (no-commit-lands); it returns at once for any other end the report speaks of
@@ -9389,8 +9552,8 @@ no_handover() {   # RC — a default or ask run with no hand-over: its record sa
 }
 ho_judged=0; ho_spec_defer=0; ho_rule=""; ho_by=""; ho_m=""; ho_prep=0; ho_unproved=""   # the last two: prepared_stays' answer
 # claude_excepted: may a Claude run start on a landing round's brief, or one that cannot be told? 0 yes: a standing Redesign?
-# hit, a Claude-only Cap park answer or stored answers that wait; 1 none of them; 2 none found, but a reader could not tell
-# (only `hit`'s and `stands`' exit 3, and a count of 0 the store gave, say none; no helm here cannot ask the store). A brief
+# hit or a Claude-only Cap park answer; 1 neither; 2 none found, but a reader could not tell (only `hit`'s and `stands`'
+# exit 3 say none). A stored answer that waits is none: the launcher applies it, for a vendor as for Claude. A brief
 # that is not valid UTF-8 (4) names no park answer: `stands` cannot read it (it crashes, exit 1), so it is not asked
 claude_excepted() {   # <landing_brief's exit>
   local rc unsure=0 stand
@@ -9401,13 +9564,6 @@ claude_excepted() {   # <landing_brief's exit>
     rc=0; stand=$(python3 "$p_review" stands --vendor "$repo" "$branch" 2>/dev/null) || rc=$?
     if [ "$rc" = 0 ] && [ -n "$stand" ]; then return 0; fi
     [ "$rc" = 3 ] || unsure=1
-  fi
-  if stored_ready; then
-    [ "${stored_n:-0}" -gt 0 ] || stored_call
-    [ "${stored_n:-0}" -eq 0 ] || return 0
-    [ "${stored_rc:-0}" = 0 ] || unsure=1
-  else
-    unsure=1
   fi
   return $((unsure + 1))
 }
@@ -10138,11 +10294,7 @@ merge_conflict() {
     # a child the shell waits on, as after() is: a claimed job's TERM trap runs only once the foreground command
     # returns, and a merge run may take an hour; the trap stops the child (qkid), whose own handler undoes the merge.
     # A job with no claim has no such trap: this one lends it, or a stopped job's merge run would work on and commit
-    if [ -z "$fromq${landq:-}" ]; then
-      trap '[ -z "$qkid" ] || kill "$qkid" 2>/dev/null; exit 143' TERM
-      trap '[ -z "$qkid" ] || kill "$qkid" 2>/dev/null; exit 129' HUP
-      trap '[ -z "$qkid" ] || kill "$qkid" 2>/dev/null; exit 130' INT
-    fi
+    lend_traps
     mo=$(mktemp "${TMPDIR:-/tmp}/merge-run.XXXXXX" 2>/dev/null) || mo=/dev/null
     # a claimed build says `waiting` for it, as after() does: a claim never `started` one sweep on is booted as
     # stalled (stalled_claim), and the merge run's own record is no run of this entry (round 2's review)
@@ -10156,7 +10308,7 @@ merge_conflict() {
     # a receipt the run never spent (it never started) is spent here: none outlives its check
     mrl=$(cat "$mrf" 2>/dev/null) || mrl=""   # its first word is the nonce, then the build's priority
     [ -z "$mnonce" ] || [ "${mrl%% *}" != "$mnonce" ] || rm -f "$mrf"
-    [ -n "$fromq${landq:-}" ] || trap - TERM HUP INT
+    unlend_traps
     mwhy=""; [ "$mo" = /dev/null ] || { mwhy=$(cat "$mo" 2>/dev/null); rm -f "$mo"; }
   fi
   [ -z "$fz" ] || rm -f "$fz"
@@ -10244,6 +10396,24 @@ merge_conflict() {
 bm_tip=""; bm_pre=""; bm_live=""; bm_undone=""   # bm_undone: the merge base_unmerge took back, for the try's receipt
 base_took() { [ -z "${bm_tip:-}" ] || { bm_live="$bm_tip"; bm_tip=""; }; }     # a session starts on the merge
 base_back() { [ -z "${bm_live:-}" ] || { bm_tip="$bm_live"; bm_live=""; }; }   # ...and ended before any turn
+# 0, the why in sl_why: a run of this topic has its screen listed here, or whether one has could not be read
+screen_live() {
+  local bscr="run-$rname-$topic" bnames=("run-$rname-$topic") bocc="" brc=0 frc=0
+  sl_why=""
+  [ -d "$cache/screen" ] || return 1
+  fit_screen_name "$bscr" "$cache/screen"; frc=$?
+  if [ "$frc" = 0 ]; then
+    [ "$scr_sock" = "$bscr" ] || bnames+=("$scr_sock")
+  elif [ "$frc" != 2 ]; then
+    sl_why="skipped (screen helper failed: $scr_err)"; return 0
+  fi
+  bocc=$(screen_guard read "$cache/screen" "${bnames[@]}"); brc=$?
+  case "$brc" in
+    0) return 1;;
+    3) sl_why="a run of $topic is still going (screen ${bocc:-$bscr})";;
+    *) sl_why="skipped (could not list screens: ${bocc:-exit $brc})";;
+  esac
+}
 base_merge() {
   local m out rc un why lm n pre w l="" inway=() errf own gd mb cur merging fz
   merge_run_left || return 1   # before the switch: off starts no run beside a live one either
@@ -10288,21 +10458,7 @@ PY
     echo "== base merge: session $own holds $wt (its lock is live); the run starts on its own base"; return 0
   fi
   # run_rc refuses a second run of a topic whose screen is listed: met here first, so a live run's tree never moves
-  if [ -d "$cache/screen" ]; then
-    local bscr="run-$rname-$topic" bnames=("run-$rname-$topic") bocc="" brc=0 frc=0
-    fit_screen_name "$bscr" "$cache/screen"; frc=$?
-    if [ "$frc" = 0 ]; then
-      [ "$scr_sock" = "$bscr" ] || bnames+=("$scr_sock")
-    elif [ "$frc" != 2 ]; then
-      echo "== base merge: skipped (screen helper failed: $scr_err); its tree is left as it stands"; return 0
-    fi
-    bocc=$(screen_guard read "$cache/screen" "${bnames[@]}"); brc=$?
-    if [ "$brc" = 3 ]; then
-      echo "== base merge: a run of $topic is still going (screen ${bocc:-$bscr}); its tree is left as it stands"; return 0
-    elif [ "$brc" != 0 ]; then
-      echo "== base merge: skipped (could not list screens: ${bocc:-exit $brc}); its tree is left as it stands"; return 0
-    fi
-  fi
+  if screen_live; then echo "== base merge: $sl_why; its tree is left as it stands"; return 0; fi
   if git -C "$wt" rev-parse -q --verify MERGE_HEAD > /dev/null 2>&1; then
     echo "== base merge: a merge is already open in $wt; the run starts as it stands"; return 0
   fi
@@ -10644,7 +10800,7 @@ PY
   # after() may have held it for hours: still this job's claim? (the second review: a check before the
   # wait alone let a job whose entry was replaced or returned meanwhile run beside its successor)
   if [ -n "$fromq" ] && [ "$dry" = 0 ]; then
-    # --json: the claimed entry itself, its id the answer store's `took` names and its pin kind call 1 reads (S7)
+    # --json: the claimed entry itself, its id the answer store's `took` names and its pin kind run_vendor's fallback reads
     mine=$(python3 "$Q" mine "$fromq" --label "${DISPATCH_LABEL:-}" --json "${qctx[@]}" 2>&1); mrc=$?
     queue_unsure "$mrc" "$mine"
     if [ "$mrc" != 0 ]; then
@@ -10652,7 +10808,8 @@ PY
       echo "== a stale queue job: $fromq is not this job's claim after its wait (${mine:-exit $mrc}); not running"
       queue_unreserve; exit 0
     fi
-    # its last line that reads as an entry: stderr rides along (2>&1), and a warning there is no entry
+    # its last line that reads as an entry: stderr rides along (2>&1), and a warning there is no entry. No {a,b} in this
+    # python: macOS bash 3.2 brace-expands one inside "$(…)", and the id read as none on every Mac
     eval "$(printf '%s' "$mine" | python3 -I -B -c 'import json, re, shlex, sys
 e = {}
 for line in reversed(sys.stdin.read().splitlines()):
@@ -10664,7 +10821,7 @@ for line in reversed(sys.stdin.read().splitlines()):
         break
     e = {}
 i, k = str(e.get("id") or ""), str(e.get("pin_kind") or "")
-print("qeid=%s qpin=%s qheld=%s" % (shlex.quote(i if re.fullmatch(r"[A-Za-z0-9._:-]{1,80}", i) else ""), shlex.quote(k if k.isalpha() else ""),
+print("qeid=%s qpin=%s qheld=%s" % (shlex.quote(i if len(i) <= 80 and re.fullmatch(r"[A-Za-z0-9._:-]+", i) else ""), shlex.quote(k if k.isalpha() else ""),
                                    "held" if e.get("pinned_why") else ""))' 2>/dev/null)"
   fi
   if [ "$dforge" = none ]; then   # no remote (S4): the local branch is the run's, nothing to fetch or follow
@@ -10743,7 +10900,11 @@ print("qeid=%s qpin=%s qheld=%s" % (shlex.quote(i if re.fullmatch(r"[A-Za-z0-9._
   # the WIP limit judges the brief before an --after merge: origin/main's files merged in here would read as the step's
   # own work since its brief, "already started" (the wip-limit build review, round 2)
   [ ${#afters[@]} -eq 0 ] || [ -z "$rel" ] || wip_limit_gate "$wt/$rel"
+  # the owner's stored answers, before the merge of main: a brief a preparation took off is restored first (below)
+  [ -z "$rel" ] || [ ${#afters[@]} -eq 0 ] || stored_fire
+  mpre=$(git -C "$wt" rev-parse HEAD 2>/dev/null)
   [ ${#afters[@]} -eq 0 ] || after_merge "${merge_for:-}" || exit 1
+  after_judged "$mpre"
   [ -n "$rel" ] || rel=$(git -C "$wt" ls-tree -r --name-only HEAD -- docs/handoff | grep -E -- "$brief_re" | sort | tail -1)
   if [ -z "$rel" ]; then
     # overhead-s7 D1-B: a build that prepared for its landing (build-review prepare curated its brief off the branch)
@@ -10774,7 +10935,10 @@ print("qeid=%s qpin=%s qheld=%s" % (shlex.quote(i if re.fullmatch(r"[A-Za-z0-9._
   # `_step_already_started` would let a held new step go (the wip-limit build review's finding 7, met again on this
   # road by fire-merge-main); its verdict is final for the run (wip_judged), so the later call returns at once
   [ ${#afters[@]} -gt 0 ] || wip_limit_gate "$brief"
+  stored_fire   # where it did not run above
+  [ ${#afters[@]} -gt 0 ] || mpre=$(git -C "$wt" rev-parse HEAD 2>/dev/null)
   [ ${#afters[@]} -gt 0 ] || base_merge "${merge_for:-}" || exit 1
+  stored_merged "$mpre"
   # ship-queue (2026-11-24): a step `dispatch --ship` queued names its doc and step on its brief's Ship: line. Its run
   # reads the step from the doc as this worktree holds it (after_merge brought origin/<main> in where it waits on a
   # predecessor), is given the carry notes earlier steps left for it, writes its own for later steps, and never
@@ -10871,9 +11035,8 @@ print("qeid=%s qpin=%s qheld=%s" % (shlex.quote(i if re.fullmatch(r"[A-Za-z0-9._
     # the dropped word itself: dead/owed goes through arm_redraw; an unread builder config is a host failure
     [ -n "$arm_drop_why" ] && arm_dead="$arm_was"
   fi
-  [ "$dry" = 1 ] || stored_vendor   # S7's call 1: answers waiting here turn a vendor build to the Claude road
   # An arm whose build shape is off (`arm`'s ARM_OFF alone: a weight of 0 keeps main's roads) owes the owed settlement,
-  # a Claude arm's too, unless answers wait (stored_vendor above), which a Claude run applies: then the fallback road.
+  # a Claude arm's too, unless the arm was dropped for a question only a Claude run acts on: then the fallback road.
   if [ -n "$arm_drop_off" ] && [ -z "${vendor_cancel_why:-}" ]; then
     if [ -n "$fromq" ]; then
       arm_dead="$arm_was"; arm_redraw
@@ -10902,14 +11065,16 @@ print("qeid=%s qpin=%s qheld=%s" % (shlex.quote(i if re.fullmatch(r"[A-Za-z0-9._
   claude_build_gate   # the final provider, after size drops and vendor fallbacks; never a disabled default
   # run_vendor fell back to Claude, and the conflict left to its merge still stands: the Claude build's road
   if [ "$sm_left" = 1 ]; then
-    sm_left=0
+    sm_left=0; mpre=$(git -C "$wt" rev-parse HEAD 2>/dev/null)
     if [ ${#afters[@]} -gt 0 ]; then after_merge || exit 1; else base_merge || exit 1; fi
+    [ ${#afters[@]} -eq 0 ] || after_judged "$mpre"
+    stored_merged "$mpre"
   fi
   start_floor_gate claude   # a Claude run, the vendor fallback's included, meets Claude's floor as it fires
   # review-vendors (the landing half of S4 and S6): a vendor landing review round (its brief's last `## Fix round`
   # holds `Review: landing <cli> <tip>`, handover.landing_review) never runs on Claude, whatever drew it here or fell
   # back to this road: vendor exhaustion holds, never a silent Claude review (R2). Dispatch it with --harness codex|agy.
-  # Exception: a standing Redesign? hit, Claude-only Cap park answer (`stands --vendor`), or waiting stored answers requires Claude.
+  # Exception: a standing Redesign? hit, or a Claude-only Cap park answer (`stands --vendor`) requires Claude.
   # a reader that could not tell (exit 3, a crash) is read as a landing round here: refused for now, never a Claude run
   landing_brief "$brief"; lbrief_rc=$?
   if [ "$lbrief_rc" != 1 ]; then
@@ -10952,12 +11117,8 @@ print("qeid=%s qpin=%s qheld=%s" % (shlex.quote(i if re.fullmatch(r"[A-Za-z0-9._
   fi
   # S6 again, on the tree this run reads (the fetch above may have moved it since the first judgement):
   # the review must vouch for this brief (spawn_judge)
-  if ! spawn_judge "$wt" "${bm_pre:-HEAD}"; then spawn_back; fi
+  if ! spawn_judge "$wt" "${stored_pre:-${bm_pre:-HEAD}}"; then spawn_back; fi
   record_dispatched || exit 1
-  # S7's call 2: the store's waiting rows written here for the run's `ask apply` and marked taken by the claimed entry,
-  # before the start lock (the read is a fetch); a refusal after it leaves them in the store for the next fire
-  stored_prompt=""
-  [ "$dry" = 1 ] || stored_write
   case "$tier" in principal-*) echo "== tier $tier: $model $effort$([ "$model_given$effort_given" != 00 ] && echo " (--model/--effort given win for their half)")$(tier_ran)";; esac
   skipper_chain
   resolve_mode
@@ -11048,13 +11209,14 @@ $(DISPATCH_WORK="$work_json" python3 "$here/bin/runwhy.py" estimate)"
     prompt="$prompt
 
 First run \`$p_ask apply\`: it writes and commits any answer your skipper sent while this worktree was yours and nothing listened. When the brief leaves a decision you cannot make from it, do not ask (AskUserQuestion is denied): write it as a D-item in the doc you are writing — its options as \`- A — …\` bullets, the trade-offs table under them, a row per option led by its letter alone (agents/architect.md: what each gets, costs, and when its outcome shows), Reversible: yes|no, ➤ Recommended:, an empty ➤ Answer: — commit it, and run \`$p_ask relay <doc> <Dn>\`. $land Park what rests on that item, build the rest, and end on the line bin/ask prints: RELAYED TO … when a skipper has it, the WAITING line when nobody does (where it says the item stood as recommended instead, there is no line: build on it and go on). Either way this run ends a minute after that line and its slot goes back: never wait for the answer, nor start a listener for it — an answer the skipper relays starts a fresh run of this branch, which writes it and builds on it; the owner's to a WAITING line comes as a commit or a later run. Report to the plan at your start, at each relay and at your end: \`$p_helm report --task $topic --status running|relayed|parked|done --progress '<one line>' --eta <40m> --cost auto\`; \`$p_helm show\` at the start names the sibling tasks and who owns which files. A report that fails never stops the work."
-    [ -z "$stored_prompt" ] || prompt="$prompt
-$stored_prompt"
   else
     prompt="$prompt
 
 When the brief leaves a decision you cannot make from it, do not ask (AskUserQuestion is denied): write it as a D-item in the doc you are writing — its options as \`- A — …\` bullets, the trade-offs table under them, a row per option led by its letter alone (agents/architect.md: what each gets, costs, and when its outcome shows), Reversible: yes|no, ➤ Recommended:, an empty ➤ Answer: — commit it, park what rests on that item, build the rest, and end on the WAITING line naming it. $land"
   fi
+  [ -z "$stored_applied" ] || prompt="$prompt
+
+$stored_applied"
   # keel-requirements S7 (D2-B, R13, R15): the same two sentences as run-vendor's BUILDER_CUT_RULE, beside `keel step … done`
   cut_rule="Where a doc has \`## Requirements\` (\`must\` over \`should\` over \`could\`), the lower priority gives way in a conflict and two of the same priority become a D-item as above; you may drop a \`could\`, and a \`should\` only where it breaks a \`must\` or the step's size window, never a \`must\`, which leaves the step open and parks it on a D-item. Write each cut with its reason as a \`- not met: R<n> — why\` sub-bullet under the step, never in its status note, which \`keel step\` rewrites whole."
   prompt="$prompt When the brief names steps of a Course doc (a \`Steps:\` line), mark each one done once its check is green (and, where the review loop below runs, once it ended clean or land-split, or cap with park's land road) — \`python3 ${p_keel:-$here/bin/keel} step <doc> <S> done --branch $branch --stamp\` — and commit it: /finish and autofinish refuse a branch whose brief names an open step. $cut_rule"
@@ -11206,7 +11368,7 @@ The owner's ask mode (mode ask, skipper-modes S1): nothing answers this run's qu
   echo "== exit $rc at $(date)"
   # handed back: the entry is queued again under no session, so no end word, and no claim here (host_fail)
   [ -n "$qback" ] || queue_ended rc
-  [ -n "$qback" ] || stored_end   # S7's call 3: what origin answers now dropped, a taken row nothing applied noticed
+  [ -n "$qback" ] || stored_end   # what origin answers now dropped, a taken row nothing applied noticed
   attempt_close   # after the queue's word, whose outcome and tip it takes; before a landing moves the branch
   yolo_launch "$rc"
   [ -n "$qback" ] || queue_claim

@@ -80,6 +80,32 @@
   a login with room whose 5-hour window is 30% or more used and ahead of its pace, for another authorized login known not
   to be. With no such login the owner's walk decides; pre-flight goes back to the login passed over when the other fails
   a later check; a running build keeps its login, and the log names a login by its opaque label (`tests/test_vendor.py`).
+- answer-road-redo S3 (2026-12-27, docs/answer-road-redo-2026-12-22.md): a fire applies the owner's stored answers itself,
+  for Claude, Codex and Antigravity builds alike. `dispatch`'s `stored_fire` reads the store after the WIP gate and before
+  the fire merges main, and `answerapply.py` commits and pushes what waits, so the brief, the no-pick hold, a park question
+  and the vendor's pre-flight read an answer that came after the draw. Waiting answers cancel no vendor arm, fail no entry
+  pinned to a builder row and let no Claude run onto a vendor's landing review round. A row that will fail again (or a
+  worktree with uncommitted work) refuses the fire once; where none went in and one may pass next time, a `--resumed` build
+  goes back as `apply-retry` and any other goes on; a held worktree is skipped; a tree git still writes, a cut apply, a
+  worktree behind origin or one that took in someone else's commit meanwhile (`answerapply.py`'s `tip` line) starts
+  nothing. A vendor entry does not park on a question that an answer this fire read and left waiting settles: it goes back as
+  `apply-retry`. An `index.lock` over an hour old (a killed git's, or a commit left open) refuses the fire once and is named.
+  A fire that goes on without rows it took marks them so in the store (`answers took --left`), and a resume put for them starts a
+  build, never the rows a push landed though it reported failure (`answerapply.py`'s `holds` lines name what its commit has);
+  the read after the merge of main drops nothing (`ask stored --keep`), so a late resume for an answer the run
+  holds starts none. Answer commits alone are no start of a step for wip-limit, one in the step's own brief included.
+  `answerapply.py tail` reads from the branch which answers no run has worked past, so the
+  prompt names them for each builder, after a hand-back or a fallback to Claude too, and beside them the answers this fire
+  could not apply and goes on without. An answer its own fire already applied no longer lets a vendor entry past a spent
+  plan's hold. The vendor road settles the store at its end as Claude's does. A landing review round and a split taken up, which start no build turn, read the answers in
+  their review, fix turns and design pass, and an answer in the brief no longer makes a finished vendor build read as not
+  built. A reviewed brief out of a confidential scope that a fire answered before it handed its entry
+  back is judged under those answers, at the claim and at the fire, where each commit on top is proved an answer alone
+  that origin holds and that says a pick and no words of its own (a letter, a set, `= recommended` or `as recommended`, off the signed
+  board too; typed words are refused for good), or a merge of main that git made alone, a file both sides changed included; a git read that was cut,
+  or a keel that does not load, refuses for now, bar where the reviewed text itself is refused (`answerspast.py`'s
+  `spawn_gate`). The apply's stderr, which can hold an answer's words, stays out of the run's log (`tests/test_dispatch.sh`,
+  `tests/test_vendor.py`, `tests/test_answerapply.py`, `tests/test_queue_keeps.py`, `tests/test_resume_queue.sh`).
 - answer-road-redo S9 (2026-12-27, docs/answer-road-redo-2026-12-22.md): a finish applies the branch's waiting stored
   and pending answers before its session starts (`bin/answerapply.py`, called by `autofinish-run`'s `start_here()` past
   its last refusal), goes on at the new tip and tells the session what was applied. A tip whose run stopped starts again

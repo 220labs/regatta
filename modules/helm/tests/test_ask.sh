@@ -7260,10 +7260,10 @@ body = "# Store test (design, 2026-11-24)\n\n" + "".join(item(int(n), t, a, r ==
        "## Action plan\n\n- **S1 — build** — work · session `worker` · after: D1 · status: not started\n"
 open(sys.argv[1], "w").write(body)
 PY
-python3 "$T/st-doc.py" "$ST/docs/st.md" "$RH_WHO" "1|open item||0" "2|settled item|A|0" "3|held item|neither of these roads|1" "4|applied no-pick|$L_D4|1"
+python3 "$T/st-doc.py" "$ST/docs/st.md" "$RH_WHO" "1|open item||0" "2|settled item|A|0" "7|settled by a fire|$L_SK1|0" "3|held item|neither of these roads|1" "4|applied no-pick|$L_D4|1"
 git -C "$ST" add docs; git -C "$ST" commit -qm "intake: D3 and D4 reopened on no-pick" -m "Co-Authored-By: Claude"
 st_publish
-python3 "$T/st-doc.py" "$ST/docs/st.md" "$RH_WHO" "1|open item||0" "2|settled item|A|0" "3|held item|neither of these roads|1" "4|applied no-pick|$L_D4|1" "6|local item||0"
+python3 "$T/st-doc.py" "$ST/docs/st.md" "$RH_WHO" "1|open item||0" "2|settled item|A|0" "7|settled by a fire|$L_SK1|0" "3|held item|neither of these roads|1" "4|applied no-pick|$L_D4|1" "6|local item||0"
 python3 "$T/st-doc.py" "$ST/docs/new.md" "$RH_WHO" "1|new item||0" "2|second new item||0"
 git -C "$ST" add docs; git -C "$ST" commit -qm "local: D6 and a new doc, not published"
 # the store: dispatch-queue answers as a stand-in that checks the real verb's arguments (its parser: a verb, --repo and
@@ -7321,6 +7321,21 @@ print(" ".join("%s:%s%s" % (r["rel"].replace("docs/", ""), r["item"], "/u" if r.
 st() { env -u REGATTA_UNATTENDED -u CLAUDE_UNATTENDED -u AUTOFINISH_CALLER_UNATTENDED ASK_DISPATCH_QUEUE="$T/st-dq.py" \
          ST_DQ_STORE="$T/st-store.json" ST_DQ_CALLS="$T/st-dq.calls" "$B/ask" stored --repo "$ST" --branch $STB --worktree "$ST" "$@" 2> "$T/st.err"; }
 
+st_store "k1|docs/st.md|D1|$L_SK1" "k2|docs/st.md|D2|$L_SK2"
+out=$(st --keep); rc=$?
+check "$rc $(echo "$out" | tr '\n' ' ')$(st_keys)" "0 1 wait D1 docs/st.md k1 k2" "ask stored --keep: the same count and lines, no row dropped from the store"
+hasnt "$(cat "$T/st.err")" "dropped" "  …nor said to be"
+# a row an entry's first fire applied, read again by its second fire: that run holds it until its end (answer-road-redo S3)
+st_store "k1|docs/st.md|D1|$L_SK1" "k7|docs/st.md|D7|$L_SK1|taken=live-1" "k4|docs/st.md|D4|$L_D4|taken=live-1"
+out=$(st --entry live-1); rc=$?
+check "$rc $(echo "$out" | tr '\n' ' ')$(st_keys)" "0 1 wait D1 docs/st.md k1 k7@live-1 k4@live-1" "ask stored --entry: a row its own fire took and origin answers stays, and is no row that waits"
+hasnt "$(cat "$T/st.err")" "dropped" "  …nor said to be dropped"
+st_store "k1|docs/st.md|D1|$L_SK1" "k2|docs/st.md|D2|$L_SK2|taken=live-1"
+st --entry live-1 > /dev/null; check "$(st_keys)" "k1" "  one origin answers in other words is dropped"
+st_store "k1|docs/st.md|D1|$L_SK1" "k7|docs/st.md|D7|$L_SK1|taken=live-1" "k4|docs/st.md|D4|$L_D4|taken=live-1"
+st --entry live-2 > /dev/null; check "$(st_keys)" "k1" "  another entry's read drops it"
+st_store "k1|docs/st.md|D1|$L_SK1" "k7|docs/st.md|D7|$L_SK1|taken=live-1" "k4|docs/st.md|D4|$L_D4|taken=live-1"
+st --end --entry live-1 > /dev/null; check "$(st_keys)" "k1" "  and so does its own end"
 st_store "k1|docs/st.md|D1|$L_SK1" "k2|docs/st.md|D2|$L_SK2"
 out=$(st); rc=$?
 check "$rc $(echo "$out" | head -1) $(st_keys)" "0 1 k1" "ask stored: a row whose item origin answers (D2 settled) dropped from the store; the open one kept and counted"
@@ -7467,7 +7482,7 @@ out=$(ste --entry e-1); check "$(gh_count)" "1 1 an answer of $STB was never app
 st_store "k1|docs/st.md|D1|$L_SK1|taken=e-2"
 out=$(ste --entry e-1); check "$(gh_count)" "1 1 an answer of $STB was never applied — docs/st.md D1" "  a row another entry took: nothing from this end"
 # the worktree answers it (applied, its push behind): no notice, the row kept for origin to catch up
-python3 "$T/st-doc.py" "$ST/docs/st.md" "$RH_WHO" "1|open item|$L_SK1|0" "2|settled item|A|0" "3|held item|neither of these roads|1" "4|applied no-pick|$L_D4|1" "6|local item||0"
+python3 "$T/st-doc.py" "$ST/docs/st.md" "$RH_WHO" "1|open item|$L_SK1|0" "2|settled item|A|0" "7|settled by a fire|$L_SK1|0" "3|held item|neither of these roads|1" "4|applied no-pick|$L_D4|1" "6|local item||0"
 git -C "$ST" commit -qam "Answer: docs/st.md D1 relayed from sk-1"
 st_store "k1|docs/st.md|D1|$L_SK1|taken=e-3"
 out=$(ste --entry e-3); check "$? $(gh_count) $(st_keys)" "0 1 1 an answer of $STB was never applied — docs/st.md D1 k1@e-3" "  one the worktree answers and origin does not yet: no notice, the row kept"

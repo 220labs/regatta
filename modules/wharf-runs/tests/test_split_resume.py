@@ -105,6 +105,13 @@ class SplitResumeCases(SplitRoadCases):
         self.landed(s, 1)
         self.assertEqual((s["population"], s["road"]), ("split", "loop"), "no sample of the hash's")
 
+    def test_the_splits_design_pass_reads_the_answers_a_fire_applied(self):
+        self.cut_at("split")
+        note = "Answered on this branch since its last build commit: D1 of docs/x.md."
+        with patch.dict(os.environ, DISPATCH_ANSWERS_APPLIED=note):
+            self.landed(self.resume(), 1)
+        self.assertEqual([note + " No builder has read them" in p for p in self.prompts], [True], self.prompts)
+
     def test_s19_a_section_committed_by_a_cut_run_gets_its_pass_and_lands(self):
         self.committed()
         self.landed(self.resume(), 1)

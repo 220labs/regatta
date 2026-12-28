@@ -471,6 +471,8 @@ _REFUSED = tuple((re.compile(r"^(?:FAILED: )?refused for good, " + rx, re.M), di
      "read the branch first, it may hold a prepared build: a person restores its brief, then a put"),
     (r"principal tiers run Claude", "a principal tier's build never runs on a vendor", "a person's put",
      "a person's put with no vendor harness"),
+    (r"answers that wait for this branch could not be applied", "answers wait that its worktree or their own doc would not take",
+     "that fault mended on the host the line names", "a person mends what the line names, then a put"),
     (r"its entry is pinned \(", "its pin names a builder's row no Claude run starts on", "a person's put",
      "a person's put, with no pin to a builder's row")))
 # a Claude build's question that names no item (handover.reply_stop's words): no answer road can carry one

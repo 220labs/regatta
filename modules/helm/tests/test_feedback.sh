@@ -482,6 +482,27 @@ def apply(repo):
     return subprocess.run([sys.executable, "-B", str(b / "ask"), "apply"], cwd=repo, env=env, capture_output=True,
                           text=True, check=True, timeout=30).stdout
 
+# The launcher's apply (wharf-runs' answerapply.py, answer-road-redo S3) takes the owner's answers alone: a feedback row
+# beside one stays pending for the run, whose own apply commits it after the answer.
+launcher = b.parent.parent / "wharf-runs/bin/answerapply.py"
+if launcher.is_file():
+    repo = fresh("launcher")
+    (repo / "docs/fire.md").write_text("# Fire\n\n- **D1 — Which?**\n  - A — a\n  - B — b\n\n  Reversible: yes\n\n"
+                                       "  ➤ Recommended: A\n\n  ➤ Answer:\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "a doc for the launcher's case")
+    ask.add_pending(repo, "docs/fire.md", "D1", "Relayed from Sam (Sam, chat, 2026-11-27): B", "Sam")
+    ask.add_pending(repo, rel, "feedback", "Words.", "Sam", event="ev-beside", kind="feedback")
+    fired = subprocess.run([sys.executable, "-B", str(launcher), "--ask", str(b / "ask"), "--repo", str(repo), "--branch",
+                            branch, "--worktree", str(repo)], env=env, capture_output=True, text=True, timeout=60)
+    assert (fired.returncode, fired.stdout.splitlines()[-1:]) == (0, ["applied D1 docs/fire.md"]), fired
+    assert "Relayed" not in fired.stdout, fired.stdout
+    assert "(Sam, chat, 2026-11-27): B" in git(repo, "show", "HEAD:docs/fire.md")
+    assert "Board-Event:" not in git(repo, "log", "--format=%B")
+    apply(repo)
+    assert "Board-Event: ev-beside" in git(repo, "log", "-1", "--format=%B")
+    print("  ok   the launcher's apply takes an answer and leaves the feedback row beside it to the run's own apply")
+
 # a failed commit leaves the journal; the session then commits its own work
 repo = fresh("heal-moved")
 ask.add_pending(repo, rel, "feedback", "Words.", "Sam", event="ev-moved", kind="feedback")

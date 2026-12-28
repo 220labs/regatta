@@ -518,7 +518,7 @@ PY
 check "$(python3 "$T/poll.py" "$QB" "$T/repo")" "2 True True" "the 60 s poll's claim reuses a hold judged within AFTER_RECHECK; every other claim judges again"
 
 echo "the fired run: origin/main merged in first, a merge and never a rebase; a conflict is no start"
-eval "$(sed -n '/^after_merge() {/,/^}/p; /^merge_run_left() {/,/^}/p; /^merge_id() {/,/^}/p; /^lock_live() {/,/^}/p; /^unmerged_z() {/,/^}/p; /^unmerged_said() {/p; /^sm_left=/p; /^merge_conflict() {/,/^}/p; /^plan_work() {/,/^}/p; /^read_mode() {/,/^}/p' "$B/dispatch")"
+eval "$(sed -n '/^after_merge() {/,/^}/p; /^merge_run_left() {/,/^}/p; /^merge_id() {/,/^}/p; /^lock_live() {/,/^}/p; /^unmerged_z() {/,/^}/p; /^unmerged_said() {/p; /^sm_left=/p; /^lend_traps() {/,/^}/p; /^unlend_traps() /p; /^merge_conflict() {/,/^}/p; /^plan_work() {/,/^}/p; /^read_mode() {/,/^}/p' "$B/dispatch")"
 core="${core:-$(cd "$B/../../regatta/hooks" && pwd)}"; start_floor_gate() { :; }   # the floor's own cases: 3k, 3n and test_queue
 git -C "$T/repo" fetch -q origin
 git -C "$T/repo" worktree add -q "$T/wt" -b "$BR-next" origin/main 2>/dev/null
@@ -653,7 +653,7 @@ case "$(git -C "$T/repo" config --get merge.keel.driver)" in *"list-merge"*" kee
 check "$r" "set" "  in the clone's own config, which its worktrees share"
 
 echo "fire-merge-main: a run with no --after starts on current main; only a conflict no merge run settled stops it"
-eval "$(sed -n '/^fit_screen_name() {/,/^}/p; /^screen_guard() {/,/^}/p; /^base_merge() {/,/^}/p; /^base_unmerge() {/,/^}/p; /^base_took() /p; /^base_back() /p' "$B/dispatch")"
+eval "$(sed -n '/^fit_screen_name() {/,/^}/p; /^screen_guard() {/,/^}/p; /^screen_live() {/,/^}/p; /^base_merge() {/,/^}/p; /^base_unmerge() {/,/^}/p; /^base_took() /p; /^base_back() /p' "$B/dispatch")"
 git -C "$T/repo" fetch -q origin
 git -C "$T/repo" worktree add -q "$T/wtb" -b "$BR-base" origin/main 2>/dev/null
 (cd "$T/wtb" && echo b > f-base-own && git add -A && git commit -qm "Seed: base")
@@ -920,7 +920,11 @@ pre=$(sed -n 's/^pre=//p' "$T/out")
 ub() { python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import core_path; core_path.require(); import common; print(common.unpushed_beyond(sys.argv[2], sys.argv[3], "cc"))' "$B/../lib" "$T/wtc" "$1"; }
 check "$(ub HEAD)" "['CHANGELOG.md']" "  judged at HEAD, the merge reads as unpushed work (--cc)"
 check "$(ub "$pre")" "[]" "  judged at the tip before it, nothing: the inside-scope judgement passes"
-check "$(grep -c 'spawn_judge "\$wt" "\${bm_pre:-HEAD}"' "$B/dispatch")" "2" "  both fire-path judgements (dispatch's, run_vendor's) read that tip"
+check "$(grep -c 'spawn_judge "\$wt" "\${stored_pre:-\${bm_pre:-HEAD}}"' "$B/dispatch")" "2" "  both fire-path judgements (dispatch's, run_vendor's) read that tip"
+# an --after merge is judged at HEAD, whatever answers went in under it: a merge run may have typed its resolution
+judged() { ( eval "$(sed -n '/^after_judged() {/,/^}/p' "$B/dispatch")"; wt="$T/wtc"; bm_pre=""; stored_pre=answers; after_judged "$1"; echo "${stored_pre:-${bm_pre:-HEAD}}" ); }
+check "$(judged "$pre") $(judged "$(git -C "$T/wtc" rev-parse HEAD)")" "HEAD answers" "an --after merge that moved the tip: the spawn check reads HEAD; none made: the tip before the answers"
+check "$(grep -A2 -E '^ .*after_merge .*\|\| exit 1' "$B/dispatch" | grep -cE '^ +(\[ .* \|\| )?after_judged "\$mpre"$')" "2" "  asked after each of the two"
 # fix round 2: the switch's word survives the startup's own warnings, a live lock holds the tree, and the two
 # no-turn roads of the launch take the merge back
 printf 'laptop:x\n' > "$(cfg_own wharf-runs/run-cap)"

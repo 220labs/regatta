@@ -343,7 +343,7 @@ class LaunchTests(unittest.TestCase):
                           brief=root / "brief.md", env={}, sid="job",
                           record=root / "record", n=1, main="main", a=SimpleNamespace(cli="codex", origin=""),
                           at=root, name=".review-1", more={},
-                          rmodel="test", review_pid=None, role=role, review_thread=None, usage=None, remaining=None, brief_text="brief", grant={},
+                          rmodel="test", review_pid=None, role=role, review_thread=None, usage=None, remaining=None, told_intent=lambda: "brief", grant={},
                           v=SimpleNamespace(common=common, session_lineage=session_lineage), state={"conversation": "native-builder"})
                 result = eval(compile(ast.Expression(launch), "review-launch", "eval"), ns)
                 self.assertEqual(result["launcher"], "codex:native-builder")

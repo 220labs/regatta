@@ -3325,6 +3325,7 @@ def run(a):
     import handover
     import shipqueue
     landing = handover.landing_review(brief_text)
+    answers_note = os.environ.get("DISPATCH_ANSWERS_APPLIED", "").strip()
     if landing and a.cli != landing[0]:
         raise v.Refused("landing review brief asks for %s, not %s" % (landing[0], a.cli))
     # dispatch's own test on the Claude road: the check alone, the review left to /finish
@@ -3741,7 +3742,7 @@ def run(a):
                                     % (", ".join(sp["from"]) or "no step", sp["doc"]))
                 cost_phase = "review_fixes"
                 try:
-                    done = v.design_pass(wt, branch, sp, a.cli, identity_args, intent=brief_text,
+                    done = v.design_pass(wt, branch, sp, a.cli, identity_args, intent=told_intent(),
                                          intent_at=vendorreview.intent_source(wt, brief, state.get("preparation"),
                                                                               env.get("DISPATCH_BRIEF")),
                                          origin=a.origin, env=env, on_pid=design_pid, on_thread=design_thread, on_turn_end=turn_ended,
@@ -4311,6 +4312,14 @@ def run(a):
             ex.no_push = True
             raise ex
 
+        def told_intent():
+            """The brief as a review or a split's design pass reads it: where no build turn named the answers a fire just
+            applied (a landing review round, a split taken up), they stand in front, past any cut at the brief's end."""
+            if not answers_note or not (landing or standing):
+                return brief_text
+            return ("%s No builder has read them on this branch yet: an answered item that the code does not follow is a "
+                    "finding here, and a split's new step takes it up.\n\n%s" % (answers_note, brief_text))
+
         def build_turn(prompt):
             """One builder turn, continued once where it ended on its own work, and its typed result (pipeline S2):
             done is committed and pushed; blocked holds (Blocked); none after one nudge on the same conversation is
@@ -4605,6 +4614,8 @@ def run(a):
                     + v.common.HANDOVER_LINE)
 
         def fix_turn(text):
+            if landing and answers_note:
+                text += "\n\n" + answers_note
             v.fence(wt, a.cli, a.origin, text)
             # a landing round's first fix turn opens the conversation: no build prompt ever gave it the card
             card = "" if state["conversation"] else buildend.card(tool, buildend.result_path(wt), a.timeout, free=False)
@@ -4981,7 +4992,7 @@ def run(a):
             review_turns += 1
             return vendorreview.review(at, cli, record.parent / (record.stem + name), **dict(dict(
                 base="origin/" + main, origin=a.origin, model=rmodel, role=role, effort=role["effort"],
-                on_pid=review_pid, on_thread=review_thread, on_usage=usage, timeout=remaining, intent=brief_text, builder=a.cli,
+                on_pid=review_pid, on_thread=review_thread, on_usage=usage, timeout=remaining, intent=told_intent(), builder=a.cli,
                 launcher=v.session_lineage.launched_by(v.common, a.cli, state.get("conversation")) or None,
                 intent_at=vendorreview.intent_source(wt, brief, state.get("preparation"), env.get("DISPATCH_BRIEF")),
                 session=sid, principal=state.get("brief_class") == "principal-worker"), **more))
@@ -5311,6 +5322,8 @@ def run(a):
             task = ("Fix only the findings in the brief's Build fix round section, following the owner's Cap park answer. "
                     + park_order + "\n\nRead the brief at %s." % brief.relative_to(wt) if park_order else
                     "Build the task in the brief at %s." % brief.relative_to(wt))
+            # the owner's answers dispatch applied to the branch before this run, in the words a Claude run gets
+            task += (" " + answers_note).rstrip()
             prompt = ("%s\n\n"
                       "%s Read it, AGENTS.md and the trap files its Traps index names (`.claude/rules/traps-*.md`) for the paths you touch, "
                       "with your own tools before editing. Work only here on %s. You are unattended; "

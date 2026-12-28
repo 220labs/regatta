@@ -427,7 +427,6 @@ drop_lock() { :; }
 rm_job() { rm -f "$PROBE_ROOT/job.plist"; }
 landq_unclassed() { :; }
 qfc_build() { qfc_args=(--cls "$qcls" --code "$qcode"); }
-stored_vendor() { :; }
 vendor_model_default() { :; }
 run_vendor() { echo CLI_STARTED; exit 99; }
 '''
@@ -466,27 +465,6 @@ run_vendor() { echo CLI_STARTED; exit 99; }
                         self.assertEqual(calls[1][calls[1].index("--code") + 1], "arm-redrawn")
                     self.assertFalse((self.root / "reservation").exists())
                     self.assertFalse((self.root / "job.plist").exists())
-
-    def test_claimed_disabled_vendor_arm_with_answers_waiting_takes_the_claude_road(self):
-        # stored_vendor runs before the off arm's owed hand-back: answers waiting keep the fallback road, no re-draw
-        config, table, queue, setup, need, fire = self.dispatch_fire_fixture()
-        self.data["sites"]["vendor.build"]["shapes"]["codex"] = "off"
-        table.write_text(json.dumps(self.data))
-        (self.root / "calls").write_text("")
-        (self.root / "reservation").touch()
-        (self.root / "job.plist").touch()
-        answers = setup.replace("stored_vendor() { :; }",
-                                'stored_vendor() { vendor_cancelled=1; vendor_cancel_why="answers wait for this branch"; }')
-        env = dict(os.environ, REGATTA_CONFIG=str(config), here=str(v.HERE.parent),
-                   arm_word="gpt-big:3:2099-01-01:0", PROBE_ROOT=str(self.root), Q=str(queue),
-                   DISPATCH_LABEL="fixture", QUEUE_REFUSE="0", BRIEF_SIZE="")
-        script = answers + need + '\ntrap cleanup EXIT\n' + fire + '\necho CLAUDE_GATE_PASSED\nexit 98\n'
-        run = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60)
-        self.assertEqual(run.returncode, 99, run.stdout + run.stderr)
-        self.assertIn("CLI_STARTED", run.stdout)
-        calls = [json.loads(x)[0] for x in (self.root / "calls").read_text().splitlines()]
-        self.assertNotIn("vendor-fallback", calls, "no owed hand-back while answers wait")
-        self.assertNotIn("redraw", calls)
 
     def test_one_shot_disabled_after_early_check_refuses_and_cleans_up(self):
         config, table, queue, setup, need, fire = self.dispatch_fire_fixture()

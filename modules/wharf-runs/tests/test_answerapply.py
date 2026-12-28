@@ -819,6 +819,7 @@ sys.exit(124)
         # Origin and wt both advance to c1 ONLY — unemitted D2 commit was never pushed, and D2 stays pending.
         self.assertEqual(self.git(origin, "rev-parse", "refs/heads/" + BRANCH), c1)
         self.assertEqual(self.git(wt, "rev-parse", "HEAD"), c1)
+        self.assertEqual([ln for ln in res.stdout.splitlines() if ln.startswith("tip ")], ["tip " + c1], "what the caller judges HEAD by")
         self.assertEqual([r["item"] for r in self.read_wt_pending(wt)], ["D2"])
 
     def test_sigterm_kills_detached_child_and_removes_tmp_worktree(self):
@@ -2529,7 +2530,8 @@ class LandingReviewRecordTests(Case):
         res = self.run_apply(repo, wt)
         self.assertEqual(res.returncode, 0, (res.stdout, res.stderr))
         lines = res.stdout.splitlines()
-        self.assertEqual([ln for ln in lines if not ln.startswith("== ")], ["applied D1 " + DOC])
+        self.assertEqual([ln for ln in lines if not ln.startswith("== ")],
+                         ["tip " + self.git(wt, "rev-parse", "HEAD"), "holds D1 " + DOC, "applied D1 " + DOC])
 
     def test_refused_push_says_gits_reason(self):
         repo, wt, _ = self.make_repo("reason", d_item("D1"))
@@ -2542,6 +2544,8 @@ class LandingReviewRecordTests(Case):
         self.assertEqual(res.returncode, 4, (res.stdout, res.stderr))
         self.assertIn("rejected", res.stdout)
         self.assertNotIn("hint:", res.stdout)
+        self.assertEqual([ln for ln in res.stdout.splitlines() if ln.startswith(("holds ", "applied "))], ["holds D1 " + DOC],
+                         "what the commit holds, never as applied")
         self.assertIn("rejected", res.stderr)
 
     def test_push_hooks_echoing_answer_never_reach_stdout(self):
@@ -3795,6 +3799,54 @@ class KeptAndSaid(Case):
                 res = self.run_apply_patched(repo, wt, hup % was)
                 self.assertEqual(res.returncode, want, (res.stdout, res.stderr))
                 self.assertEqual(len(self.git(repo, "worktree", "list").splitlines()), 2)
+
+
+class Tail(Case):
+    """answer-road-redo S3: the answers no run has worked past, read from the branch alone."""
+
+    def tail(self, wt):
+        res = subprocess.run([sys.executable, "-B", str(TOOL), "tail", str(wt)], capture_output=True, text=True,
+                             stdin=subprocess.DEVNULL, env=self.env(), timeout=60)
+        return res.returncode, res.stdout.splitlines()
+
+    def commit(self, wt, msg):
+        self.git(wt, "commit", "-q", "--allow-empty", "-m", msg)
+
+    def test_an_applied_answer_is_named_until_a_run_commits_past_it(self):
+        repo, wt, _ = self.make_repo("tail", d_item("D1"), d_item("D2"))
+        self.assertEqual(self.tail(wt), (0, []))
+        self.set_store([{"k": "k1", "t": 1000, "rel": DOC, "item": "D1", "line": OWN + "A", "from": "Sam"},
+                        {"k": "k2", "t": 1001, "rel": DOC, "item": "D2", "line": OWN + "B", "from": "Sam"}])
+        self.assertEqual(self.run_apply(repo, wt).returncode, 0)
+        both = ["applied D1 " + DOC, "applied D2 " + DOC]
+        self.assertEqual(self.tail(wt), (0, both))
+        self.commit(wt, "Feedback: a page's\n\nBoard-Event: e1")
+        self.git(repo, "commit", "-q", "--allow-empty", "-m", "main moves")
+        self.git(wt, "merge", "-q", "--no-ff", "-m", "Merge main", "main")
+        self.assertEqual(self.tail(wt), (0, both), "a fire's merge of main and the same apply's feedback are passed over")
+        self.commit(wt, "Build: a run's own work")
+        self.assertEqual(self.tail(wt), (0, []))
+        self.commit(wt, "Answer: again\n\nAsk-Answered: %s#D2" % DOC)
+        self.assertEqual(self.tail(wt), (0, ["applied D2 " + DOC]))
+
+    def test_a_lock_a_killed_git_left_is_named_and_refused_and_a_young_one_is_busy(self):
+        repo, wt, _ = self.make_repo("lock-age", d_item("D1"))
+        lock = Path(self.git(wt, "rev-parse", "--absolute-git-dir")) / "index.lock"
+        lock.write_text("")
+        for age, code, word in ((60, 5, "has git moving the tree (index.lock held)"), (7200, 1, "an index.lock over 60 min old holds the tree")):
+            os.utime(lock, (time.time() - age,) * 2)
+            res = self.run_apply(repo, wt)
+            self.assertEqual(res.returncode, code, (res.stdout, res.stderr))
+            self.assertIn(word, res.stdout)
+        self.assertIn(str(lock), res.stdout)
+        self.assertTrue(lock.exists(), "a person's to remove")
+
+    def test_a_trailer_that_names_no_item_ends_the_walk_and_no_repo_is_a_4(self):
+        _, wt, _ = self.make_repo("tail-odd", d_item("D1"))
+        self.commit(wt, "Answer: x\n\nAsk-Answered: %s#D1" % DOC)
+        self.commit(wt, "Odd\n\nAsk-Answered: D1")
+        self.assertEqual(self.tail(wt), (0, []))
+        self.assertEqual(self.tail(self.t / "nowhere"), (4, []))
 
 
 if __name__ == "__main__":

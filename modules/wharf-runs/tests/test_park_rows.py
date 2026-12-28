@@ -283,6 +283,8 @@ for why, name, kind, actor, cause in (
 ok(read(settled(running(), "failed", "job", "refused-for-good", "no"))["cause"] == "it cannot run as put", "  a plain refusal keeps its row's words")
 for why, cause, move in (
         (PINNED + "the odds dropped its arm", "its pin", "no pin"),
+        ("FAILED: refused for good, answers that wait for this branch could not be applied on buildbox: /w has uncommitted changes: "
+         "refusing apply (docs/x.md D1); not running", "would not take", "mends what the line names"),
         ("FAILED: refused for good, its brief docs/handoff/x.md is not valid UTF-8; not running", "brief does not read", "fixed and committed"),
         ("FAILED: refused for good, docs/handoff/x.md is not valid UTF-8, so whether it is a vendor landing review round cannot be "
          "told and no Claude run takes it; commit it as UTF-8, then dispatch again", "brief does not read", "fixed and committed"),

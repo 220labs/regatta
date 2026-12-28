@@ -507,6 +507,18 @@ run("answers", "took", "--repo", R, "--branch", BR, "--entry", "live-1", "--key"
 rc, out, err = resume()
 check((rc, json.loads(out)["result"], cur()["id"], cur()["state"]), (0, "in hand", "live-1", "running"),
       "every row taken by the live entry: in hand, exit 0, nothing queued")
+run("answers", "took", "--repo", R, "--branch", BR, "--entry", "other-9", "--left")
+check("left" in rows_of()[1][0]["taken"], False, "  took --left by another entry: the mark stands as it was")
+run("answers", "took", "--repo", R, "--branch", BR, "--entry", "live-1", "--left", "--applied", "%s %s" % (row()["item"], row()["rel"]))
+check("left" in rows_of()[1][0]["taken"], False, "  nor on a row its fire did apply")
+rc, out, err = run("answers", "took", "--repo", R, "--branch", BR, "--entry", "live-1", "--left")
+check((rc, rows_of()[1][0]["taken"]["entry"], rows_of()[1][0]["taken"].get("left")), (0, "live-1", True), "  its own: marked left, the entry kept for its end's notice")
+rc, out, err = resume()
+check((rc, json.loads(out)["result"], cur()["state"]), (0, "queued", "queued"), "  a row its fire went on without is not in hand: the copy queued behind")
+reset()
+put(live)
+add([row()])
+run("answers", "took", "--repo", R, "--branch", BR, "--entry", "live-1", "--key", rows_of()[1][0]["k"])
 add([row("D2")])
 rc, out, err = resume()
 check((rc, json.loads(out)["result"], cur()["state"]), (0, "queued", "queued"), "  one row not taken: the copy queued behind")
@@ -695,7 +707,7 @@ put(entry(**vend))
 resume()
 e = cur()
 check((e["args"][:8], e["needs"], e["arm_need"], e["env"]["DISPATCH_ARM"]), (vend["args"], ["codex"], "codex", "gpt-big:3:2026-11-23:0"),
-      "an open-road resume of a vendor entry keeps every vendor field (call 1 turns it at its fire, S7)")
+      "an open-road resume of a vendor entry keeps every vendor field (its fire applies the answer and builds: answer-road-redo S3)")
 # a Claude entry keeps its model, effort and arm word on the guarded road (G2)
 for label, kw in (("a sonnet-high arm", dict(env={"DISPATCH_ARM": "sonnet-high:1:2026-11-23:0"}, args=["--model", "claude-sonnet-5-5", "--effort", "high"])),
                   ("a typed --model claude-sonnet-5-5", dict(args=["--model", "claude-sonnet-5-5"])),

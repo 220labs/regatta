@@ -4410,8 +4410,8 @@ def feedback_dropped(top, r, why, name=FEEDBACK_DROPPED):
 # ---- ask-resume-road S7: the answer store at a fire (`ask stored`) and the no-home road's row (`ask pend`) -------------
 # The store is dispatch-queue's (`answers get|drop|took`, S2); only helm reads a D-list, so the rows' verdicts are made
 # here. Three calls from dispatch's fire path (docs/ask-resume-road-2026-11-06.md, "The fire path"): call 1 counts the
-# rows that would apply in the worktree (a vendor arm meeting one is cancelled, the one fire rule "stored answers → the
-# Claude road"), call 2 writes them as the worktree's pending rows and marks them taken, call 3 at the run's end drops
+# rows that would apply in the worktree, call 2 (wharf-runs' answerapply.py, for a vendor's build as for Claude's) writes
+# them as pending rows of a worktree it throws away and marks them taken, call 3 at the run's end drops
 # what origin answers and files one notice for a taken row nothing applied.
 ANSWER_LINE_MAX = 3800       # dispatch-queue's ANSWER_LINE_MAX: an answer row's line at most
 ITEM_ID_RE = re.compile(r"D\d{1,4}")   # dispatch-queue's ITEM_RE
@@ -4668,6 +4668,12 @@ def origin_verdict(top, branch, r, cache, git_cache):
     return None
 
 
+def origin_has_line(top, branch, r, cache):
+    """Whether the Answer origin's branch holds for row R's item is R's own line."""
+    got = stored_doc(top, "refs/remotes/origin/%s" % branch, r["rel"], cache)
+    return bool(got) and r["item"] in got[1] and answer_is(got[1][r["item"]], r["line"])
+
+
 def reversible_no_drop(it, r):
     """Whether `ask apply` drops row R on item IT as a `Reversible: no` item's answer not the owner's (relay-letter): one
     test for apply, call 1's would_apply and the store's origin_verdict, so a row apply drops is never counted, written
@@ -4745,8 +4751,8 @@ def never_applied(branch, r, entry):
 
 
 def stored_print(rows):
-    """The count of ROWS (one per doc, item and line), then a `wait D<n> <rel>` line for each: dispatch's calls read
-    the count, and call 2 builds one prompt line per row from the rest, never a line's text."""
+    """The count of ROWS (one per doc, item and line), then a `wait D<n> <rel>` line for each: dispatch reads
+    the count and names the waiting items from the rest, which never holds an answer's text."""
     seen = {}
     for r in rows:
         seen.setdefault((r["rel"], r["item"], r["line"]), r)
@@ -4756,7 +4762,7 @@ def stored_print(rows):
 
 
 def cmd_stored(a):
-    """`ask stored --repo R --branch B --worktree WT [--write | --end] [--entry ID]`: the answer store at a fire
+    """`ask stored --repo R --branch B --worktree WT [--write | --end | --keep] [--entry ID]`: the answer store at a fire
     (ask-resume-road S7). Reads `answers get`, drops each row origin's branch answers (origin_verdict, each with a line;
     one whose doc or item origin lacks is kept), and prints first the count of rows that would apply in WT (call 1's
     test, the store's rows and WT's own pending rows alike), then a `wait D<n> <rel>` line per item they answer. --write: each store row that would apply written as WT's
@@ -4766,7 +4772,8 @@ def cmd_stored(a):
     unsaid, so apply drops it as superseded and its key leaves the store: left there, it would go in over the newer row
     at a later fire. --end: origin's
     branch fetched first when a row waits, the drops, then with --entry one notice per row that entry took and neither origin nor WT
-    answers (never applied). Exit 0, or 4 when the store did not read: the count is then WT's own pending rows'."""
+    answers (never applied). --keep: the count and the lines alone, nothing dropped from the store or pruned here: a fire's second
+    read, whose run holds the rows it applied until its end. Exit 0, or 4 when the store did not read: the count is then WT's own pending rows'."""
     try:
         top = Path(git(Path(a.worktree), "rev-parse", "--show-toplevel"))
     except (SystemExit, OSError) as e:
@@ -4796,10 +4803,12 @@ def cmd_stored(a):
         stored_print([r for r in wrows if id(r) not in lost and would_apply(top, r, cache, git_cache)])
         return 4
     rows = [r for r in rows if isinstance(r, dict) and not answer_row_problem(r) and isinstance(r.get("k"), str)]
-    drop, kept = stored_origin_drops(top, a.branch, rows, cache, git_cache)
+    keep = getattr(a, "keep", False)
+    drop, kept, mine = stored_origin_drops(top, a.branch, rows, cache, git_cache, said=not keep, entry="" if a.end else a.entry)
     # a copy an earlier fire wrote here (a refusal after call 2) answers to the store: once the store no longer holds its
     # key, or drops it now, the copy goes too — kept, it would release a no-pick another host applied (round 3)
-    stored_prune(top, {r["k"] for r in rows if r["k"] not in drop})
+    if not keep:
+        stored_prune(top, {r["k"] for r in rows if r["k"] not in drop + mine})
     wrows = worktree_rows(top)
     # apply reads the worktree's own rows, then the ones a write appends: a row outranked there by one whose line is the
     # worktree's Answer (a no-pick committed, not yet on origin) lost to it already — never written, counted or noticed,
@@ -4820,7 +4829,7 @@ def cmd_stored(a):
             held.append(r["k"])
         elif would_apply(top, r, cache, git_cache):
             write.append(r)
-    if drop or held:
+    if (drop or held) and not keep:
         stored_verb_said("drop", a, key_args(drop + held), "the drop did not land", "the next read drops them")
     stored_print(write + own)
     if a.write:
@@ -4948,28 +4957,35 @@ def stored_fetch(top, a):
     return fetched
 
 
-def stored_origin_drops(top, branch, rows, cache, git_cache):
-    """(keys to drop, rows kept) of the store's ROWS by origin's branch: origin_verdict's drops, each said, and (49)'s
+def stored_origin_drops(top, branch, rows, cache, git_cache, said=True, entry=""):
+    """(keys to drop, rows kept, ENTRY's own keys) of the store's ROWS by origin's branch: origin_verdict's drops, each said, and (49)'s
     drop taking the rows it outranks with it — they lost to it in the apply that wrote that Answer, and kept they would
     be written at the next fire and release the owner's newer no-pick, after a false "never applied" notice (the
-    landing's review, rounds 1 and 2)."""
-    drop, kept, holds = [], [], set()
+    landing's review, rounds 1 and 2). SAID false (--keep): judged alike, nothing said, since nothing is dropped.
+    A row origin answers that ENTRY's own earlier fire took stays in the store until its run's end (--end), as that run
+    holds it: dropped, a late resume put for it would start a spare build. It is no row that waits."""
+    drop, kept, mine, holds = [], [], [], set()
     for r in rows:
         why = origin_verdict(top, branch, r, cache, git_cache)
-        if why:
-            print("%s %s: %s — dropped from the store" % (r["rel"], r["item"], why), file=sys.stderr)
+        took = r.get("taken") if isinstance(r.get("taken"), dict) else {}
+        if why == ORIGIN_HOLDS:
+            holds.add(id(r))
+        if why and entry and took.get("entry") == entry and not took.get("left") and origin_has_line(top, branch, r, cache):
+            mine.append(r["k"])
+        elif why:
+            if said:
+                print("%s %s: %s — dropped from the store" % (r["rel"], r["item"], why), file=sys.stderr)
             drop.append(r["k"])
-            if why == ORIGIN_HOLDS:
-                holds.add(id(r))
         else:
             kept.append(r)
     old = superseded(rows, lambda r: id(r) in holds)
     for r in kept:
         if id(r) in old:
-            print("%s %s: superseded by the newer answer origin holds — dropped from the store" % (r["rel"], r["item"]),
-                  file=sys.stderr)
+            if said:
+                print("%s %s: superseded by the newer answer origin holds — dropped from the store" % (r["rel"], r["item"]),
+                      file=sys.stderr)
             drop.append(r["k"])
-    return drop, [r for r in kept if id(r) not in old]
+    return drop, [r for r in kept if id(r) not in old], mine
 
 
 def stored_verb_said(verb, a, extra, what, then):
@@ -8944,6 +8960,7 @@ def main(argv=None):
     s = sp.add_parser("stored"); s.add_argument("--repo", required=True); s.add_argument("--branch", required=True)
     s.add_argument("--worktree", required=True); s.add_argument("--entry")
     g = s.add_mutually_exclusive_group(); g.add_argument("--write", action="store_true"); g.add_argument("--end", action="store_true")
+    g.add_argument("--keep", action="store_true", help="read alone: drop nothing from the store")
     s.add_argument("--outranked", action="store_true", help="with --write: hand apply the rows a newer one beats, so their keys drop")
     s = sp.add_parser("queue"); s.add_argument("--session"); s.add_argument("--clear", action="store_true")
     s = sp.add_parser("backends"); s.add_argument("--set")

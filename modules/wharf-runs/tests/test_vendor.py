@@ -7501,6 +7501,17 @@ sys.exit(m.main())
         self.assertNotEqual(self.state().get("outcome"), "clean", self.state())
         return cmd("git", "-C", self.wt, "log", "--format=%B", "refs/build-review/" + branch).stdout
 
+    def test_a_landing_review_reads_the_answers_no_build_turn_was_told_of(self):
+        seen = []
+        def look(*a, **k):
+            seen.append(k["intent"])
+            raise v.Refused("the fixture's own stop")
+        note = "Answered on this branch since its last build commit: D1 of docs/x.md."
+        with patch.dict(os.environ, DISPATCH_ANSWERS_APPLIED=note):
+            self.landing_round_ending("told", look)
+        self.assertTrue(seen[0].startswith(note + " No builder has read them"), seen)
+        self.assertTrue(seen[0].endswith("Review whole diff.\n"), seen)
+
     def test_landing_review_refused_before_any_reviewer_writes_no_landing_held(self):
         # the second fix review, item 5: review() refusing before any vendor process started (review-gate's plan, an
         # unknown reviewer, a reviewer's pre-flight) is no read of the code, so its end writes no landing-held mark,
@@ -8308,6 +8319,35 @@ sys.exit(m.main())
         r = self.launch(NO_COMMIT="1", BUILD_ANSWER="I could not do this: data/input.csv is missing.")
         self.assert_no_commit_hold(r, self.state())
         self.assertFalse(hand.no_commit_landing(self.state()))
+
+    def test_an_answer_in_the_brief_makes_no_build_an_earlier_steps(self):
+        # answer-road-redo S3: the fire commits the owner's answer into the brief itself, the question before or after the build
+        import vendorhandover as hand
+        rel = str(self.brief.relative_to(self.wt))
+        ask = ("\n## Open\n\n- **D1 — Keep the cache?** One of two.\n  - A — keep\n  - B — drop\n\n  Reversible: yes\n"
+               "  ➤ Recommended: A\n  ➤ Answer:\n")
+        def commit(message):
+            self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qam", message).returncode, 0)
+        def answer(why):
+            self.brief.write_text(self.brief.read_text().replace("➤ Answer:", "➤ Answer: Relayed from sk-1 (skipper, 2026-12-27): A"))
+            commit("Answer: D1\n\nAsk-Answered: %s#D1" % rel)
+            self.assertIs(hand.built_by_branch(self.wt, "origin/main", rel), True, why)
+        self.small_seed()
+        start = v.git(self.wt, "rev-parse", "HEAD")
+        plain = self.brief.read_text()
+        self.brief.write_text(plain + ask); commit("the brief asks")
+        (self.wt / "f.py").write_text("built\n"); commit("build")
+        answer("asked, built, answered")
+        self.assertEqual(cmd("git", "-C", self.wt, "reset", "-q", "--hard", start).returncode, 0)
+        (self.wt / "f.py").write_text("built\n"); commit("build")
+        self.brief.write_text(plain + ask); commit("the build asks")
+        self.assertIs(hand.built_by_branch(self.wt, "origin/main", rel), False, "a question still open")
+        answer("built, asked, answered")
+        self.brief.write_text("Step two: build g.py.\n" + ask); commit("the next brief")
+        self.assertIs(hand.built_by_branch(self.wt, "origin/main", rel), False)
+        self.brief.write_text(self.brief.read_text().replace("➤ Answer:", "➤ Answer: Relayed from sk-1 (skipper, 2026-12-27): A"))
+        commit("Answer: D1\n\nAsk-Answered: %s#D1" % rel)
+        self.assertIs(hand.built_by_branch(self.wt, "origin/main", rel), False, "a later step's brief, answered")
 
     def _advance_and_merge_main(self, name="main-move.txt", text="moved\n"):
         """Commit NAME onto main, push to origin, fetch, and merge origin/main into self.wt."""
@@ -15432,8 +15472,8 @@ First step description.
                     out.append(e)
         return out
 
-    def s7_vendor_fire(self, rel="docs/x.md", pin=False, ledger=None, **fire):
-        """ask-resume-road S7's call 1 on a builder row: a claimed codex build of a branch whose doc holds an open D1,
+    def s7_vendor_fire(self, rel="docs/x.md", pin=False, ledger=None, harness="codex", between=None, **fire):
+        """answer-road-redo S3 on a builder row: a claimed codex build of a branch whose doc holds an open D1,
         an answer for REL's D1 in the store, the claimed job fired as launchd would. (text, entries, store rows)."""
         import plistlib
         (self.wt / "docs/x.md").write_text("# x (design, 2026-11-24)\n\n- **D1 — which road**\n  - A — one\n  - B — two\n\n"
@@ -15465,7 +15505,7 @@ First step description.
                 self.assertEqual(put.returncode, 0, put.stdout + put.stderr)
         la = Path(os.environ["HOME"]) / ".local/state/wharf-runs/jobs"
         try:
-            r = cmd(B / "dispatch", "claude/laptop/build", "--repo", self.repo, "--harness", "codex", env=env, timeout=120)
+            r = cmd(B / "dispatch", "claude/laptop/build", "--repo", self.repo, "--harness", harness, env=env, timeout=120)
             if ledger is not None:
                 queued = self.queued_entries(qhome)
                 self.assertEqual(len(queued), 1, r.stdout + r.stderr)
@@ -15487,6 +15527,8 @@ First step description.
             jenv = dict(env); jenv.update(job.get("EnvironmentVariables") or {})
             jenv.update(DISPATCH_LAUNCHCTL=env["DISPATCH_LAUNCHCTL"], **fire)
             argv = [str(B / "dispatch") if x.endswith("/bin/dispatch") else x for x in job["ProgramArguments"]]
+            if between is not None:   # what comes after the claim and before its fire
+                between()
             r = cmd(*argv, env=jenv, timeout=300)
             self.fired_log = jlog = Path(jenv.get("DISPATCH_LOG") or self.log)
             text = r.stdout + r.stderr + (jlog.read_text() if jlog.exists() else "")
@@ -15509,54 +15551,142 @@ First step description.
         self.assertIn("is not this job's claim after its wait (it is queued); not running", text)
         self.assertEqual(self.last_receipt(self.fired_log), ("failed", "refused", "claim-moved"), text)
 
-    def test_s7_claimed_vendor_fire_with_an_answer_waiting_is_handed_back_to_claude(self):
-        text, entries, rows = self.s7_vendor_fire()
-        self.assertIn("answers wait for this branch (docs/x.md D1): the vendor arm is cancelled, a Claude run applies them", text)
-        self.assertEqual([e["state"] for e in entries], ["queued"], text)
-        self.assertNotIn("--harness", entries[0]["args"], text)   # vendor-fallback: on the Claude road, for any host with Claude
-        self.assertNotIn("codex", entries[0].get("needs") or [], text)
-        self.assertIn("answers wait for this branch, which a Claude run applies", entries[0].get("vendor_fallback_why") or text)
-        self.assertFalse(self.audit.exists(), "no vendor turn")
-        self.assertFalse(self.pending_here(), "nothing written into a worktree whose host hands the entry back")
-        self.assertEqual([r["item"] for r in rows], ["D1"])
-        self.assertFalse(any(r.get("taken") for r in rows))
+    NOTE = "Answered on this branch since its last build commit: D1 of docs/x.md."
 
-    def test_s7_typed_pin_on_a_builder_row_with_an_answer_waiting_fails_with_its_card(self):
-        # A ledger refusal parks; the legacy case below removes. A sampler turning the ledger on mid-case
-        # caused the old intermittent leftover, so test_vendor.sh disables sampling and each case selects its mode.
-        text, entries, rows = self.s7_vendor_fire(pin=True, ledger=True)
-        self.assertIn("FAILED: refused for good, answers wait for this branch (docs/x.md D1), which a Claude run applies, and its "
-                      "entry is pinned (typed) to laptop, a builder row no Claude run starts on", text)
-        self.assertEqual(len(entries), 1, text)   # the ledger retains the refused job for a person
-        self.assertEqual(entries[0]["state"], "parked", text)
-        self.assertEqual(entries[0]["park"]["cls"], "job", text)
-        self.assertEqual(entries[0]["park"]["code"], "refused-for-good", text)
-        self.assertIsNone(entries[0]["park"]["wake"], text)
-        self.assertEqual(entries[0]["history"][-1]["outcome"], "failed", text)
+    def doc_on_origin(self):
+        url = v.git(self.wt, "config", "--get", "remote.origin.url")
+        return cmd("git", "--git-dir", url, "show", "refs/heads/claude/laptop/build:docs/x.md").stdout
+
+    def test_a_claimed_codex_fire_applies_the_waiting_answer_and_builds(self):
+        text, entries, rows = self.s7_vendor_fire()
+        self.assertIn("answers applied for this branch", text)
+        self.assertNotIn("the s7 answer", text, "the owner's words stay out of the run's log")
+        self.assertNotIn("vendor arm is cancelled", text)
+        self.assertTrue(self.audit.exists(), text)   # the vendor build ran
+        self.assertIn(self.NOTE, self.calls()[0]["prompt"])
+        self.assertNotIn("the s7 answer", self.calls()[0]["prompt"])
+        self.assertIn("the s7 answer", self.doc_on_origin())
+        plain = self.root / "a-plain-file"
+        plain.write_text("")
+        self.assertEqual((self.wt / "docs/x.md").stat().st_mode, plain.stat().st_mode, "git wrote the doc under the caller's umask")
+        said = Path(v.git(self.wt, "rev-parse", "--absolute-git-dir")) / "claude/answers-fire.err"
+        self.assertEqual(said.stat().st_mode & 0o777, 0o600, "what may hold the answer's words is this login's alone")
+        self.assertFalse(self.pending_here(), "no row left for the run to apply itself")
+        self.assertEqual(rows, [], "and none in the store")
+        self.assertFalse(any("vendor-fallback" in str(e.get("vendor_fallback_why") or "") for e in entries), entries)
+
+    def pinned_with_an_answer(self, ledger):
+        text, _entries, rows = self.s7_vendor_fire(pin=True, ledger=ledger)
+        self.assertNotIn("refused for good", text)
+        self.assertTrue(self.audit.exists(), text)
+        self.assertEqual(rows, [], text)
+
+    def test_a_typed_pin_on_a_builder_row_with_an_answer_waiting_builds(self):
+        self.pinned_with_an_answer(True)
+
+    def test_a_typed_pin_with_an_answer_waiting_builds_on_the_legacy_queue(self):
+        self.pinned_with_an_answer(False)
+
+    def test_a_dirty_worktree_refuses_the_waiting_answer_once(self):
+        text, entries, rows = self.s7_vendor_fire(ledger=True, between=lambda: (self.wt / "half.txt").write_text("half a turn\n"))
+        self.assertIn("FAILED: refused for good, answers that wait for this branch could not be applied on laptop: ", text)
+        self.assertIn("has uncommitted changes: refusing apply (docs/x.md D1); not running", text)
+        self.assertEqual([(e["state"], e["park"]["cls"], e["park"]["code"], e["park"]["wake"]) for e in entries],
+                         [("parked", "job", "refused-for-good", None)], text)
+        self.assertEqual((self.wt / "half.txt").read_text(), "half a turn\n", "the work in the tree is untouched")
         self.assertFalse(self.audit.exists())
         self.assertEqual([r["item"] for r in rows], ["D1"], "the answer still stored for the branch's next fire")
 
-    def test_s7_typed_pin_with_an_answer_waiting_on_the_legacy_queue(self):
-        text, entries, rows = self.s7_vendor_fire(pin=True, ledger=False)
-        self.assertIn("FAILED: refused for good, answers wait for this branch", text)
-        self.assertEqual(entries, [], text)
-        self.assertIn("card queue-failed:", text)
-        self.assertFalse(self.audit.exists())
+    def test_a_held_worktree_skips_the_apply(self):
+        def take():
+            v.common.write_owner(Path(v.git(self.wt, "rev-parse", "--absolute-git-dir")) / "claude", "other-session",
+                                 "claude/laptop/build")
+        text, _entries, rows = self.s7_vendor_fire(between=take)
+        self.assertIn("is held (other-session): skipping apply", text)
+        self.assertIn("the run goes on: the answers not applied (docs/x.md D1) wait in the store for the branch's next fire", text)
+        self.assertNotIn("the s7 answer", self.doc_on_origin())
         self.assertEqual([r["item"] for r in rows], ["D1"])
+
+    def open_cap_park(self):
+        self.brief.write_text("Tier: sr-worker\n\n- **D1 — Cap park: build's review stopped at its cap.**\n"
+                              "  - A — Continue.\n  - ➤ Answer:\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qam", "park").returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "push", "-q", "origin", "HEAD:refs/heads/claude/laptop/build").returncode, 0)
+
+    def unapplied_with_a_question(self, rel, said="the answer store did not answer (timeout)", rc=4):
+        # an apply that ends as `may pass next time` (its budget spent) while the brief holds an open Cap park question
+        slow = self.root / "slow-apply"
+        shutil.copytree(B.parents[1], slow, symlinks=True, ignore=shutil.ignore_patterns("__pycache__", "node_modules"))
+        (slow / "wharf-runs/bin/answerapply.py").write_text(
+            "import sys\nif sys.argv[1] == 'tail':\n    sys.exit(0)\nprint(%r)\nsys.exit(%d)\n" % ("== " + said, rc))
+        old = globals()["B"]
+        globals()["B"] = slow / "wharf-runs/bin"
+        try:
+            return self.s7_vendor_fire(rel=rel, ledger=True, between=self.open_cap_park)
+        finally:
+            globals()["B"] = old
+
+    def test_an_answer_not_applied_yet_never_parks_on_the_question_it_settles(self):
+        text, entries, rows = self.unapplied_with_a_question(str(self.brief.relative_to(self.wt)))
+        self.assertIn("this branch's answers wait in the store, and one of them settles the question its vendor waits on", text)
+        self.assertNotIn("parking on the owner's ask", text)
+        self.assertEqual([(e["state"], e["history"][-1]["code"]) for e in entries], [("queued", "apply-retry")], text)
+        self.assertEqual([r["item"] for r in rows], ["D1"])
+        self.assertFalse(self.audit.exists(), "no vendor turn")
+
+    def after_a_part_of_the_answers(self, said):
+        text, entries, _rows = self.unapplied_with_a_question(str(self.brief.relative_to(self.wt)), said, 0)
+        self.assertIn("one of them settles the question its vendor waits on", text)
+        self.assertEqual([(e["state"], e["history"][-1]["code"]) for e in entries], [("queued", "apply-retry")], text)
+
+    def test_nor_where_the_apply_was_cut_after_another_answer_went_in(self):
+        self.after_a_part_of_the_answers("ask apply did not finish cleanly (exit 124): other answers may still wait")
+
+    def test_nor_where_its_row_was_refused_beside_one_that_went_in(self):
+        self.after_a_part_of_the_answers("kept D1 docs/x.md (will_recur): the write or its commit failed; the reason is on stderr")
+
+    def test_the_row_to_mend_is_named_whatever_line_came_last(self):
+        text, entries, _rows = self.unapplied_with_a_question(
+            "docs/x.md", "kept D1 docs/x.md (will_recur): the doc does not read\n== dropped D2 docs/p.md: superseded", 1)
+        self.assertRegex(text, r"could not be applied on \S+: kept D1 docs/x\.md \(will_recur\): the doc does not read; ")
+        self.assertEqual([(e["state"], e["park"]["code"]) for e in entries], [("parked", "refused-for-good")], text)
+
+    def test_a_later_fault_of_the_tree_is_named_beside_the_row_to_mend(self):
+        text, _entries, _rows = self.unapplied_with_a_question(
+            "docs/x.md", "kept D2 docs/i.md (will_recur): the doc is not committed on this branch\n"
+            "== answers for docs/x.md D1 were not applied locally (worktree is dirty): worktree untouched", 1)
+        self.assertRegex(text, r"kept D2 docs/i\.md \(will_recur\): the doc is not committed on this branch; "
+                         r"answers for docs/x\.md D1 were not applied locally \(worktree is dirty\): worktree untouched \(docs/x\.md D1\); not running")
+
+    def test_an_answer_to_what_only_main_holds_is_said_after_the_merge(self):
+        def main_moves():
+            at = self.root / "main-moves"
+            url = v.git(self.repo, "remote", "get-url", "origin")
+            self.assertEqual(cmd("git", "clone", "-q", "-b", "main", url, at).returncode, 0)
+            (at / "docs").mkdir(exist_ok=True)
+            (at / "docs/gone.md").write_text((self.wt / "docs/x.md").read_text())
+            for a in (("add", "docs"), ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "main moves"),
+                      ("push", "-q", "origin", "main")):
+                self.assertEqual(cmd("git", "-C", at, *a).returncode, 0)
+        text, _entries, rows = self.s7_vendor_fire(rel="docs/gone.md", between=main_moves)
+        self.assertIn("== answers read after the merge of main (docs/gone.md D1) wait in the store for the branch's next fire", text)
+        self.assertEqual([r["item"] for r in rows], ["D1"])
+
+    def test_an_answer_to_another_doc_leaves_the_owners_question_its_park(self):
+        text, entries, _rows = self.unapplied_with_a_question("docs/x.md")
+        self.assertIn("parking on the owner's ask", text)
+        self.assertEqual([(e["state"], e["park"]["code"]) for e in entries], [("parked", "ask")], text)
 
     def test_s7_a_row_whose_doc_the_worktree_lacks_leaves_the_vendor_run_going(self):
         text, entries, rows = self.s7_vendor_fire(rel="docs/gone.md")
-        self.assertNotIn("answers wait for this branch", text)
+        self.assertNotIn("answers applied", text)
         self.assertTrue(self.audit.exists(), text)   # the vendor build ran
+        self.assertNotIn("Answered on this branch", self.calls()[0]["prompt"])
         self.assertEqual([r["item"] for r in rows], ["D1"], "a doc origin lacks: kept in the store")
 
-    def test_s7_one_shot_vendor_fire_off_a_builder_row_goes_on_as_claude(self):
-        # no queue home (no store: its read is a 4, the count the worktree's own rows'), the row ask pend wrote, no
-        # builder row: call 1 cancels the arm and the one-shot goes on as Claude, its prompt naming the row (55)
-        cfg = Path(os.environ["REGATTA_CONFIG"])
-        only = (cfg / "wharf-runs/only").read_text()
-        (cfg / "wharf-runs/only").unlink()
-        self.addCleanup((cfg / "wharf-runs/only").write_text, only)
+    def test_a_one_shot_vendor_fire_applies_its_worktrees_own_row(self):
+        # no queue home (no store: its read is a 4, the count the worktree's own rows'), the row ask pend wrote: the
+        # launcher applies that row and the vendor's prompt names it
         (self.wt / "docs/x.md").write_text("# x (design, 2026-11-24)\n\n- **D1 — which road**\n  - A — one\n  - B — two\n\n"
                                            "  Reversible: yes\n\n  ➤ Recommended: A\n\n  ➤ Answer:\n\n")
         self.assertEqual(cmd("git", "-C", self.wt, "add", "docs").returncode, 0)
@@ -15570,12 +15700,11 @@ First step description.
         env = self.fire_env(DISPATCH_CLAUDE=str(claude))
         r = cmd(B / "dispatch", "claude/laptop/build", "--repo", self.repo, "--harness", "codex", "--headless", env=env, timeout=300)
         text = r.stdout + r.stderr + (self.log.read_text() if self.log.exists() else "")
-        self.assertIn("answers wait for this branch (docs/x.md D1): the vendor arm is cancelled, a Claude run applies them", text)
-        self.assertIn("fallback to Opus before any vendor turn", text)
-        self.assertFalse(self.audit.exists(), "no vendor turn")
-        args = (self.root / "claude.args").read_text() if (self.root / "claude.args").exists() else ""
-        self.assertIn("Your skipper answered D1 of docs/x.md after the run that relayed it ended", args, text)
-        self.assertNotIn("Relayed from sk-1", args)
+        self.assertIn("answers applied for this branch", text)
+        self.assertNotIn("fallback to Opus", text)
+        self.assertFalse((self.root / "claude.args").exists(), "no Claude run")
+        self.assertIn(self.NOTE, self.calls()[0]["prompt"])
+        self.assertIn("Relayed from sk-1 (skipper, 2026-11-24): B", self.doc_on_origin())
 
     def test_dispatch_real_call_wait_hands_the_entry_back(self):
         # the pre-flight passes; a session takes the worktree before the real call's lock: the entry is
@@ -19594,6 +19723,13 @@ class AntigravityTests(unittest.TestCase):
             for sig, handler in old_handlers.items():
                 signal.signal(sig,handler)
         return subprocess.CompletedProcess(args,rc,out.getvalue(),err.getvalue())
+
+    def test_the_launchers_applied_answers_are_named_to_an_agy_builder(self):
+        note = "Answered on this branch since its last build commit: D1 of docs/x.md."
+        r = self.launch(CLEAN_REVIEWS="1", DISPATCH_ANSWERS_APPLIED=note)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Build the task in the brief at %s. %s" % (self.brief.relative_to(self.wt), note),
+                      VendorTests.calls(self)[0]["prompt"])
 
     def test_a_builder_rows_conflict_is_resolved_by_its_own_agy_turn(self):
         # D1-B on agy: the same road as codex's, the launcher's, its turn agy's own model
@@ -27965,7 +28101,7 @@ class DispatchPreflightTests(unittest.TestCase):
         cls.arm_source = "arm_apply() {" + apply + "\n}\n"
         fire_start = "  vendor_fire=0; vendor_kind=codex\n"
         cls.arm_fire = fire_start + source.split(fire_start, 1)[1].split(
-            '  [ "$dry" = 1 ] || stored_vendor', 1)[0]
+            '  # An arm whose build shape is off', 1)[0]
         cls.queue_source = "queue_args() {" + source.split("queue_args() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
 
     def fire(self, why, *, cancelled=False, fallback_rc=0, preflight_rc=3, fromq=None, config=None, harness="",
@@ -28331,9 +28467,9 @@ vendor_pending() { [ -n "$harness$arm_word" ]; }
             self.assertFalse(q.refusal_active(e, 'buildbox-codex', 101))
 
     def test_claude_only_words_override_a_standing_draw(self):
-        for why in self.branch_words() + ["answers wait for this branch, which a Claude run applies"]:
+        for why in self.branch_words():
             with self.subTest(why=why):
-                r = self.fire(why, cancelled=why.startswith("answers wait"))
+                r = self.fire(why)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertIn("QUEUE:vendor-fallback", r.stdout)
                 self.assertNotIn("--park-ask", r.stdout)
@@ -28345,9 +28481,9 @@ vendor_pending() { [ -n "$harness$arm_word" ]; }
     def test_an_unconfirmed_claude_fallback_never_blames_the_arm(self):
         # a wait spends no budget and trips no breaker, so it skips this host the hour (pinned here or not), or a host
         # whose fallback write keeps failing would claim it again at every sweep
-        for why in self.branch_words() + ["answers wait for this branch, which a Claude run applies"]:
+        for why in self.branch_words():
             with self.subTest(why=why):
-                r = self.fire(why, cancelled=why.startswith("answers wait"), fallback_rc=4)
+                r = self.fire(why, fallback_rc=4)
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
                 self.assertIn("REFUSED:wait:vendor-preflight:skip", r.stdout)
                 self.assertNotIn("CLASS:arm:", r.stdout)
@@ -28487,7 +28623,6 @@ vendor_pending() { [ -n "$harness$arm_word" ]; }
         cfg = Path(tempfile.mkdtemp(dir=T))
         (cfg / "wharf-runs").mkdir()
         (cfg / "wharf-runs" / "only").write_text("codex\n")
-        ans = "answers wait for this branch, which a Claude run applies"
         open_named = self.judged_words([
             (self.rv.redesign_stands, 0, "", "eb4640c81abc\nopen for the owner: docs/plan.md D3\n"),
             (self.rv.parked_stands, 2, "", self.rv.PARKED_STANDS + "\nopen for the owner: docs/handoff/2026-12-19-topic.md D1\n"),
@@ -28496,15 +28631,14 @@ vendor_pending() { [ -n "$harness$arm_word" ]; }
             (self.rv.redesign_stands, 0, "", "eb4640c81abc\nanswered by the owner: docs/plan.md D3\n"),
             (self.rv.parked_stands, 2, "", self.rv.PARKED_STANDS + "\nanswered by the owner: docs/handoff/2026-12-19-topic.md D1\n"),
         ])
-        for why in self.branch_words() + open_named + done_named + [ans]:
+        for why in self.branch_words() + open_named + done_named:
             # the item leads the reason: a park keeps 200 characters, and holdcode reads there whose move it is
             lead = next((w + why.split(w, 1)[1].split("): ", 1)[0] + " — " for w in
                          ("open for the owner: ", "answered by the owner: ") if w in why), "")
-            is_ans = why == ans
             is_open = why in open_named
             for pin in ("typed", "login"):
                 with self.subTest(why=why, pin=pin):
-                    r = self.fire(why, cancelled=is_ans, config=cfg, qpin=pin)
+                    r = self.fire(why, config=cfg, qpin=pin)
                     self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
                     self.assertIn("CLASS:job:refused-for-good", r.stdout)
                     self.assertIn("FAILED: refused for good, its entry is pinned (%s) to laptop, a builder row no Claude run starts on: %s"
@@ -28513,7 +28647,7 @@ vendor_pending() { [ -n "$harness$arm_word" ]; }
             with self.subTest(why=why, pin="held or none"):
                 # a held pin reaches dispatch as pin_kind "" (only typed and login are written): open asks park on ask;
                 # non-open Claude-only words go back via regular vendor-fallback
-                r = self.fire(why, cancelled=is_ans, config=cfg, qpin="")
+                r = self.fire(why, config=cfg, qpin="")
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertIn("QUEUE:vendor-fallback", r.stdout)
                 if is_open:

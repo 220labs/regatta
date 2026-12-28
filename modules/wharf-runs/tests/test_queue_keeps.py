@@ -2936,7 +2936,7 @@ print("S4: a deferred landing waits for its build settle to confirm")
 # Exercise the supervisor's fallback with the real queue handler. The landing judge defers
 # the yard road's spec, and the launcher only records calls in this fixture.
 dispatch_source = (B / "dispatch").read_text()
-end_function = dispatch_source[dispatch_source.index("queue_ended() {"):dispatch_source.index("\n# ask-resume-road S7", dispatch_source.index("queue_ended() {"))]
+end_function = dispatch_source[dispatch_source.index("queue_ended() {"):dispatch_source.index("\n# answer-road-redo S3 (docs", dispatch_source.index("queue_ended() {"))]
 launch_function = dispatch_source[dispatch_source.index("yolo_launch() {"):dispatch_source.index("\n# The fire path's quiet refusals:")]
 deferred_launcher = T / "s4-deferred-launcher"
 deferred_launcher.write_text('#!/bin/sh\nprintf "launch\\n" >> "$S4_FALLBACK_CALLS"\n')
@@ -5033,6 +5033,7 @@ KEEL8 = q.common.load_source("keel_s8", str(q.common.tool("keel")))
 ASK8 = q.common.load_source("asklib_s8", str(q.common.tool("asklib.py")))
 PAST8 = q.common.load_source("answerspast", str(B / "answerspast.py"))
 OWN8 = "Relayed from %s (%s, chat, 2026-12-24): " % (ASK8.owner(), ASK8.owner())
+SIGNED8 = "Relayed from %s (%s, board (signed), 2026-12-24): " % (ASK8.owner(), ASK8.owner())
 SKIP8 = "Relayed from sk-1 (skipper, 2026-12-24): "
 W8, O8, BR8, DOC8 = own(T / "s8"), own(T / "s8.git"), "claude/laptop/2026-12-24-s8", "docs/x.md"
 DOC8_TEXT = """# Plan
@@ -5115,6 +5116,8 @@ ok("outside the answers" in str(PAST8.why_not(str(W8), base8, none8)), "  nor an
 ok(not q.answers_past(str(W8), d2_8, base8) and not q.answers_past(str(W8), base8, base8)
    and not q.answers_past(str(W8), base8, "f" * 40) and not q.answers_past(str(W8), "", d1_8),
    "  never backwards, nowhere, to a commit git lacks or from no tip")
+ok((PAST8.before(str(W8), d2_8), PAST8.before(str(W8), base8)) == ((base8, d2_8), (None, None)),
+   "  before: the commit under the answers a tip ends on and the newest of them, none where it ends on none")
 
 
 def branch8(msg, files):
@@ -5152,6 +5155,119 @@ for first8, then8, want8 in ((OWN8 + "B", SKIP8 + "A", False), ("B", SKIP8 + "A"
     why8 = PAST8.why_not(str(W8), one8, two8)
     ok((why8 is None) is want8, "%s's answer over %s: %s (%s)" % ("the owner" if then8.startswith(OWN8) else "a skipper",
        "theirs" if first8.startswith(OWN8) else "one typed in the box" if first8 == "B" else "a skipper's", "past" if want8 else "not past", why8))
+# a step's first fire applies answers before its run: such commits are no work of the step (wip-limit's gate still holds it)
+GO8, BRIEF8 = "claude/laptop/2026-12-24-s8go", "# go\n\nSteps: S1 of docs/x.md\n"
+g8("checkout", "-q", "-B", GO8, base8)
+commit8("Seed", {"docs/handoff/2026-12-24-s8go.md": BRIEF8})
+commit8(SAID8 % ("D1", "D1"), {DOC8: D1A()})
+ok(q._step_already_started(str(W8), GO8, BRIEF8) is False, "a step whose doc an answer commit alone moved: not started yet")
+commit8("the step's own words", {DOC8: D1A().replace("Some prose.", "Built.")})
+ok(q._step_already_started(str(W8), GO8, BRIEF8) is True, "  an edit of the same doc beside it: started")
+# the same where the answer is in the step's own brief: a commit of the fire's, no newer brief
+ASK8B = BRIEF8 + "\n" + DOC8_TEXT.split("- **D2")[0].split("\n", 2)[2]
+g8("checkout", "-q", "-B", GO8, base8)
+commit8("Seed", {"docs/handoff/2026-12-24-s8go.md": ASK8B})
+seed8b = g8("rev-parse", "HEAD")
+SAIDB8 = "Answer: D1\n\nAsk-Answered: docs/handoff/2026-12-24-s8go.md#D1"
+DONE8B = {"docs/handoff/2026-12-24-s8go.md": answered8({"D1": SKIP8 + "A"}, ASK8B)}
+commit8(SAIDB8, DONE8B)
+ok(q._step_already_started(str(W8), GO8, ASK8B) is False, "  an answer in the step's own brief, no work under it: not started")
+g8("reset", "-q", "--hard", seed8b)
+commit8("the step's work", {"code.py": "x = 3\n"})
+commit8(SAIDB8, DONE8B)
+ok(q._step_already_started(str(W8), GO8, ASK8B) is True, "  work, then an answer in its brief: still started")
+g8("checkout", "-q", BR8)
+# the scope gate under such answers (answer-road-redo S3): the core's gate refuses each tip here for good and passes the build
+GATE8 = lambda tip: PAST8.spawn_gate(str(W8), tip, None, topic="b8")   # noqa: E731
+CORE8 = lambda repo, at, *a, **k: q.common.Spawn(None if at == base8 else "not the text reviewed", final=at != base8)   # noqa: E731
+NOTE8 = lambda repo, at, *a, **k: q.common.Spawn("a note no review read", final=True)   # noqa: E731
+with patch.object(PAST8.common, "spawn_gate", side_effect=CORE8), patch.object(PAST8.common, "seed_commit", return_value=base8):
+    ok((GATE8(d1_8).why, GATE8(d1_8).final) == ("not the text reviewed", True), "spawn_gate: an answer origin does not hold: refused for good, any session can type one")
+    g8("push", "-q", "origin", "%s:refs/heads/%s" % (d1_8, BR8))
+    ok(GATE8(d1_8).why is None, "  one origin holds: judged under it")
+    ok(GATE8(d2_8).final, "  one more on it that origin lacks: refused for good")
+    for line8, passes8 in ((SKIP8 + "A, as recommended", True), (SKIP8 + "B — session ab-12", True), (OWN8 + "B — the long one", True),
+                           ("Relayed from coding-7 (%s, chat, 2026-12-24): B" % ASK8.owner(), True), ("Relayed from %s (%s's GitHub, 2026-12-24): A" % (ASK8.owner(), ASK8.owner()), True),
+                           (SIGNED8 + "A", True), (SIGNED8 + "= recommended", True), (OWN8 + "= recommended", True), (OWN8 + "as recommended", True),
+                           (SIGNED8 + "A, the customer is Example Corp", False), (SIGNED8 + "= recommended, the customer is Example Corp", False),
+                           (SIGNED8 + "= recommended — the long one", False), (OWN8 + "as recommended for Example Corp", False),
+                           (OWN8 + "A = recommended", False), (OWN8 + "recommended", False), (SIGNED8.replace("(signed)", "(Example Corp)") + "A", False),
+                           (OWN8 + "B — the customer is Example Corp", False), ("the customer is Example Corp", False),
+                           (SKIP8 + "the customer is Example Corp", False), (SKIP8 + "A\n    the customer is Example Corp", False),
+                           ("Relayed from Example Corp budget (skipper, 2026-12-24): A", False)):
+        g8("checkout", "-q", "-B", "s8-case", base8)
+        c8 = commit8(SAID8 % ("D1", "D1"), {DOC8: DOC8_TEXT.replace("➤ Answer:", "➤ Answer: " + line8, 1)})
+        g8("push", "-q", "-f", "origin", "%s:refs/heads/s8-words" % c8)
+        ok((GATE8(c8).why is None) is passes8 and q.answers_past(str(W8), base8, c8), "  held by origin, %r: %s" % (line8, "judged under it" if passes8 else "words no review read, refused"))
+    g8("checkout", "-q", "-B", "s8-main", "main")
+    commit8("main moves", {"other.md": "o\n"})
+    g8("push", "-q", "origin", "s8-main:refs/heads/main")
+    g8("checkout", "-q", "-B", "s8-case", d1_8)
+    g8("merge", "-q", "--no-ff", "-m", "Merge origin/main", "s8-main")
+    ok(GATE8(g8("rev-parse", "HEAD")).why is None, "  a merge of main on it: stepped over")
+    (W8 / "other.md").write_text("typed into the merge\n")
+    g8("commit", "-q", "-a", "--amend", "--no-edit")
+    ok(GATE8(g8("rev-parse", "HEAD")).final, "  a merge with text of its own: refused for good")
+    def merged8(msg, files):
+        """The merge into the answer's tip of main after one more commit of its own, which origin lacks yet."""
+        g8("checkout", "-q", "s8-main")
+        commit8(msg, files)
+        g8("checkout", "-q", "-B", "s8-case", d1_8)
+        g8("merge", "-q", "--no-ff", "-m", "Merge s8-main", "s8-main")
+        return g8("rev-parse", "HEAD")
+
+    m8 = merged8("main moves again", {"other.md": "o2\n"})
+    ok(GATE8(m8).final, "  a merge of what origin lacks: refused for good")
+    g8("push", "-q", "origin", "s8-main:refs/heads/main")
+    ok(GATE8(m8).why is None, "  the same once origin holds main's side: stepped over")
+    # main edits the answered doc too, away from the answer: git merges it clean, and the doc then differs from both parents
+    m8 = merged8("main edits the doc", {DOC8: DOC8_TEXT.replace("Some prose.", "Main's prose.")})
+    g8("push", "-q", "origin", "s8-main:refs/heads/main")
+    if tuple(int(n) for n in re.findall(r"\d+", g8("version"))[:2]) >= (2, 38):
+        ok(GATE8(m8).why is None, "  main changed the answered doc too, merged by git alone: stepped over (%s)" % GATE8(m8).why)
+    else:
+        ok(GATE8(m8).final, "  main changed the answered doc too, under a git with no merge-tree --write-tree: not proved, refused")
+    typed8 = (W8 / DOC8).read_text().replace("Main's prose.", "Typed prose.")
+    g8("push", "-q", "origin", "%s:refs/heads/s8-pushed" % m8)
+    ok(GATE8(m8).why is None, "    and once origin holds that merge, whatever the git")
+    (W8 / DOC8).write_text(typed8)
+    g8("commit", "-q", "-a", "--amend", "--no-edit")
+    ok(GATE8(g8("rev-parse", "HEAD")).final, "    never with other words typed into it")
+    m8 = merged8("main brings a brief", {"docs/handoff/2026-10-02-b8.md": "# other\n"})
+    g8("push", "-q", "origin", "s8-main:refs/heads/main")
+    ok(GATE8(m8).final, "  a merge that brings a brief of this topic: refused for good")
+    ok(PAST8.spawn_gate(str(W8 / "docs"), m8, None, topic="b8").final, "    with the repository named by a subfolder too")
+    with patch.object(PAST8, "_doc", side_effect=PAST8.Unread("git did not answer")):
+        ok((GATE8(d1_8).final, "git did not answer" in GATE8(d1_8).why) == (False, True), "  a read git could not answer: refused for now")
+        with patch.object(PAST8.common, "spawn_gate", side_effect=NOTE8):
+            ok((GATE8(d1_8).why, GATE8(d1_8).final) == ("a note no review read", True), "    never where the reviewed text itself is refused: for good, in the core's words")
+        with patch.object(PAST8.common, "seed_commit", return_value=None):
+            ok(GATE8(d1_8).final, "    nor where no review stands: for good")
+    # a login that signs its commits and has git log print each signature's check: no sha of ours is read from that text
+    (T / "gpg8").write_text("#!/bin/sh\ncase \"$*\" in *--verify*) echo 'gpg: a word on it' >&2; echo '[GNUPG:] GOODSIG 1 t'; exit 0;; esac\n"
+                            "cat > /dev/null; printf '\\n[GNUPG:] SIG_CREATED \\n' >&2\n"
+                            "printf '%s\\n' '-----BEGIN PGP SIGNATURE-----' '' x '-----END PGP SIGNATURE-----'\n")
+    (T / "gpg8").chmod(0o755)
+    for key8, val8 in (("gpg.program", str(T / "gpg8")), ("log.showSignature", "true")):
+        g8("config", key8, val8)
+    g8("checkout", "-q", "-B", "s8-case", d1_8)
+    g8("commit", "-q", "-S", "--amend", "--no-edit")
+    s8 = g8("rev-parse", "HEAD")
+    g8("push", "-q", "origin", "%s:refs/heads/s8-signed" % s8)
+    ok("a word on it" in g8("log", "-1", s8) and GATE8(s8).why is None, "  a signed answer, its check printed by git log: judged under it (%s)" % GATE8(s8).why)
+    for key8 in ("gpg.program", "log.showSignature"):
+        g8("config", "--unset", key8)
+    RUN8 = subprocess.run
+    for how8, code8 in (("killed", -9), ("of an object this clone lacks", 128)):
+        def cut8(argv, **kw):
+            return subprocess.CompletedProcess(argv, code8, b"", b"") if "cat-file" in argv else RUN8(argv, **kw)
+        with patch.object(PAST8.subprocess, "run", side_effect=cut8):
+            ok(GATE8(d1_8).final is False, "  a read %s: for now too" % how8)
+    for lost8, tools8 in (("does not load", {"load_source": SyntaxError("half a file")}), ("is not installed", {"tool": None})):
+        with patch.object(PAST8, "_TOOLS", {}), patch.object(PAST8.common, "load_source", side_effect=tools8.get("load_source")), \
+                patch.object(PAST8.common, "tool", return_value=tools8.get("tool", "/k/keel")):
+            v8 = GATE8(d1_8)
+        ok((v8.final, lost8.replace("does", "did") in v8.why) == (False, True), "  a keel that %s: for now (%s)" % (lost8, v8.why))
 g8("checkout", "-q", "-B", "s8-side", base8)
 commit8("side", {"other.py": "o\n"})
 g8("checkout", "-q", "-B", "s8-case", d1_8)

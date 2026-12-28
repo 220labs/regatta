@@ -1450,12 +1450,12 @@ rm -f "$(cfg_own wharf-runs/deny-prompting)"
 echo "confidential-reach S6's landing review: whose brief needs the review, whose scope the caller is in"
 s6pl() { ls "$S6LA"/org.example.claude.dispatch.repo."$1".[0-9]*.plist 2>/dev/null; }
 s6rm() { local t; for t in "$@"; do rm_own "$S6LA"/org.example.claude.dispatch.repo."$t".[0-9]*.plist; done; }
-s6seed() {   # TOPIC: a branch of $T/repo seeded as pickup seed --from leaves it, in its own worktree $T/wt-TOPIC
+s6seed() {   # TOPIC [BRIEF'S TEXT]: a branch of $T/repo seeded as pickup seed --from leaves it, in its own worktree $T/wt-TOPIC
   git -C "$T/repo" branch -q "claude/laptop/2026-10-02-$1" main
   # where dispatch runs it: beside the fired spawn's worktree, as git lists it (the publish gate)
   git -C "$T/repo" worktree add -q "$(dirname "$WTS")/$1" "claude/laptop/2026-10-02-$1"
   ln -s "$(dirname "$WTS")/$1" "$T/wt-$1"
-  mkdir -p "$T/wt-$1/docs/handoff"; echo "# $1 brief" > "$T/wt-$1/docs/handoff/2026-10-02-$1.md"
+  mkdir -p "$T/wt-$1/docs/handoff"; printf '%s\n' "${2:-# $1 brief}" > "$T/wt-$1/docs/handoff/2026-10-02-$1.md"
   review "$T/wt-$1/docs/handoff/2026-10-02-$1.md" "$NM" > "$T/wt-$1/docs/handoff/2026-10-02-$1.review"
   git -C "$T/wt-$1" add docs; git -C "$T/wt-$1" commit -qm "seed: $1"
 }
@@ -1494,6 +1494,39 @@ s6rm sameday
 CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" --start "go" "$T/wt-sameday" "finish · sameday" --dry-run > /dev/null 2> "$T/err"; check "$?" "0" "  the lander's --start on it: let through"
 (cd "$PJ/k" && CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" claude/laptop/2026-10-02-sameday --repo "$T/repo" --at "$FUT 04:10" > /dev/null 2> "$T/err"); check "$?" "2" "  from inside the node, the newest brief judged: refused"
 has "$T/err" "its sha256 differs" "  saying the review vouches for other text"
+# answer-road-redo S3: the owner's answer a fire committed into a reviewed brief before it handed its entry back: judged under
+# that commit by the next claim and the next fire, while one more edit in it is still an edit after the review
+s6seed answered "$(printf '%s\n' '# answered brief' '' '- **D1 — Which road.** One of two.' '  - A — short' '  - B — long' '' '  Reversible: yes' '  ➤ Recommended: A' '  ➤ Answer:')"
+S6AB="$T/wt-answered/docs/handoff/2026-10-02-answered.md"
+cat > "$T/s6-answer.py" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import answerspast
+text = answerspast._tool("keel").merge(open(sys.argv[2]).read(), {"items": {"D1": "Relayed from sk-1 (skipper, 2026-12-24): A"}}, today="2026-12-24")[0]
+open(sys.argv[2], "w").write(text)
+PY
+cat > "$T/s6-claim.py" <<'PY'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("dq_s6", sys.argv[1])
+q = importlib.util.module_from_spec(importlib.util.spec_from_loader("dq_s6", loader)); loader.exec_module(q)
+print(q.claim_refusal({"repo": sys.argv[2], "branch": "claude/laptop/2026-10-02-answered", "args": []}, "local=node"))
+PY
+s6claim() { CLAUDE_REPOS_JSON="$T/origin-repos.json" python3 -B "$T/s6-claim.py" "$B/dispatch-queue" "$T/repo" 2>&1 | tail -n 1; }
+python3 -B "$T/s6-answer.py" "$B" "$S6AB"
+git -C "$T/wt-answered" commit -qam "Answer: D1 relayed
+
+Ask-Answered: docs/handoff/2026-10-02-answered.md#D1"
+s6claim > "$T/s6.claim"; has "$T/s6.claim" "its sha256 differs" "S3: an answer in a reviewed brief that origin does not hold: the node queue's claim refuses it, as any session can type one"
+s6sent() { s6pub answered; git -C "$T/repo" fetch -q origin "+refs/heads/claude/laptop/2026-10-02-answered:refs/remotes/origin/claude/laptop/2026-10-02-answered"; }
+s6sent
+check "$(s6claim)" "(None, False)" "S3: an applied answer in a reviewed brief: the node queue's claim passes"
+(cd "$PJ/k" && CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" claude/laptop/2026-10-02-answered --repo "$T/repo" --at "$FUT 04:10" > /dev/null 2> "$T/err"); check "$?" "0" "  and so does dispatch's own judgement from inside the node"
+s6rm answered
+sed -i.bak 's/^# answered brief$/# answered brief, and more/' "$S6AB"; rm -f "$S6AB.bak"; git -C "$T/wt-answered" commit -q --amend --no-edit -a; s6sent
+s6claim > "$T/s6.claim"; has "$T/s6.claim" "its sha256 differs" "  the same trailer over one more edit: the claim refuses it"
+(cd "$PJ/k" && CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" claude/laptop/2026-10-02-answered --repo "$T/repo" --at "$FUT 04:10" > /dev/null 2> "$T/err"); check "$?" "2" "  and dispatch does"
+has "$T/err" "its sha256 differs" "  saying the review vouches for other text"
+s6rm answered
 # S2: what a caller inside the node sends beside a reviewed brief is unreviewed: a --note, a --start prompt
 (cd "$PJ/k" && CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" $RB --repo "$T/repo" --at "$FUT 04:10" --note "from the node" > /dev/null 2> "$T/err"); check "$?:$(s6none)" "2:0" "S2: a --note from inside the node to a reviewed spawn: refused, nothing written"
 has "$T/err" "a --note from inside a confidential scope" "  saying why"
@@ -3436,13 +3469,8 @@ lrlbfire() {
   DISPATCH_LOG="$T/lrev-latin.log" DISPATCH_LABEL=org.example.claude.dispatch.repo.lrevlatin.209901010411 \
     "$B/dispatch" "$LRLB" --repo "$T/repo" --headless >/dev/null 2>&1 || rc=$?
 }
-lrlbask=$(cat "$T/peer/bin/ask"); printf '#!/bin/sh\nexit 4\n' > "$T/peer/bin/ask"; lrlbfire
-check "$rc $(wc -c < "$T/claude.calls" | tr -d ' ')" "1 0" "  the answer store does not read: exit 1, Claude never started"
-has "$T/lrev-latin.log" "(its reader exited 4: the brief is not valid UTF-8), so no Claude run takes it: refused for now" "    refused for now, by that cause"
-LRLW=$(git -C "$T/repo" worktree list --porcelain | grep -B2 "^branch refs/heads/$LRLB\$" | sed -n 's/^worktree //p')
-git -C "$LRLW" reset -q --hard "$lrlb0"   # that fire brought the bad tip in: one behind again
-printf '%s\n' "$lrlbask" > "$T/peer/bin/ask"; rm -f "$T/lrev-latin.log"; lrlbfire
-check "$rc $(wc -c < "$T/claude.calls" | tr -d ' ')" "2 0" "  exit 2, Claude never started"
+printf '#!/bin/sh\nexit 4\n' > "$T/peer/bin/ask"; lrlbfire
+check "$rc $(wc -c < "$T/claude.calls" | tr -d ' ')" "2 0" "  exit 2, Claude never started: an answer store that does not read is no exception to wait on (answer-road-redo S3)"
 has "$T/lrev-latin.log" "FAILED: refused for good, docs/handoff/2026-12-18-lrev-latin.md is not valid UTF-8" "  its words name the encoding, and that no other try helps"
 rm -f "$T/peer/bin/ask"
 
@@ -3484,16 +3512,15 @@ rc, out = os.environ["RV_" + sys.argv[1].upper()].split(":")
 print(out, end="")
 sys.exit(int(rc))
 PY
-# lexc <hit> <stands> <the store's exit, or -> <its count>: claude_excepted's answer, its readers stood in
-lexc() {   # …[<landing_brief's exit>]
+# lexc <hit> <stands> [<landing_brief's exit>]: claude_excepted's answer, its readers stood in
+lexc() {
   (eval "$(sed -n '/^claude_excepted() {/,/^}/p' "$B/dispatch")"
-   p_review="$T/lrev-reader/review.py"; wt=x; repo=x; branch=x; stored_n=0; stored_rc=""; se=$3; sn=$4
-   stored_ready() { [ "$se" != - ]; }; stored_call() { stored_rc=$se; stored_n=$sn; }
-   export RV_HIT="$1" RV_STANDS="$2"; claude_excepted "${5:-3}"; printf '%s' "$?")
+   p_review="$T/lrev-reader/review.py"; wt=x; repo=x; branch=x
+   export RV_HIT="$1" RV_STANDS="$2"; claude_excepted "${3:-3}"; printf '%s' "$?")
 }
-check "$(lexc 3: 3: 0 0) $(lexc 0:h 3: 0 0) $(lexc 3: 0:D1 0 0) $(lexc 3: 3: 0 2)" "1 0 0 0" "  none 1; a hit, a park answer or stored answers 0"
-check "$(lexc 2: 3: 0 0) $(lexc 3: 2: 0 0) $(lexc 3: 3: 4 0) $(lexc 3: 3: - 0) $(lexc 2: 2: 0 1)" "2 2 2 2 0" "  a round ref, a standing item or a store that does not read, or no helm here: 2; stored answers still 0"
-check "$(lexc 3: 1: 0 0 4) $(lexc 3: 1: 0 0 3) $(lexc 3: 1: 4 0 4)" "1 2 2" "  a brief that is not valid UTF-8 (4): stands, which crashes on one, is not asked; an unread store still 2"
+check "$(lexc 3: 3:) $(lexc 0:h 3:) $(lexc 3: 0:D1)" "1 0 0" "  none 1; a hit or a park answer 0"
+check "$(lexc 2: 3:) $(lexc 3: 2:)" "2 2" "  a round ref or a standing item that does not read: 2"
+check "$(lexc 3: 1: 4) $(lexc 3: 1: 3)" "1 2" "  a brief that is not valid UTF-8 (4): stands, which crashes on one, is not asked"
 
 echo "review-vendors: Claude fire on a landing review brief is allowed when a standing Redesign? hit requires Claude"
 lr_tree=$(git -C "$T/repo" mktree </dev/null)
@@ -3508,7 +3535,7 @@ check "$rc" "0" "  Claude fire on a landing review brief with a standing armed h
 hasnt "$T/lrev-claude-hit.log" "FAILED: refused for good" "  no refusal when a Redesign? hit stands"
 has "$T/claude.calls" "lrev-claude/docs/handoff/2026-12-18-lrev-claude.md" "  starts Claude for the standing Redesign? hit"
 
-echo "review-vendors: draw-override=claude keeps landing review pre-flight exit 3 on vendor wait; waiting answers allow Claude"
+echo "review-vendors: draw-override=claude keeps landing review pre-flight exit 3 on vendor wait"
 LRCB2=claude/laptop/2026-10-02-lrev-ov
 git -C "$T/repo" checkout -q -b "$LRCB2" main
 mkdir -p "$T/repo/docs/handoff"
@@ -3533,24 +3560,6 @@ has "$T/lrev-ov.log" "vendor pre-flight failed (vendor pre-flight fallback: no c
 has "$T/lrev-ov.log" "the draw stands" "  stays on the vendor wait road"
 hasnt "$T/lrev-ov.log" "FAILED: refused for good" "  never falls back to Claude and fails for good"
 check "$(wc -c < "$T/claude.calls" | tr -d ' ')" "0" "  never starts Claude"
-
-cat > "$T/ask-lrev-wait" <<'ASKEOF'
-#!/bin/sh
-if [ "$1" = stored ]; then
-  printf '1\nwait D1 docs/x.md\n'
-  exit 0
-fi
-exit 0
-ASKEOF
-chmod +x "$T/ask-lrev-wait"
-: > "$T/claude.calls"
-rc=0
-DISPATCH_ASK="$T/ask-lrev-wait" DISPATCH_HELM="$T/ask-lrev-wait" \
-  DISPATCH_LOG="$T/lrev-ans.log" DISPATCH_LABEL=org.example.claude.dispatch.repo.lrevans.209901010413 \
-  "$B/dispatch" "$LRCB2" --repo "$T/repo" --headless >/dev/null 2>&1 || rc=$?
-check "$rc" "0" "  Claude fire on a landing review brief with waiting stored answers exits 0"
-hasnt "$T/lrev-ans.log" "FAILED: refused for good" "  no refusal when stored answers wait"
-has "$T/claude.calls" "lrev-ov/docs/handoff/2026-12-18-lrev-ov.md" "  starts Claude to apply waiting answers"
 
 fi
 # ---- part 1: next: a finished step starts the next one itself
@@ -10157,9 +10166,10 @@ echo "$T/queue.git" > "$(cfg_own wharf-runs/queue-repo)"
 git -C "$T/repo" worktree remove --force "$T/wt-rsd" 2>/dev/null
 rsreset
 fi
-# ---- part 2: ask-resume-road S7: the fire path reads the answer store; the no-home road whole; --resumed known
+# ---- part 2: ask-resume-road S7 and answer-road-redo S3: the fire applies the stored answers; the no-home road whole;
+# --resumed known
 if part_on 2; then
-echo "ask-resume-road S7 (docs/ask-resume-road-2026-11-06.md): the fire path reads the store, the no-home road, --resumed"
+echo "ask-resume-road S7, answer-road-redo S3: the launcher applies the stored answers before the run, the no-home road, --resumed"
 HASK="$(cd "$B/../../helm/bin" && pwd)/ask"   # helm's real ask: these cases run the store's road end to end
 # a branch whose doc holds an open D1, its brief beside it, on origin
 S7B=claude/laptop/2026-11-24-rs7
@@ -10186,17 +10196,15 @@ git -C "$T/repo" worktree remove --force "$T/s7-seed"; git -C "$T/repo" branch -
 S7SEED=$(git --git-dir="$T/origin.git" rev-parse "refs/heads/$S7B")   # each case starts from it: a case's run publishes its answer
 S7K=repo--rs7; S7WT="$T/repo/.claude/worktrees/rs7"
 S7A='[{"rel": "docs/x.md", "item": "D1", "line": "Relayed from sk-1 (skipper, 2026-11-24): A", "from": "sk-1"}]'   # a bare letter: a pick'
-# claude as a stand-in that records the worktree's pending rows at its start, then (S7_APPLY) runs the run's own
-# `ask apply` and publishes the branch, as a real run's checkpoint does
+# claude as a stand-in that records what it starts on: the worktree's pending rows, HEAD's subject and whether origin's
+# branch holds HEAD
 cat > "$T/claude-s7" <<EOF
 #!/bin/sh
 echo "claude \$*" >> "$T/claude.calls"
 gd=\$(git rev-parse --absolute-git-dir)
 printf 'start %s\n' "\$(cat "\$gd/claude/pending-answers.jsonl" 2>/dev/null | python3 -c 'import json, sys; print(" ".join(json.loads(l)["item"] + ("/u" if json.loads(l).get("unattended") else "") for l in sys.stdin))')" >> "$T/s7.order"
-if [ -n "\${S7_APPLY:-}" ]; then
-  "$HASK" apply >> "$T/s7.order" 2>&1
-  git send-pack -q "$T/origin.git" "HEAD:refs/heads/\$(git rev-parse --abbrev-ref HEAD)" > /dev/null 2>&1
-fi
+printf 'head %s\n' "\$(git log -1 --format=%s)" >> "$T/s7.order"
+[ "\$(git rev-parse HEAD)" = "\$(git --git-dir="$T/origin.git" rev-parse "refs/heads/\$(git rev-parse --abbrev-ref HEAD)")" ] && echo "origin holds it" >> "$T/s7.order"
 echo ok
 EOF
 chmod +x "$T/claude-s7"
@@ -10212,49 +10220,168 @@ s7fire() {   # the entry's claim, then its job run as launchd would, through hel
   DISPATCH_MAX_RUNS=5 DISPATCH_CLAUDE="$T/claude-s7" DISPATCH_ASK="$HASK" ASK_DISPATCH_QUEUE="$QB" qfire "$QP"
 }
 
-# G4's open road: a relayed entry resumed with an answer; its fire writes the row before claude starts, the run applies it,
-# and the run's end drops it from the store once origin answers it
+S7NOTE="Answered on this branch since its last build commit: D1 of docs/x.md."
+S7COMMIT="head Answer: docs/x.md D1 relayed from sk-1"
+# G4's open road: a relayed entry resumed with an answer; its fire applies, commits and pushes it before claude starts
 s7reset; s7relayed '{"args": ["--headless"], "env": {}}'
 env -u DISPATCH_LABEL "$B/dispatch" $S7B --repo "$T/repo" --resume-entry --answer "$S7A" > "$T/out" 2>&1
 check "$? $(qget $S7K state) $(s7rows)" "0 queued D1" "S7: a relayed entry resumed with an answer: queued, the row in the store"
 check "$(qget $S7K args)" "['--headless', '--resumed']" "  the copy carries --resumed, which every host now knows"
-S7ID=$(qget $S7K id)
 : > "$T/claude.calls"
-S7_APPLY=1 s7fire
-check "$(head -1 "$T/s7.order")" "start D1" "  its fire: the row is the worktree's pending row before claude starts (call 2)"
-has "$QLOG" "the answer store: wrote D1 docs/x.md" "  said in the run's log"
-has "$T/claude.calls" "Your skipper answered D1 of docs/x.md after the run that relayed it ended; \`$HASK apply\` writes it." "  one prompt line for the row…"
-hasnt "$T/claude.calls" "(skipper, 2026-11-24): A" "  …never its text"
-has "$T/s7.order" "applied docs/x.md D1: Relayed from sk-1 (skipper, 2026-11-24): A" "  the run's own ask apply writes and commits it"
-check "$(s7rows) $(qtree)" " " "  at the run's end (call 3) origin answers it: the store's row dropped, and the entry gone with the run"
+s7fire
+check "$(tr '\n' '|' < "$T/s7.order")" "start |$S7COMMIT|origin holds it|" "S3: its fire applied the answer, committed and pushed, before claude started; no row left for the run"
+has "$QLOG" "answers applied for this branch (docs/x.md D1)" "  said in the run's log"
+hasnt "$QLOG" "(skipper, 2026-11-24): A" "  …never its text"
+has "$T/claude.calls" "$S7NOTE" "  the prompt names the item…"
+hasnt "$T/claude.calls" "(skipper, 2026-11-24): A" "  …never the text"
+check "$(s7rows) $(qtree)" " " "  the store's row dropped, and the entry gone with the run"
 hasnt "$QLOG" "never applied" "  no notice: it was applied"
 check "$(grep -c 'the answer store did not read' "$QLOG")" "0" "  the store read at every call"
 
-# a FAILED fire before call 2, then a person's dispatch: the row waits in the store and the next fire writes it
+# a FAILED fire before the store's read, then a person's dispatch: the row waits in the store and the next fire applies it
 s7reset; s7relayed '{"args": ["--headless"], "env": {}}'
 env -u DISPATCH_LABEL "$B/dispatch" $S7B --repo "$T/repo" --resume-entry --answer "$S7A" > /dev/null 2>&1
 mkdir -p "$(dirname "$S7WT")"; : > "$S7WT"   # a file where the worktree goes: the fire's worktree add fails (a host failure)
 s7fire > /dev/null 2>&1
 rm -f "$S7WT"
-check "$(s7rows)" "D1" "a fire that failed before call 2: the row stays in the store, untaken"
+check "$(s7rows)" "D1" "a fire that failed before the store's read: the row stays in the store, untaken"
 rsreset_keep_answers() { "${QGIT[@]}" update-ref -d refs/regatta/queue 2>/dev/null; rm -rf "$HA/Library/Caches/run-seed/queue" "$HA/Library/Caches/run-seed/queue-local"; rm -f $(qplists "$HA"); }
 rsreset_keep_answers
 env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 "$B/dispatch" $S7B --repo "$T/repo" --on here --headless > /dev/null 2>&1
 QP=$(qplists "$HA" | head -1); rm -f "$T/s7.order"
 DISPATCH_MAX_RUNS=5 DISPATCH_CLAUDE="$T/claude-s7" DISPATCH_ASK="$HASK" ASK_DISPATCH_QUEUE="$QB" qfire "$QP"
-check "$(head -1 "$T/s7.order")" "start D1" "  a person's plain dispatch after it: its fire writes the row before claude starts"
-check "$(s7rows | sed 's/@.*//')" "D1" "  never applied by that run (the stand-in ran no ask apply): the row kept for the next fire"
+check "$(sed -n 2p "$T/s7.order") $(s7rows)" "$S7COMMIT " "  a person's plain dispatch after it: its fire applies the row before claude starts"
 
-# a refusal after call 2 (memory, as the run cap's): the row stays in the store, and the next fire writes it again
+# a refusal after the apply (memory, as the run cap's): the answer is on origin, no row waits, and the next fire's prompt
+# still names it: only the branch says it is new to that run (as after a vendor arm that fell back to Claude)
 s7reset; s7relayed '{"args": ["--headless"], "env": {}}'
 env -u DISPATCH_LABEL "$B/dispatch" $S7B --repo "$T/repo" --resume-entry --answer "$S7A" > /dev/null 2>&1
 DISPATCH_MAX_RUNS=5 python3 "$QB" claim "${QC[@]}" > /dev/null 2>&1; QP=$(qplists "$HA" | head -1)
 HEADROOM_SAMPLE="3 15 200" DISPATCH_MAX_RUNS=5 DISPATCH_CLAUDE="$T/claude-s7" DISPATCH_ASK="$HASK" ASK_DISPATCH_QUEUE="$QB" qfire "$QP" > /dev/null 2>&1
-check "$(qget $S7K state) $(s7rows | sed 's/@.*//') $([ -f "$T/s7.order" ] && echo started || echo none)" "queued D1 none" \
-  "a refusal after call 2 (no memory room): the entry handed back, the row still in the store, no claude"
-check "$(sed -n 's/.*"item": "\(D[0-9]*\)".*/\1/p' "$(git -C "$S7WT" rev-parse --absolute-git-dir)/claude/pending-answers.jsonl" 2>/dev/null)" "D1" "  the row written here before the refusal"
-S7_APPLY=1 s7fire
-check "$(head -1 "$T/s7.order") $(s7rows)" "start D1 " "  the next fire writes it once (deduped) and the run applies it"
+check "$(qget $S7K state) $(git --git-dir="$T/origin.git" log -1 --format=%s "refs/heads/$S7B") $([ -f "$T/s7.order" ] && echo started || echo none)" \
+  "queued ${S7COMMIT#head } none" "a refusal after the apply (no memory room): the entry handed back, the answer on origin, no claude"
+check "$(s7rows)" "D1@$(qget $S7K id)" "  its row is marked taken by that very entry (bash 3.2 too, which expands a {a,b} in the id's test)"
+: > "$T/claude.calls"
+s7fire
+check "$(sed -n 2p "$T/s7.order") $(git --git-dir="$T/origin.git" log --format=%s "refs/heads/$S7B" | grep -c '^Answer: ')" "$S7COMMIT 1" "  the next fire starts on it, applied once"
+has "$T/claude.calls" "$S7NOTE" "  its prompt still names the item"
+
+# answerapply's exits at a fire, by a stand-in beside dispatch's own copy of bin/: what each one does to a plain fire and
+# to a resumed one
+S3BIN="$T/s3-wharf-runs"
+s3exit() {   # <answerapply's exit> <plain|resumed> [<its last line>, - for none] [<shell it runs first>]: `<entry's state> <claude's starts>`, the log at QLOG
+  local why="${3:-a stand-in}"
+  rm -rf "$S3BIN"; mkdir -p "$S3BIN"; cp -R "$B/.." "$S3BIN/wharf-runs"
+  for peer in "$B"/../../*/; do peer=$(basename "$peer"); [ "$peer" = wharf-runs ] || ln -s "$(cd "$B/../../$peer" && pwd)" "$S3BIN/$peer"; done
+  printf '#!/usr/bin/env python3\nimport sys\nif sys.argv[1] == "tail":\n    sys.exit(0)\nimport os\nos.system(os.environ.get("S3_DO") or ":")\nif "%s" != "-":\n    print("== %s")\nsys.stderr.write("the words of an answer\\n")\nsys.exit(%s)\n' "$why" "$why" "$1" > "$S3BIN/wharf-runs/bin/answerapply.py"
+  s7reset; s7relayed '{"args": ["--headless"], "env": {}}'
+  env -u DISPATCH_LABEL "$B/dispatch" $S7B --repo "$T/repo" --resume-entry --answer "$S7A" > /dev/null 2>&1
+  if [ "$2" = plain ]; then
+    rsreset_keep_answers
+    env -u DISPATCH_LABEL DISPATCH_MAX_RUNS=5 "$B/dispatch" $S7B --repo "$T/repo" --on here --headless > /dev/null 2>&1
+  else
+    DISPATCH_MAX_RUNS=5 python3 "$QB" claim "${QC[@]}" > /dev/null 2>&1
+  fi
+  QP=$(qplists "$HA" | head -1); QLOG=$(qenv "$QP" DISPATCH_LOG); : > "$T/claude.calls"
+  S3_DO="${4:-}" B="$S3BIN/wharf-runs/bin" DISPATCH_MAX_RUNS=5 DISPATCH_ASK="$HASK" ASK_DISPATCH_QUEUE="$QB" qfire "$QP" > "$T/s3.fire" 2>&1
+  tail -n 1 "$(dirname "$QLOG")/attempts.jsonl" > "$T/s3.gate" 2>/dev/null
+  printf '%s %s' "$(qget $S7K state 2>/dev/null)" "$(grep -c '^claude' "$T/claude.calls")"
+}
+check "$(s3exit 4 resumed)" "queued 0" "answerapply's 4 (may pass next time): a resumed entry is handed back"
+has "$T/s3.gate" "apply-retry" "  under apply-retry"
+check "$(s3exit 4 plain | sed 's/^[a-z]* *//')" "1" "  a plain fire says so and starts"
+has "$T/claude.calls" "Answered, and not written on this branch yet: docs/x.md D1. The launcher writes each at the branch's next run" "  …and the run's prompt names the answer it goes on without"
+check "$(s3exit 5 resumed)" "queued 0" "its 5 (busy): a resumed entry is handed back"
+has "$T/s3.gate" "apply-retry" "  under the same code"
+check "$(s3exit 5 plain | sed 's/^[a-z]* *//')" "1" "  a plain fire skips the apply and starts"
+has "$T/claude.calls" "Answered, and not written on this branch yet: docs/x.md D1." "  …its prompt too"
+check "$(s3exit 5 plain 'answers pushed, but it was not fast-forwarded (git is still moving the tree)')" "queued 0" "  git still writing the tree: nothing starts in it, a plain fire too"
+check "$(s3exit 5 plain 'answers for docs/x.md D1 were not applied locally (index.lock held)')" "queued 0" "  nor where the lock came as the tree was moved"
+check "$(s3exit 143 plain)" "queued 0" "  nor after an apply that was cut"
+check "$(s3exit 1 resumed | sed 's/^[a-z]* *//')" "0" "its 1 (will recur): refused once, no claude"
+has "$T/s3.gate" "refused-for-good" "  for good"
+check "$(s3exit 1 plain - | sed 's/^[a-z]* *//')" "1" "a 1 with no word (a crash, a file that does not open) is this host's fault: a plain fire starts"
+check "$(s3exit 1 resumed -)" "queued 0" "  a resumed entry is handed back"
+has "$T/s3.gate" "apply-retry" "  under apply-retry, never for good"
+# origin's branch past this worktree after the call: a commit of someone else's, taken in, is no tree this fire judged; an
+# origin that went away mid-call says nothing of a push that was in flight
+S3PEER="git --git-dir='$T/origin.git' update-ref refs/heads/$S7B \$(git --git-dir='$T/origin.git' -c user.name=p -c user.email=p commit-tree -p $S7SEED -m peer '$S7SEED^{tree}')"
+check "$(s3exit 4 plain 'a stand-in' "$S3PEER")" "queued 0" "a peer's commit that came meanwhile: nothing starts on a tip this fire never judged"
+has "$QLOG" "moved by more than its answers meanwhile" "  said"
+S3AWAY="mv '$T/origin.git' '$T/origin.away'"
+check "$(s3exit 4 plain 'a stand-in' "echo tip 0; $S3AWAY"; mv "$T/origin.away" "$T/origin.git")" "queued 0" "origin away after the call: nothing starts beside a push that may have landed"
+has "$T/s3.gate" "apply-retry" "  under apply-retry"
+check "$(s3exit 5 plain 'the tree has an apply in progress (apply.lock held): skipping' "$S3AWAY"; mv "$T/origin.away" "$T/origin.git")" "queued 0" "  nor beside another apply, which may be pushing"
+s3exit 5 plain 'the tree is held (a lander): skipping apply' "$S3AWAY" > "$T/s3.held"; mv "$T/origin.away" "$T/origin.git"
+# the log is every fire's: read from this one's own line on
+check "$(sed -n '/the tree is held (a lander)/,$p' "$QLOG" | grep -cE 'origin did not say|the run goes on')" "1" "  an apply that never came to a push is no reason to wait: a held tree"
+check "$(sed -n '/the tree is held (a lander)/,$p' "$QLOG" | grep -c 'the run goes on: the answers not applied')" "1" "  …the fire goes on without them"
+# the read after the merge of main, and the prompt's note, each function alone over stand-ins
+S3M="$T/s3-merged"; mkdir -p "$S3M/bin"
+printf '#!/bin/sh\necho "$*" >> "%s/asked"\ncat "%s/rows"\n' "$S3M" "$S3M" > "$S3M/ask"; chmod +x "$S3M/ask"
+printf 'import sys\nprint(open("%s/tail").read(), end="")\nsys.exit(int(open("%s/rc").read()))\n' "$S3M" "$S3M" > "$S3M/bin/answerapply.py"
+{ echo 'resumed=0'; sed -n '/^stored_n=0; stored_rc=0/,/^stored_fire() {/p' "$B/dispatch" | sed '$d'; sed -n '/^stored_merged() {/,/^}/p;/^stored_note() {/,/^}/p' "$B/dispatch"
+  printf 'p_ask="%s/ask"; p_helm=x; repo="%s"; branch=b; wt="%s"; here="%s"; stored_fired=1\n' "$S3M" "$T/repo" "$T/repo" "$S3M"; } > "$S3M/lib"
+printf '1\nwait D1 docs/x.md\n' > "$S3M/rows"
+check "$(bash -c '. "$1"; stored_wait=""; stored_merged other; echo "$stored_left $stored_wait"' _ "$S3M/lib" | tail -n 1)" "1 D1 docs/x.md" "a newer answer to an item this fire applied waits, and is said after the merge of main"
+check "$(cat "$S3M/asked")" "stored --repo $T/repo --branch b --worktree $T/repo --keep" "  read by a call that drops nothing: the run holds the rows it applied until its end"
+check "$(bash -c '. "$1"; stored_wait=""; stored_applied=First.; stored_merged other > /dev/null; echo "$stored_applied"' _ "$S3M/lib")" "First. Answered, and not written on this branch yet: docs/x.md D1. The launcher writes each at the branch's next run: leave open what rests on it, and ask none of it again." "  the run's prompt names it too"
+printf '0' > "$S3M/rc"; echo "applied D2 docs/y.md" > "$S3M/tail"
+check "$(bash -c '. "$1"; stored_went="D1 docs/x.md"; stored_note; echo "$stored_applied"' _ "$S3M/lib" | grep -o 'commit: .*[.]md')" "commit: D2 of docs/y.md" "the prompt names what the branch's tip holds"
+printf '4' > "$S3M/rc"; : > "$S3M/tail"
+bash -c '. "$1"; stored_went="D1 docs/x.md"; stored_note; echo "$stored_applied"' _ "$S3M/lib" > "$S3M/out"
+has "$S3M/out" "could not be read (answerapply.py tail exit 4)" "  a tip that does not read is said"
+has "$S3M/out" "last build commit: D1 of docs/x.md." "  …and the prompt names what this fire applied"
+hasnt "$S3M/out" "not written on this branch yet" "  …and nothing as waiting where nothing is left"
+S3SAID=$(bash -c '. "$1"; stored_left=1; stored_wait="D3 docs/z.md"; stored_note > /dev/null; stored_merged other > /dev/null; echo "$stored_applied"' _ "$S3M/lib")
+check "$(printf '%s' "$S3SAID" | grep -o 'yet: [^.]*[.]md D[0-9]*' | paste -sd ' ' -)" "yet: docs/z.md D3 yet: docs/x.md D1" "  an answer the apply left is named, and one the merge brought in after it, each once"
+check "$(sed -n '/^stored_apply() {/,/^}/p' "$B/dispatch" | grep -c 'grep -vxF -- "[$]stored_went"')" "1" "  stored_apply takes what went in off the waiting list"
+# an apply that ends 4 though its push landed: stored_apply over a real origin, the tools beside it stand-ins. The answers its
+# `holds` lines name are this run's (never marked left, or a late resume for them queues a spare build), the others wait
+S3L="$T/s3-landed"; mkdir -p "$S3L/bin"; git init -q --bare "$S3L/origin.git"
+git clone -q "$S3L/origin.git" "$S3L/wt" 2>/dev/null; git -C "$S3L/wt" checkout -q -b b; git -C "$S3L/wt" commit -q --allow-empty -m seed
+git -C "$S3L/wt" send-pack -q "$S3L/origin.git" refs/heads/b:refs/heads/b > /dev/null 2>&1; S3LT=$(git -C "$S3L/wt" rev-parse HEAD)
+printf 'import sys\nopen("%s/q", "a").write(" ".join(sys.argv[1:]) + "\\n")\n' "$S3L" > "$S3L/q.py"
+cat > "$S3L/bin/answerapply.py" <<'EOF'
+import os, subprocess, sys
+g = ["git", "--git-dir=" + os.environ["S3L"] + "/origin.git", "-c", "user.name=p", "-c", "user.email=p"]
+new = subprocess.run(g + ["commit-tree", "-p", "refs/heads/b", "-m", "Answer: D1", "refs/heads/b^{tree}"], capture_output=True, text=True, check=True).stdout.strip()
+print("tip " + new)
+print("holds D1 docs/x.md")
+if os.environ["S3L_LANDS"] == "1":
+    subprocess.run(g + ["update-ref", "refs/heads/b", new], check=True)
+print("== the applied answers (docs/x.md D1) did not push (timed out): worktree untouched")
+sys.exit(4)
+EOF
+{ sed -n '/^stored_n=0; stored_rc=0/,/^stored_fire() {/p' "$B/dispatch" | sed '$d'
+  sed -n '/^stored_apply() {/,/^}/p;/^stored_wait_tree() {/,/^}/p;/^stored_behind() {/,/^}/p' "$B/dispatch"
+  printf 'merge_run_left() { :; }; screen_live() { return 1; }; spawn_judge() { :; }; lend_traps() { :; }; unlend_traps() { :; }\n'
+  printf 'lock_live() { return 3; }; set_fail_class() { :; }; queue_refused() { echo "handed back: $1"; }\n'
+  printf 'Q="%s/q.py"; p_ask=x; branch=b; repo="%s/wt"; wt="$repo"; here="%s"; fromq=""; qeid=e1; self_host=h; qctx=()\n' "$S3L" "$S3L" "$S3L"; } > "$S3L/lib"
+s3landed() {   # <resumed> <lands> <waiting rows>: the log, then what still waits, HEAD's subject and what the queue was told
+  git --git-dir="$S3L/origin.git" update-ref refs/heads/b "$S3LT"; git -C "$S3L/wt" reset -q --hard "$S3LT"; rm -f "$S3L/q"
+  S3L="$S3L" S3L_LANDS="$2" bash -c '. "$1"; resumed=$2; stored_wait=$3; stored_apply; echo "waits [$stored_wait] left $stored_left"' _ "$S3L/lib" "$1" "$3" > "$S3L/out" 2>&1
+  printf '%s|%s|%s' "$(sed -n 's/^waits //p' "$S3L/out" | paste -sd ' ' -)" "$(git -C "$S3L/wt" log -1 --format=%s)" "$(cat "$S3L/q" 2>/dev/null)"
+}
+S3TOOK="answers took --repo $S3L/wt --branch b --entry e1 --left"
+check "$(s3landed 0 1 'D1 docs/x.md')" "[] left 0|Answer: D1|" "a push that landed and said it failed: its answers are this run's, no row marked left"
+has "$S3L/out" "the push of the answers said it failed, but b holds them (D1 docs/x.md)" "  said"
+hasnt "$S3L/out" "the answers not applied" "  …and none of them is called not applied"
+check "$(s3landed 1 1 'D1 docs/x.md')" "[] left 0|Answer: D1|" "  a resumed entry goes on with them too"
+check "$(s3landed 0 1 "$(printf 'D1 docs/x.md\nD2 docs/x.md')")" "[D2 docs/x.md] left 1|Answer: D1|$S3TOOK --applied D1 docs/x.md" "  one it did not hold waits on, and is alone marked left"
+has "$S3L/out" "the answers not applied (docs/x.md D2) wait in the store" "  …said"
+check "$(s3landed 0 0 'D1 docs/x.md')" "[D1 docs/x.md] left 1|seed|$S3TOOK" "a push that did not land: what its commit held still waits"
+check "$(s3landed 1 0 'D1 docs/x.md')" "|seed|" "  and a resumed entry is handed back"
+has "$S3L/out" "handed back: a resumed entry's answers wait in the store, and they could not be applied yet" "  …for now"
+# a job with no claim: the child it waits on is stopped with it, or it would commit and push for a run that is over
+{ sed -n '/^lend_traps() {/,/^}/p' "$B/dispatch"; printf 'fromq=""; landq=""; lend_traps\nsleep 60 & qkid=$!\necho "$qkid" > "%s"\nwait "$qkid"\n' "$T/s3.kid"; } > "$T/s3.lend"
+rm -f "$T/s3.kid"; bash "$T/s3.lend" & S3SH=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$T/s3.kid" ] && break; sleep 0.3; done
+kill -TERM "$S3SH"; wait "$S3SH" 2>/dev/null; S3RC=$?; sleep 0.3
+check "$S3RC $(kill -0 "$(cat "$T/s3.kid")" 2>/dev/null && echo alive || echo gone)" "143 gone" "a stopped one-shot stops the apply it waits on"
+check "$(sed -n '/^stored_apply() {/,/^}/p' "$B/dispatch" | grep -nE '^  (lend_traps|wait "[$]qkid".*|unlend_traps)$' | cut -d: -f2 | cut -c1-14 | paste -sd ' ' -)" "  lend_traps   wait "'"$qkid"'"   unlend_traps" "  lent for the apply's wait alone"
+check "$(s3exit 3 resumed | sed 's/^[a-z]* *//')" "1" "its 3 (none left): the run starts"
+rm -rf "$S3BIN"
 
 # three relay and answer rounds: the store holds one row each time and none after the last end
 s7reset
@@ -10262,14 +10389,14 @@ for n in 1 2 3; do
   s7relayed '{"args": ["--headless"], "env": {}}'
   printf '%s\n' "" "- **D$((n + 1)) — round $n**" "  - A — yes" "  - B — no" "" "  Reversible: yes" "" "  ➤ Recommended: A" "" "  ➤ Answer:" "" > "$T/s7-item"
   if [ "$n" -gt 1 ]; then
-    git -C "$S7WT" pull -q --ff-only origin $S7B 2>/dev/null; cat "$T/s7-item" >> "$S7WT/docs/x.md"
+    git -C "$S7WT" pull -q --ff-only origin $S7B 2>/dev/null; echo "round $n" >> "$S7WT/f.txt"; git -C "$S7WT" add f.txt; cat "$T/s7-item" >> "$S7WT/docs/x.md"
     git -C "$S7WT" commit -qam "D$((n + 1))"; git -C "$S7WT" send-pack -q "$T/origin.git" "HEAD:refs/heads/$S7B" > /dev/null 2>&1
   fi
   item=D1; [ "$n" -gt 1 ] && item="D$((n + 1))"
   env -u DISPATCH_LABEL "$B/dispatch" $S7B --repo "$T/repo" --resume-entry \
     --answer "[{\"rel\": \"docs/x.md\", \"item\": \"$item\", \"line\": \"Relayed from sk-1 (skipper, 2026-11-24): B\", \"from\": \"sk-1\"}]" > /dev/null 2>&1
   r_before=$(s7rows); rm -f "$T/s7.order"
-  S7_APPLY=1 s7fire > "$T/s7.fire" 2>&1
+  s7fire > "$T/s7.fire" 2>&1
   check "$r_before|$(s7rows)" "$item|" "three rounds: round $n's put holds one row ($item), none after its run's end"
   [ "$r_before|$(s7rows)" = "$item|" ] || { sed 's/^/       f /' "$T/s7.fire"; tail -12 "$QLOG" 2>/dev/null | sed 's/^/       | /'; sed 's/^/       o /' "$T/s7.order" 2>/dev/null; }
 done
@@ -10321,13 +10448,14 @@ q.FLAGS.pop("--resumed")
 print(now, "|", q.bad_args(e))' 2>&1)" "None | flag '--resumed' is not one a queued run may carry" \
   "a resumed entry with --needs: this host's queue reads its args; an older host's (no --resumed in FLAGS) refuses it"
 
-# call 2 is outside the start lock: the store's read (a fetch) never holds another topic's start. The second
-# spawn_judge reads the tip before the base merge (fire-merge-main: --cc lists a merged CHANGELOG as unpushed work),
-# so its line names ${bm_pre:-HEAD}
-check "$(sed -n '/^  if ! spawn_judge "\$wt" "\${bm_pre:-HEAD}"; then spawn_back; fi$/,/^  take_lock back || exit 1$/p' "$B/dispatch" | grep -c '^  \[ "\$dry" = 1 \] || stored_write$')" "1" \
-  "call 2 sits after the second spawn_judge and before take_lock (outside the start lock)"
-check "$(grep -c '\[ -n "\$qback" \] || stored_end' "$B/dispatch") $(grep -c 'run_headless; queue_ended; stored_end;' "$B/dispatch")" "1 1" \
-  "call 3 after queue_ended on the rc road (under qback) and on the headless road"
+# the apply (a fetch, a push) is outside the start lock, and before the fire's merge of main: what it pushes is the answers
+# alone, and base_unmerge can still take back a merge no run used
+check "$(sed -n '/^  \[ \${#afters\[@\]} -gt 0 \] || wip_limit_gate "\$brief"$/,/^  \[ \${#afters\[@\]} -gt 0 \] || base_merge/p' "$B/dispatch" | grep -c '^  stored_fire ')" "1" \
+  "the stored answers are applied after the WIP gate and before main is merged in"
+check "$(sed -n '/^  if \[ "\$sm_left" = 1 \]; then$/,/^  fi$/p' "$B/dispatch" | grep -oE 'mpre=|after_merge|base_merge|stored_merged "[$]mpre"' | paste -sd ' ' -)" \
+  'mpre= after_merge base_merge stored_merged "$mpre"' "  the merge left to a fallback's Claude run says which answers wait after it, as the fire's own does"
+check "$(grep -c '\[ -n "\$qback" \] || stored_end' "$B/dispatch") $(grep -c 'run_headless; queue_ended; stored_end;' "$B/dispatch") $(grep -c 'then stored_end; else stored_end quiet; fi$' "$B/dispatch")" "1 1 1" \
+  "the store is settled after queue_ended on the rc road (under qback), the headless road and the vendor road"
 
 # the no-home road, whole: the worktree made, the row written by ask pend before the job is loaded
 cat > "$T/ask-pend" <<EOF
@@ -10345,8 +10473,8 @@ check "$(grep -n 'ask pend\|bootstrap' "$T/calls" | cut -d: -f2 | cut -c1-9 | tr
 check "$(sed -n 's/.*"item": "\(D[0-9]*\)".*/\1/p' "$(git -C "$S7WT" rev-parse --absolute-git-dir)/claude/pending-answers.jsonl" 2>/dev/null)" "D1" "  the row in the worktree it made"
 S7P=$(ls "$HA"/.local/state/wharf-runs/jobs/*.rs7.*.plist 2>/dev/null | head -1)
 rm -f "$T/s7.order"
-DISPATCH_CLAUDE="$T/claude-s7" DISPATCH_ASK="$HASK" S7_APPLY=1 qfire "$S7P" > /dev/null 2>&1
-has "$T/s7.order" "applied docs/x.md D1:" "  the fired one-shot's ask apply commits it"
+DISPATCH_CLAUDE="$T/claude-s7" DISPATCH_ASK="$HASK" qfire "$S7P" > /dev/null 2>&1
+check "$(sed -n 2p "$T/s7.order")" "$S7COMMIT" "  the fired one-shot applies it before claude starts"
 "$B/dispatch" $S7B --repo "$T/repo" --cancel > /dev/null 2>&1
 # the default host's pick (auto) never sends the one-shot to a peer: its row waits in this host's worktree (round 2)
 s7reset; : > "$T/calls"; : > "$T/ssh.calls"
