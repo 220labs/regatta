@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- idea-entry S18 (2026-12-28): the board's Idea button and I key open a single-draft composer. Sent words stay visible
+  and locked until filing is confirmed; retries keep their id, refusals unlock the words, and uncertain outcomes
+  require a warning before starting another idea. The configured word button sends a start request. Receipts and
+  Course links show in the composer and toast; storage failures keep the draft in page memory. Decide opens the one
+  unanswered idea. `tests/idea_composer.py` and the browser cases in `tests/board_selftest.js` cover the lifecycle,
+  both roads, storage failure and a held Command-Return. Start-word read-back is deferred to S19. The landing's review
+  tied that warning to the idea it was given for, showed a resend and a second failure, kept an idea's toast off one
+  naming refused feedback, stopped a held I typing into the idea, and kept the phone's button in view over the save strip
+  at any height. A held Return presses a composer button once, an answer in the press's own second is shown, an idea that may be filed offers
+  no second send, and a page back from a full store never writes over another tab's words.
 - idea-start S4 (2026-12-28): the Course page, the backlog's JSON and the board's cached copy show an idea by its row alone
   (`backlog_answers.show`): its state, reason, time, amount and the questions it owes. A timed wait, a standing Go and a run
   owe none. A cached backlog is brought to the rows as they stand when it is written and when it is read

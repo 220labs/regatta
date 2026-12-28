@@ -648,3 +648,50 @@ table.tbl a { color: var(--ink); }
 #main .dq .dq-given { margin: .35rem 0 0; font-size: .86em; color: var(--graphite); }
 #main .dq .dq-given b { color: var(--ink); font-weight: 600; }
 #main .dq .dq-given.bad { color: var(--bad); }
+
+/* ── the Idea button and its composer (idea-entry S18; the prototype's proto.css): in the strip on a wide
+   screen, a round button at the bottom left on a phone, above the page host's own there (keel's SHEEP_CSS has the corners) ── */
+.strip .idea-btn { position: relative; z-index: 3; display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 14px 0 12px; flex: none;
+  border-radius: var(--r-chip); border: 1px solid rgba(255, 255, 255, .55); background: rgba(255, 255, 255, .14); color: var(--band-text);
+  font: 650 14px/1 var(--sans); cursor: pointer; white-space: nowrap; }
+.strip .idea-btn:hover { background: rgba(255, 255, 255, .26); }
+.strip .idea-btn .kc { background: transparent; color: var(--band-text); border-color: rgba(255, 255, 255, .5); }
+:root.nosky .strip .idea-btn { border-color: var(--rule-strong); }
+.idea-fab { display: none; position: fixed; z-index: 60; left: calc(16px + var(--left-reserve)); bottom: calc(18px + var(--bottom-lift)); height: 52px; padding: 0 20px 0 16px;
+  align-items: center; gap: 9px; border-radius: 26px; border: 0; background: var(--flag); color: var(--flag-ink); font: 650 16px/1 var(--sans);
+  box-shadow: var(--shadow-3); cursor: pointer; }
+.idea-c .sub { margin: 0 40px 18px 0; font: var(--t-small); color: var(--graphite); max-width: 62ch; }
+.idea-c textarea { display: block; width: 100%; box-sizing: border-box; min-height: 132px; resize: vertical; padding: 14px 16px;
+  border: 1px solid var(--rule-strong); border-radius: 16px; background: var(--ground); color: var(--ink); font: 400 17px/26px var(--sans); }
+.idea-c textarea:focus { outline: 2px solid var(--flag); outline-offset: 2px; }
+.idea-c textarea[readonly] { background: var(--wash); }
+.idea-c .acts { align-items: center; }
+.idea-c .acts .sp { flex: 1; }
+.idea-c #idea-word { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.idea-c [hidden] { display: none; }
+#idea-count { font: var(--t-small); color: var(--graphite); }
+#idea-count.over { color: var(--bad); font-weight: 650; }
+.word-line { display: flex; align-items: flex-start; gap: 10px; margin-top: 14px; padding: 11px 14px; border-radius: 14px; background: var(--wash);
+  font: var(--t-small); color: var(--ink-2); overflow-wrap: anywhere; }
+.idea-c #idea-store, .idea-c #idea-warning { font: var(--t-small); color: var(--wait); }
+.idea-c p:empty { display: none; }
+#idea-receipt { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; font: var(--t-small); overflow-wrap: anywhere; }
+#idea-receipt:empty { display: none; }
+#toast a { color: inherit; text-decoration: underline; }
+#toast.on a { pointer-events: auto; }
+.idea-row { display: flex; width: 100%; text-align: left; gap: 14px; align-items: center; margin: 0 0 8px; padding: 12px 16px; cursor: pointer;
+  border-radius: 18px; background: var(--wash); border: 1px solid var(--rule); font: var(--t-small); color: var(--ink-2); }
+/* the button takes the room of the strip's long line on a tablet: its short one, and no key there to press */
+@media (max-width: 900px) { .strip .stat .long, .strip .idea-btn .kc { display: none; } .strip .stat .short { display: inline; } }
+@media (max-width: 960px) { :root.sheep .strip .stat .long, :root.sheep .strip .idea-btn .kc { display: none; } :root.sheep .strip .stat .short { display: inline; } }
+@media (max-width: 720px) {
+  .strip .idea-btn { display: none; }
+  .idea-fab { display: inline-flex; }
+  .frame:has(.savebar.dirty) ~ .idea-fab { bottom: calc(36px + var(--sb-h, 56px) + var(--bottom-lift)); }   /* over the save strip, which sticks in its place */
+  .main { padding-bottom: 104px; }
+  :root.sheep .idea-fab { bottom: calc(80px + var(--bottom-lift)); }
+  :root.sheep .main { padding-bottom: 166px; }
+  .savebar.on:not(.dirty) { margin-bottom: 84px; }   /* a saved strip ends the page: the button's room goes below it */
+  :root.sheep .savebar.on:not(.dirty) { margin-bottom: 146px; }
+  .idea-c .acts { flex-wrap: wrap; }
+}

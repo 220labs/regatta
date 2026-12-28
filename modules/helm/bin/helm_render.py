@@ -121,24 +121,24 @@ def page(state, title):
     return PAGE.replace("{{TITLE}}", html.escape(title)).replace("{{STATE}}", snap)
 
 
-# helm-board-ux S3: the board's shell is three files beside this one (board.html, board.css, board.js), read at every
+# helm-board-ux S3: the board's shell is four files beside this one (board.html, board.css, board_idea.js, board.js), read at every
 # render, with keel's foundation (tokens, art, fx: helm-ui S10) inlined at {{FOUNDATION}}, so the page stays one file
 # for the local server, a spacesheep deploy and an Artifact. One pass fills every slot: a file's own text is never
 # scanned again, so a `{{STATE}}` inside board.js stays text. Without keel or a file that will not read, the board
 # falls back to PAGE, said on stderr at every render, never a traceback: the tick deploys the board unattended.
-BOARD_FILES = ("board.html", "board.css", "board.js")
+BOARD_FILES = ("board.html", "board.css", "board_idea.js", "board.js")
 # the Engine room (engine-room S3): its rules, its adapter and its view, inlined before board.js, which calls them
 ENGINE_FILES = ("engine.css", "engine_adapter.js", "engine.js")
 BOARD_SLOT = re.compile(r"\{\{(TITLE|FOUNDATION|DECISION_CSS|DECISION_JS|BOARD_CSS|BOARD_JS|STATE|ENGINE_CSS|ENGINE_JS|ENGINE|BACKLOG_CSS|BACKLOG_JS|BACKLOG|RECEIPT)\}\}")
 
 
 def board_page(state, title, engine=None, backlog_doc=None, shell=False):
-    """The board: board.html with board.css, board.js, the Engine room's files, keel's foundation, the first snapshot
+    """The board: board.html with board.css, board_idea.js, board.js, the Engine room's files, keel's foundation, the first snapshot
     and the Engine room's first document inlined (null when the caller has none: the page says unread). `shell`: the
     page with every snapshot left out, what overview() hashes to tell a new page from new data (BOARD_DATA)."""
     k = _keel()
     try:
-        tpl, css, js = ((HERE / n).read_text(encoding="utf-8") for n in BOARD_FILES)
+        tpl, css, ijs, js = ((HERE / n).read_text(encoding="utf-8") for n in BOARD_FILES)
         head = k.foundation_head() if k and hasattr(k, "foundation_head") else None
         # S11: keel's decision component (S8's seams) draws and keys every question on Decide; a keel without it
         # draws the questions with no keys or picks (board.js finds no window.KDC): an old keel, before S8
@@ -162,7 +162,7 @@ def board_page(state, title, engine=None, backlog_doc=None, shell=False):
     rcpt = (state.get("receipts") if isinstance(state, dict) else None) or public_receipts(read_receipts())
     fill = {"TITLE": html.escape(title), "FOUNDATION": head, "DECISION_CSS": dcss, "DECISION_JS": djs,
             "BOARD_CSS": css.replace("</", "<\\/"),
-            "BOARD_JS": js.replace("</script", "<\\/script"),
+            "BOARD_JS": (ijs + "\n" + js).replace("</script", "<\\/script"),
             "ENGINE_CSS": ecss.replace("</", "<\\/"),
             "ENGINE_JS": (eadapt + "\n" + ejs).replace("</script", "<\\/script"),
             "ENGINE": snapshot(engine),
@@ -3746,6 +3746,7 @@ def overview_state(scope_take=None):
                        "ops": (ops or {}).get("line"), "ops_stale": (ops or {}).get("stale"), "ops_sig": (ops or {}).get("sig")},
             "timeline": timeline(states, at) + _doc_ships_safe(ship_docs, at), "queue": queue, "later": later,
             "skippers": sk_view, "days": days_view, "day_report": day_report,
+            "idea": {"word": idea_capture.start_template()},   # S18: the composer's word button, as configured
             **({"receipts": rcpts} if rcpts else {})}
 
 
@@ -5447,6 +5448,7 @@ def board_sig(st, eng=None):
                                                 for d in st.get("days") or () if isinstance(d, dict)],
                                        # the day report holds no clock: `made` moves only when day-report writes (S16)
                                        "day_report": st.get("day_report"),
+                                       "idea": st.get("idea"),
                                        "engine": engine_sig(eng)},
                                      ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
 

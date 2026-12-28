@@ -43,6 +43,7 @@
       boats.map(function (b) { return Math.round(b.getBoundingClientRect().left - W.left); }).join(','));
     var st = $('#strip .stat'), stt = st ? st.textContent : '';
     read('the strip names the time and the week', /\d\d:\d\d/.test(stt) && /week/.test(stt), stt);
+    var sin = $('#strip .strip-in'); read('the strip holds its last button', sin.scrollWidth <= sin.clientWidth + 1, sin.scrollWidth + ' in ' + sin.clientWidth);
     if (w >= 760) read('the strip names the host', stt.indexOf(S.host) >= 0, stt);
     var notes = $$('.hnotes .st').map(function (n) { return n.textContent; }).join(' | ');
     read('the header keeps the sheep and talk notes', notes.indexOf(h.sheep) >= 0 && notes.indexOf(h.talk) >= 0, notes);
@@ -1137,7 +1138,141 @@
     read('no script error in pick-any cases', !(window.__errs || []).length, (window.__errs || []).join(' | '));
   }
 
-  try { if (/^sets/.test(label)) sets(); else if (label === 'reconcile') reconcile(); else if (/^decide/.test(label)) decide(); else if (/^s6/.test(label)) s6(); else if (label === 'g8') g8(); else if (label === 'r2') r2(); else shell(); } catch (e) { read('the case ran', false, e && (e.stack || e.message) || e); }
+  function idea() {
+    var w = innerWidth, sent = [], at = Math.floor(Date.now() / 1000), st = clone(H.S());
+    function act(a) { $('#sheet [data-act="' + a + '"]').click(); }
+    function type(t) { var ta = $('#idea-text'); ta.value = t; ta.dispatchEvent(new Event('input', { bubbles: true })); }
+    function draft() { return JSON.parse(localStorage.getItem('helm-idea-draft')); }
+    function status() { return $('#idea-receipt').textContent; }
+    function receipt(e, r) { var m = {}; at = Math.max(at, Date.now() / 1000) + 1; m[e.id] = Object.assign({ id: e.id, kind: 'idea', at: at }, r);   // past the press, however slow the frame
+      H.takeReceipts(m); }
+    function startNew() { act('idea-new'); act('idea-new'); }
+    function command(repeat) { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, repeat: !!repeat, bubbles: true })); }
+    function open() { if ($('#sheet.on')) act('close'); key('i'); }
+    window.fetch = function (u, o) { sent.push(JSON.parse(o.body).actions[0]); return new Promise(function () {}); };
+    H.token = 'x'; st.as_of += 1; st.idea = { word: 'hoist away {when}' }; H.apply(st);
+    var strip = $('#strip .idea-btn'), fab = $('.idea-fab'), way = w > 720 ? strip : fab;
+    read('Idea has one visible button at this width', shown(way) && !shown(w > 720 ? fab : strip));
+    var fb = fab.getBoundingClientRect();
+    read('the phone button clears the page host corner', w > 720 || !document.documentElement.classList.contains('sheep') || innerHeight - fb.bottom >= 68);
+    way.click();
+    read('Idea opens the composer with focus', !!$('#sheet.on #idea-text') && document.activeElement === $('#idea-text'));
+    read('the word button reads the configured template', $('#idea-word').textContent === 'Hoist away now');
+    var line = $('#word-line').textContent;
+    type('Add an export. Hoist away tomorrow.');
+    read('the fixed start-word line stays fixed while typing', line === $('#word-line').textContent && /at the end.*asks for a start/.test(line));
+    act('idea-file'); var e1 = sent[0];
+    read('File it posts the idea envelope without a start override', sent.length === 1 && e1.kind === 'idea' && e1.key === 'idea:' + e1.id && e1.text === 'Add an export. Hoist away tomorrow.' && !e1.start);
+    read('sent words stay visible and read-only beside their state', $('#sheet.on') && $('#idea-text').readOnly && $('#idea-text').value === e1.text && /^sent/.test(status()));
+    read('one record keeps the envelope and no sent-ideas list exists', draft().id === e1.id && draft().at === e1.at && draft().text === e1.text && localStorage.getItem('helm-ideas') === null);
+    read('Decide has one line without a second copy of the words', $$('#main .idea-row').length === 1 && !$('#main .idea-row').textContent.includes(e1.text));
+    act('close'); $('#main .idea-row').click();
+    read('Decide reopens the same locked composer', $('#sheet.on') && $('#idea-text').readOnly && $('#idea-text').value === e1.text);
+    act('idea-again');
+    read('Send again posts the identical id, words, start and time', sent.length === 2 && JSON.stringify(sent[1]) === JSON.stringify(e1));
+    receipt(e1, { state: 'not drained', why: 'drain has no time left' });
+    read('not drained says not filed yet and keeps the words locked', /^not filed yet/.test(status()) && $('#idea-text').readOnly && draft().text === e1.text);
+    receipt(e1, { state: 'refused', why: 'server unavailable', transport: true });
+    read('a failed transport is not confirmed, with its cause beside the words', /^not confirmed/.test(status()) && /server unavailable/.test(status()) && $('#idea-text').readOnly);
+    receipt(e1, { state: 'retry', why: 'drop will retry' });
+    read('a drop retry is not filed yet', /^not filed yet/.test(status()));
+    receipt(e1, { state: 'refused', why: 'not here' });
+    read('a refusal unlocks the original words', /^refused/.test(status()) && !$('#idea-text').readOnly && $('#idea-text').value === e1.text);
+    act('idea-file'); var e2 = sent[sent.length - 1];
+    read('the next send after refusal gets a new id', e2.id !== e1.id && e2.text === e1.text);
+    receipt(e2, { state: 'kept', detail: 'may be filed: look in Sparks', course: 'https://example.invalid/course' });
+    read('may be filed keeps the full words locked', /^not confirmed/.test(status()) && $('#idea-text').readOnly && draft().text === e2.text);
+    read('an idea that may be filed offers no second send', !shown($('#idea-again')) && shown($('#idea-new')) && /may be filed/.test(status()));
+    act('idea-new');
+    read('starting another idea first warns without clearing', /last idea may be in Sparks/.test($('#idea-warning').textContent) && $('#idea-text').value === e2.text);
+    act('idea-new');
+    read('confirming the warning starts an empty editable idea', $('#idea-text').value === '' && !$('#idea-text').readOnly && !draft().id && !$('#main .idea-row'));
+    type('New words');
+    receipt(e2, { state: 'kept', detail: 'filed in Sparks' });
+    read('a late receipt never clears the new words', $('#idea-text').value === 'New words');
+    act('idea-start'); var e3 = sent[sent.length - 1];
+    read('the word button sends start now', e3.start === 'now' && draft().start === 'now');
+    receipt(e3, { state: 'queued', detail: 'filed in Sparks', course: 'https://example.invalid/course' });
+    read('a confirmed filed receipt clears words and leaves its Course link in the composer', draft().text === '' && $('#idea-text').value === '' && /^queued/.test(status()) && !!$('#idea-receipt a'));
+    read('the receipt toast also links Course', /^Idea queued/.test($('#toast').textContent) && !!$('#toast a') && getComputedStyle($('#toast a')).pointerEvents === 'auto');
+    read('a filed idea leaves no settled row on Decide', !$('#main .idea-row'));
+    ['yours', 'kept'].forEach(function (s) {
+      type('A ' + s + ' idea'); act('idea-file'); var e = sent[sent.length - 1];
+      receipt(e, { state: s, detail: 'filed in Sparks' });
+      read(s + ' confirms filing and clears the words', draft().text === '' && status().indexOf(s) === 0);
+    });
+    var set = localStorage.setItem;
+    localStorage.setItem = function (k, v) { if (k === 'helm-idea-draft') throw new Error('full'); set.call(this, k, v); };
+    type('Memory alone'); act('idea-file'); var em = sent[sent.length - 1];
+    read('no store shows one warning and still sends', /cannot store the draft/.test($('#idea-store').textContent) && em.text === 'Memory alone' && $('#idea-text').readOnly);
+    open();
+    read('the memory draft survives closing and opening the composer', $('#idea-text').value === em.text && /cannot store/.test($('#idea-store').textContent));
+    act('idea-again');
+    read('the memory retry keeps the same id', sent[sent.length - 1].id === em.id);
+    receipt(em, { state: 'refused', why: 'not filed' });
+    read('no store still unlocks a refused idea', !$('#idea-text').readOnly && $('#idea-text').value === em.text);
+    localStorage.setItem = set; type('Storage returned'); act('idea-file'); var es = sent[sent.length - 1];
+    read('storage recovery saves the single current record', draft().id === es.id && !$('#idea-store').textContent);
+    startNew(); type(''); var n = sent.length; act('idea-file');
+    read('empty words send nothing', sent.length === n);
+    type(new Array(4002).join('x')); act('idea-file');
+    read('overlong words send nothing and stay editable', sent.length === n && !$('#idea-text').readOnly);
+    type('By key'); var doc = H.S().queue.docs[0].key; H.draft(doc, 'D1', 'B'); command(false);
+    read('Command-Return sends one idea', sent.length === n + 1 && sent[n].text === 'By key');
+    command(true); act('close'); command(true);
+    read('held Command-Return neither resends nor saves a board pick after closing', sent.length === n + 1 && !H.saved()[doc]);
+    H.draft(doc, 'D1', ''); open(); startNew();
+    H.token = ''; window.ss = { emit: function () { throw new Error('bridge down'); } };
+    type('The bridge refuses'); act('idea-file');
+    read('a synchronous failed send keeps the composer and says not confirmed, with no sent toast', $('#sheet.on') && /^not confirmed/.test(status()) && /^Idea not confirmed/.test($('#toast').textContent) && $('#idea-text').value === 'The bridge refuses');
+    startNew(); var room = []; window.ss.emit = function (name, e) { room.push([name, e]); };
+    type('From the hosted board'); act('idea-start');
+    read('the hosted board emits one idea with start now', room.length === 1 && room[0][0] === 'helm-action' && room[0][1].start === 'now');
+    st = clone(H.S()); st.as_of += 1; st.idea = { word: null }; H.apply(st); startNew();
+    read('an unavailable template hides only its word button', !shown($('#idea-word')) && shown($('#idea-file')) && /did not read/.test($('#word-line').textContent));
+    // the landing review's round 1
+    st = clone(H.S()); st.as_of += 1; st.idea = { word: 'hoist away {when}' }; H.apply(st);
+    var now = Date.now, late = 0; Date.now = function () { return now() + late; };
+    window.ss.emit = function () { throw new Error('bridge down'); };
+    type('Sent twice'); act('idea-file'); $('#toast').textContent = ''; late = 20000; act('idea-again');
+    read('a second failure is said again', /^Idea not confirmed/.test($('#toast').textContent));
+    late = 40000; window.ss.emit = function () {}; act('idea-again');
+    read('a resend shows as sent, not as the failure it retries', /^sent/.test(status()));
+    Date.now = function () { return 4e12 + 600; }; act('idea-again');
+    var idq = draft().id, q = {}; q[idq] = { id: idq, kind: 'idea', state: 'not drained', why: 'the board is blocked', at: 4e9 + 0.75 }; H.takeReceipts(q);
+    read('an answer in the same second as the press is shown', /^not filed yet/.test(status()) && /blocked/.test(status()), status());
+    Date.now = now;
+    var held = ['idea-again', 'idea-new'].map(function (a) { var e = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true }); $('#' + a).dispatchEvent(e); return e.defaultPrevented; });
+    var once = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }); $('#idea-new').dispatchEvent(once);
+    read('a held Return presses a composer button once', held[0] && held[1] && !once.defaultPrevented);
+    var idn = draft().id, m = {}; H.draft(doc, 'feedback', 'my long words'); H.go('decide'); H.token = 'x'; $('#savebar [data-act="save"]').click();
+    var fe = sent[sent.length - 1]; m[fe.id] = { id: fe.id, kind: fe.kind, key: fe.key, state: 'refused', why: 'the branch is gone from origin', at: 4e9 + 90 };
+    m[idn] = { id: idn, kind: 'idea', state: 'queued', detail: 'filed in Sparks', at: 4e9 + 90 }; H.takeReceipts(m);
+    read('an idea receipt never replaces what the same pass said of refused words', /my long words/.test($('#toast').textContent), $('#toast').textContent);
+    type('With a dropped R'); act('idea-file');
+    function rehash(s, h) { (function walk(o) { if (o && typeof o === 'object') { if (o.key === doc + '#D1') o.hash = h; Object.keys(o).forEach(function (k) { walk(o[k]); }); } })(s); s.as_of += 1; return s; }
+    H.apply(rehash(clone(H.S()), 'before')); H.draft(doc, 'D1', '= recommended');
+    var real = window.setTimeout, waits = []; window.setTimeout = function (f, ms) { waits.push([f, ms]); return 0; };
+    st = rehash(clone(H.S()), 'after'); st.receipts = {}; st.receipts[draft().id] = { id: draft().id, kind: 'idea', state: 'queued', at: 4e9 + 95 };
+    H.apply(st); var first = $('#toast').textContent; waits.filter(function (x) { return x[1] === 2700; }).forEach(function (x) { x[0](); }); window.setTimeout = real;
+    read('a dropped R is said first and the idea filed in that poll after it', /your R on it was dropped/.test(first) && /^Idea queued/.test($('#toast').textContent), first + ' / ' + $('#toast').textContent);
+    act('close'); key('i'); type('Held');
+    var rep = new KeyboardEvent('keydown', { key: 'i', repeat: true, bubbles: true, cancelable: true }); $('#idea-text').dispatchEvent(rep);
+    var typed = new KeyboardEvent('keydown', { key: 'i', bubbles: true, cancelable: true }); $('#idea-text').dispatchEvent(typed);
+    read('a held I types nothing into the idea, and a later i does', rep.defaultPrevented && !typed.defaultPrevented);
+    act('close'); H.draft(doc, 'D1', 'B');
+    var bar = $('#savebar'), meets = function () { scrollTo(0, document.documentElement.scrollHeight); var a = way.getBoundingClientRect(), b = bar.getBoundingClientRect(); return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom; };
+    var root = document.documentElement, bare = function () { var had = root.classList.contains('sheep'); root.classList.remove('sheep'); var m = meets(); if (had) root.classList.add('sheep'); return m; };   // the local server's page too
+    read('an unsaved pick leaves the Idea button in view, clear of the save strip', /dirty/.test(bar.className) && shown(way) && !meets() && !bare());
+    $('#savebar [data-act="save"]').click();
+    read('the Idea button clears the saved strip at the end of the page', /\bon\b/.test(bar.className) && !/dirty/.test(bar.className) && !meets() && !bare(), bar.className);
+    H.draft(doc, 'D1', ''); scrollTo(0, 0); open();
+    var box = $('#sheet').getBoundingClientRect();
+    read('the composer fits the frame', box.left >= 0 && box.right <= w && document.documentElement.scrollWidth <= w + 1, box.left + '-' + box.right);
+    read('no script error in the idea cases', !(window.__errs || []).length, (window.__errs || []).join(' | '));
+  }
+
+  try { if (/^idea/.test(label)) idea(); else if (/^sets/.test(label)) sets(); else if (label === 'reconcile') reconcile(); else if (/^decide/.test(label)) decide(); else if (/^s6/.test(label)) s6(); else if (label === 'g8') g8(); else if (label === 'r2') r2(); else shell(); } catch (e) { read('the case ran', false, e && (e.stack || e.message) || e); }
   // the theme's observer runs after this task: read it, then post
   setTimeout(function () {
     try { if (label === 'reconcile') after(); } catch (e) { read('the case ran (after)', false, e && (e.stack || e.message) || e); }

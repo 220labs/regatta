@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Single-draft lifecycle in Node; test_board.sh also exercises the real browser and keyboard controller."""
+from pathlib import Path
+import subprocess
+
+
+def main():
+    script = r"""
+const assert = require('assert/strict'), fs = require('fs'), vm = require('vm');
+const code = fs.readFileSync(process.argv[1], 'utf8');
+let store = {}, fail = false, rs = {}, sent = [], said = [], ids = 0, clock = 1000;
+let elements = {}, ui, transport, sheet, later = [];
+function $(s) { return elements[s] || (elements[s] = { value: '', textContent: '', focus() {} }); }
+function build() {
+  elements = {}; sheet = $('#sheet');
+  const window = {};
+  vm.runInNewContext(code, { window, Date, JSON, Array, setTimeout: f => later.push(f) });
+  ui = window.IDEA_VIEW({ act(kind, key, e) {
+    sent.push(JSON.parse(JSON.stringify(e)));
+    const r = transport ? { state: 'refused', transport: true, why: 'not sent', at: ++clock } : { state: 'sent', at: ++clock };
+    if (!rs[e.id] || ui.newer(r, rs[e.id])) rs[e.id] = r;
+    ui.settle(); ui.sync();
+  } }, { $, get: (k, d) => k in store ? store[k] : d,
+    stored: k => store[k], put(k, v) { if (fail) return false; store[k] = v; return true; }, S: () => ({ idea: { word: 'hoist away {when}' } }),
+    ts: t => t * 1000, esc: String, uuid: () => 'test-' + ++ids, receipts: () => rs,
+    toast: (m, u) => said.push([m, u]), openSheet() {}, render() { ui.settle(); ui.sync(); }
+  });
+  ui.act('idea');
+}
+function type(t) { $('#idea-text').value = t; ui.input(); }
+function send() { ui.act('idea-file'); return sent[sent.length - 1]; }
+function receipt(e, r) { r = { at: ++clock, ...r }; if (!rs[e.id] || ui.newer(r, rs[e.id])) rs[e.id] = r; ui.settle(); ui.sync(); }
+function next() { ui.act('idea-new'); ui.act('idea-new'); }
+function saved() { return JSON.parse(store['idea-draft']); }
+function status() { return $('#idea-receipt').innerHTML; }
+build(); type('First words'); const e = send();
+assert.equal(saved().text, e.text); assert.equal(saved().id, e.id); assert.equal($('#idea-text').readOnly, true);
+assert.equal(Object.keys(store).join(), 'idea-draft');
+assert.match(ui.rows(), /open composer/); assert.ok(!ui.rows().includes(e.text));
+ui.act('idea-again'); assert.deepEqual(sent[1], e);
+build(); assert.equal($('#idea-text').value, e.text); assert.equal($('#idea-text').readOnly, true);
+receipt(e, { state: 'retry' }); assert.match(status(), /not filed yet/);
+receipt(e, { state: 'not drained' }); assert.match(status(), /not filed yet/);
+receipt(e, { state: 'refused', transport: true }); assert.match(status(), /not confirmed/);
+type('Cannot change'); assert.equal($('#idea-text').value, e.text);
+receipt(e, { state: 'refused', why: 'not here' }); assert.equal($('#idea-text').readOnly, false);
+build(); assert.equal($('#idea-text').readOnly, false); const e2 = send(); assert.notEqual(e2.id, e.id);
+receipt(e2, { state: 'kept', detail: 'may be filed: look in Sparks' });
+assert.equal(saved().text, e.text); assert.equal($('#idea-text').readOnly, true); assert.match(status(), /not confirmed/);
+receipt(e2, { state: 'refused', why: 'another host refused' }); assert.equal($('#idea-text').readOnly, true);
+build(); let held = sent.length; assert.equal($('#idea-again').hidden, true); ui.act('idea-again'); assert.equal(sent.length, held); assert.match(status(), /may be filed/);
+ui.act('idea-new'); assert.equal($('#idea-text').value, e.text); assert.match($('#idea-warning').textContent, /may be in Sparks/);
+ui.act('idea-new'); assert.equal(saved().text, ''); assert.ok(!saved().id);
+type('New words'); receipt(e2, { state: 'queued' }); assert.equal($('#idea-text').value, 'New words');
+for (const state of ['queued', 'yours', 'kept']) {
+  type('Words ' + state); const cur = send(); receipt(cur, { state, detail: 'filed in Sparks', course: 'https://example.invalid/course' });
+  assert.equal(saved().text, ''); assert.equal($('#idea-text').value, ''); assert.equal(ui.rows(), '');
+  assert.match(status(), /Course/); assert.equal(said[said.length - 1][1], 'https://example.invalid/course');
+  receipt(cur, { state: 'refused', transport: true }); assert.equal(saved().receipt.state, state);
+  build(); assert.equal($('#idea-text').value, ''); assert.match(status(), new RegExp(state));
+}
+fail = true; type('Only in memory'); const em = send();
+assert.match($('#idea-store').textContent, /cannot store/); ui.act('idea'); assert.equal($('#idea-text').value, em.text);
+ui.act('idea-again'); assert.equal(sent[sent.length - 1].id, em.id);
+receipt(em, { state: 'refused' }); assert.equal($('#idea-text').readOnly, false); assert.equal($('#idea-text').value, em.text);
+store['idea-draft'] = JSON.stringify({ text: 'Tab A', id: 'a', start: '', at: 1 }); fail = false;   // room again, and another tab sent an idea
+ui.act('idea'); type('Tab B'); assert.equal(saved().text, 'Tab A'); assert.equal($('#idea-text').value, 'Tab B'); assert.match($('#idea-store').textContent, /cannot store/);
+store['idea-draft'] = JSON.stringify({ text: '', id: 'a', receipt: { state: 'queued' } });
+type('Saved again'); const recovered = send(); assert.equal(saved().id, recovered.id); assert.equal($('#idea-store').textContent, '');
+next(); type(''); const n = sent.length; send(); type('x'.repeat(4001)); send(); assert.equal(sent.length, n);
+type('😀'.repeat(4000)); send(); assert.equal(sent.length, n + 1);
+next(); type('Request'); ui.act('idea-start'); const word = sent[sent.length - 1]; assert.equal(word.start, 'now');
+transport = true; next(); type('Failure'); said = []; send(); assert.match(status(), /not confirmed/); assert.ok(!said.some(([s]) => /Idea sent/.test(s)));
+assert.equal($('#idea-text').value, 'Failure'); assert.equal($('#idea-text').readOnly, true);
+said = []; ui.act('idea-again'); assert.equal(said.length, 1);   // the same failure twice is said twice
+transport = false; ui.act('idea-again'); assert.match(status(), /class="st run">sent/);   // a resend shows, never the old failure
+const old = draftNow => { store['idea-draft'] = JSON.stringify(draftNow); build(); };
+old({ text: 'Resent', id: 'r', start: '', at: 1, receipt: { state: 'sent', at: Date.now() / 1000 } }); assert.match(status(), /class="st run">sent/);
+type('Never typed'); ui.act('idea-new'); assert.match($('#idea-warning').textContent, /may be in Sparks/);
+store['idea-draft'] = JSON.stringify({ text: 'Another tab', id: 'other', start: '', at: Date.now() / 1000 }); ui.reload(); ui.sync();
+assert.equal($('#idea-warning').textContent, ''); ui.act('idea-new'); assert.equal(saved().text, 'Another tab');   // the warning was for the other idea
+receipt({ id: 'other' }, { state: 'refused', why: 'not here' }); assert.equal($('#idea-text').readOnly, false); assert.equal($('#idea-warning').textContent, '');
+store['idea-draft'] = JSON.stringify({ text: 'No answer', id: 'old', start: '', at: 1 }); rs = {}; transport = false; build();
+assert.match(status(), /not confirmed/); assert.equal($('#idea-text').value, 'No answer'); assert.equal($('#idea-text').readOnly, true);
+type('x'); ui.act('idea-new'); ui.act('idea-new'); type('Told late'); const tl = send(); said = [];
+rs[tl.id] = { state: 'queued', at: ++clock }; ui.settle(true); assert.equal(said.length, 0); later.pop()(); assert.match(said[0][0], /^Idea queued/);   // another toast of the pass goes first
+store['idea-draft'] = 'Legacy text'; rs = {}; build(); assert.equal(saved().text, 'Legacy text'); assert.ok(!saved().id);
+console.log('PASS single-draft composer: receipts, retries, reloads, uncertain outcomes, storage failures, limits and both sends');
+"""
+    source = Path(__file__).resolve().parents[1] / "bin" / "board_idea.js"
+    return subprocess.run(["node", "-e", script, str(source)], check=False).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

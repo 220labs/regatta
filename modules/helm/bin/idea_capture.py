@@ -566,6 +566,15 @@ def _detect_start_word(text: str, at: Optional[dt.datetime] = None) -> Tuple[boo
     return True, parsed.get("strength"), parsed.get("when")
 
 
+def start_template() -> Optional[str]:
+    """The configured start-word template for the board, or None where it does not read."""
+    sw = _load_sextant("startword")
+    try:
+        return str(sw.load_templates(helmlib._common())[0]) if sw is not None else None
+    except Exception:  # cq: broad-except a torn config costs the composer its word button, never the board
+        return None
+
+
 def _course_url(root_p: Optional[Path] = None) -> Optional[str]:
     """Read the published backlog Course URL locally without network calls."""
     candidates: List[Path] = []

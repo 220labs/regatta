@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for the helm board's shell (helm-board-ux S3, docs/helm-board-ux-2026-10-26.md): board_page() fills board.html
-# with board.css, board.js, keel's foundation and the first snapshot in one pass; without keel or a shell file it is the
+# with board.css, board_idea.js, board.js, keel's foundation and the first snapshot in one pass; without keel or a shell file it is the
 # plain page; overview() writes the shell; the header carries the week's ratio. Then, under headless Chrome, the shell at
 # 1440, 921 (the tab bar's row, in spacesheep's reserves), 720 and a true 390 (an iframe of that width: headless Chrome lays a narrower window out at 500), both themes,
 # read by tests/board_selftest.js, and the poll's reconcile case: a typed answer and the find field survive three polls,
@@ -1339,7 +1339,7 @@ st = json.load(open(sys.argv[2]))
 h._KEEL[:] = [None]
 a = h.board_page(st, "t")
 h._KEEL[:] = []
-h.BOARD_FILES = ("board.html", "board.css", "no-such-board.js")
+h.BOARD_FILES = ("board.html", "board.css", "board_idea.js", "no-such-board.js")
 b = h.board_page(st, "t")
 print("S.header.ops_stale?'stale':''" in a, "S.header.ops_stale?'stale':''" in b)
 PY
@@ -4018,11 +4018,12 @@ if len(sys.argv) > 5:   # S11's Decide frames, reconcile + the G8 night + round 
 if len(sys.argv) > 6:
     groups += [[(1440, "light", "s6")], [(720, "dark", "s6-720")], [(390, "dark", "s6-390")]]
 groups += [[(1440, "light", "sets"), (390, "dark", "sets390"), (390, "night", "sets-night")]]
+groups += [[(w, th, "idea-%d-%s" % (w, th))] for th in ("light", "dark") for w in (1440, 390)] + [[(720, "light", "idea-720-light")]]   # 720: the save strip in rows
 got, hung = [], 0   # hung: the runs in a row that never came back
 for gi, runs in enumerate(groups):
     frames = "".join('<iframe style="width:%dpx;height:900px;border:0" src="%s?selftest=%s&theme=%s%s%s"></iframe>' % (
                      w, "board-g8.html" if lab == "g8" else "board-s6.html" if lab.startswith("s6") else "board.html", lab, th,
-                     "&road=token" if lab.startswith(("decide", "s6")) or lab == "r2" else "", "&sheep=1" if w == 921 else "") for w, th, lab in runs)
+                     "&road=token" if lab.startswith(("decide", "s6")) or lab == "r2" else "", "&sheep=1" if w == 921 or lab.startswith("idea-390") else "") for w, th, lab in runs)
     labels = [lab for _, _, lab in runs]
     # the frames' deadline (18 s) stays under keel's chrome_results --virtual-time-budget=20000: past it Chrome dumps the
     # page before done() writes the reads, and every read fails as "wrote no reads"; a new frame that needs more raises both
@@ -4083,8 +4084,8 @@ check "$(python3 "$T/frame_failure.py" "$B" "$T/frames.py" "$T/state.json" "$T/f
 python3 "$T/frames.py" "$B" "$T/state.json" "$T/frames" "$TD/board_selftest.js" "$T/state-g8.json" "$T/state-s6.json" > "$T/frames.out" 2>&1 || { echo "  FAIL the browser harness exited with an error"; fails=$((fails+1)); }
 sed 's/^/  /' "$T/frames.out"
 n=$(grep -c '^FAIL' "$T/frames.out"); fails=$((fails+n))
-grep -q '^SKIP' "$T/frames.out" || check "$(grep -c '^ok' "$T/frames.out")" "1124" \
-  "every frame posted every read (96 per shell frame at 1440 and 921; 95 at 720, where the strip drops the host; 89 at 390, where Ships folds no row and draws no axis; 28 for the reconcile; 64 per Decide frame; 4 for G8; 19 for round 2's; 29 per S6 frame; 14 per pick-any frame)"
+grep -q '^SKIP' "$T/frames.out" || check "$(grep -c '^ok' "$T/frames.out")" "1382" \
+  "every frame posted every read (97 per shell frame at 1440 and 921; 96 at 720; 90 at 390; 28 for reconcile; 64 per Decide frame; 4 for G8; 19 for round 2; 29 per S6 frame; 14 per pick-any frame; 50 per idea frame, both themes at 1440 and 390, light at 720)"
 
 # report-truth (2026-11-25): the Reports days count every answer written into a doc in git (the owner's letter, a yolo
 # take, never a fenced doc's), every step a Course doc stamps done in the window, and plumb's usage rows for spend (a
@@ -4797,6 +4798,9 @@ fi
 echo "idea capture on the board and CLI (idea-entry S17)"
 if [ -f "$B/../../sextant/bin/sparks" ]; then python3 "$TD/idea_capture_cases.py" "$T" "$B" || fails=$((fails+1))
 else echo "  SKIP idea capture cases: sextant's sparks is not in this tree"; fi
+echo "the single-draft composer (idea-entry S18)"
+if command -v node >/dev/null 2>&1; then python3 "$TD/idea_composer.py" || fails=$((fails+1))
+else echo "  SKIP the single-draft lifecycle: no node"; fi
 
 echo
 skipped=$(grep -q "^SKIP" "$T/frames.out" && echo " (the render cases skipped: $(sed -n "s/^SKIP //p" "$T/frames.out" | head -1))")

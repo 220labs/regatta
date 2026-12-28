@@ -1,6 +1,6 @@
 /* board.js — the helm board's shell (helm-board-ux S3, docs/helm-board-ux-2026-10-26.md), built to the helm council's
    round-6 prototype (docs/helm-council-2026-11-01/fable/r6/board.js: strip, sea, placeBoats, head, sideHTML, viewLinks,
-   render, refresh, savebar). helm_render.board_page() inlines this file, board.css and board.html with keel's
+   render, refresh, savebar). helm_render.board_page() inlines this file, board_idea.js, board.css and board.html with keel's
    foundation (tokens.css, art.js, fx.js: helm-ui S10) and the board's first snapshot, so one file serves the local
    server, a spacesheep deploy and an Artifact; the page reads state.json beside it every 30 s.
    The shell: the sky strip (the mark, every ship sailing toward the finish at the share of its steps done, the time,
@@ -42,6 +42,10 @@
     try { localStorage.setItem('helm-' + k, v); delete unkept[k]; B.unkept = Object.keys(unkept).length > 0; return true; }
     catch (e) { B.unkept = true; return false; }   // a private window, a full store: Copy still has the current picks
   }
+  /* the Idea button's single draft and composer (board_idea.js, idea-entry S18) */
+  var none = function () { return ''; };
+  var IDEA = window.IDEA_VIEW ? window.IDEA_VIEW(B, { $: $, S: B.S, get: get, put: put, stored: function (k) { return localStorage.getItem('helm-' + k); }, ts: ts, esc: esc, uuid: uuid, toast: toast, receipts: function () { return receipts(); },
+    openSheet: openSheet, render: render }) : { icon: none, rows: none, settle: none, sync: none, input: none, reload: none, act: none, newer: none };
   var VIEWS = [['decide', 'keel', 'Decide'], ['fleet', 'wharf-runs', 'Fleet'], ['ships', 'regatta-small', 'Ships'],
                ['skippers', 'navigator', 'Skippers'], ['reports', 'plumb', 'Reports'], ['backlog', 'regatta-small', 'Backlog']];
   var ENGINE = ['engine', 'lighthouse', 'Engine room'];
@@ -203,6 +207,7 @@
     return '<div class="strip-in" data-k="strip-in"><button type="button" class="sbtn contents-btn" data-act="contents" title="Views and what each needs">' + listIcon() + '</button>' +
       '<a class="mark" href="?view=decide" data-view="decide">' + icon('helm', 22) + 'helm</a><div class="sea' + (seaW && seaW < 260 ? ' narrow' : '') + '" data-k="sea">' + sea() + '</div>' +
       '<span class="stat" data-k="stat" title="' + esc(h.week || '') + '"><span class="long">' + long + '</span><span class="short"><b>' + (at ? hhmm(at) : '—') + '</b>' + (wk ? ' · week <b>' + wk + '</b>' : '') + '</span></span>' +
+      '<button type="button" class="idea-btn" data-act="idea" title="Type an idea  I">' + IDEA.icon() + '<span>Idea</span><span class="kc">I</span></button>' +
       '<button type="button" class="sbtn" data-act="theme" title="Theme: light, dark or night  T">' + themeIcon() + '</button><button type="button" class="sbtn" data-act="help" title="Keys  ?"><span class="kc">?</span></button></div>';
   }
   function listIcon() { return '<svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 4.5h12M3 9h12M3 13.5h8"/></svg>'; }
@@ -827,7 +832,7 @@
       '<b>Your saves</b><span>' + plural(rows.length, 'answer') + ' since ' + esc(hhmm(ts(rows[rows.length - 1].at))) + ' · ' + esc(sum) + '</span><span class="sp"></span><span class="k">' + (open ? 'hide' : 'show') + '</span></button>' + body + '</section>';
   }
   function decideHTML() {
-    var t = dtally(), k = cardCats(), c = V.cat, vdocs = docs().filter(function (d) { return docCards(d).length; }), h = spectrum() + catTabs() + savesRow() + (c === 'all' ? memoRow() : '') + '<div class="feed" id="feed" data-k="feed">';
+    var t = dtally(), k = cardCats(), c = V.cat, vdocs = docs().filter(function (d) { return docCards(d).length; }), h = spectrum() + catTabs() + IDEA.rows() + savesRow() + (c === 'all' ? memoRow() : '') + '<div class="feed" id="feed" data-k="feed">';
     if ((c === 'all' || c === 'decisions') && !t.owed && (vdocs.length || c === 'decisions')) h += '<div class="empty-state" id="g-allanswered" data-k="allanswered">' + art('finishLine', 52) + '<div><b>Every decision is answered or taken.</b> ' + (t.picked ? 'Save what you picked and the skippers sail on.' : 'The skippers sail on.') + '</div></div>';
     if (c === 'all' || c === 'decisions') docGroups().forEach(function (g) {
       if (!g[3].length) return;
@@ -946,7 +951,10 @@
     save: function () { doSave(); },
     flash: function (m) { toast(m); }
   });
-  if (window.addEventListener) window.addEventListener('storage', function (e) { if (/^helm-(drafts|saved|modes)$/.test(e.key || '')) refresh(); });   // another tab's picks
+  if (window.addEventListener) window.addEventListener('storage', function (e) {
+    if (e.key === 'helm-idea-draft') { IDEA.reload(); refresh(); }
+    else if (/^helm-(drafts|saved|modes)$/.test(e.key || '')) refresh();
+  });   // another tab's picks or idea
   var rt = null;
   function refresh() { clearTimeout(rt); rt = null; render(); }
   function soon() { clearTimeout(rt); rt = setTimeout(refresh, 180); }   // typed words: the counts follow, not every key
@@ -2011,6 +2019,8 @@
       if (vr > xr || (vr === xr && (ts(v.at) || 0) >= (ts(x.at) || 0))) o[k] = v;
       return;
     }
+    // an idea's id settles once: filed outranks refused, and both any receipt of a send still on its way (idea-entry S18)
+    if (x && v && x.kind === 'idea' && v.kind === 'idea') { if (IDEA.newer(v, x)) o[k] = v; return; }
     if (xs === 'pushed' && (vs === 'not pushed' || vs === 'committed') && x.id && v && x.id === v.id) return;
     // nor a refusal of that same id another host made (its own clone diverged, or its drain failed) once one host took
     // it: the answer is in, and a re-minted Save would only be refused "answered already" (the landing review's round 2)
@@ -2197,7 +2207,7 @@
   B.cardReceipt = cardReceipt;
   function takeReceipts(map) {
     if (!map || typeof map !== 'object') return;
-    var rs = receipts(), said = [];
+    var rs = receipts(), said = []; told = 0;
     Object.keys(map).forEach(function (k) {
       var v = map[k]; if (!v || typeof v !== 'object') return;
       var was = rs[k], st = String(v.state || v.status || '');
@@ -2230,7 +2240,10 @@
     var rs = receipts();
     envs.forEach(function (env) {
       var r = { id: env.id, kind: env.kind, key: env.key, doc: env.doc || String(env.key || '').split('#')[0], state: 'sent', at: env.at };
-      rs[env.id] = r; if (env.doc) rs[env.doc] = r;
+      // a resent idea keeps its first time in the envelope; its rung takes this press's, so it outranks the failure it retries
+      // and to the fraction: rounded up, it would outrank an answer of the same second
+      if (env.kind === 'idea') { r.at = Date.now() / 1000; keepRung(rs, env.id, r); } else rs[env.id] = r;
+      if (env.doc) rs[env.doc] = r;
     });
     putReceipts(rs);
     var m = document.getElementById('helm-token') || (document.querySelector && document.querySelector('meta[name="helm-token"]'));
@@ -2239,14 +2252,14 @@
     if (tok && fn) {
       var body = JSON.stringify({ actions: envs.map(function (e) { var o = Object.assign({}, e); delete o.doc; return o; }) });
       var post = function (t) { return fn('/action', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Helm-Token': t }, body: body }); };
-      var refused = function (why) { var o = {}; envs.forEach(function (e) { o[e.id] = { id: e.id, kind: e.kind, key: e.key, doc: e.doc, state: 'refused', transport: true, why: why, at: Math.round(Date.now() / 1000) }; }); takeReceipts(o); showText('Not sent: ' + why + '.'); };
+      var refused = function (why) { var o = {}; envs.forEach(function (e) { o[e.id] = { id: e.id, kind: e.kind, key: e.key, doc: e.doc, state: 'refused', transport: true, why: why, at: Math.max(Date.now() / 1000, (+e.at || 0) + .01) }; }); takeReceipts(o); if (envs[0].kind !== 'idea') showText('Not sent: ' + why + '.'); };
       post(tok).then(function (res) {
         // a server `helm open` replaced since this page loaded holds a new token: read it from this page's own address once
         if (res && res.status === 403) return fn(location.pathname || '/', { cache: 'no-store' }).then(function (r) { return r.text(); })
           .then(function (h) { var t = tokenOf(h); if (!t) return null; B.token = t; return post(t); });
         return res;
       }).then(function (res) {
-        if (!res || !res.ok) { refused('the local server refused it — reload the page and save again'); return null; }
+        if (!res || !res.ok) { refused('the local server refused it — reload the page and ' + (envs[0].kind === 'idea' ? 'send it again' : 'save again')); return null; }
         return res.json();
       }).then(function (j) { if (j && j.receipts) takeReceipts(j.receipts); })
         .catch(function () { refused('the local server did not answer — is helm open still serving?'); });
@@ -2256,20 +2269,20 @@
     // spacesheep's bridge loads after the page, once the frame's sign-in is done, so wait for it as keel's page does
     // (bridge(5000)); a Save it never carries gets a refused rung, which FINAL_RE does not count as final, so
     // clearDrained gives the answer a new id and its Save comes back (finish review, round 1)
-    var lost = function (es, why) { var o = {}; es.forEach(function (e) { o[e.id] = { id: e.id, kind: e.kind, key: e.key, doc: e.doc, state: 'refused', transport: true, why: why, at: Math.round(Date.now() / 1000) }; }); takeReceipts(o); showText('Not sent: ' + why + '.'); };
-    var waited = 0;
+    var lost = function (es, why) { var o = {}; es.forEach(function (e) { o[e.id] = { id: e.id, kind: e.kind, key: e.key, doc: e.doc, state: 'refused', transport: true, why: why, at: Math.max(Date.now() / 1000, (+e.at || 0) + .01) }; }); takeReceipts(o); if (es[0].kind !== 'idea') showText('Not sent: ' + why + '.'); };
+    var again = envs[0].kind === 'idea' ? 'send it again' : 'save again', waited = 0;
     (function emit() {
       var ss = window && window.ss;
       if (!(ss && typeof ss.emit === 'function')) {
-        if (waited >= B.bridgeWaitMs) { lost(envs, "spacesheep's page bridge did not load — save again"); return; }
+        if (waited >= B.bridgeWaitMs) { lost(envs, "spacesheep's page bridge did not load — " + again); return; }
         waited += 100; setTimeout(emit, 100); return;
       }
       envs.forEach(function (env) {
         var o = Object.assign({}, env); delete o.doc;
         try {
           var p = ss.emit('helm-action', o);
-          if (p && typeof p.then === 'function') p.then(null, function () { lost([env], 'the board did not take it — save again'); });
-        } catch (e) { lost([env], 'the board did not take it — save again'); }
+          if (p && typeof p.then === 'function') p.then(null, function () { lost([env], 'the board did not take it — ' + again); });
+        } catch (e) { lost([env], 'the board did not take it — ' + again); }
       });
     })();
   }
@@ -2281,6 +2294,7 @@
     var env = { v: 1, id: extra.id || uuid(), kind: kind, key: key, hash: extra.hash || h0 || '', text: extra.text || '',
       keys: extra.keys || 0, took_ms: extra.took_ms || 0, corrections: extra.corrections || 0, at: extra.at || now };
     if (extra.until !== undefined) env.until = extra.until;
+    if (extra.start) env.start = extra.start;
     if (extra.run || (c && (c.run || c.session))) env.run = extra.run || c.run || c.session;
     // the session id too, beside the run: hail takes either, and a stall's run name alone may not reach a session (the fix round's review, item 8)
     if (extra.session || (c && c.session)) env.session = extra.session || c.session;
@@ -2368,6 +2382,7 @@
       '<span class="sp"></span><span class="sb-acts"><button type="button" class="btn" data-act="copy">' + copyLabel + '</button><button type="button" class="btn primary" data-act="save">Save <span class="k">⌘↩</span></button></span>' :
       '<span class="sb-n">Nothing unsaved</span><span class="sb-r">' + plural(held, word, word === 'entry' ? 'entries' : null) + ' saved at ' + stamp(last) + (rc ? ' · ' + rc : ' · on their way to their docs') + ' · Your saves, at the top of Decide, follows each</span>' +
       '<span class="sp"></span><span class="sb-acts"><button type="button" class="btn" data-act="copy">' + copyLabel + '</button></span>');
+    lift();
   }
   function doSave(only) {
     var d = drafts(), sv = saved(), ids = Object.keys(unsaved(d, sv)).filter(function (k) { return !only || k === only; }), at = Date.now();
@@ -2447,7 +2462,7 @@
       p.querySelector('.cp-x').addEventListener('click', function (e) { e.stopPropagation(); p.hidden = true; });
     }
     p.querySelector('.cp-why').textContent = (why ? why + ' ' : '') + 'Your answers — select all and copy (⌘C); ' +
-      (B.unkept ? 'this browser does not keep them, so copy them before you leave the page.' : 'they are also kept in this browser\'s draft.');
+      ('drafts' in unkept || 'saved' in unkept ? 'this browser does not keep them, so copy them before you leave the page.' : 'they are also kept in this browser\'s draft.');
     var ta = p.querySelector('.cp-t'); ta.value = t; p.hidden = false;
     if (grab) { try { ta.focus(); ta.select(); } catch (e) { /* a frame that refuses focus still shows the text */ } }
   }
@@ -2456,8 +2471,12 @@
     var text = lines.join('\n'), ok = function () { toast('Copied ' + plural(lines.length, word, word === 'entry' ? 'entries' : null)); }, bad = function () { toast('Copy failed: the browser refused the clipboard — the answers are in the panel below'); showText('The browser refused the clipboard.', true); };
     if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(ok, bad); else bad();
   }
-  var tt = null;
-  function toast(m) { var t = $('#toast'); if (!t) return; t.textContent = m; t.classList.add('on'); clearTimeout(tt); tt = setTimeout(function () { t.classList.remove('on'); }, 2600); }
+  var tt = null, told = null;   // told: 0 while a pass of receipts is read, 1 once that pass has said something; else null
+  function toast(m, course) {
+    var t = $('#toast'); if (!t) return; if (told === 0) told = 1; t.textContent = m;
+    if (course && /^https?:\/\//.test(course)) t.innerHTML += ' <a href="' + esc(course) + '" target="_blank" rel="noopener">Course ↗</a>';
+    t.classList.add('on'); clearTimeout(tt); tt = setTimeout(function () { t.classList.remove('on'); t.textContent = m; }, 2600);
+  }
 
   /* ── the keys sheet ── */
   function help() {
@@ -2468,7 +2487,7 @@
       kk('More: its section, then the whole doc', k('␣')) + kk('Less', k('⇧␣') + ' or ' + k('esc')) + kk('Save every picked doc', k('⌘') + k('⏎')) +
       kk('Find', k('/')) + kk('Go to a view', k('G') + ' then ' + k('D') + ' ' + k('F') + ' ' + k('S') + ' ' + k('K') + ' ' + k('R') + ' ' + k('L') + ' ' + k('E') + ' ' + k('B')) +
       kk('Reports: a day back or on', k('←') + k('→') + ' or ' + k('[') + k(']')) + kk('Snooze wake: tomorrow, week, change', k('S') + ' then ' + k('1') + ' ' + k('2') + ' ' + k('3')) +
-      kk('Light, dark or night', k('T')) + kk('This sheet', k('?')) + kk('Close', k('esc')) + '</div>' +
+      kk('Light, dark or night', k('T')) + kk('A new idea', k('I')) + kk('This sheet', k('?')) + kk('Close', k('esc')) + '</div>' +
       '<h3 class="sh3">What the colours say</h3><div class="legend2">' +
       '<span class="tier safe">' + buoy('safe') + 'safe</span><span>Reversible: yes — auto, dnd and yolo take it</span><span class="tier irreversible">' + buoy('irreversible') + 'irreversible</span><span>Reversible: no — dnd and yolo take it; your pick asks for its confirm</span>' +
       '<span class="tier held">' + buoy('held') + 'held · class</span><span>money, deletion, publish, a third party — only yolo takes it</span><span class="tier yours">' + buoy('yours') + 'yours · why</span><span>no pick, conditional or reopened — no mode takes it; unmarked (no Reversible line) — only yolo takes it</span>' +
@@ -2654,10 +2673,14 @@
     put('saved', JSON.stringify(sv));
     return '';
   }
+  // the phone's Idea button floats over the save strip, whose rows change with the width and the words
+  function lift() { var h = $('#savebar') && $('#savebar').offsetHeight; if (h) document.documentElement.style.setProperty('--sb-h', h + 'px'); }
+  if (window.ResizeObserver && $('#savebar')) new ResizeObserver(lift).observe($('#savebar'));
   function render() {
     DM = GM = null;   // the receipts may have come with a poll or a live push: the done map is read again
     if (bv) bv.remember();
     voidRec();
+    IDEA.settle(told === 1); told = null;   // after voidRec: its toast is this pass's too
     EC = null;   // the adapter again: the ages move with the clock
     var snapN = window.FX && FX.snap ? FX.snap() : null, ks = kstate();
     reconcile($('#strip'), strip()); placeBoats();
@@ -2669,12 +2692,12 @@
     afterRender(ks);
     reconcile($('#csheet'), sideHTML());
     $('#main').dataset.view = V.view; document.body.dataset.view = V.view;
-    savebar(); filter(); fitAxis();
+    savebar(); filter(); fitAxis(); IDEA.sync();
     if (snapN && FX.tick) FX.tick(snapN);
   }
   var landAsked = q.get('land') || '';   // S5: the Simple Browser's fallback opened this page at a card to land
   function apply(next) {
-    if (!next || typeof next !== 'object') return; S = next; if (S.receipts) clearDrained(S.receipts); render();
+    if (!next || typeof next !== 'object') return; S = next; told = 0; if (S.receipts) clearDrained(S.receipts); render();
     if (landAsked && byKey()[landAsked]) { var lk = landAsked; landAsked = ''; landSheet(lk); }
   }
   B.apply = apply;
@@ -2756,6 +2779,7 @@
     if (act !== 'memo-read' && a.tagName === 'A' && a.target === '_blank') return;
     if (act === 'theme') theme(); else if (act === 'help') help(); else if (act === 'close') closeSheets();
     else if (act === 'contents') openContents();
+    else if (/^idea/.test(act)) IDEA.act(act, a.dataset.id);
     else if (act === 'save') doSave(); else if (act === 'copy') doCopy();
     else if (act === 'savedoc') doSave(a.dataset.doc);
     else if (act === 'rec' && s && kdc) { var r = s.dataset.rec || null; kdc.K.focus(s, s.dataset.pick === 'any' && r && r !== 'none' ? r.split(' + ')[0] : r, false);
@@ -2811,20 +2835,25 @@
   document.addEventListener('toggle', function (e) { var d = e.target; if (d && d.matches && d.matches('details[data-k="eh-quiet"]')) V.open['e-quiet'] = d.open ? 1 : 0; }, true);
   document.addEventListener('input', function (e) {
     var t = e.target;
+    if (t.id === 'idea-text') { IDEA.input(); return; }
     if (t.dataset && t.dataset.feedback) { B.draft(t.dataset.feedback, 'feedback', t.value.trim() ? t.value : ''); soon(); return; }
     if (t.id && t.id.indexOf('free-') === 0 && kdc) { var s = t.closest('.dq[data-item]'); if (s) kdc.free(s); return; }   // the words row: keel's free() for a question drawn after init
     if (!t.classList || !t.classList.contains('findin')) return;
     V.find = t.value; $$('.findin').forEach(function (x) { if (x !== t) x.value = V.find; }); filter();
   });
+  var iDown = false;   // the I press that opened the composer is still held: its repeats are not words
   // the board's keys run first (capture) and keep what they take from keel's controller: a view's g-key is never a pick
   // (G then D, F or E would pick an option), a sheet holds every key, ⌘⏎ saves once, space steps a question
   document.addEventListener('keydown', function (e) {
     var typing = e.target.closest && e.target.closest('input, textarea, select, [contenteditable]'), mine = function () { e.preventDefault(); e.stopImmediatePropagation(); };
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && e.repeat) { mine(); return; }   // a held composer send must never save a board pick after it closes
+    if (!e.repeat) iDown = false; else if (iDown && /^i$/i.test(e.key)) { mine(); return; }
     if ($('#sheet.on, #csheet.on')) {
       if (e.key === 'Escape') { mine(); closeSheets(); return; }
-      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { mine(); return; }
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { mine(); if (!e.repeat && $('#sheet.on #idea-text')) IDEA.act('idea-file'); return; }
       // a held Enter's repeat never confirms: the press that opened the sheet is still down (S12's build review, round 2)
       if (e.key === 'Enter' && !e.repeat && !typing && !e.metaKey && !e.ctrlKey && !(e.target.closest && e.target.closest('#sheet button:not([data-act="yolo-ok"]), #sheet a')) && $('#sheet.on [data-act="yolo-ok"]')) { mine(); $('#sheet [data-act="yolo-ok"]').click(); return; }
+      if (e.key === 'Enter' && e.repeat && e.target.closest && e.target.closest('.idea-c button')) { mine(); return; }   // a held Return is one press: never the warning and its yes
       if (!typing) e.stopImmediatePropagation();
       return;
     }
@@ -2860,6 +2889,7 @@
     if (e.key === ' ' && kdc && kdc.K.cur() && !(e.target.closest && e.target.closest('a, button:not(.opt)'))) { mine(); step(kdc.K.cur(), e.shiftKey ? -1 : 1); return; }
     if (e.key === '/') { var f = $$('.findin').filter(function (x) { return x.offsetParent; })[0]; if (!f) { openContents(); f = $('#csheet .findin'); } if (f) { mine(); f.focus(); } }
     else if (e.key === '?') { mine(); help(); }
+    else if (e.key === 'i' || e.key === 'I') { mine(); iDown = true; IDEA.act('idea'); }
     else if (e.key === 't' || e.key === 'T') { mine(); theme(); }
     else if (e.key === 'g' || e.key === 'G') { mine(); V.g = Date.now(); }
     else if ((e.key === 's' || e.key === 'S') && V.view === 'decide' && kdc && kdc.K.cur && kdc.K.cur()) { mine(); V.snz = Date.now(); }
