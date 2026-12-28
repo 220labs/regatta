@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 from dataclasses import dataclass
 import errno
+from itertools import groupby
 import json
 import os
 from pathlib import Path
@@ -231,9 +232,30 @@ def text_fence(snap: openplace.Snapshot) -> tuple[frozenset[str], frozenset[str]
     return _slugs_of(places), _slugs_of(open_places), proj_bases, frozenset(places)
 
 
+def _literal_pattern(words: list[str], depth: int = 0) -> str:
+    """Factor shared prefixes, with a terminal last so a slug still matches its longest literal."""
+    if depth >= 32:
+        # Bound both our stack and the regex parser's nesting; longest tails (including terminals) go first.
+        return "(?:" + "|".join(re.escape(s) for s in sorted(words, key=lambda s: (-len(s), s))) + ")"
+    branches = []
+    for _, group in groupby(words, key=lambda s: s[:1]):
+        members = list(group)
+        if members == [""]:
+            continue
+        head = os.path.commonprefix(members)
+        tail = _literal_pattern([s[len(head):] for s in members], depth + 1) if len(members) > 1 else ""
+        branches.append(re.escape(head) + tail)
+    if "" in words:
+        branches.append("")
+    return "(?:" + "|".join(branches) + ")" if len(branches) > 1 else branches[0]
+
+
 def _compile_alt(literals: Iterable[str], prefix: str, suffix: str) -> Optional[re.Pattern[str]]:
-    uniq = sorted({s for s in literals if s}, key=lambda x: (-len(x), x))
-    return re.compile(prefix + "(?:" + "|".join(re.escape(s) for s in uniq) + ")" + suffix) if uniq else None
+    uniq = {s for s in literals if s}
+    if suffix == _PATH_END:
+        # A place already fences every slash-descendant; keep all slugs for longest-open comparisons.
+        uniq = {s for s in uniq if not any(s[:i] in uniq for i, c in enumerate(s) if c == "/")}
+    return re.compile(prefix + _literal_pattern(sorted(uniq)) + suffix) if uniq else None
 
 
 def _slug_hit(folded: str, conf_re: Optional[re.Pattern[str]], open_re: Optional[re.Pattern[str]]) -> bool:

@@ -10,10 +10,12 @@
   tend --list                   the checkouts a bare `tend` visits, one per line
   tend --mirror [--dry-run]     the transcript mirror alone (below), what the clock's hourly job runs;
                                 --dry-run prints each host's rsync line and pulls nothing (or, when
-                                wharf/transcript-mirror-to stands, counts the 8-day push window; for
+                                wharf/transcript-mirror-to stands, judges and stages the 8-day push window
+                                privately, then removes the stage; for
                                 pushed-only folders in wharf/transcripts/, previews pruning without
                                 deleting anything)
-  tend --mirror --counts        read-only 8-day window scan via openplace: counts and share only, with
+  tend --mirror --counts        read-only 8-day window judgment via openplace and mirror_send: post-fence
+                                send share, lines cut, bytes after cuts and withdrawal reasons, with
                                 or without wharf/transcript-mirror-to; stages, sends and saves nothing
 
 Why (docs/record/aurora-sequence-2026-10-04.md E1, E2): sync.py tends only the repo a session
@@ -70,10 +72,18 @@ that reads, the prune's WARNs leave exit 0 (install.sh --schedule reads it). No 
 mirror and no line.
 Where wharf/transcript-mirror-to stands, neither a bare tend nor --mirror reads the pull list or prunes
 `wharf/transcripts/`: that host pushes, once the transfer is built.
+Push --dry-run takes a non-blocking mirror-stage.lock in the core's log dir, applies os.nice(10), and stages
+merged send copies under .claude*/projects/ or .claude-<label>/projects/ in a 0700 temporary folder (0600 files,
+source mtime kept). Login-folder and stage-path collisions refuse before session reads; hold/withdraw ids leave
+zero staged files. The stage is removed on exit, a SIGTERM or a hangup included, and one a SIGKILL left goes at the next
+push --dry-run; only the stable lock inode remains. --counts never stages or locks.
+Under D2-C, guarded lines stay and no word check runs; lines without cwd (except forked-from) are dropped.
 """
 from __future__ import annotations
 
 import errno
+import fcntl
+import fnmatch
 import json
 import os
 import re
@@ -83,9 +93,10 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 MOD = Path(__file__).resolve().parent.parent  # this module, wharf: sync.py is its hook (B6)
 sys.path.insert(0, str(MOD / "lib"))
@@ -114,33 +125,10 @@ MIRROR_WINDOW_SECS = 8 * 86400
 # an ssh destination, never an option: a word of letters, digits, `.`, `_` and `-`, a user@ before it allowed
 DEST_RE = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9._-]*@)?([A-Za-z0-9][A-Za-z0-9._-]*)$")
 PUSH_PATH_RE = re.compile(r"^[A-Za-z0-9._/~-]+$")
-WITHDRAW_REASONS = (
-    "fenced",
-    "confidential",
-    "holds a confidential place",
-    "nearer .git",
-    "another repository",
-    "no git answer",
-)
 
 
 class _ScanRefused(Exception):
     """A precondition for the 8-day window scan failed; nothing was opened."""
-
-
-class _Session:
-    __slots__ = ("withdraw_reasons", "other_hold", "gone_cwds", "guarded",
-                 "open_seen", "fenced_real", "fenced_longer_open", "bytes_total")
-
-    def __init__(self) -> None:
-        self.withdraw_reasons: set[str] = set()
-        self.other_hold: bool = False
-        self.gone_cwds: set[str] = set()
-        self.guarded: bool = False
-        self.open_seen: bool = False
-        self.fenced_real: bool = False
-        self.fenced_longer_open: bool = False
-        self.bytes_total: int = 0
 
 
 def tend(repo, dry):
@@ -320,7 +308,7 @@ def _standing_dir(raw: str, label: str) -> Optional[str]:
 def _login_projects(home: Path, accounts: list[dict[str, Any]],
                     orca: dict[str, Any]) -> tuple[list[tuple[str, str]], int]:
     """Enumerate standing non-symlink Claude login dirs and their projects dirs without following links or NAS."""
-    candidates: list[Path] = [home / ".claude"]
+    candidates = [(home / ".claude", "")]
     seen_raw: set[str] = {str(home / ".claude")}
     for row in common.account_rows(accounts, home, orca=orca):
         if row.get("provider", "claude") != "claude":
@@ -328,23 +316,33 @@ def _login_projects(home: Path, accounts: list[dict[str, Any]],
         d = common.account_home(row, home, orca=orca)
         if d is not None and str(d) not in seen_raw:
             seen_raw.add(str(d))
-            candidates.append(d)
+            candidates.append((d, row.get("label") or ""))
     out: list[tuple[str, str]] = []
     seen_reals: set[str] = set()
+    folders: set[str] = set()
     held = 0
-    for cand in candidates:
+    for cand, label in candidates:
+        folder = cand.name
+        if not re.fullmatch(r"\.claude[A-Za-z0-9._-]*", folder):
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", label):
+                raise _ScanRefused("login folder needs a plain account label for staging")
+            folder = f".claude-{label}"
+        folded = common._fold(folder)
+        if folded in folders:
+            raise _ScanRefused("login-folder collision — including held logins")
+        folders.add(folded)
         real_login = _standing_dir(str(cand), "login dir")
         if real_login is None:
             held += 1
             continue
         if real_login in seen_reals:
-            continue
+            raise _ScanRefused("login source collision")
         seen_reals.add(real_login)
         real_proj = _standing_dir(os.path.join(real_login, "projects"), "projects dir")
         if real_proj is None:
             held += 1
             continue
-        out.append((real_login, real_proj))
+        out.append((folder, real_proj))
     return out, held
 
 
@@ -353,12 +351,44 @@ def _slug_match(folder: str, slugs: frozenset[str]) -> int:
     return max((len(s) for s in slugs if f == s or f.startswith(s + "-")), default=0)
 
 
+def _name_fence(snap: Any) -> Callable[[str], bool]:
+    """Whether the core's mirror_fence takes a projects folder by its name, asked without a lookup under the network root:
+    mirror_fence resolves an absolute entry, so it gets each one as the texts nolookup lands it on, relative to the
+    projects folder. An absolute entry's own slug is in the text fence's conf_slugs, a glob's is matched here."""
+    import nolookup
+    import openplace
+    projects = str(common.PROJECTS)
+    bases = {openplace._norm(p).rstrip("/") + "/" for p in (projects, nolookup.land(projects)[0])}
+    scopes: dict[str, Any] = {}
+    for name, scope in common.confidential_scopes(reg=snap.reg).items():
+        entries: list[str] = []
+        for entry in scope.get("repos") or []:
+            typed = os.path.expanduser(entry.strip())
+            if not os.path.isabs(typed):
+                entries.append(entry)
+                continue
+            for text in (openplace._norm(typed), openplace._norm(nolookup.land(typed)[0])):
+                entries.append("transcripts/" + os.path.basename(text))
+                for rest in (text[len(b):] for b in bases if text.startswith(b)):
+                    entries += [rest, common._strip_wt_rel(rest)]
+        scopes[name] = {**scope, "repos": list(dict.fromkeys(e for e in entries if e))}
+    repos = {k: v for k, v in (snap.reg.get("repos") or {}).items() if not os.path.isabs(os.path.expanduser(k))}
+    fence = common.mirror_fence(reg={"repos": repos, "scopes": scopes})
+    globs = [p for g in snap.globs for p in (common._mirror_glob(g, True), common._mirror_glob(g, True) + "-*")]
+    return lambda folder: (fence(f".claude/projects/{folder}/x.jsonl") != "quote"
+                           or any(fnmatch.fnmatchcase(folder, p) for p in globs))
+
+
 def _discover_window(login_projects: list[tuple[str, str]], conf_slugs: frozenset[str],
-                     open_slugs: frozenset[str], cutoff: float) -> list[tuple[str, str, bool, bool, bool, int]]:
-    """List every 8-day -projects- .jsonl file across LOGIN_PROJECTS before opening any (R4, R5)."""
-    items: list[tuple[str, str, bool, bool, bool, int]] = []
+                     open_slugs: frozenset[str], cutoff: float,
+                     name_fence: Callable[[str], bool]) -> list[tuple[str, str, Path, bool, bool, bool, int]]:
+    """List every 8-day -projects- .jsonl file across LOGIN_PROJECTS before opening any (R4, R5). NAME_FENCE is
+    _name_fence's: a folder it takes (another home's clone, a glob's clone gone from disk) is staged by nobody, as a
+    receiver's prune would remove it."""
+    items: list[tuple[str, str, Path, bool, bool, bool, int]] = []
     seen_files: set[str] = set()
-    for _, real_proj in login_projects:
+    stage_paths: set[str] = set()
+    for login_folder, real_proj in login_projects:
         try:
             with os.scandir(real_proj) as proj_it:
                 dirs = [e.name for e in proj_it
@@ -368,8 +398,8 @@ def _discover_window(login_projects: list[tuple[str, str]], conf_slugs: frozense
             raise _ScanRefused(f"projects dir cannot be listed: {exc.strerror or type(exc).__name__}") from exc
         for folder_name in dirs:
             conf_len = _slug_match(folder_name, conf_slugs)
-            is_fenced = conf_len > 0
-            is_longer_open = is_fenced and _slug_match(folder_name, open_slugs) > conf_len
+            is_fenced = conf_len > 0 or name_fence(folder_name)
+            is_longer_open = conf_len > 0 and _slug_match(folder_name, open_slugs) > conf_len
             real_folder = os.path.join(real_proj, folder_name)
             try:
                 with os.scandir(real_folder) as folder_it:
@@ -389,117 +419,73 @@ def _discover_window(login_projects: list[tuple[str, str]], conf_slugs: frozense
                         if real_file in seen_files:
                             continue
                         seen_files.add(real_file)
+                        rel = Path(login_folder) / "projects" / folder_name / fentry.name
+                        key = common._fold(str(rel))
+                        if key in stage_paths:
+                            raise _ScanRefused("stage-path collision")
+                        stage_paths.add(key)
                         is_reg = stat.S_ISREG(fst.st_mode)
-                        items.append((stem, real_file, is_fenced, is_longer_open, is_reg, fst.st_size if is_reg else 0))
+                        items.append((stem, real_file, rel, is_fenced, is_longer_open, is_reg, fst.st_size if is_reg else 0))
             except OSError as exc:
                 raise _ScanRefused(f"session dir cannot be listed or stated: {exc.strerror or type(exc).__name__}") from exc
     return items
-
-
-def _read_cwds(real_file: str) -> tuple[set[str], bool, float]:
-    """Read distinct non-empty string cwds from REAL_FILE without following links; returns (cwds, had_hold_fault,
-    seconds spent decoding JSON, the rest of the call being the read)."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    cwds: set[str] = set()
-    fault = False
-    decode_s = 0.0
-    try:
-        fd = os.open(real_file, flags)
-    except OSError:
-        return cwds, True, decode_s
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            os.close(fd)
-            return cwds, True, decode_s
-        f = os.fdopen(fd, "rb")
-    except OSError:
-        os.close(fd)
-        return cwds, True, decode_s
-    with f:
-        try:
-            for raw in f:
-                if not raw.endswith(b"\n"):
-                    continue
-                if b"\x00" in raw:
-                    fault = True
-                    continue
-                t0 = time.monotonic()
-                try:
-                    obj = json.loads(raw)
-                except (ValueError, RecursionError):
-                    fault = True
-                    continue
-                finally:
-                    decode_s += time.monotonic() - t0
-                if not isinstance(obj, dict):
-                    fault = True
-                    continue
-                cwd = obj.get("cwd")
-                if isinstance(cwd, str) and cwd:
-                    cwds.add(cwd)
-        except OSError:
-            fault = True
-    return cwds, fault, decode_s
 
 
 def _under_exact(path: str, bases: tuple[str, ...]) -> bool:
     return any(path == b or path.startswith(b.rstrip("/") + "/") for b in bases)
 
 
-def _format_counts(sessions: dict[str, _Session], proj_bases: tuple[str, ...], held_logins: int,
+def _format_counts(sessions: dict[str, Any], proj_bases: tuple[str, ...], held_logins: int,
+                   fenced_longer: set[str], window_bytes: int,
                    scan_s: float, decode_s: float, git_s: float) -> list[str]:
-    """Format R7 counts without naming any session id or folder."""
+    """Format post-fence R7 counts without naming any session id or folder (D2-C)."""
+    import mirror_send
     open_n = guarded_n = hold_n = hold_gone_n = fenced_n = fenced_longer_n = 0
-    open_bytes = guarded_bytes = window_bytes = 0
-    by_reason: dict[str, int] = {r: 0 for r in WITHDRAW_REASONS}
-    for sess in sessions.values():
-        window_bytes += sess.bytes_total
-        if sess.withdraw_reasons:
-            reason = next((r for r in WITHDRAW_REASONS if r in sess.withdraw_reasons), sorted(sess.withdraw_reasons)[0])
-            by_reason[reason] = by_reason.get(reason, 0) + 1
+    open_bytes = guarded_bytes = 0
+    by_reason = dict.fromkeys((*mirror_send.WITHDRAW_REASONS, "D2"), 0)
+    for sid, sess in sessions.items():
+        if sess.action == "withdraw":
+            by_reason[sess.reason] = by_reason.get(sess.reason, 0) + 1
             if "fenced" in sess.withdraw_reasons:
                 fenced_n += 1
-                if sess.fenced_longer_open and not sess.fenced_real:
-                    fenced_longer_n += 1
-        elif sess.other_hold or sess.gone_cwds:
+                fenced_longer_n += sid in fenced_longer
+        elif sess.action == "hold":
             hold_n += 1
             if not sess.other_hold and sess.gone_cwds and all(_under_exact(os.path.normpath(c), proj_bases) for c in sess.gone_cwds):
                 hold_gone_n += 1
         elif sess.guarded:
             guarded_n += 1
-            guarded_bytes += sess.bytes_total
-        elif sess.open_seen:
-            open_n += 1
-            open_bytes += sess.bytes_total
+            guarded_bytes += sess.bytes_out
         else:
-            hold_n += 1
+            open_n += 1
+            open_bytes += sess.bytes_out
     withdraw_n = sum(by_reason.values())
-    total = open_n + guarded_n + hold_n + withdraw_n
+    total = len(sessions)
     send_n = open_n + guarded_n
     share = (100.0 * send_n / total) if total else 0.0
     open_share = (100.0 * open_n / total) if total else 0.0
-    reasons = ", ".join(f"{r}={by_reason[r]}" for r in WITHDRAW_REASONS)
-    extra = [f"{r}={n}" for r, n in sorted(by_reason.items()) if r not in WITHDRAW_REASONS]
-    if extra:
-        reasons = f"{reasons}, {', '.join(extra)}"
+    reasons = ", ".join(f"{r}={n}" for r, n in by_reason.items())
     return [
         f"mirror counts: share={share:.1f}% ({send_n}/{total}, open-only={open_share:.1f}% {open_n}/{total})",
         f"sessions: total={total} open={open_n} guarded={guarded_n} hold={hold_n} (gone-projects={hold_gone_n}) "
         f"withdraw={withdraw_n} (fenced={fenced_n}, fenced-longer-open={fenced_longer_n}) held-logins={held_logins}",
         f"withdraw: {reasons}",
         f"bytes: send={open_bytes + guarded_bytes} (open={open_bytes}, guarded={guarded_bytes}) window={window_bytes}",
+        f"lines: cut={sum(v.lines_dropped for v in sessions.values() if v.action == 'send')} "
+        f"kept={sum(v.lines_kept for v in sessions.values())} (D2=0; D2-C)",
         f"timing: scan={scan_s:.2f}s decode={decode_s:.2f}s git={git_s:.2f}s",
     ]
 
 
-def mirror_counts() -> tuple[bool, list[str]]:
-    """(failed, lines) for the read-only 8-day window counter (S2): never stages, sends or saves state."""
+def mirror_counts(stage: Optional[Path] = None) -> tuple[bool, list[str]]:
+    """(failed, lines) for the single-read window judge. STAGE is private and only supplied by push dry-run."""
     try:
         import mirror_send
         import nolookup
         import openplace
-        if not (hasattr(nolookup, "walk") and hasattr(nolookup, "land") and hasattr(common, "guard_kinds")):
-            raise ImportError("a helper openplace needs")
+        if not (hasattr(nolookup, "walk") and hasattr(nolookup, "land") and hasattr(common, "guard_kinds")
+                and all(hasattr(common, n) for n in ("mirror_fence", "confidential_scopes", "_mirror_glob", "_strip_wt_rel"))):
+            raise ImportError("a helper openplace needs, or the fence rule")
     except ImportError:
         return True, ["WARN mirror: the regatta core predates the place rule's helpers — update the regatta plugin; nothing opened"]
     t_scan0 = time.monotonic()
@@ -508,52 +494,112 @@ def mirror_counts() -> tuple[bool, list[str]]:
         home = Path.home()
         accounts, orca = _load_accounts(home)
         login_projects, held_logins = _login_projects(home, accounts, orca)
-        conf_slugs, open_slugs, proj_bases, _ = mirror_send.text_fence(snap)
+        fence = mirror_send.build_fence(snap, home)
         cutoff = time.time() - MIRROR_WINDOW_SECS
-        items = _discover_window(login_projects, conf_slugs, open_slugs, cutoff)
+        items = _discover_window(login_projects, fence.conf_slugs, fence.open_slugs, cutoff, _name_fence(snap))
     except (openplace.Refused, _ScanRefused) as exc:
         return True, [f"WARN mirror: {exc} — nothing opened"]
     scan_s = time.monotonic() - t_scan0
-    decode_s = 0.0
-    git_s = 0.0
-    sessions: dict[str, _Session] = {}
+    decode_s = git_s = 0.0
+    sessions: dict[str, Any] = {}
+    staged: dict[str, list[Path]] = {}
+    fenced_longer: set[str] = set()
+    fenced_real: set[str] = set()
     place_cache: dict[str, tuple[str, Optional[str]]] = {}
-    for stem, real_file, is_fenced, is_longer_open, is_reg, size in items:
-        sess = sessions.setdefault(stem, _Session())
-        sess.bytes_total += size
-        if is_fenced:
-            sess.withdraw_reasons.add("fenced")
-            if is_longer_open:
-                sess.fenced_longer_open = True
+    try:
+        for stem, real_file, rel, is_fenced, is_longer_open, is_reg, size in items:
+            dest = stage / rel if stage is not None else None
+            if is_fenced:
+                verdict = mirror_send.Verdict("withdraw", "fenced", frozenset({"fenced"}))
+                (fenced_longer if is_longer_open else fenced_real).add(stem)
+            elif not is_reg:
+                verdict = mirror_send.Verdict("hold", "not a regular file", other_hold=True)
             else:
-                sess.fenced_real = True
-            continue
-        if not is_reg:
-            sess.other_hold = True
-            continue
-        t_read0 = time.monotonic()
-        cwds, fault, file_decode_s = _read_cwds(real_file)
-        decode_s += file_decode_s
-        scan_s += time.monotonic() - t_read0 - file_decode_s
-        if fault or not cwds:
-            sess.other_hold = True
-        for cwd in cwds:
-            if cwd not in place_cache:
-                t_git0 = time.monotonic()
-                place_cache[cwd] = openplace.place(cwd, snap)
-                git_s += time.monotonic() - t_git0
-            ans, _ = place_cache[cwd]
-            if ans == "open":
-                sess.open_seen = True
-            elif ans == "guarded":
-                sess.guarded = True
-            elif ans == "gone":
-                sess.gone_cwds.add(cwd)
-            elif ans == "unread":
-                sess.other_hold = True
-            else:
-                sess.withdraw_reasons.add(ans)
-    return False, _format_counts(sessions, proj_bases, held_logins, scan_s, decode_s, git_s)
+                verdict = mirror_send.judge(real_file, snap, fence=fence, stage=dest, place_cache=place_cache)
+            scan_s += verdict.scan_s
+            decode_s += verdict.decode_s
+            git_s += verdict.git_s
+            sessions[stem] = mirror_send.merge([sessions[stem], verdict] if stem in sessions else [verdict])
+            if dest is not None and verdict.action == "send":
+                staged.setdefault(stem, []).append(dest)
+            if sessions[stem].action != "send":
+                for path in staged.pop(stem, []):
+                    path.unlink()
+    except (OSError, openplace.Refused) as exc:
+        return True, [f"WARN mirror: session judgment or staging failed: {_no_path(exc)}"]
+    return False, _format_counts(sessions, fence.proj_bases, held_logins, fenced_longer - fenced_real,
+                                 sum(item[-1] for item in items), scan_s, decode_s, git_s)
+
+
+def _no_path(exc: Exception) -> str:
+    """EXC's text; an OSError's without its paths, which name a session id and its project folder (R7)."""
+    return (exc.strerror or type(exc).__name__) if isinstance(exc, OSError) else str(exc)
+
+
+def _sweep_stages(parent: Path) -> None:
+    """Remove the stages a killed run left in PARENT. Call it only with the stage lock held: no live run owns one then."""
+    with os.scandir(parent) as entries:
+        left = [e.path for e in entries if e.name.startswith("mirror-stage-") and e.is_dir(follow_symlinks=False)
+                and e.stat(follow_symlinks=False).st_uid == os.getuid()]
+    for path in left:
+        shutil.rmtree(path)
+
+
+def mirror_stage() -> tuple[bool, list[str]]:
+    """Push dry-run: take a stable non-blocking lock, lower priority, stage privately, and remove the stage."""
+    lock = None
+    step = "stage lock"   # what an OSError stopped, by a path that names no session
+    try:
+        try:
+            import nolookup
+        except ImportError:
+            raise _ScanRefused("the regatta core predates the stage lock's helpers — update the regatta plugin; "
+                               "nothing opened") from None
+        if not (hasattr(nolookup, "walk") and hasattr(nolookup, "land")):
+            raise _ScanRefused("the regatta core predates the stage lock's helpers — update the regatta plugin")
+        raw = str(common.LOG_DIR / "mirror-stage.lock")
+        if nolookup.walk(raw)[0] != raw:
+            raise _ScanRefused("stage lock leads through the network root")
+        lock_path = Path(nolookup.land(str(common.LOG_DIR))[0]) / "mirror-stage.lock"
+        step = f"stage lock {lock_path}"
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        st = os.fstat(lock)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_nlink != 1:
+            raise _ScanRefused("stage lock is not an owned regular file")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise _ScanRefused("stage lock is held — nothing opened") from None
+        os.fchmod(lock, 0o600)
+        os.nice(10)
+        step = f"a killed run's stage in {lock_path.parent} cannot be removed"
+        _sweep_stages(lock_path.parent)
+        step = f"no stage in {lock_path.parent}"
+        # The lock's parent was screened above; never let tempfile probe unchecked temp candidates.
+        tmp = tempfile.TemporaryDirectory(prefix="mirror-stage-", dir=lock_path.parent)
+        failed, lines = True, []
+        try:
+            os.chmod(tmp.name, 0o700)
+            failed, lines = mirror_counts(stage=Path(tmp.name))
+        finally:
+            # a signal raised inside cleanup() would leave the stage: it waits until the stage is gone
+            held = signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGTERM, signal.SIGHUP, signal.SIGINT))
+            try:
+                tmp.cleanup()
+            except OSError as exc:   # the counts stand; what stays on disk is said
+                failed, lines = True, [*lines, f"WARN mirror: the stage {tmp.name} cannot be removed: {_no_path(exc)} — "
+                                               "private copies remain"]
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, held)
+        return failed, lines
+    except OSError as exc:
+        return True, [f"WARN mirror: {step}: {_no_path(exc)}"]
+    except (ImportError, _ScanRefused) as exc:
+        return True, [f"WARN mirror: {exc}"]
+    finally:
+        if lock is not None:
+            os.close(lock)   # never unlink: a second process must see this inode too
 
 
 def _plain(text: str) -> str:
@@ -1046,6 +1092,16 @@ def _say(lines: list[str]) -> None:
     print("\n".join(lines).encode("utf-8", "backslashreplace").decode("utf-8"), flush=True)
 
 
+def _stop(signum: int, _frame: Any) -> None:
+    """End through SystemExit, so pull() stops its rsync and a stage is removed. The first signal wins: a second one
+    raised inside that cleanup would leave the stage behind."""
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(sig, signal.SIG_IGN)
+    if signum == signal.SIGINT:
+        raise KeyboardInterrupt
+    sys.exit(128 + signum)
+
+
 def main():
     args = sys.argv[1:]
     bad = [a for a in args if a.startswith("-") and a not in OPTIONS]
@@ -1055,8 +1111,12 @@ def main():
     counts = "--counts" in args
     if counts and "--mirror" not in args:
         sys.exit("tend: --counts requires --mirror")
-    # a SIGTERM (launchd's stop, a timeout) ends tend through SystemExit, so pull() stops its rsync first
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    # a SIGTERM (launchd's stop, a timeout) ends every mode; a hangup or Ctrl-C only the mirror's, as SystemExit would kill
+    # the sync.py a bare tend waits on, which a hangup to tend alone lets finish. One already ignored (nohup) stays so.
+    signal.signal(signal.SIGTERM, _stop)
+    for sig in (signal.SIGHUP, signal.SIGINT) if "--mirror" in args else ():
+        if signal.getsignal(sig) is not signal.SIG_IGN:
+            signal.signal(sig, _stop)
     if "--mirror" in args:
         if "--list" in args or any(not a.startswith("--") for a in args):
             sys.exit("tend: --mirror takes no checkout and no --list")
@@ -1068,7 +1128,7 @@ def main():
                 if push_problem:
                     failed, lines = True, [f"WARN mirror: {push_problem}"]
                 elif dry:
-                    failed, lines = mirror_counts()
+                    failed, lines = mirror_stage()
                 else:
                     failed, lines = True, ["WARN mirror: push transfer is not built yet — run with --dry-run or --counts"]
             else:

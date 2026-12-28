@@ -49,6 +49,7 @@ class Snapshot(NamedTuple):
     whole: bool              # every folder a confidential entry leads through was read
     mains: dict[str, list[str]]              # an open checkout's real path: its registered keys
     guarded: Callable[..., bool]             # (keys, texts, paths that may be looked up): the guard list withholds one
+    reg: dict[str, Any]                      # the registry this was read from, for a caller that asks the core's fence too
 
     def closes(self, *texts: str) -> None:
         """Raise where a confidential entry takes one of the absolute TEXTS, or a confidential place lies below one."""
@@ -356,7 +357,7 @@ def snapshot() -> Snapshot:
         elif look is not None and not by_path:
             mains.setdefault(real, []).append(key)
     return Snapshot(frozenset(closed.places | closed.roots), frozenset(closed.roots), tuple(dict.fromkeys(closed.globs)),
-                    closed.whole, mains, _guard(reg, local, reals, loops, bases))
+                    closed.whole, mains, _guard(reg, local, reals, loops, bases), reg)
 
 
 def _loops(look: str) -> bool:

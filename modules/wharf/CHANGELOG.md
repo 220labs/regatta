@@ -10,6 +10,16 @@
   launched branch, which `open --here` does not refuse, though the skill said it did.
 - `review-gate plan` and `merge` take `--as DIR` (early-redesign S22): where `--repo` is a copy of the build in DIR, DIR's brief,
   project and primary checkout decide the principal rule, the launcher's gates and the project's tiers. The log line keeps the copy's name.
+- mirror-push-split S4 landing fixes: a hangup or Ctrl-C removes `tend --mirror --dry-run`'s stage as SIGTERM does, a signal during
+  the removal waits for it, and the next dry-run sweeps one a SIGKILL left; a folder whose name the core's `mirror_fence` takes is
+  fenced whatever its lines' cwd, with no lookup on the network root (`openplace.Snapshot` carries `reg`); `lines: cut=` counts sent sessions alone; a staging failure names no session id or folder.
+- mirror-push-split S4 review fixes: staging uses the screened log directory as its explicit temp parent, avoiding
+  unchecked temp probes; prefix factoring stops at 32 levels and flattens deeper alternatives in longest-first order.
+- mirror-push-split S4: `tend` judges each unfenced session file once with `mirror_send.judge` and reports post-fence
+  send share, lines cut, bytes after cuts and withdrawal reasons. Push `--dry-run` locks without waiting, lowers
+  priority, stages `0700`/`0600` copies with source mtime kept, removes held/withdrawn multi-copy ids, and cleans up
+  its temp folder; `--counts` never stages or locks. Login/stage collisions refuse before session reads. D2-C keeps
+  guarded lines without word checks. The text fence factors shared literal prefixes and drops covered path descendants.
 - `review-gate`: listing a brand-new file in `.helloworld/allowlist.txt` no longer forces the top review tier
   (ev26-allowlist-floor). Where a diff only adds lines to that list and each names a file new in the same diff (no rename or
   copy git detects of a file the base has), the list leaves the floor set: it stays gated, with both readers and the same one-round cap,

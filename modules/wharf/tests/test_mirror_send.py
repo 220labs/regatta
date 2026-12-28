@@ -7,9 +7,13 @@ worktrees named only in text, open-repo worktrees under a confidential glob, lin
 beside path hits, `0700`/`0600` modes under umask `002` with preserved `mtime`, `merge()`, and 0 NAS lookups."""
 from __future__ import annotations
 
+import importlib.machinery
+import importlib.util
 import json
 import os
 from pathlib import Path
+import random
+import re
 import shutil
 import stat
 import subprocess
@@ -108,6 +112,45 @@ class Case(unittest.TestCase):
 
 
 class VerdictsAndStaging(Case):
+    def test_deep_path_set_bounds_factoring(self):
+        snap = register(["open"])
+        base = str(P / "sealed")
+        places = frozenset(base + "/" + "a/" * n + "leaf" for n in range(500))
+        with mock.patch.object(mirror_send, "text_fence", return_value=(
+                frozenset(), frozenset(), (str(P),), places)):
+            fence = mirror_send.build_fence(snap)
+        for n in (0, 31, 32, 250, 499):
+            rel = "sealed/" + "a/" * n + "leaf"
+            for text in (str(P / rel), "projects/" + rel, "-projects-" + common.project_slug(rel)):
+                self.assertTrue(fence.hit_text(text + "/file"), text)
+        self.assertFalse(fence.hit_text(str(P / "open" / "file")))
+        # Nested terminal prefixes must keep choosing the longest slug after flattening.
+        slugs = {"-projects-" + "a-" * n + "a" for n in range(500)}
+        pattern = mirror_send._compile_alt(slugs, "", mirror_send._SLUG_END)
+        longest = max(slugs, key=len)
+        self.assertEqual(pattern.match(longest + "-child").group(), longest)
+
+    def test_factored_literals_match_unfactored_oracle(self):
+        rng = random.Random(4)
+        roots = {"projects/sec", "projects/sec.x", "projects/sec-x", "~" + "/projects/sec"}
+        paths = roots | {f"{p}/worktrees/topic-{i:03d}" for p in roots for i in range(150)}
+        for suffix in (mirror_send._PATH_END, mirror_send._SLUG_END):
+            literals = paths if suffix == mirror_send._PATH_END else {p.replace("/", "-") for p in paths}
+            for prefix in ("", mirror_send._LEFT_BOUND):
+                factored = mirror_send._compile_alt(literals, prefix, suffix)
+                oracle = re.compile(prefix + "(?:" + "|".join(
+                    re.escape(s) for s in sorted(literals, key=lambda s: (-len(s), s))) + ")" + suffix)
+                self.assertLess(len(factored.pattern), len(oracle.pattern) // 3)
+                choices = sorted(literals)
+                for _ in range(2000):
+                    text = rng.choice(("", "x", " ", "\\n", ".")) + rng.choice(choices)
+                    text += rng.choice(("", "/x", "-x", ".x", "x", ".", " ", "-worktrees-topic-014"))
+                    self.assertEqual(bool(factored.search(text)), bool(oracle.search(text)), text)
+                    # Slug length decides whether a longer open key may excuse a confidential hit.
+                    if suffix == mirror_send._SLUG_END:
+                        a, b = factored.search(text), oracle.search(text)
+                        self.assertEqual(a.span() if a else None, b.span() if b else None, text)
+
     def test_send_open_and_guarded_under_d2_c(self):
         guarded = repo(REAL / "oss" / "tool")
         snap = register(["open", "oss/tool", "sec"], ["sec"])
@@ -1067,6 +1110,92 @@ class Candidate3PathFence(Case):
             ):
                 src = write_raw(self.run_dir / "g-nas.jsonl", [jline({"cwd": str(P / "open"), "t": text})])
                 self.assertEqual(mirror_send.judge(src, snap_g, fence=fence_g).action, "withdraw", text)
+
+
+# bin/tend signals itself: once while its stage is being removed, the only signal of an ordinary run.
+SIGNAL_IN_CLEANUP = """import os, runpy, shutil, signal, sys
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
+signal.signal(signal.SIGINT, signal.default_int_handler)
+real, sig = shutil.rmtree, getattr(signal, sys.argv.pop(1))
+def rmtree(path, *a, **kw):
+    if "mirror-stage-" in str(path):
+        os.kill(os.getpid(), sig)
+        print("signalled", file=sys.stderr, flush=True)
+    return real(path, *a, **kw)
+shutil.rmtree = rmtree
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")"""
+
+
+class TendWindow(Case):
+    """bin/tend over this fixture (S4's landing fixes): the fence over a folder's name, and a signal in the cleanup."""
+    TEND = MOD / "bin" / "tend"
+
+    def session(self, folder: str, name: str) -> None:
+        write_raw(U / ".claude" / "projects" / folder / name, [jline({"cwd": str(P / "open")})])
+
+    def slug(self, path: object) -> str:
+        return common.project_slug(str(path))
+
+    def counts(self) -> str:
+        r = subprocess.run([sys.executable, str(self.TEND), "--mirror", "--counts"], capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stderr), (0, ""), r)
+        return r.stdout
+
+    def name_fence(self, snap: openplace.Snapshot):
+        loader = importlib.machinery.SourceFileLoader("tend_under_test", str(self.TEND))
+        spec = importlib.util.spec_from_loader("tend_under_test", loader)
+        tend = importlib.util.module_from_spec(spec)
+        loader.exec_module(tend)
+        seen: list[str] = []
+
+        def spied(real):
+            def call(path, *a, **kw):
+                if isinstance(path, (str, os.PathLike)) and (str(path) + "/").startswith(f"{NAS}/"):
+                    seen.append(str(path))
+                return real(path, *a, **kw)
+            return call
+        with mock.patch.object(os, "stat", spied(os.stat)), mock.patch.object(os, "lstat", spied(os.lstat)), \
+                mock.patch.object(os, "readlink", spied(os.readlink)), mock.patch.object(os, "scandir", spied(os.scandir)):
+            fence = tend._name_fence(snap)
+        self.assertEqual(seen, [])
+        return fence
+
+    def test_a_folder_is_fenced_by_name_with_no_nas_lookup(self):
+        (REAL / "lnk-nas").symlink_to(NAS / "vault-l")
+        (REAL / "loop1").symlink_to(REAL / "loop2")
+        (REAL / "loop2").symlink_to(REAL / "loop1")
+        (NAS / "vault-x").mkdir()
+        named = ("-other-home-projects-sec", "-net-x-projects-sec-deep", self.slug(P / "wt-glob-gone"))
+        nas_glob = self.slug(f"{NAS}/vault-gone/projects/x")
+        relative = ["sec", "wt-glob-*"]
+        absolute = [str(P / "sec"), str(P / "wt-glob-*"), f"{NAS}/vault-x", f"{NAS}/vault-g*", str(P / "lnk-nas"),
+                    str(REAL / "loop1" / "repo")]
+        for i, folder in enumerate((*named, nas_glob, self.slug(P / "open"))):
+            self.session(folder, f"s{i}.jsonl")
+        for conf, fenced in ((relative, named), (absolute, (*named, nas_glob))):
+            fence = self.name_fence(register({"open": {}, "sec": {}, f"{NAS}/vault-k": {}}, conf))
+            for folder in fenced:
+                self.assertTrue(fence(folder), (conf, folder))
+            for folder in (self.slug(P / "open"), "-other-home-projects-open", "-other-home-projects-section"):
+                self.assertFalse(fence(folder), (conf, folder))
+            out = self.counts()   # the whole road, a link loop in the registry included
+            self.assertIn(f"(fenced={len(fenced)},", out)
+            self.assertIn(f"share={100 * (5 - len(fenced)) / 5:.1f}%", out)
+
+    def test_one_signal_during_the_cleanup_leaves_no_stage(self):
+        register(["open", "sec"], ["sec"])
+        self.session(self.slug(P / "open"), "s.jsonl")
+        key = CFG / "wharf" / "transcript-mirror-to"
+        key.write_text("peer-a:./wharf/transcripts\n")
+        self.addCleanup(key.unlink)
+        logs = U / ".local" / "state" / "regatta"
+        for name, rc in (("SIGTERM", 143), ("SIGHUP", 129), ("SIGINT", -2)):
+            r = subprocess.run([sys.executable, "-c", SIGNAL_IN_CLEANUP, name, str(self.TEND), "--mirror", "--dry-run"],
+                               capture_output=True, text=True)
+            self.assertIn("signalled", r.stderr, r)
+            self.assertEqual(r.returncode, rc, r)
+            self.assertEqual([p.name for p in logs.iterdir()], ["mirror-stage.lock"], name)
 
 
 if __name__ == "__main__":

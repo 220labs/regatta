@@ -507,13 +507,22 @@ def load_tend():
     return mod
 
 
+strace = shutil.which("strace")
+if strace:
+    probe = subprocess.run([strace, "-qq", "-o", str(S2 / "strace-probe.log"), sys.executable, "-c", "pass"],
+                           capture_output=True)
+    if probe.returncode:
+        print("  --   strace cannot trace here; the NAS lookup spy still runs (git syscalls unverified)")
+        strace = None
+
+
 class Spy:
     LSTAT = ("lstat", "readlink")
 
     def __init__(self, nas_root):
         self.nas = str(nas_root)
         self.seen, self.opened, self.busy = [], [], False
-        self.strace = shutil.which("strace")
+        self.strace = strace
         self.realpath, self.run = os.path.realpath, subprocess.run
 
     def look(self, name, path, base="/", follow=True):
@@ -776,7 +785,7 @@ out = "\n".join(lines)
 assert "share=16.7% (4/24, open-only=8.3% 2/24)" in out, out
 assert "sessions: total=24 open=2 guarded=2 hold=8 (gone-projects=1) withdraw=12 (fenced=8, fenced-longer-open=1) held-logins=5" in out, out
 assert "withdraw: fenced=8, confidential=0, holds a confidential place=0, nearer .git=0, another repository=3, no git answer=1" in out, out
-want_open_b = b_open + b_open_orca
+want_open_b = b_open - len(b'{"cwd": "/truncated-no-newline"') + b_open_orca
 want_guard_b = b_guarded + b_merge_g1 + b_merge_g2
 assert f"bytes: send={want_open_b + want_guard_b} (open={want_open_b}, guarded={want_guard_b}) " in out, out
 assert re.search(r"timing: scan=\d+\.\d+s decode=\d+\.\d+s git=\d+\.\d+s", out), out
@@ -939,6 +948,9 @@ for f in moved:
 print("  ok   R4: a later cwd in a confidential place, above one or in a nearer .git withdraws the session")
 
 # 7. R7: `scan` holds the read, `decode` json.loads alone.
+import mirror_send
+import openplace
+snap = openplace.snapshot()
 real_loads = tend.json.loads
 def slow_loads(raw, *a, **kw):
     if isinstance(raw, bytes):
@@ -947,12 +959,14 @@ def slow_loads(raw, *a, **kw):
 one = OUT / "timed.jsonl"
 write_jsonl(one, [{"cwd": "/x"}] * 20)
 with mock.patch.object(tend.json, "loads", slow_loads):
-    cwds, fault, spent = tend._read_cwds(str(one))
-assert cwds == {"/x"} and not fault and spent >= 0.1, (cwds, fault, spent)
+    verdict = mirror_send.judge(one, snap, place_cache={"/x": ("open", "open")})
+assert verdict.action == "send" and verdict.decode_s >= 0.1, verdict
+real_read = mirror_send._read_file
 def late_read(real_file):
     time.sleep(0.02)
-    return {str(P / "open")}, False, 0.0
-with mock.patch.object(tend, "_read_cwds", late_read):
+    result = real_read(real_file)
+    return (*result[:-1], 0.0)
+with mock.patch.object(mirror_send, "_read_file", late_read):
     _, t_lines = tend.mirror_counts()
 timing = re.search(r"scan=([\d.]+)s decode=([\d.]+)s", t_lines[-1])
 assert float(timing[1]) >= 0.2 and float(timing[2]) == 0, t_lines
@@ -973,7 +987,277 @@ r = old_core("--mirror", "--counts")
 assert r.returncode == 1 and "core predates" in r.stdout and "Traceback" not in r.stderr, r
 r = old_core("--mirror", "--counts", lose=f"sys.path.insert(0, {sys.argv[4]!r}); import common; del common.guard_kinds")
 assert r.returncode == 1 and "core predates" in r.stdout and "Traceback" not in r.stderr, r
-print("  ok   a core without nolookup: bare tend tends, the pull previews, --counts says the core is too old")
+had_to = MIRROR_TO.read_text() if MIRROR_TO.exists() else None
+MIRROR_TO.write_text("peer-a:./wharf/transcripts\n")
+r = old_core("--mirror", "--dry-run")
+assert r.returncode == 1 and "core predates" in r.stdout and "update the regatta plugin" in r.stdout, r
+MIRROR_TO.unlink() if had_to is None else MIRROR_TO.write_text(had_to)
+print("  ok   a core without nolookup: bare tend tends, the pull previews, --counts and push --dry-run say the core is too old")
+
+# S4: stage only merged sends, under private login folders; counts never stage (push key or not).
+import fcntl
+import stat
+for d in (hp, bp, op):
+    shutil.rmtree(d)
+extra_login = OUT / "login-store"
+extra_login.mkdir()
+rows = [{"label": "acct-b", "home": str(c_b)}, {"label": "acct-extra", "home": str(extra_login)}]
+ACCOUNTS.write_text(json.dumps({"accounts": rows}))
+good = hp / slug(P / "open") / "s4-good.jsonl"
+fork = {"type": "forked-from", "sessionId": "parent"}
+write_jsonl(good, [{"type": "custom-title", "customTitle": "drop"}, {"cwd": str(P / "open"), "t": "a\u2028b"}, fork])
+other_good = bp / slug(P / "open") / good.name
+write_jsonl(other_good, [{"cwd": str(P / "open")}])
+guarded = extra_login / "projects" / slug(P / "guardrepo") / "s4-guarded.jsonl"
+write_jsonl(guarded, [{"cwd": str(P / "guardrepo"), "t": "guarded work stays under D2-C"}])
+for sid, second in (("s4-withdraw", [{"cwd": str(P / "open"), "t": str(P / "sec" / "private")}]),
+                    ("s4-hold", [b"{bad json\n"]), ("s4-fenced", [{"cwd": str(P / "open")}])):
+    # its dropped line is not `cut`: nothing of a held or withdrawn session is sent
+    write_jsonl(hp / slug(P / "open") / f"{sid}.jsonl", [{"type": "custom-title", "customTitle": "t"}, {"cwd": str(P / "open")}])
+    write_jsonl(bp / slug(P / ("sec" if sid == "s4-fenced" else "open")) / f"{sid}.jsonl", second)
+source_mtime = time.time_ns() - 123456000000
+os.utime(good, ns=(source_mtime, source_mtime))
+real_counts, real_judge = tend.mirror_counts, mirror_send.judge
+seen_stages, seen_judges = [], []
+def record_judge(path, *a, **kw):
+    seen_judges.append((path, kw.get("stage")))
+    return real_judge(path, *a, **kw)
+def inspect_stage(stage=None):
+    assert stage is not None and stat.S_IMODE(stage.stat().st_mode) == 0o700
+    assert stage.parent == tend.common.LOG_DIR, stage
+    seen_stages.append(stage)
+    with mock.patch.object(mirror_send, "judge", side_effect=record_judge):
+        failed, lines = real_counts(stage=stage)
+    assert not failed, lines
+    files = {p.relative_to(stage): p for p in stage.rglob("*.jsonl")}
+    want = {Path(".claude/projects") / good.parent.name / good.name,
+            Path(".claude-b/projects") / other_good.parent.name / other_good.name,
+            Path(".claude-acct-extra/projects") / guarded.parent.name / guarded.name}
+    assert set(files) == want, files   # withdraw/hold multi-copy sessions leave zero files
+    for rel, p in files.items():
+        assert stat.S_IMODE(p.stat().st_mode) == 0o600, p
+        for d in p.parents:
+            assert stat.S_IMODE(d.stat().st_mode) == 0o700, d
+            if d == stage:
+                break
+    staged_good = files[Path(".claude/projects") / good.parent.name / good.name]
+    assert staged_good.read_bytes() == b"".join(good.read_bytes().splitlines(keepends=True)[1:])
+    assert staged_good.stat().st_mtime_ns == good.stat().st_mtime_ns
+    assert files[Path(".claude-acct-extra/projects") / guarded.parent.name / guarded.name].read_bytes() == guarded.read_bytes()
+    out = "\n".join(lines)
+    assert "share=40.0% (2/5, open-only=20.0% 1/5)" in out and "hold=1" in out, out
+    assert "text path=1, D2=0" in out and "fenced=1" in out and "lines: cut=1 kept=4 (D2=0; D2-C)" in out, out
+    assert f"bytes: send={sum(p.stat().st_size for p in files.values())} " in out, out
+    assert len(seen_judges) == len({p for p, _ in seen_judges}) == 8, seen_judges
+    return failed, lines
+tend.common.LOG_DIR = S2 / "logs"
+old_umask = os.umask(0o002)
+try:
+    with mock.patch.object(tend, "mirror_counts", side_effect=inspect_stage), mock.patch.object(os, "nice") as nice, \
+            mock.patch.dict(os.environ, {k: str(NAS / "tmp") for k in ("TMPDIR", "TEMP", "TMP")}), \
+            mock.patch.object(tend.tempfile, "tempdir", str(NAS / "cached")), \
+            mock.patch.object(tend.tempfile, "gettempdir", side_effect=AssertionError("unchecked temp parent probed")), \
+            Spy(NAS) as stage_spy:
+        failed, lines = tend.mirror_stage()
+    assert not failed and nice.call_args_list == [mock.call(10)], lines
+    assert stage_spy.seen == [], stage_spy.seen
+finally:
+    os.umask(old_umask)
+assert all(not p.exists() for p in seen_stages), seen_stages
+print("  ok   S4: layout, single judge pass, merged withdrawal/hold cleanup, D2-C counts, 0600/0700, mtime, dry-run cleanup")
+with mock.patch.object(tend.common, "LOG_DIR", NAS / "logs"), Spy(NAS) as stage_spy:
+    failed, lines = tend.mirror_stage()
+assert failed and "network root" in "\n".join(lines) and stage_spy.seen == [], (lines, stage_spy.seen)
+print("  ok   S4: stage parent screened before tempfile probes; NAS temp environment/cache ignored, NAS log dir refused")
+
+# The stable lock refuses at once, before reads or temp creation, and stays the same inode on release.
+lock_path = tend.common.LOG_DIR / "mirror-stage.lock"
+inode = lock_path.stat().st_ino
+with lock_path.open("rb") as holder, mock.patch.object(tend, "mirror_counts", side_effect=AssertionError("held lock scanned")):
+    fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    failed, lines = tend.mirror_stage()
+assert failed and "stage lock is held" in "\n".join(lines) and lock_path.stat().st_ino == inode, lines
+lock_path.unlink()
+victim = S2 / "lock-victim"
+victim.write_text("untouched")
+lock_path.symlink_to(victim)
+failed, lines = tend.mirror_stage()
+assert failed and victim.read_text() == "untouched", lines
+lock_path.unlink()
+def fail_stage(stage=None):
+    seen_stages.append(stage)
+    raise OSError("stage failed")
+with mock.patch.object(tend, "mirror_counts", side_effect=fail_stage), mock.patch.object(os, "nice"):
+    failed, lines = tend.mirror_stage()
+assert failed and all(not p.exists() for p in seen_stages), lines
+def full_disk(src, dst, **kw):
+    raise OSError(28, "No space left on device", str(src), None, str(dst))
+with mock.patch.object(os, "nice"), mock.patch.object(os, "replace", full_disk):
+    failed, lines = tend.mirror_stage()
+out = "\n".join(lines)
+assert failed and "No space left on device" in out and "s4-" not in out and "projects" not in out, out
+print("  ok   S4: held lock refuses, lock inode stable, linked lock refused, staging failure cleans up and names no id or folder")
+
+for key in (None, "peer-a:./wharf/transcripts"):
+    if key:
+        MIRROR_TO.write_text(key + "\n")
+    else:
+        MIRROR_TO.unlink(missing_ok=True)
+    with mock.patch.object(mirror_send, "_write_staged", side_effect=AssertionError("counts staged")), \
+            mock.patch.object(tend, "mirror_stage", side_effect=AssertionError("counts locked")), \
+            mock.patch.object(tend.common, "tool", side_effect=AssertionError("D2-C consulted push_refused")):
+        failed, lines = tend.mirror_counts()
+    assert not failed and "D2=0" in "\n".join(lines), lines
+    r = run_tend("--mirror", "--counts")
+    assert r.returncode == 0 and "share=40.0%" in r.stdout, r
+# CLI dry-run stages and cleans up on the push road, never pulling or pruning.
+cli_tmp = S2 / "cli-tmp"
+cli_tmp.mkdir()
+r = run_tend("--mirror", "--dry-run", extra_env={"TMPDIR": str(cli_tmp)})
+assert r.returncode == 0 and "share=40.0%" in r.stdout and not list(cli_tmp.iterdir()), r
+cli_logs = Path.home() / ".local/state/regatta"   # where this CLI stages: the fixture sets no regatta/log-dir
+def stages_left():
+    assert (cli_logs / "mirror-stage.lock").exists(), "the case looks in the wrong folder"
+    return [p for p in cli_logs.glob("mirror-stage-*") if not p.is_symlink()]
+assert stages_left() == [], stages_left()
+
+# A signal once the stage stands: a hangup cleans up, nohup's ignored one changes nothing, a SIGKILL's stage goes next run.
+def signalled(sig, hup="SIG_DFL", second=""):
+    code = f"""import os, runpy, shutil, signal, sys
+signal.signal(signal.SIGHUP, signal.{hup})
+signal.signal(signal.SIGINT, signal.default_int_handler)
+real, real_rmtree, sent = os.chmod, shutil.rmtree, []
+def chmod(path, *a, **kw):
+    real(path, *a, **kw)
+    if not sent and "mirror-stage-" in str(path):
+        sent.append(path)
+        open(os.path.join(path, "copy.jsonl"), "w").close()
+        os.kill(os.getpid(), signal.{sig})
+def rmtree(path, *a, **kw):   # the second signal lands inside the first one's cleanup
+    if sent and {second!r}:
+        os.kill(os.getpid(), getattr(signal, {second!r}))
+    return real_rmtree(path, *a, **kw)
+os.chmod, shutil.rmtree = chmod, rmtree
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")"""
+    return subprocess.run([sys.executable, "-c", code, str(TEND_PATH), "--mirror", "--dry-run"], capture_output=True, text=True)
+for sig, rc in (("SIGHUP", 129), ("SIGTERM", 143), ("SIGINT", -2)):
+    for second in ("", "SIGHUP", "SIGTERM", "SIGINT"):
+        r = signalled(sig, second=second)
+        assert r.returncode == rc and stages_left() == [], (sig, second, r, stages_left())
+r = signalled("SIGHUP", hup="SIG_IGN")
+assert r.returncode == 0 and "share=40.0%" in r.stdout and stages_left() == [], r
+r = signalled("SIGKILL")
+assert r.returncode == -9 and len(stages_left()) == 1, (r, stages_left())
+kept = S2 / "sweep-victim"
+kept.mkdir()
+(kept / "file").write_text("untouched")
+(cli_logs / "mirror-stage-link").symlink_to(kept)
+r = run_tend("--mirror", "--dry-run")
+assert r.returncode == 0 and stages_left() == [] and (kept / "file").read_text() == "untouched", (r, stages_left())
+(cli_logs / "mirror-stage-link").unlink()
+print("  ok   S4: a hangup, SIGTERM or Ctrl-C removes the stage, a second one too; nohup survives; a killed run's goes next run, never a link")
+
+# What a failure stopped is said by a safe path, and a cleanup that fails keeps the counts.
+def no_rmtree(path, *a, **kw):
+    raise OSError(13, "Permission denied", str(path) + "/s4-good.jsonl")
+stale = tend.common.LOG_DIR / "mirror-stage-stale"
+stale.mkdir()
+with mock.patch.object(os, "nice"), mock.patch.object(tend.shutil, "rmtree", no_rmtree):
+    failed, lines = tend.mirror_stage()
+out = "\n".join(lines)
+assert failed and "killed run's stage" in out and str(tend.common.LOG_DIR) in out and "s4-" not in out, out
+stale.rmdir()
+with mock.patch.object(os, "nice"), mock.patch.object(tend.tempfile.TemporaryDirectory, "cleanup", side_effect=OSError(5, "I/O error")):
+    failed, lines = tend.mirror_stage()
+out = "\n".join(lines)
+assert failed and "share=40.0%" in out and "private copies remain" in out and "I/O error" in out, out
+print("  ok   S4: a sweep that fails names the log dir, a cleanup that fails keeps the counts and says copies remain")
+
+# A hangup to a bare tend alone lets the sync.py it waits on finish.
+slow_sync = S2 / "slow-sync"
+slow_sync.write_text(f"#!/bin/sh\ntouch {S2}/sync.started\nsleep 1\ntouch {S2}/sync.finished\necho '{{}}'\n")
+slow_sync.chmod(0o755)
+hup_code = "import runpy, signal, sys; signal.signal(signal.SIGHUP, signal.SIG_DFL); sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')"
+bare = subprocess.Popen([sys.executable, "-c", hup_code, str(TEND_PATH)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        env={**os.environ, **cli_env, "TEND_SYNC": str(slow_sync)})
+def wait_for(name):
+    end = time.time() + 20
+    while not (S2 / name).exists() and time.time() < end:
+        time.sleep(0.05)
+    return (S2 / name).exists()
+assert wait_for("sync.started"), "the bare tend never ran its sync"
+bare.send_signal(1)
+assert bare.wait(20) == -1 and wait_for("sync.finished"), bare.returncode
+print("  ok   S4: a hangup to a bare tend alone lets its sync.py finish")
+
+# A folder the core's mirror fence takes by name is fenced, though every line's cwd is open.
+named = [hp / n / f"s4-named-{i}.jsonl" for i, n in enumerate(
+    ("-other-home-projects-sec", "-net-x-projects-sec-deep", slug(P / "wt-glob-gone")))]
+for f in named:
+    write_jsonl(f, [{"cwd": str(P / "open")}])
+staged_names = []
+def see_stage(stage=None):
+    result = real_counts(stage=stage)
+    staged_names.extend(p.name for p in stage.rglob("*.jsonl"))
+    return result
+with mock.patch.object(tend, "mirror_counts", side_effect=see_stage), mock.patch.object(os, "nice"):
+    failed, lines = tend.mirror_stage()
+out = "\n".join(lines)
+assert not failed and "(2/8," in out and "fenced=4" in out and not any("named" in n for n in staged_names), (out, staged_names)
+assert staged_names, "nothing staged"
+for f in named:
+    f.unlink()
+    f.parent.rmdir()
+print("  ok   S4: a folder whose name the core's mirror fence takes is never staged, whatever its lines' cwd")
+print("  ok   S4: --counts with/without push key writes no stage or lock, D2-C skips word checks; CLI dry-run cleanup")
+
+# Refuse login-folder collisions even for held dirs, and case/NFD stage collisions, before any session opens.
+for missing in (False, True):
+    rival = (S2 / "missing" if missing else OUT) / ".claude-b"
+    if not missing:
+        rival.mkdir()
+    ACCOUNTS.write_text(json.dumps({"accounts": rows + [{"label": "acct-rival", "home": str(rival)}]}))
+    assert_refused_opens_nothing("login-folder collision, missing=" + str(missing))
+# A home outside .claude* is staged under its label, so a label that is no plain word refuses.
+ACCOUNTS.write_text(json.dumps({"accounts": [rows[0], {"label": "../up", "home": str(extra_login)}]}))
+failed, lines = tend.mirror_counts()
+assert failed and "plain account label" in "\n".join(lines), lines
+assert_refused_opens_nothing("login label is no plain word")
+ACCOUNTS.write_text(json.dumps({"accounts": rows}))
+# Two login paths that are one folder (a bind mount, a case-ignoring volume) refuse, never count twice.
+with mock.patch.object(tend, "_standing_dir", return_value=str(extra_login)):
+    failed, lines = tend.mirror_counts()
+    assert failed and "login source collision" in "\n".join(lines), lines
+    assert_refused_opens_nothing("login source collision")
+for rival_name in ("S4-GOOD.jsonl", "\u00e9.jsonl"):
+    # Two folders differing only in case, or two Unicode file spellings, may stand on Linux but alias on Macs.
+    a = hp / slug(P / "open") / ("s4-good.jsonl" if rival_name.startswith("S4") else "e\u0301.jsonl")
+    b = a.with_name(rival_name)
+    if not a.exists():
+        write_jsonl(a, [{"cwd": str(P / "open")}])
+    with mock.patch.object(tend, "_discover_window", wraps=tend._discover_window):
+        # Supply directory entries even on a case-ignoring volume so both spellings reach discovery.
+        entry = mock.Mock(name=rival_name)
+        entry.name = rival_name
+        entry.stat.return_value = a.stat()
+        real_scandir = os.scandir
+        def duplicate_scan(path):
+            result = real_scandir(path)
+            if str(path) != str(a.parent):
+                return result
+            with result:
+                entries = list(result) + [entry]
+            cm = mock.MagicMock()
+            cm.__enter__.return_value = iter(entries)
+            return cm
+        with mock.patch.object(os, "scandir", side_effect=duplicate_scan):
+            assert_refused_opens_nothing("stage-path collision")
+    if a != good:
+        a.unlink()
+with mock.patch.object(openplace, "snapshot", return_value=openplace.snapshot()._replace(whole=False)):
+    assert_refused_opens_nothing("incomplete snapshot")
+print("  ok   S4: login/stage collisions and incomplete snapshot refuse before transcript opens")
 PY
 
 echo "mirror-push-split S5: weekly-host tend prune without pull key (R12)"
