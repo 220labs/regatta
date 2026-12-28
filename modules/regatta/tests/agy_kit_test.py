@@ -81,7 +81,7 @@ if a[-1] != "window.m" or '"-I", "-S", "-B", "-X", "pycache_prefix=/var/empty", 
     sys.exit("unknown arguments %r" % a)
 if os.path.exists(at + "/no compiler"):
     sys.exit("no compiler: these are its words")
-text = """#!%s
+text = """#!%s -B
 import json, os, subprocess, sys
 AT, PROGRAM = %r, %r
 testing = sys.argv[1:] == ["--self-test"]
@@ -200,7 +200,7 @@ while [ $# -gt 1 ]; do [ "$1" = -o ] && cp '{self.t}/p.tgz' "$2"; shift; done; e
         apple = self.t / "apple"
         (apple / "usr" / "bin").mkdir(parents=True)
         (apple / "SDKs" / "MacOSX.sdk").mkdir(parents=True)
-        (apple / "usr" / "bin" / "clang").write_text(f"#!{sys.executable}\n{CLANG}")
+        (apple / "usr" / "bin" / "clang").write_text(f"#!{sys.executable} -B\n{CLANG}")   # -B, as node's: the kit cleans the environment
         (apple / "usr" / "bin" / "clang").chmod(0o755)
         (apple / "usr" / "bin" / "python3").symlink_to(sys.executable)
         self.tool("codesign", '''if [ "$1" = --verify ]; then [ -f "$3/Contents/_CodeSignature/CodeResources" ]; exit; fi
