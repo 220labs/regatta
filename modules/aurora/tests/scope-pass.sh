@@ -58,6 +58,23 @@ unrecord() {  # unrecord <anchor> — today's records branch gone, here and on i
   [ "$1" = "$P/node-knowledge" ] && git -C "$T/node-origin.git" update-ref -d "refs/heads/$rb"
   git -C "$1" update-ref -d "refs/remotes/origin/$rb" 2>/dev/null; true
 }
+unlanded() {   # node's pass of today taken off its main, here and on its origin: the week has none once unrecord ran too
+  local a="$P/node-knowledge"
+  git -C "$a" rm -qr --ignore-unmatch "dreams/$day.md" "dreams/$day-receipt.json"; git -C "$a" commit -q --allow-empty -m "no pass this week"
+  git -C "$T/node-origin.git" fetch -q "$a" +main:main; git -C "$a" fetch -q origin main
+}
+evolve_half() {   # evolve_half <anchor> <day> <scope label> <cycle> — Evolve's receipt on that day's records branch, as evolve record leaves it
+  local a=$1 b="claude/$host/$2-scope-pass" ix="$T/half.index" o
+  printf '{"receipt": "complete", "scope": "%s", "cycle": "%s", "day": "%s"}\n' "$3" "$4" "$2" > "$T/half.json"
+  o=$(git -C "$a" hash-object -w "$T/half.json"); rm -f "$ix"
+  GIT_INDEX_FILE="$ix" git -C "$a" read-tree "$b"; GIT_INDEX_FILE="$ix" git -C "$a" update-index --add --cacheinfo "100644,$o,evolve/$2-receipt.json"
+  o=$(GIT_INDEX_FILE="$ix" git -C "$a" write-tree); o=$(git -C "$a" commit-tree "$o" -p "$b" -m "Evolve: $3 $2")
+  git -C "$a" update-ref "refs/heads/$b" "$o"
+  if git -C "$a" remote get-url origin > /dev/null 2>&1; then
+    git -C "$(git -C "$a" remote get-url origin)" fetch -q "$a" "+$b:$b"; git -C "$a" fetch -q origin "+$b:refs/remotes/origin/$b"
+  fi
+}
+week=$(date +%G-W%V)
 mkdir -p "$P/node-knowledge/memory/sec" "$P/node-knowledge/dreams" "$P/pub-knowledge/dreams" "$V/memory/open"
 printf '# the node'"'"'s own names; `node` too, which the scope'"'"'s own name overrides\nPLUMWORD\nnode\nPlum Orchard\nre:TKT-[0-9]+  # every ticket id\n\n' > "$P/node-knowledge/.claude/words.txt"
 git -C "$P/node-knowledge" add -A; git -C "$P/node-knowledge" commit -qm words
@@ -1195,7 +1212,7 @@ git -C "$P/pub-knowledge" reset -q --hard "$pubmain"
 echo "weekly-run aurora --scope"
 lg="$T/logs/$day-aurora-node.log"
 out=$("$W" aurora --scope node --dry-run); check $? 0 "--dry-run: exit 0"
-echo "$out" | grep -q "recorded today, waiting on its pull request"; check $? 0 "  says the pass is recorded today and waits on its pull request (proof 5, not landed)"
+echo "$out" | grep -qF "$week has its pass: a real run ends at its proof (WEEKLY_AGAIN=1"; check $? 0 "  says the week has its pass (its first record is on main), and how to run a second one"
 echo "$out" | grep -qE '^  2 dream +claude -p "/aurora dream --scope node" from '"$P/node-knowledge"' \(confidential: yes\)'; check $? 0 "  the session from the anchor"
 "$W" aurora --scope node; check "$? $(grep -c 'already, before this run' "$lg")" "0 1" "a real run on a landed day: its proof, no session"
 check "$("$W" aurora --scope node --dry-run | grep -c '^  1 login   the one this run starts on (the scope names none)$')" 1 "  a confidential scope with no login: does not walk open logins"
@@ -1230,8 +1247,11 @@ check "$(grep -c "weekly-run aurora --scope sealq $day: not ready (evolve where 
   "  its bulletin line a pointer that never names the anchor (evolve's reason holds its workflow.json path)"
 # a recorded day ranks above evolve's refusal: proof's WAITING ends the run before evolve where is asked
 git init -q --bare "$T/ne-origin.git"; git -C "$P/ne-knowledge" remote add origin "$T/ne-origin.git"
+git -C "$T/ne-origin.git" fetch -q "$P/ne-knowledge" main:main
 mkdir -p "$P/ne-knowledge/dreams"; dream ne "$day"; inbox ne "$day" "A line for upstream"
 "$S" record ne > /dev/null 2>&1; check "$?" 0 "  ne's day recorded (its pull request ready)"
+check "$("$S" proof ne --cycle "$week" | cut -d' ' -f1-3)" "HALF $day $week" "  the dream alone: half, with its day and cycle"
+evolve_half "$P/ne-knowledge" "$day" ne "$week"
 b0=$(wc -l < "$V/bulletin.md"); rm -f "$T/logs/$day-aurora-ne.log"
 WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope ne > /dev/null 2>&1; rc=$?
 check "$rc $(grep -c 'already, before this run' "$T/logs/$day-aurora-ne.log") $(grep -c '^FAILED scope ne' "$T/logs/$day-aurora-ne.log")" "0 1 0" \
@@ -1239,7 +1259,7 @@ check "$rc $(grep -c 'already, before this run' "$T/logs/$day-aurora-ne.log") $(
 check "$(wc -l < "$V/bulletin.md") $(wc -l 2>/dev/null < "$T/sessions.log" || echo 0)" "$b0 $sl0" "  no bulletin line, no session"
 unrecord "$P/ne-knowledge"; git -C "$T/ne-origin.git" update-ref -d "refs/heads/$rb"
 git -C "$V" rm -q inbox/upstream/ne.md; : > "$V/log.md"; git -C "$V" commit -qam "undo ne's day"
-for r in node pub; do unrecord "$P/$r-knowledge"; done
+for r in node pub; do unrecord "$P/$r-knowledge"; done; unlanded
 git -C "$V" rm -q inbox/upstream/node.md inbox/upstream/pub.md; : > "$V/log.md"; git -C "$V" commit -qam "undo today"
 rm -f "$lg"
 WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope node; check $? 0 "the session records itself: exit 0"
@@ -1285,6 +1305,7 @@ case "\$1" in
          c=\$(echo \$(cat "$T/sp.codes") | cut -d' ' -f\$n); c=\${c:-1}
          case \$c in 4) echo "LEAKED stand-in" ;; 2) echo "scope-pass proof: .claude/words.txt line 7: stand-in" ;; *) echo "MISSING stand-in" ;; esac
          exit \$c ;;
+  land) exit 0 ;;
   record) echo "scope-pass record: .claude/words.txt: a re: line matches an empty string in this text" >&2; exit 2 ;;
   *) exit 1 ;;
 esac
@@ -1293,17 +1314,18 @@ chmod +x "$T/mods/aurora/bin/scope-pass"
 rm -f "$T/sp.n" "$lg"; echo "1 1 4" > "$T/sp.codes"
 FAKE_STEP=stop WEEKLY_CLAUDE="$T/fake-claude" "$T/mods/aurora/bin/weekly-run" aurora --scope node > /dev/null 2>&1; check $? 1 "proof LEAKED after the backstop's record stopped on the word list: exit 1"
 grep -q "^FAILED scope node $day: LEAKED" "$lg"; check $? 0 "  FAILED LEAKED, never the word list's stop over it"
-rm -f "$T/sp.n" "$lg"; echo "4 2" > "$T/sp.codes"; n0=$(grep -c 'SECTIONS=dream --scope node' "$T/sessions.log")
+rm -f "$T/sp.n" "$lg"; echo "4" > "$T/sp.codes"; n0=$(grep -c 'SECTIONS=dream --scope node' "$T/sessions.log")
 WEEKLY_NOW=2026-01-02 WEEKLY_CLAUDE="$T/fake-claude" "$T/mods/aurora/bin/weekly-run" aurora --scope node > /dev/null 2>&1
 check "$? $(grep -c "^FAILED scope node $day: LEAKED" "$lg") $(grep -c 'SECTIONS=dream --scope node' "$T/sessions.log")" "1 1 $n0" \
-  "  a day's LEAKED before a later day's word-list stop: LEAKED, and no session"
-rm -f "$T/sp.n" "$lg"; echo "2 4" > "$T/sp.codes"
-WEEKLY_NOW=2026-01-02 WEEKLY_CLAUDE="$T/fake-claude" "$T/mods/aurora/bin/weekly-run" aurora --scope node > /dev/null 2>&1
+  "  LEAKED before any session: LEAKED, and none starts"
+rm -f "$T/sp.n" "$lg"; echo "4" > "$T/sp.codes"
+WEEKLY_AGAIN=1 WEEKLY_CLAUDE="$T/fake-claude" "$T/mods/aurora/bin/weekly-run" aurora --scope node > /dev/null 2>&1
 check "$? $(grep -c "^FAILED scope node $day: LEAKED" "$lg") $(grep -c 'SECTIONS=dream --scope node' "$T/sessions.log")" "1 1 $n0" \
-  "  and a word-list stop before a later day's LEAKED: every day read, LEAKED, no session"
-rm -f "$T/sp.n" "$lg"; echo "2 5" > "$T/sp.codes"
-WEEKLY_NOW=2026-01-02 WEEKLY_CLAUDE="$T/fake-claude" "$T/mods/aurora/bin/weekly-run" aurora --scope node > /dev/null 2>&1
-check "$? $(grep -c 'already, before this run' "$lg")" "0 1" "  a word-list stop before a later day's WAITING: already done, exit 0"
+  "  WEEKLY_AGAIN=1 asks past a recorded pass, never past a LEAKED: no session"
+rm -f "$T/sp.n" "$lg"; echo "7" > "$T/sp.codes"
+WEEKLY_CLAUDE="$T/fake-claude" "$T/mods/aurora/bin/weekly-run" aurora --scope node > /dev/null 2>&1
+check "$? $(grep -c "^FAILED scope node $day: whether $week has its pass cannot be told" "$lg") $(grep -c 'SECTIONS=dream --scope node' "$T/sessions.log")" "1 1 $n0" \
+  "  an origin that does not answer: FAILED, and no session"
 rm -f "$P/node-knowledge/dreams/$day"*
 cp "$T/words.keep3" "$P/node-knowledge/.claude/words.txt"; unrecord "$P/node-knowledge"
 printf 're:TKT-[0-9\n' >> "$P/node-knowledge/.claude/words.txt"

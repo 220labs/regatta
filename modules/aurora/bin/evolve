@@ -161,6 +161,10 @@ sys.path.insert(0, str(HERE.parent / "lib"))
 import find_core  # noqa: E402  the regatta core's hooks/; none: one line, exit 2
 sys.path.insert(0, find_core.hooks())
 import common  # noqa: E402  tool, LOG_DIR, PROJECTS
+try:
+    import pass_slot  # the one rule that names a pass's cycle
+except ImportError:   # a core from before it: the verbs that name no cycle still run
+    pass_slot = None
 import evolve_wakes as wakes  # noqa: E402  scope-owned wake sensors
 import evolve_meta as meta  # noqa: E402  the weekly review of the loop's own slices (S13)
 import evolve_people as people  # noqa: E402  who the scope's committed text waits on (lens 7)
@@ -2255,16 +2259,24 @@ def day_or_today(day):
     return d
 
 
-def cycle_for_day(day, cycle=None):
-    if cycle:
-        if not re.fullmatch(schema.CYCLE, cycle):
-            raise Refused("--cycle %r is no ISO week (YYYY-Www)" % cycle)
-        return cycle
-    # A pass is named by the week its Monday barrier closes: the ISO week of the next day, so a Sunday or a
-    # Monday pass carries the same week (S6's landing review: a Sunday pass stamped its own week and every
-    # barrier read it failed). The barrier runs Monday, where now's week is that week; --record-action takes
-    # the plan's --cycle; health's clock is issue [evolve-s6] (a).
+def next_day_week(day):
+    """The rule before the slot, kept while `aurora/pass-slot` is absent: the week the pass's Monday barrier closes, the
+    ISO week of the next day, so a Sunday or a Monday pass carries the same week. The proof by cycle counts such a
+    Sunday receipt for its day's own week (pass_slot.counts_for)."""
     return (dt.date.fromisoformat(day) + dt.timedelta(days=1)).strftime("%G-W%V")
+
+
+def cycle_for_day(day, cycle=None):
+    """A pass's cycle: --cycle, else WEEKLY_CYCLE, else the slot's (the core's pass_slot, scope-pass's call too)."""
+    if pass_slot is None:
+        raise Refused(OLD_CORE % "pass_slot")
+    try:
+        name, note = pass_slot.name_cycle(day, cycle, keyless=next_day_week)
+    except pass_slot.SlotError as e:
+        raise Refused(("--cycle %s" if cycle else "%s") % e)
+    if note:
+        print("%s: %s" % (PROG, note), file=sys.stderr)
+    return name
 
 
 NO_HOST_WORD = "<no host word>"   # scope-pass's: no branch can have it, git refuses it where a record would be made
@@ -2668,7 +2680,7 @@ def cmd_open(a):
         "quiet_ok": quiet_earned, "why": why, "manifest_sha": m_sha,
         "staging": str(staging_dir(sc, day)) if not sc.confidential else None,
     }
-    if a.quiet_exit and quiet_earned:
+    if a.quiet_exit and quiet_earned and os.environ.get("WEEKLY_AGAIN") != "1":   # =1: a pass was asked for, quiet or not
         rc_obj = {"receipt": "quiet", "scope": sc.label, "cycle": cycle, "day": day,
                   "cutoff": m["cutoff"], "cost_usd": 0.0, "manifest_sha": m_sha,
                   "time": now.isoformat(timespec="seconds")}
@@ -3178,17 +3190,20 @@ def cmd_record(a):
             return 1
         has_dream = (sc.anchor / "dreams" / ("%s.md" % day)).is_file() or (sc.anchor / "dreams" / ("%s-upstream.md" % day)).is_file()
         sp_rc_obj = {}
-        if sc.confidential and not has_dream:
-            sp_chk = subprocess.run([sys.executable, str(HERE / "scope-pass"), "receipt", sc.name, "--day", day],
-                                    capture_output=True, text=True)
-            if sp_chk.returncode != 0:
+        if not has_dream:   # recorded before: under this host's judge, else, for its week, under the one its receipt names
+            for week in ([], ["--cycle", cycle]):
+                sp_chk = subprocess.run([sys.executable, str(HERE / "scope-pass"), "receipt", sc.name, "--day", day, *week],
+                                        capture_output=True, text=True)
+                if sp_chk.returncode == 0 or not sc.confidential:
+                    break
+            if sp_chk.returncode != 0 and sc.confidential:
                 print("%s record: confidential scope requires dreams/%s.md and dreams/%s-upstream.md for export gate" % (PROG, day, day), file=sys.stderr)
                 return 1
             try:
                 sp_rc_obj = json.loads(sp_chk.stdout)
             except ValueError:
                 sp_rc_obj = {}
-        elif has_dream:
+        else:
             sp = subprocess.run([sys.executable, str(HERE / "scope-pass"), "record", sc.name, "--day", day, "--cycle", cycle],
                                 capture_output=True, text=True)
             if sp.stdout:
@@ -3199,11 +3214,10 @@ def cmd_record(a):
                 return sp.returncode
             sp_r = subprocess.run([sys.executable, str(HERE / "scope-pass"), "receipt", sc.name, "--day", day],
                                   capture_output=True, text=True)
-            if sp_r.returncode == 0:
-                try:
-                    sp_rc_obj = json.loads(sp_r.stdout)
-                except ValueError:
-                    sp_rc_obj = {}
+            try:   # verified or not: whose bytes these are
+                sp_rc_obj = json.loads(sp_r.stdout)
+            except ValueError:
+                sp_rc_obj = {}
         if sc.confidential and not (isinstance(sp_rc_obj, dict) and sp_rc_obj.get("verified") is True
                                     and sp_rc_obj.get("sha256") and sp_rc_obj.get("judge_rev")):
             # never `complete` without the export receipt that binds what left to the bytes judged (S5's landing review)
@@ -3238,7 +3252,19 @@ def cmd_record(a):
         ok, err = _plumb_commit_repo(sc.anchor, br, main_name, "Evolve: %s %s" % (sc.label, day), rels)
         if not ok:
             print("%s record: records branch commit failed — %s" % (PROG, err), file=sys.stderr)
+            if err.startswith("push failed"):   # committed: the next start sends it, and records nothing again
+                _record_state(sc, day, rc_obj, findings_obj, a.session)
             return 1
+        if git(sc.anchor, "remote", "get-url", "origin").returncode == 0:
+            # the dream's pull request may have merged already, days ago or a moment ago: this receipt needs one too
+            try:
+                ld = subprocess.run([sys.executable, str(HERE / "scope-pass"), "land", sc.name, "--day", day], capture_output=True,
+                                    text=True, timeout=300)
+                lands, said = ld.returncode == 0, (ld.stdout or ld.stderr).strip()[-240:]
+            except subprocess.TimeoutExpired:
+                lands, said = False, "scope-pass land did not answer in 300 s"
+            if not lands:
+                print("%s record: recorded, but nothing lands it yet — %s" % (PROG, said), file=sys.stderr)
         if not has_dream and vpath and (vpath / ".git").exists():
             _append_vault_log(vpath, sc.name, day, "complete")
             ok_v, err_v = _commit_vault_paths(vpath, vname, "Evolve: %s %s" % (sc.label, day), ["log.md"])
@@ -3246,12 +3272,17 @@ def cmd_record(a):
                 print("%s record: vault log commit failed — %s" % (PROG, err_v), file=sys.stderr)
                 return 1
 
-    _write_state_receipt(sc, day, rc_obj)
-    _export_open_findings(sc, day, findings_obj["findings"])
-    _promote_scope_baseline(sc, session=a.session)
+    _record_state(sc, day, rc_obj, findings_obj, a.session)
     print("evolve record %s: complete (%d finding%s)" % (
         sc.label, len(findings_obj["findings"]), "" if len(findings_obj["findings"]) == 1 else "s"))
     return 0
+
+
+def _record_state(sc, day, rc_obj, findings_obj, session):
+    """What a recorded pass leaves on this host: its receipt, its open findings and the next pass's baseline."""
+    _write_state_receipt(sc, day, rc_obj)
+    _export_open_findings(sc, day, findings_obj["findings"])
+    _promote_scope_baseline(sc, session=session)
 
 
 def _inspect_meetings_dir(mdir, repo_root=None):
@@ -3763,6 +3794,12 @@ def _meta_scopes(judge, day):
     lens_ids = {x["id"] for x in lens_doc["lenses"]}
     out, withhold = [], common.repo_name_guard(judge.reg)
     days = [(day - dt.timedelta(days=i)).isoformat() for i in range(7)]
+    if pass_slot is None:
+        raise Refused(OLD_CORE % "pass_slot")
+    try:   # each day's by the rule alone: WEEKLY_CYCLE would name all seven by one
+        cycles = list(dict.fromkeys(pass_slot.day_cycle(d, keyless=next_day_week)[0] for d in days))
+    except pass_slot.SlotError as e:
+        raise Refused(str(e))
     for name, sc in sorted((judge.reg.get("scopes") or {}).items()):
         if name in judge.scopes or not isinstance(sc, dict):
             continue
@@ -3776,7 +3813,7 @@ def _meta_scopes(judge, day):
             continue
         # a day at a time: the reader takes the newest receipt it is shown, and a later held or quiet one is no reason to
         # pass over the week's complete one
-        for d, cycle in ((d, c) for d in days for c in dict.fromkeys(cycle_for_day(x) for x in days)):
+        for d, cycle in ((d, c) for d in days for c in cycles):
             word, found = reconcilelib._verify_open_scope(
                 common, judge.reg, state_dir(), schema, lens_doc.get("outcome_classes"), lens_ids, name, sc, cycle, [d],
                 records_homes=records_homes(name, sc))

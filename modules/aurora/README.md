@@ -57,6 +57,13 @@ deny-list (the hosts never to run on, one per line), is deprecated: read only wh
 absent, with a line saying so. The rule is the core's (`common.weekly_host`; `regatta weekly-host` in a
 shell), so weekly-run, sextant's runner and both installers read it alike.
 
+A scope has one pass a week, on whichever host: before any session `weekly-run --scope` asks `scope-pass proof --cycle`,
+which fetches and reads every host's records branches, and ends at a pass it finds; `WEEKLY_AGAIN=1` runs a second one on
+purpose. `aurora/pass-slot`, optional (a weekday, a time and an IANA zone: `sat 07:00 Europe/Berlin`), names the week by
+that zone's date on every host (the core's `pass_slot`). A slot that does not read refuses the pass; with no key the
+tools name a pass by the host's own date, as before it, and say so. `evolve reconcile` does not read the slot yet: until it
+does, it takes a Sunday pass named by the slot for one of the week before.
+
 Optional, one word each: `aurora/scope-pass-harness` (`claude`, the default when absent, `agy` or `codex`) picks
 what runs a scope's pass; for a vendor, `aurora/scope-pass-model`, `aurora/scope-pass-effort` and
 `aurora/scope-pass-account` (the login, as `account pick --prefer`) shape its `harness run --mode pass`. A value

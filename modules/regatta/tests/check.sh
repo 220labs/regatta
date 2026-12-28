@@ -3696,6 +3696,10 @@ if [ -f "$ROOT/modules/helm/lib/find_core.py" ] && [ -f "$ROOT/modules/wharf-run
     "  wharf-runs/tests/test_vendor.sh uses cgroup.pool_jobs(6)"
 fi
 
+echo "pass_slot: one rule names a weekly pass's cycle"
+python3 "$M/tests/pass_slot_cases.py" > "$T/pass-slot.out" 2>&1; rc=$?; check "$rc" 0 "tests/pass_slot_cases.py: $(tail -1 "$T/pass-slot.out")"
+[ "$rc" = 0 ] || cat "$T/pass-slot.out"
+
 echo "size_split: code vs test path classifier and scaled cap helpers"
 python3 -I - "$M/hooks" <<'PY'
 import sys

@@ -25,8 +25,17 @@
                                         3 held (rewrite the draft), 4 LEAKED, 1 could not finish (a judge that
                                         could not tell, a commit, a push: run it again), 2 a usage error or a
                                         word list that cannot judge (a `re:` line, the scan's clock)
-    scope-pass receipt SCOPE [--day D]  the day's receipt, verified against the vault's file, as JSON: exit 0
-                                        certified, 3 held, 1 otherwise (weekly-run logs it; the barrier reads it)
+    scope-pass land SCOPE [--day D]     open and ready the pull request of the day's records branch, where none is:
+                                        `evolve record`'s, whose receipt can come after the dream's has merged
+    scope-pass land SCOPE --cycle C     send what this host recorded in the week and origin lacks (a push that
+                                        failed), and open and ready the pull request of a branch of it; silent, exit
+                                        0, where nothing is owed; 1 not sent, 5 sent and no ready pull request
+                                        lands it, 4 a leak (nothing sent), 7 origin did not answer. weekly-run asks
+                                        it before it would start a second pass
+    scope-pass receipt SCOPE [--day D] [--cycle C]
+                                        the day's receipt, verified against the vault's file, as JSON: exit 0
+                                        certified, 3 held, 1 otherwise (weekly-run logs it; the barrier reads it);
+                                        with --cycle, the cycle's, as proof --cycle finds it
     scope-pass proof SCOPE [--day D]    exit 0 LAUNCHED when the dream is on the anchor's main and the inbox
                                         file, certified, on the vault's main; 5 WAITING when the dream is
                                         pushed on its records branch with a ready pull request (the anchor's
@@ -37,6 +46,12 @@
                                         the node's word list cannot judge and the receipts settle no LAUNCHED,
                                         WAITING or LEAKED (record would refuse the same list; a HELD reads so too); 1 otherwise — a missing or stale
                                         receipt is never LAUNCHED
+    scope-pass proof SCOPE --cycle C [--day D]
+                                        has the week C had its whole pass, on any host? ("By cycle" below).
+                                        Exit 0 LAUNCHED, 5 WAITING, 3 HELD and 4 LEAKED as above; 6 HALF when the
+                                        dream is recorded and Evolve's receipt is not; 7 UNREAD when origin could
+                                        not be fetched and what is here proves nothing; 1 MISSING. With --day, that
+                                        day's own pass: the day's verdict above, then Evolve's receipt too
 
 **The pass** (`/aurora dream --scope <scope>`, sections/dream-scope.md) is the global dream bounded
 to one scope of the registry: its Gather reads that scope alone (S4's `--scope` readers), and it
@@ -156,14 +171,26 @@ in_place paths on main, pushed). `SCOPE_PASS_COMMIT` replaces that command for t
 runs record as its Record step; weekly-run runs it again as a backstop when the session wrote the files
 and stopped. Calling it twice is safe: a dream already on the branch is read from there.
 
+**By cycle** (evolve-any-node S1). `proof --cycle C` fetches the vault, then the anchor's main and every host's records
+branches of C's days and a day either side (pass_slot.cycle_days), and counts each receipt by its own `cycle`
+(pass_slot.counts_for): a pass recorded by another host, or on the Monday, is found, and a clone behind origin hides
+none. An open scope's pass is whole with two receipts of one day and one records branch, the dream's and Evolve's; a
+confidential one's with the dream's alone, under the judge revision that receipt names (berths update at
+different hours, and what left was judged by it); a scope whose evolve/ records live in the vault has no dream receipt,
+so Evolve's on the vault's main is the proof. The dream's receipt is certified by the bytes the vault's main holds or
+held: a later pass writes over the inbox file. The vault is read from its origin's main where it has an origin; a leak
+(a confidential scope's text no judge passed is one) is looked for on the local main too while that is ahead, as the vault's next commit sends it. A branch
+that is pushed counts whether or not its pull request is ready: its pass ran, and the line says which.
+
 A confidential scope's pass runs on its own yard, whose dispatch keeps its own local queue (dispatch's
 per-host state dir) and reads no central path: nothing of the node waits in another host's queue.
 
-Read-only but for record. Nothing here names a scope, path or word of the owner's: the registry is
+Read-only but for record and land (proof --cycle fetches). Nothing here names a scope, path or word of the owner's: the registry is
 read through the core (`common`), the vault through `weekly-run where`.
 """
 import datetime as dt
 import hashlib
+import io
 import json
 import os
 import bisect
@@ -190,6 +217,10 @@ sys.path.insert(0, str(HERE.parent / "lib"))
 import find_core  # noqa: E402  the regatta core's hooks/; none: one line, exit 2
 sys.path.insert(0, find_core.hooks())
 import common  # noqa: E402  read_registry, scope_members, scope_match, PROJECTS, tool
+try:
+    import pass_slot  # the cycle's name and its days
+except ImportError:   # a core from before it: the verbs that name no cycle still run
+    pass_slot = None
 import nolookup  # noqa: E402  what the NAS root holds, which no lookup may touch
 
 PROG = "scope-pass"
@@ -294,11 +325,11 @@ def git(repo, *a):
 
 
 def where_vault():
-    """(vault, vault-name) as weekly-run prints them — the one home for where the vault is."""
+    """(vault, vault-name, layer) as weekly-run prints them — the one home for where the two repos are."""
     r = subprocess.run([str(HERE / "weekly-run"), "where"], capture_output=True, text=True)
     kv = dict(l.split(" ", 1) for l in r.stdout.splitlines() if " " in l)
-    v = kv.get("vault", "MISSING")
-    return (None if v == "MISSING" else Path(v)), kv.get("vault-name") or "vault"
+    v, layer = (None if kv.get(k, "MISSING") == "MISSING" else Path(kv[k]) for k in ("vault", "layer"))
+    return v, kv.get("vault-name") or "vault", layer
 
 
 def registered(scope):
@@ -322,7 +353,7 @@ def resolve(scope, day):
     first = listed[0] if listed else None
     anchor = first if isinstance(first, str) and not common.is_glob(first) else None
     top = common.PROJECTS / anchor if anchor else None
-    vault, vname = where_vault()
+    vault, vname, layer = where_vault()
     conf = s.get("confidential") is True
     words = top / ".claude" / "words.txt" if top else None
     login = s.get("login")
@@ -332,6 +363,8 @@ def resolve(scope, day):
         "anchor-name": anchor, "anchor": top, "dream": top / "dreams" / f"{day}.md" if top else None,
         "draft": top / "dreams" / f"{day}-upstream.md" if top else None,
         "vault": vault, "vault-name": vname,
+        # evolve's own rule (its Scope.vault_records): the evolve/ records of the layer's scope live in the vault
+        "vault-records": not conf and (scope == "atlas" or bool(top and layer and os.path.realpath(top) == os.path.realpath(layer))),
         "inbox": vault / "inbox" / "upstream" / f"{scope}.md" if vault else None,
         "section": top / ".claude" / "scope-pass.md" if top else None,
         "words": words if words and words.is_file() else None,
@@ -1837,8 +1870,14 @@ def log_line(info, day, body):
     log.write_text(have + ("" if not have or have.endswith("\n") else "\n") + f"{key} {body}\n", encoding="utf-8")
 
 
+def unsent(info):
+    """The commits of the scope's inbox file on the vault's local main that its origin (as last fetched) lacks, newest first."""
+    return git(info["vault"], "log", "--full-history", "--format=%H", "refs/remotes/origin/main..refs/heads/main", "--",
+               f"inbox/upstream/{info['scope']}.md").stdout.split() if has_origin(info["vault"]) else []
+
+
 def vault_commit(info, day, paths, what):
-    if not git(info["vault"], "status", "--porcelain", "--", *paths).stdout.strip():
+    if not git(info["vault"], "status", "--porcelain", "--", *paths).stdout.strip() and not unsent(info):
         return True   # already committed: a second record, or the backstop after the session's
     kc = os.environ.get("SCOPE_PASS_COMMIT") or common.tool("knowledge-commit")
     if not kc:
@@ -1917,7 +1956,7 @@ def records_pr(info, day, verb):
     if not pr and verb == "open":
         pr = common.open_pr(slug, br, main, f"Dream: {day} (scope-pass record)",
                             f"The scope pass's dream and its receipt for {day}, from `{br.split('/')[1]}`'s "
-                            f"`scope-pass record`: `dreams/` alone. It lands by this repository's own merge "
+                            f"`scope-pass record`: `dreams/`, and Evolve's `evolve/`, alone. It lands by this repository's own merge "
                             f"policy (kl-s5 D1-B).", tok)
         if not pr:
             return "unknown", "GitHub refused the pull request (is the branch pushed?)"
@@ -1930,6 +1969,86 @@ def records_pr(info, day, verb):
     held = pr.get("_held") is True or (pr.get("_held") is not False
                                         and any((l or {}).get("name") == "hold" for l in pr.get("labels") or []))
     return ("draft" if pr.get("draft") else "held" if held else "ready"), pr.get("html_url") or f"#{pr.get('number')}"
+
+
+def send_branch(top, ref):
+    """Send the records branch REF to origin: None, or why it did not go."""
+    # the branch is record's own (its host, or its stand-in's mark, is in its name): a fresh start after a landing replaces
+    # what origin had, if anything — GitHub deletes a merged head, so a lease on the stale tracking ref would refuse
+    try:
+        r = subprocess.run(["git", "-C", str(top), "push", "-q", "origin", f"+{ref}:{ref}"],
+                           capture_output=True, text=True, timeout=120, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    except subprocess.TimeoutExpired:
+        return "timed out after 120 s"
+    return None if r.returncode == 0 else (r.stderr or r.stdout).strip()[-300:] or "git said nothing"
+
+
+def cmd_land(info, day, cycle):
+    """land: open and ready DAY's pull request. By cycle: send whatever this host recorded in the week that origin lacks,
+    the vault's inbox file and its own records branches, and open or ready their pull requests (a held one is somebody's
+    word: left). Silent where nothing is owed; exit 1 not sent, 5 sent and nothing ready lands it, 4 a leak, 7 no answer."""
+    if not cycle:
+        state, where = records_pr(info, day, "open")
+        print(f"pull request {where} {state}")
+        return 0 if state == "ready" else 1
+    top, vault, rel, owed = info["anchor"], info["vault"], f"inbox/upstream/{info['scope']}.md", set()
+    if not top or not vault or info["vault-records"] or not has_origin(top):
+        return 0
+    days = pass_slot.cycle_days(cycle)
+    ok, refs = fetch_records(top, info["main"], days)
+    if not ok:
+        print(f"{top.name}'s origin did not answer")
+        return 7
+    if unsent(info):   # only bytes a judge passed: the send takes the vault's whole main
+        info.update({"by-cycle": True, "days": days, "unfetched": False})
+        if vault_leak(info, days[0], rel):
+            return 4
+        held = subprocess.run(["git", "-C", str(vault), "cat-file", "blob", f"refs/heads/main:{rel}"], capture_output=True, timeout=60)
+        sha = hashlib.sha256(held.stdout).hexdigest()
+        d = next((d for d in days if held.returncode == 0 and sha in complete_shas(info, d, cycle)), None)
+        copy = vault / rel   # knowledge-commit takes the working copy too
+        now = hashlib.sha256(copy.read_bytes()).hexdigest() if copy.is_file() else sha
+        if d and now != sha and not any(now in complete_shas(info, x) for x in days):
+            print(f"{rel} in the vault's working copy is not the text recorded: nothing sent — look now")
+            return 4 if info["confidential"] else 1
+        if d:
+            vault_commit(info, d, [rel], "its inbox file")
+            owed |= {1} if unsent(info) else set()
+            print(f"{rel} of {d}: " + ("committed in the vault, and its origin still lacks it" if owed else "sent to the vault's origin"))
+
+    def receipts(ref, d):
+        """{path: blob} of D's complete receipts at REF, where one of them counts for the week: a day beside it may hold another's."""
+        got = {p: read_receipt(git(top, "show", f"{ref}:{p}").stdout) or {} for p in (f"dreams/{d}{RECEIPT}", f"evolve/{d}{RECEIPT}")}
+        got = {p: rc for p, rc in got.items() if rc.get("receipt") == "complete"}
+        if not any(pass_slot.counts_for(rc.get("cycle"), d, rc.get("time")) == cycle for rc in got.values()):
+            return {}
+        return {p: git(top, "rev-parse", f"{ref}:{p}").stdout.strip() for p in got}
+
+    def landed(p, blob, d):
+        """Did main ever hold it? Another host's receipt of the day may have written over it since."""
+        return blob in [git(top, "rev-parse", f"{c}:{p}").stdout.strip()
+                        for c in git(top, "log", "--full-history", "--format=%H", refs[d][0], "--", p).stdout.split()]
+    for d in days:
+        br = records_branch(d, top)
+        there = f"refs/remotes/origin/{br}"
+        sent = receipts(there, d) if there in refs[d] else {}
+        mine = {p: b for p, b in receipts(f"refs/heads/{br}", d).items() if not landed(p, b, d)}
+        if any(b != sent.get(p) for p, b in mine.items()):
+            failed = send_branch(top, f"refs/heads/{br}")
+            print(f"{br}: " + (f"committed here, and origin did not take it ({failed})" if failed else "sent to origin"))
+            if failed:
+                owed.add(1)
+                continue
+            sent = mine
+        if any(not landed(p, b, d) for p, b in sent.items()):
+            own = {**info, "records-branch": br}
+            state, where = records_pr(own, d, "find")
+            if state in ("none", "draft"):   # a draft: ours, whose readying failed
+                state, where = records_pr(own, d, "open")
+                print(f"{br}: pull request {where} {state}")
+            if state != "ready":
+                owed.add(5)
+    return min(owed, default=0)
 
 
 def anchor_commit(info, day, rels):
@@ -2008,16 +2127,10 @@ def anchor_commit(info, day, rels):
         return True   # no origin: the branch stays local (proof says so)
     if landed and not made:
         return True   # landed, nothing new: pushing the old tip would bring back the branch its merge deleted
-    # the branch is record's own (its host, or its stand-in's mark, is in its name): a fresh start after a landing replaces
-    # what origin had, if anything — GitHub deletes a merged head, so a lease on the stale tracking ref would refuse
-    try:
-        r = subprocess.run(["git", "-C", str(top), "push", "-q", "origin", f"+{ref}:{ref}"],
-                           capture_output=True, text=True, timeout=120, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
-    except subprocess.TimeoutExpired:
-        r = subprocess.CompletedProcess([], 1, "", "timed out after 120 s")
-    if r.returncode != 0:
-        print(f"{PROG} record: the push of {br} from {top} failed — {(r.stderr or r.stdout).strip()[-300:]}; "
-              f"committed there, the next record pushes it", file=sys.stderr)
+    failed = send_branch(top, ref)
+    if failed:
+        print(f"{PROG} record: the push of {br} from {top} failed — {failed}; committed there, the next record pushes it",
+              file=sys.stderr)
         return False
     if not landed or made:
         state, where = records_pr(info, day, "open")
@@ -2030,8 +2143,25 @@ def anchor_commit(info, day, rels):
 
 
 def cycle_of(day):
-    """The cycle a pass belongs to: `--cycle`, else DAY's ISO week (`2026-W44`), the weekly loop's unit."""
-    return arg("--cycle") or dt.date.fromisoformat(day).strftime("%G-W%V")
+    """The cycle a pass belongs to: `--cycle`, else WEEKLY_CYCLE, else the slot's rule (the core's pass_slot); with no
+    slot key DAY's ISO week, as before it, said once on stderr."""
+    if day not in _CYCLES:
+        need_slot()
+        try:
+            _CYCLES[day], note = pass_slot.name_cycle(day, arg("--cycle"))
+        except pass_slot.SlotError as e:
+            die(str(e), 2)
+        if note:
+            print(f"{PROG}: {note}", file=sys.stderr)
+    return _CYCLES[day]
+
+
+def need_slot():
+    if pass_slot is None:
+        die("the regatta core predates pass_slot: update the regatta plugin", 2)
+
+
+_CYCLES = {}   # day -> its cycle: a record names it in more than one receipt
 
 
 def judge_rev():
@@ -2132,6 +2262,7 @@ def cmd_record(info, why, day):
         die(f"record: not ready — {why}{more}", 2 if we else 1)
     draft, inbox, top = info["draft"], info["inbox"], info["anchor"]
     rel = f"inbox/upstream/{info['scope']}.md"
+    cycle_of(day)   # a slot that does not read stops here, before a judge is paid
     dream = anchor_text(info, day, f"dreams/{day}.md")
     if dream is None:
         die(f"record: no dream at {info['dream']} — the section writes it first")
@@ -2246,17 +2377,28 @@ def dream_where(info, day):
     return None, None
 
 
-def complete_shas(info, day):
+def complete_shas(info, day, cycle=None):
     """{sha256: judge_rev} of every `complete` receipt of DAY and this scope's label the anchor ever
-    committed — each ref's history of the receipt read, not only its tip."""
+    committed (for CYCLE, where one is asked) — each ref's history of the receipt read, not only its tip."""
     top, rel = info["anchor"], f"dreams/{day}{RECEIPT}"
     out = {}
     for ref in branch_refs(top, day) + main_refs(info) + [f"refs/heads/{info['main']}"]:
         for c in git(top, "log", "--format=%H", ref, "--", rel).stdout.split():
             rc = read_receipt(git(top, "show", f"{c}:{rel}").stdout)
-            if rc and rc.get("receipt") == "complete" and rc.get("day") == day and rc.get("scope") == label(info):
+            if rc and rc.get("receipt") == "complete" and rc.get("day") == day and rc.get("scope") == label(info) \
+                    and (cycle is None or pass_slot.counts_for(rc.get("cycle"), day, rc.get("time")) == cycle):
                 out.setdefault(rc.get("sha256"), rc.get("judge_rev"))
     return out
+
+
+def judged(info, rc):
+    """Did a judge pass what RC certifies: this host's revision of it, or by cycle whichever RC names?"""
+    return rc.get("judge") == "clean" and bool(rc.get("judge_rev")) if info.get("by-cycle") else rc.get("judge_rev") == judge_rev()
+
+
+def vault_main(info):
+    """The vault's main as a git name: the local one, or by cycle origin's where the vault has an origin."""
+    return "refs/remotes/origin/main" if info.get("by-cycle") and has_origin(info["vault"]) else "refs/heads/main"
 
 
 def verify(info, day):
@@ -2265,7 +2407,7 @@ def verify(info, day):
     the inbox file on the vault's main, under the export-safe heading."""
     rel = f"inbox/upstream/{info['scope']}.md"
     rc = read_receipt(committed(info, day, f"dreams/{day}{RECEIPT}"))
-    raw = subprocess.run(["git", "-C", str(info["vault"]), "cat-file", "blob", f"main:{rel}"], capture_output=True)
+    raw = subprocess.run(["git", "-C", str(info["vault"]), "cat-file", "blob", f"{vault_main(info)}:{rel}"], capture_output=True)
     data = raw.stdout if raw.returncode == 0 else None
     if not rc:
         return None, data, "no receipt committed"
@@ -2273,7 +2415,7 @@ def verify(info, day):
         return rc, data, f"the receipt says {rc.get('receipt')}"
     if rc.get("day") != day or rc.get("scope") != label(info):
         return rc, data, "the receipt is another day's or scope's"
-    if info["confidential"] and rc.get("judge_rev") != judge_rev():
+    if info["confidential"] and not judged(info, rc):
         return rc, data, "the receipt's judge is another revision"
     if data is None:
         return rc, data, f"no {rel} on the vault's main"
@@ -2284,35 +2426,313 @@ def verify(info, day):
     return rc, data, None
 
 
+def git_out(repo, *a):
+    """git's answer from origin, or None where it failed or hung; it never prompts."""
+    try:
+        r = subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True, errors="replace", timeout=90,
+                           stdin=subprocess.DEVNULL, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def fetch_records(top, main, days):
+    """Fetch MAIN and every host's records branches of DAYS in TOP. (did it work, the refs to read by day): origin's
+    alone where there is an origin, those it holds now when it answered, else as last fetched; else the local ones."""
+    if not has_origin(top):
+        pat, first, ok, there = "refs/heads/claude/*/%s-scope-pass", f"refs/heads/{main}", True, None
+    else:
+        pat, first, ok, there = "refs/remotes/origin/claude/*/%s-scope-pass", f"refs/remotes/origin/{main}", False, None
+        for _ in range(2):   # the second from the listing on: a branch that merged away in between is no silent origin
+            said = git_out(top, "ls-remote", "origin", f"refs/heads/{main}", *[f"refs/heads/claude/*/{d}-scope-pass" for d in days])
+            if said is None:
+                continue
+            heads = [l.split("\t", 1)[1] for l in said.splitlines() if "\t" in l]
+            there = {h.replace("refs/heads/", "refs/remotes/origin/", 1) for h in heads}
+            ok = not heads or git_out(top, "fetch", "-q", "--no-tags", "origin", *[
+                f"+{h}:{h.replace('refs/heads/', 'refs/remotes/origin/', 1)}" for h in heads]) is not None
+            if ok:
+                break
+    refs = {}
+    for d in days:
+        got = git(top, "for-each-ref", "--format=%(refname)", pat % d).stdout.split()
+        refs[d] = [first] + [r for r in got if there is None or r in there]
+    return ok, refs
+
+
+def vault_bytes(info, rev):
+    """The inbox file's bytes at REV of the vault, None where it holds none; a read that hangs marks the proof unread."""
+    try:
+        r = subprocess.run(["git", "-C", str(info["vault"]), "cat-file", "blob", f"{rev}:inbox/upstream/{info['scope']}.md"],
+                           capture_output=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        info["unfetched"] = True
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def inbox_revisions(info):
+    """[(sha256, bytes)] of the inbox file as the vault's main holds it and held it: a later pass writes over the
+    bytes an earlier receipt certified."""
+    log = git(info["vault"], "log", "--full-history", "-n", "200", "--format=%H", vault_main(info), "--",
+              f"inbox/upstream/{info['scope']}.md")
+    held = []
+    for c in log.stdout.split():
+        held.append(vault_bytes(info, c))
+        if info.get("unfetched") and held[-1] is None:
+            break   # one hung read is the answer: the next would hang too
+    return [(hashlib.sha256(b).hexdigest(), b) for b in held if b is not None]
+
+
+def instant(rc):
+    """When RC was written, as an epoch (hosts write their own UTC offsets); 0 where it does not say."""
+    try:
+        return dt.datetime.fromisoformat(rc.get("time")).timestamp()
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def uncertified(info, rc, day, revisions):
+    """Why RC, a dream receipt found under DAY, certifies no pass; None where it does."""
+    if rc.get("receipt") != "complete":
+        return f"the receipt says {rc.get('receipt')}"
+    if rc.get("day") != day or rc.get("scope") != label(info):
+        return "the receipt is another day's or scope's"
+    if info["confidential"] and not judged(info, rc):
+        return "the receipt names no judge that passed it"
+    if not any(sha == rc.get("sha256") and heading_ok(data.decode("utf-8", "replace"), info, day, safe=True)
+               for sha, data in revisions):
+        return f"{info['vault-name']}'s main never held the bytes it names"
+    return None
+
+
+def evolve_receipt(info, top, ref, day, cycle=None, dream=None):
+    """Evolve's `complete` receipt of DAY at REF, for CYCLE where one is asked; None where there is none. DREAM: the receipt
+    of the dream it completes, whose bytes it names where it names any; a half recorded days later under the dream's own
+    cycle name is of that dream's week, whenever it was written."""
+    rc = read_receipt(git(top, "show", f"{ref}:evolve/{day}{RECEIPT}").stdout)
+    if not rc or rc.get("receipt") != "complete" or rc.get("day") != day or rc.get("scope") != label(info):
+        return None
+    if dream and (rc["sha256"] != dream.get("sha256") if rc.get("sha256") else 0 < instant(rc) < instant(dream)):
+        return None   # an earlier pass's of the same day
+    named = cycle is None or dream and rc.get("cycle") == dream.get("cycle")
+    return rc if named or pass_slot.counts_for(rc.get("cycle"), day, rc.get("time")) == cycle else None
+
+
+def half_line(info, day, rc):
+    cycle = rc.get("cycle")
+    try:
+        pass_slot.monday(cycle)
+    except pass_slot.SlotError:   # a receipt from before cycles were written
+        cycle = pass_slot.week_of(day)
+    print(f"HALF {day} {cycle} the dream of {info['scope']} is recorded and Evolve's receipt is not: on the host that holds "
+          f"its drafts, evolve record {info['scope']} --day {day} --cycle {cycle}")
+    return 6
+
+
+def cycle_proof(info, cycle, day=None):
+    """The proof by cycle (the module docstring): prints one line, returns its exit code and leaves the receipt it
+    rests on in info["found"]. DAY: that day's own pass, as proof_verdict judges it, then Evolve's receipt."""
+    info["by-cycle"], info["found"] = True, None
+    in_vault = info["vault-records"]
+    home, main = (info["vault"], "main") if in_vault else (info["anchor"], info["main"])
+    if not home or not info["vault"]:
+        print(f"MISSING the anchor or the vault for {info['scope']}")
+        return 1
+    info["days"] = days = [day] if day else pass_slot.cycle_days(cycle)
+    for last in (False, True):
+        # the vault first: record pushes the receipt, then the bytes, so any bytes seen here have theirs in the later fetch
+        ok = in_vault or fetch_records(info["vault"], "main", [])[0]
+        got, refs = fetch_records(home, main, days)
+        info["unfetched"] = not (ok and got)
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            code = _vault_cycle(info, home, refs, cycle, day) if in_vault else \
+                _whole_day(info, day, refs, cycle) if day else _dream_cycle(info, home, refs, cycle)
+        # a receipt whose bytes the vault lacks may be a record between its two pushes, or between these two fetches
+        if last or day or info["unfetched"] or code != 1 or not info["found"]:
+            break
+    if info["unfetched"] and not day and code in (1, 3, 6):
+        print(f"UNREAD origin did not answer for {home.name} or {info['vault-name']}: whether another host "
+              f"recorded {cycle} cannot be told")
+        return 7
+    print(said.getvalue(), end="")
+    return code
+
+
+def _said(ref):
+    return ref.replace("refs/heads/", "").replace("refs/remotes/", "")
+
+
+def _landed(refs, day, ref):
+    return ref == refs[day][0]   # main is first
+
+
+def landing(info, day, ref, top=None, main=None):
+    """What will land the records branch REF, in words: whether its pull request is ready."""
+    if not ref.startswith("refs/remotes/origin/"):
+        return "no ready pull request lands it (no origin: merge it by hand)"
+    state, where = records_pr({**info, "anchor": top or info["anchor"], "main": main or info["main"],
+                               "records-branch": ref[len("refs/remotes/origin/"):]}, day, "find")
+    return f"its pull request is ready, {where}" if state == "ready" else f"no ready pull request lands it ({state}: {where})"
+
+
+def _vault_cycle(info, home, refs, cycle, day):
+    """A vault-records scope: Evolve's receipt alone proves it, on the vault's main or waiting on a records branch."""
+    best = None
+    for d in reversed(list(refs)):
+        for ref in refs[d]:
+            rc = evolve_receipt(info, home, ref, d, None if day else cycle)
+            if rc and (best is None or _landed(refs, d, ref) and best[0] == 5):
+                best = (0 if _landed(refs, d, ref) else 5, d, ref, rc)
+    if not best:
+        print(f"MISSING Evolve's receipt of {info['scope']} for {day or cycle} on {info['vault-name']}'s main")
+        return 1
+    code, d, ref, info["found"] = best
+    print(f"{'WAITING' if code else 'LAUNCHED'} evolve/{d}{RECEIPT} on {info['vault-name']}'s {_said(ref)}"
+          f"{', its pass ran: ' + landing(info, d, ref, home, 'main') if code else ''}; {cycle}")
+    return code
+
+
+def _whole_day(info, day, refs, cycle):
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said):
+        code = proof_verdict(info, day)
+    rc = info["found"] = read_receipt(committed(info, day, f"dreams/{day}{RECEIPT}"))
+    if code in (0, 5):
+        # a pass started for a week (WEEKLY_CYCLE) records under its name; with none, one may cross midnight into the next
+        if os.environ.get("WEEKLY_CYCLE") == cycle not in (rc.get("cycle"), pass_slot.counts_for(rc.get("cycle"), day, rc.get("time"))):
+            print(f"MISSING a pass of {cycle} on {day}: that day's is {rc.get('cycle')}'s")
+            return 1
+        # a second pass held after a whole one: by the host whose pass stands, or by this one after another host's
+        held = read_receipt(committed(info, day, f"dreams/{day}{HELD_RECEIPT}")) or {}
+        if held.get("receipt") == "held" and held.get("records_ref") in (rc.get("records_ref"), info["records-branch"]) \
+                and instant(held) > instant(rc):
+            print(f"HELD the newer draft of {info['scope']} {day}: nothing of it went upstream; its text is in "
+                  f"{info['anchor'].name}'s dreams/{day}{HELD}.md")
+            return 3
+    if code in (0, 5) and not info["confidential"]:
+        # Evolve's receipt follows the dream's: still on its branch once the dream has merged
+        own = [r for r in refs[day] if rc.get("records_ref") and r.endswith("/" + rc["records_ref"])]
+        ref = next((r for r in [dream_where(info, day)[1], *own] if evolve_receipt(info, info["anchor"], r, day, dream=rc)), None)
+        if not ref:
+            return half_line(info, day, rc)
+        if code == 0 and ref != refs[day][0]:   # what lands the dream lands no receipt that came after it
+            tail = landing(info, day, ref)
+            code = 5 if tail.startswith("its pull request is ready") else 1
+            print(f"{'WAITING' if code == 5 else 'MISSING'} evolve/{day}{RECEIPT} on {info['anchor'].name}'s main: on {_said(ref)}, {tail}")
+            return code
+    print(said.getvalue(), end="")
+    return code
+
+
+def _dream_cycle(info, top, refs, cycle):
+    """A scope with a dream: the vault's leak first, then each day's receipts, newest day first."""
+    rel = f"inbox/upstream/{info['scope']}.md"
+    revisions = inbox_revisions(info)
+    now = vault_bytes(info, vault_main(info)) or b""
+    first = next((l for l in now.decode("utf-8", "replace").splitlines() if l.strip()), "")
+    m = UP_HEAD.match(first)
+    day = m.group(1) if m and re.fullmatch(r"\d{4}-\d{2}-\d{2}", m.group(1)) else list(refs)[1]
+    if vault_leak(info, day, rel):
+        return 4
+    if info["confidential"] and day in refs and not info["unfetched"] and heading_ok(first, info, day, safe=True) \
+            and hashlib.sha256(now).hexdigest() not in complete_shas(info, day):
+        print(f"LEAKED {rel} on {info['vault-name']}'s main is not the text judged (no receipt of {day} names it) — look now")
+        return 4
+    whole, half, other = [], None, []
+
+    def own(d, rc):
+        return rc.get("records_ref") == records_branch(d, top)
+    for d in reversed(list(refs)):
+        for ref in refs[d]:
+            for name in (RECEIPT, HELD_RECEIPT):
+                rc = read_receipt(git(top, "show", f"{ref}:dreams/{d}{name}").stdout)
+                if not rc or pass_slot.counts_for(rc.get("cycle"), d, rc.get("time")) != cycle:
+                    continue
+                why = uncertified(info, rc, d, revisions)
+                if why:
+                    other.append((instant(rc), d, rc, why))
+                elif not info["confidential"] and not evolve_receipt(info, top, ref, d, cycle, rc):
+                    # this host's newest first: the drafts of its missing half may be here
+                    if not half or own(d, rc) and not own(*half):
+                        half = (d, rc)
+                else:
+                    whole.append((0 if _landed(refs, d, ref) else 5, d, ref, rc))
+    if whole:   # the newest one on main, else the newest a ready pull request lands, else the newest
+        best, tail = next((w for w in whole if w[0] == 0), None), ""
+        for w in [] if best else whole:
+            said = landing(info, w[1], w[2])
+            if not best or said.startswith("its pull request is ready"):
+                best, tail = w, ", its pass ran: " + said
+            if best is w and said.startswith("its pull request is ready"):
+                break
+        code, d, ref, info["found"] = best
+        state = "LAUNCHED" if code == 0 else "WAITING"
+        print(f"{state} dreams/{d}.md on {top.name}'s {_said(ref)}{tail}; receipt complete, cycle {cycle}, "
+              f"sha256 {info['found']['sha256'][:12]}")
+        return code
+    if half:
+        info["found"] = half[1]
+        return half_line(info, *half)
+    if other:
+        _, d, info["found"], why = max(other, key=lambda o: o[0])
+        if info["found"].get("receipt") == "held":
+            print(f"HELD the draft of {info['scope']} {d}: nothing went upstream; its text is in {top.name}'s dreams/{d}{HELD}.md")
+            return 3
+        print(f"MISSING a receipt that certifies {info['scope']}'s pass of {cycle}: {d}'s does not ({why})")
+        return 1
+    print(f"MISSING a pass of {info['scope']} for {cycle}: no receipt on {top.name}'s main or any host's records branch")
+    return 1
+
+
+def cycle_asked():
+    """--cycle's value for proof and receipt, None where it is not given; exit 2 on one that is no week."""
+    cycle = arg("--cycle")
+    if cycle is not None:
+        need_slot()
+        try:
+            pass_slot.monday(cycle)
+        except pass_slot.SlotError as e:
+            die(f"--cycle {e}", 2)
+    return cycle
+
+
 def cmd_receipt(info, day):
     """The day's receipt, verified, as one JSON object: exit 0 certified, 3 held, 1 otherwise (a failed
     judge is no hold: record retries it)."""
-    rc, _, why = verify(info, day)
+    if cycle_asked():
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            code = cycle_proof(info, cycle_asked(), arg("--day"))
+        rc, why = info["found"], None if code in (0, 5) else said.getvalue().strip().splitlines()[-1]
+    else:
+        rc, _, why = verify(info, day)
     print(json.dumps({"receipt": (rc or {}).get("receipt"), "verified": why is None, "why": why,
-                      **{k: (rc or {}).get(k) for k in ("cycle", "records_ref", "sha256", "judge", "judge_rev")}}))
-    return 0 if why is None else 3 if (rc or {}).get("receipt") == "held" else 1
+                      **{k: (rc or {}).get(k) for k in ("day", "cycle", "records_ref", "sha256", "judge", "judge_rev")}}))
+    return 0 if why is None else 3 if (rc or {}).get("receipt") == "held" and not why.startswith("UNREAD") else 1
 
 
 def cmd_proof(info, day):
     """proof's verdict. On a word list that cannot judge, only a verdict the receipts decide stands
     (LAUNCHED, WAITING, LEAKED); anything else is the list's exit 2 (a MISSING here, and a HELD
     too: no session would land it either), so weekly-run starts no session that would end on the same list (record refuses it)."""
-    rc = proof_verdict(info, day)
-    if rc == 1 and info.get("proof-words"):
+    cycle = cycle_asked()
+    rc = cycle_proof(info, cycle, arg("--day")) if cycle else proof_verdict(info, day)
+    if rc in (1, 3, 7) and info.get("proof-words"):
         raise WordsError(info["proof-words"])
     return rc
 
 
-def proof_verdict(info, day):
-    top, rel = info["anchor"], f"inbox/upstream/{info['scope']}.md"
-    if not top or not info["vault"]:
-        print(f"MISSING the anchor or the vault for {info['scope']}")
-        return 1
+def vault_leak(info, day, rel):
+    """Is the vault's inbox file a leak that shows before any receipt of DAY is weighed? Prints its line. WordsError
+    where the word list cannot judge it and the receipts do not settle it."""
     # The vault's main first: a leak there is the one state that needs the owner at once, whatever the
     # log or the anchor says.
-    r = git(info["vault"], "show", f"main:{rel}")
+    ahead = unsent(info) if info.get("by-cycle") else []   # the local main's too, each commit: the vault's next push sends them all
+    texts = [git(info["vault"], "show", f"{c}:{rel}") for c in [vault_main(info), *ahead]]
     try:
-        leaked = r.returncode == 0 and leak_hits(info, r.stdout)
+        leaked = any(r.returncode == 0 and leak_hits(info, r.stdout) for r in texts)
         if not leaked and info.get("words-error"):   # no vault file to trip it: the list is still broken
             raise WordsError(info["words-error"])
     except WordsError as e:
@@ -2322,14 +2742,32 @@ def proof_verdict(info, day):
         if why is None:
             leaked = False   # these bytes carry the day's complete receipt: judged clean when recorded
         elif (info["confidential"] and data is not None
-                and heading_ok(data.decode("utf-8", "replace"), info, day, safe=True)
+                and heading_ok(data.decode("utf-8", "replace"), info, day, safe=True) and not info.get("unfetched")
+                and day in info.get("days", [day])   # else its receipt may sit on a branch nobody fetched
                 and hashlib.sha256(data).hexdigest() not in complete_shas(info, day)):
             print(f"LEAKED {rel} on {info['vault-name']}'s main is not the text judged ({why}) — look now")
-            return 4
+            return True
         else:
             raise
     if leaked:
         print(f"LEAKED {rel} on {info['vault-name']}'s main names confidential scope {info['scope']} (scope-pass check)")
+        return True
+    for c in ahead if info["confidential"] and not info.get("unfetched") else []:   # what no judge passed is a leak there too
+        data = vault_bytes(info, c)
+        m = UP_HEAD.match(next((l for l in (data or b"").decode("utf-8", "replace").splitlines() if l.strip()), ""))
+        if data is not None and not (m and hashlib.sha256(data).hexdigest() in complete_shas(info, m.group(1))):
+            print(f"LEAKED {rel} on {info['vault-name']}'s local main, not sent yet, is not a text judged (no receipt of "
+                  f"{m.group(1) if m else 'any day'} names it) — look now")
+            return True
+    return False
+
+
+def proof_verdict(info, day):
+    top, rel = info["anchor"], f"inbox/upstream/{info['scope']}.md"
+    if not top or not info["vault"]:
+        print(f"MISSING the anchor or the vault for {info['scope']}")
+        return 1
+    if vault_leak(info, day, rel):
         return 4
     rc, data, why = verify(info, day)
     landed = data is not None and heading_ok(data.decode("utf-8", "replace"), info, day, safe=True)
@@ -2337,7 +2775,7 @@ def proof_verdict(info, day):
         # LEAKED only for bytes no complete receipt of the day ever named (finding 6): a later held or
         # failed run, or a judge's new revision, is no leak of what was judged clean
         shas = complete_shas(info, day)
-        if info["confidential"] and hashlib.sha256(data).hexdigest() not in shas:
+        if info["confidential"] and hashlib.sha256(data).hexdigest() not in shas and not info.get("unfetched"):
             print(f"LEAKED {rel} on {info['vault-name']}'s main is not the text judged ({why}) — look now")
             return 4
         print(f"MISSING a current receipt that certifies {rel} of {day} ({why})")
@@ -2383,7 +2821,7 @@ def proof_verdict(info, day):
 
 
 def main():
-    if len(sys.argv) < 3 or sys.argv[1] not in ("where", "check", "listing", "record", "proof", "receipt"):
+    if len(sys.argv) < 3 or sys.argv[1] not in ("where", "check", "listing", "record", "proof", "receipt", "land"):
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2
     cmd, scope = sys.argv[1], sys.argv[2]
@@ -2409,6 +2847,8 @@ def run(cmd, info, why, day):
                          "--own-name" in sys.argv)
     if cmd == "record":
         return cmd_record(info, why, day)
+    if cmd == "land":
+        return cmd_land(info, day, cycle_asked())
     if cmd == "receipt":
         return cmd_receipt(info, day)
     return cmd_proof(info, day)

@@ -128,6 +128,9 @@ job="${1:?aurora|sextant}"
 # then scope-pass record as a backstop and scope-pass proof as the night's LAUNCHED, WAITING (the dream's
 # pull request not merged yet: no failure) or FAILED line. Its
 # own log, $day-aurora-<scope>.log; what schedules it is the clock's (S7), not `due`.
+# A scope has one pass a week, whichever host runs it (evolve-any-node S1): before any session `scope-pass proof --cycle`
+# is asked, and a pass found on any host's records branch or on main ends the run. WEEKLY_AGAIN=1 runs a second one on
+# purpose. The week is named by the core's pass_slot (scope_cycle below), and the session inherits it as WEEKLY_CYCLE.
 # The pass runs on any supported vendor, picked by config (2026-12-18; the owner: "we should be using any supported
 # vendor, and make sure we don't create any new sandboxes for that - reuse an existing road. don't handicap the
 # vendors, they should be free to do whatever they need to do their job well"): `aurora/scope-pass-harness` is
@@ -375,8 +378,8 @@ if [ -n "$scope" ]; then
     sp_why=$(sp ready | sed 's/^no — //')
     case "$sp_why" in
       # the word list alone stops it (resolve names it only when nothing else does; "has no
-      # .claude/words.txt" is another reason): scope_run's first proof loop decides, so a LEAKED on the
-      # vault's main or a day already landed still stands over it, and no session starts
+      # .claude/words.txt" is another reason): scope_run's proof decides, so a LEAKED on the
+      # vault's main or a week already recorded still stands over it, and no session starts
       *"'s .claude/words.txt line "*|*"'s .claude/words.txt: "*) sp_words="scope-pass where $scope: $sp_why" ;;
       *)
         say "$(date '+%H:%M') refused: scope $scope is not ready — $sp_why"
@@ -797,7 +800,7 @@ words_stop() {   # words_stop <rc> <out>: scope-pass's exit 2 for the word list,
 # anchor than scope-pass does (evolve/ in its in_place, or the vault's for a scope that keeps evolve records
 # there): a scope scope-pass called ready started a session that recorded nothing (2026-12-19). Asked here,
 # by its own verb, never imported into scope-pass: scope-pass is a leak gate, and evolve is off
-# autofinish_leaks. Asked after scope_run's proof loop, so a LEAKED or a landed day still stands over it.
+# autofinish_leaks. Asked after scope_run's proof, so a LEAKED or a recorded week still stands over it.
 ev_refusal() {
   local o
   o=$(CLAUDE_CODE_SESSION_ID= "$MOD/bin/evolve" where "$scope" --day "$day" 2>&1) && return 1
@@ -805,14 +808,67 @@ ev_refusal() {
   [ -n "$ev_why" ] || ev_why="evolve where $scope could not say: $(printf '%s\n' "$o" | tail -1)"
   return 0
 }
+# scope_cycle: $cycle, the week this start is for (evolve-any-node S1; the core's pass_slot, one call for every tool),
+# exported as WEEKLY_CYCLE so a pass that crosses the week's end records under its entry's. With no aurora/pass-slot
+# nothing is exported: the proof is asked for the day's own week, and evolve and scope-pass name the pass as they did.
+# False, with $cycle_why, on a slot or a WEEKLY_CYCLE that does not read: no pass starts on a guess.
+scope_cycle() {
+  local o e r=0
+  e=$(mktemp) || { cycle_why="no temporary file can be made"; return 1; }
+  o=$(python3 -B -c "$CYCLE_PY" "$HOOKS" "$day" 2>"$e") || r=$?   # apart: a warning is no week
+  cycle_why=$(tail -n 1 "$e"); rm -f "$e"
+  { read -r cycle; read -r cycle_in; read -r cycle_note; } <<<"$o"
+  [ "$r" = 0 ] && [[ "$cycle" =~ ^[0-9]{4}-W[0-9]{2}$ ]] || { : "${cycle_why:=the core named '$cycle'}"; return 1; }
+  [ -n "$cycle_note" ] || export WEEKLY_CYCLE="$cycle"
+}
+CYCLE_PY='
+import sys
+sys.path.insert(0, sys.argv[1])  # cq: path-load the core, as HOST_RULE loads it
+try:
+    import pass_slot
+except ImportError:
+    sys.exit("the regatta core predates pass_slot: update the regatta plugin")
+try:
+    cycle, note = pass_slot.name_cycle(sys.argv[2])
+except pass_slot.SlotError as e:
+    sys.exit(str(e))
+print(cycle)
+print("in" if sys.argv[2] in pass_slot.cycle_days(cycle) else "out")  # a pass of a day outside it no proof would find again
+if note:
+    print(note)
+'
+# half_record <day> <cycle>: the dream of a pass is recorded and its Evolve receipt is not. Its drafts, where they are
+# here, are recorded under that dream's own day and cycle (with no aurora/pass-slot evolve names a Sunday's by its own rule,
+# as its drafts do); false only where there are none here (the caller asks the proof again whether a record of them held).
+half_record() {
+  local hd="$1" hc="${2:+ --cycle $2}" o hrc
+  [ -z "$cycle_note" ] || hc=""
+  o=$(CLAUDE_CODE_SESSION_ID="" "$MOD/bin/evolve" record "$scope" --day "$hd" $hc --if-drafted 2>&1); hrc=$?
+  case $o in (*"nothing drafted"*) echo "== half: $hd's dream has no Evolve receipt, and its drafts are not here"; return 1 ;; esac
+  echo "== half: evolve record $scope --day $hd$hc, before any session (exit $hrc)"
+  echo "$o"
+  return 0
+}
+# drafts_left <day>: the anchor still holds a draft of the day: record takes each away once it is committed
+drafts_left() {
+  [ -n "$(git -C "$cwd" ls-files --others -- "dreams/$1-upstream.md" "evolve/$1.findings.json" 2>/dev/null)" ]
+}
+pass_tips() { git -C "$cwd" for-each-ref --format='%(objectname)' 'refs/heads/claude/*/*-scope-pass'; }
 # --scope --dry-run: the pass's steps; runs and records nothing.
 scope_plan() {
   echo "aurora --scope $scope $day — one scope's pass (dry run: nothing runs, nothing is recorded)"
   local pout prc
-  pout=$("$MOD/bin/scope-pass" proof "$scope" --day "$day" 2>&1); prc=$?
+  scope_cycle || { echo "  no cycle can be named: $cycle_why; a real run stops there, no session"; return; }
+  [ -n "$cycle_note" ] && echo "  $cycle_note"
+  pout=$("$MOD/bin/scope-pass" proof "$scope" --cycle "$cycle" 2>&1); prc=$?
   case $prc in
-    0) echo "  already landed today: a real run ends at its proof" ;;
-    5) echo "  recorded today, waiting on its pull request: a real run ends at its proof" ;;
+    0|5) if [ "${WEEKLY_AGAIN:-}" = 1 ]; then echo "  $cycle has its pass, and WEEKLY_AGAIN=1 asks for a second one"
+         else case "$pout" in
+           (*"no ready pull request lands it"*) echo "  $cycle has its pass, and no ready pull request lands it: a real run opens this host's own, and says FAILED where none is ready, no session" ;;
+           (*) echo "  $cycle has its pass$([ "$prc" = 5 ] && echo ', waiting on its merge'): a real run ends at its proof (WEEKLY_AGAIN=1 for a second one)" ;;
+         esac; fi ;;
+    6) echo "  $cycle is half recorded: a real run records Evolve's half first, where its drafts are here" ;;
+    7) echo "  origin does not answer: a real run stops at its proof, no session" ;;
     4) echo "  LEAKED on the vault's main: a real run stops at its proof, no session" ;;
     *) if words_stop "$prc" "$pout" || [ -n "$sp_words" ]; then
          echo "  its word list cannot judge (scope-pass proof $scope says why): a real run stops at its proof, no session"
@@ -820,6 +876,7 @@ scope_plan() {
          echo "  evolve refuses it: not ready — $ev_why; a real run stops there, no session"
        fi ;;
   esac
+  [ "$cycle_in" = in ] || echo "  $day is no day of $cycle: a real run starts no session"
   if [ -n "$sp_login" ] && [ "$sp_login" != none ]; then
     echo "  1 login   $sp_login, by account pick --repo $cwd"
   elif [ "$sp_conf" != yes ] && [ "${pass_h:-claude}" = claude ]; then
@@ -1511,7 +1568,7 @@ branches_check() {
   fi
 }
 
-# A scope's pass (knowledge-layers S5; evolve-any-node S3). First a day already recorded or LEAKED (scope-pass proof),
+# A scope's pass (knowledge-layers S5; evolve-any-node S3). First a week already recorded or LEAKED (scope-pass proof),
 # then evolve where's refusal, then `evolve open --quiet-exit` (earning a $0 quiet receipt before touching any login),
 # then the login: a scope whose registry entry names one keeps today's pin through lighthouse's `account pick --repo
 # <anchor> --json` (no `--room fable`; it picks that row or none, exit 3 refusing with `its login <login> cannot run it
@@ -1530,6 +1587,10 @@ branches_check() {
 scope_refused() {  # $1: why the pass did not start, $2: account's or evolve's detail, for the log alone
   echo "FAILED scope $scope $day: $1${2:+ ($2)}"
   post "Aurora's scope pass did not run" "weekly-run aurora --scope $scope $day: $1. Log: $log"
+}
+scope_failed() {  # $1: what did not land
+  echo "FAILED scope $scope $day: $1"
+  post "Aurora's scope pass did not land" "weekly-run aurora --scope $scope $day: $1. Log: $log"
 }
 scope_account() {
   local acct out rc line err detail named=""
@@ -1740,20 +1801,59 @@ sys.stdout.write(t)
   scope_refused "account pick failed — no login selected" "$why"; return 1
 }
 scope_run() {
-  local d rc out why rout rrc ws="" wd=""
-  for d in $(run_days); do
-    # 5 WAITING: the pass ran, its dream's pull request is the anchor's to merge
-    out=$("$MOD/bin/scope-pass" proof "$scope" --day "$d" 2>&1); rc=$?
-    case $rc in 0|5) echo "$out (already, before this run)"; return 0 ;; esac
-    # 4 LEAKED on any day stops here, first: a word-list stop on another day, before or after, must
-    # not replace it; a word-list stop is kept and every day still read (the vault's file is the
-    # scope's, its heading one day's: the other day may say landed or LEAKED)
-    [ "$rc" = 4 ] && break
-    words_stop "${rc:-}" "${out:-}" && { ws="$out"; wd="$d"; }
-  done
-  # a list refused when it was read (where) stops the pass too, once no day said 4, 0 or 5
-  [ -z "$ws" ] && [ -n "$sp_words" ] && { ws="$sp_words"; wd="$day"; }
-  if [ "${rc:-}" != 4 ] && [ -n "$ws" ]; then rc=2; out="$ws"; d="$wd"; fi
+  local d rc out why rout rrc tips half
+  scope_cycle || { scope_refused "no cycle can be named" "$cycle_why"; return 1; }
+  [ -n "$cycle_note" ] && echo "== $cycle_note"
+  # One proof, by cycle, on what origin holds: any host's pass of the week ends this start. WEEKLY_AGAIN=1 asks for a
+  # second pass on purpose; a leak, a broken word list and an origin that does not answer stop that one too.
+  out=$("$MOD/bin/scope-pass" proof "$scope" --cycle "$cycle" 2>&1); rc=$?
+  # What this host recorded and could not send (a push refused, no pull request opened) is sent now: a second session is no repair
+  case "$rc:$out" in (1:*|6:*|5:*"no ready pull request lands it"*)
+    half=$("$MOD/bin/scope-pass" land "$scope" --cycle "$cycle" 2>&1); rrc=$?
+    [ -z "$half" ] || { echo "== this host's own records of $cycle:"; echo "$half"; }
+    case "$rc:$rrc" in (5:*|6:5|*:0) ;;   # the proof, asked again, says what still lands nothing
+      (*:7) scope_refused "whether this host owes a pass of $cycle cannot be told: origin did not answer" "$half"; return 1 ;;
+      (*) scope_failed "this host recorded a pass of $cycle and cannot send it (scope-pass land $scope --cycle $cycle)"; return 1 ;;
+    esac
+    [ "$rc" != 5 ] && [ -z "$half" ] || { out=$("$MOD/bin/scope-pass" proof "$scope" --cycle "$cycle" 2>&1); rc=$?; } ;;
+  esac
+  half=$(sed -n 's/^HALF //p' <<<"$out")   # its own line: a warning may stand before it
+  if [ "$rc" = 6 ] && half_record $(cut -d' ' -f1,2 <<<"$half"); then
+    out=$("$MOD/bin/scope-pass" proof "$scope" --cycle "$cycle" 2>&1); rc=$?
+    case $rc in (0|5|4) ;;
+    (*) echo "$out"
+      scope_failed "its missing half has drafts here and could not be recorded (evolve record $scope --day ${half%% *})"
+      return 1 ;;
+    esac
+  fi
+  d="$day"
+  case $rc in
+    0|5) if [ "${WEEKLY_AGAIN:-}" != 1 ]; then
+           echo "$out (already, before this run)"
+           case "$out" in (*"no ready pull request lands it"*)   # whichever host ran it: the week is not done until it lands
+             scope_failed "$cycle has its pass, and no ready pull request lands it (the line above says where it is; scope-pass land $scope --cycle $cycle, on the host that ran it, opens or readies it)"
+             return 1 ;;
+           esac
+           # a confidential week stands on its dream alone: that pass's Evolve drafts may still lie here. A second pass held
+           # here (HELD by day, exit 3) left drafts of its own, never the whole pass's half. The login comes first, as before
+           # a session: evolve record may ask the judge, never on a seat the scope does not name
+           d=$(sed -nE 's/^(WAITING|LAUNCHED) dreams\/([0-9-]{10})\.md .*/\2/p' <<<"$out")
+           if [ "$sp_conf" = yes ] && [ -f "$cwd/evolve/$d.findings.json" ] && [ ! -f "$cwd/dreams/$d-upstream.md" ] && drafts_left "$d" \
+              && { "$MOD/bin/scope-pass" proof "$scope" --day "$d" --cycle "$cycle" > /dev/null 2>&1; [ $? != 3 ]; }; then
+             scope_account || return 1
+             half_record "$d" "$cycle"
+             if drafts_left "$d" || ! "$MOD/bin/scope-pass" land "$scope" --cycle "$cycle"; then
+               scope_failed "$cycle has its dream, and Evolve's half of $d is not recorded or not landing (evolve record $scope --day $d says why)"
+               return 1
+             fi
+           fi
+           return 0
+         fi
+         echo "$out"; echo "== WEEKLY_AGAIN=1: a second pass of $cycle" ;;
+    7) echo "$out"; scope_refused "whether $cycle has its pass cannot be told: origin did not answer" "$out"; return 1 ;;
+  esac
+  # a list refused when it was read (where) stops the pass too, once the proof said no 4, 0 or 5
+  if [ "$rc" != 4 ] && ! words_stop "$rc" "$out" && [ -n "$sp_words" ]; then rc=2; out="$sp_words"; fi
   # a leak on the vault's main needs the owner before any more text goes out; the node's word list
   # cannot judge the vault's current inbox file (a re: line refused, or one past the scan's clock on it:
   # scope-pass exit 2 naming words.txt): proof cannot tell whether that file leaks, and a new pass would
@@ -1761,13 +1861,15 @@ scope_run() {
   # registry it cannot read. Evolve's reason can name the anchor (its workflow.json path, a confidential
   # scope's repo): the bulletin gets a pointer, the FAILED line in the log the reason.
   [ "${rc:-}" = 4 ] || words_stop "${rc:-}" "${out:-}" || {
+  [ "$cycle_in" = in ] || { scope_refused "$day is no day of $cycle, and no proof would find its pass again" "WEEKLY_CYCLE"; return 1; }
   ev_refusal && { scope_refused "not ready (evolve where $scope says why)" "$ev_why"; return 1; }
   # Evolve S5: a quiet week is earned at zero tokens before any session starts (the scope-pass component's quiet
   # receipt); exit 3 wrote the quiet receipt, or kept the day's complete one (its output says which); proof cannot
   # see a quiet one, so it is the pass landed. Exit 0 (not
   # quiet) leaves the night to the session; any other (a collector held, a profile or the registry unreadable)
   # ends it here, as the section would at once. The caller's session id is never the pass's (empty variable).
-  if out=$(CLAUDE_CODE_SESSION_ID= "$MOD/bin/evolve" open "$scope" --quiet-exit --day "$day" 2>&1); then :; else
+  # WEEKLY_AGAIN=1 asked for a session: evolve takes no quiet exit then, here or in the session.
+  if out=$(CLAUDE_CODE_SESSION_ID="" "$MOD/bin/evolve" open "$scope" --quiet-exit --day "$day" 2>&1); then :; else
     rc=$?
     echo "$out"
     if [ "$rc" = 3 ]; then
@@ -1783,7 +1885,7 @@ scope_run() {
     return 1
   fi
   scope_account || return 1
-  snapshot
+  snapshot; tips=$(pass_tips)
   if [ "${pass_h:-claude}" = claude ]; then
     echo "== dream --scope $scope in $cwd"
     run_claude "dream --scope $scope"; rc=$?
@@ -1801,8 +1903,10 @@ scope_run() {
   fi
   ran dream "$rc"
   for d in $(run_days); do
-    out=$("$MOD/bin/scope-pass" proof "$scope" --day "$d" 2>&1); rc=$?
-    [ $rc = 1 ] || break
+    # this pass's own day, both its receipts: the week's proof could be another's
+    out=$("$MOD/bin/scope-pass" proof "$scope" --day "$d" --cycle "$cycle" 2>&1); rc=$?
+    # a day proven while a draft of it still lies here is an earlier pass's proof (WEEKLY_AGAIN): record this one's too
+    case $rc in 1|6) ;; 0|5) drafts_left "$d" || break ;; *) break ;; esac
     # the pass drafted evolve/<day>.* and stopped: evolve record lands them (and the dream, through scope-pass
     # record) first; it prints "nothing drafted" where there is nothing of its own (Evolve S5)
     rout=$(CLAUDE_CODE_SESSION_ID= "$MOD/bin/evolve" record "$scope" --day "$d" --if-drafted 2>&1); rrc=$?
@@ -1810,9 +1914,10 @@ scope_run() {
       *"nothing drafted"*) ;;
       *) echo "== the run left evolve/$d drafts unrecorded — evolve record $scope --day $d (exit $rrc)"
          echo "$rout"
-         out=$("$MOD/bin/scope-pass" proof "$scope" --day "$d" 2>&1); rc=$?
+         out=$("$MOD/bin/scope-pass" proof "$scope" --day "$d" --cycle "$cycle" 2>&1); rc=$?
          [ $rc = 1 ] || break ;;
     esac
+    [ "$rc" = 6 ] && break   # the dream is whole: only Evolve's half is owed, and nothing here can record it
     # wrote its files and stopped (or an earlier record committed the dream on the records branch, or moved
     # the draft, and a later commit failed, or the judge could not tell): record here, once; record reads
     # a committed dream from its branch, and bytes a complete receipt names are not judged again
@@ -1820,17 +1925,18 @@ scope_run() {
       echo "== the run left its files unrecorded — scope-pass record $scope --day $d"
       rout=$("$MOD/bin/scope-pass" record "$scope" --day "$d" 2>&1); rrc=$?
       echo "$rout"
-      out=$("$MOD/bin/scope-pass" proof "$scope" --day "$d" 2>&1); rc=$?
+      out=$("$MOD/bin/scope-pass" proof "$scope" --day "$d" --cycle "$cycle" 2>&1); rc=$?
       # a list only this draft trips (an empty match, the scan's clock): record's exit 2 says so, but never
       # over proof's own verdict: LEAKED (4), HELD (3), landed (0) or WAITING (5) stand
-      case $rc in 0|3|4|5) ;; *) if words_stop "$rrc" "$rout"; then rc=2; out="$rout"; fi ;; esac
+      case $rc in 0|3|4|5|6) ;; *) if words_stop "$rrc" "$rout"; then rc=2; out="$rout"; fi ;; esac
       break
     fi
   done
+  case $rc in 0|5) if drafts_left "$d" || { [ "${WEEKLY_AGAIN:-}" = 1 ] && [ "$tips" = "$(pass_tips)" ]; }; then rc=8; fi ;; esac
   }
   echo "$out"
   # the verified receipt, for the barrier: a pass is complete only where it says so (Evolve S2)
-  case $rc in 0|5) echo "RECEIPT $("$MOD/bin/scope-pass" receipt "$scope" --day "$d" 2>&1)" ;; esac
+  case $rc in 0|5) echo "RECEIPT $("$MOD/bin/scope-pass" receipt "$scope" --day "$d" --cycle "$cycle" 2>/dev/null)" ;; esac
   case $rc in
     0|5) return 0 ;;
     3) why="its draft was held inside the anchor, nothing went upstream (it named the scope, or the judge found something: scope-pass proof $scope)" ;;
@@ -1840,7 +1946,13 @@ scope_run() {
        else
          why="scope-pass could not read its inputs (exit 2; a torn registry, a missing core): the log's proof line says which (scope-pass proof $scope --day $d)"
        fi ;;
-    *) why="not landed: its inbox file is not on the vault's main, or its dream has no ready pull request (a judge that could not tell, a commit, a push, no GitHub token: the log's proof line says which; scope-pass record $scope --day $d retries it)$(cap_note dream)" ;;
+    8) if [ "${WEEKLY_AGAIN:-}" != 1 ]; then why="its dream is recorded and Evolve's drafts of $d are not (evolve record $scope --day $d says why)$(cap_note dream)"
+       else why="an earlier pass of $cycle stands, and this one's own was not recorded (its drafts, if it wrote any, are in the anchor)$(cap_note dream)"; fi ;;
+    6) why="half recorded: its dream is, Evolve's receipt is not (the next start here records it where its drafts are left, evolve record $scope --day $d, and runs a full pass where none are)$(cap_note dream)" ;;
+    *) case "$out" in
+         (*"MISSING evolve/"*) why="its dream is whole, and Evolve's receipt has no ready pull request (scope-pass land $scope --day $d opens it)$(cap_note dream)" ;;
+         (*) why="not landed: its inbox file is not on the vault's main, or its dream has no ready pull request (a judge that could not tell, a commit, a push, no GitHub token: the log's proof line says which; scope-pass record $scope --day $d retries it)$(cap_note dream)" ;;
+       esac ;;
   esac
   echo "FAILED scope $scope $day: $why"
   post "Aurora's scope pass did not land" "weekly-run aurora --scope $scope $day: $why. Log: $log"

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- A scope gets one pass a week, whichever host runs it (evolve-any-node S1): `scope-pass proof --cycle C` (and `receipt
+  --cycle C`) fetches the vault and the anchor and reads every host's records branches of the week and a day either side.
+  An open scope's pass is whole with the dream's receipt and Evolve's; a dream alone is `HALF`, exit 6, and an origin that
+  does not answer `UNREAD`, exit 7. A scope that keeps its Evolve records in the vault is proven by Evolve's receipt there,
+  and a confidential receipt under the judge revision it names.
+- `weekly-run aurora --scope` asks that proof before any session, records a half pass from its drafts first, and hands the
+  session the week as `WEEKLY_CYCLE`. `WEEKLY_AGAIN=1` runs a second pass on purpose, in a quiet week too, and fails
+  where that one recorded nothing or its draft was held, whichever host ran the first. `scope-pass land` opens the pull
+  request of a day's records branch, for a receipt recorded after its dream merged; with `--cycle` it sends what a host recorded and origin lacks. `weekly-run` asks that before it would
+  start a second session, and a half pass whose drafts cannot be recorded is a FAILED start, not a new session. So is a week whose
+  pass no ready pull request lands, whichever host ran it, and a confidential one whose Evolve drafts here cannot be recorded.
+  No session starts for a `WEEKLY_CYCLE` today is no day of.
+- With `aurora/pass-slot` set, `evolve` and `scope-pass` name a pass by the core's one rule, so a Sunday pass carries its own week
+  in both. Without it each keeps the rule it had, and says so on stderr.
 - `evolve coverage` run from a git worktree judges trim by the same repo as a run from the main checkout. With no
   `aurora/trim-repos` it took the worktree itself, which no scope lists, and read the cell `observed` with no age.
 - `evolve people --scope <scope>` gives lens 7 its reader: the open items of the scope's committed `TODO.md` and docs that

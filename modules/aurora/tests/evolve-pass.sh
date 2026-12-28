@@ -415,6 +415,8 @@ qr="$EVOLVE_STATE/receipts/regatta/2026-11-07-receipt.json"; cp "$qr" "$T/q-keep
 printf '{"receipt": "complete", "day": "2026-11-07"}\n' > "$qr"
 check "$("$E" open regatta --day 2026-11-07 --quiet-exit --json | j 'd["receipt"]["receipt"]')|$("$E" record regatta --day 2026-11-07 --quiet)" \
   "complete|evolve record regatta: the complete receipt of 2026-11-07 is kept" "  and open and record say the complete one was kept, never that quiet was earned"
+check "$(WEEKLY_AGAIN=1 "$E" open regatta --day 2026-11-07 --quiet-exit | grep -c 'quiet earned$'; echo "${PIPESTATUS[0]}")" "1
+0" "  with WEEKLY_AGAIN=1, a pass asked for on purpose: no quiet exit"
 # weekly-run's own lines for that exit 3, over what open really prints (its RECEIPT case, run as it stands there)
 sed -n '/^      case "\$out" in$/,/^      esac$/p' "$D/bin/weekly-run" > "$T/receipt-case.sh"
 said() { (scope=regatta day=2026-11-07; out=$("$E" open regatta --day 2026-11-07 --quiet-exit 2>&1); . "$T/receipt-case.sh"); }

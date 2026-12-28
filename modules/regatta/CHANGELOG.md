@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `hooks/pass_slot.py`: one rule names a weekly pass's cycle from `aurora/pass-slot` (a weekday, a time and an IANA zone); a slot with
+  no zone is refused (evolve-any-node S1, 2026-12-27).
 - zero-limits-split S1 (2026-12-26): `regatta limit set run-cap <host>:0` is accepted, since dispatch now reads the 0 back as
   the host's pause (`tests/limit.sh`).
 - The GitHub call record holds up under threads and load: it never opens its database outside SQLite (which dropped
