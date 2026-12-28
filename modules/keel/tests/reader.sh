@@ -687,6 +687,228 @@ for head, want in (("Reader copy: private", "private"), ("Reader copy: yes", "fo
     ck(k.render_form(doc(head), "t.md", draw=False)[1]["reader"], want, "ctx says %s for `%s`" % (want, head))
 ck(k.render_form("## T\n\nReader copy: on\n\nText.\n", "t.md", draw=False)[1]["reader"], "form", "ctx says form when title is missing")
 ck(k.render_form("# T\n\nReader copy: on\n\n%s\n" % (HIDE % "Text."), "t.md", draw=False)[1]["reader"], "form", "ctx says form when all text is hidden")
+print("renderer boundaries and the internal reader candidate (S10):")
+from unittest.mock import patch
+
+
+def context(lines):
+    kp = k.keel_parse(lines)
+    reqs = k.req_context(lines, kp["steps"], None)
+    return dict(lines=lines, anchors={}, ss={}, req_at={}, bare=True, reqs=reqs,
+                plan=k.plan_context(lines, [], reqs, kp))
+
+
+def observed(src, reader=False, base=0):
+    events = []
+    drawn = k.render_md(src.split("\n"), base, observe=events.append, reader=reader)
+    return drawn, events
+
+
+def candidate(src):
+    r = k.reader_copy(doc("Reader copy: on") + "\n" + src)
+    events, errors = k.reader_blocks(r)
+    ck((r["errors"], errors), ([], []), "candidate fence extents agree with reader_lines")
+    return r, events
+
+
+rich = ("# T\n\nStatus: proposed\nwrapped row.\nApproved to build: yes\n\nParagraph\ncontinued.\n\n---\n\n"
+        "> quoted\n> continuation\n\n![Flow](absent.svg)\n\n| A | B |\n| - | - |\n| x | y |\n| x | z |\n\n"
+        "- outer\n  - child\n- sibling\n\nA — one\nB — two\n\n## Requirements\n\n"
+        "- **R1 · must** — Keep words.\n  Why: useful.\n  - ⚠ an unclear part\n    wrapped flag\n\n"
+        "## Action plan\n\n- **S1 — Build it** · after: — · meets: R1 · status: not started\n  - a part\n")
+lines = rich.split("\n")
+plain_ctx, watched_ctx, events = context(lines), context(lines), []
+plain = k.render_md(lines, 0, ctx=plain_ctx)
+watched = k.render_md(lines, 0, ctx=watched_ctx, observe=events.append)
+ck((watched, watched_ctx), (plain, plain_ctx), "observer alone preserves every form byte, id and private record")
+ck(set(e["kind"] for e in events), set(("heading", "head_row", "paragraph", "rule", "quote", "figure", "table_row",
+                                      "table", "item", "list", "option", "requirement", "flag", "step")), "all form branches report")
+row_events = [e for e in events if e["kind"] == "table_row"]
+ck([(e["source_row"], e["table_end"], e["header"]) for e in row_events], [(16, 20, True), (18, 20, False), (19, 20, False)],
+   "physical table rows stay distinct from their shared note placement")
+ck([(e["first"], e["last"]) for e in events if e["kind"] == "head_row"], [(2, 3), (4, 4)], "wrapped and labelled head rows")
+for kind in ("requirement", "flag", "step", "option"):
+    e = next(e for e in events if e["kind"] == kind)
+    ck((e["first"] == e["start"], e["last"] < e["end"]), (True, True), "%s owns its opener, apart from its children" % kind)
+for tail, field, want in (("Why: Needed.", "why", "Needed."), ("Needed.", "text", "Keep it. Needed.")):
+    lines = ["## Requirements", "", "- **R1 · must** — Keep it.", "  - ⚠ Check it.", "", "  " + tail]
+    plain_ctx, watched_ctx, events = context(lines), context(lines), []
+    plain = k.render_md(lines, 0, ctx=plain_ctx)
+    watched = k.render_md(lines, 0, ctx=watched_ctx, observe=events.append)
+    req = next(e for e in events if e["kind"] == "requirement")
+    ck((req["first"], req["last"], req["end"]), (2, 5, 6), "requirement owns resumed %s after a flag and blank" % field)
+    ck((k.req_parse(lines)[0][field], "Needed." in watched), (want, True), "resumed %s is parsed and drawn" % field)
+    ck((watched, watched_ctx), (plain, plain_ctx), "resumed %s keeps form HTML and private records" % field)
+    ck(watched_ctx["ss"]["R1"], dict(at=2, quote=lines[2], row="", req="R1"), "R1 note placement stays at its opener")
+for tail, field, want in (("Why: Needed.", "why", "Needed."), ("Needed.", "text", "Keep it. Needed."),
+                          ("flag", "flags", [dict(mark="⚠", text="Check it. Needed.")])):
+    flag = tail == "flag"
+    lines = ["## Requirements", "", "- **R1 · must** — Keep it."] + (["  - ⚠ Check it."] if flag else [])
+    lines += ["  ```", "  code", "  ```", "  Needed." if flag else "  " + tail]
+    plain_ctx, watched_ctx, events = context(lines), context(lines), []
+    plain = k.render_md(lines, 0, ctx=plain_ctx)
+    watched = k.render_md(lines, 0, ctx=watched_ctx, observe=events.append)
+    e = next(e for e in events if e["kind"] == ("flag" if flag else "requirement"))
+    ck((e["first"], e["last"], e["end"]), (3, 7, 8) if flag else (2, 6, 7), "post-fence %s ownership" % field)
+    ck(k.req_parse(lines)[0][field], want, "post-fence %s is the parser's own text" % field)
+    ck((watched, watched_ctx), (plain, plain_ctx), "post-fence %s preserves form HTML, ids and private records" % field)
+    ck(watched_ctx["ss"]["R1"]["at"], 2, "post-fence R1 note anchor stays unchanged")
+src = ("## Requirements\n\n- **R1 · must** — Keep it.\n\n  **D1 — Pick one?**\n"
+       "  - A — First\n  - B — Second\n\n  ➤ Recommended: A\n\n  ➤ Answer: B")
+plain, events = k.page_parts(src, page=True, draw=False, bare=True), []
+render = k.render_md
+
+
+def watch_render(lines, base=None, shift=0, ctx=None, pick=False, observe=None, *rest, **kwargs):
+    return render(lines, base, shift, ctx, pick, observe or events.append, *rest, **kwargs)
+
+
+with patch.object(k, "render_md", watch_render):
+    watched = k.page_parts(src, page=True, draw=False, bare=True)
+req = next(e for e in events if e["kind"] == "requirement")
+ck((req["first"], req["last"], req["end"]), (2, 10, 11), "requirement extent includes ownership beyond a page slice")
+ck(all(e["last"] < e["end"] for e in events if e["last"] is not None), True, "sliced events contain all their own lines")
+ck(watched, plain, "page_parts observation preserves form HTML, ids and private records")
+ck(all(t in watched[3][0] for t in ("First", "Second", "Recommended:", "Answer:")), True,
+   "the requirement's parser-owned words beyond the slice are drawn")
+src = ("## Requirements\n\n- **R1 · must** — Keep it.\n  - ⚠ Check it.\n  **D1 — Pick one?**\n"
+       "  - A — First\n  - B — Second\n  ➤ Recommended: A\n  ➤ Answer: B")
+for prefix in ("", "**D9 — Earlier choice?**\n- A — Earlier\n- B — Later\n➤ Recommended: A\n➤ Answer: A\n\n"):
+    offset = prefix.count("\n")
+    plain, events = k.page_parts(prefix + src, page=True, draw=False, bare=True), []
+    with patch.object(k, "render_md", watch_render):
+        watched = k.page_parts(prefix + src, page=True, draw=False, bare=True)
+    req = next(e for e in events if e["kind"] == "requirement")
+    flag = next(e for e in events if e["kind"] == "flag")
+    ck((req["first"], req["last"], req["end"]), (2 + offset, 2 + offset, 9 + offset),
+       "requirement extent includes a flag extended across a page slice")
+    ck((flag["first"], flag["last"], flag["end"], flag["nesting"]),
+       (3 + offset, 8 + offset, 9 + offset, (("requirement", 2 + offset),)),
+       "flag ownership and nesting stay separate from the requirement's own lines")
+    ck(all(req["start"] <= e["start"] and e["end"] <= req["end"] for e in events
+           if ("requirement", req["start"]) in e["nesting"]), True, "sliced requirement contains every emitted child")
+    ck(watched, plain, "flag-inclusive observation preserves page_parts HTML, ids and private records")
+    ck(any(all(t in part for t in ("kr-flag", "Check it.", "First", "Second", "Recommended:", "Answer:"))
+           for part in watched[3]), True, "the flag's words beyond the slice are drawn inside the requirement")
+src = "## Requirements\n\n- **R1 · must** — Keep it.\n  > a reply\n  ```\n  x\n  ```\n\n- a\n  - b\n"
+plain, events = k.page_parts(src, page=True, draw=False, bare=True), []
+with patch.object(k, "render_md", watch_render):
+    watched = k.page_parts(src, page=True, draw=False, bare=True)
+ck(watched, plain, "page_parts with nested blocks is unchanged by observation")
+ck([(e["kind"], e["start"], e["end"]) for e in events if e["nesting"] == (("requirement", 2),)],
+   [("quote", 3, 4), ("fence", 4, 7)], "a requirement's reply and fence report under it")
+ck([(e["start"], e["end"]) for e in events if e["kind"] == "requirement"], [(2, 7)], "the requirement holds both")
+for src, want in (("- a\n\n1. b", [(0, 1), (2, 3)]), ("1. a\n\n\n\n- b", [(0, 1), (4, 5)]), ("- a\n\n- b\n\ntext", [(0, 3)])):
+    for reader in (False, True):
+        ck([(e["start"], e["end"]) for e in observed(src, reader)[1] if e["kind"] == "list"], want,
+           "a list's extent stops at its last item: %r" % src)
+r, ev = candidate("- a\n<!-- reader-hide -->\nhid one\n\nhid two\n<!-- /reader-hide -->\n1. b")
+ck([(e["raw_start"], e["raw_end"]) for e in ev if e["kind"] == "list"],
+   [(e["raw_start"], e["raw_end"]) for e in ev if e["kind"] == "item"], "a list's raw extent never reaches into a hide after it")
+for src in ("- a\n##  \nz", "- a\n  - b\n##  \nz"):
+    drawn, ev = observed(src, reader=True)
+    ck((drawn, "paragraph" in [e["kind"] for e in ev]), (observed(src)[0], False), "a heading mark with no words ends no list: %r" % src)
+lines = ["A — option one", "  own continuation", "  - child", "    child continuation", "B — option two"]
+for pick in (False, True, lambda choices: "<p>%s</p>" % "|".join(t for _, t in choices)):
+    plain_ctx, watched_ctx, events = context(lines), context(lines), []
+    plain = k.render_md(lines, 0, ctx=plain_ctx, pick=pick)
+    watched = k.render_md(lines, 0, ctx=watched_ctx, pick=pick, observe=events.append)
+    ck([(e["first"], e["last"], e["end"]) for e in events if e["kind"] == "option"], [(0, 1, 4), (4, 4, 5)],
+       "plain, button and callable options separate own text from consumed children")
+    ck((watched, watched_ctx), (plain, plain_ctx), "option ownership preserves form HTML, ids and private records")
+    if pick is False:
+        ck(3 in watched_ctx["anchors"], True, "plain option note still anchors after its consumed child")
+drawn, ev = observed("- outer\n  - deep\n    continued\n- sibling", base=20)
+ck([(e["first"], e["last"], e["end"], e["nesting"]) for e in ev if e["kind"] == "item"],
+   [(21, 22, 23, (("item", 20),)), (20, 20, 23, ()), (23, 23, 24, ())], "recursive base, own lines and child extent")
+_, ev = observed("> # Inner\n> words", base=30)
+ck([(e["kind"], e["start"], e["end"], e.get("level"), e["nesting"]) for e in ev],
+   [("heading", 30, 31, 1, (("quote", 30),)), ("paragraph", 31, 32, None, (("quote", 30),)),
+    ("quote", 30, 32, None, ())], "quoted blocks retain physical lines without gaining form ids")
+for fence in ("```", "~~~", "````"):
+    for prefix in ("", "- outer\n  ", "3. outer\n   ", "- outer\n  - deep\n    "):
+        indent = " " * (len(prefix.rsplit("\n", 1)[-1]) if prefix else 0)
+        src = (prefix + fence + "text <!-- quoted -->\n" + indent + "quoted one\n\n"
+               "less indented code\n## quoted heading\n- apparent sibling\n" + indent + fence + "\n## After\npublic")
+        r, ev = candidate(src)
+        drawn = k.render_md(r["lines"], 0, reader=True)
+        pre = re.findall(r"(?s)<pre[^>]*><code>(.*?)</code></pre>", drawn)
+        ck((len(pre), "quoted one" in pre[0], "less indented code" in pre[0], "## quoted heading" in pre[0],
+            "- apparent sibling" in pre[0], "public" in pre[0], "<h2>After</h2>" in drawn),
+           (1, True, True, True, True, False, True), "plain, ordered or nested fence stays whole: %r" % prefix)
+        ck(len([e for e in ev if e["kind"] == "fence"]), 1, "only the actual fence emits a fence event")
+for gap in ("", "\n"):
+    src = "- outer\n  - inner\n    ```\ninside one\n\n    ```\n" + gap + "- sibling\n  ~~~\ninside two\n  ~~~\n## After\npublic"
+    r, ev = candidate(src)
+    drawn = k.render_md(r["lines"], 0, reader=True)
+    ck((drawn.count("<pre"), drawn.count("<li>"), drawn.count("<ul>"), "<h2>After</h2>" in drawn),
+       (2, 3, 2, True), "less-indented sibling between paired list fences, gap=%r" % gap)
+    ck([r["lines"][e["start"]].strip() for e in ev if e["kind"] == "fence"], ["```", "~~~"], "sibling fences keep their own openers")
+for prefix in ("- a", "- a\n  - deep", "1. a\n   - deep"):
+    for boundary in ("## Summary", "---"):
+        src = prefix + "\n" + boundary + "\npublic"
+        form, _ = observed(src)
+        drawn, ev = observed(src, reader=True)
+        kind = "heading" if boundary.startswith("#") else "rule"
+        ck((any(e["kind"] == kind and not e["nesting"] for e in ev), drawn.index("</li>") < drawn.index("<h2>" if kind == "heading" else "<hr>")),
+           (True, True), "margin %s ends plain or nested list" % kind)
+        ck(form != drawn, True, "author form retains its original boundary behaviour")
+r, ev = candidate("- outer\n  - deep one\n<!-- zq\n-->\n- sibling")
+drawn = k.render_md(r["lines"], 0, reader=True)
+ck((drawn.count("<ul>"), drawn.count("<li>"), "deep one" in drawn, "<!--" in drawn, "--&gt;" in drawn),
+   (2, 3, True, False, False), "margin multi-line comment leaves deep one and outer sibling in one list")
+r, ev = candidate("- outer\n<!-- reader-hide -->\n```\nhidden\n```\n\n<!-- /reader-hide -->\n## After\npublic")
+head = next(e for e in ev if e["kind"] == "heading" and r["lines"][e["start"]] == "## After")
+ck((head["nesting"], head["raw_first"], r["raw_idx"] == sorted(set(r["raw_idx"])), "" in r["lines"]),
+   ((), r["raw_idx"][head["first"]], True, True), "hidden fence before heading, with a retained blank in the removed span")
+for src in ("- item\n  ```\ncode\n\n  ```\npublic", "```\n```\n~~~\ntext\n~~~"):
+    candidate(src)  # issue [nested-fence-blank], and adjacent fence ranges
+_, ev = observed("```\ncode\n```", base=7)
+ck([(e["kind"], e["first"], e["last"], e["end"]) for e in ev], [("fence", 7, 9, 10)], "plain fence reports both delimiters")
+r = k.reader_copy(doc("Reader copy: on") + "\n- outer\n  ```\ncode\n  ```\n")
+with patch.object(k, "render_md", return_value=""):
+    _, errors = k.reader_blocks(r)
+ck(errors[0].startswith("reader copy: line %d:" % (r["raw_idx"][r["lines"].index("  ```")] + 1)), True,
+   "fence disagreement is refused at the original source line")
+r2 = k.reader_copy(doc("Reader copy: on") + "\n```\none\n```\n~~~\ntwo\n~~~")
+a, b = r2["lines"].index("```"), len(r2["lines"])
+with patch.object(k, "render_md", side_effect=lambda *args, **kw: kw["observe"](
+        dict(kind="fence", start=a, end=b, first=a, last=b - 1, nesting=()))):
+    ck(bool(k.reader_blocks(r2)[1]), True, "adjacent fences cannot coalesce even when their line masks agree")
+bad_copy = k.reader_copy(doc("Reader copy: on") + "\n<!-- unclosed")
+with patch.object(k, "render_md", side_effect=AssertionError("refused lines were drawn")):
+    ck(k.reader_blocks(bad_copy), ([], bad_copy["errors"]), "no candidate draw on an earlier refusal")
+was = dict(k.LINK_SURFACE)
+with patch.object(k, "local_href", side_effect=AssertionError("local link resolved")):
+    candidate("[word](/absent/path)\n\n![Flow](absent.svg)")
+ck(k.LINK_SURFACE, was, "validation reads no links or figures and restores render context")
+with patch.object(k, "render_md", side_effect=RuntimeError("draw failed")):
+    try:
+        k.reader_blocks(r)
+    except RuntimeError:
+        pass
+ck(k.LINK_SURFACE, was, "failed validation restores render context too")
+unbased, ev = observed("- outer\n  - deep\n    continued\n- sibling", base=None)
+ck(unbased, k.render_md("- outer\n  - deep\n    continued\n- sibling".split("\n")), "observer without base also preserves bytes")
+ck(next(e for e in ev if e["kind"] == "item")["first"], 1, "unbased recursion still reports original positions")
+unbased_ctx = dict(lines=["- outer", "  - deep"], anchors={}, ss={})
+ck(k.render_md(unbased_ctx["lines"], ctx=unbased_ctx, observe=lambda e: None), "<ul>\n<li>outer<ul>\n<li>deep</li>\n</ul></li>\n</ul>",
+   "observer with an unbased context allocates no ids")
+ck((unbased_ctx["anchors"], unbased_ctx["ss"]), ({}, {}), "unbased child has no new note target")
+_, ev = observed("- outer\n  ```\ncode", reader=True)
+ck(max(e["end"] for e in ev), 3, "an unclosed form fence never reports past EOF")
+rnd, failures = random.Random(10), []
+for number in range(20000):
+    fence = rnd.choice(("```", "~~~", "````"))
+    prefix = rnd.choice(("", "- outer\n  ", "2. outer\n   ", "- outer\n  - deep\n    "))
+    indent = " " * len(prefix.rsplit("\n", 1)[-1]) if prefix else ""
+    code = rnd.choice(("code\n\n- fake sibling", "## fake heading\n---\ncode", "code\nless indented\n<!-- quoted -->")) + "\nqw%d" % number
+    src = "## Before\n" + prefix + fence + "text\n" + code + "\n" + indent + fence + "\n## After\npublic"
+    drawn, ev = observed(src, reader=True)
+    pre = re.findall(r"(?s)<pre[^>]*><code>(.*?)</code></pre>", drawn)
+    if pre != [html.escape(code, quote=False)] or not "<h2>After</h2>" in drawn:
+        failures.append(src)
+ck(failures[:1], [], "20,000 seeded fences keep only quoted content in pre, between real headings")
 sys.exit(1 if fails else 0)
 PY
 python3 "$T/cases.py" "$B/keel" > "$T/cases.out" 2>&1; rc=$?

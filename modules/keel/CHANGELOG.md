@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Requirement observation extents include every parser-owned line and emitted child, including a flag extending
+  beyond a `page_parts` slice ending before a decision card. Observation preserves form HTML, ids and private records.
+
+- Requirement and flag observations include text resumed after fences or blank lines. Option observations keep their
+  own-text endpoint separate from consumed child lines in every rendering mode. The existing parsers supply these
+  endpoints without changing form HTML, note placement, comment numbering or parser return records.
+
+- `render_md` has an optional block observer reporting source extents, own lines, nesting, heading levels and
+  physical table rows independently of comment placement. The internal `reader_blocks(reader_copy(text))` candidate
+  keeps nested fences whole across blanks and apparent siblings, ends lists at margin headings and rules, and
+  refuses disagreement with the core's fence extents. It resolves no links or assets and allocates no ids.
+  Author forms and public entry points keep their existing rendering until reader-page S17.
+
 - The reader-page design replaces S2 with eight independently testable steps. The plan now specifies when
   ambiguous scaffolding or links fail lint, how visible blocks keep form comment ids, and when to switch the
   page and pin format together. This design change leaves rendering and release behaviour unchanged.

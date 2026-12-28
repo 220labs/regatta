@@ -1000,17 +1000,20 @@ def between(it, lines):
     return lines[it["rec_end"]:it["answer_line"] if it.get("answer_line") is not None else it["end"]]
 
 
-def option_run(lines, i):
+def option_run(lines, i, ownership=None):
     """([(letter, text, first line, last line)], end) for the options starting at lines[i]: A, B,
     C… in order, two at least — else ([], i). One line that happens to start "I — " is prose, not a choice. An
     option may wrap: a plain line indented deeper than its own, under it, continues it (one
-    wrapped option dropped all of an item's options until 2026-10-05, memo-lint-fixes)."""
+    wrapped option dropped all of an item's options until 2026-10-05, memo-lint-fixes). Optional `ownership` records
+    first -> last own-text line, apart from the returned consumed endpoint used for note placement."""
     out, j = [], i
     while j < len(lines):
         m = OPTION_RE.match(lines[j])
         if not m or m.group(1) != chr(ord("A") + len(out)):
             break
         at, text, ind = j, m.group(2).strip(), len(lines[j]) - len(lines[j].lstrip())
+        if ownership is not None:
+            ownership[at] = at
         j += 1
         sub = False  # past a sub-list or table under the option: still the option's, not its text
         while j < len(lines) and lines[j].strip() and len(lines[j]) - len(lines[j].lstrip()) > ind \
@@ -1018,6 +1021,8 @@ def option_run(lines, i):
             sub = sub or bool(LIST_ITEM_RE.match(lines[j]) or lines[j].lstrip().startswith("|"))
             if not sub:
                 text += " " + lines[j].strip()
+                if ownership is not None:
+                    ownership[at] = j
             j += 1
         out.append((m.group(1), text, at, j - 1))
     return (out, j) if len(out) >= 2 else ([], i)
@@ -1028,12 +1033,12 @@ def options_at(lines, i):
     return [(o[0], o[1]) for o in option_run(lines, i)[0]]
 
 
-def option_runs(lines):
+def option_runs(lines, ownership=None):
     """All option runs outside fenced source, keyed by their first line. Parse, render and lint
     share these boundaries; Markdown list handling must yield before any of these runs."""
     mask, runs, i = fenced(lines), {}, 0
     while i < len(lines):
-        opts, end = option_run(lines, i) if not mask[i] else ([], i)
+        opts, end = option_run(lines, i, ownership) if not mask[i] else ([], i)
         if opts:
             runs[i] = (opts, end)
             i = end
@@ -4165,9 +4170,10 @@ def req_section(lines):
     return next(((a, b) for a, b in found if any(not fence[k] and REQ_RE.match(lines[k]) for k in range(a + 1, b))), found[0])
 
 
-def req_parse(lines):
+def req_parse(lines, ownership=None):
     """[{id, n, pri, text, why, flags: [{mark, text}], group, line}] of the Requirements section, in order: `pri` the
-    word as written (lowercased; '' for none: lint names a word outside REQ_WORDS), `group` its `###` heading."""
+    word as written (lowercased; '' for none: lint names a word outside REQ_WORDS), `group` its `###` heading.
+    Optional `ownership` records first -> last own-text line for requirements and flags without changing the result."""
     sec = req_section(lines)
     if not sec:
         return []
@@ -4188,11 +4194,16 @@ def req_parse(lines):
                    "text": m.group("text").strip(), "why": "", "flags": [], "group": group, "line": k}
             out.append(cur)
             flag = None
+            if ownership is not None:
+                ownership[k] = k
         elif cur and f:
             # before the note branch: keel merge puts a note on the R-line between it and its flags
             note = False
             flag = {"mark": "✗" if f.group("mark") == "✘" else f.group("mark"), "text": f.group("text").strip()}
             cur["flags"].append(flag)
+            flag_at = k
+            if ownership is not None:
+                ownership[k] = k
         elif cur and (NOTE_RE.match(l) or l.lstrip().startswith(">")):
             flag, note = None, True   # an owner's note or the reply under it: never the requirement's words
         elif l.strip() and l[:1] not in (" ", "\t"):
@@ -4201,6 +4212,8 @@ def req_parse(lines):
             continue
         elif cur and l.strip() and l[:1] in (" ", "\t"):
             t = l.strip()
+            if ownership is not None:
+                ownership[flag_at if flag else cur["line"]] = k
             if flag:
                 flag["text"] = (flag["text"] + " " + t).strip()
             elif t.startswith("Why:") or cur["why"]:
@@ -7951,17 +7964,35 @@ def step_item(lines, i, lind):
     return {"text": text, "cont": cont, "last": last, "start": start, "end": end, "raw": raw}
 
 
-def render_md(lines, base=None, shift=0, ctx=None, pick=False):
+def render_md(lines, base=None, shift=0, ctx=None, pick=False, observe=None, reader=False, nesting=(), _offset=0):
     """The Markdown subset as HTML. With `ctx` and `base` (the source line of lines[0]), every block
     the owner can note carries `data-at` — the source line a note goes after — and `data-q`, that
     line's text, so `merge` can tell whether the memo moved under the page. `ctx["anchors"]` maps
     each such line to the indent a note there needs to stay inside its list item. `shift` is the
-    indent a nested list's slicing took off; `pick` makes options buttons (a decision's card)."""
+    indent a nested list's slicing took off; `pick` makes options buttons (a decision's card).
+    `observe(event)` sees emitted blocks, in emission order: kind, zero-based start/end (exclusive), first/last own
+    lines (inclusive; None for containers), nesting as (kind, start) ancestors (never a list or table: match those by extent), and heading level or physical source_row.
+    These positions include `base` through recursion and are independent of note placement. `reader` changes only the
+    candidate reader's list boundaries; observing the author form alone changes neither its HTML nor its numbering."""
     out = []
     i = 0
     n = len(lines)
-    runs = option_runs(lines)
+    option_own = {} if observe is not None else None
+    runs = option_runs(lines, option_own)
     fmask = fenced(lines)
+    origin = base if base is not None else _offset
+
+    def report(kind, first, last=None, end=None, own=True, **extra):
+        if observe is not None:
+            last = first if last is None else last
+            # Parser-owned requirement text and emitted children can extend past a page_parts slice.
+            extent = max(last + 1, end) if end is not None else last + 1
+            observe(dict(kind=kind, start=origin + first, end=origin + extent,
+                         first=origin + first if own else None, last=origin + last if own else None,
+                         nesting=nesting, **extra))
+
+    def children(kind, first):
+        return nesting + ((kind, origin + first),)
 
     def ind(l):
         return len(l) - len(l.lstrip())
@@ -8027,8 +8058,10 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False):
             if any(l.strip() for l in body):
                 sub = [l[lind + 2:] if not l[:lind + 2].strip() else l if start + j in raw else l.lstrip()
                        for j, l in enumerate(body)]
-                parts += '<div class="kp-sub">%s</div>' % render_md(sub, base + start, shift + lind + 2, ctx, pick)
+                parts += '<div class="kp-sub">%s</div>' % render_md(sub, base + start, shift + lind + 2, ctx, pick,
+                                                                   observe, reader, children("step", first))
             o.append(step_card_html(v, plan, mark(last, content), parts))
+            report("step", first, last, end=end)
             k = i
             while k < n and not lines[k].strip():
                 k += 1
@@ -8041,6 +8074,9 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False):
         return i
     # keel-requirements S4: inside the Requirements section, each R-line req_parse reads is drawn as a row
     reqs = ctx.get("reqs") if ctx is not None and base is not None and not shift else None
+    req_own = {}
+    if reqs and observe is not None:
+        req_parse(ctx["lines"], req_own)
 
     def req_here(k):
         return bool(reqs) and (base + k) in reqs["by_line"]
@@ -8052,6 +8088,7 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False):
         the indent a plain list would give it."""
         o = ['<ol class="kr-l">']
         while i < n and req_here(i):
+            first_line = i
             r = reqs["by_line"][base + i]
             end = i + 1
             # as req_parse reads it: past blank, indented and fenced lines, and a note or a `>` reply at the margin (keel
@@ -8093,7 +8130,13 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False):
                     last = k
                 else:   # after a flag and a blank line: req_parse adds it to the sentence or its Why
                     last = max(last, k) if not chunks else last
-            body = []
+            body, extent = [], end
+
+            def observe_child(event):
+                nonlocal extent
+                extent = max(extent, event["end"] - origin)
+                observe(event)
+
             for c in chunks:
                 if c[0] == "flag":
                     if c[3] < len(r["flags"]):
@@ -8105,12 +8148,19 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False):
                     body.append('<p class="kr-flag %s"%s><span class="kr-fm">%s</span><span>%s</span></p>'
                                 % ("kr-warn" if warn else "kr-cross", mark(c[2], ind(lines[c[1]]) + 2),
                                    "⚠ unclear" if warn else "✗ contradicted", inline(f["text"])))
+                    if observe is not None:
+                        own_last = req_own.get(origin + c[1], origin + c[2])
+                        observe_child(dict(kind="flag", start=origin + c[1], end=max(origin + c[2], own_last) + 1,
+                                           first=origin + c[1], last=own_last, nesting=children("requirement", i)))
                 else:
                     sub = [l[2:] if not l[:2].strip() else l.lstrip() for l in lines[c[1]:c[2] + 1]]
-                    body.append('<div class="kr-sub">%s</div>' % render_md(sub, base + c[1], 2, ctx, pick))
+                    body.append('<div class="kr-sub">%s</div>' % render_md(sub, base + c[1], 2, ctx, pick,
+                                                                         observe_child if observe is not None else None,
+                                                                         reader, children("requirement", i)))
             first = r["id"] not in reqs["ids"]
             reqs["ids"].add(r["id"])
             o.append(req_row_html(r, reqs, mark(last, 2, req=r["id"] if first else None), first, "".join(body)))
+            report("requirement", first_line, req_own.get(origin + first_line, origin + first_line) - origin, end=extent)
             k = end
             while k < n and not lines[k].strip():
                 k += 1
@@ -8141,6 +8191,7 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False):
                 i += 1
             end = min(i, n - 1)
             i += 1
+            report("fence", first, end)
             if MERMAID_FENCE_RE.match(lines[first]):
                 # drawn at build time (mermaid_svgs, into ctx by page_parts); one that could not be
                 # shows its escaped source
@@ -8159,6 +8210,7 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False):
             head, sub = heading_parts(m.group(2))
             text = inline(head) + ('<span class="h2s"> — %s</span>' % inline(sub) if sub and level == 2 else (" — " + inline(sub) if sub else ""))
             out.append("<h%d%s%s>%s</h%d>" % (level, hid, mark(i, ind(line)), text, level))
+            report("heading", i, level=level)
             if reqs and not reqs["head"] and base + i == reqs["range"][0]:
                 reqs["head"] = True   # keel-requirements S4: the counts, each a filter, and the rule, under the heading
                 out.append(req_head_html(reqs))
@@ -8171,6 +8223,7 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False):
             # a labelled line inside the block (`Approved to build:`, `Revised after …:`) is a row of its own, under its
             # own label, never the tail of the row before it
             while i < n and not ind(lines[i]) and (HEAD_ROW_RE.match(lines[i].strip()) or rows and label_row(lines[i].strip())):
+                first = i
                 k, v = row_split(lines[i].strip())
                 text, last = [v.strip()], i
                 i += 1
@@ -8184,27 +8237,32 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False):
                     last = i
                     i += 1
                 rows.append("<div%s><dt>%s</dt><dd>%s</dd></div>" % (mark(last, 0), html.escape(k, quote=False), row_tone(k, inline(" ".join(text)))))
+                report("head_row", first, last)
             out.append('<dl class="rows">%s</dl>' % "".join(rows))
             continue
         if s == "---":
             bare(i, ind(line))
             out.append("<hr>")
+            report("rule", i)
             i += 1
             continue
         opts, end = runs.get(i, ([], i))
         if opts and callable(pick):  # the decision component draws the group (decision_html's option_group)
             out.append(pick([(letter, inline(text)) for letter, text, _, _ in opts]))
+            for _, _, first, last in opts:
+                report("option", first, (option_own or {}).get(first, first), end=last + 1)
             i = end
             continue
         if opts:
             o = ['<div class="opts">']
-            for letter, text, _, last in opts:
+            for letter, text, first, last in opts:
                 if pick:
                     o.append('<button type="button" class="opt" data-letter="%s"><span class="L">%s</span><span class="t">%s</span></button>'
                              % (letter, letter, inline(text)))
                 else:
                     o.append('<div class="opt"%s><span class="L">%s</span><span class="t">%s</span></div>'
                              % (mark(last, ind(lines[last])), letter, inline(text)))  # a note goes after the whole option
+                report("option", first, (option_own or {}).get(first, first), end=last + 1)
             out.append("".join(o) + "</div>")
             i = end
             continue
@@ -8225,9 +8283,11 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False):
             labels = [html.escape(cell_text(c), quote=True) for c in head or []]
             if head:
                 t.append("<thead><tr>%s</tr></thead>" % "".join("<th>%s</th>" % inline(c.strip()) for c in head))
+                report("table_row", first, source_row=origin + first, table_end=origin + last + 1, header=True)
             t.append("<tbody>")
             seen = {}
             for k, r in enumerate(body, 1):
+                source_row = first + k + (1 if head else -1)
                 # a note on a row goes under the whole table, naming the row by its first cell —
                 # numbered when that cell is empty or repeats, so two rows never share one note
                 label = re.sub(r"[*`]", "", r[0]).strip() or "row %d" % k
@@ -8239,8 +8299,10 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False):
                                                                        if j < len(labels) and labels[j] else "",
                                                                        inline(c.strip()))
                                                     for j, c in enumerate(r))))
+                report("table_row", source_row, source_row=origin + source_row, table_end=origin + last + 1, header=False)
             t.append("</tbody></table></div>")
             out.append("".join(t))
+            report("table", first, end=i, own=False)
             continue
         if s.startswith(">"):
             buf = []
@@ -8248,7 +8310,9 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False):
             while i < n and lines[i].strip().startswith(">"):
                 buf.append(lines[i].strip()[1:].strip())
                 i += 1
-            out.append("<blockquote%s>%s</blockquote>" % (mark(i - 1, ind(lines[first])), render_md(buf)))
+            out.append("<blockquote%s>%s</blockquote>" % (mark(i - 1, ind(lines[first])),
+                       render_md(buf, origin + first, observe=observe, reader=reader, nesting=children("quote", first))))
+            report("quote", first, i - 1)
             continue
         lm = re.match(r"^(\s*)([-*]|\d+\.)\s+(.*)$", line)
         if lm and step_here(i):
@@ -8271,6 +8335,7 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False):
                         or lm.group(2)[0].isdigit() != (kind == "ol"):
                     break
                 text = [lm.group(3)]
+                first = i
                 content = lind + len(lm.group(2)) + 1
                 last = i
                 i += 1
@@ -8281,6 +8346,28 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False):
                     if (sm and len(sm.group(1)) == lind) or req_here(i):
                         break
                     if i in runs or (fence_mark(lines[i]) and ind(lines[i]) <= lind):
+                        break
+                    if reader and not ind(lines[i]) and (HEADING_RE.match(lines[i].strip()) or lines[i].strip() == "---"):
+                        break
+                    if reader and (fence_mark(lines[i]) or sm and len(sm.group(1)) > lind):
+                        # Collect on the original indentation, before slicing: nothing inside a fence ends its item.
+                        sub_at, nested, active = i, not fence_mark(lines[i]), None
+                        while i < n:
+                            l = lines[i]
+                            if active:
+                                if _common().fence_closes(l, *active):
+                                    active = None
+                            else:
+                                sm = item_re.match(l)
+                                if not l.strip() or i in runs or req_here(i) or (sm and len(sm.group(1)) <= lind) \
+                                        or (not ind(l) and (HEADING_RE.match(l.strip()) or l.strip() == "---")) \
+                                        or (fence_mark(l) and ind(l) <= lind) or (not nested and ind(l) <= lind):
+                                    break
+                                op = fence_mark(l)
+                                if op:
+                                    active = (op, ind(l))
+                            sub.append(l[min(lind + 2, ind(l)):] if l.strip() else "")
+                            i += 1
                         break
                     if fence_mark(lines[i]):
                         # a fence deeper than the list is the item's own: its <pre> renders inside the <li>,
@@ -8302,11 +8389,14 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False):
                     i += 1
                 item = inline(" ".join(text))
                 if sub:
-                    item += render_md(sub, None if base is None else base + sub_at, shift + lind + 2, ctx, pick)
+                    item += render_md(sub, None if base is None else base + sub_at, shift + lind + 2, ctx, pick,
+                                      observe, reader, children("item", first), origin + sub_at)
                 # a builder's `not met:` sub-bullet under a step's card (keel-requirements S6) is marked as one
                 nmc = ' class="kp-nm"' if plan and shift and base is not None and base + last in plan.get("nm_lines", ()) \
                     and NOT_MET_ITEM_RE.match(" ".join(text)) else ""
                 out.append("<li%s%s>%s</li>" % (nmc, mark(last, content), item))
+                report("item", first, last, end=i)
+                list_end = i  # before the look-ahead below: the blanks after the last item are not the list's
                 # a blank line ends the list only if the next non-blank line is not a sibling
                 if i < n and not lines[i].strip():
                     k = i
@@ -8318,11 +8408,13 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False):
                         continue
                     break
             out.append("</%s>" % kind)
+            report("list", first_item, end=list_end, own=False)
             continue
         im = IMAGE_LINE_RE.match(s)
         if im and "://" not in im.group(2):
             # a figure on its own line: its .svg inlined (figure_html; diagram-tools, 2026-10-23)
             out.append(figure_html(im.group(1), im.group(2), ctx, mark(i, ind(line))))
+            report("figure", i)
             i += 1
             continue
         buf = []
@@ -8339,6 +8431,7 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False):
             buf.append(s)
             i += 1
         out.append("<p%s>%s</p>" % (mark(i - 1, ind(lines[first])), inline(" ".join(buf))))
+        report("paragraph", first, i - 1)
     return "\n".join(out)
 
 
@@ -8559,6 +8652,47 @@ def owner_lines(raw, lines, raw_idx, fence, items):
         if raw_idx[k] >= KEEL_HEAD or first in dated:
             own.update(dict.fromkeys(range(k, stop), k))
     return own
+
+
+def reader_blocks(copy):
+    """(events, errors) for S9's clean reader_copy result (never its None, an ordinary doc), without allocating ids or resolving assets or links.
+    Event positions address the retained lines; raw_start/raw_end, raw_first/raw_last and raw_nesting project them to
+    the original source (end exclusive). A surviving blank may point into a removed span. Never draw refused lines.
+    This candidate seam stays internal until S17; reader_copy and the author form keep their existing drawing."""
+    if copy["errors"]:
+        return [], list(copy["errors"])
+    events, idx, lines = [], copy["raw_idx"], copy["lines"]
+    was = dict(LINK_SURFACE)
+    try:
+        LINK_SURFACE["source_only"] = True
+        render_md(lines, 0, observe=events.append, reader=True)
+    finally:
+        LINK_SURFACE.clear()
+        LINK_SURFACE.update(was)
+    actual, expected, active = set(), set(), None
+    core = _common()
+    for i, line in enumerate(lines):   # S6's whole-line fence pass, using the core's opener and closer unchanged
+        if active is None:
+            op = core.fence_opener(line)
+            if op:
+                active = (i, op, core.fence_indent(line))
+        elif core.fence_closes(line, active[1], active[2]):
+            expected.add((active[0], i + 1))
+            active = None
+    for e in events:
+        if e["kind"] == "fence":
+            actual.add((e["start"], e["end"]))
+        for field in ("start", "first", "last", "source_row"):
+            if field in e:
+                e["raw_" + field] = idx[e[field]] if e[field] is not None else None
+        e["raw_end"] = idx[e["end"] - 1] + 1
+        if "table_end" in e:
+            e["raw_table_end"] = idx[e["table_end"] - 1] + 1
+        e["raw_nesting"] = tuple((kind, idx[at]) for kind, at in e["nesting"])
+    disagreement = {first for first, end in actual.symmetric_difference(expected)}
+    errors = ["reader copy: line %d: renderer and reader_lines disagree on a code fence's extent: separate the block"
+              % (idx[i] + 1) for i in sorted(disagreement)]
+    return events, errors
 
 
 def reader_drawn(lines, head=None):
