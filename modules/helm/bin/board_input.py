@@ -1,5 +1,5 @@
 """Board envelope input: checked signed append, bounded log snapshots and one classifier for signed and room input
-(idea-start S21). Not connected to helm_render's drain yet (S25 connects it; S22 calls classify/ingest for the room)."""
+(idea-start S21). Not connected to helm_render's drain yet (S25 connects it; board_room calls classify/take_classified for the room)."""
 import base64
 import datetime as dt
 import fcntl
@@ -227,10 +227,11 @@ def _safe_raw(val, raw_text=None):
         return _clean(repr(val))
 
 
-def _raw_fields(raw):
+def _raw_fields(raw, source):
     """RAW as an unresolved record keeps it. One past RAW_CAP is marked `cut`, with its whole length and, bounded, the
-    names it carries (key, doc, item and a Save's items), since the cut may hide which question it names."""
-    if len(raw) <= RAW_CAP:
+    names it carries (key, doc, item and a Save's items), since the cut may hide which question it names.
+    One from the room is never cut: no log line holds it whole once the room drops the event."""
+    if len(raw) <= RAW_CAP or source.startswith("room:"):
         return {"raw": raw}
     out = {"raw": raw[:RAW_CAP], "cut": True, "raw_len": len(raw)}
     try:
@@ -309,7 +310,7 @@ def _pos_id(source, at, slot):
 def _unresolved(source, at, slot, reason, road, raw_eid, raw_str, pos_extra=None):
     eid_s = _clean(raw_eid).strip()[:128] if isinstance(raw_eid, str) else ""
     data = {"type": "unresolved", "reason": reason, "road": road, "source": source,
-            "pos": dict(pos_extra or {}, at=at, slot=slot), "event_id": eid_s, **_raw_fields(_clean(raw_str))}
+            "pos": dict(pos_extra or {}, at=at, slot=slot), "event_id": eid_s, **_raw_fields(_clean(raw_str), source)}
     return {"category": "unresolved", "id": _pos_id(source, at, slot), "event_id": eid_s, "at": at, "slot": slot,
             "reason": reason, "data": data, "road": road, "signed": road == "signed", "viewer": ""}
 
@@ -673,7 +674,7 @@ def take_classified(s, source, start, end, records, *, prefix_digest=None):
         except inbox.Refused:
             ident = _pos_id(source, at, r["slot"])
             data = {"type": "unresolved", "reason": "unserializable", "road": r["road"], "source": source,
-                    "pos": {"at": at, "slot": r["slot"]}, "event_id": r["event_id"], **_raw_fields(_safe_raw(data))}
+                    "pos": {"at": at, "slot": r["slot"]}, "event_id": r["event_id"], **_raw_fields(_safe_raw(data), source)}
             d = inbox.digest(data)
         row = s["work"].get(ident) or s["done"].get(ident)
         known_d = batch.get(ident) or (row["digest"] if row is not None else None)
@@ -694,7 +695,7 @@ def take_classified(s, source, start, end, records, *, prefix_digest=None):
                 cid = "%s:c%d" % (_pos_id(source, at, r["slot"]), n)
             cdata = {"type": "unresolved", "reason": "id_conflict", "road": r["road"], "source": source,
                      "pos": {"at": at, "slot": r["slot"]}, "event_id": r["event_id"], "conflict_key": ident,
-                     **_raw_fields(_safe_raw(data))}
+                     **_raw_fields(_safe_raw(data), source)}
             batch[cid] = inbox.digest(cdata)
             items.append({"id": cid, "at": at, "data": cdata})
             conflicts.append(cid)
@@ -702,7 +703,7 @@ def take_classified(s, source, start, end, records, *, prefix_digest=None):
 
 
 def ingest(log, source, start, end, records, *, prefix_digest=None):
-    """Persist classified RECORDS for one source (e.g. S22's room read) atomically into board_inbox."""
+    """Persist classified RECORDS for one source atomically into board_inbox."""
     taken, conflicts = [], []
 
     def change(s):

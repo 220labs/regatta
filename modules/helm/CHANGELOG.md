@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- idea-start S22 (2026-12-28): new `board_room.py` reads the board's room once a pass, from zero, each page overlapping the
+  last by one event, and saves the unbroken run of events straight after the saved position with everything it owes. It
+  stops at the first thing it cannot place (a hole, a first event past the next position, an entry with no readable `seq`,
+  another event at the saved position, an end that is not the last event read, a page out of order or cut short), takes
+  nothing past it and gives one fixed reason; `retained` still lists every action the read met. The pin and `helm/board-space` are read
+  strictly: only a proved absence is no room. An unresolved record from the room is never cut (`board_input.py`'s cut stays for the
+  logs); the room's claims at the top of its data and of a Save's items are stripped, and one that stands deeper is kept as evidence. A
+  malformed event of a named sender who is surely not the owner is refused, never kept as work. Deciding that events are lost is S31's. Off `act_drain` until S25.
+  `tests/test_board_room.py`.
 - A venture note filed under the card's earlier words keeps them whole on the board when a private name equals one of
   their words, as the present words do (`backlog_ideas.public_proposal`; issue [old-venture-words]).
 - idea-entry S10 (2026-12-27): the VS Code extension's `regatta.idea` ("New Idea…", in the palette and on the Board view)

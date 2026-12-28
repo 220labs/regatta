@@ -95,14 +95,17 @@ class DocAloneAndClassifier(Base):
 
     def test_a_cut_raw_is_marked_and_keeps_the_names_it_hides(self):
         env = {"id": "c1", "kind": "stop", "extra": "x" * 9000, "key": DOC_KEY + "#D7"}
-        d = bi.classify(env, "room", "room:sp", 1, viewer="Sam")[0]["data"]
+        d = bi.classify(env, "signed", "log", 1)[0]["data"]
         self.assertEqual((len(d["raw"]), d["cut"], d["names"]), (bi.RAW_CAP, True, {"key": DOC_KEY + "#D7"}))
         self.assertNotIn("D7", d["raw"])
         self.assertGreater(d["raw_len"], 9000)
         sv = {"id": "c2", "kind": "save", "doc": DOC_KEY, "feedback": "x" * 9000, "items": ["D%d" % i for i in range(150)]}
-        d = bi.classify(sv, "room", "room:sp", 2, viewer="Sam")[0]["data"]
+        d = bi.classify(sv, "signed", "log", 2)[0]["data"]
         self.assertEqual((d["names"]["items"][7], len(d["names"]["items"]), d["names"]["items_total"]), ("D7", 100, 150))
-        self.assertNotIn("cut", bi.classify(dict(env, extra=""), "room", "room:sp", 3, viewer="Sam")[0]["data"])
+        self.assertNotIn("cut", bi.classify(dict(env, extra=""), "signed", "log", 3)[0]["data"])
+        d = bi.classify(env, "room", "room:sp", 1, viewer="Sam")[0]["data"]   # the room has the only other copy
+        self.assertEqual(("cut" in d, json.loads(d["raw"])["extra"]), (False, env["extra"]))
+        self.assertIn("cut", bi.classify(env, "room", "log", 9, viewer="Sam")[0]["data"])   # and a log's line that names the room's road stands whole there
         # a log line, its record saved and read back
         self.write_line(self.log, dict(env, road="board (signed)"))
         self.assertTrue(bi.take_logs(self.log)["ok"])
