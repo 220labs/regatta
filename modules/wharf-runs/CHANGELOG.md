@@ -24,6 +24,14 @@
   prints `⚠ named by <branch> (<file>:<line>)` beside the other machine's warnings, before the choice and before anything
   is prepared. It is a pointer only: exit codes, choices, locks and the handoff stay as they were, a failed scan or a miss
   prints nothing, and a landed or launched branch is not scanned (`tests/test_pickup.sh`).
+- park-wakes-redo S12 review fixes (2026-12-28): spent policy parks still ask once on an incompatible writes-only
+  local pin. Policy wakes repeat the live origin and committed-health proof before committing, and the reducer
+  checks the current Claude breaker before conversion or spend. Crashed or unexpected account-limit exits now
+  mean unread login evidence; only explicit unknown/disabled-label refusals establish incompatibility. Regression
+  cases cover local relay budgets, moved/deleted branches, actual subprocess failures and peer breaker races.
+- park-wakes-redo S12 fix verification (2026-12-28): extend the lane-switch and WIP race regressions to require the
+  entire parked entry to survive a refused fallback, with no ask or spent turn, then one valid pinned Claude wake
+  when a later hand pass reads the host eligible again (`tests/test_redrive_policy.py`).
 - park-wakes-redo S51 (2026-12-27): `bin/ci_main.py` picks the one run of main that a build's red is compared with, or that
   can end a wait on a red main. The order is main's first-parent line, then the run number, and never a result: the first
   run that owed the Linux list decides, so no pass, cancelled night, failed plan or running rerun is stepped over to reach
@@ -142,6 +150,28 @@
   that first, and a park only its host's breaker frees is never woken. The pass counts a move before its write, and
   `lift --cleared` says how many jobs behind a dead branch it did not judge (`tests/test_redrive_transient.py`,
   `tests/test_landing_ready.py`, `tests/test_vendor.py`).
+- park-wakes-redo S12 (2026-12-26, docs/park-wakes-redo-2026-12-22.md): enabled kind-4 vendor policy fallbacks
+  (`scope-word` and `policy`, leaving `sandbox` to its remedy) in `holdcode.py` (`handler="policy_turn"`), `redrive.py`
+  (`policy_turn`, `policy_ask_due`, `POLICY_WAKE`, `POLICY_ASK`, 1-try cap `POLICY_TRIES = 1` keyed by policy row so
+  checkpoint-hook `policy` never collides with `transient`'s `other` tries) and `dispatch-queue` (`queue_mode_read`
+  shared by `queue_mode`/`claims_here` failing closed on comments, conflicts or unread files, `_dry_claim` for read-only
+  dry evaluation, `sweep_redrive(writes_only=True)` after outbox replay and migration in `_sweep` only when
+  `queue_mode_read()[0] == "writes"`). A confirmed vendor `scope-word` or checkpoint-hook `policy` build park is
+  constructed into the exact queued Claude copy via `claude_turn` (stripping stale vendor `inelig_*`/`nohost_since`/
+  `stranded_since`, preserving pins and non-vendor needs, requiring valid args, no residual vendor arm, matching live
+  origin tip and positive local `claimable` with `claims_here()`, local `only`, `features`, floors, login, health and
+  store fences, rechecked with fresh claim, lane-switch and WIP caches after `origin_tip` and before commit) and woken
+  once per job/row/tip; a second identical hold
+  escalates to the skipper, and unconsumed work is excluded. Permanent incompatibilities on a hard-pinned host
+  (builder-only `only`, missing feature or `-finish-queue`, invalid args, residual vendor arm, store/login fence, or
+  positively read local `writes`, including bare `writes` and named `writes` overriding `claim`) propose an immediate
+  skipper ask (`ask_text` worded for the pin only on pin incompatibilities, without claiming overdue, and with `_SNAP`
+  populated), while temporary/unread evidence (including a paused host at `run-cap 0`, tipless parks, and dangling
+  `only`/`features`/`queue-repos`/`queue-mode` links), conflicting `queue-mode` lines and peer pins wait with their
+  concrete wait reasons preserved; peers never infer bare `writes` from `named_mode`. `_sweep`, `lift --cleared` and
+  side-effect-free `lift --cleared --dry-run` share the narrow writes-only pass under S5's mode, brake and cap,
+  rechecking mode, pin and incompatibility at reservation read-back without ever claiming, converting, carding or
+  relaxing the pin (`tests/test_redrive_policy.py`, `tests/test_redrive.py`, `tests/test_queue.sh`).
 - quoted-stop-mark (2026-12-27, logbook #6665): `handover.reply_stop()` ignores `⚠` inside closed column-0 backtick fenced blocks and clean single-line code spans while failing closed on plain text, quotation marks, indented/nested/tilde/HTML/link blocks and unclosed fences or spans (`tests/test_handover.sh`).
 - park-wakes-redo S11 (2026-12-27, docs/park-wakes-redo-2026-12-22.md): the park pass moves a build parked with no brief.
   It wakes it once origin's branch holds the dated brief a dispatch would read there, and at 14 days, its one card out,

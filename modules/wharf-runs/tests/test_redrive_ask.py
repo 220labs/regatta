@@ -544,10 +544,10 @@ class Pass(QueuePass):
         built = {"park": {"code": "land", "wake": "landed"}, "history": [{"outcome": "built", "kind": "build:claude"}]}
         for want, words, kw in (
                 (0, "waits for the owner", {"park": {"code": "cap", "cls": "person"}}), (0, "", built),
-                (0, "no handler", {"park": {"code": "policy"}}),
+                (0, "not on a vendor arm", {"park": {"code": "policy"}}),
                 (0, "named no service", {"park": {"code": "other", "why": "HTTP 503 from the routing service"}}),
                 (0, "nothing is owed", {"park": {"code": "refused-for-good", "why": "refused for good, x.md S3 is stamped done on main"}}),
-                (0, "", {"kind": "finish", "park": {"code": "G1", "wake": "lander"}}), (0, "", {"state": "queued", "park": None}),
+                (0, "no handler", {"kind": "finish", "park": {"code": "G1", "wake": "lander"}}), (0, "", {"state": "queued", "park": None}),
                 (1, "", {"park": {"code": "remedy-spent"}}), (1, "", {"park": {"code": "budget"}}), (1, "", {"park": {"code": "unproved"}}),
                 (1, "", {"park": {"code": "nobody-knows-it"}}), (1, "", {"park": {"code": "merge"}}), (1, "", {"park": {"code": "refused-for-good"}})):
             with self.subTest(kw):

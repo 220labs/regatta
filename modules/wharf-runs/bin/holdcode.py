@@ -188,7 +188,7 @@ def wake_of(code):
 #   kind      the plan's park kind 1-9, 0 for an owner's park or one an existing wake holds
 #   actor     who makes the next move: owner, skipper, sweep, lander, or launcher (run-vendor's remedy road)
 #   handler   the function that makes it today (dispatch-queue's, autofinish-run's for a lander road, or redrive.py's
-#             ask_skipper, brief_wakes and transient_wake), "" until its step lands: nothing may act on a row that names none
+#             ask_skipper, brief_wakes, transient_wake and policy_turn), "" until its step lands: nothing may act on a row that names none
 #   cause, proof, move   what stopped it, what shows that gone, what follows then
 #   deadline  seconds from the park to its card (R13): 0 at once, None never (D4-C: built work is shown, not carded).
 #             Main's own earlier cards stand until S8
@@ -220,7 +220,7 @@ _add("merge", 2, LAUNCHER, "main did not merge into the vendor's branch", "an en
 _add("sandbox", 4, LAUNCHER, "the builder's sandbox could not commit or check", "an enabled remedy and a pushed snapshot",
      "one Claude remedy run from its snapshot, then its drawn arm", handler="remedy_turn")
 _add("scope-word", 4, SWEEP_ACT, "a verdict held a confidential scope's name",
-     "a Claude host that can claim it under the same pin", "one Claude turn")
+     "a Claude host that can claim it under the same pin", "one Claude turn", handler="policy_turn")
 _add("ci", 0, SWEEP_ACT, "CI gave no verdict inside the build's wait", "the tip's CI verdict", "the build resumes",
      handler="ci_wake")
 _add("cap|cap-review", 0, OWNER, "its review loop hit its cap", _ANSWER, "the owner decides the capped loop")
@@ -232,7 +232,7 @@ _add("other", 9, SKIPPER, "a vendor hold no code names", _NO_PROOF, _REDO)
 _add("transient", 3, SWEEP_ACT, "a service failed under it", "a fresh good read of the same service", "the same step again",
      handler="transient_wake")
 _add("policy", 4, SWEEP_ACT, "the vendor's checkpoint refused git's hooks or config",
-     "a Claude host that can claim it under the same pin", "one Claude turn")
+     "a Claude host that can claim it under the same pin", "one Claude turn", handler="policy_turn")
 # finish stops: code = the run's gate, else its outcome (dispatch-queue's finish_result)
 _FINISH = {"wake": "lander", "on": "finish"}
 _STOP, _RESTART = "the park's host puts the landing by the road `stop`", "its one restart on this tip"

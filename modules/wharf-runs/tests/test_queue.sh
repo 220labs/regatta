@@ -49,6 +49,8 @@ echo "a parked job told to its scope's own skipper, over Talk alone, the pass th
 python3 "$(dirname "$0")/test_redrive_ask.py" || exit 1
 echo "a build parked with no brief: origin's late one wakes it, 14 days with nothing to restore end it (park-wakes-redo S11): tests/test_redrive_brief.py"
 python3 "$(dirname "$0")/test_redrive_brief.py" || exit 1
+echo "kind-4 vendor policy and scope-word Claude fallback and writes-only pass (park-wakes-redo S12): tests/test_redrive_policy.py"
+python3 "$(dirname "$0")/test_redrive_policy.py" || exit 1
 echo "source reply approval for built parks when landings are off and recovery is on (park-wakes-redo S16): tests/test_land_approval.py"
 python3 "$(dirname "$0")/test_land_approval.py" || exit 1
 echo "the ship's doc step on every line of the moves log (queue-root-cause S25): tests/test_queue_cohort.py"
@@ -2022,8 +2024,8 @@ try:
         n = len(calls)
         q.login_here("acct-x")
         assert len(calls) == n and calls.count(["logged-out", "--label", "acct-x", "--probe", "--json"]) == 1
-    # node-up's pending handover is no fault of the login: a forced landing waits; another exit 3 stays a fault
-    for skipped, waits in ((["tenancy", "node-up tenancy is pending, so x"], True), (["acct-x", "week 99%"], False)):
+    # node-up's pending handover is no fault of the login; an unexplained exit 3 is unread, so both wait.
+    for skipped, waits in ((["tenancy", "node-up tenancy is pending, so x"], True), (["acct-x", "week 99%"], True)):
         q.subprocess.run = lambda cmd, **kw: q.subprocess.CompletedProcess(
             cmd, 3, q.json.dumps({"account": None, "skipped": [skipped]}), "")
         q.login_here.cache_clear()

@@ -998,30 +998,63 @@ def queue_mode():
     """`wharf-runs/queue-mode` (S10(g)): `claim`, the default, or `writes` — a host that may sleep with runs on it
     (a laptop) holds a home for its own writes alone: the requeue's ops and their outbox, replayed by its sweep
     at wake. It enqueues nothing of its own (dispatch's queue_on reads `home`, which says none) and claims
-    nothing. A `<host>:<mode>` line is that host's; a bare line every other host's."""
-    h, mode = host_name(), ""
-    for line in common.config_lines("wharf-runs/queue-mode") or []:
-        name, sep, v = line.partition(":")
-        if sep and name.strip().lower() == h:
-            return v.strip().lower() or "claim"
-        if not sep and not mode:
-            mode = line.strip().lower()
-    return mode or "claim"
+    nothing. A `<host>:<mode>` line is that host's; a bare line every other host's. Fails closed to `writes`
+    (non-claiming) on a conflicting, unknown, or unreadable file (park-wakes-redo S12)."""
+    mode, _ = queue_mode_read()
+    return mode or "writes"
 
 
 def named_mode(host):
     """HOST's `wharf-runs/queue-mode` from a `<host>:<mode>` line alone, or None: what this host's config says of
     another one, without the bare line, which speaks for this host (repin's target check)."""
     h = (host or "").lower()
-    for line in common.config_lines("wharf-runs/queue-mode") or []:
+    for raw in common.config_lines("wharf-runs/queue-mode") or []:
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
         name, sep, v = line.partition(":")
         if sep and name.strip().lower() == h:
             return v.strip().lower() or "claim"
     return None
 
 
+def queue_mode_read(h: Optional[str] = None) -> tuple[Optional[str], Optional[str]]:
+    """(mode, why): H's effective `wharf-runs/queue-mode` (`claim` or `writes`), positively read, or (None, why)
+    when the file does not read or holds conflicting or unknown lines for H (park-wakes-redo S12)."""
+    h = (h or host_name()).lower()
+    lines, why = common.config_read("wharf-runs/queue-mode")
+    if why or (lines is None and os.path.lexists(common.CONFIG / "wharf-runs/queue-mode")):
+        return None, "wharf-runs/queue-mode does not read (%s)" % (why or "dangling link")
+    if lines is None:
+        return "claim", None
+    named, bare = [], []
+    for raw in lines:
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        name, sep, v = line.partition(":")
+        if sep:
+            if name.strip().lower() == h:
+                named.append(v.strip().lower() or "claim")   # as named_mode reads it
+        else:
+            bare.append(line.strip().lower())
+    if len(set(named)) > 1:
+        return None, "wharf-runs/queue-mode holds conflicting lines for %s" % h
+    if named:
+        val = named[0]
+    elif len(set(bare)) > 1:
+        return None, "wharf-runs/queue-mode holds conflicting bare lines"
+    elif bare:
+        val = bare[0]
+    else:
+        return "claim", None
+    if val not in ("claim", "writes"):
+        return None, "wharf-runs/queue-mode holds %r for %s" % (val, h)
+    return val, None
+
+
 def claims_here():
-    return queue_mode() != "writes"
+    return queue_mode_read()[0] == "claim"
 
 
 def dark_wake():
@@ -8524,11 +8557,12 @@ def cmd_lift(a: Any) -> int:
     return redrive_lib().listing(q, a.json) if a.dry_run else redrive_lib().by_hand(q, a.json)
 
 
-def sweep_redrive() -> bool:
-    """park-wakes-redo S5: the sweep's park pass, after its claims, a kick's included, so no proof holds a queued build
-    back; whether it ran. It has its own time bound (redrive.py's PASS_BUDGET), and none of its errors ends the sweep."""
+def sweep_redrive(writes_only: bool = False) -> bool:
+    """park-wakes-redo S5/S12: the sweep's park pass, after its claims, a kick's included, so no proof holds a queued build
+    back (or, with WRITES_ONLY, the narrow hard-pinned vendor-policy check on a writes-only host); whether it ran. It has
+    its own time bound (redrive.py's PASS_BUDGET), and none of its errors ends the sweep."""
     try:
-        return redrive_lib().sweep(SimpleNamespace(**globals()))
+        return redrive_lib().sweep(SimpleNamespace(**globals()), writes_only=writes_only)
     except (Exception, SystemExit) as x:   # noqa: BLE001  # cq: broad-except the park pass never stops a sweep
         event("redrive-error", host=host_name(), why="%s: %s" % (type(x).__name__, str(x)[:200]))
         return True   # how far it got is not known
@@ -16860,6 +16894,7 @@ def wip_limit(repo: Optional[str] = None, warn: bool = True, priority: Optional[
 
 
 _WIP_LIST_QUIET: bool = False
+_DRY_CLAIM: bool = False
 
 
 @contextmanager
@@ -16871,6 +16906,19 @@ def _wip_list_quiet() -> Iterator[None]:
         yield
     finally:
         _WIP_LIST_QUIET = prev
+
+
+@contextmanager
+def _dry_claim() -> Iterator[None]:
+    """Read-only claimable() evaluation: quiet WIP checks, cached-only login reads, no tenancy event writes, no token probes."""
+    global _DRY_CLAIM
+    prev = _DRY_CLAIM
+    _DRY_CLAIM = True
+    try:
+        with _wip_list_quiet(), token_unasked():
+            yield
+    finally:
+        _DRY_CLAIM = prev
 
 
 def _wip_no_github() -> bool:
@@ -19104,9 +19152,9 @@ def handover_pending(p):
 
 
 @lru_cache(maxsize=None)
-def login_here(label):
+def _login_here_cached(label: str, probe: bool = True) -> Optional[str]:
     """A named login must be set up and signed in here. Limits and tenancy remain fire-time rules.
-    Read once per label per queue pass. A stale logout marker gets bounded local auth recovery, no usage probe."""
+    Read once per label per queue pass. A stale logout marker gets bounded local auth recovery when PROBE is True."""
     if label in ("", "auto", "bound"):
         return None
     why = "login %s is unavailable here" % label
@@ -19121,14 +19169,22 @@ def login_here(label):
         def read():
             p = call(["limits", label, "--json", "--cached"])
             if p.returncode:
-                return p, None   # account refuses an unknown or disabled label with no JSON
+                # Only account's explicit unknown/disabled-label refusals prove incompatibility. A crash or an
+                # unexpected exit is an unread login, including when it emitted no JSON.
+                text = (p.stderr or "").strip()
+                prefixes = ("account: no account %r in " % label, "account: %s is disabled in " % label)
+                refused = p.returncode == 1 and "\n" not in text and any(
+                    text.startswith(prefix) and text[len(prefix):].strip() for prefix in prefixes)
+                if not refused and not handover_pending(p):
+                    raise ValueError("account limits did not read")
+                return p, None
             rows = json.loads(p.stdout)
             row = next((r for r in rows if isinstance(r, dict) and r.get("label") == label), None) if isinstance(rows, list) else None
             return p, row
         p, row = read()
         if handover_pending(p):
             return why + ": this node's tenancy is pending " + LOGIN_UNREAD
-        if p.returncode == 0 and row and row.get("login_end_off") and not row.get("login_off"):
+        if probe and p.returncode == 0 and row and row.get("login_end_off") and not row.get("login_off"):
             # the cached end refuses: a renewal moves the date and never the seat, and --cached never reads it again, so
             # read this row's end once (one `claude auth status`, no usage probe; round 2's review), then judge anew.
             # A read that ends past the deadline keeps the cached refusal
@@ -19137,7 +19193,7 @@ def login_here(label):
                     p, row = read()
             except subprocess.TimeoutExpired:
                 pass
-        if p.returncode == 0 and row and row.get("logged_out") and not row.get("same_as") and not row.get("login_off"):
+        if probe and p.returncode == 0 and row and row.get("logged_out") and not row.get("same_as") and not row.get("login_off"):
             # account's existing auth-only road clears recovered markers under its lock. Re-read the named
             # row afterward: a successful command alone never proves this login is usable.
             if call(["logged-out", "--label", label, "--probe", "--json"]).returncode == 0:
@@ -19154,6 +19210,15 @@ def login_here(label):
         # a slow or crashed account is no verdict: "does not read" keeps the preference and the inelig stamp off
         return "login %s does not read here " % label + LOGIN_UNREAD
     return None
+
+
+def login_here(label: str) -> Optional[str]:
+    """Cached login check; under `_dry_claim()` skips mutating `logged-out --probe` and `expiring` calls."""
+    return _login_here_cached(label, not _DRY_CLAIM)
+
+
+login_here.cache_clear = _login_here_cached.cache_clear
+login_here.cache_info = _login_here_cached.cache_info
 
 
 # ---- admission: the claim asks for login room first (queue-root-cause S4, R12) ---------------------------------
@@ -20185,13 +20250,13 @@ def logins_fence(e, h):
 
 
 @lru_cache(maxsize=None)
-def tenancy_refusal(key, provider="claude"):
+def _tenancy_refusal_cached(key: str, provider: str = "claude", quiet: bool = False) -> Optional[str]:
     """Why no PROVIDER login of the tenant holding repo KEY is set up here (lighthouse's `account tenancy --provider`),
     or None; once per process, as login_here reads a label: a claim pass judges every entry of a repo by one answer.
     The words are fixed, never the tool's, which name the tenant and its logins (a refusal may reach a card or a store
-    other hosts read): the tool's own answer goes to this host's queue.jsonl. Exit 3 (none here) and 4 (no tenancy here
-    names the repo) refuse; a missing tool refuses; a crash, a timeout or no JSON is no verdict (LOGIN_UNREAD: AGENTS.md,
-    a probe's refuse exit is its own)."""
+    other hosts read): the tool's own answer goes to this host's queue.jsonl (unless QUIET). Exit 3 (none here) and 4
+    (no tenancy here names the repo) refuse; a missing tool refuses; a crash, a timeout or no JSON is no verdict
+    (LOGIN_UNREAD: AGENTS.md, a probe's refuse exit is its own)."""
     acct = os.environ.get("DISPATCH_ACCOUNT") or common.tool("account")
     if not acct:
         return "its repo runs on its tenant's logins alone, and lighthouse's account is not here to name them"
@@ -20207,12 +20272,22 @@ def tenancy_refusal(key, provider="claude"):
     if p is not None and p.returncode == 0 and isinstance(d, dict) and d.get("here"):
         return None
     rc = p.returncode if p is not None else None
-    event("tenancy-refused", key=key, host=host_name(), provider=provider, rc=rc,
-          why=" ".join(str((d or {}).get("why") or "").split())[:200] if isinstance(d, dict) else "")
+    if not quiet:
+        event("tenancy-refused", key=key, host=host_name(), provider=provider, rc=rc,
+              why=" ".join(str((d or {}).get("why") or "").split())[:200] if isinstance(d, dict) else "")
     if rc not in (3, 4) or not isinstance(d, dict):
         return "its repo's tenancy does not read here " + LOGIN_UNREAD   # "does not read": the S12 release passes it
     return ("its repo runs on its tenant's logins alone, and %s"
             % ("no tenancy here names it" if rc == 4 else "none of them for %s is set up here" % provider))
+
+
+def tenancy_refusal(key: str, provider: str = "claude") -> Optional[str]:
+    """Cached tenancy check; under `_dry_claim()` suppresses `tenancy-refused` queue.jsonl writes."""
+    return _tenancy_refusal_cached(key, provider, _DRY_CLAIM)
+
+
+tenancy_refusal.cache_clear = _tenancy_refusal_cached.cache_clear
+tenancy_refusal.cache_info = _tenancy_refusal_cached.cache_info
 
 
 def scope_fence(e, h, scope):
@@ -27827,6 +27902,8 @@ def _sweep(a, ctx, vendor_rescued=(), land=None):
         for key, moved in migrate_local(h):
             print("moved %s into its scope's shared queue: %s" % (key, moved))
         host_off_owed()   # an off typed here may owe its card, and no other host knows it
+        if queue_mode_read()[0] == "writes":
+            sweep_redrive(writes_only=True)
         if ctx is not None:
             poll_tend(ctx)
         return 0

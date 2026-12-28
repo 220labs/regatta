@@ -211,22 +211,35 @@ def _stays(q: Any, e: dict, park: dict, d: dict, owner: bool) -> str:
 SETTLES = ("landed", "pr-closed")   # rows that end by themselves: neither a redo nor a landing is offered
 
 
-def described(q: Any, e: dict, park: "dict | None", asked: bool = False) -> "dict | None":
+def described(q: Any, e: dict, park: "dict | None", asked: bool = False, s: Any = None) -> "dict | None":
     """holdcode's word on E's PARK, and its skipper's to answer once the pass's own tries for it are spent (R4): no wake or
     start of this code is left at this commit, whatever its row says. ASKED, the words of an ask: a machine's row is asked
-    about only once overdue (`ask_due`), so its own move is not what the skipper is offered."""
+    about only once overdue (`ask_due`), or immediately for an incompatible policy fallback (`policy_ask_due`), so its own
+    move is not what the skipper is offered."""
     hc, on = q.hold_mod(), mark(q, e)
-    is_spent = False
-    if on:
+    d, is_spent, limit = hc.describe(e, park), False, TRIES
+    if d and on:
+        limit = _tries_max(d["row"])
         with contextlib.suppress(LookupError, TypeError, ValueError, AttributeError):   # a spend that does not read is not spent
-            is_spent = spent(e, "tries", on["code"], on["tip"])["n"] >= TRIES
-    d = hc.describe(e, park, spent=is_spent)
+            is_spent = spent(e, "tries", _tries_code(d["row"], on["code"]), on["tip"])["n"] >= limit
+    if is_spent:
+        d = hc.describe(e, park, spent=True)
+        if limit == 1:
+            d["blocked"] = d["blocked"].replace(hc.TRIES_SPENT, "its one Claude fallback turn is spent")
     worn = _worn(q, e, "wake") if d and on and not is_spent and d["row"] == "transient" and d["actor"] == hc.SWEEP_ACT else ""
     if worn:   # no wake of it is taken again
         d = hc.describe(e, park, spent=True)
         d["blocked"] = d["blocked"].replace(hc.TRIES_SPENT, worn)
     if d and on and d["actor"] not in (hc.OWNER, hc.SKIPPER) and d["deadline"] is not None:
         if asked:
+            if d["row"] in POLICY_ROWS:
+                verdict, pwhy, _ = _policy_judge(q, s, "", e, entries=_SNAP.get(id(s)), writes_only=not q.claims_here(), dry=True)
+                if verdict == "ask":
+                    pin_bad = pwhy.startswith("pinned to ")
+                    return {**d, **hc.asked_of(e),
+                            "blocked": "its Claude fallback cannot run under its pin" if pin_bad else "its Claude fallback cannot run as put",
+                            "move": ("read its branch first: a finished build there wants its landing. With none, offer the scope's "
+                                     "skipper a put or redo from main without the incompatible pin") if pin_bad else hc._READ}
             late = "it is past its %d h bound and its own move has not come" % (d["deadline"] // 3600)
             own, d = d, dict(d, blocked=late, **hc.asked_of(e))
             if d["row"] in SETTLES:
@@ -242,12 +255,12 @@ def described(q: Any, e: dict, park: "dict | None", asked: bool = False) -> "dic
     return d
 
 
-def row(q: Any, store: str, k: str, e: dict, say: Any, t: float, after: "list | None" = None, asked: bool = False) -> dict:
+def row(q: Any, store: str, k: str, e: dict, say: Any, t: float, after: "list | None" = None, asked: bool = False, s: Any = None) -> dict:
     """One park as the listing says it; AFTER: a queued E's predecessors, proved ended unlanded (no park of its own).
     ASKED: as an ask says it (`described`)."""
     hc = q.hold_mod()
     park = None if after else q.park_of(e)
-    d = described(q, e, park, asked)
+    d = described(q, e, park, asked, s=s)
     park = park if isinstance(park, dict) else {}
     at = q._num(e.get("queued_at") if after else park.get("at") or (e.get("relayed_at") if e.get("state") == q.RELAYED else 0))
     owner, job = d["actor"] == hc.OWNER, str(e.get("job_id") or e.get("id") or "")
@@ -268,6 +281,7 @@ def survey(q: Any, t: float, held: str = "") -> dict:
     say = scanner(q, registry)
     read, unread = snapshots(q, registry, say)
     at = None if registry[1] else q.common.scope_resolver(registry[0] or {})
+    reg, h, wo = registry[0] or {}, q.host_name(), _writes_only(q)
     rows, notes, whole, unjudged, asked = [], [], not unread, 0, []   # an unread store may hold a predecessor's newer run
     stores, until = [store_said(q, s, say, registry) for s, _ in read], time.monotonic() + PASS_BUDGET
     for store, (s, entries) in zip(stores, read):
@@ -275,8 +289,12 @@ def survey(q: Any, t: float, held: str = "") -> dict:
             try:
                 if q.ledger_state(e) == q.PARKED:
                     rows.append(row(q, store, k, e, say, t))
-                    if e.get("state") == q.PARKED and (rows[-1]["row"] in HANDLERS and _mine(q, rows[-1]) or is_overdue(q, e, t)):
-                        asked.append((rows[-1], s, k, e))
+                    if e.get("state") == q.PARKED:
+                        if wo:
+                            if e.get("kind") != q.FINISH and rows[-1]["row"] in POLICY_ROWS and _mine(q, rows[-1]) and _pin_of(e) == h and not _fenced_off(q, s, e, reg):
+                                asked.append((rows[-1], s, k, e))
+                        elif rows[-1]["row"] in HANDLERS and _mine(q, rows[-1]) or is_overdue(q, e, t):
+                            asked.append((rows[-1], s, k, e))
                 elif e.get("state") != "queued" or not e.get("after") or q._num(e.get("after_clear_at")):
                     continue   # the stamp: every predecessor was proved landed, and is judged no more
                 elif not whole or held or time.monotonic() >= until:
@@ -302,7 +320,7 @@ def survey(q: Any, t: float, held: str = "") -> dict:
             r["stays"] = "its proof was not asked: " + (held or "this listing's time for proofs was spent")
             continue
         try:
-            op, why, r["next"] = _proposed(q, s, k, mended(q, e, k, read)[0], read, until, t)
+            op, why, r["next"] = _proposed(q, s, k, mended(q, e, k, read)[0], read, until, t, writes_only=wo, dry=True)
         except (Exception, SystemExit) as x:   # noqa: BLE001  # cq: broad-except one failed proof is said on its own row
             op, why = None, "its proof failed (%s)" % type(x).__name__
         r["proposal"] = "%s: %s" % (op["act"], say(op["why"])) if op else ""
@@ -329,17 +347,18 @@ def _mode(q: Any, e: dict) -> str:
     return " — mode: %s%s" % (mode, " (nobody answers but the owner: card it)" if mode == "ask" else "") if mode else ""
 
 
-def ask_text(q: Any, store: str, k: str, e: dict, say: Any, on: str = "") -> str:
+def ask_text(q: Any, store: str, k: str, e: dict, say: Any, on: str = "", s: Any = None) -> str:
     """`ask relay`'s ASK line for parked E: what the listing's table says of it, and why it stays. The run's own sentence
     never goes out, only that the listing shows it: which repos are guarded is each host's own list, and the line leaves
     the machine. No clock is read, and no value of E's can pass for a field. ON: the one host whose listing shows it."""
     def plain(v: object) -> str:
         return say(v).replace("\u2014", "-").replace("\u2013", "-")
-    r = row(q, store, k, e, plain, 0, asked=True)
+    r = row(q, store, k, e, plain, 0, asked=True, s=s)
     ref, tip = "queue:%s:%s" % (store, r["key"]), stop_tip(q, e)
     ends = [a for a in q.step_attempts(e) if a.get("cls") != "wait" and (a.get("outcome") == "failed" or a.get("cls") in q.STEP_COUNTED)]
     try:
-        tries = "%d" % spent(e, "tries", str(e["park"].get("code") or "other"), tip)["n"]
+        tcode = _tries_code(r["row"], str(e["park"].get("code") or "other"))
+        tries = "%d" % spent(e, "tries", tcode, tip)["n"]
     except (LookupError, TypeError, ValueError, AttributeError):   # a count alone: the ask still goes out
         tries = "an unread number of"
     saved = "; it holds work not yet taken in, which a redo would leave behind" if _unsaved(q, e) else ""
@@ -411,7 +430,7 @@ def tell_skipper(q: Any, s: Any, k: str, e: dict) -> "tuple[bool | None, str]":
             another = ask.asklib.no_scope_road(e.get("repo"), None, reg) or (
                 isinstance(s, q.Fleet) and ask.asklib.NO_SKIPPER in str(state) and bool(reach and reach(e.get("repo"), named, reg)))
             return None if another else False, say(state)
-        text = ask_text(q, store_said(q, s, say, registry), k, e, say, "" if isinstance(s, q.Fleet) else q.host_name())
+        text = ask_text(q, store_said(q, s, say, registry), k, e, say, "" if isinstance(s, q.Fleet) else q.host_name(), s=s)
         name, verdict, detail, tried = ask.asklib.relay(
             ctx, text, [n for n in ask.surfaces.row("ask.relay") if n == "talk"], resolved=(ctx, state))
         if (name, verdict) == ("talk", "sent"):
@@ -441,7 +460,7 @@ def listing(q: Any, as_json: bool = False) -> int:
     t = q.now()
     got = dict(survey(q, t, brake(q)), mode=q.queue_limit(MODE))
     held = got["held"]   # what kept its proofs from being asked; stands(q): what would hold the pass alone
-    got["held"] = held or stands(q)
+    got["held"] = held or (_stands_writes(q) if _writes_only(q) else stands(q))
     if as_json:
         print(json.dumps(got, sort_keys=True))
         return 4 if got["partial"] else 0
@@ -476,9 +495,34 @@ SHA = re.compile(r"[0-9a-f]{40}")
 NOT_DUE = "refused: not due before "
 # holdcode's rows each act may take, every other refused. A row here is a kind an act fits, not a proof: its caller brings
 # that, and S14 the one restart that G11, `failed` and `died` share
-WAKE_ROWS = ("transient", "no-brief", "review-held")
+WAKE_ROWS = ("transient", "no-brief", "review-held", "scope-word", "policy")
+POLICY_ROWS = ("scope-word", "policy")
+POLICY_TRIES = 1   # R8: one claimable Claude fallback turn per job, code and proved tip
+_SNAP: "dict[int, dict]" = {}   # store id -> committed entries snapshot during propose() / act()
+_DRY: bool = False   # True during dry listing / dry mode so policy proofs leave zero side effects
+_NO_ASK_YET = "its own move still stands, so nobody is asked"
 KEEP = "keep"   # act: this host's word against an END another gave notice of (`_keep`); it spends no budget
 END = "expire"   # act: a park whose row `expires`, proved to have no way on, is done as `superseded`; it spends no budget
+
+
+def _tries_max(row: str) -> int:
+    return POLICY_TRIES if row in POLICY_ROWS else TRIES
+
+
+def _tries_code(row: str, code: str) -> str:
+    """Bucket suffix for `redrive.tries`: keep checkpoint-hook `policy` distinct from generic `other` (`transient`)."""
+    return row if row in POLICY_ROWS else code
+
+
+def _pin_of(e: dict) -> str:
+    """Hard pin host name on E, lower-cased, "" for unpinned or malformed."""
+    pin = e.get("host")
+    return pin.lower() if isinstance(pin, str) and pin and pin.strip() == pin else ""
+
+
+def _writes_only(q: Any) -> bool:
+    """True when this host is positively read as `writes`-only (park-wakes-redo S12)."""
+    return not q.claims_here() and q.queue_mode_read()[0] == "writes"
 START_ROWS = ("G1", "G1r", "G4", "no-landing", "nothing-to-land", "G11", "failed", "died")
 BOOK = {"wake": "tries", "start": "tries", "send": "relays"}   # act: the budget it spends
 KEYS = {"op", "act", "key", "store", "job_id", "code", "at", "by", "actor", "op_id", "host", "why", "was", "rid", "tip", "result", "for_act", "void", "clear"}
@@ -600,12 +644,12 @@ def spent(e: dict, book: str, code: str, tip: str) -> dict:
     return {f: max([r[f] for r in rows], default=0) for f in ("n", "waits", "at")}
 
 
-def next_at(q: Any, e: dict, book: str, code: str, tip: str) -> "int | None":
-    """When the budget lets E's next try go, None once its three are spent. A send's first is due at once; a wake's or a
+def next_at(q: Any, e: dict, book: str, code: str, tip: str, limit: int = TRIES) -> "int | None":
+    """When the budget lets E's next try go, None once its tries are spent. A send's first is due at once; a wake's or a
     start's waits the first bound from the park, and every try or refunded wait after doubles it, up to the most. It
     raises ValueError, TypeError, AttributeError or a LookupError on a park or a spend that does not read (`_act` refuses those)."""
     r, lim, relay = spent(e, book, code, tip), q.handback_bounds(), book == "relays"
-    if r["n"] >= TRIES:
+    if r["n"] >= limit:
         return None
     turn = r["n"] + r["waits"] - relay
     return 0 if turn < 0 else max(0 if relay else e["park"]["at"], r["at"]) + min(lim["wait"] * 2 ** min(turn, 20), lim["wait_max"])
@@ -802,6 +846,29 @@ def _worn(q: Any, cur: dict, act: str) -> str:
     return ""
 
 
+def _turn_policy(q: Any, cur: dict) -> str:
+    """Turn parked vendor build CUR to the Claude road in place; "" on success, else why refused."""
+    if cur.get("kind") == q.FINISH or not q.vendor_road(cur):
+        return "refused: not on a vendor arm"
+    bad = q.bad_args(cur)
+    if bad:
+        return "refused: " + bad
+    try:
+        q.claude_turn(cur)
+    except (OSError, ValueError, TypeError, LookupError, AttributeError, RuntimeError, ImportError) as x:
+        return "refused: claude_turn did not read (%s)" % type(x).__name__
+    if q.vendor_road(cur):
+        return "refused: residual vendor arm after fallback"
+    bad = q.bad_args(cur)
+    if bad:
+        return "refused: " + bad
+    for f in [f for f in cur if f.startswith("inelig_")]:
+        cur.pop(f, None)
+    for f in ("nohost_since", "stranded_since"):
+        cur.pop(f, None)
+    return ""
+
+
 def _act(q: Any, cur: dict, op: dict) -> str:
     act, was = op["act"], op["was"]
     book = BOOK.get(act)
@@ -833,13 +900,26 @@ def _act(q: Any, cur: dict, op: dict) -> str:
             return "refused: malformed"
     if why or _starting(q, cur):
         return why or "busy: a start of it is reserved, its end not known"
-    due = next_at(q, cur, book, now["code"], tip)
+    limit = TRIES if book == "relays" else _tries_max(d["row"])
+    bcode = now["code"] if book == "relays" else _tries_code(d["row"], now["code"])
+    due = next_at(q, cur, book, bcode, tip, limit)
     if due is None:
-        return "refused: its %d tries are spent" % TRIES
+        return "refused: its %d %s spent" % (limit, "try is" if limit == 1 else "tries are")
     if at < due:
         return "%s%d" % (NOT_DUE, due)
-    rec, r = cur.setdefault("redrive", {}), spent(cur, book, now["code"], tip)
-    rec.setdefault(book, {})["%s %s" % (tip, now["code"])] = dict(r, n=r["n"] + 1, at=at)
+    if act == "wake" and d["row"] in POLICY_ROWS:
+        rb = getattr(q, "_ROUND_BLAME", (None,))[0]
+        if rb is not None:
+            if rb.get("unread"):
+                return "refused: its store's health did not read"
+            hold = q.queue_blame().claim_hold(rb["state"], op["host"], "build", "claude", q.now())
+            if hold:
+                return "refused: " + hold
+        why = _turn_policy(q, cur)
+        if why:
+            return why
+    rec, r = cur.setdefault("redrive", {}), spent(cur, book, bcode, tip)
+    rec.setdefault(book, {})["%s %s" % (tip, bcode)] = dict(r, n=r["n"] + 1, at=at)
     if act == "wake":
         return q.ledger_unpark(cur, dict(op, wake=OP), q.PARKED, at)[1]
     if act in rec.setdefault("held", {}):
@@ -1051,9 +1131,6 @@ class Handler(NamedTuple):
     road: str = ""
 
 
-_STILL_STANDS = "its own move still stands, so nobody is asked"
-
-
 def _github_reads(q: Any, repo: Path, branch: str, until: float) -> str:
     """"" once GitHub answers build-review's own PR-hold read of BRANCH afresh, no kept answer, else why not."""
     code, url = q.git_in(str(repo), "config", "--get", "remote.origin.url", timeout=max(1, q._left(until, 10)))
@@ -1110,19 +1187,8 @@ def transient_wake(q: Any, s: Any, k: str, e: dict, until: float) -> "dict | str
     return why or {"why": "GitHub's pull requests read again" if ev["kind"] == "http" else "a newer routing verdict lets it build", "tip": tip}
 
 
-def ask_due(q: Any, s: Any, k: str, e: dict, until: float, overdue: bool = False) -> "dict | str":
-    """An ask's proof: that no machine has a move left for parked E (bar a breaker that may still free it, which the line
-    says), or that E is overdue (OVERDUE=True), and that this host has a road to its scope's skipper, as the three tries are
-    every host's together: no ssh is made, and whether anyone is there is not asked. The account's plan is read last, over the
-    network once an hour at most, by the same call the send makes. The ledger judges the rest (`_act`): one delivery a park,
-    the first ask at once."""
-    d = described(q, e, q.park_of(e))
-    if d["actor"] == q.hold_mod().OWNER or d["deadline"] is None:
-        return d["blocked"] or ("it waits for the owner" if d["deadline"] is not None else "built work is no ask")
-    if not overdue and d["actor"] != q.hold_mod().SKIPPER:
-        return d["blocked"] or _STILL_STANDS
-    if d["move"].startswith("none is owed"):
-        return "nobody is asked, as nothing is owed: " + d["cause"]
+def _ask_road(q: Any, s: Any, e: dict) -> str:
+    """Why this host cannot send an ask to E's scope's skipper, or "" when it has a road."""
     others = "another host asks" if isinstance(s, q.Fleet) else "nobody else reads its own store"
     ask, why = q.helm_ask()
     if not ask or not ask.asklib.sheep_key() or not ask.asklib.talk_url():
@@ -1145,7 +1211,202 @@ def ask_due(q: Any, s: Any, k: str, e: dict, until: float, overdue: bool = False
     no_talk = refused(ask.asklib.sheep_plan()) if refused else None
     if no_talk:
         return "%s: %s" % (no_talk.split(" \u2014 ")[0], others)   # the rest of that line is of a relay's file road, never tried here
-    return {"why": d["cause"]}
+    return ""
+
+
+def ask_due(q: Any, s: Any, k: str, e: dict, until: float, overdue: bool = False) -> "dict | str":
+    """An ask's proof: that no machine has a move left for parked E (bar a breaker that may still free it, which the line
+    says), or that E is overdue (OVERDUE=True), and that this host has a road to its scope's skipper, as the three tries are
+    every host's together: no ssh is made, and whether anyone is there is not asked. The account's plan is read last, over the
+    network once an hour at most, by the same call the send makes. The ledger judges the rest (`_act`): one delivery a park,
+    the first ask at once."""
+    d = described(q, e, q.park_of(e))
+    if d["actor"] == q.hold_mod().OWNER or d["deadline"] is None:
+        return d["blocked"] or ("it waits for the owner" if d["deadline"] is not None else "built work is no ask")
+    if not overdue and d["actor"] != q.hold_mod().SKIPPER:
+        return d["blocked"] or _NO_ASK_YET
+    if d["move"].startswith("none is owed"):
+        return "nobody is asked, as nothing is owed: " + d["cause"]
+    return _ask_road(q, s, e) or {"why": d["cause"]}
+
+
+def _permanent_claim_refusal(q: Any, turned: dict, h: str, s: Any, why: str) -> bool:
+    """True only when claimable()'s refusal WHY on pinned host H is a positively read permanent incompatibility."""
+    if not why or why == q.UNREAD_WHY or q.LOGIN_UNREAD in why or "does not read" in why or "did not read" in why:
+        return False
+    if why == "no claude/* branch" or why == q.bad_args(turned):
+        return True
+    names, only_err = q.only_here()
+    if only_err is None and names is not None and why == q.only_refusal(turned):
+        return True
+    _, torn = q.common.read_registry()
+    feats = q.features()
+    if not torn and not getattr(feats, "unreadable", None):
+        if why in ("the repo's berths and clone hosts leave out %s" % h,
+                   "account is not a login label", "needs is not a list of feature names", q.MACOS_SAID % h,
+                   "finish-queue disabled by %s:-finish-queue" % h):
+            return True
+        if why.startswith(("%s lacks " % h, "%s has no feature line, so lacks " % h, "this host runs builds only")):
+            return True
+        if why.endswith(("(not set up as an enabled Claude login)", "(a duplicate login row here)")):
+            return True
+    if why.startswith("no clone of ") and why.endswith(" here"):
+        return True
+    if not torn:
+        if why.endswith("is not one wharf-runs/queue-repos lets this host claim") or why in (
+                "its repo is in a confidential scope: a fleet entry never runs one",
+                "its scope is no confidential scope in this host's registry",
+                "its scope's berths leave out %s" % h,
+                "its repo is another confidential scope's: a scope's queue holds its own runs and its spawns alone",
+                "its repo is not one of its scope's, and it is no spawn: a scope's queue holds its own runs and its spawns alone"):
+            return True
+        if why.startswith("its repo runs on its tenant's logins alone, and "):
+            return True
+    return False
+
+
+def _clear_claim_caches(q: Any) -> None:
+    """Recheck login, tenancy, lane switches and WIP after a wait, before spending the one policy turn."""
+    for name in ("login_here", "tenancy_refusal"):
+        fn = getattr(q, name, None)
+        if hasattr(fn, "cache_clear"):
+            fn.cache_clear()
+    for name in ("_SWITCH", "_WIP_COUNTS"):
+        d = getattr(q, name, None)
+        if isinstance(d, dict):
+            d.clear()
+
+
+def _policy_judge(q: Any, s: Any, k: str, e: dict, entries: "Optional[dict]" = None,
+                  writes_only: bool = False, dry: bool = False) -> "tuple[str, str, Optional[dict]]":
+    """('wake'|'ask'|'wait', why, turned) for a kind-4 vendor policy/scope-word park E on this host."""
+    h, pin, park = q.host_name(), _pin_of(e), q.park_of(e)
+    d = q.hold_mod().describe(e, park)
+    if not d or d["row"] not in POLICY_ROWS or e.get("kind") == q.FINISH:
+        return "wait", "not a vendor policy build park", None
+    if e.get("running_on") or e.get("claimed_by") or park.get("live_on") or _unsaved(q, e) \
+            or q.land_put_of(e).get("started") or e.get("replace") or _starting(q, e):
+        return "wait", "its park is not safe to move", None
+    if pin and pin != h:
+        return "wait", "only pinned host %s can prove its fallback" % pin, None
+    mode, mode_why = q.queue_mode_read(h)
+    if mode_why:
+        return "wait", mode_why, None
+    if writes_only or not q.claims_here():
+        if mode == "writes" and not q.claims_here():
+            if pin == h and q.vendor_road(e):
+                return "ask", "pinned to %s, whose queue-mode is writes" % h, None
+            return "wait", "this host's queue-mode is writes", None
+        return "wait", "this host's queue-mode is not positively read", None
+    if mode != "claim":
+        return "wait", "this host's queue-mode is %s" % mode, None
+    if not q.vendor_road(e):
+        return "wait", "it is not on a vendor arm", None
+    bad = q.bad_args(e)
+    if bad:
+        return "ask", "invalid args: " + bad, None
+    turned = copy.deepcopy(e)
+    try:
+        q.claude_turn(turned)
+    except (OSError, ValueError, TypeError, LookupError, AttributeError, RuntimeError, ImportError) as x:
+        return "wait", "claude_turn did not read (%s)" % type(x).__name__, None
+    if q.vendor_road(turned):
+        return "ask", "residual vendor arm after Claude fallback", None
+    bad = q.bad_args(turned)
+    if bad:
+        return "ask", "invalid fallback args: " + bad, None
+    for f in [f for f in turned if f.startswith("inelig_")]:
+        turned.pop(f, None)
+    q.ledger_unpark(turned, {"op": OP, "act": "wake", "wake": OP, "by": "sweep", "why": "Claude fallback"}, q.PARKED, q.now())
+    if q.common.read_registry()[1]:
+        return "wait", q.UNREAD_WHY, None
+    check_keys = ("wharf-runs/only", "wharf-runs/features") + (("wharf-runs/queue-repos",) if s is not None and q.open_fleet(s) else ())
+    for key in check_keys:
+        lines, err = q.common.config_read(key)
+        if err or (lines is None and os.path.lexists(q.common.CONFIG / key)):
+            return "wait", "%s does not read (%s)" % (key, err or "dangling link"), None
+    if getattr(q.features(), "unreadable", None):
+        return "wait", "wharf-runs/features does not read", None
+    s_health = q.store_blame(s, entries=entries) if s is not None else None
+    if dry:
+        with q._dry_claim():
+            why = q.claimable(turned, h, t=q.now(), fleet=q.open_fleet(s) if s is not None else False,
+                              floor=q.start_floors(), scope=q.scope_of_store(s) if s is not None else None,
+                              health=s_health, view=q.switch_view(cached=True))
+    else:
+        why = q.claimable(turned, h, t=q.now(), fleet=q.open_fleet(s) if s is not None else False,
+                          floor=q.start_floors(), scope=q.scope_of_store(s) if s is not None else None, health=s_health)
+    if why is None:
+        if s_health is not None and s_health.get("unread"):
+            return "wait", "its store's health did not read", None
+        paused = q.rc_mod().run_pause(h)
+        if paused:
+            return "wait", "this host is paused (%s)" % paused, None
+        return "wake", "Claude host %s can claim the fallback" % h, turned
+    if pin == h and _permanent_claim_refusal(q, turned, h, s, why):
+        return "ask", "pinned to %s, which cannot take the Claude fallback: %s" % (h, why), None
+    return "wait", why if pin == h else "this host cannot claim the fallback (%s); another host may" % why, None
+
+
+def _policy_live_judge(q: Any, s: Any, k: str, e: dict) -> "tuple[str, str, Optional[dict]]":
+    """Refresh the committed entry and its store's health before judging a live policy wake."""
+    try:
+        entries = s.entries()
+    except (q.Unreachable, q.Torn, OSError):
+        return "wait", "its store's current health did not read", None
+    cur = entries.get(k)
+    if cur is None or q.moved_fields(e, cur):
+        return "wait", "its park changed", None
+    _clear_claim_caches(q)
+    return _policy_judge(q, s, k, cur, entries=entries)
+
+
+def policy_turn(q: Any, s: Any, k: str, e: dict, until: float) -> "dict | str":
+    """S12: prove that this host can claim the Claude fallback for a vendor policy/scope-word park E, and confirm the
+    current origin tip before waking E once."""
+    on = mark(q, e)
+    if on is None:
+        return "it is not parked"
+    if not SHA.fullmatch(on["tip"]):
+        return "its park carries no commit to match on origin"
+    row_name = q.hold_mod().describe(e, q.park_of(e))["row"]
+    tcode = _tries_code(row_name, on["code"])
+    if spent(e, "tries", tcode, on["tip"])["n"] >= POLICY_TRIES:
+        return "its one Claude fallback turn is spent"
+    verdict, why, turned = _policy_judge(q, s, k, e, entries=_SNAP.get(id(s)), dry=True) if _DRY else _policy_live_judge(q, s, k, e)
+    if verdict != "wake" or turned is None:
+        return why
+    left = max(1, int(min(20, until - time.monotonic()))) if until > time.monotonic() else 0
+    if not left:
+        return "this pass's time was spent"
+    repo = str(q.repo_path(turned.get("repo") or "/nonexistent"))
+    branch = str(turned.get("branch") or "")
+    sha = q.origin_tip(repo, branch, timeout=left)
+    if sha is None:
+        return "origin did not answer for %s" % branch
+    if not SHA.fullmatch(sha):
+        return "origin holds no branch %s" % branch
+    if sha != on["tip"]:
+        return "the branch moved on origin since it parked"
+    if spent(e, "tries", tcode, sha)["n"] >= POLICY_TRIES:
+        return "its one Claude fallback turn is spent"
+    if not _DRY:
+        v2, why2, _ = _policy_live_judge(q, s, k, e)
+        if v2 != "wake":
+            return why2
+    return {"tip": sha, "why": why}
+
+
+def policy_ask_due(q: Any, s: Any, k: str, e: dict, until: float) -> "dict | str":
+    """S12: immediate ask proof for a vendor policy/scope-word park whose Claude fallback is permanently incompatible
+    (incompatible hard pin, writes-only pinned host, invalid args, or residual vendor arm)."""
+    d = described(q, e, q.park_of(e))
+    if not d or d["row"] not in POLICY_ROWS or d["actor"] == q.hold_mod().OWNER or d["deadline"] is None:
+        return "not a pending vendor policy park"
+    verdict, why, _ = _policy_judge(q, s, k, e, entries=_SNAP.get(id(s)), writes_only=not q.claims_here(), dry=_DRY)
+    if verdict != "ask":
+        return "its Claude fallback can run" if verdict == "wake" else why
+    return _ask_road(q, s, e) or {"why": why}
 
 
 def _named_missed(q: Any, e: dict) -> bool:
@@ -1352,6 +1613,8 @@ def _restorable(q: Any, repo: Path, branch: str, tip: str, timeout: float) -> "t
 
 ASK = Handler("send", ask_due, ask_skipper)
 TRANSIENT = Handler("wake", transient_wake)
+POLICY_WAKE = Handler("wake", policy_turn)
+POLICY_ASK = Handler("send", policy_ask_due, ask_skipper)
 # the rows with nothing but an ask: holdcode's skipper rows (a case holds the two equal), and a vendor hold its remedy missed
 ASK_ROWS = ("no-commit", "prompt-cap", "other", "landing-timeout", "landing-stopped", "landing-proof-missing", "review-stopped", "unproved",
             "review-unread", "never-started", "reservation expired", "unclaimed", "retired", "refused-for-good", "refused for good", "no-host",
@@ -1362,6 +1625,8 @@ ASK_ROWS = ("no-commit", "prompt-cap", "other", "landing-timeout", "landing-stop
 HANDLERS: "dict[str, tuple[Handler, ...]]" = {name: (ASK,) for name in ASK_ROWS}
 HANDLERS["transient"] = (TRANSIENT, ASK)
 HANDLERS["no-brief"] = (Handler("wake", brief_wakes), Handler(KEEP, brief_kept), Handler(END, brief_gone))
+for _name in POLICY_ROWS:
+    HANDLERS[_name] = (POLICY_WAKE, POLICY_ASK, ASK)
 
 
 SEEN = "redrive-sweep.json"   # in qdir(): when a sweep last reached its park pass here, switched on and held by nothing
@@ -1435,8 +1700,15 @@ def stands(q: Any, whole: bool = True) -> str:
     why = brake(q) or ("this Mac is in a DarkWake" if q.dark_wake() else "")
     if why or not whole:
         return why
+    mode, mode_why = q.queue_mode_read()
     if not q.claims_here():
-        return "this host's queue-mode is writes"
+        return mode_why or "this host's queue-mode is writes"
+    if mode_why or mode != "claim":
+        return mode_why or "this host's queue-mode is %s" % mode
+    return _stands_retired(q)
+
+
+def _stands_retired(q: Any) -> str:
     if q.common.config_read(HOME_KEY)[1]:
         return "whether this host is retired could not be told"   # retirement_view reads such a key as no home, so no register
     try:
@@ -1449,9 +1721,32 @@ def stands(q: Any, whole: bool = True) -> str:
     return "this host is retired" if q.host_name() in retired else ""
 
 
-def _changed(q: Any, mode: str) -> str:
+def _stands_writes(q: Any) -> str:
+    """Standing check for S12's narrow writes-only pass: brake, DarkWake, positively read local `writes`, and retirement."""
+    why = stands(q, whole=False)
+    if why:
+        return why
+    mode, mode_why = q.queue_mode_read()
+    if mode_why or mode != "writes" or q.claims_here():
+        return mode_why or "this host's queue-mode is not writes"
+    return _stands_retired(q)
+
+
+def _changed(q: Any, mode: str, writes_only: bool = False) -> str:
     """Why a pass that began in MODE stops now, "" when it goes on: what this machine alone answers, so it is asked last."""
-    return stands(q, whole=False) or ("%s changed" % MODE if q.queue_limit(MODE) != mode else "")
+    why = stands(q, whole=False)
+    if why:
+        return why
+    if writes_only:
+        if q.claims_here() or q.queue_mode_read()[0] != "writes":
+            return "this host's queue-mode changed"
+    else:
+        qm, qm_why = q.queue_mode_read()
+        if not q.claims_here():
+            return qm_why or "this host's queue-mode is writes"
+        if qm_why or qm != "claim":
+            return qm_why or "this host's queue-mode is %s" % qm
+    return "%s changed" % MODE if q.queue_limit(MODE) != mode else ""
 
 
 def _mine(q: Any, d: dict) -> bool:
@@ -1480,48 +1775,67 @@ def _moves_elsewhere(q: Any, s: Any, k: str, e: dict, read: list) -> bool:
                for st, entries in read for ok, o in entries.items())
 
 
-def propose(q: Any, s: Any, k: str, e: dict, read: list, until: float, skip_send: bool = False, only: str = "") -> "tuple[Optional[dict], Optional[Handler], str, int]":
+def propose(q: Any, s: Any, k: str, e: dict, read: list, until: float, skip_send: bool = False, only: str = "",
+            writes_only: bool = False, dry: bool = False) -> "tuple[Optional[dict], Optional[Handler], str, int]":
     """(op, its handler, why not, the next try's time or 0) for parked E: the first move of its row that is proved and that
     the ledger would take as E stands. The ledger's own reducer is asked before the proof too, for a commit nobody tried,
-    so a park whose delay, wakes or attempts hold it costs no probe. SKIP_SEND: leave `send` to `card_or_ask` once overdue. ONLY: that act alone."""
+    so a park whose delay, wakes or attempts hold it costs no probe. SKIP_SEND: leave `send` to `card_or_ask` once overdue.
+    ONLY: that act alone. WRITES_ONLY: permit only S12's immediate incompatibility send on a hard-pinned vendor-policy park.
+    DRY: read-only proof."""
+    global _DRY
     apart, due = _apart(q, s, k, e, read), 0
     why = apart
     park = None if e.get("state") == "queued" else q.park_of(e)   # a job behind a dead branch has no park
-    for h in HANDLERS.get(q.hold_mod().describe(e, park)["row"], ()):
-        if (apart and h.act != KEEP) or (skip_send and h.act == "send") or (only and h.act != only):   # a word moves nothing
-            continue
-        if h.act == "wake" and not q._whole(e.get("park_gen")):   # a wake's alone: an end starts nothing that could go on from it
-            why = "its park is older than the record of whether its run had built: a person's put moves it"   # number_park, S4
-            continue
-        got: Any = {} if h.act == "send" else {"tip": UNTRIED, "void": voided(q, e)} if h.act == END else {"tip": UNTRIED}
-        stays = why
-        for proof in (False, True):
-            if proof:
-                got = h.prove(q, s, k, e, until)
-                if not isinstance(got, dict):
-                    why = got if isinstance(got, str) and got else "its proof does not read"
-                    if h.act == "send" and stays and why == _STILL_STANDS:
-                        why = stays
-                    elif h.act == END and why == ON_ORIGIN:
-                        why = stays or why   # why its wake does not take it
+    row_name = q.hold_mod().describe(e, park)["row"]
+    entries = next((es for st, es in read if st is s), None)
+    prev, prev_dry = _SNAP.get(id(s)), _DRY
+    if entries is not None:
+        _SNAP[id(s)] = entries
+    _DRY = dry
+    try:
+        for h in HANDLERS.get(row_name, ()):
+            if (apart and h.act != KEEP) or (writes_only and h is not POLICY_ASK) or (skip_send and h.act == "send") or (only and h.act != only):   # a word moves nothing
+                continue
+            if h.act == "wake" and not q._whole(e.get("park_gen")):   # a wake's alone: an end starts nothing that could go on from it
+                why = "its park is older than the record of whether its run had built: a person's put moves it"   # number_park, S4
+                continue
+            got: Any = {} if h.act == "send" else {"tip": UNTRIED, "void": voided(q, e)} if h.act == END else {"tip": UNTRIED}
+            stays = why
+            for proof in (False, True):
+                if proof:
+                    got = h.prove(q, s, k, e, until)
+                    if not isinstance(got, dict):
+                        why = got if isinstance(got, str) and got else "its proof does not read"
+                        if h.act == END and why == ON_ORIGIN:
+                            why = stays or why   # why its wake does not take it
+                        break
+                op = operation(q, s, k, e, h.act, **got)
+                took, why = apply(q, copy.deepcopy(e), op)
+                if not took:
+                    if h is ASK and stays and described(q, e, park, s=s)["actor"] == q.hold_mod().SWEEP_ACT:
+                        why = stays   # the pass's own move still stands: what that waits for, never the ask's own spend
+                    elif h.act in (KEEP, END) and why.startswith(NOT_DUE):
+                        why = stays or why   # what its wake waits for, which is asked at every pass
+                    elif why.startswith(NOT_DUE):
+                        book = BOOK[h.act]
+                        bcode = op["code"] if book == "relays" else _tries_code(row_name, op["code"])
+                        limit = TRIES if book == "relays" else _tries_max(row_name)
+                        at = next_at(q, e, book, bcode, op.get("tip") or NO_TIP, limit) or 0
+                        due = min(due or at, at) if at else due   # the soonest of the row's moves
                     break
-            op = operation(q, s, k, e, h.act, **got)
-            took, why = apply(q, copy.deepcopy(e), op)
-            if not took:
-                if h.act == "send" and stays and described(q, e, park)["actor"] == q.hold_mod().SWEEP_ACT:
-                    why = stays   # the pass's own move still stands: what that waits for, never the ask's own spend
-                elif h.act in (KEEP, END) and why.startswith(NOT_DUE):
-                    why = stays or why   # what its wake waits for, which is asked at every pass
-                elif why.startswith(NOT_DUE):
-                    at = next_at(q, e, BOOK[h.act], op["code"], op.get("tip") or NO_TIP) or 0
-                    due = min(due or at, at) if at else due   # the soonest of the row's moves
-                break
+            else:
+                if h.act == END and why == "noticed":   # the ledger's own answer, for the dry line, the log and the listing
+                    op["why"] = "notice, two days before its end: " + op["why"]
+                return op, h, "", 0
+            if h.act == KEEP or (stays and ((h is ASK and why == _NO_ASK_YET)
+                                            or (h is POLICY_ASK and why in ("its Claude fallback can run", "not a pending vendor policy park")))):
+                why = stays   # no source here to speak of, or a fallback ask that did not apply, is no reason of its own
+    finally:
+        _DRY = prev_dry
+        if prev is None:
+            _SNAP.pop(id(s), None)
         else:
-            if h.act == END and why == "noticed":   # the ledger's own answer, for the dry line, the log and the listing
-                op["why"] = "notice, two days before its end: " + op["why"]
-            return op, h, "", 0
-        if h.act == KEEP:
-            why = stays   # no source here to speak of is no reason of its own
+            _SNAP[id(s)] = prev
     return None, None, why, due
 
 
@@ -1698,12 +2012,30 @@ def _kept(q: Any, e: dict, op: dict) -> str:
     return _unsafe(q, e, "start", d["row"]) if op["act"] == "start" else ""
 
 
-def act(q: Any, s: Any, k: str, op: dict, h: Handler, used: "list[int]") -> str:
+def _policy_ask_recheck(q: Any, s: Any, k: str, e: dict, writes_only: bool, entries: "Optional[dict]" = None) -> str:
+    """Recheck mode, pin and permanent incompatibility on re-read entry E after reservation."""
+    _clear_claim_caches(q)
+    if writes_only and (_pin_of(e) != q.host_name() or q.claims_here() or q.queue_mode_read()[0] != "writes"):
+        return "its mode or pin changed"
+    verdict, _, _ = _policy_judge(q, s, k, e, entries=entries, writes_only=writes_only)
+    return "" if verdict == "ask" else "its incompatibility no longer stands"
+
+
+def act(q: Any, s: Any, k: str, op: dict, h: Handler, used: "list[int]", writes_only: bool = False,
+        entries: "Optional[dict]" = None) -> str:
     """What became of OP; USED[0] counts it where it is one of the pass's actions. A wake ends with its write. So does an end, whose
     whole proof is read again first, and only the same commit's counts: an intent or a receipt may have come since. A start or a send goes out
     only from its own confirmed reservation, read back on the park it was made for, with this host's standing asked before
     that read and the brake and the switch after it. It is counted before its write, so a fault after one leaves it counted."""
-    if op["act"] == END:
+    if h is POLICY_WAKE:
+        why = _changed(q, "on", writes_only=False)
+        if not why:
+            again = policy_turn(q, s, k, op["was"], time.monotonic() + SOURCE_S)
+            why = again if isinstance(again, str) else "" if again["tip"] == op["tip"] else "its branch moved"
+            why = why or _changed(q, "on", writes_only=False)
+        if why:
+            return "held: " + why
+    elif op["act"] == END:
         again = h.prove(q, s, k, op["was"], time.monotonic() + SOURCE_S)
         why = again if isinstance(again, str) else "" if again["tip"] == op["tip"] else "its branch moved"
         why = why or _changed(q, "on")
@@ -1721,20 +2053,32 @@ def act(q: Any, s: Any, k: str, op: dict, h: Handler, used: "list[int]") -> str:
         settle(q, s, k, op["rid"], "unconfirmed" if got == "unconfirmed" and op["act"] == "send" else "failed")
         return got if h.effect else "failed: no effect is built"
     e: dict = {}
+    all_entries: "Optional[dict]" = None
     try:
-        why = stands(q)
+        why = _stands_writes(q) if writes_only else stands(q)
         if not why:
-            e = s.entries().get(k) or {}
-            why = _kept(q, e, op) or _changed(q, "on")
+            all_entries = s.entries()
+            e = all_entries.get(k) or {}
+            why = _kept(q, e, op) or _changed(q, "on", writes_only=writes_only)
+            if not why and h is POLICY_ASK:
+                why = _policy_ask_recheck(q, s, k, e, writes_only, entries=all_entries)
     except Exception as x:   # noqa: BLE001  # cq: broad-except nothing goes out on a read that failed
         why = "its reservation did not read back (%s)" % type(x).__name__
     if why:
         settle(q, s, k, op["rid"], "wait")   # a hold is no try: nothing went out
         return "held: " + why
+    prev_snap = _SNAP.get(id(s))
+    if all_entries is not None:
+        _SNAP[id(s)] = all_entries
     try:
         result = h.effect(q, s, k, e, op)
     except (Exception, SystemExit) as x:   # noqa: BLE001  # cq: broad-except it may have gone out: the reservation stands
         result, why = None, " (%s)" % type(x).__name__
+    finally:
+        if prev_snap is None:
+            _SNAP.pop(id(s), None)
+        else:
+            _SNAP[id(s)] = prev_snap
     if result not in CLOSES[op["act"]]:
         q.event("redrive-open", key="%s:%s" % (s.name, k), rid=op["rid"], why="its end is not known" + why)
         return "its end is not known" + why
@@ -1768,15 +2112,24 @@ def _resume(q: Any, row: "Optional[list]" = None, save: bool = False) -> list:
     return []
 
 
-def chosen(q: Any, read: list, unread: list, say: Any, registry: tuple, on: bool = False) -> list:
+def chosen(q: Any, read: list, unread: list, say: Any, registry: tuple, on: bool = False, writes_only: bool = False) -> list:
     """[(when it parked, its store's name, its key, the store, the entry)] of every row a handler may look at, plus
     every uncarded overdue non-owner park and (when ON) each local reconcilable card, oldest first across the stores; a
-    queued job behind another branch by its queue time, once a step can move one."""
-    rows, whole, t = [], not unread, q.now()   # a store unread, as the listing judges it: a malformed entry met below hides nobody else
+    queued job behind another branch by its queue time, once a step can move one. WRITES_ONLY: only permitted vendor-policy
+    build parks hard-pinned to this host (S12)."""
+    rows, whole, t, h = [], not unread, q.now(), q.host_name()
+    reg = registry[0] or {}
     for s, entries in read:
         for k, e in entries.items():
             try:
                 park = q.park_of(e)
+                if writes_only:
+                    if q.ledger_state(e) != q.PARKED or e.get("state") != q.PARKED or e.get("kind") == q.FINISH:
+                        continue
+                    d = q.hold_mod().describe(e, park)
+                    if d["row"] in POLICY_ROWS and _mine(q, d) and _pin_of(e) == h and not _fenced_off(q, s, e, reg):
+                        rows.append((q._num(park.get("at")), s.name, k, s, e))
+                    continue
                 if q.ledger_state(e) == q.PARKED:
                     d, at = q.hold_mod().describe(e, park), q._num(park.get("at"))
                 elif e.get("state") == "queued" and e.get("after") and not q._num(e.get("after_clear_at")) and whole:
@@ -1790,15 +2143,16 @@ def chosen(q: Any, read: list, unread: list, say: Any, registry: tuple, on: bool
     return sorted(rows, key=lambda r: r[:3])
 
 
-def _proposed(q: Any, s: Any, k: str, e: dict, read: list, until: float, t: float) -> "tuple[Optional[dict], str, int]":
+def _proposed(q: Any, s: Any, k: str, e: dict, read: list, until: float, t: float, writes_only: bool = False,
+              dry: bool = False) -> "tuple[Optional[dict], str, int]":
     """(op, why not, the next try's time or 0): what an `on` pass would move or ask for parked E, for the listing. Once E
     is overdue its ask is `card_or_ask`'s to decide, as in `_walk_row`; `propose`'s own only says why there is none."""
     op, why, due = None, "", 0
     try:
-        op, _, why, due = propose(q, s, k, e, read, until)
+        op, _, why, due = propose(q, s, k, e, read, until, writes_only=writes_only, dry=dry)
     except (Exception, SystemExit) as x:   # noqa: BLE001  # cq: broad-except one failed proof is said on its own row
         why = "its proof failed (%s)" % type(x).__name__
-    if not is_overdue(q, e, t) or op and op["act"] != "send":
+    if writes_only or not is_overdue(q, e, t) or op and op["act"] != "send":
         return op, why, due
     why = "its card is due, and no ask goes before it" if op else why
     op = card_or_ask(q, s, k, e, read, until, t)[1]
@@ -1842,19 +2196,19 @@ def card_or_ask(q: Any, s: Any, k: str, e: dict, read: list, bound: float, t: fl
 
 
 def _walk_row(q: Any, s: Any, k: str, e: dict, i: int, rem: int, read: list, at: Any, until: float,
-              say: Any, where: dict, got: dict, used: "list[int]", cap: int) -> str:
+              say: Any, where: dict, got: dict, used: "list[int]", cap: int, writes_only: bool = False) -> str:
     """Process one row of `_walk`: returns `flow` (`"next"`, `"break"` if held, or `"late"` if out of time), mutating
     `used[0]` in place so a spent action is kept even if a later read or card call raises."""
     on = got["mode"] == "on"
-    rc = _reconcilable_card(q, s, k, e) if on else None
+    rc = _reconcilable_card(q, s, k, e) if on and not writes_only else None
     if rc:
         got["cards"].append(dict(where, why=say(q.hold_mod().describe(e, q.park_of(e))["cause"]),
                                  result=_reconcile_card(q, s, k, e, rc)))
         return "next"
     t = q.now()
-    if used[0] >= cap and not (on and is_overdue(q, e, t)):
+    if used[0] >= cap and not (on and not writes_only and is_overdue(q, e, t)):
         # a word against an end is no move: the cap never keeps this host from it (the switch was asked just before this row)
-        op, h = propose(q, s, k, e, read, until, only=KEEP)[:2] if on and owes_word(q, e) else (None, None)
+        op, h = propose(q, s, k, e, read, until, only=KEEP)[:2] if on and not writes_only and owes_word(q, e) else (None, None)
         if op and not _changed(q, "on"):
             got["moves"].append(dict(where, act=op["act"], why=say(op["why"]), result=act(q, s, k, op, h, [0])))
             return "next"
@@ -1866,25 +2220,26 @@ def _walk_row(q: Any, s: Any, k: str, e: dict, i: int, rem: int, read: list, at:
     if e is None:
         return "next"   # somebody moved it
     t = q.now()
-    overdue = is_overdue(q, e, t)
+    overdue = False if writes_only else is_overdue(q, e, t)
     bound = until if i else max(until, time.monotonic() + FIRST_S)
     if used[0] < cap:
         if overdue:
             try:
-                op, h, _, _ = propose(q, s, k, e, read, bound, skip_send=True)
+                op, h, _, _ = propose(q, s, k, e, read, bound, skip_send=True, dry=not on)
             except (Exception, SystemExit) as x:   # noqa: BLE001  # cq: broad-except a failed handler proof never silences an overdue park
                 q.event("redrive-error", key="%s:%s" % (s.name, k), why=type(x).__name__)
                 op, h = None, None
         else:
-            op, h, _, _ = propose(q, s, k, e, read, bound)
+            op, h, _, _ = propose(q, s, k, e, read, bound, writes_only=writes_only, dry=not on)
         if op:
-            got["held"] = _changed(q, "on") if on else ""   # its proof took time
+            got["held"] = _changed(q, "on", writes_only=writes_only) if on else ""   # its proof took time
             if got["held"]:
                 got["left"] += rem
                 return "break"
             if on and h.act == "send" and i and time.monotonic() + ASK_S > until:
                 return "late"   # the next pass starts here, where it always goes out
-            result = act(q, s, k, op, h, used) if on else commit(q, s, op, dry=True)
+            snap = next((es for st, es in read if st is s), None)
+            result = act(q, s, k, op, h, used, writes_only=writes_only, entries=snap) if on else commit(q, s, op, dry=True)
             if op["act"] == END and result.startswith("held: "):
                 result = "held: " + say(result[len("held: "):])   # its second look's own words
             got["moves"].append(dict(where, act=op["act"], why=say(op["why"]), result=result))
@@ -1936,17 +2291,17 @@ def _walk_row(q: Any, s: Any, k: str, e: dict, i: int, rem: int, read: list, at:
     return "next"
 
 
-def _walk(q: Any, got: dict, seen: bool = False) -> None:
+def _walk(q: Any, got: dict, seen: bool = False, writes_only: bool = False) -> None:
     """The pass itself, GOT filled in: oldest first, from where the last one's time ran out. SEEN: a sweep's, switched on."""
     until, registry = time.monotonic() + PASS_BUDGET, q.common.read_registry()
     if registry[1]:
         got["held"] = "the scope registry does not read"   # no scope's fence can be judged
         return
-    if seen:
+    if seen and not writes_only:
         _seen(q)   # before any move: a start this pass makes asks for it
     say, on = scanner(q, registry), got["mode"] == "on"
     read, got["unread"] = snapshots(q, registry, say)
-    rows, start = chosen(q, read, got["unread"], say, registry, on=on), _resume(q)
+    rows, start = chosen(q, read, got["unread"], say, registry, on=on, writes_only=writes_only), _resume(q)
     first = next((i for i, r in enumerate(rows) if list(r[:3]) >= start), 0) if start else 0
     rows, late, used, cap = rows[first:] + rows[:first], None, [0], q.queue_limit(PER_PASS)
     at = q.common.scope_resolver(registry[0] or {})
@@ -1954,13 +2309,13 @@ def _walk(q: Any, got: dict, seen: bool = False) -> None:
         if time.monotonic() >= until and i:   # the first is always looked at, so no store read, however slow, stops them all
             late, got["unexamined"] = list(rows[i][:3]), len(rows) - i
             break
-        got["held"] = _changed(q, got["mode"])
+        got["held"] = _changed(q, got["mode"], writes_only=writes_only)
         if got["held"]:
             got["left"] += len(rows) - i
             break
         where = {"store": store_said(q, s, say, registry), "key": say(k)}
         try:
-            flow = _walk_row(q, s, k, e, i, len(rows) - i, read, at, until, say, where, got, used, cap)
+            flow = _walk_row(q, s, k, e, i, len(rows) - i, read, at, until, say, where, got, used, cap, writes_only=writes_only)
             if flow == "break":
                 break
             if flow == "late":
@@ -1973,18 +2328,18 @@ def _walk(q: Any, got: dict, seen: bool = False) -> None:
         _resume(q, late, save=True)
 
 
-def run(q: Any, hand: bool = False) -> dict:
+def run(q: Any, hand: bool = False, writes_only: bool = False) -> dict:
     """One pass on this host, the sweep's or a HAND's. `on` moves at most redrive-per-pass parks, of every store and act
     together, and cards the overdue ones besides; `dry` logs every proposal, moves none and cards none; `off`, or a hold,
-    looks at nothing."""
+    looks at nothing. WRITES_ONLY: narrow pass on a positively read writes-only host (S12)."""
     got: dict = {"mode": q.queue_limit(MODE), "held": "", "moves": [], "cards": [], "stay": 0, "left": 0, "unexamined": 0, "unread": []}
     if got["mode"] == "off":
         return dict(got, held="%s is off" % MODE)
     with _alone(q) as alone:
         got["held"] = "another pass of this host is running" if not alone else \
-            "an unattended session moves no park" if q.caller_unattended() else stands(q)
+            "an unattended session moves no park" if q.caller_unattended() else (_stands_writes(q) if writes_only else stands(q))
         if not got["held"]:
-            _walk(q, got, seen=got["mode"] == "on" and not hand)
+            _walk(q, got, seen=got["mode"] == "on" and not hand and not writes_only, writes_only=writes_only)
     q.event("redrive-pass", host=q.host_name(), mode=got["mode"], hand=hand, held=got["held"], moves=len(got["moves"]),
             cards=len(got["cards"]), **{f: got[f] for f in ("stay", "left", "unexamined")}, unread=len(got["unread"]))
     return got
@@ -2002,17 +2357,17 @@ def _said(got: dict) -> "list[str]":
     return out + ["PARTIAL — not read: %(what)s: %(why)s" % x for x in got["unread"]]
 
 
-def sweep(q: Any) -> bool:
+def sweep(q: Any, writes_only: bool = False) -> bool:
     """The sweep's call: whether a pass ran. Switched off none does, and nothing is read."""
     if q.queue_limit(MODE) == "off":
         return False
-    print("".join("redrive: %s\n" % x for x in _said(run(q))), end="")
+    print("".join("redrive: %s\n" % x for x in _said(run(q, writes_only=writes_only))), end="")
     return True
 
 
 def by_hand(q: Any, as_json: bool = False) -> int:
     """`lift --cleared`: the same pass, its result printed. 3 where it was held, 4 where a store or an entry did not read."""
-    got = run(q, hand=True)
+    got = run(q, hand=True, writes_only=_writes_only(q))
     if as_json:
         print(json.dumps(got, sort_keys=True))
     else:

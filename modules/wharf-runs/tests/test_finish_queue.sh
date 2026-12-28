@@ -122,7 +122,7 @@ cat > "$T/account-forced" <<'PY'
 import json, sys
 label = sys.argv[2] if len(sys.argv) > 2 else ""
 if sys.argv[1:2] != ["limits"] or label != "acct-here":
-    sys.exit(3)   # account refuses an unknown or disabled label with no JSON
+    sys.exit("account: no account %r in fixture" % label)   # as account refuses a login it does not know: these words, exit 1
 print(json.dumps([{"label": "acct-here", "provider": "claude", "enabled": True, "here": True, "login_off": None,
                    "logged_out": False}]))
 PY
