@@ -14,7 +14,7 @@ cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 
 export HOME="$T/h" REGATTA_CONFIG="$T/cfg" CLAUDE_CONFIG_DIR="$T/cc"
 unset REGATTA_HOME REGATTA_LEGACY SEXTANT_LABEL SEXTANT_LOG SEXTANT_WEEKLY SEXTANT_CWD SEXTANT_WEEKDAY SEXTANT_HOUR \
       SEXTANT_LAUNCH_DIR SEXTANT_LAUNCHCTL SEXTANT_CLAUDE SEXTANT_CAP SEXTANT_LOG_DIR SOUNDINGS_BY_HAND WEEKLY_RUN \
-      ATLAS_LAYER ATLAS_VAULT SPARKS_CONFIG CLAUDE_BULLETIN
+      ATLAS_LAYER ATLAS_VAULT SPARKS_CONFIG CLAUDE_BULLETIN NORTH_STAR
 fails=0
 has() { broke has "$@" && { fails=$((fails+1)); return; }; case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: missing [$2] in [$1]"; fails=$((fails+1));; esac; }
 mkdir -p "$HOME" "$(cfg_own atlas)" "$CLAUDE_CONFIG_DIR" "$T/layer" "$T/vault"
@@ -37,6 +37,36 @@ mkdir -p "$(cfg_own regatta)"; echo Sam > "$(cfg_own regatta/owner)"
 check "$(wh owner)" "Sam" "  the core's key when set"; rm "$(cfg_own regatta/owner)"
 check "$(wh ideas)" "MISSING" "no Sparks config: the ideas pool is MISSING"
 python3 "$SR" where >/dev/null; check $? 0 "  exit 0: the layer and the vault are found"
+check "$(NORTH_STAR="$T/no-star.json" wh north-star)" MISSING "north-star: MISSING without a file, and still exit 0"
+printf '{}\n' >"$T/star.json"; check "$(NORTH_STAR="$T/star.json" wh north-star)" "$T/star.json" "  its path once there, NORTH_STAR over the config dir's"
+check "$(cd "$T" && NORTH_STAR=star.json wh north-star)" "$T/star.json" "  a relative one is printed whole: the pass reads it from a worktree"
+mkdir -p "$(cfg_own sextant)"; printf '{}\n' >"$(cfg_own sextant/north-star.json)"
+check "$(env -u NORTH_STAR python3 "$SR" where | sed -n "s/^north-star //p")" "$REGATTA_CONFIG/sextant/north-star.json" "  else the config dir's"
+rm -f "$(cfg_own sextant/north-star.json)"
+mkdir "$T/drv"; printf '{}\n' >"$T/drv/ns.json"; ln -s "$T/drv/ns.json" "$T/drv-link.json"
+dr() { NORTH_STAR="${2:-$T/drv-link.json}" REGATTA_DRIVE_ROOTS="$T/drv" REGATTA_CLAUDE_HOST="$1" wh north-star; }
+check "$(dr 0)" MISSING "  a link into a cloud drive this process may not open: MISSING, never a wait"
+check "$(dr 1)" "$T/drv-link.json" "  and its path where it may"
+ln -s "$T/drv" "$T/drv-dir"
+check "$(dr 0 "$T/drv-dir/ns.json")" "MISSING" "  the same where a folder above it is the link"
+check "$(dr 1 "$T/drv-dir/ns.json")" "$T/drv-dir/ns.json" "  and its path where it may"
+ln -s drv-dir/ns.json "$T/drv-two.json"
+check "$(dr 0 "$T/drv-two.json")" "MISSING" "  the same where the link goes through a linked folder"
+check "$(dr 1 "$T/drv-two.json")" "$T/drv-two.json" "  and its path where it may"
+mkdir -p "$T/near/deep"; printf '{}\n' >"$T/near/ns.json"; ln -s "$T/near/deep" "$T/near-link"
+check "$(dr 0 "$T/near-link/../ns.json")" "$(cd "$T/near" && pwd -P)/ns.json" "  a link outside every drive reads, a .. after it printed as the file it names"
+mkdir -p "$T/lib/drv"; printf '{}\n' >"$T/lib/drv/ns.json"; ln -s "$T/lib" "$T/mylib"; ln -s mylib/drv/ns.json "$T/above.json"
+up() { NORTH_STAR="$2" REGATTA_DRIVE_ROOTS="$T/lib/drv" REGATTA_CLAUDE_HOST="$1" wh north-star; }
+for f in above.json mylib/drv/ns.json lib/drv/ns.json; do check "$(up 0 "$T/$f")" MISSING "  $f, into the drive from above its root: MISSING"; done
+check "$(up 1 "$T/above.json")" "$T/above.json" "  and its path where it may"
+mkdir "$T/gone"; check "$(cd "$T/gone" && rmdir "$T/gone" && NORTH_STAR="$T/star.json" wh north-star)" "$T/star.json" "  a whole path reads from a folder that is gone"
+ln -s loop.json "$T/loop.json"; check "$(dr 0 "$T/loop.json")" "MISSING" "  a link to itself: MISSING, never a wait"
+check "$(NORTH_STAR='~qx-no-such-user/ns.json' wh north-star)" MISSING "  an unknown ~user: MISSING, never a crash"
+if [ "$(id -u)" = 0 ]; then echo "  skip a folder it may not search (root searches any)"; else
+mkdir "$T/shut"; printf '{}\n' >"$T/shut/ns.json"; chmod 000 "$T/shut"
+out=$(NORTH_STAR="$T/shut/ns.json" python3 "$SR" where 2>&1); rc=$?; chmod 755 "$T/shut"
+check $rc 0 "  a folder it may not search: exit 0"; has "$out" "north-star MISSING" "  and MISSING"
+chmod 000 "$T/shut/ns.json"; check "$(NORTH_STAR="$T/shut/ns.json" wh north-star)" MISSING "  a file that does not open: MISSING"; fi
 out=$(python3 "$NP/modules/sextant/libexec/sextant-run" where 2>&1); check $? 3 "atlas absent: exit 3 (a refusal, never 1: a crash's code)"
 check "$(printf '%s\n' "$out" | sed -n 's/^layer //p') $(printf '%s\n' "$out" | grep -c Traceback)" "MISSING 0" "  the layer MISSING, said in its line, no stack trace"
 check "$(printf '%s\n' "$out" | sed -n 's/^reports //p')" "MISSING" "  plumb absent too: the usage reports MISSING"

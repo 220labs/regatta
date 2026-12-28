@@ -174,6 +174,11 @@ python3 "$D/bin/sextant" portfolio --help | grep -q 'candidates'; ok $? "sextant
 SX="$D/skills/sextant/SKILL.md"
 head -3 "$SX" | grep -q '^name: sextant$' && grep -q '^disable-model-invocation: true$' "$SX"; ok $? "skills/sextant: named, and never invoked by the model"
 grep -q 'libexec/sextant-run where' "$SX"; ok $? "  its paths come from sextant-run where"
+t6=$(awk '/^6\. /{t=1} /^7\. /{t=0} t' "$SX")
+case "$t6" in "6. **The North Star's goals**"*'`<north-star>`'*) r=0;; *) r=1;; esac; ok "$r" "  step 1's item 6: the North Star's goals, read from its file"
+case "$t6" in *'by its `id` only where that is `g` and a number'*) r=0;; *) r=1;; esac; ok "$r" "  and an id in the owner's own words stays out of the layer"
+case "$t6" in *'subject is itself personal'*'out of the layer: '*'DESIGN.md'*'`<ideas>/goals.md`'*) r=0;; *) r=1;; esac; ok "$r" "  and so does what it finds on a personal goal"
+r=1; if ! grep -qiE 'side[ -]income' "$SX"; then r=0; fi; ok "$r" "  and no side income, in the description either"
 grep -q '^8\. \*\*Models, prices, published evals\*\*' "$SX"; ok $? "  step 1's item 8: models, prices, evals (self-tuning S5)"
 # its example tag line is what plumb's trim reads as intake (trimlib.sextant_lines), where plumb is installed
 TL="$D/../plumb/lib/trimlib.py"

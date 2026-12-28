@@ -140,6 +140,21 @@ console.log(JSON.stringify(d.items.filter(i => html.includes('data-bl-key="' + i
                 out = b.public(dict(doc, items=[bad]), fence)["items"][0]
                 self.assertNotEqual(out["key"], key)
 
+        def test_public_keeps_a_ventures_words_old_and_new_past_a_scope_word(self):
+            proposer, _ = ideas.libraries(self.core)
+            self.reg["scopes"] = {"names": dict(repos=["sealed-repo"], confidential=True)}
+            fence = b.Fence(self.c)
+            for does, whole in ((proposer.WAYS["venture"][1], True), (proposer.WAS["venture"], True),
+                                ("Somebody's own names", False)):
+                p = proposer.check_proposal(dict(kind="venture", home=None, size=None, held=[]), "", self.reg["repos"])
+                way = next(w for w in p["ways"] if w["id"] == "venture")
+                way["does"] = does
+                scrubbed = fence.scrub(copy.deepcopy(p))
+                self.assertNotIn("names", json.dumps([w["does"] for w in scrubbed["ways"]]), "the scope word is scrubbed first")
+                ideas.public_proposal(p, scrubbed, proposer)
+                out = next(w for w in scrubbed["ways"] if w["id"] == "venture")["does"]
+                self.assertEqual(out == does, whole, out)
+
         def test_waiting_over_limit_and_untrusted_road(self):
             stamp = dict(when="reset", strength="clause", mode="typed", road="board")
             i = self.read([self.row(start=stamp)]).items[0]

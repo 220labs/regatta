@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A venture note filed under the card's earlier words keeps them whole on the board when a private name equals one of
+  their words, as the present words do (`backlog_ideas.public_proposal`; issue [old-venture-words]).
 - idea-entry S10 (2026-12-27): the VS Code extension's `regatta.idea` ("New Idea…", in the palette and on the Board view)
   asks for an idea in a text box and files it through `regatta helm idea --editor-act`, one JSON act on stdin. An act from a
   focused local window, handed over within two minutes by no unattended caller and no agent's shell, leaves a proof record

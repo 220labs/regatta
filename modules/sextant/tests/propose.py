@@ -145,6 +145,24 @@ class ProposeTests(unittest.TestCase):
             self.assertEqual(self.propose(answer=self.answer(kind=kind, size=None))["pick"], pick)
         self.assertEqual(self.propose(answer=self.answer(home=None))["pick"], "design")
 
+    def test_venture_words_assume_no_buyer(self):
+        line = self.lib.PROMPT.split("venture = ", 1)[1].split(";", 1)[0]
+        self.assertEqual(line, "something new that others would use or pay for")
+        card = " ".join(self.lib.WAYS["venture"])
+        self.assertIn("Who is better off, what keeps it going", card)
+        for word in ("pays", "business"):
+            self.assertNotIn(word, (card + " " + line).lower())
+
+    def test_a_venture_filed_under_the_earlier_words_still_reads(self):
+        now = self.lib.check_proposal(self.answer(kind="venture", size=None), "", self.repos)
+        old = json.loads(json.dumps(now))
+        old["ways"][0]["does"] = "Pain, who pays, alternatives, three names and a verdict"
+        self.assertEqual(self.lib.read_proposal(json.dumps(old), "A shared tool library.", self.repos), old)
+        for way, words in ((0, "Buy it now"), (1, old["ways"][0]["does"]), (1, None)):
+            forged = json.loads(json.dumps(old))
+            forged["ways"][way]["does"] = words
+            self.assertIsNone(self.lib.read_proposal(json.dumps(forged), "A shared tool library.", self.repos))
+
     def test_new_keel_rule_cannot_hide_behind_an_existing_match(self):
         keel = self.lib.peer("keel")
         actual = keel.held_class

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sextant's North Star: the deployment's goals, caps, ceilings and non-goals, one private file.
+"""Sextant's North Star: the deployment's purpose, goals, caps, ceilings and non-goals, one private file.
 
     sextant north-star init [--goals FILE] [--ventures DIR] [--force]   write the file from what is decided
     sextant north-star show [--json]                                    the file, ceilings in both columns
@@ -27,6 +27,9 @@ docs/self-improvement-portfolio-2026-10-30.md "The barrier and the North Star"):
     `ventures` as the gates the owner set);
   - everything else (allowances, the confidential reservation, error budgets per live scope,
     authority references, constraints, non-goals) as empty lists or null: the owner's to fill.
+`purpose` is optional text, the owner's own words for what the goals are for: `init` never writes it, `show` prints
+it first, and `check` asks for none (one that is no text breaks the shape). A goal is any kind of goal: nothing
+here reads whether it is about money.
 `init` refuses to overwrite a file that exists; `--force` replaces it, keeping the old one beside it as
 `north-star.json.prev` (an older `.prev` moves to the first free `.prev.1`, `.prev.2` …, so a retry never loses it).
 
@@ -72,7 +75,7 @@ CEILINGS = (  # provider, USD, the owner's unit, the key cost-ratio.json names i
     ("codex", 150, "list", "codex"),
     ("gemini", 350, "list", "agy-gemini"),
 )
-TOP = {"version", "goals", "constraints", "non_goals", "commitments", "ventures", "allowances", "ceilings",
+TOP = {"version", "purpose", "goals", "constraints", "non_goals", "commitments", "ventures", "allowances", "ceilings",
        "caps", "meta", "framework_share", "confidential_reservation", "error_budgets",
        "authority_references", "provenance"}
 GOAL_KEYS = ("id", "outcome", "measure", "horizon", "priority")
@@ -205,6 +208,8 @@ def problems(doc):
         err.append(f"version: expected {VERSION}, got {doc.get('version')!r}")
     for k in sorted(set(doc) - TOP):
         warn.append(f"{k}: not a key this verb knows")
+    if not isinstance(doc.get("purpose"), (str, type(None))):
+        err.append("purpose: not text")
     goals = doc.get("goals", [])
     if not isinstance(goals, list):
         err.append("goals: not a list")
@@ -509,7 +514,9 @@ def cmd_show(a):
             return EXIT_BAD
         return EXIT_OK
     prov = doc.get("provenance", {}) if isinstance(doc.get("provenance"), dict) else {}
-    out = [f"North Star {st['revision']} — {path()}",
+    purpose = doc.get("purpose")
+    out = [f"purpose: {' '.join(purpose.split())}"] if isinstance(purpose, str) and purpose.strip() else []
+    out += [f"North Star {st['revision']} — {path()}",
            f"strategic allocation: {'permitted' if st['strategic'] else 'blocked'} ({st['why']}); maintenance: permitted"]
     goals = doc.get("goals", []) if isinstance(doc.get("goals"), list) else []
     out.append(f"goals ({len(goals)}):")
@@ -619,7 +626,7 @@ def cmd_portfolio(a):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="sextant", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd")
-    ns = sub.add_parser("north-star", help="the deployment's goals, caps and ceilings").add_subparsers(dest="verb")
+    ns = sub.add_parser("north-star", help="the deployment's purpose, goals, caps and ceilings").add_subparsers(dest="verb")
     i = ns.add_parser("init", help="write the file from what the owner decided")
     i.add_argument("--goals", metavar="FILE", help="a Markdown file; the bullets under its Goals heading become goals")
     i.add_argument("--ventures", metavar="DIR", help="a folder of venture files; each one's status and gates are copied")

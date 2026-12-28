@@ -153,6 +153,9 @@ def public_proposal(original, scrubbed, proposer):
         for field, expected in zip(("label", "does", "road"), template):
             if before.get(field) == expected:
                 after[field] = expected
+        was = getattr(proposer, "WAS", {}).get(ident)  # a note filed under a way's earlier words keeps them
+        if was and before.get("does") == was:
+            after["does"] = was
         owner = before.get("owner_steps")
         if isinstance(owner, list) and all(isinstance(v, str) and v in proposer.HELD for v in owner):
             after["owner_steps"] = owner[:]

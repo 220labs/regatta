@@ -22,6 +22,12 @@
   document says it, as that number or in those very words (`250 m of cable`), or holds the two side by side in one row
   of a table. A line of text that closes its paragraph to place an image or a drawing is refused at build. The admiral
   and every other slide build byte for byte as before.
+- Every kind of goal counts alike. The North Star takes an optional `purpose` text, which `sextant north-star show`
+  prints first and `check` never asks for; a file without one keeps its revision. The sounder judges a venture by
+  the gates the owner's ventures README names, and its "Money flow" section is now "What keeps it going: who gives
+  what". The venture card and the idea classifier no longer assume a buyer. `/sextant`'s topic 6 follows the North
+  Star's goals in place of side income, from the file `sextant-run where` now names (`north-star`); what it
+  finds on a personal goal stays in the ideas pool (`goals.md`), a count in the entry.
 - pitch-visuals-redo S5: a slide of the sent deck may take a `key` (its point, 14 words at most, in a tinted callout)
   and one `visual` of kind `image` (`url`, `alt`, optional `caption` and `wide`), beside the text, full width, or as a
   cover's art, at the height the slide leaves it. The new rule `commodore.image` holds an image to https on

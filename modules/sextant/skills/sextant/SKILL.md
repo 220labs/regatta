@@ -1,6 +1,6 @@
 ---
 name: sextant
-description: The weekly feedback loop — research what changed in the world (Claude Code releases, agentic knowledge and memory practice, personal productivity, side income), review the layer's design and implementation against it, implement the small improvements, log the rest with verdicts. Run once a week; reads the previous entry first so findings compound instead of repeating.
+description: The weekly feedback loop — research what changed in the world (Claude Code releases, agentic knowledge and memory practice, personal productivity, the North Star's goals), review the layer's design and implementation against it, implement the small improvements, log the rest with verdicts. Run once a week; reads the previous entry first so findings compound instead of repeating.
 disable-model-invocation: true
 model: fable
 effort: high
@@ -18,8 +18,8 @@ linked in by hand still reaches its module):
 ```
 
 It prints one `<name> <value>` line each; every `<module>`, `<regatta>`, `<layer>`,
-`<layer-name>`, `<vault>`, `<vault-name>`, `<ideas>`, `<reports>`, `<projects>` and `<owner>` below is that
-value. `<layer>` and `<vault>` are atlas's two knowledge repos — the layer every session loads
+`<layer-name>`, `<vault>`, `<vault-name>`, `<ideas>`, `<north-star>`, `<reports>`, `<projects>` and `<owner>`
+below is that value. `<layer>` and `<vault>` are atlas's two knowledge repos — the layer every session loads
 (rules, lessons, skills, docs, `DESIGN.md`, this pass's entries in `sextant/`) and the vault of
 records written in place (`log.md`, the ideas) — and `<layer-name>`, `<vault-name>` the names
 `knowledge-commit` takes. `<ideas>` is Sparks' ideas pool, where the proposals and the sounding queue
@@ -75,7 +75,20 @@ new and say so in one line, so the reader knows they were checked.
    crossed a revisit trigger in the layer's DESIGN.md?
 5. **Personal productivity with agents**: cadences, review practices, measurement — only what a
    practitioner reports, not listicles.
-6. **Side income**: validation practice, and traction in the niches the layer's DESIGN.md names.
+6. **The North Star's goals**: read `<north-star>`, its `purpose` when it has one, then its `goals`; never
+   write it. For each goal, of whatever kind, what moved outside that bears on its outcome or its
+   measure: practice, evidence, a tool; where a goal rests on a niche the layer's DESIGN.md names,
+   traction there. The file is private: search the subject, and in the entry, `log.md`,
+   a commit message and DESIGN.md name a goal by its `id` only where that is `g` and a number, else as `goal`
+   and its place in the list (an `id` is free text too); its own words, the purpose's or a name in it go
+   into neither a search nor the layer. A goal whose subject is itself personal (health, family, a job
+   change, money at home) keeps its findings out of the layer: no link, verdict or word of one in the
+   entry, `log.md`, DESIGN.md, the `-changes` worktree or a commit message. They go to `<ideas>/goals.md`
+   (no front matter, so no reader takes it for a note): read it first, add only what it lacks, dated, with
+   step 2's verdict beside each, and commit it as step 2b's files are, on its own when 2b has none to
+   commit. The entry gets one line, the goal named as above: `<name>: <count> findings` or
+   `<name>: nothing new`; `<ideas>` MISSING, the count alone. `<north-star>` MISSING, or no goals: say so
+   in one line.
 7. **Free slot**: one thing the checklist would never find. Say why it matters or drop it.
 8. **Models, prices, published evals**: a new Claude model or effort level, a price change (the
    pricing page), a published eval or method that bears on a pin plumb's `trim` judges — a job in the

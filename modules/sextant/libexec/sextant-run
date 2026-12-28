@@ -2,8 +2,8 @@
 """sextant-run — where /sextant's things are, and the module's own weekly runner. Stdlib, Python 3.9.
 
     sextant-run where               one `<name> <value>` line each — module, regatta, layer, layer-name,
-                                    vault, vault-name, ideas, logs, reports, projects, owner: the
-                                    placeholders /sextant uses. Exit 3 when the layer or the vault is
+                                    vault, vault-name, ideas, north-star, logs, reports, projects, owner:
+                                    the placeholders /sextant uses. Exit 3 when the layer or the vault is
                                     MISSING; any other non-zero is a crash, "could not tell".
     sextant-run run <cwd> [--dry-run]
                                     /sextant unattended in <cwd>, without aurora (the design's G29): what
@@ -17,7 +17,8 @@ Kept off PATH (libexec, the design's C1): the skill runs it from its own base di
 **where.** The layer and the vault are atlas's two knowledge repos, read through atlas's own reader
 (its `lib/atlaslib.py`, found as `regatta has atlas` finds the module), never a copy of its rules:
 atlas absent, both are MISSING. `ideas` is Sparks' pool (its `pool_dirs()`), the folder the sounding
-queue and the proposals live in. `logs` is the core's log dir, `reports` plumb's
+queue and the proposals live in. `north-star` is `sextant north-star`'s file; MISSING when there is none, it does not
+open, or it is in or links into a cloud drive this process has no grant for. `logs` is the core's log dir, `reports` plumb's
 daily usage reports (its `local_reports`, read through usage-report's own config reader; MISSING
 when plumb is absent), `projects` and `owner` the core's keys (the owner defaults to "the owner").
 
@@ -35,7 +36,8 @@ same entry conflict on push, and a host added later must not run it by default. 
 absent, the log line alone says it.
 
 Environment: SEXTANT_CLAUDE stands in for claude (a bash line; it sees SEXTANT_ALLOWED and
-SEXTANT_DENIED, one rule per line — the tests); SEXTANT_LOG_DIR over the core's log dir; SEXTANT_CAP.
+SEXTANT_DENIED, one rule per line — the tests); SEXTANT_LOG_DIR over the core's log dir; SEXTANT_CAP;
+NORTH_STAR over the config dir's North Star file.
 """
 import datetime
 import os
@@ -104,13 +106,48 @@ def post(why, text, cwd):
         pass
 
 
+def into_drive(path):
+    """True when an absolute path leads into a cloud drive (the core's drive_backed() names the roots). Its parts, and
+    each link's target in the link's place, are walked one by one, and the walk ends at a drive's root: nothing in the
+    drive is looked at. A chain of 40 links counts as one."""
+    roots = [os.path.expanduser(r) for r in (os.environ.get("REGATTA_DRIVE_ROOTS") or "~/Library/CloudStorage").split(":") if r]
+    roots = {f(r) for r in roots for f in (os.path.abspath, os.path.realpath)}
+    at, todo, hops = Path(path.anchor), list(path.parts[1:]), 40
+    while todo:
+        part = todo.pop(0)
+        at = at.parent if part == ".." else at / part
+        if str(at) in roots or not hops:
+            return True
+        if at.is_symlink():
+            hops -= 1
+            to = at.parent / os.readlink(at)
+            at, todo = Path(to.anchor), [*to.parts[1:], *todo]
+    return False
+
+
+def north_star():
+    """The North Star's file, which the pass reads itself (no allow rule names the verb, whose `init` writes); None
+    when it does not open. The path is `sextant north-star`'s own: $NORTH_STAR, else the config dir's."""
+    try:
+        p = Path(os.environ.get("NORTH_STAR") or common.CONFIG / "sextant" / "north-star.json").expanduser()
+        full = p if p.is_absolute() else Path.cwd() / p  # whole: the pass reads it from a worktree
+        # an ungranted process blocks on a file in a cloud drive, and `where` would print nothing at all
+        if (into_drive(full) and not common.claude_host()) or not full.is_file():
+            return None
+        open(full, "rb").close()
+        return Path(os.path.realpath(full)) if ".." in full.parts else full  # the Read tool folds a `..` as text
+    except (OSError, RuntimeError, ValueError):  # a folder it may not search, an unknown ~user
+        return None
+
+
 def where():
     a = atlas()
     rows = [("module", MOD), ("regatta", REG)]
     for role in ("layer", "vault"):
         k, p = (a.key(role), a.repo(role)) if a else (None, None)
         rows += [(role, p or "MISSING"), (role + "-name", k[0] if k else role)]
-    rows += [("ideas", ideas() or "MISSING"), ("logs", Path(os.environ.get("SEXTANT_LOG_DIR") or common.LOG_DIR)),
+    rows += [("ideas", ideas() or "MISSING"), ("north-star", north_star() or "MISSING"),
+             ("logs", Path(os.environ.get("SEXTANT_LOG_DIR") or common.LOG_DIR)),
              ("reports", reports() or "MISSING"), ("projects", common.PROJECTS), ("owner", common.config_line("regatta/owner") or "the owner")]
     return rows
 

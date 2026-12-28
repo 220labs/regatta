@@ -109,8 +109,9 @@ if [ -f "$S" ]; then
   check "$(grep -h '^tools:' "$A/architect.md" "$S" | sort -u | wc -l | tr -d ' ')" "1" "  …with the architects' tools"
   head_=$(awk '/^<!-- shared:/{exit} {print}' "$S" | tr '\n' ' ' | tr -s ' ')
   check "$(echo "$head_" | grep -c 'Scope: an idea outside any repo\*\* — a venture, a film or content pitch, a marketing project')" "1" "its scope: an idea outside any repo"
-  check "$(echo "$head_" | grep -c 'four gates — \*\*pain, wallet, channel, build\*\*')" "1" "  …held to the ventures README's four gates"
-  check "$(echo "$head_" | grep -c '## Money flow — .*## Smallest test — ')" "1" "  …with the two components every sounding has"
+  check "$(echo "$head_" | grep -c 'the gates its README names')" "1" "  …held to the gates the ventures README names"
+  check "$(echo "$head_" | grep -ciE 'money flow|four gates|wallet')" "0" "  …and none of its own that assume a buyer"
+  check "$(echo "$head_" | grep -c '## What keeps it going — who gives what.*## Smallest test — ')" "1" "  …with the two components every sounding has"
   check "$(echo "$head_" | grep -c "The Landscape's partner place leads")" "1" "  …and the partners first in its Landscape"
   check "$(echo "$head_" | grep -c 'it stays on its seeded `claude/\*` branch\|It stays on its seeded `claude/\*` branch')" "1" "  …and its doc on its own branch until answered"
   check "$(awk '/^<!-- shared:/{exit} {print}' "$S" | grep -c '/Users/')" "0" "its head names no absolute home path (the body's are the scrub's)"
