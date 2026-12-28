@@ -1,4 +1,4 @@
-"""Audited workflow, setup and shard profiles for the CI comparison (park-wakes-redo S45, S46).
+"""Audited workflow, setup and shard profiles for the CI comparison (park-wakes-redo S45, S46, S47).
 
 Verifies GitHub Actions `check-linux.yml` (PR `suite (<id>)`) and `check.yml` (scheduled `nightly-linux (<id>)`)
 against a frozen table of audited Git blobs by path, file mode and SHA-256: no YAML or shell interpreter, no execution
@@ -29,7 +29,12 @@ a path is left out only where the review names it as unread and says why. A chan
 Every other id is Unknown whatever its exit: `regatta` runs wharf's `quality`, which reads LINUX_TOOLS, and a command
 inside a file guard (keel's, helm's) passes empty where its guard is absent. A guard is no command an audit can hold.
 
-Production entry points (`verify_pr`, `verify_main`, `verify_pair`, `shard_at`, `verify_shard`) are bound directly to
+One commit's run speaks for another only where nothing the shard could read differs between them (`same_inputs`, S47). Both
+commits need a review that holds, and the whole trees are compared, not the inputs alone: only the text of a path the
+reviews name as unread may differ. A pull request is held to its one merge base with main as well (`fork_of`). Both read Git objects
+alone, never the checkout they are asked from.
+
+Production entry points (`verify_pr`, `verify_main`, `verify_pair`, `shard_at`, `verify_shard`, `same_inputs`, `fork_of`) are bound directly to
 immutable `PRODUCTION` and never allow callers or fixtures to extend production trust.
 """
 from __future__ import annotations
@@ -293,6 +298,28 @@ class ShardRecord:
     reasons: Mapping[str, str]   # each difference of this pair, and why it is immaterial
 
 
+@dataclass(frozen=True)
+class InputsRecord:
+    """One reviewed shard at two commits whose trees differ in nothing it could read. It says nothing of their order."""
+
+    matrix_id: str
+    revs: tuple[str, str]
+    audits: tuple[ShardAudit, ...]   # the review taken at each
+    unread: tuple[str, ...]          # the paths whose text does differ
+
+
+@dataclass(frozen=True)
+class ForkRecord:
+    """One shard, the same by its reviews at a pull request's head, at a commit of main and at their one merge base. What the
+    shard reads may still differ between the three: `same_inputs` of two of them says whether it does."""
+
+    matrix_id: str
+    head: str
+    base: str
+    main: str
+    audits: tuple[ShardAudit, ...]   # in that order
+
+
 def _env_diffs(pr: SideRecord, main: SideRecord) -> dict[str, tuple[str | None, str | None]]:
     keys = sorted(set(pr.exports) | set(main.exports))
     return {k: (pr.exports.get(k), main.exports.get(k)) for k in keys if pr.exports.get(k) != main.exports.get(k)}
@@ -469,7 +496,10 @@ class GitRepo:
         return tuple(toks[1:])
 
     def merge_bases(self, a: str, b: str) -> tuple[str, ...]:
+        """Every merge base of the two. A shallow clone lacks history without saying which, so it gives no answer."""
         a_sha, b_sha = self._require_commit(a, "base"), self._require_commit(b, "head")
+        if self._ascii("rev-parse", "--is-shallow-repository") != "false":
+            raise Unknown("a shallow clone cannot show the merge base")
         raw = self._git("merge-base", "--all", a_sha, b_sha, none_on=1)
         if raw is None:
             raise Unknown("commits have no merge base")
@@ -744,13 +774,21 @@ class ProfileTable:
 
     def shard_at(self, reader: object, rev: str, matrix_id: str) -> ShardAudit:
         """The review that holds for `matrix_id` at `rev`: its `command` and `members` are what `ci_log.read_suite` expects."""
+        r = _reader(reader)
+        return self._set_up(r, rev, self._held(r, rev, matrix_id))
+
+    def _held(self, r: GitRepo, rev: str, matrix_id: str) -> list[ShardAudit]:
+        """Every review of `matrix_id` whose inputs are `rev`'s own."""
         audits = [a for a in self._shards if a.id == matrix_id]
         if not audits:
             raise Unknown("matrix id has no reviewed shard")
-        r = _reader(reader)
         held = [a for a in audits if r.inputs_sha256(rev, a.inputs, a.unread) == a.sha256]
         if not held:
             raise Unknown("shard inputs are not audited")
+        return held
+
+    def _set_up(self, r: GitRepo, rev: str, held: list[ShardAudit]) -> ShardAudit:
+        """The first of `held` whose setup is `rev`'s own too."""
         for audit in held[:-1]:   # one set of inputs may be reviewed under two setups
             with contextlib.suppress(Unknown):
                 self._verify_setup(r, rev, audit.group)
@@ -789,6 +827,43 @@ class ProfileTable:
                 raise Unknown("a difference between the workflows has no reviewed reason")
             reasons[name] = main_audit.reasons[name]
         return ShardRecord(pair, pr_audit, main_audit, MappingProxyType(reasons))
+
+    def _one_shard(self, r: GitRepo, matrix_id: str, *revs: str) -> tuple[tuple[ShardAudit, ...], list[ShardAudit]]:
+        """The review taken at each of `revs`, then every one that holds at any of them: all must name one shard definition."""
+        held = [self._held(r, rev, matrix_id) for rev in revs]
+        taken, every = tuple(self._set_up(r, rev, h) for rev, h in zip(revs, held)), [a for h in held for a in h]
+        if len({a.group for a in taken}) != 1 or len({(a.command, a.members) for a in every}) != 1:
+            raise Unknown("the commits do not hold one shard definition")
+        return taken, every
+
+    def same_inputs(self, reader: object, a: str, b: str, matrix_id: str) -> InputsRecord:
+        """Prove that `matrix_id` reads the same at two commits, in either order: a run at one then speaks for the other.
+
+        Every path of both trees must match in name, mode and content. The one exception is the text of a path that every review
+        holding at either commit names as unread, and that is no part of the setup: a document outside a review's `inputs` is
+        compared until the review names it. A link or a submodule anywhere is refused, even the same one on both sides: it
+        can lead to a path that did change."""
+        r = _reader(reader)
+        taken, every = self._one_shard(r, matrix_id, a, b)
+        was, now = r.tree(a), r.tree(b)
+        if any(mode not in VALID_MODES for tree in (was, now) for mode, _oid in tree.values()):
+            raise Unknown("a link or a submodule stands in one of the trees")
+        if {p: mode for p, (mode, _oid) in was.items()} != {p: mode for p, (mode, _oid) in now.items()}:
+            raise Unknown("the commits track different paths or modes")
+        moved = tuple(sorted(p for p in was if was[p] != now[p]))
+        spared = [_any_of(audit.unread) for audit in every]
+        if any(p in SETUP_PATHS or not all(rx.match(p) for rx in spared) for p in moved):
+            raise Unknown("a path the shard could read differs between the commits")
+        return InputsRecord(matrix_id, (a, b), taken, moved)
+
+    def fork_of(self, reader: object, head: str, main: str, matrix_id: str) -> ForkRecord:
+        """Bind a pull request's `head` to the one commit it left `main` at, with the same shard reviewed at all three. None or
+        several merge bases is Unknown: no one commit then says what the branch changed."""
+        r = _reader(reader)
+        bases = r.merge_bases(main, head)
+        if len(bases) != 1:
+            raise Unknown("the pull request has no single merge base")
+        return ForkRecord(matrix_id, head, bases[0], main, self._one_shard(r, matrix_id, head, bases[0], main)[0])
 
 
 # --- Audited production table (real check-linux.yml + check.yml + setup chain, audited 2026-12-26) --------------------
@@ -887,3 +962,5 @@ verify_main = PRODUCTION.verify_main
 verify_pair = PRODUCTION.verify_pair
 shard_at = PRODUCTION.shard_at
 verify_shard = PRODUCTION.verify_shard
+same_inputs = PRODUCTION.same_inputs
+fork_of = PRODUCTION.fork_of

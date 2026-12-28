@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""park-wakes-redo S45 and S46: audited workflow, setup and shard profiles (bin/ci_profile.py).
+"""park-wakes-redo S45 to S47: audited workflow, setup and shard profiles (bin/ci_profile.py).
 
 Runs in-repo (replaying real check-linux.yml and check.yml plus mutations) and standalone with no private paths
 present (exercising the exact same ProfileTable decision on synthetic public fixture blobs).
@@ -1078,6 +1078,209 @@ class ShardTests(unittest.TestCase):
         table = self.table(g)
         with patch.object(check_compare, "files_of", side_effect=AssertionError("shell syntax handed to files_of")):
             self.assertTrue(table.verify_shard(g["repo"], self.pair(table, g), *self.suites(table, g)))
+
+
+class AcrossCommitsTests(unittest.TestCase):
+    """S47: when one commit's run speaks for another, and what a pull request's merge base must be."""
+
+    HELM_LOG, NOTE = "modules/helm/CHANGELOG.md", "docs/index.md"
+    READ, PATHS = "^a path the shard could read differs between the commits$", "^the commits track different paths or modes$"
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.t = Path(tmp.name)
+        self.g = seed_repo(self.t / "g", {**PUBLIC_BLOBS, **SHARD_BLOBS})
+        self.repo, self.cfg, self.fork = Path(self.g["repo"]), Path(self.g["cfg"]), self.g["fork"]
+
+    def git(self, *args: str, inp: bytes | None = None) -> str:
+        return _git(self.repo, self.cfg, *args, inp=inp)
+
+    def commit(self, parent: str, edits: dict[str, tuple[str, bytes] | None], *more: str) -> str:
+        """A child of `parent` with `edits` made (None deletes; a mode of 120000 or 160000 stands for a link or a submodule).
+        It is built in an index of its own: the checkout stays where the seed left it."""
+        index = {"GIT_INDEX_FILE": str(self.t / "index")}
+        env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, **index, "GIT_CONFIG_GLOBAL": str(self.cfg)}
+
+        def run(*args: str) -> str:
+            return subprocess.run(["git", "-C", str(self.repo), *args], env=env, check=True, capture_output=True, text=True,
+                                  stdin=subprocess.DEVNULL).stdout.strip()
+        run("read-tree", parent)
+        for path, blob in edits.items():
+            if blob is None:
+                run("update-index", "--force-remove", path)
+                continue
+            oid = blob[1].decode() if blob[0] == "160000" else self.git("hash-object", "-w", "--stdin", inp=blob[1])
+            run("update-index", "--add", "--cacheinfo", "%s,%s,%s" % (blob[0], oid, path))
+        return self.git("commit-tree", run("write-tree"), "-p", parent, *more, "-m", "fixture: child")
+
+    def review(self, rev: str, shard: str = JOBS, unread: dict[str, str] | None = None, **changes: object) -> cp.ShardAudit:
+        """A review of `shard` made at `rev`, with more paths named as unread."""
+        audit = fixture_shard(str(self.repo), rev, shard)
+        skip = {**audit.unread, **(unread or {})}
+        return replace(audit, unread=skip, sha256=cp.GitRepo(self.repo).inputs_sha256(rev, audit.inputs, skip), **changes)
+
+    def table(self, *reviews: cp.ShardAudit, setups: tuple[cp.SetupAudit, ...] = ()) -> cp.ProfileTable:
+        pr_wf, main_wf, setup = _fixture_parts()
+        return cp.ProfileTable((pr_wf, main_wf), (setup, *setups), tuple({(a.id, a.sha256): a for a in reviews}.values()))
+
+    def refused(self, table: cp.ProfileTable, a: str, b: str, why: str, shard: str = JOBS) -> None:
+        for one, two in ((a, b), (b, a)):
+            with self.assertRaisesRegex(cp.Unknown, why):
+                table.same_inputs(self.repo, one, two, shard)
+
+    def test_a_run_speaks_across_an_edit_its_review_names_as_unread(self) -> None:
+        text = ("100644", b"# more\n")
+        newer = self.commit(self.fork, {self.HELM_LOG: text, MAIN_RED: text})
+        table = self.table(self.review(self.fork))
+        for a, b in ((self.fork, newer), (newer, self.fork)):
+            got = table.same_inputs(self.repo, a, b, JOBS)
+            self.assertEqual((got.matrix_id, got.revs, got.unread), (JOBS, (a, b), (self.HELM_LOG, MAIN_RED)))
+            self.assertEqual(got.audits, table._shards * 2)
+        self.assertEqual(table.same_inputs(self.repo, newer, newer, JOBS).unread, ())
+        # The other shard may load main_red.py, so the same two commits differ for it, reviewed at both or not.
+        self.refused(self.table(*(self.review(rev, LANDING) for rev in (self.fork, newer))), self.fork, newer, self.READ, LANDING)
+        self.refused(self.table(self.review(self.fork, LANDING)), self.fork, newer, "^shard inputs are not audited$", LANDING)
+        # A document outside the inputs ends no review, and is compared all the same until one names it.
+        note = self.commit(newer, {self.NOTE: text})
+        self.assertEqual(table.shard_at(self.repo, note, JOBS), table._shards[0])
+        self.refused(table, self.fork, note, self.READ)
+        named = self.table(self.review(self.fork, unread={self.NOTE: "no member opens it"}))
+        self.assertEqual(named.same_inputs(self.repo, self.fork, note, JOBS).unread, (self.NOTE, self.HELM_LOG, MAIN_RED))
+
+    def test_any_other_difference_is_refused_though_each_commit_is_reviewed(self) -> None:
+        text, dep = ("100644", b"# more\n"), {"modules/regatta/lib/dep.py": ("100644", b"x\n")}
+        for name, edits, why in (
+                ("delegate", {DELEGATE: ("100755", b"# other\n")}, self.READ), ("peer", {PEER: text}, self.READ),
+                ("member", {SUITE % "node": ("100755", b"# other\n")}, self.READ),
+                ("outside", {OUTSIDE + "x/os": text}, self.READ), ("at the root", {"README.md": text}, self.READ),
+                ("the pull request's workflow", {cp.PR_WORKFLOW: text}, self.READ),
+                ("mode", {DELEGATE: ("100644", SHARD_BLOBS[DELEGATE][1])}, self.PATHS),
+                ("mode of an unread path", {MAIN_RED: ("100755", SHARD_BLOBS[MAIN_RED][1])}, self.PATHS),
+                ("a dependency", dep, self.PATHS), ("a delegate gone", {DELEGATE: None}, self.PATHS),
+                ("an unread path gone", {MAIN_RED: None}, self.PATHS), ("one more document", {"docs/new.md": text}, self.PATHS),
+                ("one more changelog", {"modules/keel/CHANGELOG.md": text}, self.PATHS)):
+            with self.subTest(name):
+                newer = self.commit(self.fork, edits)
+                table = self.table(*(self.review(rev) for rev in (self.fork, newer)))
+                for rev in (self.fork, newer):
+                    self.assertEqual(table.shard_at(self.repo, rev, JOBS).id, JOBS)
+                self.refused(table, self.fork, newer, why)
+
+    def test_a_setup_file_is_compared_though_a_review_calls_its_folder_unread(self) -> None:
+        path, text = "modules/helm/tests/check.sh", ("100755", LISTER[1] + b"# more\n")
+        beside = "modules/helm/tests/test_x.sh"
+        start = self.commit(self.fork, {beside: ("100755", b"# x\n")})
+        newer = self.commit(start, {path: text})
+        setup = replace(_fixture_parts({**PUBLIC_BLOBS, path: text})[2], id="fixture-setup-v2")
+        audit = self.review(start, unread={"modules/helm/tests/": "another module's suite"})
+        table = self.table(audit, setups=(setup,))
+        for rev in (start, newer):
+            self.assertEqual(table.shard_at(self.repo, rev, JOBS), audit)
+        self.refused(table, start, newer, self.READ)
+        self.assertEqual(table.same_inputs(self.repo, start, self.commit(start, {beside: ("100755", b"# y\n")}), JOBS).unread, (beside,))
+
+    def test_a_third_checkout_changes_no_answer_and_none_of_its_scripts_run(self) -> None:
+        dep, marker = "modules/regatta/lib/dep.py", self.t / "ran"
+        added = self.commit(self.fork, {dep: ("100644", b"x\n")})
+        edited = self.commit(added, {dep: ("100644", b"y\n")})
+        later = self.commit(added, {self.HELM_LOG: ("100644", b"# more\n")})
+        table = self.table(*(self.review(rev) for rev in (self.fork, added, edited)))
+        third = self.t / "third"
+        self.git("worktree", "add", "-q", "--detach", str(third), self.g["head"])
+        self.assertFalse((third / dep).exists())
+        for rel in ("modules/wharf-runs/tests/check.sh", DELEGATE, ".github/ci/share.sh"):
+            (third / rel).write_text("#!/usr/bin/env bash\ntouch '%s'\n" % marker)
+        for where in (self.repo, third):
+            with self.subTest(where.name):
+                self.assertEqual(table.same_inputs(where, added, later, JOBS).unread, (self.HELM_LOG,))
+                for a, b, why in ((self.fork, added, self.PATHS), (added, edited, self.READ)):
+                    for one, two in ((a, b), (b, a)):
+                        with self.assertRaisesRegex(cp.Unknown, why):
+                            table.same_inputs(where, one, two, JOBS)
+        self.assertFalse(marker.exists())
+
+    def test_the_shard_must_be_one_definition_at_both_ends(self) -> None:
+        # An older end whose reviewed member list was another.
+        newer = self.commit(self.fork, {DELEGATE: ("100755", b"# other\n")})
+        table = self.table(self.review(self.fork, members=MEMBERS[JOBS][:-1]), self.review(newer))
+        self.refused(table, self.fork, newer, "^the commits do not hold one shard definition$")
+        # An older end whose own list of suites nobody reviewed.
+        older = self.commit(self.fork, {"modules/wharf-runs/tests/suites": ("100644", b"node\n")})
+        self.refused(self.table(self.review(older), self.review(self.fork)), older, self.fork, "^checked-out setup inputs are not audited$")
+        self.refused(table, self.fork, newer, "^matrix id has no reviewed shard$", "regatta")
+
+    def test_a_peer_newly_read_at_one_end_is_read_at_both(self) -> None:
+        skip, newer = {PEER: "no member loads it"}, self.commit(self.fork, {PEER: ("100644", b"# other\n")})
+        before, after = self.review(self.fork, unread=skip), self.review(newer)
+        self.assertEqual(self.table(before).same_inputs(self.repo, self.fork, newer, JOBS).unread, (PEER,))
+        # The older review holds at the newer commit too: whichever is listed first, the one that reads the peer decides.
+        for reviews in ((before, after), (after, before)):
+            self.refused(self.table(*reviews), self.fork, newer, self.READ)
+
+    def test_links_submodules_and_missing_objects_are_refused(self) -> None:
+        for name, blob in (("link", ("120000", b"../modules/helm/CHANGELOG.md")), ("submodule", ("160000", self.fork.encode()))):
+            with self.subTest(name):
+                older = self.commit(self.fork, {"docs/profiles-2": blob})
+                newer = self.commit(older, {self.HELM_LOG: ("100644", b"# more\n")})
+                table = self.table(self.review(older))
+                self.assertEqual(table.shard_at(self.repo, newer, JOBS).id, JOBS)
+                self.refused(table, older, newer, "^a link or a submodule stands in one of the trees$")
+                self.refused(table, self.fork, newer, "^a link or a submodule stands in one of the trees$")
+        newer, table = self.commit(self.fork, {self.NOTE: ("100644", b"# more\n")}), self.table(self.review(self.fork))
+        self.refused(table, self.fork, "0" * 39 + "1", "missing or unreadable")
+        self.refused(table, self.fork, "main", "^invalid commit SHA$")
+        with self.assertRaisesRegex(cp.Unknown, "^out of time$"):
+            table.same_inputs(cp.GitRepo(self.repo, until=time.monotonic() - 1), self.fork, self.fork, JOBS)
+        for spec in (newer + ":docs", self.fork + ":" + DELEGATE):   # a folder no input is in, then an input
+            oid = self.git("rev-parse", spec)
+            (self.repo / ".git/objects" / oid[:2] / oid[2:]).unlink()
+            self.refused(table, self.fork, newer, "missing or unreadable")
+
+    def test_a_pull_request_has_one_merge_base_with_the_shard_reviewed_there(self) -> None:
+        g, table = self.g, self.table(self.review(self.fork))
+        got = table.fork_of(self.repo, g["head"], g["base"], JOBS)
+        self.assertEqual((got.matrix_id, got.head, got.base, got.main), (JOBS, g["head"], self.fork, g["base"]))
+        self.assertEqual(got.audits, table._shards * 3)
+        self.assertEqual(table.fork_of(self.repo, g["merge"], g["base"], JOBS).base, g["base"])   # main merged in
+        # A branch that edits an input still has a fork, where its own state was reviewed: the record claims no equality.
+        edited = self.commit(self.fork, {DELEGATE: ("100755", b"# other\n")})
+        both = self.table(self.review(self.fork), self.review(edited))
+        self.assertEqual([a.sha256 for a in both.fork_of(self.repo, edited, g["base"], JOBS).audits],
+                         [self.review(rev).sha256 for rev in (edited, self.fork, self.fork)])
+        with self.assertRaisesRegex(cp.Unknown, "^shard inputs are not audited$"):
+            table.fork_of(self.repo, edited, g["base"], JOBS)
+        # Put back to the reviewed state, only the fork itself is unreviewed.
+        restored = [self.commit(edited, {DELEGATE: SHARD_BLOBS[DELEGATE], "docs/%s.md" % n: ("100644", b"x\n")}) for n in "ab"]
+        self.assertEqual({table.shard_at(self.repo, rev, JOBS).id for rev in restored}, {JOBS})
+        with self.assertRaisesRegex(cp.Unknown, "^shard inputs are not audited$"):
+            table.fork_of(self.repo, *restored, JOBS)
+        other = self.table(self.review(self.fork), self.review(edited, members=MEMBERS[JOBS][:-1]))
+        with self.assertRaisesRegex(cp.Unknown, "^the commits do not hold one shard definition$"):
+            other.fork_of(self.repo, *restored, JOBS)
+
+    def test_a_missing_doubled_or_shortened_history_gives_no_merge_base(self) -> None:
+        g, table = self.g, self.table(self.review(self.fork))
+        orphan = self.git("commit-tree", self.fork + "^{tree}", "-m", "fixture: orphan")
+        with self.assertRaisesRegex(cp.Unknown, "^commits have no merge base$"):
+            table.fork_of(self.repo, g["head"], orphan, JOBS)
+        crossed = [self.commit(a, {}, "-p", b) for a, b in ((g["head"], g["base"]), (g["base"], g["head"]))]
+        self.assertEqual(set(cp.GitRepo(self.repo).merge_bases(*crossed)), {g["head"], g["base"]})
+        with self.assertRaisesRegex(cp.Unknown, "^the pull request has no single merge base$"):
+            table.fork_of(self.repo, *crossed, JOBS)
+        shallow = self.t / "shallow"
+        subprocess.run(["git", "clone", "-q", "--depth", "2", "--no-single-branch", self.repo.as_uri(), str(shallow)], check=True,
+                       capture_output=True, stdin=subprocess.DEVNULL, env={**os.environ, "GIT_CONFIG_GLOBAL": str(self.cfg)})
+        with self.assertRaisesRegex(cp.Unknown, "^a shallow clone cannot show the merge base$"):
+            table.fork_of(shallow, g["head"], g["base"], JOBS)
+
+    def test_the_two_production_calls_take_no_fixtures_trust(self) -> None:
+        g = self.g
+        for call in (lambda r: cp.same_inputs(r, self.fork, self.fork, JOBS), lambda r: cp.fork_of(r, g["head"], g["base"], JOBS)):
+            with self.assertRaisesRegex(cp.Unknown, "^shard inputs are not audited$"):
+                call(self.repo)
+            with self.assertRaisesRegex(cp.Unknown, "^not a local Git repository$"):
+                call(None)
 
 
 class PrivateRealWorkflowTests(unittest.TestCase):

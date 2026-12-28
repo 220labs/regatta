@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- park-wakes-redo S47 (2026-12-28): `bin/ci_profile.py` proves when a run on one commit speaks for another. `same_inputs` wants a review of
+  the shard that holds at both commits and compares their whole trees by name, mode and content: only the text of a path that every
+  review holding there names as unread, and that is no setup file, may differ. A link or a submodule in either tree is refused.
+  `fork_of` holds a pull request to its one merge base with main, with the same shard reviewed at the head, the base and main; none, several, or a
+  shallow clone answers `Unknown`. Both read Git objects alone, never the checkout. Nothing calls them yet.
+
 - dispatch-empty-needs (2026-12-27): a vendor pre-flight that fails on a Mac falls back to Claude again for a brief with no
   needs, under `draw-override` `claude` and, with no override, for a `principal-worker`. bash 3.2 dropped the empty `--needs ""` inside `${oclass:+…}`, so `buildercoin
   override` failed to parse and the run waited on its vendor; the flags are now one word each (`tests/test_builder_coin.sh`).
