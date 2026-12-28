@@ -1751,7 +1751,9 @@ def lookout_cards(states=None):
         # the branch's tip, so a branch that moved on past its merged PR keeps its card (as stall_gone)
         tip = next((t for t in (_tip(top, branch) for top in helmlib.repo_tops().get(Path(repo).name, [])) if t[0]),
                    (None, None)) if rest else (None, None)
-        if rest and helmlib.branch_ended(states or {}, Path(repo).name, branch, *tip):
+        retrying_answer = r.get("save_lost") or (
+            r.get("answer_retry") and r.get("event") == "save" and r.get("action") == "gated")
+        if rest and not retrying_answer and helmlib.branch_ended(states or {}, Path(repo).name, branch, *tip):
             continue
         items = r.get("items") if isinstance(r.get("items"), list) else []
         course, github = ask_links(Path(repo).name, branch, rel)
@@ -2166,6 +2168,31 @@ def stall_cards(states=None):
 def tag_re():
     """`@<person>` in a TODO line, for each of helmlib.people()."""
     return re.compile(r"@(%s)\b" % "|".join(re.escape(p) for p in helmlib.people()), re.I)
+
+
+def answer_wait_cards():
+    """An answer a landed branch cannot take stays visible after its old ask leaves the poll."""
+    out = []
+    unread = helmlib.guard_unread()
+    strips = helmlib.board_strips()
+    repo_tops = helmlib.repo_tops()
+    bstate = read_board_state()
+    drained = bstate.get("drained") or {}
+    for eid, rec in (bstate.get("receipts") or {}).items():
+        if eid in drained or not isinstance(rec, dict) or not rec.get("answer_wait") or rec.get("id") != eid or rec.get("state") != "retry":
+            continue
+        key = str(rec.get("key") or "")
+        repo, _, rest = key.partition("@")
+        branch, _, rel = rest.partition(":")
+        tops = repo_tops.get(repo) or ()
+        fenced = bool(unread or helmlib.guarded(repo)
+                      or any(helmlib.guarded(str(Path(t).resolve())) for t in tops))
+        guarded = bool(strips and fenced)
+        out.append(_card("road", "Answer waiting: %s — %s" % (rel, rec.get("why")), helmlib.columns()[0],
+                         key="answer-wait-" + eid, repo=repo, branch=branch, updated=rec.get("at"),
+                         guarded=guarded or None,
+                         fenced=fenced or None))
+    return out
 
 
 def road_cards():
@@ -3628,6 +3655,7 @@ def overview_state(scope_take=None):
     # a WAITING session a stall already cards (a run's S6) keeps the stall's card alone
     cards += [c for c in waiting_cards(judged) if not (c.get("session") and c["session"] in covered)]
     cards += road_cards()
+    cards += answer_wait_cards()
     cards += trim_cards()
     board_phase("main")
     import main_check
@@ -6999,9 +7027,12 @@ def write_board_state(d, root=None):
         d["receipts"] = {k: v for k, v in d["receipts"].items()
                          if isinstance(v, dict) and ((v.get("at") or 0) >= cut or (v.get("requeued") and k not in ended))}
         for v in d["receipts"].values():
+            lim = 400 if v.get("answer_retry") else 200
             for f in ("why", "detail"):
                 if v.get(f):
-                    v[f] = scrub(v[f])
+                    v[f] = scrub(v[f], lim)
+            if v.get("prior_why"):
+                v["prior_why"] = scrub(v["prior_why"], 200)
     _write(Path(root or cache_root()) / "board-state.json", json.dumps(d, ensure_ascii=False, sort_keys=True), sync=True)
     others = {}
     if isinstance(d.get("drained"), dict):
@@ -7105,10 +7136,10 @@ def board_space(root=None):
 PATH_RE = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*://\S+|[\w.-]+@[\w-]+(?:\.[\w-]+)+:\S*|(?<![\w.~])~?/[^\s:;,'\")]+)")
 
 
-def scrub(text):
+def scrub(text, limit=200):
     """A receipt's why as it leaves this host (state.json, index.html, live_push): no path, URL or remote, which may
     name a login (keel's Stop texts and git's stderr carry them; round 1's review, item 4)."""
-    return PATH_RE.sub("…", str(text or ""))[:200]
+    return PATH_RE.sub("…", str(text or ""))[:limit]
 
 
 def _word_runs(w, most=6):
@@ -7260,7 +7291,7 @@ def page_rungs(now=None):
             continue
         o = _fate_of(fate.get((str(r.get("space") or "")[:8], r.get("seq"))) or [], at) if _num(r.get("seq")) else None
         state = o["outcome"] if o else "page"
-        why = scrub(str(o.get("why") or ""))[:200] if o else ""
+        why = scrub(str(o.get("why") or ""), 400) if o else ""
         kept = o.get("kept") if o and isinstance(o.get("kept"), dict) else {}
         for doc in r["keys"]:
             if not (isinstance(doc, str) and "@" in doc and ":" in doc):
@@ -7363,18 +7394,24 @@ def _room_actions(mcp, space, hold=0, status=None):
     return got, after
 
 
-def _board_events_on(top, branch, rel=None, complete=False):
+def _board_events_on(top, branch, rel=None, complete=False, timeout=15):
     """{event_id: (commit_sha, state)} of `Board-Event: <id>` trailers on the branch: origin's ref where the repo has
     an origin ("pushed": the once-per-id set every host shares), else the local branch ("committed"). A local commit
     whose push failed is not on origin, so it never reads as pushed (round 1's review, item 11)."""
+    if timeout is not None and timeout <= 0:
+        if complete:
+            print("helm act: event history unreadable (budget exhausted); actions kept for retry", file=sys.stderr)
+        return None if complete else {}
     try:
-        remote = subprocess.run(["git", "-C", str(top), "remote", "get-url", "origin"], capture_output=True, timeout=15)
+        remote = subprocess.run(["git", "-C", str(top), "remote", "get-url", "origin"],
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
         if complete and remote.returncode not in (0, 2):   # 2: this repository has no origin
             print("helm act: feedback event history unreadable; actions kept for retry", file=sys.stderr)
             return None
         ref, state = (("refs/remotes/origin/" + branch, "pushed") if remote.returncode == 0
                       else ("refs/heads/" + branch, "committed"))
-        probe = subprocess.run(["git", "-C", str(top), "rev-parse", "-q", "--verify", ref], capture_output=True, timeout=15)
+        probe = subprocess.run(["git", "-C", str(top), "rev-parse", "-q", "--verify", ref],
+                               stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
         if probe.returncode:
             if complete and probe.returncode != 1:   # only a missing ref proves an empty event history
                 print("helm act: feedback event history unreadable; actions kept for retry", file=sys.stderr)
@@ -7386,7 +7423,7 @@ def _board_events_on(top, branch, rel=None, complete=False):
         cmd += ["--fixed-strings", "--grep=Board-Event:"] if complete else ["-n", "200"]
         if rel and not complete:
             cmd += ["--", rel]
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
     except (subprocess.TimeoutExpired, OSError):
         if complete:
             print("helm act: feedback event history unreadable; actions kept for retry", file=sys.stderr)
@@ -7703,14 +7740,18 @@ def _drain_held_worktree(wt, hinfo, doc_key, items, bstate, now):
             rec["detail"] = detail
 
 
-BRANCH_GONE_WHY = "the branch is gone from origin (landed or closed): answer where the doc is now"   # board.js FINAL_RE reads it
 BRANCH_NOWHERE_WHY = "the branch is gone from origin and every host for %d days: answer where the doc is now" % RECEIPT_DAYS
 
 
-def _drain_doc_saves(doc_key, items, bstate, now):
+_DRAIN_DEADLINE = None
+
+
+def _drain_doc_saves(doc_key, items, bstate, now, deadline=None):
     """Drain answers, takes and feedback for `doc_key` (`repo@branch:rel`) in one commit per doc through
     keel's `plumb_where` and `plumb_commit` (or `ask`'s pending row when a session holds the worktree)."""
     import asklib
+    if deadline is None:
+        deadline = _DRAIN_DEADLINE
     k = _keel()
     if not k:
         return
@@ -7731,45 +7772,66 @@ def _drain_doc_saves(doc_key, items, bstate, now):
                                        "steps": ["sent", "drained", "refused"], "at": now}
             bstate["drained"][eid] = now
         return
-    top = Path(_drain_top(k, tops, branch)).resolve()
-    fetch_failed, gone = False, None
-    if subprocess.run(["git", "-C", str(top), "remote", "get-url", "origin"], capture_output=True).returncode == 0:
-        try:
-            gone = k.fetch(top, branch)
-        except Exception:   # noqa: BLE001 — a fetch that failed (keel's Stop: not "not on GitHub") may pass next time
-            fetch_failed = True
-        def _cfg(key):
-            return subprocess.run(["git", "-C", str(top), "config", "--get", key], capture_output=True, text=True).stdout.strip()
-        # an upstream counts only as origin's branch of the same name: a branch started from origin/main tracks main,
-        # and was never on origin (finish review, round 3)
-        # sync.py's prune drops both, after it archives the branch (refs/archive/, kept 7 days): the archive counts too
-        if gone and (any(subprocess.run(["git", "-C", str(top), "rev-parse", "-q", "--verify", ref + branch],
-                                        capture_output=True).returncode == 0
-                         for ref in ("refs/remotes/origin/", "refs/archive/", "refs/archive/origin/"))
-                     or (_cfg("branch.%s.remote" % branch) == "origin"
-                         and _cfg("branch.%s.merge" % branch) == "refs/heads/" + branch)):
-            # origin had the branch and has it no more (landed or closed): keel's plumb road would push this host's copy
-            # back to origin, so the answer is refused for good (finish review, round 2). A branch origin never had is
-            # another host's not yet pushed, and is left for it below
-            for env in (r[0] for r in items):
-                eid = str(env["id"])
-                bstate["receipts"][eid] = {"id": eid, "kind": env.get("kind"), "key": env.get("key"), "doc": doc_key,
-                                           "status": "refused", "state": "refused", "why": BRANCH_GONE_WHY,
-                                           "steps": ["sent", "drained", "refused"], "at": now}
-                bstate["drained"][eid] = now
-            return
-        if subprocess.run(["git", "-C", str(top), "rev-parse", "-q", "--verify", "refs/heads/" + branch], capture_output=True).returncode != 0:
-            o_sha = subprocess.run(["git", "-C", str(top), "rev-parse", "-q", "--verify", "refs/remotes/origin/" + branch],
-                                   capture_output=True, text=True).stdout.strip()
-            if o_sha:
-                subprocess.run(["git", "-C", str(top), "update-ref", "refs/heads/" + branch, o_sha, ""], capture_output=True)
-                # with its upstream, so a prune of the tracking ref after the branch lands leaves the evidence that origin
-                # had it, and the gone test above refuses rather than plumbing it back to origin (finish review, round 3)
-                subprocess.run(["git", "-C", str(top), "config", "branch.%s.remote" % branch, "origin"], capture_output=True)
-                subprocess.run(["git", "-C", str(top), "config", "branch.%s.merge" % branch, "refs/heads/" + branch], capture_output=True)
-    on_origin = _board_events_on(top, branch, rel, complete=complete)
-    if on_origin is None:
+
+    def _write_retry(rows, why, historical=False):
+        merge_why = getattr(k, "_merge_prior_why", lambda w, _p: (w, None))
+        for env in (r[0] for r in rows):
+            eid = str(env["id"])
+            prev = bstate["receipts"].get(eid)
+            prior = prev.get("prior_why") or (prev.get("why") if isinstance(prev, dict) and prev.get("answer_retry") else None) if isinstance(prev, dict) else None
+            merged_why, prior_why = merge_why(why, prior)
+            rec = {"id": eid, "kind": env.get("kind"), "key": env.get("key"), "doc": doc_key,
+                   "status": "retry", "state": "retry", "why": merged_why,
+                   "answer_wait": not historical, "answer_retry": True,
+                   "steps": ["sent", "drained", "retry"], "at": now}
+            if prior_why:
+                rec["prior_why"] = prior_why
+            for kept in ("requeued", "tries"):   # tries: a push origin keeps refusing still ends at RETRY_MAX
+                if isinstance(prev, dict) and prev.get(kept):
+                    rec[kept] = prev[kept]
+            bstate["receipts"][eid] = rec
+            bstate["receipts"][doc_key] = rec
+
+    def _wait_over(rows, why):
+        """The guard let these answers through and they wait on WHY now: an earlier refusal's card and reason end."""
+        for eid in (str(r[0]["id"]) for r in rows):
+            prev = bstate["receipts"].get(eid)
+            if isinstance(prev, dict) and prev.get("answer_retry"):
+                rec = {f: v for f, v in prev.items() if f not in ("answer_wait", "answer_retry", "prior_why")}
+                bstate["receipts"][eid] = bstate["receipts"][doc_key] = dict(rec, why=why, at=now)
+
+    if not hasattr(k, "landed_answer_refusal"):   # plugins are unpinned: a keel from before the guard cannot say where they may go
+        _write_retry(items, "keel needs updating before it can take this answer; saved words wait for retry")
         return
+    top = Path(_drain_top(k, tops, branch)).resolve()
+    read_refusal = None
+    has_origin = False
+    try:
+        tmo = k._answer_net_timeout(deadline) if hasattr(k, "_answer_net_timeout") else 30
+        if tmo <= 0:
+            read_refusal = ("the branch fetch failed (timed out); saved words wait for retry", False)
+        else:
+            origin_r = subprocess.run(["git", "-C", str(top), "config", "--get", "remote.origin.url"],
+                                      stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=tmo)
+            if origin_r.returncode not in (0, 1):
+                read_refusal = ("the repository origin config could not be read; saved words wait for retry", False)
+            elif origin_r.returncode == 0 and origin_r.stdout.strip():
+                has_origin = True
+                net = k._answer_git_env(top, deadline=deadline) if hasattr(k, "_answer_git_env") else None
+                tmo = k._answer_net_timeout(deadline) if hasattr(k, "_answer_net_timeout") else 60
+                if tmo <= 0:
+                    read_refusal = ("the branch fetch failed (timed out); saved words wait for retry", False)
+                else:
+                    k.fetch(top, branch, timeout=tmo, env=net)
+    except (OSError, subprocess.TimeoutExpired, k.Stop):
+        read_refusal = ("the branch fetch failed; saved words wait for retry", False)
+    # Recover a lost successful receipt before refusing any still-outstanding answer's destination.
+    # Use the complete read so history read failures differ from an empty history for every kind.
+    hist_tmo = min(15.0, k._answer_net_timeout(deadline)) if hasattr(k, "_answer_net_timeout") else 15
+    on_origin = {} if read_refusal else _board_events_on(top, branch, rel, complete=True, timeout=hist_tmo)
+    if on_origin is None:
+        read_refusal = ("the answer history could not be read; saved words wait for retry", False)
+        on_origin = {}
     remaining = []
     for row in items:
         env = row[0]
@@ -7786,6 +7848,39 @@ def _drain_doc_saves(doc_key, items, bstate, now):
             remaining.append(row)
     if not remaining:
         return
+    items = remaining
+    refusal = read_refusal or k.landed_answer_refusal(top, branch, rel,
+                                                      [r[6] for r in items if re.fullmatch(r"D\d+", str(r[6]))],
+                                                      deadline=deadline)
+    if refusal:
+        waiting = []
+        for row in items:   # another host took these words in and they landed: this answer is delivered, as a page Save's is
+            env = row[0]
+            words = str(env.get("text") or "").strip() or ("= recommended" if env.get("kind") == "take" else "")
+            data = {"feedback": words} if env.get("kind") == "feedback" else {"items": {row[6]: words}}
+            if not words or k._is_temp_answer_why(refusal[0]) or not k.saves_on_main(
+                    top, branch, rel, [{"data": data}], asked={row[6]: str(env.get("hash") or "")}, deadline=deadline):
+                waiting.append(row)
+                continue
+            eid = str(env["id"])
+            bstate["receipts"][eid] = bstate["receipts"][doc_key] = {
+                "id": eid, "kind": env.get("kind"), "key": env.get("key"), "doc": doc_key, "status": "pushed", "state": "pushed",
+                "why": "main holds these words already", "steps": ["sent", "drained", "committed", "pushed"], "at": now}
+            bstate["drained"][eid] = now
+        _write_retry(waiting, refusal[0], refusal[1])
+        return
+    if has_origin:
+        if subprocess.run(["git", "-C", str(top), "rev-parse", "-q", "--verify", "refs/heads/" + branch],
+                          stdin=subprocess.DEVNULL, capture_output=True).returncode != 0:
+            o_sha = subprocess.run(["git", "-C", str(top), "rev-parse", "-q", "--verify", "refs/remotes/origin/" + branch],
+                                   stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout.strip()
+            if o_sha:
+                subprocess.run(["git", "-C", str(top), "update-ref", "refs/heads/" + branch, o_sha, ""],
+                               stdin=subprocess.DEVNULL, capture_output=True)
+                subprocess.run(["git", "-C", str(top), "config", "branch.%s.remote" % branch, "origin"],
+                               stdin=subprocess.DEVNULL, capture_output=True)
+                subprocess.run(["git", "-C", str(top), "config", "branch.%s.merge" % branch, "refs/heads/" + branch],
+                               stdin=subprocess.DEVNULL, capture_output=True)
     orig_pin_row = k.pin_row
     orig_sid = os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
     try:
@@ -7797,11 +7892,14 @@ def _drain_doc_saves(doc_key, items, bstate, now):
             return r
         k.pin_row = _pin_row
         try:
-            loc = k.plumb_where(doc_key)
+            loc = k.plumb_where(doc_key, deadline=deadline)
         except Exception as e1:   # noqa: BLE001 — a divergence of board commits origin holds already: settled, asked again (a keel before origin_only; today's writes past it)
             if not ("have diverged" in str(e1) and _settle_replayed(k, top, branch, rel)):
                 raise
-            loc = k.plumb_where(doc_key)
+            loc = k.plumb_where(doc_key, deadline=deadline)
+    except getattr(k, "AnswerGuardStop", ()) as e:
+        _write_retry(remaining, str(e), getattr(e, "historical", False))
+        return
     except Exception as e:   # noqa: BLE001 — keel's Stop when a worktree is held, diverged, or missing
         wt = k._branch_wt(top, branch) if hasattr(k, "_branch_wt") else next((w for w, b in k.worktrees(top) if b == branch), None)
         if wt and not any(b == branch for _, b in k.worktrees(top)):
@@ -7813,6 +7911,7 @@ def _drain_doc_saves(doc_key, items, bstate, now):
                     _refuse(bstate, str(env["id"]), env.get("kind"), env.get("key"), doc_key, now,
                             "sent over %d days ago, with an unfinished rebase in %s (worktree %s): end it there, then answer again"
                             % (RECEIPT_DAYS, wt, Path(wt).name))   # its name too: the board's scrub takes the path out
+            _wait_over(remaining, "a rebase of the branch is unfinished; the answer goes in once it ends")
             return
         hinfo = k.holder(wt, me=False) if wt else None
         if wt and hinfo:
@@ -7821,18 +7920,20 @@ def _drain_doc_saves(doc_key, items, bstate, now):
             # the landing ends refuses it as the branch's other Saves (this landing's review, pick A)
             gd = k.tree_git_dir(wt) if hasattr(k, "tree_git_dir") else None
             if gd is not None and (Path(gd) / "claude" / "finishing").exists():
+                _wait_over([r for r in remaining if r[0].get("kind") == "feedback"],
+                           "the branch is being landed; the feedback is read once that ends")
                 remaining = [r for r in remaining if r[0].get("kind") != "feedback"]
                 if not remaining:
                     return
             _drain_held_worktree(wt, hinfo, doc_key, remaining, bstate, now)
             return
-        if fetch_failed or "fetch failed" in str(e):   # the network, not the doc: left undrained for the next pass,
+        if "fetch failed" in str(e):   # the network, not the doc: left undrained for the next pass,
             return                                      # never refused for good (the S4 narrow round's S3)
         if not any(subprocess.run(["git", "-C", str(top), "rev-parse", "-q", "--verify", ref + branch],
                                   capture_output=True, timeout=30).returncode == 0
                    for ref in ("refs/heads/", "refs/remotes/origin/")):
-            # the branch is on neither this clone nor origin: another host (the one that made it, before its push)
-            # holds it, so the event is left for that host, as a host with no clone leaves it (finish review, round 1);
+            # a repo with no origin whose clone lacks the branch (with an origin, the guard above holds it as absent): another
+            # host holds it, so the event is left for that host, as a host with no clone leaves it (finish review, round 1);
             # one older than RECEIPT_DAYS is refused, so a branch no host will ever push ends the wait (this landing's review)
             for env, _, _, _, _, _, _ in remaining:
                 if _at(env) and now - _at(env) > RECEIPT_DAYS * 86400:
@@ -7861,9 +7962,12 @@ def _drain_doc_saves(doc_key, items, bstate, now):
             raise
         going = "whether a run of %s is going is unknown" % branch
     if going:
+        _wait_over(remaining, "a run of the branch may still be going; the answer goes in once it ends")
         return
-    on_origin = _board_events_on(top, branch, rel, complete=complete)
+    hist_tmo = min(15.0, k._answer_net_timeout(deadline)) if hasattr(k, "_answer_net_timeout") else 15
+    on_origin = _board_events_on(top, branch, rel, complete=True, timeout=hist_tmo)
     if on_origin is None:
+        _write_retry(remaining, "the answer history could not be read; saved words wait for retry", False)
         return
     _, parsed, _ = k.parse(loc["text"])
     _, dec_fields = helmlib.doc_decisions(k, loc["text"], {r[6] for r in remaining})
@@ -9052,6 +9156,8 @@ def act_drain(root=None, deadline=None, verified=None):
         for doc_key, doc_items in by_doc.items():
             if late():   # the poll's budget: the rest of the docs wait, undrained, for the next pass
                 break
+            global _DRAIN_DEADLINE
+            prev_deadline, _DRAIN_DEADLINE = _DRAIN_DEADLINE, deadline
             try:
                 _drain_doc_saves(doc_key, doc_items, bstate, now)
             except (Exception, SystemExit) as e:   # noqa: BLE001 — a doc that will not read (a D-id twice) is refused, the rest drain
@@ -9062,6 +9168,8 @@ def act_drain(root=None, deadline=None, verified=None):
                     if eid not in bstate["drained"]:
                         _refuse(bstate, eid, env.get("kind"), env.get("key"), doc_key, now,
                                 "the drain failed (%s): answer where the doc is" % type(e).__name__)
+            finally:
+                _DRAIN_DEADLINE = prev_deadline
             for env, signed, _, _, _, _, _ in doc_items:
                 rc = bstate["receipts"].get(str(env.get("id")))
                 if isinstance(rc, dict) and _at(env) > 0:   # the answer's own time: the doc line ranks one drain's rungs by it

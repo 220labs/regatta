@@ -100,6 +100,8 @@
   longer fails every pass. New `board_inbox.py`: positions, owed work and settled ids of the board's input
   in one file replaced whole, with no reader yet. `durable.py` holds the strict read and the replacement it shares with
   `backlog_course.py`. `tests/test_board_inbox.py`.
+- answer-to-merged-branch-redo S1 (2026-12-26): `ask.branch_landed` adds writer confirmation (`fresh=True`, `main_name`, `origin_tips`) without overriding configured `core.sshCommand`; `helm_render._drain_doc_saves` guards against landed, absent or unreadable destinations ahead of gone handling and holder fallback, recovers delivered `Board-Event` receipts first, catches `keel.AnswerGuardStop` from `plumb_where` as retry without draining or refusing, renders `answer_wait_cards`, and lets waiting Save rows past `lookout_cards`'s branch-end filter (`tests/test_landed_answers.py`). A slow landing reader ends at the caller's budget, a keel from before the guard leaves the answer waiting, a refusal that is over leaves the board, a branch used again after its landing is judged by origin's tip and not an old one kept here (`_older_tips`), a lost Save's card outlives its branch, and an answer whose words another host landed on main under the same question is delivered.
+
 - jev-gates-split S11 (2026-12-26): `bin/stalls_tick.py` runs `plan.stall` in shadow (`CLASSIFY_SHADOW = True`),
   dropping "Prefer no when unsure" from `CLASSIFY_CONTEXT`, recording `model` alongside `label`, `p`, and
   `provider` in `classify()`, raising every unsure stall without retrying via `decide(..., shadow=...)`, and

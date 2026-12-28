@@ -386,16 +386,31 @@ def main_name(repo):
 
 
 def main_read(repo):
-    """main_name's read, uncached: None where a workflow.json is there and none of them read, `main` where there is none."""
+    """main_name's read, uncached: None where a workflow.json is there and none of them read, origin's default branch where
+    none names a main."""
     top, torn = _out(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"), False
     for root in [Path(repo)] + ([Path(top).parent] if top else []):
         try:
-            return json.loads((root / ".claude" / "workflow.json").read_text()).get("main") or "main"
+            return json.loads((root / ".claude" / "workflow.json").read_text()).get("main") or _default_main(repo)
         except FileNotFoundError:
             continue
         except (OSError, ValueError, AttributeError):
             torn = True
-    return None if torn else "main"
+    return None if torn else _default_main(repo)
+
+
+def _default_main(repo):
+    """`main`, unless this clone's origin has none: then the branch origin/HEAD names, else `master`. A read git did not
+    answer is `main`, as before."""
+    def has(name):
+        return _git(repo, "rev-parse", "--verify", "-q", "refs/remotes/origin/%s^{commit}" % name).returncode
+    if has("main") != 1:
+        return "main"
+    head = _out(repo, "symbolic-ref", "-q", "refs/remotes/origin/HEAD")[len("refs/remotes/origin/"):]
+    for name in (head, "master"):
+        if name and not name.startswith("claude/") and has(name) == 0:
+            return name
+    return "main"
 
 
 @lru_cache(maxsize=128)

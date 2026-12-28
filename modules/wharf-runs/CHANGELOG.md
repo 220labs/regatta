@@ -39,6 +39,9 @@
   that revision's `linux-ids`, each job run in that attempt. `ci_profile.GitRepo` takes one deadline for all its reads
   (`until`), which a comparison's 77 git calls lacked (`tests/test_ci_main.py`, run by `test_main_red.sh`). Nothing calls
   `ci_main` yet.
+- answer-to-merged-branch-redo S1 (2026-12-27): `landed.main_read` answers origin's default branch (origin/HEAD, else
+  `master`) where no workflow.json names a main and origin has no `main`; it answered `main` there, so no branch of such a
+  repo could be judged (`_default_main`; `modules/helm/tests/test_landed_answers.py`).
 - node-autoscale S3 (2026-12-27, docs/node-autoscale-2026-12-26.md): a lane-off that ends by itself. `dispatch host off
   HOST --for 30m --why MARKER` writes `until` in each lane's own record in `switches.json`; every reader takes an ended
   off as on, and one whose `until` does not read as off. The lease is refused where a lane is off under other words, or

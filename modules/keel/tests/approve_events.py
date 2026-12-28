@@ -333,8 +333,8 @@ key = scene(main=OPEN)
 ap(key)
 save(key, items={"D1": "B"})
 k.lookout_gone = real_gone
-check((look(), ACTED, ["a landed doc's page waits" in c for c in cards()[of_main(key)]], cards().get(key), look(), sorted(outcomes())),
-      ([(AP, key, "refused"), ("save", of_main(key), "card")], [], [False, True], None, [], ["held", "refused"]),
+check((look(), ACTED, ["this answer intake needs a PR" in c for c in cards()[of_main(key)]], cards().get(key), look(), sorted(outcomes())),
+      ([(AP, key, "refused"), ("save", of_main(key), k.GATED)], [], [False, True], None, [("save", of_main(key), k.GATED)], ["held", "refused"]),
       "main's copy with a D-item open: the Approve refused, the answer a card under main's key, no run off the landed branch")
 key = scene(OPEN)
 WHERE = QUEUED
@@ -344,8 +344,16 @@ put("main", k.key_parts(key)[2], OPEN)
 drop(key)
 WHERE = NOBODY
 check((first, look(), pending(), len(cards()[of_main(key)]), cards().get(key)),
-      ([("save", key, k.GATED)], [("save", of_main(key), "card")], [], 1, None),
+      ([("save", key, k.GATED)], [("save", of_main(key), k.GATED)], [("save", of_main(key))], 1, None),
       "a `save` that waits as its doc lands: one card, under main's key, and the branch's event is gone")
+key = scene(OPEN, main=OPEN)
+k.update_pin(of_main(key), lambda p: {"space": "sp-own", "branch": "main", "repo_path": str(TOP), "events_after": 0})
+save(key, items={"D1": "B"})
+check((look(), len(cards().get(of_main(key), []))), ([("save", of_main(key), k.GATED)], 1),
+      "main's pin with a page of its own and no Save: the branch page's answer under main's key is held and carded, not skipped")
+put("main", k.key_parts(key)[2], CLOSED)
+check((look(), [q for q in pending() if q[0] == "save"], len(cards().get(of_main(key), []))), ([(AP, key, "refused")], [], 1),
+      "main then answers it another way: the pass's event takes the Save over, the held retry and its card are withdrawn")
 key = scene(OPEN)
 put("main", k.key_parts(key)[2], OPEN)
 put("main", k.key_parts(key)[2], CLOSED.replace("Answer: A", "Answer: B"))
@@ -367,7 +375,7 @@ check((look(), cards()), ([("save", key, k.GATED)], {}), "the same with the item
 key = scene(OPEN)
 drop(key)
 save(key, items={"D1": "B"})
-check(look(), [("save", key, "card")], "a dropped branch, a D-item open at its last tracking ref: the answer is main's `save`")
+check(look(), [("save", key, k.GATED)], "a dropped branch, a D-item open at its last tracking ref: the answer is main's `save`")
 key = scene(OPEN)
 drop(key)
 branch = k.key_parts(key)[1]
@@ -411,7 +419,7 @@ ROUTED[of_main(key)] = {"space": line, "landed": k.key_parts(key)[1], "at": k.no
 k.update_pin(of_main(key), lambda p: {"space": "sp-new", "old_space": line, "branch": "main", "repo_path": str(TOP), "events_after": 0})
 asks(of_main(key))
 save(of_main(key), items={"D1": "B"})
-check((look(), drains()), ([("save", of_main(key), "card")], [key, of_main(key)]),
+check((look(), drains()), ([("save", of_main(key), k.GATED)], [key, of_main(key)]),
       "a landed doc whose main pin lost the line's page and has one of its own: the answer there is main's `save`")
 key = scene(main=CLOSED)
 pin = k.pins()[key]
@@ -466,7 +474,7 @@ for name, broken, held in (("main not read, a run still queued", {"main"}, [("sa
     one = look(only={of_main(key)})
     left, BROKEN = [(kind, doc != key) for kind, doc in pending()], {"main"}
     look()
-    check((len(one), left, sum(map(len, cards().values()))), (1, held, 0 if held else 1),
+    check((len(one), left, sum(map(len, cards().values()))), (1, held, 1),
           "a one-doc pass for main's key after it adopted the page, %s: one event for the Save" % name)
 key = scene(OPEN, main=OPEN)
 pin = k.pins()[key]
@@ -476,7 +484,7 @@ real_drain(Room(), of_main(key), "sp-own")
 ROUTED[of_main(key)] = {"space": pin["space"], "landed": k.key_parts(key)[1], "at": k.now_ts()}
 asks(of_main(key))
 save(key, items={"D1": "B"})
-check((look(), sorted(r["items"] for r in k.lookout_rows())), ([("save", of_main(key), "card")] * 2, [[], ["D1"]]),
+check((look(), sorted(r["items"] for r in k.lookout_rows())), ([("save", of_main(key), k.GATED)] * 2, [[], ["D1"]]),
       "main's own page and the branch's, a Save of one seq on each: two events, neither lost")
 old = scene(name="old")
 new = scene(name="new", keep=True, rel=k.key_parts(old)[2], space=k.pins()[old]["space"])
@@ -521,7 +529,7 @@ k.sheep_key = key_was
 key = scene(main=OPEN)
 ROUTED[of_main(key)] = {"space": k.pins()[key]["space"], "landed": k.key_parts(key)[1], "at": k.now_ts()}
 save(key, items={"D1": "B"})
-check((look(only={of_main(key)}), drains()), ([("save", of_main(key), "card")], [key]),
+check((look(only={of_main(key)}), drains()), ([("save", of_main(key), k.GATED)], [key]),
       "a one-doc pass named for main's key reads the page it has not adopted")
 key = scene(OPEN)
 WHERE = QUEUED
@@ -582,7 +590,7 @@ ROUTED[of_main(key)] = {"space": k.pins()[key]["space"], "landed": k.key_parts(k
 k.routed_docs = lambda *a, unread=None, **kw: unread.add("widget") or dict(ROUTED)   # the cache's hits
 asks(of_main(key))
 save(key, items={"D1": "B"})
-check((look(), drains()), ([("save", of_main(key), "card")], [key]), "the same of a landed doc whose page is not adopted, listed under main's key")
+check((look(), drains()), ([("save", of_main(key), k.GATED)], [key]), "the same of a landed doc whose page is not adopted, listed under main's key")
 k.routed_docs = lambda *a, **kw: dict(ROUTED)
 key = scene(OPEN)
 save(key, items={"D1": "B"})
@@ -700,8 +708,8 @@ up = cards()
 save(key, items={"D1": "B"}, feedback="and why")
 BROKEN = {"main"}
 look()
-check((up == cards(), len(up), ("save", key) in pending()), (True, 1, True),
-      "main not fetched as a newer Save says a waiting `save`'s again: the `save` and its card stay")
+check((list(cards()) == list(up), [("main could not be read" in c) for c in cards()[key]], len(up), ("save", key) in pending()),
+      (True, [True], 1, True), "main not fetched as a newer Save says a waiting `save`'s again: the `save` stays, its card naming the read")
 BROKEN = set()
 key = scene(CLOSED + "\none more thing\n")
 save(key, feedback="one more thing", ago=3 * HOUR)
@@ -761,12 +769,12 @@ def show_fails(at, after=0):
     """git_bytes_text, its reads at AT failing past the first AFTER, as a git killed at its bound does."""
     n = []
 
-    def read(top, *a):
+    def read(top, *a, **kw):
         if a[0] == "show" and a[1].startswith(at + ":"):
             n.append(a)
             if len(n) > after:
                 return None
-        return bytes_text(top, *a)
+        return bytes_text(top, *a, **kw)
     return read
 
 
@@ -815,7 +823,7 @@ drop(key)
 git("branch", "--unset-upstream", k.key_parts(key)[1])
 git("update-ref", "-d", "refs/remotes/origin/" + k.key_parts(key)[1])
 save(key, items={"D1": "B"})
-check(look(), [("save", key, "card")], "a branch origin never had, a D-item open here: the answer is main's `save`")
+check(look(), [("save", key, k.GATED)], "a branch origin never had, a D-item open here: the answer is main's `save`")
 key = scene()
 ap(key, ago=3 * HOUR)
 BROKEN = {"main"}
@@ -844,7 +852,7 @@ asks()
 ap(a), ap(b), ap(c)
 look()
 check((sorted(drains()), [n for n, _ in CALLS if n == "comments"], FETCHED.count("main")),
-      ([a, b], [], 1), "a page never drawn with the button is not read, comments are not either, main is fetched once")
+      (sorted([a, b]), [], 1), "a page never drawn with the button is not read, comments are not either, main is fetched once")
 k.update_pin(a, lambda p: dict(p, approve_drawn=k.now_ts() - 15 * 86400, saves=[]))
 look(), look()   # the first closes the Approve's own event
 check(drains(), [b], "nor one drawn with it fifteen days ago with no Approve waiting")
@@ -887,6 +895,48 @@ if render.is_file():
     check(r.stdout.strip() or r.stderr[-600:], json.dumps([of_main(key)] * 2), "helm keeps the refusal's card, and the answer's")
 else:
     print("  skip helm is not here: the board's case")
+
+key = scene(OPEN)
+save(key, items={"D1": "B"})
+(TOP / ".claude").mkdir(exist_ok=True)
+(TOP / ".claude" / "workflow.json").write_text('{"main": "trunk"}')
+put("trunk", k.key_parts(key)[2], OPEN)
+drop(key)
+seen = [look(), look()]
+check((seen, [k.card_open(r, {}) for r in k.lookout_rows() if r.get("card")][-1:], len(k.pins()[key]["saves"])),
+      ([[("save", of_main(key), k.GATED)]] * 2, [True], 1),
+      "landed on a main of another name, its branch gone: the Save is held and carded each pass")
+key = scene(CLOSED)
+save(key, ago=8 * 3600, priority="high")
+put("trunk", k.key_parts(key)[2], CLOSED)
+drop(key)
+was = git("rev-parse", "refs/heads/main", top=ORIGIN)
+for repo, ref in ((ORIGIN, "refs/heads/main"), (TOP, "refs/remotes/origin/main")):   # an origin with no main at all
+    git("update-ref", "-d", ref, top=repo)
+check(([a for _, _, a in look()], HARD in str(cards())), (["refused"], True),
+      "a priority alone, landed on a main of another name, its branch gone: carded as on main")
+git("update-ref", "refs/heads/main", was, top=ORIGIN)
+(TOP / ".claude" / "workflow.json").unlink()
+
+key = scene(OPEN)
+save(key, items={"D1": "B"}, sha=head(key))
+put("main", k.key_parts(key)[2], OPEN)
+check([look(), look()], [[("save", of_main(key), k.GATED)]] * 2, "a landed doc's Save, on its branch's pin alone: held")
+put("main", k.key_parts(key)[2], OPEN.replace("➤ Answer:", "➤ Answer: B"))
+check(([a for _, _, a in look()], pending(), cards()), (["skipped"], [], {}), "and over once main holds the answer")
+key = scene(OPEN)
+save(key, items={"D1": "B"}, sha=head(key))
+put("main", k.key_parts(key)[2], OPEN)
+look()
+put("main", k.key_parts(key)[2], OPEN + "\n> **Settled.** Save %s: not needed\n" % k.sent_stamp(k.pins()[key]["saves"][0]))
+check(([a for _, _, a in look()], pending(), cards()), (["skipped"], [], {}), "and over once a line on main settles that Save")
+key = scene(OPEN)
+save(key, items={"D1": "B"}, sha=head(key))
+put("main", k.key_parts(key)[2], OPEN)
+look()
+ROOMS.clear()
+k.update_pin(key, lambda p: dict(p, saves=[]))
+check(([a for _, _, a in look()], pending()), (["skipped"], []), "and once its Save left the branch's pin")
 
 print("approve_events: %s" % ("%d FAILED" % fails if fails else "all ok"))
 sys.exit(1 if fails else 0)

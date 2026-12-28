@@ -658,12 +658,11 @@ git -C "$T/origin.git" update-ref -d "refs/heads/$BGL"; git -C "$T/origin.git" u
 GLTIP=$(git -C "$P" rev-parse "$BGL") GLHAILS=$(hails)
 save sp-gl 1 owner D1 "B — the other way"; save sp-gn 1 owner D1 "B — the other way"
 lk
-has <(grep "save demo@$BGL:docs/d.md D1 — card" "$T/out") "its branch has landed or was deleted (origin no longer has it)" "a Save on a listed doc whose branch left origin: a card"
-has <(grep "save demo@$BGL:docs/d.md D1 — card" "$T/out") "session sessgl-0 holds demo@$BGL:docs/d.md D1" "  …which names the live session that holds the doc"
-lacks <(grep "save demo@$BGL:docs/d.md D1 — card" "$T/out") "no live session for" "  …and never says there is none"
+has <(grep "save demo@$BGL:docs/d.md D1 — gated" "$T/out") "the branch is absent from origin; saved words wait for retry" "a Save on a listed doc whose branch left origin: a card, its words tried again each pass"
+lacks <(grep "save demo@$BGL:docs/d.md D1 — gated" "$T/out") "no live session for" "  …which never says no session is live, one holding the doc or not"
 check "$(git -C "$T/origin.git" for-each-ref "refs/heads/$BGL") $(git -C "$P" rev-parse "$BGL") $(hails)" " $GLTIP $GLHAILS" "  …the branch is not pushed back, nothing is committed on it, no session is hailed"
 check "$(outcome sp-gl 1)" "held not taken in:" "  …and the Save stays on its page"
-has <(grep "save demo@$BGN:docs/d.md D1 — card" "$T/out") "no run starts from it" "  with no session and an open step waiting on it: a card, and no run"
+has <(grep "save demo@$BGN:docs/d.md D1 — gated" "$T/out") "the branch is absent from origin" "  with no session and an open step waiting on it: the same card, and no run"
 check "$(outcome sp-gn 1)" "held not taken in:" "  …and that Save too is said to stay on its page"
 lk
 lacks "$T/out" "demo@$BGN:docs/d.md D1 — dispatching" "  …nor on the pass after"
@@ -807,8 +806,10 @@ has "$T/out" "D1 — card · no live session for demo@$BF:docs/d.md D1 — no op
 check "$([ -f "$T/pickup.log" ] && echo briefed || echo none)" "none" "…and no brief"
 "$B/keel" lookout --status > "$T/st" 2>&1
 has "$T/st" "card: no live session for demo@$BF:docs/d.md D1" "…and raises a card"
-check "$("$B/keel" lookout --status --json | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['armed'], sorted(d), [c['doc'] for c in d['cards'] if c['items'] == ['D1']])")" \
+check "$("$B/keel" lookout --status --json | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['armed'], sorted(d), [c['doc'] for c in d['cards'] if c['items'] == ['D1'] and c['event'] != 'save'])")" \
   "True ['armed', 'cards', 'last_pass', 'latency', 'runs', 'watch', 'week'] ['demo@$BF:docs/d.md']" "--status --json: the same cards as one object (helm's board reads it)"
+check "$("$B/keel" lookout --status --json | python3 -c "import json,sys; d=json.load(sys.stdin); s=[c for c in d['cards'] if c['items'] == ['D1'] and c['event'] == 'save']; print(sorted(c['doc'] for c in s), all(c.get('answer_retry') and c.get('action') == 'gated' and 'absent from origin' in c.get('card','') and 'no live session for' not in c.get('card','') for c in s))")" \
+  "['demo@$BGN:docs/d.md', 'demo@$BGL:docs/d.md'] True" "--status --json: retained Save cards stay open separately with their retry flag and reason"
 python3 - "$T/srv/comments-sp-f.txt" <<'EOF'
 import json, sys
 json.dump({"comments": [{"id": "k1", "body": "what about Tuesday?", "anchor_id": "D2", "created_at": "2026-10-21T10:00:00Z"}]}, open(sys.argv[1], "w"))

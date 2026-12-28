@@ -31,6 +31,9 @@ python3 "$TD/records.py" "$B" "$T"; rc=$?
 check "$rc" 0 "board discovery reads workflow records through the real keel"
 if [ "${1:-}" = --records ]; then exit "$rc"; fi
 
+python3 "$TD/test_landed_answers.py"; rc=$?
+check "$rc" 0 "landed board/page answers stay off the spent branch"
+
 # the fixture: an owner's column of asks in six docs (S11: each with keel's tier, its options, its section; two docs of
 # one question, batched), an Embark memo, a ready PR; the other columns with costs; fifteen ships at sea and two home.
 # `g8` builds a night of the doc's G8 size: 106 owner cards, 55 decisions in 33 docs and 51 others.
@@ -1851,13 +1854,15 @@ fb_branch = "claude/test/feedback"
 fb_origin = work / "feedback-origin.git"
 subprocess.run(G + ["init", "-q", "--bare", str(fb_origin)], check=True)
 subprocess.run(G + ["init", "-q", "-b", "main", str(fb_repo)], check=True)
+subprocess.run(G + ["-C", str(fb_repo), "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+subprocess.run(G + ["-C", str(fb_repo), "checkout", "-qb", fb_branch], check=True)
 (fb_repo / "docs").mkdir()
 (fb_repo / "docs/d.md").write_text(doc_text)
 subprocess.run(G + ["-C", str(fb_repo), "add", "docs/d.md"], check=True)
 subprocess.run(G + ["-C", str(fb_repo), "commit", "-q", "-m", "doc"], check=True)
-subprocess.run(G + ["-C", str(fb_repo), "branch", fb_branch], check=True)
 subprocess.run(G + ["-C", str(fb_repo), "remote", "add", "origin", str(fb_origin)], check=True)
-subprocess.run(G + ["-C", str(fb_repo), "push", "-q", "origin", fb_branch], check=True)
+subprocess.run(G + ["-C", str(fb_repo), "push", "-q", "origin", "main", fb_branch], check=True)
+subprocess.run(G + ["-C", str(fb_repo), "checkout", "-q", "main"], check=True)
 fb_key = "demo@%s:docs/d.md" % fb_branch
 fb_root = work / "cache-feedback"; fb_root.mkdir()
 old_tops, old_room = helmlib.repo_tops, h._room_actions
@@ -3066,7 +3071,7 @@ helmlib.repo_tops = lambda: {"demo": [cut]}
 root_cut = work / "cache-cut"; root_cut.mkdir(parents=True, exist_ok=True)
 h.append_local_action({"v": 1, "id": "ev-cut", "kind": "answer", "key": doc_key + "#D3", "hash": decs["D3"]["hash"], "text": "A", "road": "board (signed)"}, root_cut)
 res_cut = h.act_drain(root=root_cut)
-assert "ev-cut" not in h.read_board_state(root_cut)["drained"] and "ev-cut" not in res_cut["receipts"], res_cut
+assert "ev-cut" not in h.read_board_state(root_cut)["drained"] and res_cut["receipts"]["ev-cut"]["state"] == "retry", res_cut
 helmlib.repo_tops = real_t
 # finish review, round 1: a clone whose origin lacks the branch (the host that made it has not pushed yet) leaves the
 # answer undrained for that host, never refused "no local branch" for good
@@ -3081,19 +3086,18 @@ helmlib.repo_tops = lambda: {"demo": [nob]}
 root_nob = work / "cache-nob"; root_nob.mkdir(parents=True, exist_ok=True)
 h.append_local_action({"v": 1, "id": "ev-nob", "kind": "answer", "key": doc_key + "#D3", "hash": decs["D3"]["hash"], "text": "A", "road": "board (signed)"}, root_nob)
 res_nob = h.act_drain(root=root_nob)
-assert "ev-nob" not in h.read_board_state(root_nob)["drained"] and "ev-nob" not in res_nob["receipts"], res_nob
-# …until it is older than RECEIPT_DAYS: a branch no host will ever push ends the wait, refused with a reason the page reads
-# as final (this landing's review)
+assert "ev-nob" not in h.read_board_state(root_nob)["drained"] and res_nob["receipts"]["ev-nob"]["state"] == "retry", res_nob
+# Retained answers do not expire with their old branch: the words and reason remain available for retry.
 helmlib.repo_tops = lambda: {"demo": [nob]}
 h.append_local_action({"v": 1, "id": "ev-nob-old", "kind": "answer", "key": doc_key + "#D3", "hash": decs["D3"]["hash"], "text": "A",
                        "at": int(time.time()) - (h.RECEIPT_DAYS + 1) * 86400, "road": "board (signed)"}, root_nob)
 res_nob2 = h.act_drain(root=root_nob)["receipts"]
-assert res_nob2["ev-nob-old"]["state"] == "refused" and res_nob2["ev-nob-old"]["why"] == h.BRANCH_NOWHERE_WHY, res_nob2.get("ev-nob-old")
+assert res_nob2["ev-nob-old"]["state"] == "retry" and res_nob2["ev-nob-old"]["answer_retry"], res_nob2.get("ev-nob-old")
 assert "ev-nob" not in h.read_board_state(root_nob)["drained"]
 assert h.BRANCH_NOWHERE_WHY.startswith("the branch is gone from origin")   # board.js FINAL_RE's word
 helmlib.repo_tops = real_t
 helmlib.repo_tops = real_t
-# finish review, round 2: a branch origin dropped (landed) with a stale tracking ref here is refused for good, and
+# A branch origin dropped with a stale tracking ref here retains its answer for retry, and is
 # never pushed back to origin by keel's plumb road
 gone_o = work / "gone.git"
 subprocess.run(G + ["clone", "-q", "--bare", str(orig), str(gone_o)], check=True)
@@ -3104,11 +3108,11 @@ helmlib.repo_tops = lambda: {"demo": [gone_c]}
 root_gone = work / "cache-gone"; root_gone.mkdir(parents=True, exist_ok=True)
 h.append_local_action({"v": 1, "id": "ev-gone", "kind": "answer", "key": doc_key + "#D3", "hash": decs["D3"]["hash"], "text": "A", "road": "board (signed)"}, root_gone)
 res_gone = h.act_drain(root=root_gone)["receipts"]
-assert res_gone["ev-gone"]["state"] == "refused" and res_gone["ev-gone"]["why"] == h.BRANCH_GONE_WHY, res_gone
+assert res_gone["ev-gone"]["state"] == "retry" and "absent from origin" in res_gone["ev-gone"]["why"], res_gone
 assert subprocess.run(["git", "-C", str(gone_o), "rev-parse", "-q", "--verify", "refs/heads/" + branch], capture_output=True).returncode != 0
 helmlib.repo_tops = real_t
-# finish review, round 3: a peer whose drain made the local branch keeps its upstream, so once the branch lands and a
-# prune drops the tracking ref, a later answer is still refused gone and never pushes the branch back
+# A peer whose drain made the local branch keeps its upstream. Once the branch disappears and a prune drops
+# its tracking ref, a later answer retains a retry receipt and never pushes the branch back.
 pr_o = work / "prune.git"
 subprocess.run(G + ["clone", "-q", "--bare", str(orig), str(pr_o)], check=True)
 pr_c = work / "prune" / "demo"
@@ -3122,10 +3126,10 @@ subprocess.run(G + ["-C", str(pr_o), "update-ref", "-d", "refs/heads/" + branch]
 subprocess.run(G + ["-C", str(pr_c), "fetch", "-q", "--prune", "origin"], check=True)
 h.append_local_action({"v": 1, "id": "ev-pr2", "kind": "answer", "key": doc_key + "#D3", "hash": decs["D3"]["hash"], "text": "B", "road": "board (signed)"}, root_pr)
 res_pr = h.act_drain(root=root_pr)["receipts"]
-assert res_pr["ev-pr2"]["state"] == "refused" and res_pr["ev-pr2"]["why"] == h.BRANCH_GONE_WHY, res_pr["ev-pr2"]
+assert res_pr["ev-pr2"]["state"] == "retry" and "absent from origin" in res_pr["ev-pr2"]["why"], res_pr["ev-pr2"]
 assert subprocess.run(["git", "-C", str(pr_o), "rev-parse", "-q", "--verify", "refs/heads/" + branch], capture_output=True).returncode != 0
-# this landing's review: sync.py's prune archives a landed branch and then drops its tracking ref and its config: the
-# archive is the evidence, so the answer is refused gone, never fetched again every pass
+# An archive does not grant a stale-branch write after the tracking ref and config disappear:
+# the answer and retry reason remain, without recreating the branch.
 ar_o = work / "archive.git"
 subprocess.run(G + ["clone", "-q", "--bare", str(orig), str(ar_o)], check=True)
 ar_c = work / "archive" / "demo"
@@ -3138,7 +3142,7 @@ helmlib.repo_tops = lambda: {"demo": [ar_c]}
 root_ar = work / "cache-archive"; root_ar.mkdir(parents=True, exist_ok=True)
 h.append_local_action({"v": 1, "id": "ev-ar", "kind": "answer", "key": doc_key + "#D3", "hash": decs["D3"]["hash"], "text": "A", "road": "board (signed)"}, root_ar)
 res_ar = h.act_drain(root=root_ar)["receipts"]
-assert res_ar["ev-ar"]["state"] == "refused" and res_ar["ev-ar"]["why"] == h.BRANCH_GONE_WHY, res_ar.get("ev-ar")
+assert res_ar["ev-ar"]["state"] == "retry" and "absent from origin" in res_ar["ev-ar"]["why"], res_ar.get("ev-ar")
 assert subprocess.run(["git", "-C", str(ar_o), "rev-parse", "-q", "--verify", "refs/heads/" + branch], capture_output=True).returncode != 0
 helmlib.repo_tops = real_t
 # …and a branch never pushed that tracks origin/main is no landed branch: never refused gone
@@ -3158,7 +3162,7 @@ helmlib.repo_tops = lambda: {"demo": [tm]}
 root_tm = work / "cache-tracks"; root_tm.mkdir(parents=True, exist_ok=True)
 h.append_local_action({"v": 1, "id": "ev-tm", "kind": "answer", "key": doc_key + "#D3", "hash": decs["D3"]["hash"], "text": "A", "road": "board (signed)"}, root_tm)
 res_tm = h.act_drain(root=root_tm)["receipts"]
-assert (res_tm.get("ev-tm") or {}).get("why") != h.BRANCH_GONE_WHY, res_tm
+assert (res_tm.get("ev-tm") or {}).get("state") == "retry" and "absent from origin" in res_tm["ev-tm"]["why"], res_tm
 helmlib.repo_tops = real_t
 # round 2's review, item 2: the same envelope twice in one pass is one answer, never superseded by itself
 acc2, bs2 = [], {"receipts": {}, "drained": {}}

@@ -36,6 +36,9 @@ class Course(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()  # git and the code read the real path; /var is a link on a Mac
         self.common = fixtures.Common(self.root, {"repos": {"demo": {}}, "scopes": {}})
+        # Page pulls now load ask's landing reader through the core as well as keel.
+        self.common.WAITING_PREFIX = self.core.WAITING_PREFIX
+        self.common.load_source = self.core.load_source
         self.repo = self.common.PROJECTS / "demo"
         self.repo.mkdir(parents=True)
         self.common.CONFIG.mkdir(parents=True)
@@ -62,6 +65,7 @@ class Course(unittest.TestCase):
         self.origin = self.root / "origin.git"
         subprocess.run(["git", "init", "--bare", "-q", str(self.origin)], env=self.env, check=True)
         self.git("remote", "add", "origin", str(self.origin))
+        self.git("push", "-q", "origin", "main")  # the landing reader needs a published base
         self.state = c.load()
         _, self.branch = c.location(self.state, self.repo, 1780000000)
         self.now = int(c.time.time()) - 100  # leases live on the real clock every pass and session word reads

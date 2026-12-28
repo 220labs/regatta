@@ -294,6 +294,34 @@ for how in ("a tracking ref", "a prune"):
         out, _, drew = pull(key if road == "the pass's" else None)
         check((verdicts(out), git("rev-parse", "HEAD") == was, git("for-each-ref", "refs/heads/" + branch, top=ORIGIN), drew, k.pins()[key]["saves"]),
               (["dropped"], True, "", 0, []), "a branch origin let go, known by %s, on %s road: nothing written, pushed or redrawn" % (how, road))
+for road in ("the session's", "the pass's"):
+    for words in ("in the same Save", "in a second Save", "in a thread"):
+        branch, key = scene()
+        git("update-ref", "-d", "refs/heads/" + branch, top=ORIGIN)
+        ap(DOC, **({"items": {"D1": "B"}} if words == "in the same Save" else {}))
+        if words == "in a second Save":
+            save(items={"D1": "B"})
+        elif words == "in a thread":
+            Room.threads.append({"id": "t1", "body": "Keep these words for the next pass."})
+        was = git("rev-parse", "HEAD")
+        out, _, drew = pull(key if road == "the pass's" else None)
+        check(("absent from origin" in out.get("stop", ""), verdicts(out), git("rev-parse", "HEAD") == was,
+               (TOP / REL).read_text() == DOC, git("for-each-ref", "refs/heads/" + branch, top=ORIGIN), drew,
+               [sv["data"] for sv in k.pins()[key]["saves"]]),
+              (True, [], True, True, "", 0, [ev["data"] for ev in Room.events]),
+              "a deleted branch, an Approve and words %s, on %s road: the words retained, no write or receipt" % (words, road))
+    branch, key = scene()
+    ap(DOC)
+    was, guard = git("rev-parse", "HEAD"), k.landed_answer_refusal
+    k.landed_answer_refusal = lambda *a, **kw: ("the landing proof could not be read; saved words wait", False)
+    try:
+        out, _, drew = pull(key if road == "the pass's" else None)
+    finally:
+        k.landed_answer_refusal = guard
+    check(("landing proof could not be read" in out.get("stop", ""), verdicts(out), stamped(),
+           git("rev-parse", "HEAD") == was, git("rev-parse", branch, top=ORIGIN) == was,
+           len(k.pins()[key]["saves"]), drew), (True, [], None, True, True, 1, 0),
+          "an unread landing proof, an Approve on %s road: kept, no approval commit or receipt" % road)
 base = git("rev-parse", "main")
 for name, text, words in (("the same", DOC, "main already holds this doc"),
                           ("another", sub("One paragraph", "Another"), "Ask a session to read it, then to run")):
@@ -311,6 +339,39 @@ for name, text, words in (("the same", DOC, "main already holds this doc"),
           "…the whole sentence on the receipt")
     git("update-ref", "refs/heads/main", base, top=ORIGIN)
 
+for state in ("landed", "deleted"):
+    for road in ("the session's", "the pass's"):
+        for intake in ("consumed comment", "new reply", "new thread", "mixed Save"):
+            branch, key = scene()
+            if state == "landed":
+                git("checkout", "-q", "--detach", "main")
+                commit(DOC)
+                git("push", "-q", "origin", "HEAD:main")
+                git("checkout", "-q", branch)
+            else:
+                git("update-ref", "-d", "refs/heads/" + branch, top=ORIGIN)
+            Room.threads.append({"id": "old", "body": "Earlier feedback, already taken.", "created_at": "2026-12-24T09:00:00Z"})
+            Room.threads.append({"id": "seen", "parent_id": "old", "body": "A reply taken too.", "created_at": "2026-12-24T09:30:00Z"})
+            k.update_pin(key, lambda p: dict(p, taken=["old"], seen_replies={"old": ["seen"]}))
+            ap(DOC)
+            if intake == "new reply":
+                Room.threads.append({"id": "late", "parent_id": "old", "body": "New words to keep.", "created_at": "2026-12-24T11:00:00Z"})
+            elif intake == "new thread":
+                Room.threads.append({"id": "fresh", "body": "New words to keep."})
+            elif intake == "mixed Save":
+                save(feedback="New words to keep.")
+            was = git("rev-parse", "HEAD")
+            out, _, drew = pull(key if road == "the pass's" else None)
+            pin = k.pins()[key]
+            check((verdicts(out), bool(out.get("stop")), git("rev-parse", "HEAD") == was,
+                   (TOP / REL).read_text() == DOC, git("for-each-ref", "--format=%(objectname)", "refs/heads/" + branch, top=ORIGIN),
+                   drew, [sv["data"] for sv in pin.get("saves") or []]),
+                  (["landed" if state == "landed" else "dropped"] if intake == "consumed comment" else [],
+                   intake != "consumed comment", True, True, was if state == "landed" else "", 0,
+                   [] if intake == "consumed comment" else [ev["data"] for ev in Room.events]),
+                  "%s branch, %s on %s road: only pending words hold the Approve receipt" % (state, intake, road))
+            git("update-ref", "refs/heads/main", base, top=ORIGIN)
+
 branch, key = scene()
 git("checkout", "-q", "main")
 k.update_pin("widget@main:" + REL, lambda p: dict(k.pins()[key], branch="main"))
@@ -322,16 +383,19 @@ check((verdicts(out), "dispatch --ship " + REL in why_of(out), k.pins()["widget@
       "a pull in main's own checkout says so too")
 git("reset", "-q", "--hard", base)
 git("update-ref", "refs/heads/main", base, top=ORIGIN)
-real_fetch = k.fetch
+real_ground = k.approve_ground
 for name, act, waits, kinds, left in (
         ("an edit", lambda: (TOP / REL).write_text(DOC + "\nmine\n"), True, [], 1),
         ("a commit", lambda: commit(DOC + "\nmine\n"), False, ["refused"], 0)):
     branch, key = scene()
     ap(DOC)
     todo = [act]
-    k.fetch = lambda *a, **kw: (kw.get("timeout") and todo and todo.pop()(), real_fetch(*a, **kw))[1]
-    out, _, _ = pull()
-    k.fetch = real_fetch
+    # Change the doc when its Approve asks origin, after the answer guard's earlier reads.
+    k.approve_ground = lambda *a, **kw: (todo and todo.pop()(), real_ground(*a, **kw))[1]
+    try:
+        out, _, _ = pull()
+    finally:
+        k.approve_ground = real_ground
     check(("mine" in (TOP / REL).read_text(), bool(out.get("approve_waits")), verdicts(out), len(k.pins()[key]["saves"]), stamped()),
           (True, waits, kinds, left, None), "%s a session makes while origin is asked is kept, and nothing approved" % name)
     git("checkout", "-q", "--", ".")

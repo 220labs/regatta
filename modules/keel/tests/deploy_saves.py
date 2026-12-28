@@ -140,6 +140,8 @@ class DeploySaves(unittest.TestCase):
         subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
         git("init", "-q", at=self.top)
         git("remote", "add", "origin", str(origin), at=self.top)
+        git("commit", "-q", "--allow-empty", "-m", "base", at=self.top)
+        git("push", "-q", "origin", "main", at=self.top)  # the landing reader needs a published base
         git("checkout", "-q", "-b", "claude/ds", at=self.top)
         (self.top / "docs").mkdir()
         self.doc = self.top / "docs" / "ds.md"
@@ -367,10 +369,26 @@ class DeploySaves(unittest.TestCase):
         with self.assertRaisesRegex(self.k.Stop, "docs/ds/a.svg does not read"):
             read("ds/a.svg")
 
+    def unseed_main(self):
+        """An origin with no main yet, as a repo's first push of a branch leaves it."""
+        git("update-ref", "-d", "refs/heads/main", at=git("remote", "get-url", "origin", at=self.top))
+        for ref in ("refs/heads/main", "refs/remotes/origin/main"):
+            git("update-ref", "-d", ref, at=self.top)
+
+    def unjudged_pull(self, out):
+        """What a writing pull says where origin has no main: the landing guard holds the Save first, then, with that guard
+        put aside, the Approve's own check says what it lacks."""
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            with self.assertRaisesRegex(self.k.Stop, "origin's main is absent.*saved words wait"):
+                self.k.sheep_pull(self.doc, write=True, out={})
+            self.assertEqual([sv["seq"] for sv in self.pin()["saves"]], [1])
+            with patch.object(self.k, "landed_answer_refusal", return_value=None):
+                self.k.sheep_pull(self.doc, write=True, out=out)
+        return said.getvalue()
+
     def seed_main(self):
         """Put an empty `main` on origin so approve_ground can judge claude/ds without main holding docs/ds.md."""
-        empty = git("hash-object", "-t", "tree", "/dev/null", at=self.top)
-        base = git("commit-tree", empty, "-m", "base", at=self.top)
+        base = git("rev-list", "--max-parents=0", "claude/ds", at=self.top)   # setUp's own empty first commit
         git("push", "-q", "origin", "%s:refs/heads/main" % base, at=self.top)
 
     def test_a_settled_save_is_never_folded(self):
@@ -554,15 +572,14 @@ class DeploySaves(unittest.TestCase):
 
     def test_an_approve_alone_holds_no_page(self):
         """An Approve without words never counts as waiting, and stays on the pin until its judge can run."""
+        self.unseed_main()
         self.save(seq=1)
         Room.events[0]["data"].update(items={}, approve=True, seal="x")
         self.drain()
         self.assertEqual(self.k.waiting_saves(self.pin(), self.doc.read_text()), [])
         # unjudged (origin has no main yet): kept on the pin for its judge
         out = {}
-        with contextlib.redirect_stdout(io.StringIO()) as said:
-            self.k.sheep_pull(self.doc, write=True, out=out)
-        self.assertIn("an Approve waits in the pin, not judged:", said.getvalue())
+        self.assertIn("an Approve waits in the pin, not judged:", self.unjudged_pull(out))
         self.assertTrue(out.get("approve_waits"))
         self.assertEqual([sv["seq"] for sv in self.pin()["saves"]], [1])
         # once judgeable (origin has main): the judge runs and consumes it
@@ -574,6 +591,7 @@ class DeploySaves(unittest.TestCase):
 
     def test_an_approve_with_words_says_what_holds_it(self):
         """An Approve carrying words counts as waiting; while unjudged, pull keeps both and names the missing prerequisite."""
+        self.unseed_main()
         self.save(seq=1, D1="B")
         Room.events[0]["data"].update(approve=True, seal="x")
         self.drain()
@@ -582,9 +600,7 @@ class DeploySaves(unittest.TestCase):
         self.assertTrue(any(map(self.k.is_approve, wait)))
         # unjudged (no main on origin): neither words nor approval taken; names the missing prerequisite
         out = {}
-        with contextlib.redirect_stdout(io.StringIO()) as said:
-            self.k.sheep_pull(self.doc, write=True, out=out)
-        self.assertRegex(said.getvalue(), "an Approve with words waits in the pin, not judged:.*main")
+        self.assertRegex(self.unjudged_pull(out), "an Approve with words waits in the pin, not judged:.*main")
         self.assertIn("main", out.get("approve_waits") or "")
         self.assertEqual((self.k.answers_of(self.doc.read_text())[0].get("D1") or "",
                           [sv["seq"] for sv in self.pin()["saves"]]), ("", [1]))
@@ -945,7 +961,7 @@ class DeploySaves(unittest.TestCase):
 
     def test_a_bare_save_stays_done_after_the_landing(self):
         """`bare_saves` moves with the page to main's pin, so the branch's pin can be pruned."""
-        git("branch", "main", at=self.top)
+        git("branch", "-f", "main", at=self.top)
         self.bare(2, feedback="look here")
         self.keel("sheep", "pull", self.doc, "--write")
         self.doc.write_text(DOC.replace("Typo", "Word"))

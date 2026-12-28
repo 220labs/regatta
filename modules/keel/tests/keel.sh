@@ -2039,7 +2039,13 @@ EOF
 SHEEP_T="$S" python3 "$S/mcp.py" & MCP_PID=$!; disown $MCP_PID
 trap 'kill $MCP_PID 2>/dev/null; reap; rm -rf "$T"' EXIT
 for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$S/port" ] && break; sleep 0.2; done
-mkclone "$G/sh"; gitc "$G/sh" checkout -q -b claude/sh; mkdir -p "$G/sh/docs"
+mkclone "$G/sh"; gitc "$G/sh" checkout -q -b sheep-main
+# Publish this fixture's configured base: an absent main is unread landing evidence.
+mkdir -p "$G/sh/.claude"
+printf '{"main":"sheep-main"}\n' > "$G/sh/.claude/workflow.json"
+gitc "$G/sh" add .claude/workflow.json; gitc "$G/sh" commit -qm "page fixture base"
+gitc "$G/sh" push -q origin sheep-main
+gitc "$G/sh" checkout -q -b claude/sh; mkdir -p "$G/sh/docs"
 cat > "$G/sh/docs/s.md" <<'EOF'
 # Mirror me
 

@@ -175,6 +175,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from contextlib import contextmanager, redirect_stdout, suppress
 from pathlib import Path
@@ -236,10 +237,15 @@ def memo():
     return _MEMO[key]
 
 
-def git(top, *args, check=True, env=None):
+def git(top, *args, check=True, env=None, timeout=None):
     # errors="replace": a hook's odd byte is no failed read of a commit that git made or refused
-    r = subprocess.run(["git", "-C", str(top)] + list(args), capture_output=True, text=True, errors="replace",
-                       env=env)
+    try:
+        r = subprocess.run(["git", "-C", str(top)] + list(args), stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, errors="replace", env=env, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if check:
+            raise SystemExit("ask: git %s: timed out after %ss" % (" ".join(args), timeout))
+        return ""
     if check and r.returncode:
         e = SystemExit("ask: git %s: %s" % (" ".join(args), r.stderr.strip()[:300]))
         e.stderr = r.stderr   # whole, for kept_status: a hook's own lines come before git's
@@ -2422,30 +2428,309 @@ def origin_moved(top, branch):
     return bool(live) and live != git(top, "rev-parse", "-q", "--verify", "refs/remotes/origin/" + branch, check=False)
 
 
-def new_brief(top, branch):
-    """The first `docs/handoff/` path the branch's tip (origin's ref of BRANCH in TOP, else its local ref) holds and
-    origin's main lacks, else None. /finish removes a branch's brief, so a landed head holds none; a landed branch
-    dispatched again gains one, which landed.py's road 1 skips (round 1 of the finish review's verified finding: its
-    re-ask of an item that landed open read as landed). A stale tip from before curation holds one too: it reads
-    `unknown`, and the listener wakes as before."""
-    tip = (git(top, "rev-parse", "-q", "--verify", "refs/remotes/origin/" + branch, check=False)
-           or git(top, "rev-parse", "-q", "--verify", "refs/heads/" + branch, check=False))
+def _rem(deadline, cap=None):
+    """Remaining seconds until monotonic DEADLINE, optionally capped at CAP; None when unbounded."""
+    if deadline is None:
+        return cap
+    left = max(0.0, deadline - time.monotonic())
+    return left if cap is None else min(left, cap)
+
+
+def _noninteractive_git_env(top, deadline=None):
+    """Non-interactive git environment that suppresses prompts without overriding configured transport
+    (GIT_SSH_COMMAND, GIT_SSH or git config core.sshCommand) or a configured askpass program (GIT_ASKPASS, SSH_ASKPASS
+    or core.askPass)."""
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="Never")
+
+    def config(key):   # (exit code, value); (None, "") where git gave no answer in time
+        tmo = _rem(deadline, 5.0)
+        if tmo is not None and tmo <= 0:
+            return None, ""
+        try:
+            r = subprocess.run(["git", "-C", str(top), "config", "--get", key],
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=tmo)
+        except (OSError, subprocess.TimeoutExpired):
+            return None, ""
+        return r.returncode, r.stdout.strip()
+
+    if not (env.get("GIT_ASKPASS") or env.get("SSH_ASKPASS")) and not config("core.askPass")[1]:
+        env.update(GIT_ASKPASS="false", SSH_ASKPASS="false")
+    if not (env.get("GIT_SSH_COMMAND") or env.get("GIT_SSH")):
+        rc, value = config("core.sshCommand")
+        if rc in (0, 1) and not value:
+            env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o ConnectTimeout=15"
+    return env
+
+
+def _bounded(read, deadline):
+    """READ's answer, or TimeoutError once monotonic DEADLINE passes (None: no bound). The landing reader's own git and
+    GitHub calls each end by themselves, only later than a caller's budget, so one still going is left to its thread."""
+    if deadline is None:
+        return read()
+    said = []
+
+    def run():
+        try:
+            said.append((read(), None))
+        except BaseException as x:   # noqa: BLE001 — raised again below, in the caller's thread
+            said.append((None, x))
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(max(0.0, deadline - time.monotonic()))
+    if not said:
+        raise TimeoutError("timed out")
+    if said[0][1] is not None:
+        raise said[0][1]
+    return said[0][0]
+
+
+def origin_tips(top, refs, timeout=30, deadline=None):
+    """Live origin SHAs for REFS (`refs/heads/...`): dict {ref: sha}, or None when ls-remote fails or times out.
+    Preserves configured transport and suppresses prompts; distinguishes absence (missing key) from read failure."""
+    end = (time.monotonic() + float(timeout)) if (deadline is None and timeout is not None) else deadline
+    if _rem(end) is not None and _rem(end) <= 0:
+        return None
+    env = _noninteractive_git_env(top, deadline=end)
+    tmo = _rem(end)
+    if tmo is not None and tmo <= 0:
+        return None
+    try:
+        r = subprocess.run(["git", "-C", str(top), "ls-remote", "--heads", "origin", *refs],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           timeout=tmo, env=env)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode:
+        return None
+    out = {}
+    for line in r.stdout.splitlines():
+        parts = line.split()
+        if len(parts) >= 2:
+            out[parts[1]] = parts[0]
+    return out
+
+
+def main_name(top, strict=False):
+    """The landing reader's configured main name, shared by answer routing.
+    With strict=True, raise ValueError if landed.py is absent or workflow.json is unreadable."""
+    reader = helmlib._landed_mod()
+    if not reader:
+        if strict:
+            raise ValueError("the landing reader is not installed")
+        return "main"
+    if strict and hasattr(reader, "main_read"):
+        name = reader.main_read(str(top))
+        if not name:
+            raise ValueError("the configured main could not be read from workflow.json")
+        return name
+    return reader.main_name(str(top))
+
+
+def _handoff_paths(top, ref, timeout=None, env=None, deadline=None):
+    """Paths under `docs/handoff/` at REF, or None when git ls-tree fails or times out."""
+    tmo = _rem(deadline) if deadline is not None else timeout
+    if tmo is not None and tmo <= 0:
+        return None
+    try:
+        r = subprocess.run(["git", "-C", str(top), "ls-tree", "-r", "--name-only", ref, "--", "docs/handoff/"],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+                           timeout=tmo, env=env)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode:
+        return None
+    return [p for p in r.stdout.splitlines() if p]
+
+
+def new_brief(top, branch, timeout=None, env=None, strict=False, tip=None, deadline=None):
+    """The first `docs/handoff/` path the branch's tip (TIP when given, else origin's ref of BRANCH in TOP, else its
+    local ref) holds and origin's main lacks, else None. /finish removes a branch's brief, so a landed head holds
+    none; a landed branch dispatched again gains one, which landed.py's road 1 skips (round 1 of the finish review's
+    verified finding: its re-ask of an item that landed open read as landed). A stale tip from before curation holds
+    one too: it reads `unknown`, and the listener wakes as before. When STRICT is True, a failed tree read or budget
+    exhaustion returns False."""
+    end = (time.monotonic() + float(timeout)) if (deadline is None and timeout is not None) else deadline
+    def _tmo():
+        return _rem(end)
+    if not tip:
+        tmo = _tmo()
+        if tmo is not None and tmo <= 0:
+            return False if strict else None
+        tip = git(top, "rev-parse", "-q", "--verify", "refs/remotes/origin/" + branch, check=False, timeout=tmo, env=env)
+        if not tip:
+            tmo = _tmo()
+            if tmo is not None and tmo <= 0:
+                return False if strict else None
+            tip = git(top, "rev-parse", "-q", "--verify", "refs/heads/" + branch, check=False, timeout=tmo, env=env)
     if not tip:
         return None
-    on_tip = git(top, "ls-tree", "-r", "--name-only", tip, "--", "docs/handoff/", check=False)
+    on_tip = _handoff_paths(top, tip, env=env, deadline=end)
+    if on_tip is None:
+        return False if strict else None
     if not on_tip:
         return None
-    main = (git(top, "rev-parse", "-q", "--verify", "refs/remotes/origin/main", check=False)
-            or git(top, "rev-parse", "-q", "--verify", "refs/remotes/origin/master", check=False))
-    on_main = set((git(top, "ls-tree", "-r", "--name-only", main, "--", "docs/handoff/", check=False)
-                   if main else "").splitlines())
-    for p in on_tip.splitlines():
-        if p and p not in on_main:
+    try:
+        mb = main_name(top, strict=strict)
+    except ValueError:
+        return False if strict else None
+    tmo = _tmo()
+    if tmo is not None and tmo <= 0:
+        return False if strict else None
+    main = git(top, "rev-parse", "-q", "--verify", "refs/remotes/origin/" + mb, check=False, timeout=tmo, env=env)
+    if not main and mb == "main":
+        tmo = _tmo()
+        if tmo is not None and tmo <= 0:
+            return False if strict else None
+        main = git(top, "rev-parse", "-q", "--verify", "refs/remotes/origin/master", check=False, timeout=tmo, env=env)
+    if main:
+        main_paths = _handoff_paths(top, main, env=env, deadline=end)
+        if main_paths is None and strict:
+            return False
+        on_main = set(main_paths or ())   # the listener's form: main unread, so the brief counts, and it wakes
+    else:
+        on_main = set()
+    for p in on_tip:
+        if p not in on_main:
             return p
     return None
 
 
-def branch_landed(top, branch, confirm=False):
+def _origin_tip_landed(top, branch, live_branch, live_main, mb, deadline=None, spent=False):
+    """Judge whether origin's confirmed LIVE_BRANCH tip itself has already landed on origin/MB,
+    without letting unpushed local refs/heads/<branch> commits downgrade a landed origin tip to 'waiting'.
+    SPENT: another tip of the branch landed, so a GitHub that does not answer leaves this one `unknown`."""
+    tmo = _rem(deadline)
+    if tmo is not None and tmo <= 0:
+        return "unknown", "origin's tip of %s could not be judged (timed out)" % branch
+    lm = helmlib._landed_mod()
+    if not lm:
+        return "unknown", "no landed.py here"
+    lm.SCAN_CACHE_WRITE = helmlib._LANDED_CACHE_WRITE
+    repo, ref = str(top), "origin/%s" % mb
+    try:
+        # Road 0: cached landing proof holds live_branch itself.
+        pf = lm.proofs(repo).get(branch) or {}
+        pf = pf if isinstance(pf, dict) else {}
+        head = pf.get("head") or ""
+        if pf.get("landed") and head and lm._exists(repo, head) \
+                and lm.held_by(repo, live_branch, head, pf.get("merged_at")):
+            return "landed", pf["landed"]
+        # Road 1: content scan of live_branch on origin/<mb>.
+        cand_unknown = None
+        try:
+            on_main = lm._anc(repo, live_branch, live_main)
+            fork = (lm.reflog_fork(repo, branch, live_branch, live_main) if on_main
+                    else lm.merge_base(repo, live_branch, live_main))
+            if fork and (not on_main or (lm._exists(repo, fork)
+                                         and lm._anc(repo, fork, live_main)
+                                         and lm._anc(repo, fork, live_branch))):
+                if on_main or lm.own_work(repo, live_branch, live_main):
+                    at = lm.on_main_once(repo, live_branch, fork, live_main)
+                    if at:
+                        return "landed", "every file it changed read so on %s at %s (its tip %s)" % (
+                            ref, at[:7], live_branch[:7])
+        except lm.Unknown as x:
+            cand_unknown = str(x)
+        # Road 2: bin/pr merge's launched/landed record holds live_branch.
+        try:
+            rec = lm.launched_record(repo, branch, [live_branch], live_main)
+            if rec:
+                return "landed", "bin/pr merge recorded it: %s" % rec
+        except lm.Unknown as x:
+            cand_unknown = cand_unknown or str(x)
+        # Road 3: GitHub merged PR (or LANDED_PRS stand-in) holds live_branch.
+        gh_unknown = None
+        try:
+            raw = lm.merged_upstream(repo, branch, [live_branch], mb, fetch=False)
+            if raw:
+                return "landed", raw[0]
+        except lm.Unknown as x:
+            gh_unknown = str(x)
+        if cand_unknown or (spent and gh_unknown):
+            return "unknown", cand_unknown or gh_unknown
+        if lm._anc(repo, live_branch, live_main):
+            return "unknown", ("its tip is on %s, but nothing shows a commit of its own — a branch never written to, "
+                               "or one reset onto main, reads the same" % ref)
+        return "waiting", ("not on %s yet (%s)" % (ref, gh_unknown)) if gh_unknown else ("not on %s yet" % ref)
+    except (lm.Unknown, OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError, KeyError, ImportError) as x:
+        return "unknown", "%s: %s" % (type(x).__name__, str(x)[:120])
+
+
+def _older_tips(top, branch, live, deadline, archived=False):
+    """{sha: its place beside LIVE, origin's tip of BRANCH: "behind", "ahead" or "apart"} of the branch's local tip here,
+    and with ARCHIVED of its archived ones, LIVE itself left out. None where git does not say: no tip is taken for absent."""
+    refs = ["refs/heads/" + branch] + (["refs/archive/" + branch, "refs/archive/origin/" + branch] if archived else [])
+
+    def run(*args):
+        return subprocess.run(["git", "-C", str(top)] + list(args), stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, errors="replace", timeout=_rem(deadline))
+    try:
+        r = run("for-each-ref", "--format=%(refname) %(objectname)", *refs)
+        if r.returncode or r.stderr.strip():
+            return None
+        out = {}
+        for ref, _, sha in (line.partition(" ") for line in r.stdout.splitlines()):
+            if ref not in refs or sha == live or sha in out:
+                continue
+            codes = [run("merge-base", "--is-ancestor", *pair).returncode for pair in ((sha, live), (live, sha))]
+            if not set(codes) <= {0, 1}:
+                return None
+            out[sha] = "behind" if codes[0] == 0 else "ahead" if codes[1] == 0 else "apart"
+        return out
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _confirm_writer_tips(top, branch, v, why, deadline):
+    """Bind a writer's landing verdict to origin's live branch and configured main tips.
+    Returns (verdict, why, live_branch)."""
+    try:
+        mb = main_name(top, strict=True)
+    except ValueError as e:
+        return "unknown", str(e), ""
+    bref, mref = "refs/heads/" + branch, "refs/heads/" + mb
+    tmo = _rem(deadline)
+    if tmo is not None and tmo <= 0:
+        return "unknown", "origin's tip of %s could not be read to confirm the landing (timed out)" % branch, ""
+    live = origin_tips(top, [bref, mref], timeout=tmo, deadline=deadline)
+    if live is None:
+        return "unknown", "origin's tip of %s could not be read to confirm the landing" % branch, ""
+    live_main = live.get(mref, "")
+    tmo = _rem(deadline)
+    if tmo is not None and tmo <= 0:
+        return "unknown", "origin's %s could not be verified (timed out)" % mb, ""
+    fetched_main = git(top, "rev-parse", "-q", "--verify", "refs/remotes/origin/" + mb, check=False, timeout=tmo)
+    if not live_main:
+        return "unknown", "origin's %s is absent" % mb, ""
+    if live_main != fetched_main:
+        return "unknown", "origin's %s moved past this clone's last fetch" % mb, ""
+    live_branch = live.get(bref, "")
+    tmo = _rem(deadline)
+    if tmo is not None and tmo <= 0:
+        return "unknown", "origin's tip of %s could not be verified (timed out)" % branch, ""
+    fetched_branch = git(top, "rev-parse", "-q", "--verify", "refs/remotes/origin/" + branch, check=False, timeout=tmo)
+    if not live_branch:
+        return (("gone", "%s is absent from origin" % branch, "") if v == "waiting" else (v, why, ""))
+    if live_branch != fetched_branch:
+        return "unknown", "%s moved on origin past this clone's last fetch" % branch, ""
+    if v in ("waiting", "landed") or (v == "unknown" and "its tip is on origin/" in str(why)):
+        # dep_landed includes local refs/heads/<branch> so --after readers fail safe to waiting; for answer writers,
+        # an unpushed local commit ahead of or diverged from origin/<branch> must not mask a landed origin tip. Nor may an
+        # old tip kept here, which landed, speak for a branch used again since: origin's tip stands apart from it.
+        spent = v == "landed"
+        tips = _older_tips(top, branch, live_branch, deadline, archived=spent)
+        if tips is None:
+            return "unknown", "local tip of %s could not be compared with origin" % branch, ""
+        if any(place == "apart" or (place == "ahead" and not spent) for place in tips.values()):
+            try:
+                v, why = _bounded(lambda: _origin_tip_landed(top, branch, live_branch, live_main, mb, deadline=deadline,
+                                                             spent=spent), deadline)
+            except TimeoutError:
+                v, why = "unknown", "origin's tip of %s could not be judged (timed out)" % branch
+    return v, why, live_branch
+
+
+def branch_landed(top, branch, confirm=False, fresh=False, timeout=None):
     """(verdict, why) for BRANCH of the checkout TOP: wharf-runs' landed.py as helm reads it (helmlib.dep_landed: no
     fetch, its proof file, GitHub's merged PR at most once per its GH_RECHECK). Only `landed` ends anything (an ask
     that never wakes, an answer that resumes nothing); `waiting`, `gone` and `unknown` (no landed.py, no clone) leave
@@ -2453,28 +2738,62 @@ def branch_landed(top, branch, confirm=False):
     fetch (round 1's verified finding): CONFIRM (an answer, once) asks origin for the branch's live tip, and a tip
     past the fetched one, or an origin that does not answer, is `unknown`; the listener, which polls, never runs
     ls-remote (GitHub's merged-PR road at most once per landed.GH_RECHECK) and keys its drop on the item being on main
-    instead (item_on_main)."""
+    instead (item_on_main). FRESH bypasses the ten-minute memo for writers and confirms live branch and configured
+    main tips within a single monotonic budget without overriding configured SSH transport."""
     if not top or not branch:
         return "unknown", "no clone or no branch"
     key = (str(top), branch, confirm)
     hit = _LANDED.get(key)
-    if hit and time.time() - hit[0] < LANDED_TTL:
+    if hit and not fresh and time.time() - hit[0] < LANDED_TTL:
         return hit[1], hit[2]
+    eff_timeout = 30.0 if timeout is None else max(0.0, min(60.0, float(timeout)))
+    if (fresh or timeout is not None) and eff_timeout <= 0:
+        return "unknown", "timed out before judging %s" % branch
+    deadline = time.monotonic() + eff_timeout if (fresh or timeout is not None) else None
     try:
-        v, why = helmlib.dep_landed({"branch": branch, "repo": str(top)}, {}, fresh=True)
+        v, why = _bounded(lambda: helmlib.dep_landed({"branch": branch, "repo": str(top)}, {}, fresh=True), deadline)
+    except TimeoutError:
+        return "unknown", "timed out before judging %s" % branch
     except Exception as x:   # noqa: BLE001 — could not tell: nothing is dropped or refused on it
         v, why = "unknown", "%s: %s" % (type(x).__name__, str(x)[:120])
-    if v == "landed":
-        brief = new_brief(top, branch)
-        if brief:
-            v, why = "unknown", "%s holds a brief origin's main lacks (%s): dispatched again" % (branch, brief)
-    if v == "landed" and confirm:
-        moved = origin_moved(top, branch)
-        if moved is None:
-            v, why = "unknown", "origin's tip of %s could not be read to confirm the landing" % branch
-        elif moved:
-            v, why = "unknown", "%s was pushed again past this clone's last fetch" % branch
-    _LANDED[key] = (time.time(), v, why)
+    if confirm and fresh:
+        tmo = _rem(deadline)
+        if tmo is not None and tmo <= 0:
+            return "unknown", "origin config for %s could not be read (timed out)" % branch
+        try:
+            cfg = subprocess.run(["git", "-C", str(top), "config", "--get", "remote.origin.url"],
+                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=tmo)
+        except (OSError, subprocess.TimeoutExpired):
+            return "unknown", "origin config for %s could not be read" % branch
+        if cfg.returncode not in (0, 1):
+            return "unknown", "origin config for %s could not be read" % branch
+        if cfg.returncode == 0 and cfg.stdout.strip():
+            # Confirm origin's live tips first so a stale tracking/local ref on a merged-and-deleted branch
+            # never triggers a false new_brief "dispatched again" reclassification.
+            v, why, live_branch = _confirm_writer_tips(top, branch, v, why, deadline)
+            if v == "landed" and live_branch:
+                env = _noninteractive_git_env(top, deadline=deadline)
+                brief = new_brief(top, branch, env=env, strict=True, tip=live_branch, deadline=deadline)
+                if brief is False:
+                    v, why = "unknown", "could not read handoff briefs on %s" % branch
+                elif brief:
+                    v, why = "unknown", "%s holds a brief origin's main lacks (%s): dispatched again" % (branch, brief)
+    else:
+        if v == "landed":
+            brief = new_brief(top, branch, env=_noninteractive_git_env(top, deadline=deadline) if fresh else None,
+                              strict=fresh, deadline=deadline)
+            if brief is False:
+                v, why = "unknown", "could not read handoff briefs on %s" % branch
+            elif brief:
+                v, why = "unknown", "%s holds a brief origin's main lacks (%s): dispatched again" % (branch, brief)
+        if v == "landed" and confirm:
+            moved = origin_moved(top, branch)
+            if moved is None:
+                v, why = "unknown", "origin's tip of %s could not be read to confirm the landing" % branch
+            elif moved:
+                v, why = "unknown", "%s was pushed again past this clone's last fetch" % branch
+    if not fresh:
+        _LANDED[key] = (time.time(), v, why)
     return v, why
 
 
