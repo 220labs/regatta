@@ -35,7 +35,9 @@ The load's sources (`load_by`, reef-blame-fix): the cores each class of process 
 readings of each process's CPU time with its reaped children's (/proc on Linux; ps and proc_pid_rusage on macOS, so a suite's
 short-lived processes count), each process judged by its nearest marked ancestor: this login's runs and checks (each live run record's claude, the confined ones too, and each
 wharf-runs `check`, by its program's path), CI's runners (CI_MARKS, by the program's name), another login's, this login's other work, the system. Cores only, never a command;
-the history keeps the runs' part of the CPU as each point's fifth number, which reef reads (bin/reef).
+the history keeps the runs' part of the CPU as each point's fifth number, and as its sixth the slot share's (these runs
+plus all its other users run: `wharf-runs/slot-share`), which reef reads (bin/reef). The sixth is in the history alone: a
+field of its own on the row would push the hosts ref at every sample (dispatch-queue's row_sig).
 
 The fence (the review's finding 1). A row leaves the host, so: the core's registry_unreadable() first — a
 registry that does not read drops every run (`runs: null`, `fence.unreadable`); else each run's repo is judged
@@ -905,16 +907,8 @@ def is_check(cmd):
     return any(w.endswith("wharf-runs/bin/check") for w in cmd.split(None, 2)[:2])
 
 
-def load_shares(roots, table=None):
-    """{runs, ci, logins, mine, system}: the cores each class used (one decimal), or None when the processes did not
-    read. runs — this login's runs and checks, what reef here governs: every process under ROOTS (each live run's
-    claude) and under a `check` of this login (is_check); ci — under a CI runner's program (CI_MARKS), any login's; logins — another
-    login's (a builder's runs, which its own row counts as its runs); mine — this login's other work (a typed session,
-    an app); system — root and the system accounts (Spotlight's mds, the kernel's tasks). A tree is judged once, by
-    its nearest marked ancestor: a run's own process wins over a runner above it (a dispatch from a CI job is a run)."""
-    table = cpu_table() if table is None else table
-    if not table:
-        return None
+def load_classes(roots, table):
+    """{pid: its class} for every process of TABLE, as load_shares counts them."""
     me, roots = os.getuid(), {int(p) for p in roots if isinstance(p, int) and not isinstance(p, bool) and p > 0}
     memo = {}
 
@@ -941,10 +935,23 @@ def load_shares(roots, table=None):
             memo[p] = cls or ("runs" if i <= check else None)
         return memo[path[0]] if path else cls
 
+    return {pid: mark(pid) or ("mine" if row[1] == me else "system" if row[1] < SYSTEM_UID else "logins")
+            for pid, row in table.items()}
+
+
+def load_shares(roots, table=None):
+    """{runs, ci, logins, mine, system}: the cores each class used (one decimal), or None when the processes did not
+    read. runs — this login's runs and checks, what reef here governs: every process under ROOTS (each live run's
+    claude) and under a `check` of this login (is_check); ci — under a CI runner's program (CI_MARKS), any login's; logins — another
+    login's (a builder's runs, which its own row counts as its runs); mine — this login's other work (a typed session,
+    an app); system — root and the system accounts (Spotlight's mds, the kernel's tasks). A tree is judged once, by
+    its nearest marked ancestor: a run's own process wins over a runner above it (a dispatch from a CI job is a run)."""
+    table = cpu_table() if table is None else table
+    if not table:
+        return None
     out = dict.fromkeys(SHARE_KEYS, 0.0)
-    for pid, (ppid, uid, cores, cmd) in table.items():
-        cls = mark(pid) or ("mine" if uid == me else "system" if uid < SYSTEM_UID else "logins")
-        out[cls] += cores
+    for pid, cls in load_classes(roots, table).items():
+        out[cls] += table[pid][2]
     return {k: round(v, 1) for k, v in out.items()}
 
 
@@ -955,6 +962,43 @@ def runs_fraction(shares):
         return None
     total = sum(v for v in shares.values() if isinstance(v, (int, float)))
     return round(shares.get("runs", 0) / total, 2) if total >= 0.1 else None
+
+
+def share_uids():
+    """The uids of the slot share's other users (`wharf-runs/slot-share`: a folder a user, owned by it), an empty set where
+    the host has no share, None where the share does not read. A folder its name's user does not own names nobody, as
+    dispatch-rc's read_peer has it."""
+    m = rc_mod()
+    if not hasattr(m, "slot_share"):   # no dispatch-rc here, or one from before the shares
+        return None
+    d = m.slot_share()
+    if not d:   # slot_share says None for no key, and for one that does not read or names no path
+        return None if common.config_read("wharf-runs/slot-share")[1] or common.config_line("wharf-runs/slot-share") else set()
+    import pwd
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return None
+    out = set()
+    for name in names:
+        try:
+            st, uid = os.lstat(os.path.join(d, name)), pwd.getpwnam(name).pw_uid
+        except (OSError, KeyError, ValueError):
+            continue
+        if stat.S_ISDIR(st.st_mode) and st.st_uid == uid:
+            out.add(uid)
+    return out - {os.getuid()}
+
+
+def pool_fraction(roots, table, uids):
+    """The slot share's part of the CPU used (two decimals): this login's runs and checks, and all that the share's other
+    users UIDS run but CI's. None when the processes or the share did not read, or the host used under a tenth of a core."""
+    if not table or uids is None:
+        return None
+    total = sum(v[2] for v in table.values())
+    pool = sum(table[pid][2] for pid, cls in load_classes(roots, table).items()
+               if cls == "runs" or (cls == "logins" and table[pid][1] in uids))
+    return round(pool / total, 2) if total >= 0.1 else None
 
 
 def share_roots(live):
@@ -976,9 +1020,9 @@ def near(mem, lim, load_pc, lmax, slots):
     return out
 
 
-def history(row, append=True):
+def history(row, append=True, pool=None):
     """The row's history: the samples kept here, this one appended (APPEND: the reader's own sample is never
-    kept), at most HISTORY."""
+    kept), at most HISTORY. POOL: pool_fraction's reading."""
     f = history_file()
     try:
         old = json.loads(f.read_text())
@@ -986,9 +1030,10 @@ def history(row, append=True):
     except (OSError, ValueError):
         old = []
     # a reading the sample lacks stays null: a 0 would draw a drop to no free memory that never happened
-    # the fifth, the runs' part of the CPU (reef's attribution), null where the processes did not read
+    # the fifth, the runs' part of the CPU, and the sixth, the slot share's (reef's attribution), null where the
+    # processes did not read
     point = [row["at"], row["load"].get("per_core_5m"), row["mem"].get("avail"), row["mem"].get("rate"),
-             runs_fraction(row.get("load_by"))]
+             runs_fraction(row.get("load_by")), pool]
     try:
         # the newest kept point is provisional while it sits inside a step of the one before it: this one replaces it
         if len(old) >= 2 and old[-1][0] - old[-2][0] < HISTORY_STEP:
@@ -1085,10 +1130,11 @@ def sample(h=None, cap=None, logins=None, keep_history=True):
     row["drain"] = drain_view(h, env)
     row["lookout"] = lookout_live(env)
     # every live record's tree, the confined ones too: a count of cores, never a run's name
-    shares = load_shares(share_roots(live))
+    roots, table = share_roots(live), cpu_table() or {}
+    shares = load_shares(roots, table)
     if shares is not None:
         row["load_by"] = shares
-    row["history"] = history(row, append=keep_history)
+    row["history"] = history(row, append=keep_history, pool=pool_fraction(roots, table, share_uids()))
     takes, most = host_takes(h, cap, env)
     if takes is not None:
         row["takes"] = takes   # {} says it starts nothing now; absent, that it did not say

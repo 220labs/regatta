@@ -5,7 +5,16 @@
 - `account`: an Antigravity quota bucket's window is read from its `window` field, then its `name`, never its
   `description`. A weekly bucket whose text said it refills in "6 days, 5 hours" was filed as the 5-hour window, so the
   week read none and the row's week ceiling was judged at 0 %. A cached reading is replaced by the row's next probe.
+- `reef` judges a line's cap by the load the line names (node-autoscale S2): `load=own`, or no word, is this login's
+  runs' share as before; `load=pool` is the slot share's, read from a sixth number `hosts` now keeps in each history
+  point; `load=whole` is the machine's. An owner row's cap is its machine's total, so on `whole` it steps down for the
+  shells an ended run left, and its step names them. An older reef refuses a line with the word: update a host first.
 - `health` drains the override read's report before judging a missing-notice alarm: an early `grep -q` exit under `pipefail` could lose the match and suppress its bulletin post; the case now forces that failure with a large report.
+- `reef seed --rows`, on a node, writes each row's line from the machine's cores: the owner row's with `load=whole`, or
+  `pool` where a CI runner runs, and each builder's as that user through sudo. It replaces a line reef seeded, keeps one
+  set by hand, writes none where the owner took one off or the run cap is 0, and names a line keyed to a name no row
+  carries. A run cap set by hand and held outside the old range stays held while it is outside the new one too; inside
+  it, the seed and its dry run say reef moves it from then on.
 - The primary fast-forward pass no longer counts an untracked session worktree folder as uncommitted work, in repos
   on the workflow or off it, with wharf or without. No ignore rule is written, so git still refuses a fast-forward that
   would overwrite session work; other untracked files and tracked changes still block the pass.

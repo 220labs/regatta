@@ -655,13 +655,38 @@ checks = {
 }
 print(m.load_shares([], checks))
 print(m.share_roots([{"pid": 7}, "x", {"pid": 9}]))
+# the slot share's part: the runs, and all its other users run but CI's; another login outside the share is not its
+pool = {1: (0, 0, 0.0, "init"), 10: (1, me, 1.0, "claude"), 11: (1, me, 4.0, "bash left.sh"), 20: (1, other, 2.0, "codex"),
+        21: (1, other, 1.0, "bash left.sh"), 30: (1, other + 1, 1.0, "vim"), 40: (1, other, 1.0, "/r/bin/Runner.Listener")}
+print([m.pool_fraction([10], t, u) for t, u in ((pool, {other}), (pool, set()), (pool, None), ({}, {other}))])
+import pathlib, pwd, tempfile, types
+sd = tempfile.mkdtemp(dir=sys.argv[2]); mine = pwd.getpwuid(me).pw_name
+for n in (mine, "builder-x", "not-theirs", ".hid"):
+    os.mkdir(os.path.join(sd, n))
+real = pwd.getpwnam
+pwd.getpwnam = lambda n: types.SimpleNamespace(pw_uid={"builder-x": me, "not-theirs": other}[n]) if n in ("builder-x", "not-theirs") else real(n)
+m.rc_mod = lambda: types.SimpleNamespace(slot_share=lambda: sd)
+os.getuid, uid = (lambda: other + 7), os.getuid   # seen by another of the share's users: the folders are all ME's
+print(m.share_uids() == {me})
+os.getuid = uid
+print(m.share_uids())
+m.rc_mod = lambda: types.SimpleNamespace(slot_share=lambda: sd + "/gone"); print(m.share_uids())
+m.rc_mod = lambda: types.SimpleNamespace(slot_share=lambda: None); print(m.share_uids())
+m.rc_mod = lambda: None; print(m.share_uids())
+m.rc_mod = lambda: types.SimpleNamespace(slot_share=lambda: None)
+for got in ((None, "not UTF-8"), (["no/path"], None)):
+    m.common.config_read = lambda k: got
+    print(m.share_uids())
 PY
-shares=$(python3 "$T/shares.py" "$H")
+shares=$(python3 "$T/shares.py" "$H" "$T")
 check "$(echo "$shares" | sed -n 1p)" "{'runs': 3.2, 'ci': 4.6, 'logins': 1.0, 'mine': 0.7, 'system': 0.5} 0.32 None None" \
   "each tree judged once, by its nearest mark: a run's (a run under a runner too, and a run's child naming a runner), CI's, another login's, this login's other work, the system's; the runs' part of the CPU 0.32"
 check "$(echo "$shares" | sed -n 2p)" "{'runs': 2.2, 'ci': 1.0, 'logins': 2.5, 'mine': 0.6, 'system': 0.0}" \
   "this login's wharf-runs check and its tree are the runs', run by its shell or by its path; another login's is that login's; a tool named check elsewhere, or the path as a later argument, is neither; a check under a CI runner is CI's"
 check "$(echo "$shares" | sed -n 3p)" "[7, 9]" "share_roots: each live run's pid, nothing else"
+check "$(echo "$shares" | sed -n 4p)" "[0.4, 0.1, None, None]" "the slot share's part: this login's runs and all its other users run, never CI's or a login outside it; unread is null"
+check "$(echo "$shares" | sed -n 5,11p | tr '\n' ' ')" "True set() None set() None None None " \
+  "share_uids: the share's other users by folders they own; a share or its key that does not read, a key that names no path, or no dispatch-rc, is unread; no share is nobody"
 python3 - "$T/ps.json" <<'PY'
 import json, os, sys
 me = os.getuid()   # a check of this login, outside any run: the runs' by its path
@@ -669,6 +694,8 @@ json.dump([[1, 0, 0, 0.2, "launchd"], [5000, 1, me, 1.5, "bash /srv/r/modules/wh
            [900, 1, max(me, 1000) + 101, 0.0, "Runner.Listener"], [901, 900, max(me, 1000) + 101, 6.0, "Runner.Worker"]], open(sys.argv[1], "w"))
 PY
 row=$(HOSTS_PS_FILE="$T/ps.json" python3 "$H" sample --no-history)
+check "$(echo "$row" | j 'd["history"][-1][5], [k for k in d if "pool" in k]')" "(0.24, [])" \
+  "…and the slot share's as a sixth: on a host with no share, the runs' part. The row has no field for it (each sample would be a push)"
 check "$(echo "$row" | j 'd["load_by"], d["history"][-1][4]')" "({'ci': 6.0, 'logins': 0.0, 'mine': 0.0, 'runs': 2.0, 'system': 0.2}, 0.24)" \
   "sample: a running check's tree is the runs', the row says load_by, and its history point carries the runs' part as a fifth number"
 check "$(HOSTS_PS_FILE="$T/no-such.json" python3 "$H" sample --no-history | j '"load_by" in d, d["history"][-1][4]')" "(False, None)" \

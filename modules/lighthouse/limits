@@ -17,7 +17,8 @@ lighthouse/overdraw-max  login  -  bin/account week-max {login} --for overdraw
 # reef's bounds (bin/reef; 2026-11-04): `mode=on|advise|off,run=<floor>-<ceiling>` per host,
 # a `*:` line (a host without its own) only in the base file, as `regatta limit set` takes `<host>:` or `--all`; within
 # them reef moves wharf-runs' run-cap by the host's load, and, with an optional `ci=<floor>-<ceiling>`,
-# how many of the repo's CI runners the host has started (through wharf's `ci-provider --runner fit`).
+# how many of the repo's CI runners the host has started (through wharf's `ci-provider --runner fit`). `load=own|pool|whole`
+# says whose load moves the run cap: this login's runs' (no word), the slot share's, or the whole machine's (node-autoscale S2).
 lighthouse/reef  host*  mode=advise  REEF_HOST={host} bin/reef bounds
 # the drain line's mode (bin/account's header, "The drain line"; account-drain S2, 2026-11-28): `mode=on|advise|off` per
 # host, a `*:` line only in the base file, as reef's. advise: every verdict static, the lifts the line would grant

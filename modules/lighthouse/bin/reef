@@ -20,6 +20,15 @@ so that regatta's jobs and CI run smoothly at the capacity that we can").
                      clone unit leaves SEED_PENDING as it joins the fleet (wharf-runs' node/agent.payload.yaml), and the
                      first sweep after (`hosts`' reef_soon) seeds through `apply --seed`, the config settled by then;
                      the marker goes once a line stands, so a line the owner removes later is never written again
+    reef seed --rows [--dry-run]
+                     on a node, by its user: a line for each of its rows from the machine's cores, `mode=on,run=1-<cores>`,
+                     the owner row's with the load it judges (`load=whole`, or `pool` where CI runners run here). It
+                     writes a row that never had a line and replaces a line reef seeded; one set by hand (or a `*:` one)
+                     stands, and so does the want of one whose last word is an unset (or, under a builder row's
+                     older name, a mode other than on): whose word was last is read from the log `regatta limit` keeps. A row whose run cap is 0, a pause, gets no line. A builder's row is seeded as
+                     that user through sudo (`reef seed --cores`, a builder's own row alone, and only under a name its node
+                     knows it by), since a node has no ssh road to it: its line, its ledger and its run cap are its own. A line keyed to a name no row carries is named, never removed. node-up runs it once the
+                     builders stand (wharf-runs' node/node-up.py)
     reef log [-n N]  the last changes reef made here
 
 Why each host tunes itself. The sampler already keeps each host's last 8 h on the host (load per core, free memory,
@@ -31,7 +40,7 @@ moves runs to the hosts with room.
 The bounds, one line per host in `lighthouse/reef` (a live limit: `regatta limit set reef <host>:<line> --why '…'`,
 or `<line> --all --why '…'` for a line per host; a `*:` line, for every host without its own, only in the base file
 `<config>/lighthouse/reef`): `mode=on|advise|off`, `run=<floor>-<ceiling>`, and optionally `ci=<floor>-<ceiling>` (the
-ci sail, below). `mode=on` needs
+ci sail, below) and `load=own|pool|whole` (the load judged, below). `mode=on` needs
 the run range; reef never moves a limit outside them, and moves one back inside at its next turn (bar a value the
 owner set by hand outside them, below); `run=N-N` pins a value. No line, or `mode=advise`, prints and logs what it would do and writes nothing; `mode=off` returns at once.
 A `check=` range is a word reef read until checks-ci-only (2026-12-22) and passes over now: check runs no whole suite
@@ -43,7 +52,9 @@ any host), so reef records what it saw and holds a whole cooldown, then judges f
 since. A hand-set value outside the bounds is not moved back inside: reef holds that limit, saying so, while the
 value and that limit's range stay as they were when it saw the hand set (a raise above a seeded ceiling stays the
 owner's). A range changed after it is the newer word: the hand set is spent for good (a baseline row), and the value
-clamps. limit's own guard (`regatta limit set`) refuses for 24 h a move that undoes another writer's change to the
+clamps. A range `reef seed` changes is no word of the owner's: a value held outside the old range stays held under the
+new one while it is outside that too (inside it, reef moves it from then on, and the seed says so); one inside the old
+range, which was reef's to move, clamps. limit's own guard (`regatta limit set`) refuses for 24 h a move that undoes another writer's change to the
 same key, and counts a row with no session, written from a host it reads as this one, as reef's own: reef's step
 against a hand set made from a session or from another host is refused until that change is a day old, retried each
 cooldown (a clamp, every sweep), while one typed in a terminal here holds only reef's one cooldown; a session, or a
@@ -79,6 +90,15 @@ split and its whole load is not over load-max. Memory and swapping are
 judged whole, as before; a window without the split (an older sampler, a `ps` that failed) judges the whole load. A
 builder's own row counts its own runs, so its reef steps its own cap for its own load.
 
+Which load a line judges (node-autoscale S2, 2026-12-26: a node stood at 5.80 load per core for hours on shells an
+ended run had left, its runs' own part 0.11, while its owner row, whose cap is the whole machine's total, held or grew).
+`load=own`, or no word, is the rule above. `load=pool` reads the slot share's part in place of the runs': these runs and
+all that the share's other users run (the history's sixth number), for an owner row beside CI's runners; what this
+login runs outside its runs, an ended run's shells among it, is in no part of it, so only `whole` steps for those. `load=whole`
+reads the machine's load, whoever made it, for an owner row on a node with none. Its step names what made the load. Under
+`pool` a window without the sixth number (an older sampler, a share that did not read) judges the whole load, as `own`'s
+does without the fifth.
+
 The ci sail (reef-ci-runners, 2026-12-01; the owner, 2026-11-30, after a runner host went from 5 to 9 runners: "hope
 reef can figure out how not to overload it"). A line's optional `ci=<floor>-<ceiling>` bounds how many of this repo's
 CI runners the host has started. No limit holds it: the count is read from the runner units through wharf's
@@ -102,8 +122,9 @@ names 5 and 6. A ci count read outside its range is never held as a hand set, on
 asked only where fit read an idle runner.
 
 Exit 0 done (a hold included); 2 a usage error, a refused line, or `apply` or `seed` under an unattended caller (a
-dispatched run never changes a limit; the sweep's job carries no marker); 3 a write that failed or read back
-otherwise, or `seed`'s limits unread (no line written); 4 no fresh row (the sampler has not run, or its row is older
+dispatched run never changes a limit; the sweep's job carries no marker), or a `seed` that cannot tell its row or
+whose word its line is; 3 a write that failed or read back
+otherwise (a seed's line that stands all the same is a 0, said), or `seed`'s limits unread (no line written); 4 no fresh row (the sampler has not run, or its row is older
 than STALE). Python 3.9, stdlib only.
 """
 import argparse
@@ -146,6 +167,10 @@ SAIL_KEYS = dict(LIMITS, ci=CI_KEY)
 RANGES = ("run", "ci")      # a line's ranges, in the order canon prints them
 SPENT = ("check",)   # a range a line may still say and nothing reads (the check slots, gone 2026-12-22)
 MODES = ("on", "advise", "off")
+LOADS = ("own", "pool", "whole")   # whose load the run sail judges: this login's runs', the slot share's, the machine's
+# where a history point keeps the part of the CPU each split load reads (hosts' history), and how a line names it
+PARTS = {"own": (4, "its runs'"), "pool": (5, "the slot share's")}
+SEED_WAIT = 120   # s a seed from the cores waits for a reef turn under way here (a sweep's), which ends in seconds
 # hosts' load_shares classes, as a hold or a change names what made the load
 SOURCE_WORDS = {"runs": "this login's runs and checks", "ci": "CI's runners", "logins": "other logins (a builder's runs)",
                 "mine": "this login's other work", "system": "the system (Spotlight, the OS)"}
@@ -161,8 +186,8 @@ def host_here():
 
 
 def parse(rules):
-    """{"mode": …, "run": (lo, hi), "ci": (lo, hi)} from `mode=on,run=1-4,ci=1-2`; Refused on any word it
-    cannot read (a typo must not drop a bound silently)."""
+    """{"mode": …, "run": (lo, hi), "ci": (lo, hi), "load": …} from `mode=on,run=1-4,ci=1-2,load=pool`; Refused on any
+    word it cannot read (a typo must not drop a bound silently). No `load` in it is `own`."""
     out = {}
     for part in (p.strip() for p in re.split(r"[\s,]+", rules or "") if p.strip()):
         k, eq, v = part.partition("=")
@@ -179,10 +204,14 @@ def parse(rules):
             if not m or not 1 <= int(m.group(1)) <= int(m.group(2)) <= 32:
                 raise Refused("%s=%s: <floor>-<ceiling>, 1 ≤ floor ≤ ceiling ≤ 32" % (k, v))
             out[k] = (int(m.group(1)), int(m.group(2)))
+        elif k == "load":
+            if v not in LOADS:
+                raise Refused("load=%s: one of %s" % (v, ", ".join(LOADS)))
+            out[k] = v
         else:
-            raise Refused("unknown word %r (mode, run, ci)" % k)
+            raise Refused("unknown word %r (mode, run, ci, load)" % k)
     if not out:
-        raise Refused("a line with no mode, run or ci")
+        raise Refused("a line with no mode, run, ci or load")
     out["said_mode"] = "mode" in out   # canon prints the mode only where the line says it: limit's trial compares
     out.setdefault("mode", "advise")
     if out["mode"] == "on" and not all(k in out for k in LIMITS):
@@ -192,7 +221,8 @@ def parse(rules):
 
 def canon(b):
     """The line as reef reads it, in the line's own words (limit's trial compares it with the value tried)."""
-    return ",".join((["mode=%s" % b["mode"]] if b.get("said_mode", True) else []) + ["%s=%d-%d" % ((k,) + b[k]) for k in RANGES if k in b])
+    return ",".join((["mode=%s" % b["mode"]] if b.get("said_mode", True) else []) + ["%s=%d-%d" % ((k,) + b[k]) for k in RANGES if k in b]
+                    + (["load=%s" % b["load"]] if "load" in b else []))
 
 
 def bounds(host):
@@ -352,10 +382,10 @@ def num(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
-def own_points(pts):
-    """[(at, load per core × the runs' part of the CPU)] for each point that carries both: the load this login's runs
-    and checks made, the sampler's fifth number (hosts' load_shares)."""
-    return [(p[0], p[1] * p[4]) for p in pts if len(p) >= 5 and num(p[1]) and num(p[4]) and 0 <= p[4] <= 1]
+def own_points(pts, at=4):
+    """[(at, load per core × a part of the CPU)] for each point that carries both. AT, where the point keeps the part:
+    the fifth number, what this login's runs and checks used (hosts' load_shares), or the sixth, the slot share's."""
+    return [(p[0], p[1] * p[at]) for p in pts if len(p) > at and num(p[1]) and num(p[at]) and 0 <= p[at] <= 1]
 
 
 def source(row):
@@ -366,10 +396,14 @@ def source(row):
     return ", ".join("%s %.1f cores" % (SOURCE_WORDS[k], v) for v, k in bits)
 
 
-def judge(row, now, since=None):
+def judge(row, now, since=None, load="own"):
     """("hot"|"cold"|"hold", why) from the row's window (since SINCE) and its newest readings. Where at least
     MIN_POINTS points carry the runs' part of the CPU, the load rules read the runs' own share of the load, never the
-    host's whole load: a load the runs do not make is not theirs to give back, nor a reason to hold their growth."""
+    host's whole load: a load the runs do not make is not theirs to give back, nor a reason to hold their growth.
+    LOAD, the line's word: `pool` reads the slot share's part in place of the runs', `whole` the whole load."""
+    if load == "whole":
+        row = whole(row)
+    at, whose = PARTS.get(load, PARTS["own"])
     lim = row.get("limits") or {}
     lmax = lim.get("load_max") or 1.5
     pts = window(row, now, since)
@@ -381,21 +415,21 @@ def judge(row, now, since=None):
     avail, rate = mem.get("avail"), mem.get("rate")
     a_lim, r_lim = lim.get("avail"), lim.get("rate")
     med = statistics.median(loads)
-    own = own_points(pts)
+    own = own_points(pts, at)
     src = source(row)
     made = "; made by %s (newest sample)" % src if src else ""
     hot, not_runs = [], None
     if med > lmax * HOT_LOAD:
         if len(own) < MIN_POINTS:
-            hot.append("load %.2f per core (median of %d) over load-max %.2f" % (med, len(loads), lmax))
+            hot.append("load %.2f per core (median of %d) over load-max %.2f%s" % (med, len(loads), lmax, made if load == "whole" else ""))
         else:
             o_med = statistics.median(v for _, v in own)
             if o_med > lmax * HOT_LOAD:
-                hot.append("load %.2f per core (median of %d) over load-max %.2f, its runs' share %.2f over it on its own%s"
-                           % (med, len(loads), lmax, o_med, made))
+                hot.append("load %.2f per core (median of %d) over load-max %.2f, %s share %.2f over it on its own%s"
+                           % (med, len(loads), lmax, whose, o_med, made))
             else:
-                not_runs = "load %.2f per core (median of %d) over load-max %.2f, its runs' share only %.2f: not its runs' load%s" % (
-                    med, len(loads), lmax, o_med, made)
+                not_runs = "load %.2f per core (median of %d) over load-max %.2f, %s share only %.2f: not %s load%s" % (
+                    med, len(loads), lmax, whose, o_med, whose, made)
     if isinstance(avail, (int, float)) and a_lim and avail < a_lim * HOT_AVAIL:
         hot.append("%.0f %% free, under %.0f %%" % (avail, a_lim * HOT_AVAIL))
     if isinstance(rate, (int, float)) and r_lim and rate > r_lim * HOT_RATE:
@@ -412,7 +446,7 @@ def judge(row, now, since=None):
         # the runs' own share is the load judged: another login's or CI's load holds no growth of this host's runs.
         # Only while the newest point carries the split (a newest load unsplit is judged whole), and never into a host
         # whose newest sample is over load-max, whoever made it
-        series, what = [v for _, v in own], "its runs' share of the load"
+        series, what = [v for _, v in own], whose + " share of the load"
         newest = max(own)[1]
         if last[1] > lmax:
             why_not.append("newest sample's whole load %.2f, over load-max %.2f" % (last[1], lmax))
@@ -436,8 +470,8 @@ def judge(row, now, since=None):
     if not why_not:
         if series is loads:
             return "cold", "load %.2f per core (median of %d), at most %.2f, %.0f %% free, no swapping" % (med, len(loads), max(loads), avail)
-        return "cold", "its runs' share of the load %.2f per core (median of %d), at most %.2f, of a load of %.2f%s; %.0f %% free, no swapping" % (
-            o_med, len(series), max(series), med, made, avail)
+        return "cold", "%s %.2f per core (median of %d), at most %.2f, of a load of %.2f%s; %.0f %% free, no swapping" % (
+            what, o_med, len(series), max(series), med, made, avail)
     return "hold", "within load-max %.2f, not cold: %s" % (lmax, "; ".join(why_not))
 
 
@@ -452,7 +486,7 @@ def decide(row, b, cur, now, last_change=None, held=(), queued=0):
     current values CUR ({"run": n}), the last change's time on this host, HELD, the limits a hand set holds (never moved), and QUEUED, the queued
     entries this host could claim now (None: unread, counted as none), or a callable that reads them, called only
     when the run cap's growth is judged (plan["queued"] says what it read). Pure but for that callable: the suite's."""
-    state, why = judge(row, now, last_change)
+    state, why = judge(row, now, last_change, b.get("load", "own"))
     plan = {"state": state, "why": why, "changes": [], "note": ""}
     if b.get("mode") == "off":
         plan["note"] = "off (%s)" % KEY
@@ -636,10 +670,10 @@ def seed_pending():
     return m if m.exists() and (Path(common.CONFIG) / "wharf-runs" / "node" / "reef-seed-asked").exists() else None
 
 
-def refused_unattended(verb):
+def refused_unattended(verb, by="the queue's sweep runs it"):
     who = common.unattended_caller() if hasattr(common, "unattended_caller") else common.unattended()
     if who:
-        print("reef: %s writes this host's live limits — refused under %s; the queue's sweep runs it" % (verb, who), file=sys.stderr)
+        print("reef: %s writes this host's live limits — refused under %s; %s" % (verb, who, by), file=sys.stderr)
     return bool(who)
 
 
@@ -733,14 +767,15 @@ def make_plan(a, host):
         seen = {}
     if held_note:
         plan["note"] = held_note + ("; " + plan["note"] if plan["note"] else "")
-    plan.update(host=host, at=int(now), mode=b["mode"], bounds=canon(b), source=src, current=cur, seen=seen,
+    plan.update(host=host, at=int(now), mode=b["mode"], load=b.get("load", "own"), bounds=canon(b), source=src, current=cur, seen=seen,
                 spent=spent, ranges=rng_s)
     plan.setdefault("queued", None)   # not read this turn: no run-cap growth was judged
     return plan, None
 
 
 def words(plan):
-    head = "reef %s: %s — %s (%s, %s)" % (plan["host"], plan["state"], plan["why"], plan["mode"], plan["source"])
+    judged = "" if plan.get("load", "own") == "own" else ", load=%s" % plan["load"]
+    head = "reef %s: %s — %s (%s, %s%s)" % (plan["host"], plan["state"], plan["why"], plan["mode"], plan["source"], judged)
     now = "  now: run cap %s" % plan["current"].get("run")
     if "ci" in plan["current"]:
         now += ", CI runners up %s" % plan["current"]["ci"]
@@ -770,18 +805,25 @@ def cmd_plan(a):
     return 0
 
 
-def turn_lock(host):
+def turn_lock(host, wait=0):
     """(the held lock, None) or (None, an exit code): one reef turn at a time here, apply and seed alike — two
-    overlapping turns would each step the same limit, or each seed, inside one cooldown."""
+    overlapping turns would each step the same limit, or each seed, inside one cooldown. WAIT, s: how long to wait for
+    one under way, which past it is a failure (3), never the sweep's plain skip (0)."""
     try:
         lf = ledger().with_name("reef.lock")
         lf.parent.mkdir(parents=True, exist_ok=True)
-        lock = open(lf, "a")
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return lock, None
+        lock, end = open(lf, "a"), time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return lock, None
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    raise
+                time.sleep(0.5)
     except BlockingIOError:
         print("reef %s: another reef turn is running here" % host)
-        return None, 0
+        return None, 3 if wait else 0
     except OSError as e:
         print("reef %s: no lock (%s): writes nothing" % (host, e), file=sys.stderr)
         return None, 3
@@ -808,7 +850,15 @@ def cmd_apply(a):
     pend = seed_pending() if a.seed else None
     srow = row_of(a.row) if pend else None
     if pend and not row_refusal(srow, host, time.time()):   # a stale or foreign row seeds nothing
-        rc = seed(host, srow)
+        try:   # a line stood here since the marker was left (node-up's `seed --rows`) and its owner took it off: spent
+            off = not bounds(host)[1].startswith(KEY) and bool(last_write(host))
+        except Refused:
+            off = False   # seed says what does not read
+        except UnreadLog as e:
+            off = None
+            print("reef %s: limit's log does not read (%s), so whether a line was taken off cannot be told: no seed" % (host, e),
+                  file=sys.stderr)
+        rc = 3 if off is None else 0 if off else seed(host, srow)
         if rc in (0, 2):   # a line stands now, or one the owner must fix: the node's one seed is spent either way
             try:
                 pend.unlink()
@@ -900,58 +950,331 @@ def cmd_bounds(a):
 
 
 def cmd_seed(a):
-    if not a.dry_run and refused_unattended("seed"):
+    if not a.dry_run and refused_unattended("seed", *(["node-up runs it, or its owner in a terminal"] if a.rows or a.cores else [])):
         return 2
     host = host_here()
+    if a.named and not a.cores:
+        print("reef: --named goes with --cores alone: no line written", file=sys.stderr)
+        return 2
+    if a.rows:
+        return seed_rows(host, a.dry_run)
+    if a.cores:
+        return seed_builder(host, a.dry_run, a.named)
     if a.dry_run:
         return seed(host, None, True)
     lock, rc = turn_lock(host)
     return seed(host, None) if lock else rc
 
 
-def seed(host, row=None, dry_run=False):
+def builders():
+    """[(user, home)]: this node's builder users that stand, each the vendor's name in the core's builder row table.
+    REEF_BUILDERS (`<user>=<home>` words) stands in for the suite. None under a HOME that is not this user's own: a
+    suite's scratch home on a live node must never seed the node's real builders."""
+    env = os.environ.get("REEF_BUILDERS")
+    if env is not None:
+        return [tuple(w.split("=", 1)) for w in env.split()]
+    import pwd
+    out = []
+    if os.path.realpath(Path.home()) != os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir):
+        return out
+    for user in getattr(common, "BUILDER_ROWS", {}):
+        if user == "claude":   # a reserved suffix, no builder's: a login of that name is a person's
+            continue
+        try:
+            out.append((user, pwd.getpwnam(user).pw_dir))
+        except KeyError:
+            continue
+    return out
+
+
+def ci_here():
+    """Whether a CI runner runs on this machine, any login's: the config names this host's runner login, or a runner's
+    program is among the processes (hosts' is_ci). True where neither answers: `pool` never steps for a load CI made."""
+    lines, err = common.config_read(CI_LOCAL)
+    if err or any(not l.strip().startswith("#") for l in lines or ()):
+        return True
+    h = common.load_source("reef_hosts", str(Path(__file__).resolve().parent / "hosts"))
+    table = h.cpu_table(0)
+    return not table or any(h.is_ci(r[3]) for r in table.values())
+
+
+def seed_rows(host, dry_run=False):
+    """The node's own row from its cores, then each builder's as that user (0: every row settled, else the worst exit).
+    A builder's clone, config and ledger are closed to this user, and the node's config names no ssh road to them."""
+    if not (sys.platform.startswith("linux") or os.environ.get("REEF_BUILDERS") is not None):
+        print("reef: seed --rows is a node's (Linux): a Mac's lines are its owner's", file=sys.stderr)
+        return 2
+    if any(os.path.realpath(home) == os.path.realpath(Path.home()) for _, home in builders()):
+        print("reef: seed --rows is the node's own user's: a builder seeds its row with --cores", file=sys.stderr)
+        return 2
+    rc = seed_cores(host, dry_run, "pool" if ci_here() else "whole")
+    roads = common.config_entries(common.config_lines("regatta/fleet-ssh") or [])
+    for user, home in builders():
+        spec = getattr(common, "BUILDER_ROWS", {}).get(user) or {"suffix": "", "legacy": ()}
+        named = ",".join(host + s for s in (spec["suffix"], *spec["legacy"]))
+        # a row of another name altogether, as node-up's builder_rows_of takes it: this user's own road to the builder
+        named = ",".join([named] + [w for w, road in roads if w and road == user + "@localhost"])
+        # from `/`: this user's home is closed to a builder, so a program started as it from there would not start
+        # the limit is inside the sudo: this user may not signal what runs as another, so its own would wait for good
+        cmd = ["sudo", "-n", "-u", user, "-H", "timeout", "-k", "15", str(SEED_WAIT + 300), "env", "LC_ALL=C.UTF-8", "python3", "%s/projects/regatta/modules/lighthouse/bin/reef" % home,
+               "seed", "--cores", "--named", named] + (["--dry-run"] if dry_run else [])
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=SEED_WAIT + 360,
+                               stdin=subprocess.DEVNULL, cwd="/")
+            code, out, err = r.returncode, r.stdout, r.stderr
+            if code in (124, 137, -9):   # timeout's own exits, its kill among them
+                err = "no answer in %d s" % (SEED_WAIT + 300)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            code, out, err = 3, "", type(e).__name__
+        for l in out.splitlines():
+            print(l)
+        if code:
+            print("reef: %s's row was not seeded (exit %d): %s" % (user, code, tail(err, out)), file=sys.stderr)
+        rc = max(rc, code if code in (0, 2) else 3)   # sudo's own refusal is a 1, which reef's exits do not have
+    return rc
+
+
+def stray_lines(host):
+    """The names this login's lighthouse/reef lines are keyed to that no row carries: not HOST, nor a host the config
+    names (its registry, its roads, its features table), nor one of their builder rows."""
+    names = {w for w, _ in common.config_entries(common.config_read(KEY)[0]) if w and w != "*"}
+    known = {host}
+    known |= {l.partition(":")[0].strip().lower() for l in common.config_lines("lighthouse/hosts") or []}
+    for key in ("regatta/fleet-ssh", "wharf-runs/ssh", "wharf-runs/features"):
+        known |= {w.lower() for w, _ in common.config_entries(common.config_lines(key) or []) if w}
+    specs = list(getattr(common, "BUILDER_ROWS", {}).values())
+    base = next((host[:-len(s)] for spec in specs for s in (spec["suffix"], *spec["legacy"]) if host.endswith(s)), host)
+    caps = {w.lower() for w, _ in common.config_entries(common.config_lines("wharf-runs/run-cap") or []) if w}
+    # a peer's builder may still run under its older suffix; this machine's own older names are what a rename leaves,
+    # in those tables too, bar the one this row itself still runs under
+    old = {base + s for spec in specs for s in spec["legacy"]}
+    known |= caps
+    for spec in specs:
+        known |= {k + s for k in list(known) for s in (spec["suffix"], *spec["legacy"])}
+    return sorted(names - ((known - old) | {host}))
+
+
+def seed_builder(host, dry_run, named):
+    """This builder's own row from the cores. NAMED: the names its node knows the row by; under another one (a missing
+    or wrong wharf-runs/host) the line would be a row's that does not run here."""
+    split = getattr(common, "split_builder_row", None)
+    if split is None:
+        print("reef: this core tells no builder's row from a node's: no line written", file=sys.stderr)
+        return 2
+    if host not in named.lower().split(",") if named else split(host)[1] is None:
+        print("reef: this row reads as %s, %s: no line written" % (
+            host, "not %s (its wharf-runs/host)" % named if named else "no builder's: a node's own row is `seed --rows`"), file=sys.stderr)
+        return 2
+    return seed_cores(host, dry_run)
+
+
+def seed_cores(host, dry_run=False, load=None):
+    """HOST's line from this machine's cores, with LOAD where the row judges more than its own runs' load; seed()'s
+    exits. The lines no row carries are named beside it."""
+    for name in stray_lines(host):
+        # never `regatta limit unset`: it has no road to a name no row carries, and where a fleet-ssh line still has a
+        # builder's old name it takes the row's present line (reader_names)
+        live = Path(common.CONFIG) / common.LIVE / KEY
+        try:
+            mine = any(w == name for w, _ in common.config_entries(live.read_text(encoding="utf-8-sig").splitlines()))
+        except (OSError, ValueError):
+            mine = False
+        print("reef %s: the %s line keyed to %s is no row's: nothing reads it; take it out of %s by hand"
+              % (host, KEY, name, live if mine else Path(common.CONFIG) / KEY))
+    line = "mode=on,run=1-%d%s" % (min(os.cpu_count() or 1, 32), ",load=%s" % load if load else "")
+    if dry_run:
+        return seed(host, None, True, line)
+    lock, rc = turn_lock(host, SEED_WAIT)
+    return seed(host, None, False, line) if lock else rc
+
+
+SEED_WHY = "reef seed: "   # how a seed's row in `regatta limit`'s own log starts
+
+
+LIMIT_LOG = Path(".local/state/regatta/limits.jsonl")
+
+
+class UnreadLog(Exception):
+    """limits.jsonl stands and does not read."""
+
+
+def older_names(host):
+    """The names a builder's row HOST may have had before its present suffix; none for a node's own row."""
+    for spec in getattr(common, "BUILDER_ROWS", {}).values():
+        if spec["suffix"] and host.endswith(spec["suffix"]):
+            return {host[:-len(spec["suffix"])] + s for s in spec["legacy"]}
+    return set()
+
+
+def turned_off(r):
+    """Whether the log's row R leaves no line that moves a limit: taken off, or set to a mode other than on."""
+    try:
+        return r.get("verb") == "unset" or parse(r.get("new") or "")["mode"] != "on"
+    except Refused:
+        return False
+
+
+def last_write(host):
+    """The newest row `regatta limit` logged for HOST's line, whoever wrote it and from which host, {} where none was
+    ever set. A line turned off under the row's older name counts; one set there to move limits is passed over, since a
+    renamed row owes a line. UnreadLog where the log does not read: whose line stands, or was taken off, is then unknown."""
+    got, mine, older = {}, False, older_names(host)   # MINE: GOT is a line's under this very name
+    off = {}   # the older name's row that turned its line off, nothing set since: the last word once GOT is taken away
+    try:
+        text = (Path.home() / LIMIT_LOG).read_text(encoding="utf-8")
+        for r in map(json.loads, filter(str.strip, text.splitlines())):
+            if r.get("key") != KEY:
+                continue
+            if any(not isinstance(r.get(f), (str, type(None))) for f in ("word", "host", "verb", "line", "new", "why")):
+                raise ValueError("a field that is no text")
+            # WORD is the name the line is keyed to; HOST, the fleet's name, differs from it while a row is renamed
+            word = str(r.get("word") or r.get("host")).lower()
+            if word == host and not (r.get("verb") == "set" and r.get("line", "") is None):
+                got, mine, off = r, True, {}
+            elif word == host:   # a set mid-rename: limit took the line of this name away itself, no owner's word
+                got, mine = (off, False) if mine else (got, mine)
+            elif word in older:
+                off = r if turned_off(r) else {}
+                if not (mine and got.get("verb") == "set"):   # a set under this name outranks the older's
+                    got, mine = off, False
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, AttributeError) as e:
+        raise UnreadLog(type(e).__name__) from e
+    return got
+
+
+def seeded_as(b, last):
+    """Whether the line B is the one a seed wrote, no hand having set it since (LAST: last_write's)."""
+    try:
+        return str(last.get("why")).startswith(SEED_WHY) and canon(parse(last.get("new") or "")) == canon(b)
+    except Refused:
+        return False
+
+
+def held_outside(host, b, n):
+    """Whether reef holds HOST's run cap N under the line B: a hand set it saw outside that very range."""
+    rng = b.get("run")
+    return bool(rng) and not rng[0] <= n <= rng[1] and known(host, by_hand=True).get("run") == (n, "%d-%d" % rng)
+
+
+def stands(host, line):
+    """Whether HOST's line now reads as LINE."""
+    try:
+        return canon(bounds(host)[0]) == line
+    except Refused:
+        return False
+
+
+def since_read(host, b, src, last):
+    """None while HOST's line reads as first read (B, SRC, and LAST its log's last word, None for a seed that asks no
+    log), else the seed's exit, said: a set typed here while the limits were read is not limit's guard's to refuse."""
+    try:
+        if bounds(host) == (b, src) and (last is None or last_write(host) == last):
+            return None
+    except (Refused, UnreadLog) as e:
+        print("reef %s: its line, or limit's log, no longer reads (%s): nothing written" % (host, e), file=sys.stderr)
+        return 2
+    print("reef %s: its line was changed while this seed read the limits: nothing written" % host)
+    return 0
+
+
+def seed(host, row=None, dry_run=False, cores=None):
     """Write HOST's first line from its own limits where it has none (0: written or a line stands; 2: a line that
     does not read; 3: limits unread or the write refused). ROW: the sampler's, whose slots.cap stands in for an
-    unread run cap, as make_plan reads it."""
+    unread run cap, as make_plan reads it. CORES: the line the machine's cores give instead, which also replaces the
+    line a seed wrote while no hand has set it since, and is not written where one was taken off or the run cap is 0."""
     try:
         b, src = bounds(host)
+        last = last_write(host) if cores else {}
     except Refused as e:
         print("reef: %s — a line that does not read is left for its owner" % e, file=sys.stderr)
         return 2
+    except UnreadLog as e:
+        print("reef %s: %s does not read (%s), so whose word its line is cannot be told: nothing written"
+              % (host, Path.home() / LIMIT_LOG, e), file=sys.stderr)
+        return 2
+    before = None
     if src.startswith(KEY):
-        print("reef %s: %s — its line stands" % (host, src))
+        if cores and src == "%s %s:" % (KEY, host) and seeded_as(b, last):
+            before = canon(b)
+        else:
+            print("reef %s: %s — its line stands%s" % (host, src, " (%s, set by hand)" % canon(b) if cores else ""))
+            return 0
+        if before == canon(parse(cores)):
+            print("reef %s: %s %s — as seeded" % (host, src, before))
+            return 0
+    elif last:
+        print("reef %s: no line, and %s: none is written (`reef seed` writes one)" % (
+            host, "its owner's last word on one, as %s, was %s" % (last["word"], last["new"])
+            if last.get("verb") == "set" and last.get("word") and last["word"].lower() != host else "limit's log holds one set or unset here, so its want is a person's word"))
         return 0
     cur = {k: current(host, k) for k in LIMITS}
     if cur["run"] is None and isinstance(((row or {}).get("slots") or {}).get("cap"), int):
         cur["run"] = row["slots"]["cap"]
+    if cores and cur["run"] == 0:
+        # a builder whose owner's cap does not read answers 0 too (dispatch-rc's shared_cap): unread, no pause
+        rc = common.load_source("reef_hosts", str(Path(__file__).resolve().parent / "hosts")).rc_mod()
+        if rc and hasattr(rc, "run_pause") and not rc.run_pause(host, 0):
+            print("reef %s: the run cap reads 0 with no pause set (the owner's published cap is missing or stale): no line written"
+                  % host, file=sys.stderr)
+            return 3
+        # a pause: a line would clamp it back to its floor
+        print("reef %s: run cap 0, a pause: no line written" % host)
+        return 0
     if not all(isinstance(v, int) and v >= 1 for v in cur.values()):
         print("reef %s: run cap %s unread: no line written" % (host, cur["run"]), file=sys.stderr)
         return 3
-    line = canon(parse("mode=on,run=1-%d" % min(cur["run"], 32)))
+    line = canon(parse(cores or "mode=on,run=1-%d" % min(cur["run"], 32)))
+    came = "%d cores" % (os.cpu_count() or 1) if cores else "run cap %d" % cur["run"]
+    rng = parse(line)["run"]
+    held = bool(before) and held_outside(host, b, cur["run"])   # under the line replaced
+    freed = "reef %s: the run cap %d, set by hand outside the old range, is inside the new one: reef moves it from now on" \
+            % (host, cur["run"]) if held and rng[0] <= cur["run"] <= rng[1] else ""
     if dry_run:
-        print("reef %s: would set %s %s:%s" % (host, KEY, host, line))
+        print("reef %s: would set %s %s:%s%s" % (host, KEY, host, line, " (it is %s)" % before if before else ""))
+        if freed:
+            print(freed)
         return 0
+    moved = since_read(host, b, src, last if cores else None)
+    if moved is not None:
+        return moved
     code, out, err = run(tool("regatta") + ["limit", "set", KEY, "%s:%s" % (host, line), "--why",
-                                            "reef seed: from run cap %d" % cur["run"]],
+                                            SEED_WHY + "from " + came],
                          timeout=180, host=host)
     now = int(time.time())
-    if code in (0, 3):   # 3: limit set wrote the line and read it back otherwise; the line stands, so does its baseline
-        record({"at": now, "host": host, "key": KEY, "from": None, "to": line, "seeded": True, "mode": "on",
-                "why": "seeded from run cap %d" % cur["run"]})
-        # what the seed found each limit at is what reef "left" there: a hand set past the new ceiling is then seen
-        for k in LIMITS:
+    was = known(host) if cores else {}
+    # held under the line replaced, a hand set outside the new range too goes on; one not seen yet is the next turn's to find
+    landed = code == 0 or stands(host, line)   # a set that ran out of time may have written it
+    carried = held and not freed and landed
+    by_hand = carried or was.get("run", cur["run"]) != cur["run"]
+    if landed or code == 3:   # 3: limit set wrote the line and read it back otherwise; the line stands, so does its baseline
+        record({"at": now, "host": host, "key": KEY, "from": before, "to": line, "seeded": True, "mode": "on",
+                "why": "seeded from " + came})
+        # what the seed found each limit at is what reef "left" there: a hand set past the new ceiling is then seen. A
+        # seed from the cores keeps what reef knows already, or a hand set not seen yet would read as reef's own
+        for k in (k for k in LIMITS if isinstance(cur[k], int) and k not in was):
             record({"at": now, "host": host, "key": LIMITS[k], "from": None, "to": cur[k], "baseline": True, "mode": "on",
                     "why": "the seed's reading"})
+        if carried:
+            record({"at": now, "host": host, "key": LIMITS["run"], "from": None, "to": cur["run"], "seen": cur["run"],
+                    "range": "%d-%d" % rng, "mode": "on", "why": "set by hand; the seed's new range leaves it"})
     else:
         # a seed that keeps failing logs each new reason once, not every sweep (the ledger keeps its last 1000 rows)
         last = next((r for r in reversed(ledger_rows()) if r.get("host") == host and r.get("key") == KEY), {})
         if last.get("seeded") is not False or last.get("error") != tail(err, out):
             record({"at": now, "host": host, "key": KEY, "from": None, "to": line, "seeded": False, "mode": "on",
                     "why": "seed refused", "error": tail(err, out)})
-    if code != 0:
+    if not landed:
         print("reef %s: %s %s:%s was not written (exit %d): %s" % (host, KEY, host, line, code, tail(err)), file=sys.stderr)
         return 3
-    print("reef %s: set %s %s:%s" % (host, KEY, host, line))
+    print("reef %s: set %s %s:%s%s%s" % (host, KEY, host, line, " (it was %s)" % before if before else "",
+                                         "" if code == 0 else " — it stands, though `regatta limit set` exited %d: %s" % (code, tail(err))))
+    if freed:
+        print(freed)
+    if cur["run"] > rng[1]:
+        print("reef %s: the run cap %d is over the line's ceiling: %s" % (
+            host, cur["run"], "set by hand, so reef leaves it" if by_hand else "the next turn brings it to %d" % rng[1]))
     return 0
 
 
@@ -983,6 +1306,10 @@ def main(argv=None):
     sub.add_parser("bounds")
     sd = sub.add_parser("seed")
     sd.add_argument("--dry-run", action="store_true")
+    how = sd.add_mutually_exclusive_group()
+    how.add_argument("--rows", action="store_true", help="every row of this node, from its cores (node-up's)")
+    how.add_argument("--cores", action="store_true", help="this builder's row alone, from the machine's cores")
+    sd.add_argument("--named", metavar="ROW[,ROW]", help="with --cores: refuse unless this row reads as one of these (--rows passes it)")
     lg = sub.add_parser("log")
     lg.add_argument("-n", type=int, default=20)
     a = p.parse_args(argv)

@@ -25,6 +25,9 @@
   that will hold each ship's priority word, byte for byte (a torn one too, read as no rows by `ship_doc`), and the queue
   protocol is 5 (`SHIPS_PROTOCOL`), so a later step can tell a host whose write would drop it. Nothing writes a row yet
   and no rank changes (`tests/test_ships_file.py`).
+- node-up runs lighthouse's `reef seed --rows` once the builders stand (node-autoscale S2), in `up` and `shared-up`, so
+  every row of a new node has a reef line from its cores. On a standing node an `up` also seeds a row that never had
+  one and replaces a line reef seeded; one set by hand stays. A row it could not seed is owed, never a FAIL.
 - agy-window-spread (2026-12-27, logbook #6765): on a builder without `accounts.json`, a new Antigravity build passes over
   a login with room whose 5-hour window is 30% or more used and ahead of its pace, for another authorized login known not
   to be. With no such login the owner's walk decides; pre-flight goes back to the login passed over when the other fails
