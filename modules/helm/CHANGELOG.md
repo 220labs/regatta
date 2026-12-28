@@ -53,6 +53,11 @@
   failed with time to spare or with the whole pass to themselves, so a lasting overrun leaves no repo
   surely this host's unread for good. The key holds the registry's own key, as two may share a last part. A reopened card's note gives the new reason.
   `tests/lander_tick_cases.py`, `tests/topic_cases.py`, `tests/test_orphans.py`.
+- idea-start S20 (2026-12-27): `backlog_board.py`'s `board_stop` takes one board answer on the backlog host and stops its
+  idea by the same reading as the page, before a drain acknowledges it. It never grants and never waits for the Course
+  lock (`backlog_course.locked(wait=False)`). The stop, the event's id and the refusal card are one write. An answer on a
+  note not read yet waits in the ledger under its id, through the switch to rows. A replay is known by that id on
+  the same idea, after a release too. An answer whose number names nothing stays owed. No tool calls it yet (S24, S25).
 - idea-start S21 (2026-12-26): checked persistent signed append (`board_input.append_action`, wired into `helm_render`'s
   `append_local_action` and `POST /action`): writes all bytes under an exclusive lock, rolls back short/failed writes,
   fsyncs `actions.jsonl` and its `actions.initialized` marker/directory before returning HTTP 200, refuses to recreate a

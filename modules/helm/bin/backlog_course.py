@@ -106,12 +106,19 @@ def save(state):
     durable.write(state_path(), data, initialized())
 
 
+class Busy(Refused):
+    """Another process holds the Course state's lock."""
+
+
 @contextlib.contextmanager
-def locked():
+def locked(wait=True):
     p = state_path().with_suffix(".lock")
     p.parent.mkdir(parents=True, exist_ok=True)
     with p.open("a") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Busy("helm backlog: Course state is in use; nothing changed")
         yield
 
 
