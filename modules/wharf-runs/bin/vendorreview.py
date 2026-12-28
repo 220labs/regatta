@@ -742,10 +742,12 @@ def refuse(cli, why):
 
 def review(wt, cli, out, base="origin/main", origin="", model=None, effort=None,
            on_pid=None, on_usage=None, timeout=7200, narrow=None, intent="", builder=None, role=None, intent_at=None,
-           session="", principal=False, launcher=None, on_thread=None):
+           session="", principal=False, launcher=None, on_thread=None, owner=None):
     """A review round. INTENT is the build's saved brief, which each review-side prompt carries (with_intent: cut to
     its CLI's cap); INTENT_AT is where it reads whole in WT (intent_source), for a brief that had to be cut. PRINCIPAL:
-    the run's class is principal-worker, which a fix round's brief may not say (review-gate reads the brief alone)."""
+    the run's class is principal-worker, which a fix round's brief may not say (review-gate reads the brief alone).
+    OWNER: the build's worktree where WT is a copy of it, a replacement's (early-redesign S2): review-gate reads the brief, the
+    project and the tier there, and logs the round under the copy's own name; the login is the one that build's path picks."""
     wt, out = Path(wt).resolve(), Path(out).resolve()
     if role is None:
         # a review with no round's role (build-review's review verb): CLI's review shape, its fallback judged against
@@ -759,12 +761,12 @@ def review(wt, cli, out, base="origin/main", origin="", model=None, effort=None,
         role["effort"] = effort
     model, effort = role["model"], role["effort"]
     v.fence(wt, cli, origin, paths=True)
-    why = ready(cli, model, effort, wt, builder)
+    why = ready(cli, model, effort, owner or wt, builder)
     if why:
         raise refuse(cli, why)
-    with v.vendor_home(cli, wt) as home:
+    with v.vendor_home(cli, owner or wt) as home:
         return _review(wt, cli, out, base, origin, model, effort, on_pid, on_usage, timeout, home, narrow, intent, role,
-                       intent_at=intent_at, session=session, principal=principal, launcher=launcher, on_thread=on_thread)
+                       intent_at=intent_at, session=session, principal=principal, launcher=launcher, on_thread=on_thread, owner=owner)
 
 
 def turn_topic(wt):
@@ -823,7 +825,7 @@ def _continue_incomplete(key: str, name: str, planned: str, result: dict, text: 
                          *, wt: Path, cli: str, out: Path, origin: str, model: str, role: dict, narrow: object,
                          timeout: object, round_deadline: "float | None", turn_timeout: object,
                          on_pid: object, on_thread: object, on_usage: object, home: object, launcher: object,
-                         mod: object, cost: dict, efforts: dict, turns: list) -> str:
+                         mod: object, cost: dict, efforts: dict, turns: list, login: "Callable[[], dict]") -> str:
     """Try one in-conversation continuation for an eligible UNREAD coverage hold, or re-raise ERR."""
     if not getattr(err, "incomplete_saved", False):
         raise err
@@ -848,7 +850,7 @@ def _continue_incomplete(key: str, name: str, planned: str, result: dict, text: 
         res2 = v.turn(role["provider"], wt, _incomplete_continue_prompt(key, narrow=narrow),
                       review=True, continue_review=True, conversation=conv, prior_usage=result["cost"], origin=origin,
                       model=role["model"], effort=planned, on_pid=on_pid, on_thread=on_thread,
-                      on_usage=on_usage, timeout=turn_timeout, home=home, launcher=launcher)
+                      on_usage=on_usage, timeout=turn_timeout, home=home, launcher=launcher, **login())
         secs2 = time.monotonic() - t0
         res2["role"] = v.role_receipt(role, res2, planned)
         ran(efforts, key + "_continue", planned, res2)
@@ -885,14 +887,17 @@ def _continue_incomplete(key: str, name: str, planned: str, result: dict, text: 
 
 
 def _review(wt, cli, out, base, origin, model, effort, on_pid, on_usage, timeout, home, narrow=None, intent="", role=None,
-            intent_at=None, session="", principal=False, launcher=None, on_thread=None):
+            intent_at=None, session="", principal=False, launcher=None, on_thread=None, owner=None):
     gate = v.common.tool("review-gate")
     if not gate:
         raise v.Refused("review-gate is absent")
     out.mkdir(parents=True, exist_ok=True)
     topic = turn_topic(wt)
     cmd = [sys.executable, str(gate)]
-    top = ["--principal"] if principal else []
+
+    def login() -> dict:   # a copy's path may pick another login than HOME's (vendorredesign.rebuild)
+        return {"_identity": v.limits_gate(cli, owner)} if owner else {}
+    top = (["--principal"] if principal else []) + (["--as", str(owner)] if owner else [])
     plan = subprocess.run(cmd + ["plan", "--phase", "build", "--repo", str(wt), "--base", base, "--json"] + top,
                           capture_output=True, text=True)
     if plan.returncode:
@@ -932,7 +937,7 @@ def _review(wt, cli, out, base, origin, model, effort, on_pid, on_usage, timeout
             turn_timeout()
         t0 = time.monotonic()
         result = v.role_turn(role, wt, prompt, review=True, origin=origin,
-                        on_pid=on_pid, on_thread=on_thread, on_usage=on_usage, timeout=turn_timeout, home=home, effort=planned, launcher=launcher)
+                        on_pid=on_pid, on_thread=on_thread, on_usage=on_usage, timeout=turn_timeout, home=home, effort=planned, launcher=launcher, **login())
         secs = time.monotonic() - t0
         ran(efforts, key, planned, result)
         v.save(out / (key + ".role.json"), result["role"])
@@ -948,7 +953,7 @@ def _review(wt, cli, out, base, origin, model, effort, on_pid, on_usage, timeout
                 key, name, planned, result, text, err, wt=wt, cli=cli, out=out, origin=origin,
                 model=model, role=role, narrow=narrow, timeout=timeout, round_deadline=round_deadline,
                 turn_timeout=turn_timeout, on_pid=on_pid, on_thread=on_thread, on_usage=on_usage,
-                home=home, launcher=launcher, mod=mod, cost=cost, efforts=efforts, turns=turns,
+                home=home, launcher=launcher, mod=mod, cost=cost, efforts=efforts, turns=turns, login=login,
             )
             path = out / (key + ".md")
             path.write_text(text)
@@ -969,7 +974,7 @@ def _review(wt, cli, out, base, origin, model, effort, on_pid, on_usage, timeout
                     turn_timeout()
                 t0 = time.monotonic()
                 again = v.role_turn(role, wt, turn_name(topic, "reformat") + REFORMAT + text, review=True, origin=origin, effort=effort,
-                               on_pid=on_pid, on_thread=on_thread, on_usage=on_usage, timeout=turn_timeout, home=home, launcher=launcher)
+                               on_pid=on_pid, on_thread=on_thread, on_usage=on_usage, timeout=turn_timeout, home=home, launcher=launcher, **login())
                 secs = time.monotonic() - t0
                 ran(efforts, "reformat", effort, again)
                 v.save(out / "reformat.role.json", again["role"])
@@ -991,7 +996,7 @@ def _review(wt, cli, out, base, origin, model, effort, on_pid, on_usage, timeout
                 t0 = time.monotonic()
                 again = v.turn(cli, wt, turn_name(topic, "reformat") + CODE_REFORMAT + text,
                                review=True, origin=origin, model=model, effort="high",
-                               on_pid=on_pid, on_thread=on_thread, on_usage=on_usage, timeout=turn_timeout, home=home, launcher=launcher)
+                               on_pid=on_pid, on_thread=on_thread, on_usage=on_usage, timeout=turn_timeout, home=home, launcher=launcher, **login())
                 secs = time.monotonic() - t0
                 ran(efforts, "code_reformat", "high", again)
                 turns.append(turn_record("code-reformat", cli, model, "high", again, secs))
@@ -1022,7 +1027,7 @@ def _review(wt, cli, out, base, origin, model, effort, on_pid, on_usage, timeout
     blocks = re.split(r"(?m)(?=^\d+\. S[123?] ·)", merged.stdout)
     items = "\n".join(b for b in blocks if re.match(r"^\d+\. S[12?] ·", b) or "[WRONG]" in b)
     verdict = out / "verdicts.md"
-    found = open_s1 = raised = 0
+    found = open_s1 = raised = expected = 0
     if items.strip():
         prompt = turn_name(topic, "verify") + read_prompt("verifier", base=base, items=items, narrow=narrow)
         prompt = carry(prompt, "verifier", [("findings", items)] +
@@ -1031,7 +1036,7 @@ def _review(wt, cli, out, base, origin, model, effort, on_pid, on_usage, timeout
             turn_timeout()
         t0 = time.monotonic()
         result = v.role_turn(role, wt, prompt, review=True, origin=origin, effort=effort,
-                        on_pid=on_pid, on_thread=on_thread, on_usage=on_usage, timeout=turn_timeout, home=home, launcher=launcher)
+                        on_pid=on_pid, on_thread=on_thread, on_usage=on_usage, timeout=turn_timeout, home=home, launcher=launcher, **login())
         secs = time.monotonic() - t0
         ran(efforts, "verifier", effort, result)
         v.save(out / "verifier.role.json", result["role"])
@@ -1043,7 +1048,7 @@ def _review(wt, cli, out, base, origin, model, effort, on_pid, on_usage, timeout
         br = common.load_source("vendor_build_review", str(v.HERE / "build-review"))
         raised, found, open_s1 = br.verdicts(result["last_answer"])
         # the bar (build-review's BAR_KEY): which confirmed findings grant one more round, as `round` judges them
-        bar = br.bar_judge(result["last_answer"], wt, br.where(str(wt))[2])
+        bar = br.bar_judge(result["last_answer"], wt, br.where(str(owner or wt))[2])
         expected = len(re.findall(r"(?m)^\d+\. S[123?] ·", items))
         if raised < expected:
             raise v.Refused("verifier report omits finding blocks")
@@ -1059,6 +1064,6 @@ def _review(wt, cli, out, base, origin, model, effort, on_pid, on_usage, timeout
     turns_file.write_text(json.dumps(turns, indent=2) + "\n")
     (out / "merged.md").write_text(merged.stdout.rstrip("\n") + "\n\nEfforts (%s, %s):\n%s" % (
         cli, model, "".join("- %s\n" % l for l in lines)))
-    return {"verdicts": str(verdict), "raised": raised, "found": found, "open_s1": open_s1,
+    return {"verdicts": str(verdict), "items": expected, "raised": raised, "found": found, "open_s1": open_s1,
             "at_bar": bar["at_bar"], "wrong": bar["wrong"], "cost": cost, "cli": cli, "model": model,
             "efforts": efforts, "turns": turns, "turns_file": str(turns_file)}

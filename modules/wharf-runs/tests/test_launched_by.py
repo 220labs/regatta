@@ -337,11 +337,12 @@ class LaunchTests(unittest.TestCase):
             tree = ast.parse((B / "run-vendor").read_text())
             launches = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
                         and isinstance(n.func.value, ast.Name) and n.func.value.id == "vendorreview" and n.func.attr == "review"]
-            self.assertEqual(len(launches), 2)
+            self.assertEqual(len(launches), 1)   # read_round's: a whole round, a narrow one and a replacement's review all go through it
             for launch in launches:
                 ns = dict(vendorreview=SimpleNamespace(review=lambda *a, **kw: kw, intent_source=lambda *a: {}), wt=root, cli="antigravity",
                           brief=root / "brief.md", env={}, sid="job",
                           record=root / "record", n=1, main="main", a=SimpleNamespace(cli="codex", origin=""),
+                          at=root, name=".review-1", more={},
                           rmodel="test", review_pid=None, role=role, review_thread=None, usage=None, remaining=None, brief_text="brief", grant={},
                           v=SimpleNamespace(common=common, session_lineage=session_lineage), state={"conversation": "native-builder"})
                 result = eval(compile(ast.Expression(launch), "review-launch", "eval"), ns)
@@ -999,9 +1000,9 @@ class LaunchTests(unittest.TestCase):
 
     def test_landing_review_without_a_build_turn_keeps_the_carried_launcher(self):
         tree = ast.parse((B / "run-vendor").read_text())
-        values = [k.value for n in ast.walk(tree) if isinstance(n, ast.Call)
-                  and ast.unparse(n.func) == "vendorreview.review" for k in n.keywords if k.arg == "launcher"]
-        self.assertEqual(len(values), 2)
+        values = [k.value for n in ast.walk(tree) if isinstance(n, ast.Call) and ast.unparse(n.func) == "vendorreview.review"
+                  for x in ast.walk(n) if isinstance(x, ast.Call) for k in x.keywords if k.arg == "launcher"]
+        self.assertEqual(len(values), 1)
         v = SimpleNamespace(session_lineage=session_lineage, common=common)
         for value in values:
             for state, expected in (({}, "claude-code:asked"), ({"conversation": "thread"}, "codex:thread")):

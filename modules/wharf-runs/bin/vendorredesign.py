@@ -1,8 +1,8 @@
 """Early redesign's two texts (early-redesign S14), the fixer's proposal and the judge's ruling on it, the
 replacement a ruling may lead to (S15), and its promotion onto the branch once its whole diff was reviewed (S27).
 
-`build-review approach` (S21) runs the decision these make and a Claude build's `rebuild` what follows (S22); S2 of
-docs/early-redesign-2026-12-16.md wires the vendor loop in. The fixer may answer a fix turn with a
+`build-review approach` (S21) runs the decision these make, and what follows is `build-review rebuild`'s for a Claude build
+(S22) and run-vendor's `early_road` for a vendor's (S2). The fixer may answer a fix turn with a
 PROPOSE_REDESIGN block in place of a fix, from the clean reviewed head alone, and changes nothing by it. Only a fresh
 `vendor.redesign-judge` turn recommends a verdict, and one that does not read whole is PATCH: the ordinary fix. What
 the judge says is read by shape (each section there, each criterion `kept`), never weighed: the checks and the whole

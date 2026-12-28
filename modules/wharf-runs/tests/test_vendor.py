@@ -48,7 +48,7 @@ from test_split_handover import SplitHandoverTests as SplitHandoverTests
 from test_stamp_steps import StampStepsTests as StampStepsTests
 from test_design_pass import DesignPassTests as DesignPassTests
 from test_vendor_redesign import VendorRebuildTests as VendorRebuildTests, VendorRedesignTests as VendorRedesignTests
-from test_split_resume import SplitResumeCases
+from test_early_road import EarlyRoadCases
 
 # On Linux a VendorTests fixture goes at its case's end: kept to the run's end, a CI job's cases held 167 to 254 MB
 # (vendor-tmp-off-disk, 2026-12-23). Read once here, since cases patch sys.platform; a Mac keeps them to the end.
@@ -5769,7 +5769,7 @@ sys.meta_path.insert(0, MacWall())
 '''
 
 
-class VendorTests(SplitResumeCases, unittest.TestCase):
+class VendorTests(EarlyRoadCases, unittest.TestCase):
     def test_native_review_roles_run_the_existing_round_contract(self):
         r = self.launch()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

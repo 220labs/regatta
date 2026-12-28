@@ -307,6 +307,25 @@ class ClaudeRoadTests(unittest.TestCase):
                 v.git(self.wt, "remote", "set-url", "origin", str(self.top / "origin.git"))
                 self.dropped(self.call("rebuild", "--finish", *self.verdicts(*sevs)), why)
 
+    def test_a_vendors_replacement_is_handed_in_made_or_dropped(self):
+        """--made (S2): what run-vendor's own turn left, in --prepare's place."""
+        self.ruled()
+        for text in ("no json", "[]", "{}"):
+            self.put(self.top, **{"made.json": text})
+            self.call("rebuild", "--made", str(self.top / "made.json"), want=2)
+        self.assertEqual(self.rows(), [], "a hand-in that does not read settles nothing")
+        self.put(self.top, **{"made.json": json.dumps({"why": "its turn ended early"})})
+        self.dropped(self.call("rebuild", "--made", str(self.top / "made.json")), "its turn ended early")
+
+    def test_a_replacement_whose_promotion_was_sent_is_not_dropped(self):
+        got = self.standing()
+        st = json.loads((self.state / "rebuild.json").read_text())
+        (self.state / "rebuild.json").write_text(json.dumps(dict(st, sent=self.taken)))
+        self.put(self.top, **{"made.json": json.dumps({"why": "its review did not end"})})
+        self.call("rebuild", "--made", str(self.top / "made.json"), want=4)
+        self.assertTrue(Path(got["folder"]).exists())
+        self.assertEqual(self.rows(), [])
+
     def test_a_refusal_after_an_unanswered_push_is_held_while_that_push_may_land(self):
         """The first call's push is cut off; a stray file then stops the second. A `patch` there would leave the branch
         behind the promotion once origin takes that push."""

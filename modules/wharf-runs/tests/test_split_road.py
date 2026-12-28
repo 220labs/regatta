@@ -38,11 +38,13 @@ def git(wt, *args, rc=0):
 
 
 class SplitRoadCases:
+    open_s1 = 0   # the unsettled S1s each review leaves
     def road(self, counts=TRIP, answer=ANSWER, on=None, wire=None, plan=PLAN, brief=BRIEF, limits=(), extra=(),
-             next_step=False, also=None, shape="loop", again=False, seeded=False, **env):
+             next_step=False, also=None, shape="loop", again=False, seeded=False, turns=None, **env):
         """One vendor run of COUNTS' rounds; its record. ON(verb, argv) may stand in for a build-review or ask call, and
         WIRE() for the reply a push of the branch gets once its split is written: `lost` after it landed, or `refused`. ALSO {path: text} is what
         the builder's first turn commits beside its work. AGAIN: a second run on what the last one left, its session new.
+        TURNS(wt, prompt) answers a turn in the builder's place, None for one it leaves to it.
         SEEDED: the round ref holds TRIP's rounds but the last already, another session's, so one round trips."""
         self.said, self.verbs, self.passes, rounds = "", [], [], iter(counts)
         check, self.red, self.litter = (self.root / n for n in ("check", "red", "litter"))
@@ -84,6 +86,9 @@ class SplitRoadCases:
             if "waits for its design pass" in prompt:
                 self.passes.append(prompt)
                 return {"last_answer": answer(wt) if callable(answer) else answer, "cost": {}, "conversation": "c"}
+            said = turns(wt, prompt) if turns else None
+            if said is not None:
+                return said
             (wt / "f.py").write_text("built %d\n" % n)
             for path, text in (also or {}).items() if n == 1 else ():
                 (wt / path).write_text(text)
@@ -92,19 +97,22 @@ class SplitRoadCases:
             self.s2_done(wt)
             return "Built."
 
-        def review(*_a, **_k):
+        def review(at, *_a, **_k):
             n, out = next(rounds), self.root / ("verdicts-%d" % len(self.verbs))
             self.verbs.append(["review"])
+            if isinstance(n, Exception):   # a review that did not end
+                raise n
             with open(os.environ["REVIEW_GATE_LOG"], "a", encoding="utf-8") as f:
-                f.write(json.dumps({"branch": BRANCH, "project": "repo", "phase": "build", "head": git(self.wt, "rev-parse", "HEAD"),
+                f.write(json.dumps({"branch": BRANCH, "project": "repo" if Path(at) == self.wt else Path(at).name,
+                                    "phase": "build", "head": git(at, "rev-parse", "HEAD"),
                                     "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}) + "\n")
             out.write_text("".join("f.py:%d — [S2] a defect\nverdict: WRONG\nevidence: traced, x=1 gives 2\n\n" % k for k in range(n)))
-            return {"found": n, "open_s1": 0, "raised": n, "at_bar": n, "verdicts": str(out), "cli": "codex", "model": "m", "efforts": {}}
+            return {"found": n, "items": n, "open_s1": self.open_s1, "raised": n, "at_bar": n, "verdicts": str(out), "cli": "codex", "model": "m", "efforts": {}}
 
         def pre():
             (self.wt / DOC).write_text(plan)
             git(self.wt, "add", DOC)
-            git(self.wt, "commit", "-qm", "plan")
+            git(self.wt, "commit", "-qm", "plan", "--allow-empty")
             if seeded:
                 self.seed_rounds()
 

@@ -33,6 +33,15 @@
   and a person's takes a marked off as theirs. A claim whose view of the switches is older than an end it shows as past
   reads them again, and an advisory reader still counts that lane as off. `dispatch host` says when an off ends or ended. A lease files no
   `queue-host-off` card for what is pinned there; the off with no end that replaces it does (`tests/test_fleet_switch.py`).
+- early-redesign S2 (2026-12-27): a vendor build can replace its approach early, as a Claude build does since S22.
+  `run-vendor` asks `build-review approach` after a round's verifier and before its fix, offers its fixer a proposal where
+  no signal fired, takes a split verdict down exit 6's road, and has a replacement made, checked and reviewed whole in a
+  copy before one commit promotes it. `build-review rebuild --made FILE` takes the vendor turn's replacement, or the reason
+  it is dropped; `approach` answers with its judge's cost, and a stop of the launcher ends the judge and logs its chance as
+  lost. `vendorreview.review` takes `owner=`, the build a copy belongs to, and says how many `items` its verifier was given.
+  On both roads, a round whose own rules arm a stop under `diverge-road ask` asks no judge, and `approach` says apart where no judge
+  could rule on a proposal. It acts at once where `diverge-early-mode` is `ab` already, and changes nothing under `shadow`
+  (`tests/test_early_road.py`).
 - ship-priority S1 (2026-12-27): every write of a queue store, the fleet's and a scope's, carries `ships.json`, the file
   that will hold each ship's priority word, byte for byte (a torn one too, read as no rows by `ship_doc`), and the queue
   protocol is 5 (`SHIPS_PROTOCOL`), so a later step can tell a host whose write would drop it. Nothing writes a row yet

@@ -29,8 +29,10 @@ import sys
 import tempfile
 import threading
 import time
+import types
 from collections.abc import Iterator
 from pathlib import Path
+from types import ModuleType
 from urllib.parse import quote
 
 import attempts
@@ -676,7 +678,25 @@ SPLIT_AGAIN = ("origin refused it", "nobody can say whether origin took it", "do
 SPLIT_PUSH = "push the branch's tip first"   # `end` committed the restored brief of an open ask: the tip moved
 SPLIT_WAITS = tuple(int(x) for x in os.environ.get("VENDOR_SPLIT_WAITS", "5,20,60").split(","))   # seconds between tries
 HANDOVER_WAITS = tuple(int(x) for x in os.environ.get("VENDOR_HANDOVER_WAITS", "15,60,180").split(","))
+# early-redesign S2: seconds between two asks of an early redesign's held step. Six of them are what the ordinary fix keeps of
+# the build's time: with less left, no step of a redesign starts or is waited for
+EARLY_WAIT_S = int(os.environ.get("VENDOR_EARLY_WAIT_S", "600"))
+EARLY_PROPOSED = """
+With a proposal, change and commit nothing, write no `Covers:`, `Duplicate:` or `Left:` line, and still write `done` as your
+typed result: it closes your answer, and the launcher asks the judge. Where the judge says no, you are asked for the fix again.
+"""
+EARLY_REPLACED = """The branch no longer holds the approach you wrote. A fresh turn replaced it, a review of the whole replacement found it
+better, and the launcher put it on the branch as commit %s. Read `git show %s` before you fix: the findings below are of
+that code, and the approach it took stays.
+
+"""
 NARROW_TIMEOUT_S = int(os.environ.get("VENDOR_NARROW_TIMEOUT_S", "120"))
+
+
+def vendorredesign() -> "ModuleType":
+    """The early redesign's module (early-redesign S14), loaded where a round asks for it: the import is dear for every other run."""
+    import vendorredesign as module  # noqa: PLC0415
+    return module
 
 
 def stopped_by_signal(ex):
@@ -3468,6 +3488,9 @@ def run(a):
                                   capture_output=True).returncode:
                     for field in fields:
                         call_env.setdefault(field, value)
+            if args[0] in ("approach", "rebuild"):   # (exit, stdout, stderr): 2 and 4 are answers here (early_ask)
+                rc, out, err = run_stoppable([sys.executable, br, *args], call_env)
+                return rc, out.strip(), err.strip()
             if args[0] == "prepare":
                 # the launcher's stop reaches prepare as SIGTERM, never subprocess.run's SIGKILL, so its rollback and
                 # finishing marker run (run_stoppable); the other verbs keep subprocess.run, which their cases stand in for
@@ -3973,6 +3996,12 @@ def run(a):
                 i += 2 if xy[:1] in ("R", "C") else 1
             return paths
 
+        offered = False   # the turn at work may propose a redesign (early_road)
+
+        def proposes(answer: "str | None") -> bool:
+            """Whether ANSWER, of the turn early_road offered a proposal to, opens one: the word alone on its line."""
+            return offered and bool(vendorredesign()._said((answer or "").splitlines(), vendorredesign().OPEN))
+
         def commit_dirty(answer: str = "") -> None:
             # ANSWER: the final answer of the turn whose edits these are; its claim lines ride in the commit's body
             # (answer_claims), as the builder's own commit would have carried them. In ref form, as a builder writes
@@ -3986,8 +4015,10 @@ def run(a):
             # (claims_only, the "committed nothing" check)
             v.fence(wt, a.cli, a.origin, paths=True)
             paths = dirty_files()
+            claims = answer_claims(answer)
+            alone = [] if proposes(answer) else claims   # a proposal fixed nothing it could claim, and its judge needs the reviewed head
             if not paths:
-                return commit_claims(answer_claims(answer))
+                return commit_claims(alone)
             for rel in paths:
                 p = wt / rel
                 if p.is_file() and not p.is_symlink():
@@ -4005,9 +4036,8 @@ def run(a):
                     v.git(wt, "reset")
                 raise
             if not v.git(wt, "diff", "--cached", "--name-only"):
-                return commit_claims(answer_claims(answer))
+                return commit_claims(alone)
             name, addr = vendor_identity(a.cli)
-            claims = answer_claims(answer)
             launcher_commit("%s: %s turn %d \u2014 committed by the launcher\n\n"
                             "The builder's sandbox could not write the worktree's git folder, "
                             "so the launcher committed the turn's changes.\n\n%s"
@@ -4319,6 +4349,7 @@ def run(a):
                     if (v.common.ending(state.get("last_answer") or "")[0] != "handed"
                             or v.common.ending(first_answer)[0] == "handed"
                             or "\u26a0" in first_answer
+                            or proposes(first_answer)
                             or brief.name in first_answer):
                         state["last_answer"] = first_answer
                     elif state.get("brief_class") == "principal-worker":
@@ -4582,6 +4613,188 @@ def run(a):
                        "The launcher's network, step-stamp and review rules still hold. " % tool
                        + FOREGROUND + principal_prompt + closing_prompt(fix=True) + "\n" + text)
 
+        def early_time() -> bool:
+            """Whether the build has time for one more step of an early redesign, and for the ordinary fix after it."""
+            return deadline - time.monotonic() > 6 * EARLY_WAIT_S
+
+        def early_ask(*args: str, tries: int = 0) -> "tuple[int, dict, str]":
+            """(exit, answer, why) of build-review's `approach` or `rebuild`, the same line again while it is held (exit 4): TRIES
+            times at most, 0 for as long as the build has time. What only a person can clear is asked once more alone."""
+            asked = stuck = 0
+            while True:
+                rc, out, err = br_call(*args)
+                said = json.loads(out) if out.startswith("{") else {}
+                why = said.get("why") or ("" if said else err or "no answer (exit %d)" % rc)
+                if said.get("tainted"):
+                    raise v.Tainted("held: " + why)
+                asked, stuck = asked + 1, stuck + (vendorredesign().PERSONS in why)
+                if rc != 4 or stuck == 2 or 0 < tries <= asked or not early_time():
+                    print("== vendor early: %s: %s (exit %d) %s" % (args[0], said.get("action") or "no answer", rc, why[:300]))
+                    return rc, said, why
+                time.sleep(EARLY_WAIT_S)
+
+        def early_road(n: int, review: dict) -> "tuple[str, dict]":
+            """(road, the review round N goes on with) for its confirmed findings, before any is fixed or recorded (early-redesign
+            S2): what `build-review approach` rules, a Claude build's own road. `patch`: the ordinary fix. `fixed`: that fix is
+            made, by the turn that was offered a proposal. `split`: the round is recorded for exit 6's road. `promoted`: a
+            replacement is on the branch as one commit, and the review of it is this round's now."""
+            nonlocal cost_phase, offered
+            mod, was = common.load_source("run_vendor_build_review", br), state.get("last_answer")
+            mode, head = mod.diverge_limit("wharf-runs/diverge-early-mode"), v.git(wt, "rev-parse", "HEAD")
+            if mode in mod.EARLY_SILENT or not early_time():
+                return "patch", review
+            vr = vendorredesign()
+            told, answer = (record.parent / (record.stem + ".early-" + x) for x in ("brief.md", "proposal.md"))
+            told.write_text(brief_text, encoding="utf-8")   # the dispatched text: HEAD's may be gone, or the next step's
+            ask = ["approach", str(wt), "--verdicts", review["verdicts"], "--check", "green" if green else "red", "--brief", str(told)]
+
+            def ruled(*more: str) -> "tuple[str, str]":
+                nonlocal cost_phase
+                cost_phase = "review_reviewers"
+                rc, said, why = early_ask(*ask, *more, tries=3)
+                if said.get("cost"):
+                    usage(said["cost"])
+                cost_phase = "review_fixes"
+                state.setdefault("early", []).append({"round": n, "action": said.get("action") if not rc else "patch",
+                                                       "why": "; its proposal: ".join(x for x in (why[:300], said.get("proposal")) if x)})
+                save_state()
+                return state["early"][-1]["action"], why
+            action, why = ruled()
+            report = Path(review["verdicts"]).read_text()
+            offer = vr.offer(vr.findings(report))
+            # refused for want of a signal alone, so a proposal may still bring a judge: any other refusal has other words
+            if offer and green and why == mod.APPROACH_NO_SIGNAL and mode in mod.EARLY_ACTS:
+                offered = True
+                try:
+                    fix_turn(report + offer + EARLY_PROPOSED)
+                    said = state.get("last_answer") or ""
+                    proposal = proposes(said)
+                finally:
+                    offered = False
+                if built_since(head, v.git(wt, "rev-parse", "HEAD")):
+                    return "fixed", review   # it fixed: a proposal beside a commit stands for nothing
+                if not proposal:
+                    return "patch", review   # neither: the findings stand, so the fix is asked for
+                answer.write_text(said, encoding="utf-8")
+                action, why = ruled("--proposal", str(answer))
+            if action != "rebuild":
+                return "split" if action == "split" else "patch", review
+            road, review = early_rebuild(n, review)
+            if road == "promoted":   # the build's own last word, never the proposal: its end reads it for the next brief
+                state["last_answer"] = was
+                save_state()
+            return road, review
+
+        def early_fits(mod: types.ModuleType, reviewed: str, tip: str) -> "tuple[bool, str]":
+            """vendorredesign.rebuild's check of a replacement at TIP, before its check and its review are paid for; Refused says why it
+            is dropped. The project's own check is `rebuild --finish`'s, which may be asked again."""
+            why = vendorredesign()._unhandled(wt, reviewed, tip)
+            # a free build's plan that counts as code: the stamp put back after its review would be code no review read
+            plans = [doc for doc, _ in buildend.brief_steps(brief_text, wt) if not mod.PROSE_RE.search(doc)] if started_free else []
+            if not why and plans and v.git(wt, "diff", "--name-only", reviewed, tip, "--", *plans):
+                why = "it changes the plan its step is stamped in"
+            if why:
+                raise v.Refused(why)
+            return True, ""
+
+        def early_rebuild(n: int, review: dict) -> "tuple[str, dict]":
+            """early_road's answer once a replacement was ruled: made by a fresh turn in a copy, checked there, its whole diff
+            reviewed there, and promoted where that review is better. build-review's `rebuild` keeps its state, asks each
+            question and writes its one log line; dropped anywhere, the branch is as it was and REVIEW stands."""
+            nonlocal cost_phase
+            vr, made = vendorredesign(), record.parent / (record.stem + ".early-made.json")
+            mod = common.load_source("run_vendor_build_review", br)
+            path, late = mod.where(str(wt))[0], "the build has too little time left for a replacement"
+            st = json.loads(path.with_name("approach.json").read_text(encoding="utf-8"))
+
+            def unsettled(why: str) -> v.Held:   # origin may hold it: nothing is repaired on a head it may have left
+                return v.Held("held: an early redesign's promotion is not settled: %s" % why)
+
+            def hand_in(got: dict) -> "tuple[int, dict, str]":
+                v.save(made, {k: got.get(k) for k in ("why", "tip", "pilot", "candidate")})
+                return early_ask("rebuild", str(wt), "--made", str(made), tries=3)
+
+            def sent() -> bool:
+                kept = path.with_name("rebuild.json")
+                return kept.exists() and json.loads(kept.read_text(encoding="utf-8")).get("sent") == st["reservation"]["tip"]
+
+            def drop(why: str) -> "tuple[str, dict]":
+                if sent() or hand_in({"why": why})[0] == 4:   # one that was sent is never dropped, however often it is asked
+                    raise unsettled(why)
+                return "patch", review
+
+            def unended(what: str, ex: Exception) -> "tuple[str, dict]":
+                """The answer where WHAT raised EX: the replacement is dropped, and a hold of the branch's own is met again by the
+                fix. A limit, a taint, a stop or the build's own cap ends the run, EX's words on the log's one line first."""
+                why = "%s did not end: %s" % (what, "it ran out of time" if isinstance(ex, subprocess.TimeoutExpired) else str(ex)[:200])
+                ends = isinstance(ex, (v.LimitStop, v.Tainted)) or stopped_by_signal(ex)
+                if not ends and time.monotonic() < deadline:
+                    return drop(why)
+                if not isinstance(ex, v.Tainted):
+                    with contextlib.suppress(v.Refused, OSError):
+                        v.save(made, {"why": why})
+                        br_call("rebuild", str(wt), "--made", str(made))
+                if not ends:
+                    remaining()   # raises: the build's time is gone
+                raise ex
+            if sent():
+                raise unsettled("an earlier run sent it")
+            try:
+                why = vr.no_ci(wt)   # approach asked too, and the road may have moved
+            except v.Held as ex:
+                why = str(ex)
+            if not why and not early_time():
+                why = late
+            if why:
+                return drop(why)
+            def spare() -> float:   # the fix's own time stays
+                return remaining() - 6 * EARLY_WAIT_S
+            try:
+                got = vr.rebuild(wt, a.cli, st["base"], st["reviewed"], branch, st["ruled"], Path(st["report"]).read_text(encoding="utf-8"),
+                                 st["held"], brief_text, lambda _at, tip: early_fits(mod, st["reviewed"], tip), origin=a.origin, shape={"model": a.model, "effort": a.effort},
+                                 on_pid=pid, on_usage=usage, timeout=spare)
+            except v.Refused as ex:
+                return unended("its turn", ex)
+            finally:
+                state["turn_pid"] = None
+                save_state()
+            if hand_in(got)[1].get("action") != "made":
+                return "patch", review
+            if not early_time():
+                return drop(late)
+            rc, said, why = early_ask("rebuild", str(wt), "--finish")
+            if rc:
+                return drop("its check gave no answer in this build's time: %s" % why[:200])
+            if said["action"] != "review":
+                return "patch", review
+            if not early_time():
+                return drop(late)
+            at = Path(said["folder"])
+            try:
+                (at / ".git" / "brief.md").write_text(brief_text, encoding="utf-8")   # whole there where a prompt must cut it
+                cost_phase = "review_reviewers"
+                new = read_round(at, ".review-%d-rebuilt" % n, owner=wt, intent_at={"path": ".git/brief.md"}, timeout=spare)
+            except (v.Refused, OSError, ValueError, subprocess.SubprocessError) as ex:
+                return unended("its review", ex)
+            finally:
+                cost_phase = "review_fixes"
+                state["turn_pid"] = None
+            record_efforts("%d-rebuilt" % n, new)
+            finish = ["rebuild", str(wt), "--finish", *(["--verdicts", new["verdicts"], "--items", str(new["items"])] if new["items"]
+                                                        else ["--found", "0"])]
+            rc, said, why = early_ask(*finish, tries=6)
+            if rc == 2:   # a report that does not read whole is refused once, and drops the replacement the second time
+                rc, said, why = early_ask(*finish, tries=6)
+            if rc:   # a 4 from before the push sent nothing: `drop` holds the build only where origin may have it
+                return drop(why[:300])
+            if said["action"] != "promoted":
+                return "patch", review
+            text = said.get("verdicts") or new["verdicts"]   # the same report, its paths the branch's own
+            state["early"][-1].update(promoted=said["tip"], why=said["why"])
+            state["builder_trees"] = [v.git(wt, "rev-parse", said["tip"] + "^{tree}")]   # a Receipt of the code it replaced is stale
+            save_state()
+            return "promoted", dict(new, verdicts=text, at_bar=mod.bar_judge(Path(text).read_text(encoding="utf-8"), str(wt), str(primary))["at_bar"])
+
         def return_held(why: str) -> None:
             """End a return's run for a person to look at, as a turn that committed nothing ends (no_commit)."""
             held = v.Held(why)
@@ -4756,6 +4969,18 @@ def run(a):
 
         def review_thread(_t):
             child_ran()
+
+        def read_round(at: Path, name: str, **more: object) -> dict:
+            """One whole or narrow review of the code in AT, the worktree or a replacement's copy, its reports beside the record
+            under NAME, by the round's reviewer (role, cli, rmodel as the loop chose them)."""
+            nonlocal review_turns
+            review_turns += 1
+            return vendorreview.review(at, cli, record.parent / (record.stem + name), **dict(dict(
+                base="origin/" + main, origin=a.origin, model=rmodel, role=role, effort=role["effort"],
+                on_pid=review_pid, on_thread=review_thread, on_usage=usage, timeout=remaining, intent=brief_text, builder=a.cli,
+                launcher=v.session_lineage.launched_by(v.common, a.cli, state.get("conversation")) or None,
+                intent_at=vendorreview.intent_source(wt, brief, state.get("preparation"), env.get("DISPATCH_BRIEF")),
+                session=sid, principal=state.get("brief_class") == "principal-worker"), **more))
 
         def landing_read(why):
             """`end`'s --landing-read on a landing round a vendor review process started in (review_read), so
@@ -5334,24 +5559,36 @@ def run(a):
                                                 cost=json.loads(json.dumps(state["cost"])))
                         save_state()
                     cost_phase = "review_reviewers"
-                    review_turns += 1
-                    review = vendorreview.review(wt, cli, record.parent / (record.stem + ".review-%d" % n),
-                                                 base="origin/" + main, origin=a.origin, model=rmodel,
-                                                 role=role, effort=role["effort"],
-                                                 on_pid=review_pid, on_thread=review_thread, on_usage=usage, timeout=remaining, intent=brief_text, builder=a.cli,
-                                                 launcher=v.session_lineage.launched_by(v.common, a.cli, state.get("conversation")) or None,
-                                                 intent_at=vendorreview.intent_source(wt, brief, state.get("preparation"), env.get("DISPATCH_BRIEF")),
-                                                 session=sid, principal=state.get("brief_class") == "principal-worker")
+                    review = read_round(wt, ".review-%d" % n)
                     cost_phase = "review_fixes"
                     state["turn_pid"] = None
                     state["rounds"] = n
                     record_efforts(n, review)
-                    found = review["found"]
+                    # before anything of the round is fixed or recorded: patch it, or replace or split the change (early-redesign
+                    # S2). Never over an S1 nobody settled, nor in a landing round, whose signals are advice alone
+                    early = "patch"
+                    if review["found"] and not review["open_s1"] and not landing:
+                        early, review = early_road(n, review)
+                    if early == "split":
+                        state["last_round"] = last_round_line(wt, branch)   # `approach` recorded this one itself
+                        save_state()
+                        outcome, why, exit_code = split_road()
+                        diverged = True
+                        break
+                    found, replaced = review["found"], ""
+                    if early == "promoted":   # the round starts over on the replacement: its commit's own check, then its findings
+                        replaced = EARLY_REPLACED % ((v.git(wt, "rev-parse", "HEAD"),) * 2)
+                        reviewed_green = green = check()
+                        if green:
+                            homed()
+                            if started_free:   # the fresh turn may have put the step's stamp back as the base has it
+                                stamp()
                     if review["open_s1"]:
                         outcome, why = "held", "an S1 remains unverifiable"
                     elif found or review.get("at_bar") or not green:
                         # an S3 the bar counts (class-a's class A) is fixed too: `found` leaves S3s out
-                        fix_turn(Path(review["verdicts"]).read_text() + ("" if green else check_failures()))
+                        if early != "fixed":
+                            fix_turn(replaced + Path(review["verdicts"]).read_text() + ("" if green else check_failures()))
                         green = check()
                         if green:
                             homed()
@@ -5442,15 +5679,7 @@ def run(a):
                         save_state()
                         try:
                             cost_phase = "review_reviewers"
-                            review_turns += 1
-                            review = vendorreview.review(wt, cli, record.parent / (record.stem + ".review-narrow"),
-                                                         base="origin/" + main, origin=a.origin, model=rmodel,
-                                                         role=role, effort=role["effort"],
-                                                         on_pid=review_pid, on_thread=review_thread, on_usage=usage, timeout=remaining, narrow=grant,
-                                                         intent=brief_text, builder=a.cli,
-                                                         launcher=v.session_lineage.launched_by(v.common, a.cli, state.get("conversation")) or None,
-                                                         intent_at=vendorreview.intent_source(wt, brief, state.get("preparation"), env.get("DISPATCH_BRIEF")),
-                                                         session=sid, principal=state.get("brief_class") == "principal-worker")
+                            review = read_round(wt, ".review-narrow", narrow=grant)
                         except v.Held:   # a hold (a fence, a reviewer not ready, a tainted turn, a prompt past its cap) holds as in any round
                             raise
                         except v.Refused as ex:   # the optional round that did not run leaves the cap as it was
