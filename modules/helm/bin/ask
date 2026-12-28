@@ -593,6 +593,9 @@ def cmd_relay(a):
         raise SystemExit("ask: commit %s first — the ask is a file before it is a message (R3)" % rel)
     if not item_open(m, top, rel, doc_text, it):
         raise SystemExit("ask: %s is answered already (%s)" % (a.item, (it.get("answer") or "")[:80]))
+    if getattr(m, "record_banner", lambda _: False)(doc_text):
+        raise SystemExit("ask: %s carries a `> **Record.**` banner, whose page offers no answer — take the banner off, or ask %s in "
+                         "a live doc" % (rel, a.item))
     # where it goes, decided once: no live skipper of its own → the Mac's standing one (M5)
     base = context()
     if a.plan:
@@ -6257,7 +6260,7 @@ def registered_repos(given):
         return None
 
 
-def open_items(m, text, where="", top=None, ref="HEAD", rel=None, strict=False, resolved=None):
+def open_items(m, text, where="", top=None, ref="HEAD", rel=None, strict=False, resolved=None, base=None, dropped=None):
     # a malformed doc (keel.parse's Stop) skips that doc alone: raised to the repo, it would mark the
     # whole scan failed and carry_forward would freeze every row of the repo for as long as the doc
     # lives (S11b finish review)
@@ -6266,8 +6269,14 @@ def open_items(m, text, where="", top=None, ref="HEAD", rel=None, strict=False, 
     except Exception as e:
         print("ask poll: %s skipped (%s: %s)" % (where or "a doc", type(e).__name__, str(e)[:120]), file=sys.stderr)
         return []
+    # What a Record held at the fork from BASE asks nothing (an older keel knows none), while a question the branch added
+    # stays: the landing readers hold on it. No reply closed the old ones, so `resolved` never names them; DROPPED does.
+    closed = m.record_closed(top, ref, rel, text, base=base) if hasattr(m, "record_closed") else ()
     cache = {}
     opened = [i for i in items if item_open(m, top, rel, text, i, ref=ref, cache=cache, strict=strict)]
+    if dropped is not None:
+        dropped.extend(i["id"] for i in opened if i["id"] in closed)
+    items, opened = ([i for i in x if i["id"] not in closed] for x in (items, opened))
     if resolved is not None:
         ids = {i["id"] for i in opened}
         # Empty boxes omitted here were closed by a reply, with any no-pick history hold released.
@@ -6825,7 +6834,7 @@ def _scan_mirror(repo, name, mirror, m, ended=None):
             continue
         t = int(ts) if ts.isdigit() else 0
         first = len(out)   # this branch's rows start here (the Ask-Skipper trailers below name theirs)
-        reply_resolved = False
+        reply_resolved, on_record = False, []
         wt = trees.get(ref)
         files = mirror_git(mirror, "diff", "--name-only", "--diff-filter=AM", "%s...%s" % (base, ref), "--", "*.md").splitlines()
         for f in files:
@@ -6839,7 +6848,7 @@ def _scan_mirror(repo, name, mirror, m, ended=None):
                 continue
             where = "%s %s:%s" % (name, ref, f)
             resolved = []
-            opened = open_items(m, text, where, top=mirror, ref=ref, rel=f, resolved=resolved)
+            opened = open_items(m, text, where, top=mirror, ref=ref, rel=f, resolved=resolved, base=base, dropped=on_record)
             if brief:
                 opened = [it for it in opened if re.match(r"\s*Redesign\?", str(it.get("title") or ""))]
                 resolved = [it for it in resolved if re.match(r"\s*Redesign\?", str(it.get("title") or ""))]
@@ -6877,7 +6886,8 @@ def _scan_mirror(repo, name, mirror, m, ended=None):
                 text = mirror_git(mirror, "show", "%s:%s" % (ref, rel))
                 where = "%s %s:%s" % (name, ref, rel)
                 resolved = []
-                opened = open_items(m, text, where, top=mirror, ref=ref, rel=rel, strict=True, resolved=resolved)
+                opened = open_items(m, text, where, top=mirror, ref=ref, rel=rel, strict=True, resolved=resolved, base=base,
+                                    dropped=on_record)
                 reply_resolved = reply_resolved or any(i["id"] == did for i in resolved)
                 it = next((i for i in opened if i["id"] == did), None)
                 if it:
@@ -6886,10 +6896,10 @@ def _scan_mirror(repo, name, mirror, m, ended=None):
                         "reversible": it.get("reversible"), "recommended": (it.get("recommended") or "")[:80],
                         "key": key, "via": "Ask: trailer on %s" % line.partition(" ")[0][:7], "t": t, "sha": sha,
                         "worktree": None if unread else wt}))   # as the D-item road: home while the guard list may be short
-        if reply_resolved and ended is not None:
-            # The visible ask is gone; keep its branch as asked for stalls.poll_asks, as for a closed PR (keel's
-            # sub_asks reads `why`: a reply-resolved branch's other items stay open)
-            ended.append({"repo": name, "src": str(repo), "branch": ref, "why": "reply"})
+        # The visible ask is gone (a reply resolved it, or it is history); keep its branch as asked for stalls.poll_asks, as for a
+        # closed PR (keel's sub_asks reads `why`: a reply-resolved branch's other items stay open)
+        for why in [w for w, on in (("reply", reply_resolved), ("record", on_record)) if on and ended is not None]:
+            ended.append({"repo": name, "src": str(repo), "branch": ref, "why": why})
         for o in out[first:] if skippers else ():
             sid = skippers.get("%s#%s" % (o["rel"], o["item"]))
             if sid:

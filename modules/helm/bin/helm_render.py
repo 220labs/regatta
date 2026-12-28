@@ -2543,6 +2543,10 @@ def doc_decision_counts(docs):
         except Exception:  # cq: broad-silent keel's parser is a peer: a doc that will not read counts nothing
             continue
         read += 1
+        if getattr(k, "record_banner", lambda _: False)(text):   # a Record's open items ask nobody, so none stands on the hill
+            items = [i for i in items if k.answered(i, lines)]
+            done, total = done + len(items), total + len(items)
+            continue
         total += len(items)
         # a filled box counts, but not an intake-reopened no-pick (S5); an empty box counts where keel's answered()
         # reads a reply closing it, as the poll's doc_item_open does (board-reply-answered, which reverses the
@@ -2593,7 +2597,7 @@ def plan_view(st, at=None, public=True):
         for a in task["asks"]:
             a.pop("fallback", None)
             if a.get("open"):
-                if asklib.ask_answered(task, a):
+                if asklib.ask_answered(task, a) or asklib.ask_on_record(task, a):   # the row stays: public()'s copy pairs by place
                     a["open"] = False
                 elif standing:
                     a["fallback"] = asklib.ask_fallback(st, a)

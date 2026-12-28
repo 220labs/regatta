@@ -3490,6 +3490,35 @@ DOC
     "lands by handed [keys: autofinish:landings, mode:default]" \
     "  …under handed, stood doc lands by handed"
   $AF disarm --landings > /dev/null
+  check "$(AUTOFINISH_MEMO="$REAL_KEEL" python3 - "$B/autofinish" "$T/record-repo" <<'PY'
+import importlib.machinery, importlib.util, subprocess, sys
+from pathlib import Path
+loader = importlib.machinery.SourceFileLoader("af_records", sys.argv[1])
+af = importlib.util.module_from_spec(importlib.util.spec_from_loader("af_records", loader))
+loader.exec_module(af)
+top = Path(sys.argv[2])
+def git(*args):
+    subprocess.run(["git", "-C", str(top), "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True, capture_output=True)
+(top / "docs").mkdir(parents=True)
+git("init", "-q", "-b", "main")
+git("remote", "add", "origin", "https://github.com/owner/routes.git")   # read by name alone, never asked
+doc, banner = top / "docs/route.md", "> **Record.** Below is the design; an open item here is stale unless the chart says otherwise.\n\n"
+def text(record, extra="", items=(1,)):
+    return "# Route\n\n" + banner * record + "Prose.%s\n" % extra + "".join(
+        "\n- **D%d — Which way?**\n  - A — left\n  - B — right\n\n  Reversible: yes\n\n  ➤ Recommended: A\n\n  ➤ Answer:\n" % n for n in items)
+said = []
+for then, now in ((True, text(True, " More.")), (True, text(True, items=(1, 2))), (True, text(False)), (False, text(True)), (False, text(False, " More."))):
+    git("checkout", "-qB", "base")
+    doc.write_text(text(then)); git("add", "."); git("commit", "-qm", "base", "--allow-empty")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    doc.write_text(now); git("commit", "-qam", "work")
+    unsettled, unanswered = af._open_d_items(str(top), "main")
+    assert unsettled == unanswered, (unsettled, unanswered)
+    said.append(unsettled[0].split()[1] if unsettled else "none")
+print(" ".join(said))
+PY
+)" "none D2 D1 D1 D1" \
+    "real keel: a question main's Record already held is not open; one added to it, a revived doc's, or under a banner the branch adds, is"
 fi
 
 echo "github-optional S4 (A4): one repo per forge level through the GitHub rule"

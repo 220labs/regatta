@@ -871,6 +871,68 @@ def _fetch_branch(task, timeout):
     return got.returncode == 0
 
 
+_RECORD_KEEL = []
+
+
+def _ask_branch_landed(repo: str, branch: str, asked: "str | None") -> bool:
+    """Whether BRANCH, whose head at the relay was ASKED, has landed: helm's own fetch-less reading, GitHub's merged PR
+    asked at most once per landed.GH_RECHECK."""
+    import helmlib
+    reader = helmlib._landed_mod()
+    if not reader:
+        return False
+    reader.SCAN_CACHE_WRITE = helmlib._LANDED_CACHE_WRITE   # a read-only board or dry tick writes no memo
+    return reader.judge(repo, branch, seen=asked or "", fetch=False, github="cached")[0] == "landed"
+
+
+def ask_on_record(task: dict, ask: dict) -> bool:
+    """Whether relayed ASK is history now: nobody is asked its question, though the ship's own state keeps the ask open,
+    since nobody answered it. Its doc is a Record where the relay named it, else (its worktree gone) at the last copy
+    here of its branch on origin, and the question is none the branch put under the banner itself (keel's record_closed). Where
+    neither copy says so, main's does once the branch is proved landed or has no copy here: a live branch's question stands
+    whatever main says of the doc. A doc that does not read is none, and keeps its card."""
+    rel, _, item = str(ask.get("ref") or "").rpartition("#")
+    repo, branch = task.get("repo") or ask.get("repo"), task.get("branch") or ask.get("branch")
+
+    def keel() -> object:
+        if not _RECORD_KEEL:
+            _RECORD_KEEL.append(_common().load_source("keel_for_records", str(_peer("keel"))))
+        return _RECORD_KEEL[0]
+
+    def record(text: str, top: object = None, ref: str = "HEAD") -> bool:
+        if "> **Record.**" not in text or not keel().record_banner(text):
+            return False
+        return not top or item in keel().record_closed(top, ref, rel, text)
+
+    def read(top: object, *args: str) -> "subprocess.CompletedProcess":
+        return subprocess.run(["git", "-C", str(top), *args], capture_output=True, text=True, errors="replace", timeout=5,
+                              stdin=subprocess.DEVNULL)
+    try:
+        try:
+            text = Path(ask["doc"]).read_text(encoding="utf-8", errors="replace")
+            top = read(Path(ask["doc"]).parent, "rev-parse", "--show-toplevel").stdout.strip() if "> **Record.**" in text else ""
+            own, there = record(text, top or None), True
+        except OSError:
+            if not (rel and repo and branch):
+                return False
+            ref = "refs/remotes/origin/" + branch
+            r = read(repo, "show", "%s:%s" % (ref, rel))
+            there = r.returncode == 0
+            own = there and record(r.stdout, repo, ref)
+        if own or not (rel and repo and branch):
+            return own
+        try:
+            main = json.loads((Path(repo) / ".claude/workflow.json").read_text()).get("main") or "main"
+        except FileNotFoundError:
+            main = "main"
+        r = read(repo, "show", "refs/remotes/origin/%s:%s" % (main, rel))
+        if r.returncode or not record(r.stdout) or item not in [it["id"] for it in keel().parse(r.stdout)[1]]:
+            return False   # a question main's Record does not hold was asked since, on a branch not read here
+        return not there or _ask_branch_landed(repo, branch, ask.get("ask_head"))
+    except Exception:   # noqa: BLE001  # cq: broad-except an older keel, a path or a git that does not read: the card stays
+        return False
+
+
 def ask_answered(task, ask, fetch=False, deadline=None, unread=False):
     """Read the asker's doc, or a newer committed answer when its writer has gone. Cached branch,
     cleanup archive and landed copies must hold this question's lineage and content; fetch once

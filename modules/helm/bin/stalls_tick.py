@@ -1760,7 +1760,7 @@ def _ship_wanted1(out, pid, lease, me, t, sk, answered=None, deadline=None, docu
         for a in task["asks"]:
             asklib.read_budget(deadline)
             doc_answered = a.get("open") and asklib.ask_answered(task, a)
-            if not a.get("open") or doc_answered:
+            if not a.get("open") or doc_answered or asklib.ask_on_record(task, a):
                 # answered in its doc already, or closed: nobody's to chase, and what chased it is withdrawn
                 if answered is not None and a.get("ref"):
                     answered.add(_k(["ask", [me, pid, a["ref"]]]))

@@ -4360,6 +4360,8 @@ def _open_d_items(wt, main):
             unanswered.append(msg)
             continue
         items = [i for i in (d.get("items") or []) if isinstance(i, dict)]
+        # history asks nobody: keel's `closed`, the questions the fork's copy held as a Record; a banner this branch adds closes none
+        items = [i for i in items if i["id"] not in (d.get("closed") or [])]
         uns_ids = [str(i["id"]) for i in items if not i.get("settled")]
         if uns_ids:
             unsettled.append(f"{f} {','.join(uns_ids)}")

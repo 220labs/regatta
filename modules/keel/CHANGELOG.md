@@ -24,6 +24,7 @@
   or `---` at the margin in an answer, counts as the author's and stays, and so does text under a quote the owner gave
   an agent's label, since nothing in the file tells the two apart; a line that starts `D1 — …` is a decision to `parse`,
   and goes with the rest of its section.
+
 - A note saved on the page is taken in once and clears the gate after that one pull, on a table row or with its line gone
   too. Each is written with a receipt over it (`<!-- kn1 KEY SEAL -->`, which the form and the reader's copy leave out):
   KEY names the room's event and the note's place in it, SEAL the paragraph as written. The pull and both gate checks
@@ -128,6 +129,19 @@
   tag and not in the hide; and a note that lost its line keeps its quote's comment or fence marks, so lint refuses the
   repaired doc until that line is reworded (reader-page S9).
 
+- answer-to-merged-branch-redo S2 (2026-12-28): a Record reads as history. `record_banner` takes a `> **Record.**` quote before the
+  first D-item whose words say an open item here is stale, on a doc with no live `Status:`; the "No chart yet" banner a landing stamps
+  retires nothing. Its page shows the prose, the answers and Open feedback with no
+  card, box or Save (`PAGE_FMT` 28), and the lookout redraws an older page of one on its own, ten a pass. The memo lists, Team and
+  subscription reads count none of its questions; an old answer's event or Save is skipped with its words kept, and
+  looked at again should the doc ask anew. Comments and Open feedback are taken in, an Approve is refused, and a stand waits for nothing. Main's Record closes a landed or deleted branch's question, never a live branch's.
+  A thread taken before, resolved or talked in stops no pull of a Record, `sheep pull` names each Save it leaves on the pin
+  (`record_held`), and `keel parse` says `record`.
+  Which questions are history is `record_closed`'s to say: those the fork's copy of the doc (at the path a move took it from) held
+  as a Record already. One the branch puts under the banner, retitles, or empties to ask again is still asked by the poll, the stand and the landing alike; an answer
+  to it waits with a card, and `keel lint` refuses it. A Save of feedback alone is taken in, or carded once the branch has
+  ended; one that also answers an old question waits whole, and the page is told once. A Record's page still tells that it was opened and read, and
+  shows a refused Approve's why. The unasked redraw never puts a lost page up as a new one, and `sheep wait` names an old Save once and listens on.
 - `keel sheep pull`, `fold_page_saves`, `lookout_events`, `lookout_gone`, `save_owed`, and `waiting_saves` now share one
   exact rule for a settled Save (`settled_exactly`): a live (unfenced) `> **Settled.** Save <savedAt>:` line on the doc.
   Bare sequence numbers and closed fenced examples never discard a Save; a legacy line left inside an unclosed code fence

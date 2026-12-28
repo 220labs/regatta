@@ -125,6 +125,10 @@
   `LINUX_TOOLS`, and a guarded keel or helm command passes empty where its guard is gone. The `tests/check.sh` scripts
   `share.sh` asks for their shards join the pinned setup. Nothing calls it yet.
 
+- answer-to-merged-branch-redo S2 (2026-12-28): a question main's copy of a doc already held as a Record (keel's `record_closed`,
+  which follows a move; `closed` in `keel parse`)
+  holds no landing, in `handover.facts` and in autofinish's open D-items. One the branch adds, a doc it takes the banner off, and a
+  banner it adds itself hold as before (`tests/test_handover.sh`, `tests/test_autofinish.sh`).
 - sweep-transcript-memory (2026-12-28): autofinish streams each session transcript once for a sweep's dry run, even while
   it grows, and again before a start only when it changed; it discards tool output as it goes and preserves worktree
   filters, decoding failure precedence and cwd validation on every admitted row. A spill file that cannot be written reads

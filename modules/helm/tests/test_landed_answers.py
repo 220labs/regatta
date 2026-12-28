@@ -1,4 +1,4 @@
-"""S1 guard tests for board and page answers after landing, using scratch Git origins and stand-ins."""
+"""Guard and Record tests for board and page answers after landing, using scratch Git origins and stand-ins."""
 import atexit
 import contextlib
 import importlib.machinery
@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 from pathlib import Path
 import stat
 import subprocess
@@ -68,6 +69,10 @@ MEMO = """# A route
 
   ➤ Answer:
 """
+
+BANNER = ("> **Record.** Current state: [docs/chart.md](chart.md). Below are the design and the decisions as they were made; "
+          "an open item here is stale unless the chart says otherwise.\n\n")   # docs-index's own words (banner_text)
+RECORD = MEMO.replace("\n\n", "\n\n" + BANNER, 1)
 
 
 class LandedAnswersS1(unittest.TestCase):
@@ -2053,6 +2058,678 @@ class LandedAnswersS1(unittest.TestCase):
         self.assertEqual(act(), "skipped")
         self.board()
         self.assertEqual(self.state["receipts"]["answer-1"]["state"], "pushed")
+
+
+    def write_doc(self, text, branch=None, push=True, path=None):
+        """TEXT committed at the doc's path (or PATH) on BRANCH, main checked out again after."""
+        self.g("checkout", "-q", branch or self.branch)
+        f = self.top / (path or self.rel)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text)
+        self.g("add", "-A")
+        self.g("commit", "-qm", "doc")
+        if push:
+            self.g("push", "-q", "origin", branch or self.branch)
+        self.g("checkout", "-q", "main")
+        a._LANDED.clear()
+        return self.g("rev-parse", branch or self.branch)
+
+    def write_record(self, text=RECORD, push=True):
+        """TEXT on the branch, whose fork from main held the doc as a Record already: its questions are history there."""
+        self.write_doc(RECORD, branch="main")
+        self.g("checkout", "-q", self.branch)
+        self.g("merge", "-q", "-s", "ours", "-m", "main", "main")
+        return self.write_doc(text, push=push)
+
+    def assert_record(self, on=""):
+        """Both surfaces refuse without a card, keep the words, and move no ref."""
+        refs = lambda: self.cmd("--git-dir", str(self.origin), "for-each-ref", "--format=%(refname) %(objectname)")
+        before = refs()
+        self.board()
+        rec = self.state["receipts"]["answer-1"]
+        self.assertEqual((rec["state"], rec["answer_wait"]), ("retry", False))
+        self.assertIn(self.rel + on + " is a Record", rec["why"])
+        self.assertNotIn("answer-1", self.state["drained"])
+        with mock.patch.object(h, "read_board_state", return_value=self.state):
+            self.assertEqual(h.answer_wait_cards(), [])
+        with self.assertRaises(k.AnswerGuardStop) as cm:
+            k.plumb_where(self.key)
+        self.assertTrue(cm.exception.historical)
+        with mock.patch.object(k, "page_saves_outcome", side_effect=AssertionError("a Record is silent")), \
+                mock.patch.object(k, "pass_rows", return_value=[]):
+            row = k.lookout_act(self.event, "test-host", [], False)
+        self.assertEqual(row["action"], "skipped")
+        self.assertNotIn("card", row)
+        self.assertTrue(row["record"], "looked at again, should the doc ask anew")
+        self.assertEqual(self.pin["saves"][0]["data"]["items"]["D1"], "B")
+        self.assertEqual(refs(), before)
+        return row
+
+    def test_record_banner_is_a_live_quote_in_the_docs_head_alone(self):
+        for lead in ("", " ", "  ", "   "):
+            self.assertTrue(k.record_banner(MEMO.replace("\n\n", "\n\n" + lead + BANNER, 1)), repr(lead))
+        for lead in ("- a list\n\n", "-\titem\n\n  "):
+            self.assertTrue(k.record_banner(lead + BANNER + MEMO), lead)
+        for text in ("    " + BANNER + MEMO, "```md\n" + BANNER + "```\n\n" + MEMO, "<!--\n" + BANNER + "-->\n" + MEMO,
+                     "> " + BANNER + MEMO, "- an example:\n\n  " + BANNER + MEMO, "1. an example\n   " + BANNER + MEMO,
+                     "`" + BANNER.strip() + "`\n\n" + MEMO, MEMO + "\n" + BANNER, MEMO.replace("  - A — First", "  " + BANNER + "  - A — First"),
+                     BANNER.replace("Record.", "Records.") + MEMO, MEMO):
+            self.assertFalse(k.record_banner(text), text)
+        self.assertEqual([i["id"] for i in k.parse(RECORD)[1]], ["D1"], "parse is left as it was")
+
+    def test_the_banner_every_landing_stamps_retires_no_question(self):
+        index = load("landed_answers_index", ROOT / "modules/atlas/bin/docs-index")
+        chart, plain = (index.banner_text("docs/route.md", c) + " · review: unseen\n\n" for c in ("docs/chart.md", None))
+        self.assertTrue(k.record_banner(chart + MEMO))
+        self.assertTrue(k.record_banner(chart.replace("; an open item here", ";\n> an open item\n> here") + MEMO), "wrapped by hand")
+        for text in (plain + MEMO, plain + "Quoted: an open item here is stale\n\n" + MEMO):
+            self.assertFalse(k.record_banner(text))
+            self.assertEqual([i["id"] for i in a.open_items(k, text)], ["D1"])
+        for word, history in (("proposed", False), ("answered", False), ("building", False), ("blocked", False),
+                              ("built", True), ("measured", True), ("superseded", True)):
+            text = "# A route\n\n%sStatus: %s — a plan\n\n%s" % (chart, word, MEMO.split("\n\n", 1)[1])
+            self.assertEqual(k.record_banner(text), history, word)
+
+    def test_a_record_asks_nothing_in_the_poll_the_lists_or_the_team_and_subscribed_reads(self):
+        closed = []
+        self.assertEqual([i["id"] for i in a.open_items(k, MEMO)], ["D1"])
+        self.assertEqual((a.open_items(k, RECORD, resolved=closed), closed), ([], []), "asked by nobody, and closed by no reply")
+        (self.top / "docs").mkdir(exist_ok=True)
+        doc = self.top / self.rel
+        pin = dict(self.pin, team="t-crew", team_space="scratch-page")
+        for text, n in ((MEMO, 1), (RECORD, 0)):
+            doc.write_text(text)
+            with mock.patch.object(k, "memo_files", return_value=[(doc, "demo")]), \
+                    mock.patch.object(k, "backlog_branch_memos", return_value=[]):
+                self.assertEqual(k.list_memos(self.box, limit=0)[0]["open"], n)
+                self.assertEqual([r["kind"] for r in k.open_memos(self.box)], ["decisions"] * n)
+            doc.write_text(text.replace("# A route\n", "# A route\n\nStatus: open — still to sail\n"))
+            with mock.patch.object(k, "memo_files", return_value=[(doc, "demo")]):
+                self.assertEqual([r["kind"] for r in k.open_memos(self.box)], ["decisions" if n else "open"])
+            doc.unlink()
+            if not n:
+                self.write_record()
+            with mock.patch.object(k, "repo_tops", return_value={"demo": self.top}), \
+                    mock.patch.object(k, "team_pin_foreign", return_value=False), \
+                    mock.patch.object(k, "drain_due_ts", return_value=time.time()), \
+                    mock.patch.object(k, "subs_rows", return_value=[{"doc": self.key, "at": time.time()}]):
+                want = {self.key: ["D1"]} if n else {}
+                self.assertEqual(k.team_asks({}, {self.key: pin}), want)
+                self.assertEqual(k.sub_asks({}, {self.key: self.pin}, "test-host"), want)
+                self.assertEqual(k._doc_open_d(text), {"D1"} if n else set())
+
+    def test_a_relayed_ask_on_a_record_leaves_the_view_and_the_ship_keeps_it(self):
+        doc = self.box / "route.md"
+        def ship():
+            return {"id": "test-ship", "totals": {}, "tasks": [{"id": "S1", "status": "relayed", "blockers": ["open ask %s#D1" % self.rel],
+                    "asks": [{"ref": self.rel + "#D1", "doc": str(doc), "open": True}, {"ref": "x#D2", "open": True}]}]}
+        for text, shown in ((None, True), (MEMO, True), (RECORD, False)):
+            if text:
+                doc.write_text(text)
+            raw = ship()
+            view = h.plan_view(raw, public=False)
+            task = view["tasks"][0]
+            self.assertEqual([x["open"] for x in task["asks"]], [shown, True], "a row a place, as public()'s copy is paired")
+            self.assertEqual((task["status"], view["totals"]["open_asks"]), ("relayed", 1 + shown))
+            self.assertEqual("open ask %s#D1" % self.rel in task["blockers"], shown)
+            self.assertEqual(raw, ship())
+
+    def test_a_relayed_ask_on_a_record_raises_no_stall(self):
+        tick = load("stalls_tick", ROOT / "modules/helm/bin/stalls_tick.py")
+        doc, sk = self.box / "route.md", mock.Mock(OWNER_PROGRESS=("gate",), OWNER_MODES=("ask",))
+        sk.ask_mode.return_value = "ask"
+        ship = {"tasks": [{"id": "S1", "status": "relayed", "deps": [], "asks": [{"ref": self.rel + "#D1", "doc": str(doc), "open": True}]}]}
+        for text, chased in ((MEMO, 1), (RECORD, 0)):
+            doc.write_text(text)
+            out, answered, given = {}, set(), []
+            with mock.patch.object(tick.helmlib, "state", return_value=ship):
+                tick._ship_wanted1(out, "ship-1", {}, "test-host", time.time(), sk, answered=answered, document_answers=given)
+            self.assertEqual((len(out), len([k_ for k_ in answered if '"ask"' in str(k_) or "ask" in str(k_)]), given), (chased, 1 - chased, []))
+
+    def test_a_relayed_ask_whose_worktree_is_gone_is_judged_at_origin(self):
+        ask = {"ref": self.rel + "#D1", "doc": str(self.box / "gone/route.md"), "open": True}
+        task = {"repo": str(self.top), "branch": self.branch}
+        self.assertFalse(sys.modules["asklib"].ask_on_record(task, ask))
+        self.write_doc(RECORD, branch="main")
+        self.assertFalse(sys.modules["asklib"].ask_on_record(task, ask), "the live branch still asks")
+        self.g("update-ref", "-d", "refs/remotes/origin/" + self.branch)
+        self.assertTrue(sys.modules["asklib"].ask_on_record(task, ask))
+        self.assertFalse(sys.modules["asklib"].ask_on_record({}, ask))
+
+    def test_a_relayed_ask_whose_branch_landed_is_judged_on_main_while_its_ref_stands(self):
+        ask = {"ref": self.rel + "#D1", "doc": str(self.box / "gone/route.md"), "open": True, "ask_head": self.head}
+        task = {"repo": str(self.top), "branch": self.branch}
+        on_record = sys.modules["asklib"].ask_on_record
+        self.landed()
+        self.assertFalse(on_record(task, ask), "main still asks")
+        self.landed(main_text=RECORD)
+        self.g("rev-parse", "refs/remotes/origin/" + self.branch)
+        self.assertTrue(on_record(task, ask))
+        self.prs.write_text("{}")
+        with mock.patch.object(sys.modules["asklib"], "_ask_branch_landed", return_value=False):
+            self.assertFalse(on_record(task, ask), "no proof, so the branch's own question stands")
+
+    def test_a_record_page_reads_as_history_and_offers_no_answer(self):
+        text = RECORD.replace("➤ Answer:", "➤ Answer: B, as it was") + "\n## Open feedback\n\n**Sam:** Keep this history.\n"
+        sheep = {"rel": self.rel, "sha": "a" * 40, "branch": self.branch, "read": "", "edit": "", "site": "https://example.org/p", "receipt": None}
+        controls = ("<textarea", 'id="save"', 'data-letter="', 'id="feedback"', "window.MEMO")
+        for meta in (None, sheep):
+            live, _ = k.render_form(text.replace(BANNER, ""), "route.md", sheep=meta, draw=False)
+            page, ctx = k.render_form(text, "route.md", sheep=meta, draw=False)
+            for word in controls:
+                self.assertIn(word, live)
+                self.assertNotIn(word, page)
+            for word in ("Which route?", "B, as it was", "Keep this history.", "its questions are closed", 'id="toc"', 'id="scrim"'):
+                self.assertIn(word, page)
+        self.assertTrue(ctx["ss"], "each block still takes a comment")
+        for why in (None, "main already holds this doc."):   # Approve (keel-approve-split S3): neither its button nor why there is none
+            asked = dict(sheep, approve={"why": why, "next": ""})
+            for word, body in ((True, text.replace(BANNER, "")), (False, text)):
+                page = k.render_form(body, "route.md", sheep=asked, draw=False)[0]
+                self.assertEqual('id="noapprove"' in page, word, why)
+                self.assertEqual('id="approve"' in page, word and why is None, why)
+        plan = "\n## Action plan\n\n- **S1 — Sail** — go · after: D1 · status: not started\n\n## Open feedback"
+        page = k.render_form(text.replace("\n## Open feedback", plan), "route.md", draw=False)[0]
+        self.assertIn('<span class="kp-dep ok">D1 ✓</span>', page, "an answered decision holds no step")
+        merged, _ = k.merge(text, {"items": {"D1": "A"}, "comments": [], "feedback": ""})
+        self.assertEqual(k.parse(merged)[1][0]["answer"], "A", "a merge reads the same items as before")
+
+    def test_a_record_on_a_live_branch_keeps_the_words_without_a_card(self):
+        self.write_record()
+        self.assert_record()
+        self.g("push", "-q", "origin", ":" + self.branch)
+        self.assert_record()
+
+    def test_a_record_made_here_and_not_pushed_is_held_at_the_write(self):
+        self.write_record(push=False)
+        with self.assertRaises(k.AnswerGuardStop) as cm:
+            k.plumb_where(self.key)
+        self.assertTrue(cm.exception.historical)
+        self.g("checkout", "-q", self.branch)
+        with self.pull_road([{"seq": 1, "at": "2026-12-24T01:00:00Z", "from": "Sam", "data": {"items": {"D1": "B"}}}]):
+            with self.assertRaises(k.AnswerGuardStop) as cm:
+                k.sheep_pull(str(self.top / self.rel), write=True, plumb=False)
+            self.assertTrue(cm.exception.historical)
+            self.assertEqual((len(REAL_PINS()[self.key]["saves"]), (self.top / self.rel).read_text()), (1, RECORD))
+
+    @contextlib.contextmanager
+    def pull_road(self, saves, comments=()):
+        """A page of SAVES and COMMENTS (comment_threads' shape) that a real sheep_pull reads, with no room behind it."""
+        class Room:
+            def __init__(self, *args, **kwargs): pass
+            def call(self, *args, **kwargs): return {"ok": True, "tabs": 0}
+        sheep_dir = self.box / "sheep-record"
+        sheep_dir.mkdir(exist_ok=True)
+        with mock.patch.object(k, "SHEEP_STATE", sheep_dir), mock.patch.object(k, "pins", side_effect=REAL_PINS), \
+                mock.patch.object(k, "Mcp", Room), mock.patch.object(k, "sheep_key", return_value="k"), \
+                mock.patch.object(k, "sheep_comments", return_value={"comments": []}), \
+                mock.patch.object(k, "comment_threads", return_value=list(comments)), \
+                mock.patch.object(k, "drain_saves", return_value=[]), mock.patch.object(k, "push_receipt", return_value="ok"), \
+                mock.patch.object(k, "lookout_log"), mock.patch.object(k, "team_owner_viewer", return_value=True), \
+                mock.patch.object(k, "wake_answer_park", side_effect=AssertionError("must not wake park")):
+            k.update_pin(self.key, lambda _: {"repo_path": str(self.top), "space": "scratch-page", "saves": saves})
+            yield
+
+    def test_a_comment_on_a_records_page_is_taken_in_and_an_old_answer_is_not(self):
+        self.write_record()
+        def thread(n, anchor, text):
+            return {"id": n, "anchor": anchor, "text": text, "at": "2026-12-24T01:00:00Z", "resolved": False, "replies": [],
+                    "who": "Sam", "via": None}
+        with mock.patch.object(k, "own_words", return_value=True), self.pull_road(
+                [{"seq": 1, "at": "2026-12-24T01:00:00Z", "from": "Sam", "data": {"items": {"D1": "B"}}}],
+                [thread("c1", None, "Keep this for the next design."), thread("c2", "D1", "B")]):
+            self.assertEqual(k.sheep_pull(self.key, write=True, plumb=True, wake_park=False), 0)
+            text = self.g("show", self.branch + ":" + self.rel)
+            self.assertIn("Keep this for the next design.", text)
+            self.assertFalse(k.parse(text)[1][0]["answer"])
+            self.assertEqual(len(REAL_PINS()[self.key]["saves"]), 1, "the old answer waits on the pin")
+            self.assertEqual(self.g("rev-parse", self.branch), self.g("rev-parse", "origin/" + self.branch))
+
+    def thread(self, n, anchor, text, **kw):
+        return dict({"id": n, "anchor": anchor, "text": text, "at": "2026-12-24T01:00:00Z", "resolved": False, "replies": [],
+                     "who": "Sam", "via": None, "bot": False}, **kw)
+
+    def test_a_d_item_thread_that_waits_for_nothing_stops_no_pull_of_a_record(self):
+        self.write_record()
+        for n, (extra, pin, stops) in enumerate((
+                ({}, {}, True), ({}, {"taken": ["c1"]}, False), ({"resolved": True}, {"resolved_seen": ["c1"]}, False),
+                ({}, {"talking": ["c1"]}, False))):
+            threads = [self.thread("c1", "D1", "B", **extra)]
+            with mock.patch.object(k, "own_words", return_value=True), self.pull_road([], threads):
+                k.update_pin(self.key, lambda p: dict({f: v for f, v in p.items() if f not in ("taken", "talking")}, **pin))
+                if stops:
+                    with self.assertRaises(k.AnswerGuardStop) as cm:
+                        k.sheep_pull(self.key, write=True, plumb=True, wake_park=False)
+                    self.assertTrue(cm.exception.historical)
+                else:
+                    self.assertEqual(k.sheep_pull(self.key, write=True, plumb=True, wake_park=False), 0, n)
+        said = io.StringIO()
+        with mock.patch.object(k, "own_words", return_value=True), contextlib.redirect_stdout(said), self.pull_road(
+                [], [self.thread("c1", "D1", "B"), self.thread("c2", None, "How far is it?")]):
+            k.update_pin(self.key, lambda p: dict(p, taken=["c1"], talking=["c2"]))
+            self.assertEqual(k.sheep_pull(self.key, write=True, plumb=True, wake_park=False), 0)
+        self.assertIn("talking: [c2] How far is it?", said.getvalue())
+
+    def test_a_comment_on_a_record_never_pushed_is_taken_in(self):
+        self.branch = "claude/test/unpushed"
+        self.key = "demo@%s:%s" % (self.branch, self.rel)
+        self.g("branch", self.branch)
+        self.write_record(push=False)
+        guard = lambda **kw: k.landed_answer_refusal(self.top, self.branch, self.rel, **kw)
+        self.assertIsNone(guard(unpublished_ok=True, record_ok=True))
+        for kw in ({"unpublished_ok": True}, {"record_ok": True}):
+            self.assertTrue(guard(**kw)[1], kw)
+        self.g("checkout", "-q", self.branch)
+        with mock.patch.object(k, "own_words", return_value=True), mock.patch.object(k, "session_takein", side_effect=lambda p, old, new, *_: (
+                p.write_text(new), (None, "stand-in"))[1]), self.pull_road([], [self.thread("c1", None, "Keep this one.")]):
+            self.assertEqual(k.sheep_pull(str(self.top / self.rel), write=True, plumb=False, wake_park=False), 0)
+        self.assertIn("Keep this one.", (self.top / self.rel).read_text())
+        self.g("checkout", "-q", "--", ".")
+        self.g("push", "-qu", "origin", self.branch)
+        self.g("push", "-q", "origin", ":" + self.branch)
+        self.assertTrue(guard(unpublished_ok=True, record_ok=True)[1], "origin let it go: its last copy here says so")
+
+    def test_a_save_left_by_a_pull_that_took_a_comment_is_no_hail(self):
+        self.write_record(push=False)   # origin's copy still asks, so the first look lets the event by
+        live = {"session_id": "sess-1", "state": "idle", "branch": self.branch, "repo": str(self.top)}
+        save = {"seq": 1, "at": "2026-12-24T01:00:00Z", "from": "Sam", "data": {"items": {"D1": "B"}}}
+        with mock.patch.object(k, "own_words", return_value=True), mock.patch.object(k, "pass_rows", return_value=[]), \
+                mock.patch.object(k, "lookout_take", return_value=(None, None)), mock.patch.object(k, "take_wait", return_value=None), \
+                mock.patch.object(k, "run_where", return_value=("here", "live", live)), \
+                mock.patch.object(k, "page_saves_outcome", side_effect=AssertionError("a Record is silent")), \
+                self.pull_road([save], [self.thread("c1", None, "Keep this too.")]), \
+                mock.patch.object(k, "wake_answer_park", return_value=1):
+            row = k.lookout_act(self.event, "test-host", [], False)
+            self.assertEqual(len(REAL_PINS()[self.key]["saves"]), 1)
+        self.assertEqual((row["action"], row["record"]), ("skipped", True), row)
+        self.assertNotIn("plumb", row, "a committed plumb would read as the Save on its branch")
+        self.assertIn("is a Record", row["why"])
+        self.assertIn("Keep this too.", self.g("show", self.branch + ":" + self.rel))
+
+    def test_the_hill_counts_no_open_question_of_a_record(self):
+        doc = self.box / "hill.md"
+        for text, want in ((MEMO, (0, 1)), (RECORD, (0, 0)), (RECORD.replace("➤ Answer:", "➤ Answer: B"), (1, 1))):
+            doc.write_text(text)
+            self.assertEqual(h.doc_decision_counts([str(doc)]), want)
+
+    def test_a_record_on_main_closes_a_landed_or_deleted_branchs_question(self):
+        self.landed(main_text=RECORD)
+        self.assert_record(on=" on main")
+        row = dict(self.event, doc="demo@%s:%s" % (k.LANDED, self.rel), branch=k.LANDED)
+        with mock.patch.object(k, "pass_rows", return_value=[]):
+            self.assertEqual(k.lookout_act(row, "test-host", [], False)["action"], "skipped")
+        self.state.update(receipts={}, drained={})
+        self.landed(main_text=RECORD + "\n", drop=True)
+        self.assert_record(on=" on main")   # the local and tracking copies still ask
+
+    def test_a_git_that_will_not_start_leaves_the_main_verdict_waiting(self):
+        with mock.patch.object(k, "git", side_effect=OSError("no git")):
+            why, historical = k._main_branch_refusal(self.top, "side", self.rel)
+        self.assertTrue(k._is_temp_answer_why(why), why)
+        self.assertFalse(historical)
+
+    def test_a_record_met_past_the_first_look_is_skipped_too(self):
+        stop = ("docs/route.md is a Record; saved words wait", True)
+        with mock.patch.object(k, "pass_rows", return_value=[]), mock.patch.object(k, "lookout_take", return_value=(None, None)), \
+                mock.patch.object(k, "page_saves_outcome", side_effect=AssertionError("a Record is silent")):
+            rows = []
+            live = {"session_id": "sess-1", "state": "idle", "branch": self.branch, "repo": str(self.top)}
+            with mock.patch.object(k, "run_where", return_value=("here", "live", live)), mock.patch.object(k, "take_wait", return_value=None), \
+                    mock.patch.object(k, "landed_answer_refusal", return_value=None), \
+                    mock.patch.object(k, "sheep_pull", side_effect=k.AnswerGuardStop(stop[0], historical=True)):
+                rows.append(k.lookout_act(self.event, "test-host", [], False))
+        self.assertEqual([(r["action"], r["record"]) for r in rows], [("skipped", True)])
+
+    def test_a_path_outside_the_repo_is_missing_and_never_awaited(self):
+        for rel in ("/etc/passwd", "../../etc/passwd"):
+            self.assertEqual(k._read_git_blob(self.top, "refs/remotes/origin/" + self.branch, rel), ("missing", ""))
+            self.assertIsNone(k.landed_answer_refusal(self.top, self.branch, rel))
+
+    def test_an_unread_doc_on_a_live_branch_waits(self):
+        with mock.patch.object(k, "_read_git_blob", return_value=("unread", "timed out")):
+            why, historical = k.landed_answer_refusal(self.top, self.branch, self.rel)
+        self.assertTrue(k._is_temp_answer_why(why), why)
+        self.assertFalse(historical)
+
+    def test_a_record_on_main_for_a_branch_gone_unproved(self):
+        self.write_doc(RECORD, branch="main")
+        self.cmd("--git-dir", str(self.origin), "update-ref", "-d", "refs/heads/" + self.branch)
+        with mock.patch.object(a, "branch_landed", return_value=("unknown", "no PR read")):
+            self.assertEqual(k.landed_answer_refusal(self.top, self.branch, self.rel)[1], True)
+
+    def test_a_stand_waits_for_nothing_on_a_record(self):
+        self.write_record()
+        self.g("checkout", "-q", self.branch)
+        with mock.patch.object(k, "locate", return_value=(self.top / self.rel, self.top, self.branch, self.rel, "o/r")), \
+                mock.patch.object(k, "fetch", return_value=None):
+            st = k.stand_status(str(self.top / self.rel))
+            self.assertEqual((st["verdict"], st["standable"], st["unstandable"]), ("answered", [], []))
+            for word in ("no", "yes"):
+                (self.top / self.rel).write_text(RECORD.replace("Reversible: yes", "Reversible: " + word))
+                self.g("commit", "-qam", "stood", "-m", k.STOOD_TRAILER)
+                for now in (False, True):
+                    st = k.stand_status(str(self.top / self.rel), at_once=now)
+                    self.assertEqual((st["verdict"], st["unanswered"], st["standable"]), ("stood", 0, []), (word, now))
+
+    def test_a_record_on_main_says_nothing_of_a_live_branch(self):
+        self.write_doc(RECORD, branch="main")
+        self.assertIsNone(k.landed_answer_refusal(self.top, self.branch, self.rel))
+
+    def test_an_answer_committed_to_a_record_wakes_nobody_and_a_request_still_does(self):
+        self.write_record()
+        event = dict(self.event, view=(self.top, "refs/remotes/origin/" + self.branch))
+        with mock.patch.object(k, "run_where", return_value=("queued", "a run is queued", None)), \
+                mock.patch.object(k, "pass_rows", return_value=[]):
+            for kind, skipped in (("answer", True), ("request", False), ("talk", False), ("comment", False)):
+                row = k.lookout_act(dict(event, kind=kind, id=kind + ":1"), "test-host", [], False)
+                self.assertEqual(row["action"] == "skipped", skipped, kind)
+
+    def test_a_stale_approve_of_a_record_is_told_no_and_its_words_wait(self):
+        text = RECORD.replace("➤ Answer:", "➤ Answer: B")
+        self.assertIn("is a Record", k.approvable(text, self.rel, self.branch))
+        ev = {"rel": self.rel, "at": time.time(), "read": {"text": text, "open": set(), "ended": False}}
+        for data in ({"approve": True}, {"approve": True, "feedback": "and this"}):
+            row = k._approve_by_read(dict(ev, read=dict(ev["read"], ground={"main": None, "dropped": False})), {"data": data}, "test-host", True)
+            self.assertEqual(row["verdict"], "refused")
+            self.assertIn("is a Record", row["why"])
+        tip, out = self.write_doc(text), {}
+        old = {"seq": 1, "at": "2026-12-24T01:00:00Z", "from": "Sam", "data": {"items": {"D1": "A"}}}
+        with self.pull_road([old, {"seq": 2, "at": "2026-12-24T01:01:00Z", "from": "Sam", "data": {"approve": True, "seal": k.seal(text)}}]):
+            self.assertEqual(k.sheep_pull(self.key, write=True, plumb=True, out=out), 0)
+            self.assertEqual([sv["seq"] for sv in REAL_PINS()[self.key]["saves"]], [1], "an older answer stops no refusal, and waits")
+        self.assertEqual([(v, "is a Record" in why) for v, why in out["approves"]], [("refused", True)])
+        self.assertEqual((self.g("rev-parse", self.branch), self.g("rev-parse", "origin/" + self.branch)), (tip, tip), "nothing stamped")
+        ev.update(top=self.top, branch=self.branch, doc=self.key, id="approve-save:1", items=["D1"])
+        self.write_record(text + "\n")
+        old = {"seq": 1, "data": {"items": {"D1": "A"}}}
+        ground = {"main": None, "dropped": False}
+        judged = lambda sv, **kw: k._approve_by_read(dict(ev, read=dict(ev["read"], ground=ground, **kw)), sv, "test-host", True)
+        self.assertEqual(judged(old)["action"], "skipped")
+        words = {"seq": 1, "data": {"items": {}, "feedback": "Keep the harbour note."}}
+        self.assertIsNone(judged(words), "words that answer nothing go on")
+        ground = {"main": text, "dropped": False}
+        self.assertEqual(judged(words, ended=True)["action"], "would refuse", "and are carded where the branch ended")
+
+    def test_old_format_record_pages_are_redrawn_unasked(self):
+        self.write_record()
+        fig = self.write_doc("<svg/>", path="docs/route/chart.svg")   # the version sheep_blob names
+        base = self.g("rev-parse", self.branch + "~1")
+        pin = dict(self.pin, saves=[], url="https://example.org/p", sha=fig, branch=self.branch)
+        drawn = []
+
+        def redraw(pinned, text_ok=True, **kw):
+            del drawn[:]
+            with mock.patch.object(k, "repo_tops", return_value={"demo": self.top}), mock.patch.object(k, "pass_rows", return_value=[]), \
+                    mock.patch.object(k, "sheep_blob", side_effect=lambda key, ref, gd=None, unasked=False: drawn.append(key) or ("u", fig, True)):
+                k.lookout_redeploy({}, pinned, False, **kw)
+            return list(drawn)
+        for fmt in (26, 27):
+            self.assertEqual(redraw({self.key: dict(pin, fmt=fmt)}), [self.key], fmt)
+            self.assertEqual(redraw({self.key: dict(pin, fmt=fmt, sha=base)}), [self.key], "a newer figure alone")
+        old = dict(pin, fmt=27)
+        self.assertEqual(redraw({self.key: dict(pin, fmt=k.PAGE_FMT)}), [], "drawn as history already")
+        for other in (dict(old, moved_to="demo@main:x"), dict(old, from_line=True), dict(old, team="t", checkout="/elsewhere"),
+                      dict(old, sha="f" * 40), dict(old, url="")):
+            self.assertEqual(redraw({self.key: other}), [], other)
+        self.assertEqual(redraw({self.key: old, "demo@main:" + self.rel: dict(old, sha="")}), [], "two pins hold the page")
+        self.assertEqual(redraw({self.key: old}, only={"demo@x:y"}), [])
+        self.assertEqual(redraw({self.key: old}, skip={self.key}), [])
+        many = {self.key + "-%02d" % n: dict(old, space="page-%d" % n) for n in range(12)}
+        seen = set()
+        with mock.patch.object(k, "_blobs_at", side_effect=lambda top, specs: [("x", RECORD)] * len(specs)), \
+                mock.patch.object(k, "_record_at", return_value=True), mock.patch.object(k, "pin_drawn_here", return_value=True), \
+                mock.patch.object(k, "origin_view", return_value=(self.top, "x")):
+            for minute in range(12):
+                with mock.patch.object(k, "now_ts", return_value=60.0 * minute):
+                    turn = k.record_pages(many, {"demo": self.top})
+                self.assertEqual(len(turn), k.RECORD_PAGES_MAX)
+                seen |= turn
+        self.assertEqual(seen, set(many), "each page has its turn")
+        ahead = self.write_doc("<svg><g/></svg>", push=False, path="docs/route/chart.svg")
+        self.assertEqual(redraw({self.key: dict(old, sha=ahead)}), [], "the page shows a figure origin lacks")
+        self.landed(drop=True)
+        self.g("update-ref", "-d", "refs/remotes/origin/" + self.branch)
+        self.assertEqual(redraw({self.key: old}), [], "its source is gone: the static copy stands")
+        self.assertEqual(redraw({"demo@main:" + self.rel: old}), [], "no Record")
+
+    FEEDBACK = {"items": {"D1": ""}, "comments": [], "feedback": "Keep the harbour note."}
+
+    def save(self, data, seq=1):
+        return {"seq": seq, "at": "2026-12-24T01:00:00Z", "from": "Sam", "data": data}
+
+    def act_idle(self, saves, threads=(), **event):
+        """(row, what the page was told, Saves left on the pin) of one Save event with an idle session on the branch here."""
+        live, told = {"session_id": "sess-1", "state": "idle", "branch": self.branch, "repo": str(self.top)}, []
+        with mock.patch.object(k, "own_words", return_value=True), mock.patch.object(k, "pass_rows", return_value=[]), \
+                mock.patch.object(k, "lookout_take", return_value=(None, None)), mock.patch.object(k, "take_wait", return_value=None), \
+                mock.patch.object(k, "run_where", return_value=("here", "live", live)), \
+                mock.patch.object(k, "hail_session", return_value={"verdict": "delivered", "road": "test"}), \
+                mock.patch.object(k, "page_saves_outcome", side_effect=lambda ev, plumb, res: told.append(plumb)), \
+                self.pull_road(saves, threads), mock.patch.object(k, "wake_answer_park", return_value=1):
+            row = k.lookout_act(dict(self.event, **event), "test-host", [], False)
+            return row, told, [sv["seq"] for sv in REAL_PINS()[self.key].get("saves") or []]
+
+    def test_feedback_saved_on_a_record_is_taken_in_or_carded(self):
+        self.write_record()
+        doc = lambda: self.g("show", self.branch + ":" + self.rel)
+        row, told, left = self.act_idle([self.save(self.FEEDBACK)], items=[])
+        self.assertIn("Keep the harbour note.", doc())
+        self.assertNotIn("record", row)
+        self.assertIn("(pushed)", row["plumb"])
+        self.assertEqual(left, [])
+        row, told, left = self.act_idle([self.save({"items": {"D1": "B"}}), self.save(dict(self.FEEDBACK, feedback="And the chart."), 2)],
+                                       id="save:scratch-page:2", seqs=[1, 2])
+        self.assertIn("And the chart.", doc(), "an old answer beside it holds nothing back")
+        self.assertEqual((left, k.parse(doc())[1][0]["answer"]), ([1], ""))
+        row, told, left = self.act_idle([self.save(dict(self.FEEDBACK, items={"D1": "B"}))])
+        self.assertEqual((row["action"], row["record"], len(told), left), ("skipped", True, 1, [1]), "one Save with both waits, and says so")
+        self.assertIn("the other words", told[0])
+        self.g("checkout", "-q", self.branch)
+        with mock.patch.object(k, "own_words", return_value=True), self.pull_road([self.save(dict(self.FEEDBACK, feedback="By hand."))]):
+            self.assertEqual(k.sheep_pull(str(self.top / self.rel), write=True, plumb=False, wake_park=False), 0)
+        self.assertIn("By hand.", (self.top / self.rel).read_text())
+
+    def test_feedback_for_a_landed_record_keeps_the_card(self):
+        self.landed(main_text=RECORD)
+        row, told, left = self.act_idle([self.save(self.FEEDBACK)], items=[])
+        self.assertEqual((row["action"], left), (k.GATED, [1]))
+        self.assertIn("needs a PR", row["card"])
+        self.assertEqual(len(told), 1)
+        self.assertNotIn("old questions", row["card"])
+
+    def test_a_comments_commit_that_did_not_push_is_told_though_a_save_waits(self):
+        self.write_record(push=False)
+        hook = self.origin / "hooks/pre-receive"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\ncat > /dev/null\necho no >&2\nexit 1\n")
+        hook.chmod(0o755)
+        self.cmd("--git-dir", str(self.origin), "config", "core.hooksPath", str(hook.parent))
+        row, told, left = self.act_idle([self.save({"items": {"D1": "B"}})], [self.thread("c1", None, "Keep this too.")])
+        self.assertIn("not pushed", row.get("plumb", ""), row)
+        self.assertNotEqual(row["action"], "skipped")
+        self.assertEqual((left, len(told)), ([1], 1))
+
+    def test_an_unasked_redraw_never_makes_a_new_page(self):
+        tip, room = self.write_record(), self.box / "cli"
+        room.mkdir()
+        cli, log = room / "spacesheep", room / "log"
+        cli.write_text("#!/bin/sh\necho \"$*\" >> '%s'\ncase \"$*\" in *sp-gone*) echo '✗ space not found' >&2; exit 1;; esac\n"
+                       "echo '{\"uuid\": \"sp-new\", \"url\": \"https://example.org/new\"}'\n" % log)
+        cli.chmod(0o755)
+        pin = {"repo_path": str(self.top), "repo": str(self.top), "space": "sp-gone", "url": "https://example.org/old", "sha": tip,
+               "fmt": 27, "branch": self.branch}
+        with mock.patch.dict(os.environ, {"MEMO_SHEEP_BIN": str(cli), "SPACESHEEP_KEY": "k"}), mock.patch.object(k, "SHEEP_STATE", room), \
+                mock.patch.object(k, "pins", side_effect=REAL_PINS), mock.patch.object(k, "repo_tops", return_value={"demo": self.top}), \
+                mock.patch.object(k, "pass_rows", return_value=[]), mock.patch.object(k, "Mcp", side_effect=k.Stop("no server")):
+            k.update_pin(self.key, lambda _: pin)
+            out = k.lookout_redeploy({}, REAL_PINS(), False)
+            self.assertIn("not redeployed", out[0])
+            self.assertIn("sp-gone", log.read_text())
+            self.assertEqual({f: REAL_PINS()[self.key].get(f) for f in pin}, pin)
+
+    def test_the_poll_the_stand_and_both_landing_readers_agree_on_a_records_questions(self):
+        hand = load("landed_answers_handover", ROOT / "modules/wharf-runs/bin/handover.py")
+        fin = load("landed_answers_autofinish", ROOT / "modules/wharf-runs/bin/autofinish")
+        fin.MEMO = str(ROOT / "modules/keel/bin/keel")
+        second = "\n" + MEMO.split("\n\n", 1)[1].replace("D1 — Which route?", "D2 — Which boat?")
+        plain = MEMO.replace("\n\n", "\n\n> **Record.** No chart yet — the map says where the newest state is.\n\n", 1)
+        moved = "docs/record/route.md"
+        for n, (was, path, now, ids) in enumerate((
+                (RECORD, self.rel, RECORD + second, ["D2"]), (plain, self.rel, RECORD, ["D1"]), (None, self.rel, RECORD, ["D1"]),
+                (RECORD, moved, RECORD, []), (plain, moved, RECORD, ["D1"]),
+                (RECORD, self.rel, RECORD.replace("# A route", "# A route again"), []),
+                (RECORD, self.rel, RECORD.replace("Which route?", "Sell the boat?"), ["D1"]),
+                (RECORD.replace("➤ Answer:", "➤ Answer: B"), self.rel, RECORD, ["D1"]))):
+            for rev in ("yes", "no"):
+                self.g("checkout", "-q", "main")
+                self.g("rm", "-rqf", "--ignore-unmatch", "docs")
+                (self.top / "docs").mkdir(exist_ok=True)
+                (self.top / "note").write_text("%d%s" % (n, rev))
+                if was:
+                    (self.top / self.rel).write_text(was)
+                self.g("add", "-A")
+                self.g("commit", "-qm", "base")
+                self.g("push", "-q", "origin", "main")
+                branch = "claude/test/2026-12-28-%d%s" % (n, rev)
+                self.g("checkout", "-qb", branch)
+                if path != self.rel:
+                    (self.top / path).parent.mkdir(parents=True, exist_ok=True)
+                    self.g("mv", self.rel, path)
+                (self.top / path).write_text(now.replace("Reversible: yes", "Reversible: " + rev))
+                self.g("add", "-A")
+                self.g("commit", "-qm", "work")
+                self.g("push", "-qu", "origin", branch)
+                text, dropped = (self.top / path).read_text(), []
+                polled = [i["id"] for i in a.open_items(k, text, top=self.top, rel=path, base="main", dropped=dropped)]
+                held = ["%s %s" % (path, d) for d in ids]
+                self.assertEqual(polled, ids, (n, rev))
+                self.assertEqual(sorted(polled + dropped), [i["id"] for i in k.parse(text)[1]])
+                self.assertEqual(hand.facts(str(self.top), branch, "origin/main", k)["open"], held, (n, rev))
+                with mock.patch.object(fin, "base_ref", return_value="origin/main"):
+                    self.assertEqual(fin._open_d_items(str(self.top), "main")[0], held, (n, rev))
+                with mock.patch.object(k, "locate", return_value=(self.top / path, self.top, branch, path, "o/r")), \
+                        mock.patch.object(k, "fetch", return_value=None):
+                    st = k.stand_status(str(self.top / path))
+                self.assertEqual((st["unanswered"], st["verdict"] == "answered"), (len(ids), not ids), (n, rev, st["verdict"]))
+                said = [e for e in k.lint(text, path=self.top / path)[0] if "banner" in e]
+                self.assertEqual([e.split()[0] for e in said], ids, (n, rev))
+                ask = {"ref": path + "#" + (ids or ["D1"])[0], "doc": str(self.top / path), "open": True}
+                self.assertEqual(sys.modules["asklib"].ask_on_record({"repo": str(self.top), "branch": branch}, ask), not ids, (n, rev))
+
+    def test_an_answer_to_a_question_the_branch_put_under_the_banner_waits_with_a_card(self):
+        self.write_doc(RECORD)
+        why, historical = k.landed_answer_refusal(self.top, self.branch, self.rel, ["D1"])
+        self.assertFalse(historical)
+        self.assertIn("take the banner off", why)
+        self.assertFalse(k._is_temp_answer_why(why))
+        row, told, left = self.act_idle([self.save({"items": {"D1": "B"}})])
+        self.assertEqual((row["action"], left), (k.GATED, [1]))
+        self.assertIn("D1", row["card"])
+        self.landed(main_text=RECORD)
+        self.assertEqual(k.landed_answer_refusal(self.top, self.branch, self.rel, ["D1"]), (k.record_why(self.rel, "main"), True))
+
+    def test_a_live_answer_beside_feedback_taken_in_is_looked_at_again(self):
+        self.write_doc(RECORD)
+        saves = [self.save({"items": {"D1": "B"}}), self.save(dict(self.FEEDBACK, feedback="And the chart."), 2)]
+        row, told, left = self.act_idle(saves, id="save:scratch-page:2", seqs=[1, 2])
+        self.assertIn("And the chart.", self.g("show", self.branch + ":" + self.rel))
+        self.assertEqual((row["action"], row.get("record"), left), ("skipped", True, [1]), row)
+        self.assertTrue(any("(pushed)" in t for t in told), "the page hears of the feedback it lost")
+        row, told, left = self.act_idle(saves[:1], id="save:scratch-page:2", seqs=[1, 2])
+        self.assertEqual((row["action"], left), (k.GATED, [1]), row)
+        self.assertIn("D1", row["card"])
+
+    def test_a_main_that_does_not_read_closes_no_question(self):
+        self.write_record()
+        ref, real = "refs/remotes/origin/" + self.branch, k._run_git_raw
+        self.assertEqual(k.record_closed(self.top, ref, self.rel, RECORD), {"D1"})
+        self.assertEqual(k.record_closed(self.top, ref, self.rel, RECORD, base="refs/heads/none"), set())
+
+        def says(code):
+            def run(top, args, **kw):
+                if tuple(args[:3]) == ("rev-parse", "-q", "--verify"):
+                    return subprocess.CompletedProcess(args, code, b"", b"")
+                return real(top, args, **kw)
+            return mock.patch.object(k, "_run_git_raw", side_effect=run)
+        with says(124):
+            self.assertEqual(k.record_closed(self.top, ref, self.rel, RECORD), set(), "timed out")
+        with says(1):
+            self.assertEqual(k.record_closed(self.top, ref, self.rel, RECORD), {"D1"}, "no main at all")
+
+    def test_a_question_mains_record_does_not_hold_stays_asked_with_its_branch_unread(self):
+        self.landed(main_text=RECORD)
+        self.g("update-ref", "-d", "refs/remotes/origin/" + self.branch)
+        task = {"repo": str(self.top), "branch": self.branch}
+        for item, closed in (("D1", True), ("D3", False)):
+            ask = {"ref": self.rel + "#" + item, "doc": str(self.box / "gone" / self.rel), "open": True}
+            self.assertEqual(sys.modules["asklib"].ask_on_record(task, ask), closed, item)
+
+    def test_a_run_that_waits_on_a_records_question_stays_asked(self):
+        import stalls
+        cache = self.box / "asks"
+        cache.mkdir()
+        with mock.patch.dict(os.environ, {"ASK_CACHE_DIR": str(cache), "ASK_POLL_DAYS": "9999"}), \
+                mock.patch.object(a.helmlib, "repo_prs", return_value=[]):
+            self.write_record(RECORD + "\nMore.\n")
+            ended = []
+            rows = a.scan_repo(self.top, k, ended=ended)
+            self.assertEqual(([r["key"] for r in rows], [(r["branch"], r["why"]) for r in ended]), ([], [(self.branch, "record")]))
+            (cache / "asks.json").write_text(json.dumps({"t": time.time(), "asks": rows, "ended": ended}))
+            self.assertEqual(stalls.poll_asks(), {("demo", self.branch)})
+            with mock.patch.object(k, "ask_cache", return_value=cache):
+                self.assertEqual(k.asks_poll_meta()[2], set(), "no landed branch to keel")
+
+    def test_a_relayed_ask_whose_landed_worktree_stands_leaves_the_board(self):
+        tree = self.box / "tree"
+        self.g("worktree", "add", "-q", str(tree), self.branch)
+        ask = {"ref": self.rel + "#D1", "doc": str(tree / self.rel), "open": True, "ask_head": self.head}
+        task = {"repo": str(self.top), "branch": self.branch}
+        on_record = sys.modules["asklib"].ask_on_record
+        self.write_doc(RECORD, branch="main")
+        with mock.patch.object(sys.modules["asklib"], "_ask_branch_landed", return_value=False):
+            self.assertFalse(on_record(task, ask), "a live branch's question stands")
+        self.landed(main_text=RECORD + "\n")
+        self.assertTrue(on_record(task, ask))
+
+    def test_relay_refuses_a_question_under_a_record_banner(self):
+        self.write_doc(RECORD)
+        self.g("checkout", "-q", self.branch)
+        with self.assertRaises(SystemExit) as cm:
+            a.cmd_relay(mock.Mock(plan=None, gen=None, doc=str(self.top / self.rel), item="D1", dry_run=False))
+        self.assertIn("Record", str(cm.exception))
+
+    def test_a_record_page_shows_a_refusal_and_tells_it_was_read(self):
+        sheep = {"rel": self.rel, "sha": "a" * 40, "branch": self.branch, "read": "", "edit": "", "site": "", "receipt": {
+            "at": "2026-12-28T10:00:00", "saves": [], "refused": [{"saved": "x", "why": "Not approved: a <Record>", "approve": True}]}}
+        page = k.render_form(RECORD, "route.md", sheep=sheep, draw=False)[0]
+        line = re.search(r'<div data-ss-id="keel-receipt"[^>]*>(.*?)</div>', page)
+        self.assertEqual(line.group(1), "<p>Not approved: a &lt;Record&gt;</p>")
+        self.assertNotIn(" hidden ", line.group(0))
+        for word in ('"memo-open"', '"memo-read"', "window.ss.emit(M.open", "window.ss.emit(M.read"):
+            self.assertIn(word, page)
+        self.assertNotIn("window.MEMO", page)
+        self.assertIn('data-ss-id="keel-receipt" hidden', k.render_form(RECORD, "route.md", sheep=dict(sheep, receipt=None), draw=False)[0])
+        self.assertIn('data-ss-id="keel-receipt" hidden', k.render_form(MEMO, "route.md", sheep=sheep, draw=False)[0])
+        self.assertNotIn("M.read", k.render_form(RECORD, "route.md", draw=False)[0], "a page on no surface tells nobody")
+
+    def test_a_wait_on_a_record_names_an_old_save_once_and_listens_on(self):
+        self.write_record()
+        self.g("checkout", "-q", self.branch)
+        said, threads = io.StringIO(), []
+
+        def reads(*args, **kw):
+            now = list(threads)
+            threads[:] = [self.thread("c1", None, "How far is it?")]
+            return now
+        with self.pull_road([self.save({"items": {"D1": "B"}})]), mock.patch.object(k, "comment_threads", side_effect=reads), \
+                mock.patch.object(k, "own_words", return_value=True), mock.patch.object(k, "watch_reads", return_value=None), \
+                mock.patch.object(k, "team_fence", return_value=None), contextlib.redirect_stdout(said):
+            k.update_pin(self.key, lambda q: dict(q, url="https://example.org/p"))
+            self.assertEqual(k.sheep_wait(str(self.top / self.rel), quiet=0, idle=20, poll=0), 0)
+            self.assertEqual(len(REAL_PINS()[self.key]["saves"]), 1)
+        self.assertEqual(said.getvalue().count("Save 1 stays on the pin"), 1)
+        self.assertIn("How far is it?", said.getvalue())
+        self.assertNotIn("not taken in — ", said.getvalue().split("How far")[0].replace("not taken in; ", ""))
 
 
 if __name__ == "__main__":

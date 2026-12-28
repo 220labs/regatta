@@ -1097,6 +1097,115 @@ def answer_follows(lines, fence, start, rec=False):
     return False
 
 
+RECORD_RE = re.compile(r"^ {0,3}> \*\*Record\.\*\*(?:\s|$)")
+RECORD_SAYS = "an open item here is stale"   # docs-index's banner of a doc whose chart holds the state now (banner_text)
+RECORD_ITEM_RE = re.compile(r"^ {0,3}(?:[-*+]|\d{1,9}[.)])(?: {1,4}|\t)(?=\S)")
+
+
+def record_banner(text: str) -> bool:
+    """Whether the doc is history, whose open items ask nothing: a `> **Record.**` quote before its first D-item says they
+    are stale (RECORD_SAYS), and no `Status:` line says the plan is alive. The banner alone says neither: /finish stamps
+    every dated doc it lands with one, the "No chart yet" form, open questions included. A banner in code, a comment, a
+    nested quote or a list item is an example, and retires nothing."""
+    if "> **Record.**" not in text:
+        return False
+    lines = figure_content(text)[1].split("\n")
+    depth = 0   # the content column of the list item the line would sit in
+    for i, line in enumerate(lines):
+        if not line.strip():
+            continue
+        if len(line) - len(line.lstrip(" ")) < depth:
+            depth = 0
+        if item_match(line):
+            return False
+        if not depth and RECORD_RE.match(line):
+            end = next((n for n in range(i, len(lines)) if not re.match(r" {0,3}>", lines[n])), len(lines))
+            status = keel_parse(text.split("\n"))["status"] or {}
+            return RECORD_SAYS in " ".join(x.strip(" >") for x in lines[i:end]) and status.get("word") not in (
+                "proposed", "answered", "building", "blocked")
+        m = RECORD_ITEM_RE.match(line)
+        depth = len(m.group().expandtabs(4)) if m else depth
+    return False
+
+
+def record_why(rel: str, on: str = "") -> str:
+    """What a refused Save of a Record says; nothing cards it."""
+    return "%s%s is a Record; its old questions are closed; saved words wait" % (rel, on and " on " + on)
+
+
+def record_closed(top: object, ref: str, rel: str, text: str, base: "str | None" = None) -> set:
+    """The ids of the D-items of TEXT, REF's copy of REL, that are history: TEXT is a Record, and so was the copy the branch
+    forked from (at REL, or at the path a rename took it from), which held them already. A banner or a question the branch
+    adds closes nothing there: both landing readers hold on it, so the poll, the stand and the lists go on asking. BASE
+    is main's ref here (default: origin's). With no main to compare with, the doc's own word stands; a git that does not
+    answer, or a fork that does not read, closes nothing. A question retitled, or emptied to be asked again, under an
+    old id is a new one."""
+    if not record_banner(text):
+        return set()
+    try:
+        lines, items, _ = parse(text)
+        given, bases = bool(base), [base] if base else [pre + doc_main(top) for pre in ("refs/remotes/origin/", "refs/heads/")]   # helm's mirror: heads
+    except Stop:
+        return set()
+
+    def ask(*args: str) -> "subprocess.CompletedProcess":
+        return _run_git_raw(top, args, text=False, timeout=_answer_net_timeout())
+    found = {b: ask("rev-parse", "-q", "--verify", b + "^{commit}").returncode for b in bases}
+    base = next((b for b in bases if not found[b]), None)
+    if not base:   # only a git that says so proves there is no main: a timed-out read (124) or a named base does not
+        return set() if given or 124 in found.values() else {it["id"] for it in items}
+    fork = ask("merge-base", base, ref)
+    if fork.returncode:
+        return set()
+    at = fork.stdout.decode().strip()
+    kind, was = _read_git_blob(top, at, rel)
+    if kind == "missing":
+        moved = ask("diff", "-M", "--name-status", "-z", "--diff-filter=R", at, ref, "--", "*.md")
+        names = [os.fsdecode(x) for x in moved.stdout.split(b"\0")] if not moved.returncode else []
+        old = next((names[n + 1] for n in range(0, len(names) - 2, 3) if names[n + 2] == rel), None)
+        kind, was = _read_git_blob(top, at, old) if old else (kind, was)
+    try:
+        if kind != "ok" or not record_banner(was):
+            return set()
+        then, old, _ = parse(was)
+        held = {(it["id"], " ".join(it["title"].split())): answered(it, then) for it in old}
+        same = [(it, held.get((it["id"], " ".join(it["title"].split())))) for it in items]
+        return {it["id"] for it, had in same if had is not None and (not had or answered(it, lines))}
+    except Stop:
+        return set()
+
+
+def _asking(top: object, ref: str, rel: str, text: str) -> "tuple[list, list]":
+    """(lines, items) of REF's copy of a doc, less a Record's old questions."""
+    lines, items, _ = parse(text)
+    closed = record_closed(top, ref, rel, text)
+    return lines, [it for it in items if it["id"] not in closed]
+
+
+def parsed_closed(memo: Path, text: str) -> set:
+    """record_closed for a doc in a checkout, at its HEAD; a file outside git has its own word alone."""
+    if not record_banner(text):
+        return set()
+    home = memo.resolve()
+    root = git(home.parent, "rev-parse", "--show-toplevel", check=False).stdout.strip()
+    return record_closed(root, "HEAD", home.relative_to(Path(root).resolve()).as_posix(), text) if root else {
+        it["id"] for it in parse(text)[1]}
+
+
+def record_stop(top: object, ref: str, rel: str, text: str, item_ids: "list | tuple | set" = ()) -> "tuple[str, bool]":
+    """(why, historical) for a word on ITEM_IDS (default: every question open in TEXT) that no Record takes. Historical is
+    silent; a question the branch itself put under the banner is still asked, so its answer waits with a card."""
+    try:
+        lines, items, _ = parse(text)
+    except Stop:   # it asks nothing that anyone could answer
+        return record_why(rel), True
+    ids = set(item_ids) or {it["id"] for it in items if not answered(it, lines)}
+    asked = sorted((ids & {it["id"] for it in items}) - record_closed(top, ref, rel, text), key=id_key)
+    if not asked:
+        return record_why(rel), True
+    return "%s asks %s under a Record banner this branch added; take the banner off; saved words wait" % (rel, ", ".join(asked)), False
+
+
 def parse(text):
     """Return (lines, items, feedback_line). Each item: dict with line ranges for merge."""
     lines = text.split("\n")
@@ -2832,6 +2941,11 @@ def lint(text, strict=False, path=None):
     errors.extend("%s (line %d): keel reads no options here, only a table's rows, which no page, card or chat question offers "
                   "as picks — %s" % (r[0], r[1], options_fix(d, l, path))
                   for r, d, l in sorted([(r, [r], []) for r in done] + [(r, [], [r]) for r in left], key=lambda x: x[0][1]))
+    if path and record_banner(text):   # a question put under the banner reaches nobody's page, and holds the landing
+        shut = parsed_closed(Path(path), text)
+        errors.extend("%s (line %d): an open question under a `> **Record.**` banner, whose page offers no answer — take the banner "
+                      "off, or ask in a live doc" % (it["id"], it["start"] + 1)
+                      for it in items if it["id"] not in shut and not answered(it, lines))
     for it in items:
         errors.extend(option_errors(it, lines, warnings))
         rec = it["recommended"]
@@ -3665,6 +3779,8 @@ def step_dep(name, plan):
         return ('<a class="kp-dep %s" href="#step-%s">%s%s</a>' % ("ok" if ok else "open", name, name, " ✓" if ok else ""), ok)
     if name in plan["ds"]:
         ok = plan["ds"][name]
+        if not plan.get("cards", True):
+            return '<span class="kp-dep %s">%s%s</span>' % ("ok" if ok else "ext", name, " ✓" if ok else ""), ok
         return ('<a class="kp-dep %s" href="#card-%s" title="%s">%s%s</a>'
                 % ("ok" if ok else "ask", name, "answered" if ok else "waits on your answer", name, " ✓" if ok else ""), ok)
     return ('<span class="kp-dep ext" title="not a step or a decision of this doc: its state is not read here">%s</span>'
@@ -10868,6 +10984,39 @@ CSS += stacked_css(".tbl.stack") + "\n@media (max-width:40rem){" + stacked_css("
     ".tbl.stack td::before,.tbl.wide td::before{float:none;display:block;width:auto;margin:0 0 .05rem;padding:0}"
     "main > .tbl.wide{width:auto;margin-inline:0}}\n")
 
+# What tells the reader's session that a page was opened and is read. `M` is the page's data. It stands inside JS, whose Save
+# waits for the same bridge; a Record's page, which saves nothing, carries it alone.
+PULSE_JS = r"""  var bridge = function(ms){ return new Promise(function(ok, no){
+    var t0 = Date.now();
+    (function poll(){
+      if (window.ss && typeof window.ss.emit === "function") ok();
+      else if (Date.now() - t0 > ms) no({ code: "spacesheep's page bridge did not load; Copy answers still works" });
+      else setTimeout(poll, 200);
+    })();
+  }); };
+  // one open per page load, as memo serve logged one per GET (E14 `opened`); never in the way
+  if (M.emit) bridge(20000).then(function(){ window.ss.emit(M.open, { sha: M.sha }); }, function(){});
+  // memo-read, the reading heartbeat (regatta's crew design, S6): at most one a minute, while the
+  // page is visible and a trusted wheel, keydown, pointerdown or touchstart came within the last
+  // minute; a 15-second timer looks. Input, not visibility, bounds a run: VS Code's Simple Browser
+  // keeps a hidden tab alive and may call it visible. No scroll or pointermove: Chromium fires
+  // those under a still cursor after a layout change. Captured on the document, so a listener on
+  // the window not seeing the frame's events (unprobed in the Simple Browser) loses nothing. The
+  // page keeps no state: the 5-minute break is the reader's (crew-report), a closed tab loses nothing.
+  if (M.emit && M.read) {
+    var lastInput = 0, lastBeat = 0;
+    ["wheel", "keydown", "pointerdown", "touchstart"].forEach(function(t){
+      document.addEventListener(t, function(e){ if (e.isTrusted) lastInput = Date.now(); }, { capture: true, passive: true });
+    });
+    setInterval(function(){
+      var now = Date.now();
+      if (document.visibilityState !== "visible" || now - lastInput > 60000 || now - lastBeat < 60000) return;
+      if (!(window.ss && typeof window.ss.emit === "function")) return;
+      lastBeat = now;
+      try { window.ss.emit(M.read, { sha: M.sha }); } catch (e) {}
+    }, 15000);
+  }
+"""
 JS = r"""
 (function(){
   var M = window.MEMO;
@@ -11507,37 +11656,7 @@ JS = r"""
   // and a page's opens and Save still there about 57 h later, nobody listening (crew design, 2026-10-18).
   // The bridge loads after the page, once the frame's sign-in exchange is done: what needs it
   // waits for it, up to `ms`.
-  var bridge = function(ms){ return new Promise(function(ok, no){
-    var t0 = Date.now();
-    (function poll(){
-      if (window.ss && typeof window.ss.emit === "function") ok();
-      else if (Date.now() - t0 > ms) no({ code: "spacesheep's page bridge did not load; Copy answers still works" });
-      else setTimeout(poll, 200);
-    })();
-  }); };
-  // one open per page load, as memo serve logged one per GET (E14 `opened`); never in the way
-  if (M.emit) bridge(20000).then(function(){ window.ss.emit(M.open, { sha: M.sha }); }, function(){});
-  // memo-read, the reading heartbeat (regatta's crew design, S6): at most one a minute, while the
-  // page is visible and a trusted wheel, keydown, pointerdown or touchstart came within the last
-  // minute; a 15-second timer looks. Input, not visibility, bounds a run: VS Code's Simple Browser
-  // keeps a hidden tab alive and may call it visible. No scroll or pointermove: Chromium fires
-  // those under a still cursor after a layout change. Captured on the document, so a listener on
-  // the window not seeing the frame's events (unprobed in the Simple Browser) loses nothing. The
-  // page keeps no state: the 5-minute break is the reader's (crew-report), a closed tab loses nothing.
-  if (M.emit && M.read) {
-    var lastInput = 0, lastBeat = 0;
-    ["wheel", "keydown", "pointerdown", "touchstart"].forEach(function(t){
-      document.addEventListener(t, function(e){ if (e.isTrusted) lastInput = Date.now(); }, { capture: true, passive: true });
-    });
-    setInterval(function(){
-      var now = Date.now();
-      if (document.visibilityState !== "visible" || now - lastInput > 60000 || now - lastBeat < 60000) return;
-      if (!(window.ss && typeof window.ss.emit === "function")) return;
-      lastBeat = now;
-      try { window.ss.emit(M.read, { sha: M.sha }); } catch (e) {}
-    }, 15000);
-  }
-  var emitted = M.emit ? { doc: function(){ return {
+""" + PULSE_JS + r"""  var emitted = M.emit ? { doc: function(){ return {
     get: function(){ return Promise.resolve({ exists: false }); },
     set: function(d){
       var ev = { sha: M.sha }; for (var k in d) ev[k] = d[k];
@@ -11634,19 +11753,23 @@ def page_parts(text, page=False, figs=None, draw=True, deadline=None, bare=False
     (figure_html); without it a figure shows as its alt text.
     `draw`: draw the Mermaid fences (mermaid_svgs), within `deadline`; `merge` wants only the anchors,
     the same either way. ctx["mmd_missed"] counts the fences left as source for a passing reason.
-    A doc holding a scaffold blank renders no decision card, unless `blank_cards`: `merge` keeps its
-    items, so a Save made on a page drawn before the blank still lands (and lint and line refuse it).
+    A doc holding a scaffold blank, or a Record (its items then read as prose), renders no decision card, unless
+    `blank_cards`: `merge` keeps its items, so a Save made on a page drawn before the blank still lands (and lint and
+    line refuse it).
     A saved note's receipt is drawn as the blank line it stands on: LINES are the page's, never the ones to write back."""
     text = unreceipted(text)
     lines, items, feedback_line = parse(text)
-    if not blank_cards and blanks(text):
-        items = []  # an unfinished scaffold offers no decision card or answer box
+    record, given = not blank_cards and record_banner(text), items
+    if record or not blank_cards and blanks(text):
+        items = []  # an unfinished scaffold, or history, offers no decision card or answer box
     drawn, missed = mermaid_svgs((t for _, t in mermaid_fences(lines)), deadline) if draw else ({}, 0)
     kp = keel_parse(lines)
     reqs = req_context(lines, kp["steps"], path)   # `path`: a component's entry may meet its requirements (req_met)
     ctx = {"lines": lines, "anchors": {}, "figs": figs, "mermaid": drawn, "mmd_missed": missed, "bare": bare,
-           "plan": plan_context(lines, items, reqs, kp), "reqs": reqs, "req_at": {},
+           "plan": plan_context(lines, given if record else items, reqs, kp), "reqs": reqs, "req_at": {},
            "shut": shut_tags(lines) if reader_copy(text) else {}}
+    if record and ctx["plan"]:
+        ctx["plan"]["cards"] = False   # its decisions are prose: a chip has no card to go to
     if page:
         ctx["ss"] = {}
     # segments: markdown between items, cards for items; the feedback section is never above an item
@@ -11744,10 +11867,10 @@ def course_summary(items):
             '<span class="kc">?</span></button></p>' % (lead, rest))
 
 
-def course_help(say, approve=""):
+def course_help(say, approve="", rows=COURSE_KEYS):
     """The `?` sheet: what the intro said, why the page shows no Approve (APPROVE), then the keys, as the board's."""
     keys = "".join('<div><span>%s</span><span>%s</span></div>' % (html.escape(w, quote=False), " ".join(
-        '<span class="kc">%s</span>' % html.escape(k, quote=False) for k in ks.split(" "))) for w, ks in COURSE_KEYS)
+        '<span class="kc">%s</span>' % html.escape(k, quote=False) for k in ks.split(" "))) for w, ks in rows)
     return ('<div class="scrim" id="scrim"></div><div class="sheet" id="ksheet" role="dialog" tabindex="-1" title="How this page works">'
             '<button type="button" class="iconbtn x" data-act="close" title="Close (esc)">✕</button><h2>How this page works</h2>'
             '<p class="dim">%s</p>%s<div class="keys">%s</div></div>' % (" ".join(html.escape(x, quote=False) for x in say), approve, keys))
@@ -12047,6 +12170,7 @@ def _render_form(text, source_name, post=None, sheep=None, figs=None, draw=True,
                        "recommended": it["recommended"], "picks": it["shape"] == "new" or choice_open(it),
                        "noteAt": note_at.get(it["id"], it["start"]), "noteDoc": it["id"] in note_at,
                        "noteQuote": lines[note_at.get(it["id"], it["start"])].strip()} for it in items]}
+    record = record_banner(text)   # history: prose, answers and Open feedback to read, and nothing that answers or saves
     if post:
         data["post"] = post
     if sheep:
@@ -12055,7 +12179,7 @@ def _render_form(text, source_name, post=None, sheep=None, figs=None, draw=True,
     if sheep and sheep.get("site"):  # the page's own address on the site, for Copy browser link (in JS)
         data["site"] = base64.b64encode(sheep["site"].encode()).decode()
     # sheep's judgement (approve_page), none on memo serve's page or a build: `why` None draws the button
-    ap = (sheep or {}).get("approve")
+    ap = None if record else (sheep or {}).get("approve")   # a Record takes no word, an Approve included
     ctx["approve"] = bool(ap and ap["why"] is None)
     if ap:
         data["approve"] = {"next": ap["next"], "holds": approval_of(text), "drawn": int(now_ts()), "days": APPROVE_DAYS}
@@ -12078,6 +12202,8 @@ def _render_form(text, source_name, post=None, sheep=None, figs=None, draw=True,
                    "says Sent, then Taken once the doc has them. "
                    "Comments work too: on a decision's card a comment is the answer, on any other line a note, on the page "
                    "open feedback; the same pull collects them. The doc itself lives in git; this page is its copy.")
+    if record:
+        say = ["This doc is a Record: its questions are closed, and the answers stand as they were given."]
     foot = ""
     if sheep:
         foot = '<p class="foot"><span class="k">Source</span>%s at <code>%s</code> on <code>%s</code>%s</p>' % (
@@ -12096,7 +12222,7 @@ def _render_form(text, source_name, post=None, sheep=None, figs=None, draw=True,
     toc = course_toc(ctx, items, tiers)
     # the summary and the mode switch under the doc's head, as the prototype: after its Status rows, else its title,
     # never past its first section
-    head = course_summary(items) + (decision_modes_html() if new and djs else "") + (
+    head = '<p class="dsum" id="dsum">A Record: its questions are closed</p>' if record else course_summary(items) + (decision_modes_html() if new and djs else "") + (
         decision_priority_html(priority_off(sheep, any(not answered(it, lines) for it in items))) if djs else "")
     lead = parts[0] if parts else ""
     h1 = lead.find("</h1>")
@@ -12124,16 +12250,22 @@ def _render_form(text, source_name, post=None, sheep=None, figs=None, draw=True,
         '<main class="cdoc">',
         head,
         "\n".join(parts),
-        '<section class="card" id="card-feedback"><div class="eyebrow">Open feedback</div>'
-        '<div class="title">Anything the decisions above do not cover</div>',
+        '<section class="card" id="card-feedback"><div class="eyebrow">Open feedback</div>',
+        "" if record else '<div class="title">Anything the decisions above do not cover</div>',
         ('<div class="body">%s</div>' % render_md(existing_feedback.split("\n"), None, 0, ctx)) if existing_feedback else "",
-        '<label for="feedback">Feedback</label><textarea id="feedback" rows="3"></textarea></section>',
+        "</section>" if record else '<label for="feedback">Feedback</label><textarea id="feedback" rows="3"></textarea></section>',
         foot,
         "</main></div>",
         course_help(say, '<p class="dim" id="noapprove"%s>No Approve here: %s</p>' % (
             (" hidden", "this page was drawn over %d days ago. Ask a session to deploy it again." % APPROVE_DAYS) if ctx["approve"]
-            else ("", html.escape(ap["why"], quote=False))) if ap else ""),
+            else ("", html.escape(ap["why"], quote=False))) if ap else "", COURSE_KEYS[-1:] if record else COURSE_KEYS),
         '<div class="ctoc" id="ctoc" tabindex="-1" title="Contents">%s</div>' % toc,
+        receipt_html(sheep.get("receipt"), shown=record) if sheep else "",
+    ]
+    if record and sheep:   # nothing to save, but its opens and its reading are still told (the watch reads its comments by them)
+        pulse = {"emit": True, "open": OPEN_EVENT, "read": READ_EVENT, "sha": sheep["sha"]}
+        page.append("<script>(function(){\n  var M = %s;\n%s})();</script>" % (json.dumps(pulse).replace("</", "<\\/"), PULSE_JS))
+    page += [] if record else [
         # The bar, the helm council's save strip (tokens.css `.savebar`, round 6 of docs/helm-council-2026-11-01/, the owner
         # 2026-11-14: "We should move to the new one globally, delete the old one"): ↑ ↓ and the count, then the state — one
         # or two words (the owner 2026-10-20), the whole sentence in a pop-up — then the actions. Since keel-night-strip
@@ -12164,13 +12296,11 @@ def _render_form(text, source_name, post=None, sheep=None, figs=None, draw=True,
         + '<button type="button" class="btn" id="copy" title="Copy answers as text"><span>Copy<span class="more"> answers</span></span></button>'
         '<button type="button" class="btn primary" id="save" title="Save answers  ⌘↩">Save <span class="k">⌘↩</span></button></span>'
         + ('<p class="aline" id="approve-line" role="status" hidden></p>' if ap else "") + '</div></div>',
-        receipt_html(sheep.get("receipt")) if sheep else "",
         "<script>window.MEMO = %s;</script>" % json.dumps(data, ensure_ascii=False).replace("</", "<\\/"),
         "<script>%s</script>" % djs if djs else "",
         "<script>%s</script>" % JS,
-        "<script>%s</script>" % COURSE_JS,
     ]
-    return "\n".join(p for p in page if p), ctx
+    return "\n".join(p for p in page + ["<script>%s</script>" % COURSE_JS] if p), ctx
 
 
 # The spacesheep skin (the owner, 2026-10-20; its colours the shared tokens since helm-ui S9). Until S9 the page wore
@@ -13745,7 +13875,7 @@ def list_memos(root, limit=12):
         if not items:
             continue
         found.append({"path": str(p), "repo": repo, "title": title_of(text, p.stem),
-                      "decisions": len(items), "open": sum(1 for it in items if not answered(it, lines)),
+                      "decisions": len(items), "open": 0 if record_banner(text) else sum(1 for it in items if not answered(it, lines)),
                       "mtime": mtime,
                       "modified": dt.datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M")})
     found.extend(backlog_branch_memos(root))
@@ -13883,7 +14013,8 @@ def open_memos(root):
     does not parse (a duplicate id): it is never silently dropped; `open` — any other doc with
     `Status: open`; `approved` — a plan main holds with the owner's Approve and no step begun
     (approved_waiting, which asks git for a doc this checkout's copy reads as approved and not begun alone, so a
-    checkout behind main lists the plan once it catches up). Files are `list`'s (memo_files), minus docs/record/,
+    checkout behind main lists the plan once it catches up). A Record's D-items ask nobody, so it has no `decisions`
+    row and its post-mortem row counts none. Files are `list`'s (memo_files), minus docs/record/,
     which is the archive. No
     git (but memo_files' one log in a repo where a doc's path has a twin in another, and repo_label's for
     a worktree's record memo named as an archived doc), no review
@@ -13907,7 +14038,7 @@ def open_memos(root):
         pm = p.parent.name == "docs" and bool(PM_NAME_RE.search(p.name) or PM_HEAD_RE.match(first_head.strip()))
         n = unanswered = 0
         bad = None
-        if maybe_memo(text):
+        if maybe_memo(text) and not record_banner(text):
             try:
                 dlines, items, _ = parse(text)
                 n = len(items)
@@ -15623,7 +15754,8 @@ DEPLOY_MIN = 6
 # 26 (2026-12-22, course-priority S1): a conditional recommendation taken as written (R, Take it as written).
 # 27 (2026-12-25, course-priority-steps-s3-redo S4): the Course page's Priority switch.
 # 28 (2026-12-28, keel-approve-split S3): Approve on a branch's page, and why a page has none in its `?` sheet.
-PAGE_FMT = 28
+# 29 (2026-12-28, answer-to-merged-branch-redo S2): a Record reads as history, with no card, feedback box, Approve or Save.
+PAGE_FMT = 29
 # The receipt (2026-10-20, the owner: "I don't think I've ever seen a receipt"). ss.emit returns nothing,
 # so all a Save could say was "handed over"; nothing ever came back. Now a pull that takes the page's
 # Saves answers on two paths: a live_push `replace` of the page's hidden RECEIPT_ID block, which every
@@ -17733,7 +17865,7 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
     if up is False and code != "not_found":
         on = team_on(block["team"], pin.get("team_id"), deadline) if deadline is None or deadline - time.time() >= 6 else None
         up = None if on is None else not on
-    if (r.returncode and pin.get("space")
+    if (r.returncode and pin.get("space") and not (src or {}).get("unasked")
             and (up is False if code else re.search(r"not[ _]found|no such space|does not exist", gone, re.I))
             and (deadline is None or deadline - time.time() >= DEPLOY_TIMEOUT)):
         lost = pin["space"]
@@ -18909,10 +19041,13 @@ def receipt_what(rep):
     return ", ".join(parts) or "nothing new (the doc already had it)"
 
 
-def receipt_html(r):
-    """The page's hidden receipt block: the pin's last receipt as JSON in `data-receipt`, `{}` for none."""
-    return '<div data-ss-id="%s" hidden data-receipt="%s"></div>' % (
-        RECEIPT_ID, html.escape(json.dumps(r or {}, ensure_ascii=False), quote=True))
+def receipt_html(r, shown=False):
+    """The page's receipt block: the pin's last receipt as JSON in `data-receipt`, `{}` for none. Hidden, for the page's
+    script to read, unless SHOWN: a Record's page has no such script, so a refused word's why stands there as a line."""
+    said = [str(x.get("why") or "") for x in (r or {}).get("refused") or [] if isinstance(x, dict)] if shown else []
+    return '<div data-ss-id="%s"%s data-receipt="%s">%s</div>' % (
+        RECEIPT_ID, "" if any(said) else " hidden", html.escape(json.dumps(r or {}, ensure_ascii=False), quote=True),
+        "".join("<p>%s</p>" % html.escape(x) for x in said if x))
 
 
 # The answers road (the owner, 2026-12-13: "could we separate deployment of the page itself and the answers, so that
@@ -19322,6 +19457,8 @@ def approvable(text, rel, branch):
     """None where the doc takes an Approve, else why not, in the page's words."""
     if rel == COURSE_REL and re.fullmatch(COURSE_BRANCH, branch):
         return "this is helm's backlog, which has no plan to approve"
+    if record_banner(text):
+        return "this doc is a Record, kept as history"
     lines, items, _ = parse(text)
     st = keel_parse(lines)["status"]
     if not st:
@@ -19577,7 +19714,7 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
     else:
         p, top, branch, rel, slug, key, _ = sheep_where(memo)
         if write:
-            why = landed_answer_refusal(top, branch, rel, unpublished_ok=True) or _main_branch_refusal(top, branch)
+            why = landed_answer_refusal(top, branch, rel, unpublished_ok=True, record_ok=True) or _main_branch_refusal(top, branch, rel)
             if why:
                 answer_refusal, historical = why
                 if any(not approve_alone(sv) for sv in (pins().get(key) or {}).get("saves") or []):
@@ -19662,6 +19799,11 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
                            or sheep_answers(threads, pin, take=take)[1]
                            or (_is_temp_answer_why(answer_refusal) and any(map(is_approve, pin.get("saves") or [])))):
         raise AnswerGuardStop(answer_refusal, historical=historical)
+    if write and not answer_refusal and record_banner(p.read_text() if p else loc["text"]):
+        threads, pin, out["record_held"] = record_leaves(threads, pin, rel, take, (top, "HEAD", p.read_text()) if p else (
+            top, loc["base"], loc["text"]))
+        for sv in out["record_held"]:
+            print("  [save %s] → left on the pin: %s" % (sv.get("seq"), record_why(rel)))
     # what origin says of the doc, asked where a Save is an Approve, or a pass pulls, and before the doc is read: an edit a session makes
     # while the fetches run is then read, never written over
     text0 = p.read_text() if p else loc["text"]
@@ -20262,8 +20404,20 @@ def sheep_wait(memo, quiet=WAIT_QUIET, idle=110 * 60, poll=WAIT_POLL):
     hb = watch_reads(p)
     last = ""   # the doc as it last read: what it settled then holds nothing while it is away
 
+    kept = set()
+
     def left():
-        return [sv for sv in pin_of(key).get("saves") or [] if not settled_exactly(sv, last)]
+        """The pin's Saves the doc does not settle, less those whose answers a Record keeps off, which no pull takes: each is
+        named once, and the wait listens on."""
+        saves = [sv for sv in pin_of(key).get("saves") or [] if not settled_exactly(sv, last)]
+        if not record_banner(last):
+            return saves
+        old = [sv for sv in saves if save_items(sv, last)]
+        new = sorted({str(sv.get("seq")) for sv in old} - kept)
+        if new:
+            kept.update(new)
+            print("keel sheep wait: Save %s stays on the pin: %s" % (", ".join(new), record_why(rel)), flush=True)
+        return [sv for sv in saves if sv not in old]
 
     def unsettled():
         """The pin's Saves the doc does not settle, or None while the doc does not read (a rebase has it away): one it
@@ -20448,7 +20602,10 @@ def sheep_wait(memo, quiet=WAIT_QUIET, idle=110 * 60, poll=WAIT_POLL):
     if alone:
         return 0
     # save-owner-road: the take-in is the tool's own commit, never a session's, whose agent trailer reads as no answer
-    if took.get("held"):
+    if took.get("record_held") and not took.get("held"):
+        print("next: %s is a Record, so the page's answers to its old questions were not taken in; what was is %s"
+              % (rel, "committed on %s (%s)" % (branch, took["committed"][:7]) if took.get("committed") else "in the doc already"))
+    elif took.get("held"):
         print("next: commit %s on %s yourself — the tool did not (%s); a session's commit reads as no owner's answer, so "
               "the owner answers again where a gate needs it — then act on the answers the memo's way" % (rel, branch, took["held"]))
     elif took.get("committed") and took.get("owners"):
@@ -22561,6 +22718,8 @@ def _read_git_blob(top, ref, rel, timeout=None, env=None, deadline=None):
     if t2 <= 0:
         return "unread", "budget exhausted before inspecting %s" % rel
     lt = git(top, "--literal-pathspecs", "ls-tree", ref, "--", rel, check=False, timeout=t2, env=env)
+    if lt.returncode != 0 and (os.path.isabs(rel) or ".." in rel.split("/")):   # git holds no path outside its tree
+        return "missing", ""
     if lt.returncode != 0:
         return "unread", lt.stderr.strip() or err or "could not inspect tree for %s" % rel
     if lt.stdout.strip():
@@ -22587,23 +22746,72 @@ def _merge_prior_why(why, prior, is_temp=None, prior_specific=False):
     return why, None
 
 
-def _main_branch_refusal(top, branch):
+def _record_at(top: object, ref: str, rel: str, env: "dict | None" = None, deadline: "float | None" = None) -> bool:
+    """Whether REF's copy of REL is a Record. A copy that is missing or does not read is none."""
+    kind, text = _read_git_blob(top, ref, rel, env=env, deadline=deadline)
+    return kind == "ok" and record_banner(text)
+
+
+def _record_skipped(ev: dict, row: dict, why: str, dry: bool) -> dict:
+    """The silent row of a Save whose old answers a Record keeps off. A note or feedback saved with them waits too, and
+    of that the page is told once."""
+    beside = any((sv.get("data") or {}).get(f) for sv in _event_saves(ev) or [] for f in ("comments", "feedback")
+                 if isinstance(sv.get("data"), dict))
+    if beside and not dry and not last_row(ev).get("record"):
+        page_saves_outcome(ev, "not taken in: %s; the other words saved with the answer wait beside it" % why, {})
+    return dict(row, action="skipped", record=True, why=why)
+
+
+def _save_asks_nothing(ev: dict) -> bool:
+    """Whether a Save EV stands for answers no question: feedback or a note, which a Record takes in as any doc does."""
+    if not ev["items"]:
+        return True
+    kind, text = _read_git_blob(ev["top"], "refs/remotes/origin/" + ev["branch"], ev["rel"])
+    return kind == "ok" and any(not save_items(sv, text) for sv in _event_saves(ev) or [])
+
+
+def _record_takes_none(top: object, ref: str, rel: str, item_ids: list) -> bool:
+    """Whether ITEM_IDS are old questions of a Record at REF, whose answers wake nobody."""
+    kind, text = _read_git_blob(top, ref, rel)
+    return kind == "ok" and record_banner(text) and record_stop(top, ref, rel, text, item_ids)[1]
+
+
+def _main_branch_refusal(top, branch, rel=None):
     """For a non-claude/* branch, refuse if it is the configured main or configured main cannot be read. LANDED is main's
     key for a landed doc whatever the repo calls its main (approve_split). A repo with no origin keeps its local road: no
-    PR can be made there."""
+    PR can be made there. With REL, a doc main holds as a Record is refused as history."""
     if branch.startswith("claude/"):
         return None
     tmo = _answer_net_timeout()
-    origin = git(top, "config", "--get", "remote.origin.url", check=False, timeout=tmo) if tmo > 0 else None
-    if origin and (origin.returncode == 1 or origin.returncode == 0 and not origin.stdout.strip()):
-        return None
     try:
+        origin = git(top, "config", "--get", "remote.origin.url", check=False, timeout=tmo) if tmo > 0 else None
+        if origin and (origin.returncode == 1 or origin.returncode == 0 and not origin.stdout.strip()):
+            return None
         main = answer_main(top)
-    except Stop:
+    except (Stop, OSError, subprocess.SubprocessError):
         return ("the configured main could not be read; saved words wait for retry", False)
     if branch in (main, LANDED):
+        if rel and _record_at(top, "refs/remotes/origin/" + main, rel):
+            return record_why(rel, main), True
         return ("The doc is on %s; this answer intake needs a PR and cannot take its Save; saved words wait on the page" % main, False)
     return None
+
+
+def record_leaves(threads: list, pin: dict, rel: str, take: "list | tuple", at: tuple) -> "tuple[list, dict, list]":
+    """(threads, pin, Saves left) of a live branch's Record, less what answers its questions: a comment on a D-item this pull
+    would take and a Save that answers one (whole, its other words too) wait where they are, while notes, Open feedback
+    and an Approve's no go on. With such words waiting and nothing else to take, the stop. A thread taken before, resolved
+    or talked in waits for nothing. AT is (top, ref, text), the copy the pull writes."""
+    top, ref, text = at
+    _, taken, skipped = sheep_answers(threads, pin, take=take)
+    on = {t["id"]: what for t, what in taken if re.match(r"^D\d+$", what)}
+    waits = set(on) | {t["id"] for t, _, _ in skipped}
+    held = [sv for sv in pin.get("saves") or [] if save_items(sv, text)]
+    go = [sv for sv in pin.get("saves") or [] if not save_items(sv, text)]
+    if (waits or held) and not go and all(t["id"] in waits for t, _ in taken):
+        why, historical = record_stop(top, ref, rel, text, set(on.values()) | {d for sv in held for d in save_items(sv, text)})
+        raise AnswerGuardStop(why, historical=historical)
+    return [t for t in threads if t["id"] not in waits], dict(pin, saves=go), held
 
 
 def _answer_reader_absent():
@@ -22685,17 +22893,21 @@ def unpublished_branch(top, branch, timeout=None, env=None, deadline=None):
     return not (upstream[0].stdout.strip() == "origin" and upstream[1].stdout.strip() == "refs/heads/" + branch)
 
 
-def landed_answer_refusal(top, branch, rel, item_ids=(), unpublished_ok=False, deadline=None):
+def landed_answer_refusal(top, branch, rel, item_ids=(), unpublished_ok=False, deadline=None, record_ok=False):
     """(reason, historical) or None. Keep answers off a spent branch, using ask's confirmed reader and configured
     main, rather than a PR state or equal document blobs as proof. The existing main intake is a refusal
-    (plumb_where writes claude/* only); retain the answer for retry instead of pushing main or recreating refs."""
+    (plumb_where writes claude/* only); retain the answer for retry instead of pushing main or recreating refs.
+    `historical`: the doc is a Record on its own branch (the last copy here once origin let it go), or on main where the
+    branch landed or is gone. Main's Record says nothing of a live branch's work. `record_ok`: the caller itself keeps answers off the
+    Record of a live or never pushed branch, and takes its comments in (record_leaves)."""
+    asked = []   # what the branch's own Record says of a question it still asks, unless the landing says more
     try:
-        return _landed_answer_refusal(top, branch, rel, unpublished_ok, deadline)
+        return _landed_answer_refusal(top, branch, rel, item_ids, unpublished_ok, deadline, record_ok, asked) or (asked or [None])[0]
     except (OSError, subprocess.SubprocessError) as e:   # a git that would not start says nothing of the branch
         return "cannot tell whether this branch has landed (%s); saved words wait for retry" % type(e).__name__, False
 
 
-def _landed_answer_refusal(top, branch, rel, unpublished_ok, deadline):
+def _landed_answer_refusal(top, branch, rel, item_ids, unpublished_ok, deadline, record_ok, asked):
     if not branch.startswith("claude/"):
         return None
     timeout = _answer_net_timeout(deadline)
@@ -22718,6 +22930,16 @@ def _landed_answer_refusal(top, branch, rel, unpublished_ok, deadline):
         branch_absent = bool(fetch(top, branch, timeout=tmo, env=net))
     except Stop as e:
         return "the branch could not be read (%s); saved words wait for retry" % e, False
+    for base in ("refs/remotes/origin/",) + (("refs/heads/",) if branch_absent else ()):
+        kind, detail = _read_git_blob(top, base + branch, rel, env=net, deadline=deadline)
+        if kind == "ok" and record_banner(detail) and (not record_ok or branch_absent and not (
+                unpublished_ok and unpublished_branch(top, branch, env=net, deadline=deadline))):
+            stop = record_stop(top, base + branch, rel, detail, item_ids)
+            if stop[1]:
+                return stop
+            asked.append(stop)
+        if kind == "unread" and not branch_absent:
+            return "%s could not be read (%s); saved words wait for retry" % (rel, detail), False
     if _answer_reader_absent():   # keel's own check alone: is the branch on origin
         if branch_absent and not (unpublished_ok and unpublished_branch(top, branch, env=net, deadline=deadline)):
             return "the branch is absent from origin; saved words wait for retry", False
@@ -22744,14 +22966,18 @@ def _landed_answer_refusal(top, branch, rel, unpublished_ok, deadline):
         return "the landing reader needs updating before it can judge this answer; saved words wait for retry", False
     except Stop as e:
         return "%s could not be read (%s); saved words wait for retry" % (main_branch, e), False
+    kind = detail = None
+    if not main_absent and (verdict == "landed" or branch_absent and not (unpublished_ok and unpublished_branch(
+            top, branch, env=net, deadline=deadline))):
+        kind, detail = _read_git_blob(top, "refs/remotes/origin/" + main_branch, rel, env=net, deadline=deadline)
+        if kind == "ok" and record_banner(detail):
+            return record_why(rel, main_branch), True
     if verdict == "unknown":
         return "cannot tell whether this branch has landed (%s); saved words wait for retry" % proof, False
     if verdict == "landed":
         prefix = "This branch has landed; "
         if main_absent:
             return prefix + "%s is absent from origin; saved words wait for retry" % main_branch, False
-        kind, detail = _read_git_blob(top, "refs/remotes/origin/" + main_branch, rel,
-                                      env=net, deadline=deadline)
         if kind == "unread":
             return prefix + "%s could not be read (%s); saved words wait for retry" % (main_branch, detail), False
         return (prefix + "the answer belongs on %s, but this intake writes claude/* branches only; %s needs a PR; saved words wait for retry"
@@ -22824,10 +23050,9 @@ def plumb_where(memo, origin_tip=False, approves=False, deadline=None, recover=F
     the commit goes onto origin's tip (`origin_only`), this host's branch left for a session to settle.
     `recover` (sheep_pull): a lost page's Saves with an origin use its tip and a push lease too, so a spent branch is
     never recreated; Helm's board drain, which reads through here as well, keeps its own road.
-    `origin_tip` (keel-approve-split S4): always read and write origin's tip (`origin_only`), needing no
-    local branch, while a local branch strictly ahead of origin still stops it.
+    `origin_tip` (keel-approve-split S4): always origin's tip, with no local branch needed; one strictly ahead still stops it.
     `approves` lets a refused branch be read for an Approve's receipt alone: `answer_refusal` still forbids
-    taking words or changing the doc, and no branch is advanced."""
+    taking words or changing the doc, and no branch is advanced. It is sheep_pull's, which keeps answers off a Record itself."""
     key = sheep_where(memo)[5] if Path(memo).expanduser().is_file() else memo
     name, branch, rel = key_parts(key)
     pin = pins().get(key) or {}
@@ -22836,7 +23061,7 @@ def plumb_where(memo, origin_tip=False, approves=False, deadline=None, recover=F
         raise Stop("%s: no checkout of %s at %s" % (key, name, top))
     if not branch.startswith("claude/"):   # main moves only through a PR; pre-push would refuse it anyway
         raise Stop("%s: --plumb writes claude/* branches only, not %s" % (key, branch))
-    refusal = landed_answer_refusal(top, branch, rel, deadline=deadline)
+    refusal = landed_answer_refusal(top, branch, rel, deadline=deadline, record_ok=approves)
     if recover and not pin.get("space") and pin.get("saves") and (pin.get("old_space") or pin.get("let_go")) and git(top, "config", "--get", "remote.origin.url", check=False).returncode == 0:
         origin_tip = True   # recovery: verify a surviving origin branch and lease its push, including deletion during the pull
         if refusal and not _is_temp_answer_why(refusal[0]):
@@ -22882,7 +23107,7 @@ def plumb_where(memo, origin_tip=False, approves=False, deadline=None, recover=F
             raise AnswerGuardStop("the branch is absent from origin; saved words wait for retry")
         o = git(top, "rev-parse", "refs/remotes/origin/" + branch).stdout.strip()
         if o != before_o:
-            recheck = landed_answer_refusal(top, branch, rel, deadline=deadline)
+            recheck = landed_answer_refusal(top, branch, rel, deadline=deadline, record_ok=approves)
             if recheck:
                 return _plumb_refused_loc(key, top, name, branch, rel, pin, recheck, approves, deadline,
                                           origin_tip=origin_tip, base=base, net=net, slug=slug)
@@ -22908,6 +23133,9 @@ def plumb_where(memo, origin_tip=False, approves=False, deadline=None, recover=F
         raise AnswerGuardStop("the doc could not be read (%s); saved words wait for retry" % text)
     if kind != "ok" or not text:
         raise Stop("%s: %s is not on %s" % (key, rel, branch))
+    if record_banner(text) and not approves:   # a commit here that origin lacks made it one
+        why, historical = record_stop(top, base, rel, text)
+        raise AnswerGuardStop(why, historical=historical)
     return {"key": key, "top": top, "branch": branch, "rel": rel, "slug": slug,
             "repo": name, "wt": wt, "base": base, "text": text, "origin_only": origin_only}
 
@@ -22997,10 +23225,11 @@ def plumb_commit(loc, new_text, what, saved_by=(), items=(), event=None):
     return sha, "pushed" if r.returncode == 0 else "not pushed: " + (r.stderr or r.stdout).strip()[:120]
 
 
-def sheep_blob(key, ref=None, gd=None):
+def sheep_blob(key, ref=None, gd=None, unasked=False):
     """Deploy pin `key`'s page from its branch as git holds it (`ref` in `gd`, default the local
     branch in the primary; the lookout passes helm's poll mirror) — the last commit on that
-    ref to the doc or its figure folder names the version, as a checkout's deploy names it."""
+    ref to the doc or its figure folder names the version, as a checkout's deploy names it. UNASKED: a page
+    redrawn though nobody asked (record_pages) is never put up as a new one where its space is gone."""
     name, branch, rel = key_parts(key)
     pin = pins_strict().get(key) or {}
     top = Path(pin_row(key, pin)["repo"])
@@ -23015,7 +23244,7 @@ def sheep_blob(key, ref=None, gd=None):
     m = GITHUB_RE.match(git(top, "config", "--get", "remote.origin.url", check=False).stdout.strip())
     return sheep(None, src={"top": top, "branch": branch, "rel": rel, "slug": m.group(1) if m else None, "key": key,
                             "repo": name, "text": text, "sha": doc_commit(gd, rel, tip), "figs": figs_in_git(gd, tip, rel),
-                            "gd": gd, "ref": ref, "tip": tip},
+                            "gd": gd, "ref": ref, "tip": tip, "unasked": unasked},
                  plain=bool(pin.get("space")))   # a page already up is redrawn though its doc asks nothing
 
 
@@ -23701,7 +23930,9 @@ def stand_status(memo, fetch_first=True, only_items=None, at_once=False):
     if fetch_first:
         fetch(top, branch)
     lines, items, _ = parse(text)
-    open_items = [it for it in items if not answered(it, lines)]
+    closed = record_closed(top, "HEAD", rel, text)   # history waits for nobody, stood once or not
+    asked = [it for it in items if it["id"] not in closed]
+    open_items = [it for it in asked if not answered(it, lines)]
     primary = Path(git(top, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()).parent
     out = {"doc": rel, "repo": str(top), "branch": branch, "items": len(items),
            "unanswered": len(open_items), "deadline": None, "verdict": None, "reason": ""}
@@ -23728,10 +23959,10 @@ def stand_status(memo, fetch_first=True, only_items=None, at_once=False):
         return out
     sha = stood_commit(top, branch, rel)
     if sha:
-        check_items = items if only_items is None else [it for it in items if it["id"] in only_items]
+        check_items = asked if only_items is None else [it for it in asked if it["id"] in only_items]
         overruled, unread = stand_answers(top, branch, rel, lines, check_items)
         held = {sid for sid, _ in unread}
-        open_items = [it for it in items if not answered(it, lines) or it["id"] in held]
+        open_items = [it for it in asked if not answered(it, lines) or it["id"] in held]
         take, left = standable([it for it in open_items if it["id"] not in held], lines)
         left += [[sid, "answered since the stand, no listed option read"] for sid, _ in unread]
         out.update(unanswered=len(open_items), standable=[it["id"] for it in take], unstandable=left)
@@ -28720,7 +28951,7 @@ def team_asks(asks, pinned, only=None, prev_open=None, judged=None):
             if tip and not text and answers_in(view[0], tip, rel) == {}:
                 items = []   # the doc is gone from its live branch (moved, deleted): no longer open, as the poll reads it
             elif text:
-                lines, its, _ = parse(text)
+                lines, its = _asking(view[0], tip, rel, text)
                 items = sorted((i["id"] for i in its if (judge(me, Path(view[0]), rel, text, i, ref=tip) if judge
                                                          else not answered(i, lines))), key=id_key)
         except Exception:  # cq: broad-except a checkout, ref or doc that will not read: its last items stand, below
@@ -28984,7 +29215,7 @@ def sub_asks(asks: dict, pinned: dict, here: str, only: object = None, judged: o
                 if answers_in(gd, tip, rel) != {}:   # there, and git did not hand it over
                     judged.discard(key)
                 continue
-            lines, its, _ = parse(text)
+            lines, its = _asking(gd, tip, rel, text)
             if rel.startswith("docs/handoff/"):
                 its, trailers = _brief_asks(gd, rel, tip, its)
                 if not trailers:
@@ -30171,7 +30402,9 @@ def approve_read(top, branch, rel, undrained, fetch_first, main_fetched, saves):
 
 
 def _doc_open_d(text):
-    """The D-items of the doc that are open. One that does not parse asks nothing: no event could answer it."""
+    """The D-items of the doc that are open. One that does not parse asks nothing: no event could answer it. Nor does a Record."""
+    if record_banner(text):
+        return set()
     try:
         lines, items, _ = parse(text)
     except Stop:
@@ -30205,7 +30438,7 @@ def approve_split(key, pin, saves, top, branch, rel, read, text, carried):
     for r in pass_rows():
         if r.get("event") == "save" and r.get("doc") in (key, pin.get("adopted_from"), "%s@%s:%s" % (key_parts(key)[0], LANDED, rel)):
             last[(r["doc"], r.get("id"))] = r
-    settled = [r for r in last.values() if r.get("action") in SETTLED]
+    settled = [r for r in last.values() if r.get("action") in SETTLED and not r.get("record")]
     held = text if read.get("why") else read.get("text") or ""
     live = [sv for sv in saves if not settled_exactly(sv, held)]   # a settled one says nothing again, nor asks a priority
     mine, theirs, landed, restated = [], [], [], []
@@ -30338,6 +30571,13 @@ def _approve_by_read(ev, sv, here, dry):
     read = ev["read"]
     if read.get("why"):
         return _approve_waits(ev, sv, read.get("wait") or "read:routed", read["why"])
+    if record_banner(read["text"] or ""):   # an Approve is told no on its page, whatever words came with it
+        if is_approve(sv):
+            return _approve_refuse_row1(ev, sv, here, dry)
+        old = save_items(sv, read["text"])
+        if old and record_stop(ev["top"], "refs/remotes/origin/" + (doc_main(ev["top"]) if read["ground"]["main"] is not None else ev["branch"]),
+                               ev["rel"], read["text"], old)[1]:
+            return _record_skipped(ev, {}, record_why(ev["rel"]), dry)
     if read["ended"] and (is_approve(sv) or not read["open"]):
         return _approve_refuse_row1(ev, sv, here, dry)
     if read["open"]:
@@ -30475,12 +30715,14 @@ def _approve_waits(ev, sv, wait, why):
 
 
 def _approve_refuse_row1(ev, sv, here, dry):
-    """Row 1: main holds the doc, or origin let its branch go. An Approve is refused on the page's receipt and leaves the pin;
+    """Row 1: main holds the doc, or origin let its branch go; or the doc is a Record. An Approve is refused on the page's
+    receipt and leaves the pin;
     other words stay on the page. Nothing is written, pushed or redrawn, and there is one card (_approve_main_card).
     The rows come before the pin lets the Save go, and the page last: a pass cut short refuses it again, never silently."""
     ground = ev["read"]["ground"]
     if is_approve(sv):
-        verdict, why = approve_verdict(sv, "", False, ground, ev["rel"], ev["branch"])
+        verdict, why = approve_verdict(sv, "", False, ground, ev["rel"], ev["branch"]) if ev["read"]["ended"] else (
+            "refused", "Not approved: this doc is a Record, kept as history.")
         if dry:
             return {"action": "would refuse", "verdict": verdict, "why": why}
         said = why if approve_alone(sv) else why + " The words saved with it were not taken in: they are in the pin's `refused_saves`."
@@ -30526,6 +30768,8 @@ def lookout_act(ev, here, runs, dry, mates=None):
         row["saved_by"] = ev["saved_by"]
     if ev["skip"]:
         return dict(row, action="skipped", why=ev["skip"])
+    if ev["kind"] == "answer" and ev.get("view") and _record_takes_none(ev["view"][0], ev["view"][1], ev["rel"], ev["items"]):
+        return dict(row, action="skipped", why="%s is a Record; its old questions are closed" % ev["rel"])
     if ev["kind"] == "save" and ev.get("save_ats"):   # settled, they are no event of an Approve page's later (approve_split)
         row["save_ats"] = ev["save_ats"]
     course_page = ev.get("rel") == COURSE_REL and re.fullmatch(COURSE_BRANCH, ev.get("branch") or "")
@@ -30535,9 +30779,10 @@ def lookout_act(ev, here, runs, dry, mates=None):
         if not ev.get("plumb") and not _save_still_pending(ev):
             return dict(row, action="skipped", why="the Save is no longer pending in the pin")
         waiting_here = wait_lock(ev["doc"]).exists() and lock_held(wait_lock(ev["doc"]))
-        refusal = landed_answer_refusal(ev["top"], ev["branch"], ev["rel"], ev["items"], unpublished_ok=waiting_here)
+        words_only = _save_asks_nothing(ev)
+        refusal = landed_answer_refusal(ev["top"], ev["branch"], ev["rel"], ev["items"], unpublished_ok=waiting_here, record_ok=words_only)
         if not refusal:
-            refusal = _main_branch_refusal(ev["top"], ev["branch"])
+            refusal = _main_branch_refusal(ev["top"], ev["branch"], ev["rel"])
         unpushed_state = _unpushed_commit_state(ev)
         if unpushed_state == "pushed":
             sha = _plumb_commit_sha(ev.get("plumb"))
@@ -30555,6 +30800,11 @@ def lookout_act(ev, here, runs, dry, mates=None):
                     page_saves_outcome(ev, "nothing new", {})
                 return dict(row, action="skipped", why="main holds the Save's words already")
             why = "%s; local unpushed commit remains: %s" % (refusal[0], plumb) if unpushed_local else refusal[0]
+            if refusal[1] and words_only:   # no old answer: words the owner wrote, which this branch can take no more
+                return _lookout_answer_retry(dict(ev, items=[]), row, "its branch has ended, and a change on main needs a PR; "
+                                             "the words saved on the page wait", dry)
+            if refusal[1]:   # history: the Save stays on the pin, and this row ends an earlier card
+                return _record_skipped(ev, row, why, dry)
             # Judged before any run or session is looked for, so lookout_card's "no live session for" is not known here.
             return _lookout_answer_retry(ev, row, why, dry, is_temp=is_temp)
         if unpushed_state == "gone" and not _save_still_pending(ev):
@@ -30750,8 +31000,11 @@ def lookout_act(ev, here, runs, dry, mates=None):
     if kind == "save" and plumbed and how == "none" and not landed and ev.get("top") and ev.get("rel") and ev.get("branch"):
         # The save_pushed bypass is strictly for hailing an already-live session: once no session holds the branch,
         # guard before wake or seed so a surviving merged branch never wakes a dead session or seeds a new run.
-        refusal = landed_answer_refusal(ev["top"], ev["branch"], ev["rel"], ev["items"]) or _main_branch_refusal(ev["top"], ev["branch"])
+        refusal = landed_answer_refusal(ev["top"], ev["branch"], ev["rel"], ev["items"], record_ok=not ev["items"]) \
+            or _main_branch_refusal(ev["top"], ev["branch"], ev["rel"])
         if refusal:
+            if refusal[1] and ev["items"]:
+                return dict(row, action="skipped", record=True, why=refusal[0])
             if _is_temp_answer_why(refusal[0]):
                 return dict(row, **lookout_card(ev, "the Save was taken in and pushed, but %s" % refusal[0], action=GATED))
             return dict(row, **lookout_card(ev, TAKEN_LEFT_ORIGIN))
@@ -30819,11 +31072,23 @@ def lookout_act(ev, here, runs, dry, mates=None):
                 row["plumb"] = next((l.strip() for l in buf.getvalue().splitlines() if l.strip().startswith("committed ")), "nothing new")
             except AnswerGuardStop as e:
                 why = "%s; local unpushed commit remains: %s" % (e, ev["plumb"]) if unpushed_local else str(e)
+                if e.historical:
+                    return _record_skipped(ev, row, why, dry)
                 return _lookout_answer_retry(ev, row, why, dry, is_temp=_is_temp_answer_why(str(e)))
             except Stop as e:
                 row["plumb"] = "refused: %s" % str(e)[:160]
             except Exception as e:  # a git or spacesheep failure: the session still hears of the Save
                 row["plumb"] = "failed: %s: %s" % (type(e).__name__, str(e)[:120])
+            pushed = row["plumb"] == "nothing new" or row["plumb"].startswith("committed ") and "not pushed" not in row["plumb"]
+            if pulled.get("record_held") and _event_saves(ev) and pushed and not unpushed_local and (not pulled.get("taken") or not (
+                    _record_takes_none(ev["top"], "refs/remotes/origin/" + ev["branch"], ev["rel"], ev["items"]))):
+                # the pull took a comment in and left this Save on the pin: no `plumb`, which says a Save is on its branch.
+                # A commit that did not push, a pull that failed and a Save taken in beside a Record's old answer are told
+                # as any are, below; beside an answer to a question still open, the event is looked at again, for its card
+                if pulled.get("taken"):
+                    page_saves_outcome(ev, row["plumb"], pulled)
+                return _record_skipped(ev, {k: v for k, v in row.items() if k != "plumb"}, "%s (the pull for the page's other words: %s)" % (
+                    record_why(ev["rel"]), row["plumb"]), dry)
             # each Save's outcome beside the watch's note of it: a pull refused whole (a worktree a session holds) or a
             # commit not pushed holds them, a Save the merge refused is refused for good (issue [page-rung-outcome])
             page_saves_outcome(ev, row["plumb"], pulled)
@@ -31478,6 +31743,41 @@ def _on_origin_main(top: Path, rel: str, fetch_first: bool = False, main_fetched
                     "refs/remotes/origin/" + LANDED, "--", rel, check=False).stdout.strip())
 
 
+RECORD_PAGES_MAX = 10   # redrawn in one pass: each is a deploy, made while the pass holds the lookout's lock
+
+
+def record_pages(pinned: dict, tops: dict, only: "set | None" = None) -> set:
+    """The keys of this host's pages of an older format whose doc is a Record at origin's tip, or main's for a landed
+    doc's key. Never a page another host or checkout drew, one that moved, or one a second pin holds too: whose it is
+    cannot be told here. The docs are read first, in one git process a repo, since most of these pages are no Record's."""
+    held, asked, out = collections.Counter(), {}, set()
+    for p in pinned.values():
+        if isinstance(p, dict) and p.get("space") and not p.get("moved_to"):
+            held[p["space"]] += 1
+    for key, pin in pinned.items():
+        if only is not None and key not in only or not isinstance(pin, dict) or pin.get("moved_to") or pin.get("fmt") == PAGE_FMT \
+                or not (pin.get("space") and pin.get("sha")) or held[pin["space"]] > 1:
+            continue
+        try:
+            name, branch, rel = key_parts(key)
+        except Stop:
+            continue
+        if tops.get(name) and Path(tops[name]).is_dir():
+            asked.setdefault(tops[name], []).append((key, branch, rel))
+    for top, docs in asked.items():
+        try:
+            texts = _blobs_at(top, ["refs/remotes/origin/%s:%s" % (branch, rel) for _, branch, rel in docs])
+        except Stop:   # git did not answer: the next pass asks again
+            continue
+        for (key, branch, rel), (_, text) in zip(docs, texts):
+            if text and record_banner(text) and pin_drawn_here(pinned[key], top, every=pinned):
+                view = origin_view(Path(top), branch, fetch_first=False)
+                if view and _record_at(view[0], view[1], rel):
+                    out.add(key)
+    turn = int(now_ts() // 60) % (len(out) or 1)   # from another page each pass: ten that never redraw hold back no other
+    return set((sorted(out) * 2)[turn:turn + min(len(out), RECORD_PAGES_MAX)])
+
+
 def lookout_redeploy(asks, pinned, dry, only=None, skip=(), main_fetched=None, asking=None):
     """This host's pages follow origin (every host's since routed comments S3): a pinned doc with open items, or one the lookout acted on
     within LOOKOUT_DAYS, whose page shows a commit origin has moved past on the doc — a run's
@@ -31485,15 +31785,19 @@ def lookout_redeploy(asks, pinned, dry, only=None, skip=(), main_fetched=None, a
     Never back: a page ahead of origin (a session's unpushed commit) is the checkout's to deploy.
     SKIP (keel-approve-split S7): docs refused under Row 1 on this pass alone (R7, never barring later passes);
     Approve pages on dropped branches, on un-adopted landed branches not in ASKING (ASKS and what the Team and the
-    subscribed pages ask, which helm's poll lacks), or not drawn/adopted on this host are skipped too."""
+    subscribed pages ask, which helm's poll lacks), or not drawn/adopted on this host are skipped too.
+    A page of an older format whose doc is a Record on its own branch is redrawn too, asked or not and at the commit it
+    shows: it still draws the old questions' boxes (record_pages)."""
     asking = asks if asking is None else asking
     since = now_ts() - LOOKOUT_DAYS * 86400
     ap = approve_pages(pinned) | {r["doc"] for r in pass_rows() if (r.get("ts") or 0) >= since
                                   and r.get("event") in (APPROVE_SAVE, "approve") and r.get("doc")}
-    keys = (set(asks) | {r["doc"] for r in pass_rows() if (r.get("ts") or 0) >= since and r.get("doc")} | ap) - set(skip)
+    tops, fetched, out = repo_tops(pinned), {} if main_fetched is None else main_fetched, []
+    records = record_pages(pinned, tops, only)
+    wanted = set(asks) | {r["doc"] for r in pass_rows() if (r.get("ts") or 0) >= since and r.get("doc")} | ap
+    keys = (wanted | records) - set(skip)
     if only is not None:
         keys &= only
-    tops, fetched, out = repo_tops(pinned), {} if main_fetched is None else main_fetched, []
     for key in sorted(keys):
         pin = pinned.get(key)
         # an adopted page has no `sha` until its new doc deploys: an Approve page is drawn then, any other as today
@@ -31503,8 +31807,9 @@ def lookout_redeploy(asks, pinned, dry, only=None, skip=(), main_fetched=None, a
         view = origin_view(tops[name], branch, fetch_first=False) if name in tops else None
         if not view:
             continue
-        doc_sha = git(view[0], "--literal-pathspecs", "log", "-1", "--format=%H", view[1], "--", rel, check=False).stdout.strip()
-        if not doc_sha or (pin.get("sha") and (doc_sha == pin["sha"] or git(view[0], "merge-base", "--is-ancestor", pin["sha"], doc_sha, check=False).returncode)):
+        doc_sha = git(view[0], "--literal-pathspecs", "log", "-1", "--format=%H", view[1], "--",
+                      *(doc_paths(rel) if key in records else (rel,)), check=False).stdout.strip()   # a figure's commit names a version too
+        if not doc_sha or (pin.get("sha") and (doc_sha == pin["sha"] and key not in records or git(view[0], "merge-base", "--is-ancestor", pin["sha"], doc_sha, check=False).returncode)):
             continue
         if key in ap and not pin_drawn_here(pin, tops[name], every=pinned):
             out.append("%s: the host holding the page's pin redeploys it" % key)
@@ -31520,7 +31825,7 @@ def lookout_redeploy(asks, pinned, dry, only=None, skip=(), main_fetched=None, a
             out.append("%s: would redeploy at %s" % (key, doc_sha[:7]))
             continue
         try:
-            u, sha, did = sheep_blob(key, view[1], gd=view[0])
+            u, sha, did = sheep_blob(key, view[1], gd=view[0], unasked=key not in wanted)
             out.append("%s: redeployed at %s" % (key, sha[:7]) if did else "%s: already at %s" % (key, sha[:7]))
         except Exception as e:
             out.append("%s: not redeployed (%s)" % (key, str(e) if isinstance(e, DeployHeld) else str(e)[:120]))
@@ -31645,7 +31950,8 @@ def lookout_pass(t0, now, stamp, dry, here, asks, blind, collected, carried, onl
         last[(r.get("doc"), r.get("id"))] = r
     # settled by its latest row: a start that came back GATED follows its `dispatching` row, and its
     # event is tried again (S11 item 2)
-    done = {k for k, r in last.items() if r.get("action") in SETTLED}
+    # a Save skipped on a Record is looked at again while the pin holds it: the doc may be asking anew by then
+    done = {k for k, r in last.items() if r.get("action") in SETTLED and not r.get("record")}
     rows, posted = [], []
 
     def finish(ev, row, logged):
@@ -33806,6 +34112,8 @@ def main(argv=None):
                                         for it in items],
                               # an unfilled scaffold parses as no item: a reader that holds open items holds on this
                               "blanks": len(blanks(text)),
+                              "record": record_banner(text),   # history: the items it held at the fork ask nobody
+                              "closed": sorted(parsed_closed(memo, text), key=id_key),
                               "steps": [{k: v for k, v in x.items() if k != "line"} for x in kd["steps"]],
                               "goals": [dict({k: v for k, v in g.items() if k != "line"}, measured=kd["measured"].get(g["id"]))
                                         for g in kd["goals"]],
@@ -33838,7 +34146,7 @@ def main(argv=None):
             out = Path(a.out) if a.out else Path.cwd() / (memo.stem + ".form.html")
             out.write_text(build(text, memo.name, figs=figs_on_disk(memo), doc=memo))
             _, items, _ = parse(text)
-            n = 0 if blanks(text) else len(items)  # page_parts draws no card while a scaffold blank is left
+            n = 0 if blanks(text) or record_banner(text) else len(items)  # page_parts draws no card for either
             print("%s: %d decision%s → %s" % (memo.name, n, "" if n == 1 else "s", out))
             rc = reader_copy(text)
             if rc and rc["errors"]:

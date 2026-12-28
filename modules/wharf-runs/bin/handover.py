@@ -429,8 +429,12 @@ def _doc_asks(k, top, fork, branch, texts, out, main=None):
         old = set()
         if before.returncode == 0:   # absent at the fork: every item is the branch's
             old = {it["id"] for it in k.parse(before.stdout.decode("utf-8"))[1]}
+        # an older keel knows none; a Record moved by this branch is read where the fork held it
+        closed = k.record_closed(top, "HEAD", name, text, base=fork) if hasattr(k, "record_closed") else set()
         there = _doc_at(k, top, main, name) if main else None
         for it in items:
+            if it["id"] in closed:   # a Record's old question, asked of nobody; a banner this branch adds closes none
+                continue
             key = "%s %s" % (name, it["id"])
             landing = it["id"] not in old and k.landing_subject(it["title"], branch, implicit=k.build_digest(text))
             # a stood or settled landing question keeps the landing road: its box is empty, so answer_lands would hold it

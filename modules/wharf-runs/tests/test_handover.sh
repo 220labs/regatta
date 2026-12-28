@@ -789,6 +789,18 @@ land = item % (1, "Land this branch")
 check(reads(main_doc(first=land, prose=edited), then=main_doc("", ""), now=main_doc(first=land)) == d2
       and h.facts(top, "claude/x/2026-12-23-sample", "s2-main", k, on_main=True)["landing"] == ["docs/main.md D1"],
       "a landing question settled on main stays on the landing road")
+# a Record's old questions (answer-to-merged-branch-redo S2) are asked of nobody, so they hold no landing: judged on the fork's copy
+banner = "> **Record.** Below is the design; an open item here is stale unless the chart says otherwise.\n\n"
+def record_open(then, now, keel=k):
+    on("s2-main", then); git("update-ref", "refs/heads/s2-branch", "s2-main"); on("s2-branch", now)
+    git("checkout", "-qB", "s2-work", "s2-branch")
+    return [h.facts(top, "claude/x/2026-12-23-sample", "s2-main", keel, on_main=flag)["open"] for flag in (False, True)]
+was, now = main_doc("", prose=banner + prose), main_doc("", prose=banner + edited)
+check(record_open(was, now) == [[], []], "a prose edit of main's Record leaves no question open")
+check(record_open(was, now + item % (3, "New")) == [["docs/main.md D3"]] * 2, "  one the branch adds to it is open")
+check(record_open(was, main_doc("", prose=edited)) == [both] * 2, "  and all are once the branch takes the banner off")
+check(record_open(main_doc("", prose=prose), now) == [both] * 2, "  a banner the branch adds itself closes nothing")
+check(record_open(was, now, Without("record_closed")) == [both] * 2, "  nor does any for a keel that knows none")
 git("checkout", "-q", branch)
 # park-prevention S5's narrow review: reply_stop reads judge()'s closing-line problem only when the lander asks
 _after = "Built.\n\n" + common.IDLE_PREFIX + "built\n\nOne more thing: I'll also update the docs."

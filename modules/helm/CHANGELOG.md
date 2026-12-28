@@ -133,6 +133,12 @@
   failed with time to spare or with the whole pass to themselves, so a lasting overrun leaves no repo
   surely this host's unread for good. The key holds the registry's own key, as two may share a last part. A reopened card's note gives the new reason.
   `tests/lander_tick_cases.py`, `tests/topic_cases.py`, `tests/test_orphans.py`.
+- answer-to-merged-branch-redo S2 (2026-12-28): a Record, as keel's `record_banner` reads one, asks nothing. The ask poll lists
+  none of its questions, a ship's relayed ask on it leaves the board and the stall alerts while the ship keeps its state
+  (`asklib.ask_on_record`, main's copy once the branch landed), the hill counts none of its open items, and a waiting answer to
+  one is kept without a card. A question the branch itself puts under the banner is still listed, `ask relay` refuses it, and a
+  branch whose Record questions the poll drops stays in `ended` (`why: record`), so its waiting run is no new stall.
+  `tests/test_landed_answers.py`.
 - idea-start S20 (2026-12-27): `backlog_board.py`'s `board_stop` takes one board answer on the backlog host and stops its
   idea by the same reading as the page, before a drain acknowledges it. It never grants and never waits for the Course
   lock (`backlog_course.locked(wait=False)`). The stop, the event's id and the refusal card are one write. An answer on a
