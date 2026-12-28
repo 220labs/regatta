@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `burst`'s spend guard can keep the live state by machine (spend-guard-s2-redo S12): `lib/burst_guard.py` turns a state kept by
+  project/zone/instance into one by the config's present names, and back on every save. A renamed VM keeps its requests,
+  drains and holds, one that takes over a name starts with none, and what belongs to a machine the config let go stays on
+  record until a person settles it. The first import takes only names the last tick billed on a verified machine. Nothing
+  calls it yet, so `burst` runs as before.
 - `account`: an Antigravity quota bucket's window is read from its `window` field, then its `name`, never its
   `description`. A weekly bucket whose text said it refills in "6 days, 5 hours" was filed as the 5-hour window, so the
   week read none and the row's week ceiling was judged at 0 %. A cached reading is replaced by the row's next probe.
