@@ -6,6 +6,13 @@
   ambiguous scaffolding or links fail lint, how visible blocks keep form comment ids, and when to switch the
   page and pin format together. This design change leaves rendering and release behaviour unchanged.
 
+- The lookout redraws a page drawn with Approve only where that is right. `lookout_redeploy` skips a doc on the pass that
+  refused its Save because main holds it or its branch is gone (`skip`, that pass alone: no 30-day bar), a branch origin
+  let go, a landed branch's page main's key has not adopted (unless its doc still asks something), and a page whose
+  landing cannot be told because main did not fetch. Neither it nor a `sheep_pull` that judged an Approve deploys a
+  page this host never drew or adopted (`pin_drawn_here`); a plain answer's pull redeploys as before. The pages a pass
+  reads, and how often, are held by `tests/approve_redeploy.py` (keel-approve-split S7).
+
 - `_memo_rows()` now walks the six legacy doc folders and each worktree with `os.scandir`, listing each checkout
   folder once and passing worktree entries to `repo_label()` only when the checkout lacks that name (leaving symlinked
   checkout entries for `exists()` to judge). The rows returned, newest-copy-wins and the `docs/record/` and

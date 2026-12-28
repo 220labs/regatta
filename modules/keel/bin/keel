@@ -18421,6 +18421,13 @@ def approve_pages(ps):
         float(p.get("approve_drawn") or 0) >= since or any(map(is_approve, p.get("saves") or [])))}
 
 
+def pin_drawn_here(pin: dict, top: object, every: object = None) -> bool:
+    """Whether this host drew or adopted PIN's page, so it may redeploy it: not read from a Routed: line, not
+    another checkout's Team pin, and holding this host's own url plus a draw or adoption mark."""
+    return bool(pin and not pin.get("from_line") and not team_pin_foreign(pin, top, pin.get("space"), every=every)
+                and pin.get("url") and (pin.get("sha") or pin.get("deployed") or pin.get("adopted_from")))
+
+
 def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, save_prepare=None, out=None,
                origin_tip=False, wake_park=True):
     """Comments and the page's Saves → the memo, through `merge`. Without --write: what would
@@ -18781,13 +18788,15 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
         else:
             print("  receipt: %s" % push_receipt(mcp, pin["space"], receipt))
         # an Approve judged on the branch's text redraws the page whatever else the pull took; one refused for main's
-        # copy, or for a branch origin let go, redraws nothing (keel-approve-split R6, R7)
+        # copy, or for a branch origin let go, redraws nothing (keel-approve-split R6, R7). A pull that judged an
+        # Approve never deploys a page this host did not draw or adopt (keel-approve-split S7).
         judged_here = any(v not in ("landed", "dropped") for _, v, _ in verdicts)
         if held_only or away:
             pass
         elif verdicts and not judged_here and not deploy_now and all(map(approve_alone, saves)):
             print("  page: left as it is")
-        elif (new_text == text or judged_here and not deploy_now) and pin.get("from_line"):   # the page is another host's pin: it redeploys (finding J)
+        elif (new_text == text or deploy_now or judged_here) and (
+                not pin_drawn_here(pin, top) if verdicts else new_text == text and pin.get("from_line")):
             print("  receipt: the host holding the page's pin redeploys it")
         elif new_text == text or deploy_now or judged_here:  # no rewrite, or session_takein's pushed commit, which no checkpoint deploys
             try:
@@ -27066,7 +27075,7 @@ def origin_heads(top):
     return {ln.split("refs/heads/", 1)[1].strip() for ln in r.stdout.splitlines() if "refs/heads/" in ln}
 
 
-def lookout_events(asks, prev, pinned, runs, mcp_box, dry, notes, only=None):
+def lookout_events(asks, prev, pinned, runs, mcp_box, dry, notes, only=None, main_fetched=None):
     """The pass's events, and the new state. mcp_box: [Mcp or None, calls], filled lazily.
     `only` (lookout-realtime S2, the one-doc pass): the doc keys read and judged, the rest untouched —
     each set below is cut to them, and the state returned holds theirs alone (lookout_merge)."""
@@ -27213,7 +27222,9 @@ def lookout_events(asks, prev, pinned, runs, mcp_box, dry, notes, only=None):
             (pinned.get(m) or {}).get("adopted_from") for m in only & approve} - {None}
         events += [dict(ev, top=tops.get(key_parts(ev["doc"])[0]), view=None) for ev in prev["pending"]
                    if ev.get("kind") == "save" and ev["doc"] in beside - set(only)]
-    main_fetched, raised, passed_on = {}, set(), {}
+    if main_fetched is None:
+        main_fetched = {}
+    raised, passed_on = set(), {}
     # page_key reads every routed doc (a page's owner is a key of the same repo and path, outside `only` by branch,
     # which the keyed scan holds too); the pages read are scoped
     # (a one-doc pass named for main's key reads the page it has not adopted under the branch's)
@@ -28125,8 +28136,8 @@ def _approve_main_card(ev, why, here, dry):
         lookout_log({"doc": main_key, "id": ev["id"], "event": ev["kind"], "items": [], "host": here,
                      "action": GATED if ev["doc"] == main_key else "card",
                      "card": card, "from_doc": ev["doc"], "saved_by": ev["saved_by"], "ts": now_ts()})
-        if ev["doc"] != main_key:
-            return {"action": "refused", "why": why}
+    if ev["doc"] != main_key:
+        return {"action": "would refuse" if dry else "refused", "why": why}
     return {"action": "card", "card": card, "why": why}
 
 
@@ -29009,27 +29020,63 @@ def lookout_standing(ev, kind, here, dry):
     return None
 
 
-def lookout_redeploy(asks, pinned, dry, only=None):
+def _on_origin_main(top: Path, rel: str, fetch_first: bool = False, main_fetched: object = None) -> object:
+    """Whether REL already sits on origin/main, reading the local mirror/tracking ref first and fetching main once per
+    repo when FETCH_FIRST and not yet fetched this pass. None where that fetch failed: it cannot be told (R5)."""
+    mv = origin_view(top, LANDED, fetch_first=False)
+    if mv and git(mv[0], "--literal-pathspecs", "ls-tree", "--name-only", mv[1], "--", rel, check=False).stdout.strip():
+        return True
+    if not fetch_first or main_fetched is None:
+        return False
+    if str(top) not in main_fetched:
+        try:
+            main_fetched[str(top)] = fetch(top, LANDED, timeout=SERVE_NET_TIMEOUT)
+        except Stop as e:
+            main_fetched[str(top)] = str(e)
+    if main_fetched[str(top)]:   # origin has no main at all: nothing lands there
+        return False if main_fetched[str(top)] == "branch %s is not on GitHub" % LANDED else None
+    return bool(git(top, "--literal-pathspecs", "ls-tree", "--name-only",
+                    "refs/remotes/origin/" + LANDED, "--", rel, check=False).stdout.strip())
+
+
+def lookout_redeploy(asks, pinned, dry, only=None, skip=(), main_fetched=None, asking=None):
     """This host's pages follow origin (every host's since routed comments S3): a pinned doc with open items, or one the lookout acted on
     within LOOKOUT_DAYS, whose page shows a commit origin has moved past on the doc — a run's
     check-in, a GitHub answer — is redeployed from origin's blob, so the page the owner reads carries it.
-    Never back: a page ahead of origin (a session's unpushed commit) is the checkout's to deploy."""
+    Never back: a page ahead of origin (a session's unpushed commit) is the checkout's to deploy.
+    SKIP (keel-approve-split S7): docs refused under Row 1 on this pass alone (R7, never barring later passes);
+    Approve pages on dropped branches, on un-adopted landed branches not in ASKING (ASKS and what the Team and the
+    subscribed pages ask, which helm's poll lacks), or not drawn/adopted on this host are skipped too."""
+    asking = asks if asking is None else asking
     since = now_ts() - LOOKOUT_DAYS * 86400
-    keys = set(asks) | {r["doc"] for r in pass_rows() if (r.get("ts") or 0) >= since and r.get("doc")} | approve_pages(pinned)
+    ap = approve_pages(pinned) | {r["doc"] for r in pass_rows() if (r.get("ts") or 0) >= since
+                                  and r.get("event") in (APPROVE_SAVE, "approve") and r.get("doc")}
+    keys = (set(asks) | {r["doc"] for r in pass_rows() if (r.get("ts") or 0) >= since and r.get("doc")} | ap) - set(skip)
     if only is not None:
         keys &= only
-    tops, out = repo_tops(pinned), []
+    tops, fetched, out = repo_tops(pinned), {} if main_fetched is None else main_fetched, []
     for key in sorted(keys):
         pin = pinned.get(key)
-        if not (pin and pin.get("space") and pin.get("sha")):
+        # an adopted page has no `sha` until its new doc deploys: an Approve page is drawn then, any other as today
+        if not (pin and pin.get("space") and (pin.get("sha") or key in ap and pin.get("adopted_from"))) or pin.get("moved_to"):
             continue
         name, branch, rel = key_parts(key)
         view = origin_view(tops[name], branch, fetch_first=False) if name in tops else None
         if not view:
             continue
-        doc_sha = git(view[0], "log", "-1", "--format=%H", view[1], "--", rel, check=False).stdout.strip()
-        if not doc_sha or doc_sha == pin["sha"] or git(view[0], "merge-base", "--is-ancestor", pin["sha"], doc_sha, check=False).returncode:
+        doc_sha = git(view[0], "--literal-pathspecs", "log", "-1", "--format=%H", view[1], "--", rel, check=False).stdout.strip()
+        if not doc_sha or (pin.get("sha") and (doc_sha == pin["sha"] or git(view[0], "merge-base", "--is-ancestor", pin["sha"], doc_sha, check=False).returncode)):
             continue
+        if key in ap and not pin_drawn_here(pin, tops[name], every=pinned):
+            out.append("%s: the host holding the page's pin redeploys it" % key)
+            continue
+        if key in ap and branch != LANDED:
+            if key not in asking and _on_origin_main(tops[name], rel):
+                continue
+            if left_origin(tops[name], branch):
+                continue
+            if key not in asking and _on_origin_main(tops[name], rel, fetch_first=not dry, main_fetched=fetched) is not False:
+                continue   # landed, or main did not read: the next pass judges it
         if dry:
             out.append("%s: would redeploy at %s" % (key, doc_sha[:7]))
             continue
@@ -29150,7 +29197,8 @@ def lookout_pass(t0, now, stamp, dry, here, asks, blind, collected, carried, onl
     if not blind:   # a doc whose repo helm's poll did not scan is no unasked one
         asks = dict(held_asks(set(asks) | set(teamed) | set(subbed), pinned, prev["open"], judged, only=only), **asks)
     seen = dict(subbed, **dict(asks, **teamed))
-    events, new_state = lookout_events(seen, prev, pinned, runs, box, dry, notes, only=only)
+    main_fetched = {}
+    events, new_state = lookout_events(seen, prev, pinned, runs, box, dry, notes, only=only, main_fetched=main_fetched)
     new_state["team"] = sorted(teamed)   # the watch's Team pages: the keys this pass drained, never a carried record
     events = list({(ev["doc"], ev["id"]): ev for ev in events}.values())   # a carried event found again is one
     last = {}
@@ -29203,8 +29251,11 @@ def lookout_pass(t0, now, stamp, dry, here, asks, blind, collected, carried, onl
         finish(ev, row, False)
     new_state["pending"] += [p for p in carried if (p.get("doc"), p.get("id")) not in
                              {(q.get("doc"), q.get("id")) for q in new_state["pending"]}]
-    # every host redeploys the pages it holds a pin for (finding J: the host holding the pin; S3: no host is special)
-    redeployed = lookout_redeploy(asks, pins(), dry, only=only)
+    # every host redeploys the pages it holds a pin for (finding J: the host holding the pin; S3: no host is special);
+    # Row 1 refusals skip redraw on their own pass alone (keel-approve-split R7, S7)
+    skip = {r["doc"] for r in rows if r.get("event") == APPROVE_SAVE
+            and (r.get("action") in ("refused", "would refuse") or r.get("action") == "card" and r.get("verdict"))}
+    redeployed = lookout_redeploy(asks, pins(), dry, only=only, skip=skip, main_fetched=main_fetched, asking=set(seen))
     # the notes (routed comments S6): T2 cards — the full pass's alone, as a note is no doc
     for l in redeployed + notes + (notes_pass(dry) if only is None else []):
         print("  " + l)
