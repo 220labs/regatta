@@ -1,4 +1,4 @@
-"""Audited workflow and setup profiles for the CI comparison (park-wakes-redo S45).
+"""Audited workflow, setup and shard profiles for the CI comparison (park-wakes-redo S45, S46).
 
 Verifies GitHub Actions `check-linux.yml` (PR `suite (<id>)`) and `check.yml` (scheduled `nightly-linux (<id>)`)
 against a frozen table of audited Git blobs by path, file mode and SHA-256: no YAML or shell interpreter, no execution
@@ -16,14 +16,21 @@ Event-bound workflow provenance and checked-out setup inputs are verified indepe
   entry must name one PR, on `base_ref`. `pr_number` is compared only there: on an empty list it stays unproved.
 - Both sides require the audited `actions/checkout@v4` revision observed in `Set up job` and pin the setup files that
   are the same for every id (`SETUP_PATHS`). A `.gitattributes` beside one of them, or a tracked name that Python would
-  import in place of a module the setup uses, is refused. The `tests/check.sh --list-shards` scripts `share.sh linux`
-  also runs are not read here: binding them is S46's.
+  import in place of a module the setup uses, is refused. `share.sh linux` also runs `--list-shards` of each module's
+  `tests/check.sh` that answers it, before any suite: those are pinned too, and one more that answers it is refused.
 - A job's labels and runner group say whether its runner is self-hosted, where both workflows export HOME, TMPDIR and
   GIT_CONFIG_GLOBAL; a pull request's seed step must agree. A pair whose two sides differ there is refused. The CPU
-  architecture and the installed tool versions are not compared here: `ci_log` reads those from the job's log.
+  architecture and the installed tool versions are read by `ci_log` from the job's log; `verify_shard` compares them.
 
-Production entry points (`verify_pr`, `verify_main`, `verify_pair`) are bound directly to immutable `PRODUCTION` and
-never allow callers or fixtures to extend production trust.
+A matrix id is comparable only where someone reviewed its shard (`ShardAudit`, S46): the exact command, the members in lane
+order, one digest over all it could read, and why each difference between the two workflows reaches none of that. The
+modules load each other by name and Python looks in the checkout's root, so that is all of `modules/` and the root's names:
+a path is left out only where the review names it as unread and says why. A changed input, or a difference with no pinned reason, is Unknown.
+Every other id is Unknown whatever its exit: `regatta` runs wharf's `quality`, which reads LINUX_TOOLS, and a command
+inside a file guard (keel's, helm's) passes empty where its guard is absent. A guard is no command an audit can hold.
+
+Production entry points (`verify_pr`, `verify_main`, `verify_pair`, `shard_at`, `verify_shard`) are bound directly to
+immutable `PRODUCTION` and never allow callers or fixtures to extend production trust.
 """
 from __future__ import annotations
 
@@ -31,13 +38,17 @@ import contextlib
 from dataclasses import dataclass
 from datetime import datetime
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import time
 from types import MappingProxyType
-from typing import Mapping
+from typing import TYPE_CHECKING, Iterable, Iterator, Mapping
+
+if TYPE_CHECKING:
+    from ci_log import SuiteResult
 
 PR_WORKFLOW, MAIN_WORKFLOW = ".github/workflows/check-linux.yml", ".github/workflows/check.yml"
 SETUP_PATHS = (
@@ -48,10 +59,25 @@ SETUP_PATHS = (
     ".github/ci/linux-tools.sh",
     ".github/ci/share.sh",
     ".github/workflows/check.yml",
+    "modules/helm/tests/check.sh",
+    "modules/keel/tests/check.sh",
+    "modules/wharf-runs/tests/check.sh",
+    "modules/wharf-runs/tests/suites",
     "modules/wharf/bin/quality",
     "modules/wharf/lib/qualitylib.py",
     "modules/wharf/settings/tools.json",
+    "modules/wharf/tests/check.sh",
 )
+# share.sh asks a module's check.sh for its shards where the script's text holds this case label.
+LISTS_SHARDS = "--list-shards)"
+CHECK_SH_RE = re.compile(r"^modules/[^/]+/tests/check\.sh$")
+CHECK_SH_WAY_RE = re.compile(r"modules/[^/]+(?:/tests(?:/check\.sh)?)?")   # such a script, or a link standing for a folder above it
+SHARD_LISTERS = tuple(p for p in SETUP_PATHS if CHECK_SH_RE.fullmatch(p))
+# The one command form an audit may hold: no guard, no operator, nothing a shell expands.
+SHARD_CMD_RE = re.compile(r"^bash modules/([a-z0-9-]+)/tests/check\.sh --shard ([a-z0-9-]+)$", re.ASCII)
+# What Actions itself sets differently for the two events (GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_JOB …): no workflow file
+# shows it, so every audit gives a reason for it.
+EVENT_VARIABLES = "event-variables"
 SETUP_DIRS = tuple(sorted({"/".join(p.split("/")[:n]) for p in SETUP_PATHS for n in range(1, p.count("/") + 1)}))
 # Where the setup's Python looks before its standard library: the checkout's root (`python3 -c`, `python3 -`) and
 # quality's own two folders. A tracked name there that is a standard module's (3.9 to 3.14), yaml's, websockets' or
@@ -184,6 +210,42 @@ class SetupAudit:
         object.__setattr__(self, "tool_pins", _freeze(self.tool_pins))
 
 
+def _any_of(paths: Iterable[str]) -> re.Pattern[str]:
+    """Matches a path one of an audit's `paths` names."""
+    rows = [re.escape(p).replace(r"\*", "[^/]+") + ("" if p.endswith("/") else r"\Z") for p in paths]
+    return re.compile("|".join(rows) or r"(?!)")
+
+
+@dataclass(frozen=True)
+class ShardAudit:
+    """One reviewed matrix id: its command, its members in lane order, all it could read of the checkout, and the reason
+    each difference between the two workflows is immaterial to that. In a path, `x/` is all of x and `*` is any one name."""
+
+    id: str
+    group: str
+    command: str
+    members: tuple[str, ...]
+    inputs: tuple[str, ...]     # what its members, their delegates and peers could read
+    unread: Mapping[str, str]   # what no road of theirs reads within `inputs`, and why: its names and modes are pinned, its text is not
+    sha256: str                 # `GitRepo.inputs_sha256` of both
+    reasons: Mapping[str, str]  # by `_differences`' words
+
+    def __post_init__(self) -> None:
+        m = SHARD_CMD_RE.fullmatch(self.command)
+        if m is None or self.id != "%s-%s" % m.groups():
+            raise ValueError("an audited command is one plain check.sh shard of its id")
+        if not self.members or len(set(self.members)) != len(self.members):
+            raise ValueError("invalid shard members")
+        scripts = ["modules/%s/tests/%s.sh" % (m.group(1), s) for s in self.members]
+        if not all(_any_of(self.inputs).match(p) and not _any_of(self.unread).match(p) for p in scripts):
+            raise ValueError("a shard audit must read each member's script")
+        if not SHA256_RE.fullmatch(self.sha256) or not all((*self.reasons.values(), *self.unread.values())):
+            raise ValueError("invalid shard digest or empty reason")
+        object.__setattr__(self, "inputs", tuple(sorted(set(self.inputs))))
+        object.__setattr__(self, "unread", _freeze(self.unread))
+        object.__setattr__(self, "reasons", _freeze(self.reasons))
+
+
 @dataclass(frozen=True)
 class SideRecord:
     """Verified workflow provenance, setup blobs and job step identity for one side."""
@@ -219,6 +281,35 @@ class PairRecord:
     checkout_diffs: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class ShardRecord:
+    """A verified pair whose two jobs ran one reviewed shard, with every difference `ci_log` and the workflows show compared
+    or explained. It says nothing of their verdicts, nor of a tool no log names: git's version on a seeded checkout, and
+    `tofu` or `apparmor_parser`, by which the node suite runs or skips cases (its `skip:` lines say so)."""
+
+    pair: PairRecord
+    pr: ShardAudit
+    main: ShardAudit
+    reasons: Mapping[str, str]   # each difference of this pair, and why it is immaterial
+
+
+def _env_diffs(pr: SideRecord, main: SideRecord) -> dict[str, tuple[str | None, str | None]]:
+    keys = sorted(set(pr.exports) | set(main.exports))
+    return {k: (pr.exports.get(k), main.exports.get(k)) for k in keys if pr.exports.get(k) != main.exports.get(k)}
+
+
+def _checkout_diffs(pr: SideRecord, main: SideRecord) -> dict[str, tuple[object, object]]:
+    fields = (("checkout-depth", "checkout_depth"), ("persist-credentials", "persist_credentials"), ("seed-or-branch", "allow_seed"))
+    both = {name: (getattr(pr.workflow, f), getattr(main.workflow, f)) for name, f in fields}
+    return {name: vals for name, vals in both.items() if vals[0] != vals[1]}
+
+
+def _differences(pr: SideRecord, main: SideRecord) -> tuple[str, ...]:
+    """Each way two sides' environments differ, as an audit's `reasons` name it: a changed value is another difference."""
+    env = ("%s: %s -> %s" % (k, *("unset" if v is None else repr(v) for v in vals)) for k, vals in _env_diffs(pr, main).items())
+    return (*env, *("%s: %r -> %r" % (k, *vals) for k, vals in _checkout_diffs(pr, main).items()), EVENT_VARIABLES)
+
+
 class GitRepo:
     """Read-only, network-disabled, replace-disabled Git object reader anchored to one local repository.
 
@@ -245,7 +336,7 @@ class GitRepo:
         self.wt, self.until = resolved, until
         self._commits: set[str] = set()
 
-    def _git(self, *args: str, none_on: int | None = None) -> bytes | None:
+    def _git(self, *args: str, none_on: int | None = None, inp: bytes = b"") -> bytes | None:
         """git's stdout; None where it exits `none_on`, a code that is an answer to this read."""
         left = GIT_TIMEOUT_S if self.until is None else min(GIT_TIMEOUT_S, self.until - time.monotonic())
         if left <= 0:
@@ -256,7 +347,7 @@ class GitRepo:
                    GIT_CEILING_DIRECTORIES=str(self.wt.parent))
         try:
             p = subprocess.run(("git", "-C", str(self.wt), "--no-replace-objects", "--literal-pathspecs", *args),
-                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               input=inp, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                timeout=left, env=env)
         except (OSError, subprocess.TimeoutExpired) as x:
             late = isinstance(x, subprocess.TimeoutExpired) and left < GIT_TIMEOUT_S
@@ -317,6 +408,58 @@ class GitRepo:
         if not out or out[0] != tip or not all(SHA40_RE.fullmatch(sha) for sha in out):
             raise Unknown("commit history did not read")
         return tuple(out)
+
+    def shard_listers(self, rev: str) -> tuple[str, ...]:
+        """Each module's check.sh at `rev` that share.sh would ask for its shards. share.sh follows a link and this reader
+        does not, so a link or a submodule on the way to one is refused."""
+        tree = self.tree(rev)
+        on_the_way = [p for p in tree if CHECK_SH_WAY_RE.fullmatch(p)]
+        if any(tree[p][0] not in VALID_MODES for p in on_the_way):
+            raise Unknown("a module's check.sh is not a regular file of its own")
+        texts = self._texts(tree, [p for p in on_the_way if CHECK_SH_RE.fullmatch(p)])
+        return tuple(sorted(p for p, text in texts if LISTS_SHARDS.encode() in text))
+
+    def tree(self, rev: str) -> dict[str, tuple[str, str]]:
+        """Every tracked path at `rev`, with its mode and object id."""
+        rows = [row for row in self._git("ls-tree", "--full-tree", "-r", "-z", self._require_commit(rev)).split(b"\x00") if row]
+        out: dict[str, tuple[str, str]] = {}
+        for row in rows:
+            meta, _tab, raw = row.partition(b"\t")
+            fields = meta.decode("ascii", "replace").split(" ")
+            if len(fields) != 3 or not raw or not SHA40_RE.fullmatch(fields[2]):
+                raise Unknown("Git tree did not read")
+            out[os.fsdecode(raw)] = (fields[0], fields[2])
+        return out
+
+    def _texts(self, tree: Mapping[str, tuple[str, str]], paths: Iterable[str]) -> Iterator[tuple[str, bytes]]:
+        """Each regular file of `paths` with its bytes, in one Git call. One the clone lacks is Unknown, never left out."""
+        paths = list(paths)
+        raw = self._git("cat-file", "--batch", inp="".join(tree[p][1] + "\n" for p in paths).encode()) if paths else b""
+        at = 0
+        for p in paths:
+            head = raw[at:at + 100].partition(b"\n")[0]
+            words = head.decode("ascii", "replace").split(" ")
+            if len(words) != 3 or words[:2] != [tree[p][1], "blob"] or not words[2].isdigit():
+                raise Unknown("local Git object missing or unreadable")
+            start = at + len(head) + 1
+            at = start + int(words[2]) + 1
+            yield p, raw[start:at - 1]
+
+    def inputs_sha256(self, rev: str, inputs: Iterable[str], unread: Iterable[str]) -> str:
+        """One digest over each path of `inputs` at `rev`: its mode and SHA-256, a link's or submodule's object id in its
+        place, and the mode alone of an `unread` one. A `.gitattributes` over an input counts as one. So do the names at the
+        checkout's root: a suite runs there, and a `python3 -` it starts imports from there first. "" where an input is gone."""
+        tree, skip = self.tree(rev), _any_of(unread)
+        found = {i: [p for p in tree if _any_of((i,)).match(p)] for i in inputs}
+        if not all(found.values()):
+            return ""   # no digest an audit can hold
+        attrs = [p for p in tree if p.endswith("/.gitattributes") and any(i.startswith(p[:-len(".gitattributes")]) for i in found)]
+        want = sorted({*attrs, *(p for ps in found.values() for p in ps)})
+        read = [p for p in want if tree[p][0] in VALID_MODES and not skip.match(p)]
+        digests = {p: hashlib.sha256(text).hexdigest() for p, text in self._texts(tree, read)}
+        root = sorted({p.split("/", 1)[0] + "/" if "/" in p else tree[p][0] + " " + p for p in tree})
+        rows = [(p, tree[p][0], "unread" if skip.match(p) else digests.get(p, tree[p][1])) for p in want]
+        return hashlib.sha256(json.dumps([root, rows]).encode("ascii")).hexdigest()
 
     def parents(self, rev: str) -> tuple[str, ...]:
         rev = self._require_commit(rev)
@@ -465,7 +608,8 @@ def _verify_job_steps(audit: WorkflowAudit, run: dict, job: object, matrix_id: s
 class ProfileTable:
     """Immutable audited table of workflow and setup profiles. Separate instances never extend PRODUCTION."""
 
-    def __init__(self, workflows: tuple[WorkflowAudit, ...], setups: tuple[SetupAudit, ...]) -> None:
+    def __init__(self, workflows: tuple[WorkflowAudit, ...], setups: tuple[SetupAudit, ...],
+                 shards: tuple[ShardAudit, ...] = ()) -> None:
         wf_map: dict[tuple[str, str, str, str], WorkflowAudit] = {}
         for wf in workflows:
             key = (wf.side, wf.workflow.path, wf.workflow.mode, wf.workflow.sha256)
@@ -479,6 +623,10 @@ class ProfileTable:
             setup_map[st.blobs] = st
         object.__setattr__(self, "_workflows", MappingProxyType(wf_map))
         object.__setattr__(self, "_setups", MappingProxyType(setup_map))
+        keys = [(a.id, a.group, a.sha256) for a in shards]
+        if len(set(keys)) != len(keys):
+            raise ValueError("two reviews of one shard hold for the same inputs and setup")
+        object.__setattr__(self, "_shards", tuple(shards))
 
     def __setattr__(self, name: str, value: object) -> None:
         raise TypeError("ProfileTable is immutable")
@@ -492,6 +640,8 @@ class ProfileTable:
             raise Unknown("checked-out setup inputs are not audited")
         if setup.group != want_group:
             raise Unknown("checked-out setup profile is incompatible with workflow")
+        if reader.shard_listers(rev) != SHARD_LISTERS:
+            raise Unknown("the modules that list their shards are not the audited ones")
         if any(".gitattributes" in reader.names(rev, d) for d in SETUP_DIRS):
             raise Unknown("checked-out setup has unaudited Git attributes")
         for d in IMPORT_DIRS:
@@ -589,20 +739,88 @@ class ProfileTable:
                 or ps.group != ms.group or ps.share_verb != ms.share_verb or ps.fetch_meter != ms.fetch_meter
                 or dict(ps.tool_pins) != dict(ms.tool_pins)):
             raise Unknown("PR and main execution contexts do not match")
-        keys = sorted(set(pr.exports) | set(main.exports))
-        diffs = {k: (pr.exports.get(k), main.exports.get(k)) for k in keys if pr.exports.get(k) != main.exports.get(k)}
-        co_diffs = tuple(name for name, differs in (
-            ("checkout-depth", pw.checkout_depth != mw.checkout_depth),
-            ("persist-credentials", pw.persist_credentials != mw.persist_credentials),
-            ("seed-or-branch", pw.allow_seed != mw.allow_seed),
-        ) if differs)
-        return PairRecord(matrix_id=matrix_id, pr=pr, main=main, env_diffs=MappingProxyType(diffs),
-                          checkout_diffs=co_diffs)
+        return PairRecord(matrix_id=matrix_id, pr=pr, main=main, env_diffs=MappingProxyType(_env_diffs(pr, main)),
+                          checkout_diffs=tuple(_checkout_diffs(pr, main)))
+
+    def shard_at(self, reader: object, rev: str, matrix_id: str) -> ShardAudit:
+        """The review that holds for `matrix_id` at `rev`: its `command` and `members` are what `ci_log.read_suite` expects."""
+        audits = [a for a in self._shards if a.id == matrix_id]
+        if not audits:
+            raise Unknown("matrix id has no reviewed shard")
+        r = _reader(reader)
+        held = [a for a in audits if r.inputs_sha256(rev, a.inputs, a.unread) == a.sha256]
+        if not held:
+            raise Unknown("shard inputs are not audited")
+        for audit in held[:-1]:   # one set of inputs may be reviewed under two setups
+            with contextlib.suppress(Unknown):
+                self._verify_setup(r, rev, audit.group)
+                return audit
+        self._verify_setup(r, rev, held[-1].group)
+        return held[-1]
+
+    def verify_shard(self, reader: object, pair: PairRecord, pr_suite: SuiteResult, main_suite: SuiteResult) -> ShardRecord:
+        """Bind a pair of this table to its reviewed shard and to what `ci_log.read_suite` read of each job, then require
+        equal tools and architecture and a pinned reason for every other difference. A suite result names its commit, id and
+        lane but no job: the caller reads each from the log of the job its side's `job_id` names."""
+        if not all(any(side.workflow is w for w in self._workflows.values()) and any(side.setup is s for s in self._setups.values())
+                   for side in (pair.pr, pair.main)):
+            raise Unknown("pair was not verified by this table")
+        r, audits = _reader(reader), []
+        for side, suite, workflow in ((pair.pr, pr_suite, "pr"), (pair.main, main_suite, "nightly")):
+            audit, got = self.shard_at(r, side.checkout_rev, pair.matrix_id), suite.setup
+            if ((got.workflow, got.suite_id, got.checkout.head_sha, got.context.runner_class)
+                    != (workflow, pair.matrix_id, side.checkout_rev, side.runner_lane)):
+                raise Unknown("suite result is not this job's")
+            if not suite.laned or suite.command != audit.command:
+                raise Unknown("suite command is not the audited one")
+            if tuple(m.name for m in suite.members) != audit.members:
+                raise Unknown("suite members are not the audited ones")
+            audits.append(audit)
+        pr_audit, main_audit = audits
+        if (pr_audit.command, pr_audit.members) != (main_audit.command, main_audit.members):
+            raise Unknown("PR and main ran different shard definitions")
+        pc, mc = pr_suite.setup.context, main_suite.setup.context
+        off = [f for f in pc._fields if getattr(pc, f) != getattr(mc, f)]
+        if off:
+            raise Unknown("PR and main tools or architecture differ (%s)" % ", ".join(off))
+        reasons = {}
+        for name in _differences(pair.pr, pair.main):
+            if name not in pr_audit.reasons or name not in main_audit.reasons:
+                raise Unknown("a difference between the workflows has no reviewed reason")
+            reasons[name] = main_audit.reasons[name]
+        return ShardRecord(pair, pr_audit, main_audit, MappingProxyType(reasons))
 
 
 # --- Audited production table (real check-linux.yml + check.yml + setup chain, audited 2026-12-26) --------------------
 _SELF_HOSTED_ROOTS = _freeze({"HOME": "runner-temp-home", "TMPDIR": "runner-temp-tmp",
                               "GIT_CONFIG_GLOBAL": "runner-temp-gitconfig", "PATH": "linux-path-file"})
+
+# The modules whose own suites neither shard runs: a module this does not name has its tests read. A digest depends on what is
+# left out, so a review keeps its list: a renewal that changes one adds `_UNREAD_2` beside it.
+_OTHER_SUITES_1 = tuple("modules/%s/tests/" % m for m in (
+    "atlas", "aurora", "comms", "discord-rig", "gmail-rig", "helloworld", "helm", "imessage-rig", "keel", "lighthouse", "outlook-rig",
+    "plumb", "sextant", "shakedown", "tailscale-rig", "telegram-rig", "wharf", "whatsapp-rig"))
+_UNREAD_1 = {
+    "modules/*/CHANGELOG.md": "prose no member names or opens",
+    "modules/wharf-runs/bin/ci_profile.py": "this table, which cannot hold its own digest: no tool loads it, test_clock copies it with bin/",
+    **dict.fromkeys(_OTHER_SUITES_1, "another module's suite: no member names one, and share.sh's own calls are pinned with the setup"),
+}
+
+
+def _wharf_runs_shard(shard: str, members: tuple[str, ...], inputs: tuple[str, ...], unread: Mapping[str, str], sha256: str) -> ShardAudit:
+    """One of wharf-runs' two reviewed shards. The reasons hold for both."""
+    return ShardAudit(
+        id="wharf-runs-" + shard, group="linux-setup-v1", command="bash modules/wharf-runs/tests/check.sh --shard " + shard,
+        members=members, inputs=inputs, unread=unread, sha256=sha256,
+        reasons={
+            "ID: unset -> 'wharf-runs-%s'" % shard: "check.yml's own step reads it to name the shard; no tool does, and test_hail sets its own before it reads one",
+            "LINUX_TOOLS: '1' -> unset": "only wharf's quality, its library and suite and the core's check.sh read it; no member runs one",
+            "checkout-depth: 0 -> 1": "git is asked the checkout only for its folders' names; every history a case reads is a scratch repository's",
+            "persist-credentials: False -> True": "they are a header for the forge's https address; no member reaches the checkout's origin",
+            "seed-or-branch: True -> False": "no case's answer comes from the checkout's HEAD or refs; a `git ls-remote <scratch>` run there only opens them",
+            EVENT_VARIABLES: "the members' tools read only token names, which neither workflow exports; wharf's quality, atlas's layer-check and shakedown's fence read others, and no member runs one",
+        })
+
 
 PRODUCTION = ProfileTable(
     workflows=(
@@ -638,17 +856,34 @@ PRODUCTION = ProfileTable(
                 BlobPin(".github/ci/linux-tools.sh", "100755", "41156058b0e7f06f4bf0babf3cbb07cdf1f54667992224a9f09655ce50120c12"),
                 BlobPin(".github/ci/share.sh", "100755", "a3374b23af00b6d79007aec57d25adaad20370c1682a59797bfcbe17014a65f4"),
                 BlobPin(".github/workflows/check.yml", "100644", "a4b0b0df635bdf3b3229d7b7ba3a9613d24857bbe2094269847821d4407f00a6"),
+                BlobPin("modules/helm/tests/check.sh", "100755", "ae75391ca731e0f07ecadf0cc2077e2a28894cee70bd2731c5a98882550c9941"),
+                BlobPin("modules/keel/tests/check.sh", "100755", "1620d520f7ca3b383a6ea786183142be2132b56268ddce3ce37be45100bad976"),
+                BlobPin("modules/wharf-runs/tests/check.sh", "100755", "3a767982708c6b0699fe44b4420a0bdb207e9b7c06fc77dd02fc8f53531bb293"),
+                BlobPin("modules/wharf-runs/tests/suites", "100644", "8d188898d6010a4c6dc8f6dceb73f2abf8ca396bb7222f714745a3b6c02a8589"),
                 BlobPin("modules/wharf/bin/quality", "100755", "f38c2084be2d1de1388a5a3879e1658372287c18dcd760403090365d4c97600c"),
                 BlobPin("modules/wharf/lib/qualitylib.py", "100644", "614d44747439f6a6e4a525722c4a4f28eea624a6b6e7a88250077d85766e9dda"),
                 BlobPin("modules/wharf/settings/tools.json", "100644", "f12712a01fa9af0caa3dd40acfacbe0db6de70f9a1a29c959d518dbe5cde518c"),
+                BlobPin("modules/wharf/tests/check.sh", "100755", "35c70ddf8154065c7247056f6c469be872158fdf03263b4f449af68faea38e0e"),
             ),
             tool_pins={"claude_cli": "2.1.302", "node_major": "22", "ruff": "0.17.3",
                        "shellcheck": "0.11.0", "websockets": "15.0.1"},
             share_verb="share.sh linux", fetch_meter=True,
         ),
     ),
+    shards=(
+        _wharf_runs_shard("jobs", ("node", "test_hail", "test_clock", "test_berth", "test_canary_probe"),
+                          ("modules/", ".claude-plugin/", ".helloworld/remote", "docs/builder-provisioning-2026-11-06/profiles/"),
+                          {**_UNREAD_1,
+                           "modules/wharf-runs/bin/main_red.py": "test_clock copies it with bin/; its loaders are autofinish-run's landing roads, "
+                                                                 "helm's board and health, and no member takes one"},
+                          "ec14dee7660be386600a22b23af0f2a3afc760979a6091c5a1daff2164ae9c89"),
+        _wharf_runs_shard("landing", ("test_autofinish_run",), ("modules/", ".claude-plugin/"), _UNREAD_1,
+                          "6a1d9010f8102f02302640684e851267e21f3219cf0a049f27dc34dc594e124c"),
+    ),
 )
 
 verify_pr = PRODUCTION.verify_pr
 verify_main = PRODUCTION.verify_main
 verify_pair = PRODUCTION.verify_pair
+shard_at = PRODUCTION.shard_at
+verify_shard = PRODUCTION.verify_shard

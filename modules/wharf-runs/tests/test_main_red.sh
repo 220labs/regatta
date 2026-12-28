@@ -498,9 +498,9 @@ for at in "$D" "$T/alone"; do
   (cd "$at" && PYTHONDONTWRITEBYTECODE=1 python3 -B test_ci_log.py)
 done
 echo "ok: the saved Actions attempts, logs and checkout/tools/suite reader replay with and without the repository around them"
-# audited workflow and setup profiles (park-wakes-redo S45): real definitions here, public fixture blobs alone
+# audited workflow, setup and shard profiles (park-wakes-redo S45, S46): real definitions here, public fixture blobs alone
 mkdir -p "$T/alone-profile/fixtures/ci-actions"
-cp "$M/bin/ci_profile.py" "$D/ci_examples.py" "$D/test_ci_profile.py" "$T/alone-profile/"
+cp "$M/bin/ci_profile.py" "$M/bin/ci_log.py" "$M/bin/check_compare.py" "$D/ci_examples.py" "$D/test_ci_profile.py" "$T/alone-profile/"
 cp -R "$D/fixtures/ci-actions/." "$T/alone-profile/fixtures/ci-actions/"
 for at in "$D" "$T/alone-profile"; do
   (cd "$at" && PYTHONDONTWRITEBYTECODE=1 python3 -B test_ci_profile.py)

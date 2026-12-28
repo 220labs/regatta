@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- park-wakes-redo S46 (2026-12-27): `bin/ci_profile.py` names the two shards a CI comparison may judge,
+  `wharf-runs-jobs` and `wharf-runs-landing`, each by a review of its own: the exact command, the members in lane order,
+  one digest over all they could read (`modules/` whole and the root's names, but for paths named as unread with a reason), and why each
+  difference between the pull request's job and the nightly's reaches none of it. `verify_shard` holds a verified pair and both suites as
+  `ci_log` read them to that review, and asks for equal tools and architecture. A changed input, a difference with no
+  pinned reason and every other id answer `Unknown`, a green one too: `regatta` reaches wharf's `quality`, which reads
+  `LINUX_TOOLS`, and a guarded keel or helm command passes empty where its guard is gone. The `tests/check.sh` scripts
+  `share.sh` asks for their shards join the pinned setup. Nothing calls it yet.
+
 - pickup-named-by-redo S3 (2026-12-27, docs/pickup-named-by-redo-2026-12-22.md): `pickup open` scans as `show` does and
   prints `⚠ named by <branch> (<file>:<line>)` beside the other machine's warnings, before the choice and before anything
   is prepared. It is a pointer only: exit codes, choices, locks and the handoff stay as they were, a failed scan or a miss

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""park-wakes-redo S45: audited workflow & setup profiles (bin/ci_profile.py).
+"""park-wakes-redo S45 and S46: audited workflow, setup and shard profiles (bin/ci_profile.py).
 
 Runs in-repo (replaying real check-linux.yml and check.yml plus mutations) and standalone with no private paths
 present (exercising the exact same ProfileTable decision on synthetic public fixture blobs).
@@ -25,12 +25,20 @@ if (HERE.parent / "bin").is_dir():
     sys.path.insert(0, str(HERE.parent / "bin"))
 sys.path.insert(0, str(HERE))
 
+import check_compare  # noqa: E402
 import ci_examples as ce  # noqa: E402
+import ci_log as cl  # noqa: E402
 import ci_profile as cp  # noqa: E402
 
 REPO = HERE.parents[2] if len(HERE.parents) >= 3 else Path("/nonexistent")
 ADDR = "ci" + chr(64) + "example.invalid"
 ACT = cp.CHECKOUT_ACTION_SHA
+
+JOBS, LANDING = "wharf-runs-jobs", "wharf-runs-landing"
+MEMBERS = {JOBS: ("node", "test_hail", "test_clock", "test_berth", "test_canary_probe"), LANDING: ("test_autofinish_run",)}
+LOGS = {JOBS: (500025, 500020), LANDING: (500026, 500021)}   # one self-hosted lane: the pull request's job, the nightly's
+SUITE = "modules/wharf-runs/tests/%s.sh"
+LISTER = ("100755", b'#!/usr/bin/env bash\ncase "$1" in --list-shards) echo fixture ;; esac\n')
 
 # Synthetic public fixture blobs (zero private text; reusable offline by S52 when private paths are absent).
 PUBLIC_BLOBS: dict[str, tuple[str, bytes]] = {
@@ -56,10 +64,28 @@ PUBLIC_BLOBS: dict[str, tuple[str, bytes]] = {
     ".github/ci/linux-ids": ("100644", b"wharf-runs-jobs\nwharf-runs-landing\n"),
     ".github/ci/linux-tools.sh": ("100755", b"#!/usr/bin/env bash\n# fixture tools\nexit 0\n"),
     ".github/ci/fetch-meter.sh": ("100755", b"#!/usr/bin/env bash\n# fixture meter\nexit 0\n"),
+    "modules/helm/tests/check.sh": LISTER,
+    "modules/keel/tests/check.sh": LISTER,
+    "modules/wharf-runs/tests/check.sh": LISTER,
+    "modules/wharf-runs/tests/suites": ("100644", b"".join(m.encode() + b"\n" for ms in MEMBERS.values() for m in ms)),
+    "modules/wharf/tests/check.sh": LISTER,
     "modules/wharf/bin/quality": ("100755", b"#!/usr/bin/env python3\n# fixture quality\n"),
     "modules/wharf/lib/qualitylib.py": ("100644", b"# fixture qualitylib\n"),
     "modules/wharf/settings/tools.json": ("100644", b'{"tools":{"ruff":{"version":"0.17.3"},"shellcheck":{"version":"0.11.0"}}}\n'),
 }
+# What the two fixture shards could read: their members, a delegate, a peer and a folder outside the modules. As in
+# production, `main_red.py` is unread by the first alone.
+OUTSIDE, TEMPLATES, PEER, DELEGATE, MAIN_RED = "docs/profiles/", "modules/wharf-runs/node/", "modules/regatta/hooks/common.py", "modules/wharf-runs/bin/hail", "modules/wharf-runs/bin/main_red.py"
+SHARD_BLOBS: dict[str, tuple[str, bytes]] = {
+    **{SUITE % m: ("100755", b"#!/usr/bin/env bash\n# fixture member\n") for ms in MEMBERS.values() for m in ms},
+    PEER: ("100644", b"# fixture core\n"), DELEGATE: ("100755", b"#!/usr/bin/env python3\n# fixture delegate\n"),
+    MAIN_RED: ("100644", b"# fixture reader\n"), TEMPLATES + "profiles/x/os": ("100644", b"fixture\n"),
+    OUTSIDE + "x/os": ("100644", b"fixture\n"), "modules/helm/CHANGELOG.md": ("100644", b"# fixture\n"),
+    "modules/helm/x/CHANGELOG.md": ("100644", b"# fixture\n"),
+}
+REASONS = {"ID: unset -> %r": "no member reads it", "LINUX_TOOLS: '1' -> unset": "only wharf's quality reads it",
+           "checkout-depth: 0 -> 1": "no member reads the checkout's history", "persist-credentials: False -> True": "no member calls the forge",
+           "seed-or-branch: True -> False": "no member reads the checkout's branch", cp.EVENT_VARIABLES: "no member reads one"}
 
 
 def _sha256(raw: bytes) -> str:
@@ -106,6 +132,33 @@ def public_fixture_table(blobs: dict[str, tuple[str, bytes]] | None = None) -> c
     return cp.ProfileTable((pr_wf, main_wf), (setup,))
 
 
+def fixture_shard(repo: str, rev: str, shard: str, **changes: object) -> cp.ShardAudit:
+    """A review of one fixture shard as it stands at `rev`: a test edits the tree, or one field, after it."""
+    inputs = ("modules/", OUTSIDE)
+    unread = {"modules/*/CHANGELOG.md": "prose", **({MAIN_RED: "no member loads it"} if shard == JOBS else {})}
+    audit = cp.ShardAudit(
+        id=shard, group="fixture-setup-v1", command="bash modules/wharf-runs/tests/check.sh --shard " + shard.rsplit("-", 1)[-1],
+        members=MEMBERS[shard], inputs=inputs, unread=unread, sha256=cp.GitRepo(repo).inputs_sha256(rev, inputs, unread),
+        reasons={(k % shard if "%" in k else k): v for k, v in REASONS.items()})
+    return replace(audit, **changes)
+
+
+def standing(table: cp.ProfileTable, repo: str | Path, rev: str) -> dict[str, cp.ShardAudit | None]:
+    """The review `table` holds each of its ids to at `rev`, None where it refuses the id: by id, since a renewed review
+    stands beside the older ones. An answer whose digest is not `rev`'s own is an error."""
+    r, out = cp.GitRepo(repo), {}
+    for matrix_id in sorted({a.id for a in table._shards}):
+        try:
+            audit = table.shard_at(repo, rev, matrix_id)
+        except cp.Unknown:
+            out[matrix_id] = None
+            continue
+        if audit not in table._shards or audit.id != matrix_id or r.inputs_sha256(rev, audit.inputs, audit.unread) != audit.sha256:
+            raise AssertionError("%s is held to a review that does not hold at %s" % (matrix_id, rev))
+        out[matrix_id] = audit
+    return out
+
+
 def _git_bytes(repo: Path, cfg: Path, *args: str, stamp: str = "2026-12-26T00:00:00Z", inp: bytes | None = None) -> bytes:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_CONFIG_GLOBAL=str(cfg), GIT_AUTHOR_DATE=stamp, GIT_COMMITTER_DATE=stamp)
@@ -139,7 +192,7 @@ def seed_repo(root: Path, blobs: dict[str, tuple[str, bytes]], *,
     repo.mkdir()
     _git(repo, cfg, "init", "-q", "-b", "main")
     _write_blobs(repo, blobs)
-    (repo / "README.md").write_text("base\n")
+    _write_blobs(repo, {"README.md": ("100644", b"base\n"), "docs/index.md": ("100644", b"base\n")})
     _git(repo, cfg, "add", "-A")
     _git(repo, cfg, "commit", "-qm", "fixture: fork", stamp="2026-12-25T12:00:00Z")
     fork = _git(repo, cfg, "rev-parse", "HEAD")
@@ -149,7 +202,7 @@ def seed_repo(root: Path, blobs: dict[str, tuple[str, bytes]], *,
         _write_blobs(repo, head_edits)
     for rel in head_deletes:
         (repo / rel).unlink()
-    (repo / "topic.txt").write_text("pr change\n")
+    _write_blobs(repo, {"docs/topic.txt": ("100644", b"pr change\n")})   # not at the root: a shard's digest holds the root's names
     _git(repo, cfg, "add", "-A")
     _git(repo, cfg, "commit", "-qm", "fixture: pr head", stamp="2026-12-26T03:40:00Z")
     head = _git(repo, cfg, "rev-parse", "HEAD")
@@ -157,7 +210,7 @@ def seed_repo(root: Path, blobs: dict[str, tuple[str, bytes]], *,
     _git(repo, cfg, "checkout", "-q", "main")
     if base_edits:
         _write_blobs(repo, base_edits)
-    (repo / "main.txt").write_text("main move\n")
+    _write_blobs(repo, {"docs/main.txt": ("100644", b"main move\n")})
     _git(repo, cfg, "add", "-A")
     _git(repo, cfg, "commit", "-qm", "fixture: main base", stamp="2026-12-26T03:30:00Z")
     base = _git(repo, cfg, "rev-parse", "HEAD")
@@ -714,6 +767,319 @@ class PublicProfileTests(unittest.TestCase):
             cp.PRODUCTION._workflows[("pr", cp.PR_WORKFLOW, "100644", "0" * 64)] = None  # type: ignore[index]
 
 
+class ShardTests(unittest.TestCase):
+    """S46: which ids have a review, what it binds, and what each difference between the two jobs needs."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.t, self.api = Path(tmp.name), ce.Provider()
+        self.blobs = {**PUBLIC_BLOBS, **SHARD_BLOBS}
+
+    def seed(self, name: str = "g", **edits: dict) -> dict[str, str]:
+        return seed_repo(self.t / name, self.blobs, **edits)
+
+    def table(self, g: dict[str, str], shard: str = JOBS, **changes: object) -> cp.ProfileTable:
+        """The fixture's table with one review of `shard`, made at the fork every later commit came from."""
+        pr_wf, main_wf, setup = _fixture_parts()
+        return cp.ProfileTable((pr_wf, main_wf), (setup,), (fixture_shard(g["repo"], g["fork"], shard, **changes),))
+
+    def jobs(self, g: dict[str, str], shard: str = JOBS) -> list[tuple[dict, dict, str]]:
+        """The saved jobs of one shard with the scratch repository's commits in place of their own, in the log too."""
+        out = []
+        for rid, jid, tip in zip((1005, 1004), LOGS[shard], (g["head"], g["base"])):
+            job = next(j for j in self.api.jobs(rid)["jobs"] if j["id"] == jid)
+            run, new = _rebind(self.api.run(rid), job, tip)
+            old = job["head_sha"]   # git prints it short too
+            log = re.sub(r"\b%s[0-9a-f]{0,33}\b" % old[:7], lambda m, old=old, tip=tip: tip[:len(m[0])] if old.startswith(m[0]) else m[0],
+                         self.api.job_log(jid))
+            out.append((run, new, log))
+        return out
+
+    def pair(self, table: cp.ProfileTable, g: dict[str, str], shard: str = JOBS) -> cp.PairRecord:
+        (pr_r, pr_j, _pl), (m_r, m_j, _ml) = self.jobs(g, shard)
+        return table.verify_pair(g["repo"], pr_r, pr_j, m_r, m_j, shard, slug="acme/widget", captured_base=g["base"],
+                                 captured_merge=g["merge"], base_tip=g["base"], pr_action_sha=ACT, main_action_sha=ACT)
+
+    def suites(self, table: cp.ProfileTable, g: dict[str, str], shard: str = JOBS) -> list[cl.SuiteResult]:
+        """Both logs read through `ci_log`, held to the command and members the review gives."""
+        audit = table.shard_at(g["repo"], g["base"], shard)
+        return [cl.read_suite(job, log, run=run, expected_sha=job["head_sha"], expected_cmd=audit.command,
+                              expected_members=audit.members) for run, job, log in self.jobs(g, shard)]
+
+    def test_both_mappings_verify_from_the_saved_logs(self) -> None:
+        g = self.seed()
+        for shard in (JOBS, LANDING):
+            table = self.table(g, shard)
+            got = table.verify_shard(g["repo"], self.pair(table, g, shard), *self.suites(table, g, shard))
+            self.assertEqual((got.pr.id, got.main.members), (shard, MEMBERS[shard]))
+            self.assertEqual(set(got.reasons), {k % shard if "%" in k else k for k in REASONS})
+            with self.assertRaises(TypeError):
+                got.reasons["ID"] = ""   # type: ignore[index]
+
+    def test_a_changed_input_member_or_folder_ends_the_review_and_an_unread_literal_does_not(self) -> None:
+        unread = {MAIN_RED: ("100644", b"# fixture reader\nWORDS = ('LINUX_TOOLS', 'ID', 'quality')\n"),
+                  "modules/helm/CHANGELOG.md": ("100644", b"# more\n"), "docs/other.md": ("100644", b"x\n")}
+        g = self.seed("unread", head_edits=unread)
+        table = self.table(g)
+        self.assertEqual(table.shard_at(g["repo"], g["head"], JOBS).id, JOBS)
+        self.assertTrue(table.verify_shard(g["repo"], self.pair(table, g), *self.suites(table, g)))
+        # The same edit does reach the shard whose member may load that file.
+        with self.assertRaisesRegex(cp.Unknown, "^shard inputs are not audited$"):
+            self.table(g, LANDING).shard_at(g["repo"], g["head"], LANDING)
+        for name, edits in (
+                ("member", {"head_edits": {SUITE % "test_clock": ("100755", b"echo $LINUX_TOOLS\n")}}),
+                ("mode", {"head_edits": {SUITE % "test_clock": ("100644", SHARD_BLOBS[SUITE % "test_clock"][1])}}),
+                ("delegate", {"head_edits": {DELEGATE: ("100755", b"import os; os.environ['ID']\n")}}),
+                ("peer", {"head_edits": {PEER: ("100644", b"# another core\n")}}),
+                ("a template", {"head_edits": {TEMPLATES + "profiles/x/os": ("100644", b"other\n")}}),
+                ("one more template", {"head_edits": {TEMPLATES + "profiles/y/os": ("100644", b"fixture\n")}}),
+                ("gone", {"head_deletes": (DELEGATE,)}),
+                ("a peer no member names", {"head_edits": {"modules/helm/tests/check.sh": LISTER, "modules/zz/lib/x.py": ("100644", b"x\n")}}),
+                ("outside", {"head_edits": {OUTSIDE + "x/os": ("100644", b"other\n")}}),
+                ("a changelog of no module's own", {"head_edits": {"modules/helm/x/CHANGELOG.md": ("100644", b"x\n")}}),
+                ("a module at the root", {"head_edits": {"core_path.py": ("100644", b"x\n")}}),
+                ("a package at the root", {"head_edits": {"asklib/__init__.py": ("100644", b"x\n")}}),
+                ("attributes over the outside", {"head_edits": {"docs/.gitattributes": ("100644", b"* text eol=crlf\n")}}),
+                ("new tool", {"head_edits": {"modules/wharf-runs/bin/node": ("100755", b"exit 0\n")}}),
+                ("mode of a name", {"head_edits": {MAIN_RED: ("100755", SHARD_BLOBS[MAIN_RED][1])}}),
+                ("new module", {"head_edits": {"modules/aaa/bin/hail": ("100755", b"exit 0\n")}}),
+                ("attributes", {"head_edits": {"modules/regatta/.gitattributes": ("100644", b"* text eol=crlf\n")}})):
+            with self.subTest(name):
+                g = self.seed(name, **edits)
+                table = self.table(g)
+                self.assertEqual(table.shard_at(g["repo"], g["base"], JOBS).id, JOBS)
+                with self.assertRaisesRegex(cp.Unknown, "^shard inputs are not audited$"):
+                    table.shard_at(g["repo"], g["head"], JOBS)
+                with self.assertRaisesRegex(cp.Unknown, "^shard inputs are not audited$"):
+                    table.verify_shard(g["repo"], self.pair(table, g), *self.suites(table, g))
+
+    def test_a_link_in_place_of_an_input_and_a_changed_lister_are_refused(self) -> None:
+        g = self.seed()
+        repo, cfg = Path(g["repo"]), Path(g["cfg"])
+        table = self.table(g)
+        _git(repo, cfg, "checkout", "-q", "--detach", g["head"])
+        (repo / DELEGATE).unlink()
+        (repo / DELEGATE).symlink_to("berth")
+        _git(repo, cfg, "commit", "-qam", "fixture: a link")
+        with self.assertRaisesRegex(cp.Unknown, "^shard inputs are not audited$"):
+            table.shard_at(g["repo"], _git(repo, cfg, "rev-parse", "HEAD"), JOBS)
+        # A whole module that is a link holds tools no row could list.
+        _git(repo, cfg, "checkout", "-q", "--detach", g["head"])
+        (repo / "modules/zz").symlink_to("wharf-runs")
+        _git(repo, cfg, "add", "-A")
+        _git(repo, cfg, "commit", "-qm", "fixture: a linked module")
+        with self.assertRaisesRegex(cp.Unknown, "^shard inputs are not audited$"):
+            table.shard_at(g["repo"], _git(repo, cfg, "rev-parse", "HEAD"), JOBS)
+        # share.sh follows a link to a script that answers --list-shards, so none may stand on the way to one.
+        for link, target in (("modules/plumb/tests/check.sh", "real.sh"), ("modules/plumb/tests", "../wharf/tests"), ("modules/plumb", "wharf")):
+            with self.subTest(link):
+                _git(repo, cfg, "checkout", "-q", "--detach", g["head"])
+                (repo / link).parent.mkdir(parents=True, exist_ok=True)
+                (repo / link).symlink_to(target)
+                _git(repo, cfg, "add", "-A")
+                _git(repo, cfg, "commit", "-qm", "fixture: a linked lister")
+                tip = _git(repo, cfg, "rev-parse", "HEAD")
+                with self.assertRaisesRegex(cp.Unknown, "not a regular file of its own"):
+                    cp.GitRepo(repo).shard_listers(tip)
+                with self.assertRaises(cp.Unknown):
+                    table.shard_at(g["repo"], tip, JOBS)
+                (repo / link).unlink()
+        # share.sh asks every module that answers --list-shards: a changed one, one more or one less is another setup.
+        more = {"modules/plumb/tests/check.sh": LISTER}
+        less = {"modules/keel/tests/check.sh": ("100755", b"exit 0\n")}
+        for name, edits, why in (("more", more, "list their shards"), ("less", less, "not audited"),
+                                 ("changed", {"modules/helm/tests/check.sh": ("100755", LISTER[1] + b"# x\n")}, "not audited")):
+            with self.subTest(name):
+                g = self.seed(name, head_edits=edits)
+                with self.assertRaises(cp.Unknown):
+                    self.table(g).shard_at(g["repo"], g["head"], JOBS)
+                with self.assertRaisesRegex(cp.Unknown, why):
+                    self.pair(self.table(g), g)
+
+    def test_the_readers_own_clone_and_config_never_shorten_an_answer(self) -> None:
+        more = {"modules/plumb/tests/check.sh": ("100755", LISTER[1] + b"# plumb\n")}
+        g = self.seed(head_edits=more)
+        repo, cfg = Path(g["repo"]), Path(g["cfg"])
+        _git(repo, cfg, "config", "color.ui", "always")   # `git grep` would colour the names it lists
+        self.assertEqual(cp.GitRepo(repo).shard_listers(g["base"]), cp.SHARD_LISTERS)
+        self.assertEqual(self.table(g).shard_at(g["repo"], g["base"], JOBS).id, JOBS)
+        self.assertEqual(set(cp.GitRepo(repo).shard_listers(g["head"])), {*cp.SHARD_LISTERS, *more})
+        # A blob this clone lacks is no answer, for the listers as for the digest.
+        oid = _git(repo, cfg, "rev-parse", g["head"] + ":modules/plumb/tests/check.sh")
+        (repo / ".git/objects" / oid[:2] / oid[2:]).unlink()
+        audit = self.table(g)._shards[0]
+        for read in (lambda r: r.shard_listers(g["head"]), lambda r: r.inputs_sha256(g["head"], audit.inputs, audit.unread)):
+            with self.assertRaisesRegex(cp.Unknown, "missing or unreadable"):
+                read(cp.GitRepo(repo))
+        # A path the tree lacks is a review of nothing: it holds nowhere, and stands in no other review's way.
+        gone = ("modules/", "docs/profile/")
+        self.assertEqual(cp.GitRepo(repo).inputs_sha256(g["base"], gone, ()), "")
+        pr_wf, main_wf, setup = _fixture_parts()
+        lost = replace(audit, inputs=gone, sha256="0" * 64)
+        for shards in ((lost, audit), (audit, lost)):
+            self.assertEqual(cp.ProfileTable((pr_wf, main_wf), (setup,), shards).shard_at(g["repo"], g["base"], JOBS), audit)
+        with self.assertRaisesRegex(cp.Unknown, "^shard inputs are not audited$"):
+            cp.ProfileTable((pr_wf, main_wf), (setup,), (lost,)).shard_at(g["repo"], g["base"], JOBS)
+        with self.assertRaisesRegex(ValueError, "two reviews of one shard"):
+            cp.ProfileTable((pr_wf, main_wf), (setup,), (replace(audit, reasons={}), audit))
+
+    def test_an_id_stands_by_any_review_that_holds_and_a_refused_setup_is_no_error(self) -> None:
+        """What the live-tree case rests on once a review is renewed: an older entry of the id says nothing against it."""
+        pr_wf, main_wf, setup = _fixture_parts()
+        g = self.seed("renewed")
+        old, new = fixture_shard(g["repo"], g["base"], JOBS, sha256="0" * 64), fixture_shard(g["repo"], g["base"], JOBS)
+        for shards, want in (((old, new), new), ((new, old), new), ((old,), None)):
+            table = cp.ProfileTable((pr_wf, main_wf), (setup,), shards)
+            self.assertEqual(standing(table, g["repo"], g["base"]), {JOBS: want})
+        for name, edit in (("lister", {"modules/atlas/tests/check.sh": LISTER}), ("attributes", {".github/.gitattributes": ("100644", b"* text\n")}), ("link", {})):
+            with self.subTest(setup=name):
+                g = self.seed(name, head_edits=edit)
+                tip = g["head"]
+                if not edit:
+                    repo, cfg = Path(g["repo"]), Path(g["cfg"])
+                    _git(repo, cfg, "checkout", "-q", "--detach", tip)
+                    (repo / ".github/ci/linux-ids").unlink()
+                    (repo / ".github/ci/linux-ids").symlink_to("share.sh")
+                    _git(repo, cfg, "add", "-A")
+                    _git(repo, cfg, "commit", "-qm", "fixture: link")
+                    tip = _git(repo, cfg, "rev-parse", "HEAD")
+                # The digest is this commit's own, so only the setup can refuse it.
+                table = cp.ProfileTable((pr_wf, main_wf), (setup,), (fixture_shard(g["repo"], tip, JOBS),))
+                self.assertEqual(standing(table, g["repo"], tip), {JOBS: None})
+
+    def test_one_set_of_inputs_may_be_reviewed_under_two_setups(self) -> None:
+        g = self.seed()
+        pr_wf, main_wf, setup = _fixture_parts()
+        old = replace(setup, id="fixture-setup-v0", group="fixture-setup-v0",
+                      blobs=tuple(replace(b, sha256="0" * 64) if b.path == ".github/ci/share.sh" else b for b in setup.blobs))
+        now = fixture_shard(g["repo"], g["fork"], JOBS)
+        before = replace(now, group=old.group)
+        for shards in ((before, now), (now, before)):
+            table = cp.ProfileTable((pr_wf, main_wf), (old, setup), shards)
+            self.assertEqual(table.shard_at(g["repo"], g["base"], JOBS).group, setup.group)
+        with self.assertRaises(cp.Unknown):
+            cp.ProfileTable((pr_wf, main_wf), (old, setup), (before,)).shard_at(g["repo"], g["base"], JOBS)
+
+    def test_two_reviews_of_one_shard_must_agree_and_each_must_explain(self) -> None:
+        g = self.seed(head_edits={PEER: ("100644", b"# another core\n")})   # so the two sides hold two reviews
+        pr_wf, main_wf, setup = _fixture_parts()
+        main_audit = fixture_shard(g["repo"], g["base"], JOBS)
+        pr_audit = replace(main_audit, sha256=cp.GitRepo(g["repo"]).inputs_sha256(g["head"], main_audit.inputs, main_audit.unread))
+        less = {k: v for k, v in main_audit.reasons.items() if k != cp.EVENT_VARIABLES}
+        for name, a, b, why in (("both", pr_audit, main_audit, ""), ("the pull request's", replace(pr_audit, reasons=less), main_audit, "no reviewed reason"),
+                                ("the nightly's", pr_audit, replace(main_audit, reasons=less), "no reviewed reason"),
+                                ("members", replace(pr_audit, members=pr_audit.members[:-1]), main_audit, "different shard definitions")):
+            with self.subTest(name):
+                table = cp.ProfileTable((pr_wf, main_wf), (setup,), (a, b))
+                pair, (pr, main) = self.pair(table, g), self.suites(table, g)
+                pr = pr._replace(members=pr.members[:len(a.members)])
+                if why:
+                    with self.assertRaisesRegex(cp.Unknown, why):
+                        table.verify_shard(g["repo"], pair, pr, main)
+                else:
+                    got = table.verify_shard(g["repo"], pair, pr, main)
+                    self.assertEqual((got.pr, got.main), (pr_audit, main_audit))
+
+    def test_selector_members_tools_architecture_and_lane_must_be_the_audited_ones(self) -> None:
+        g = self.seed()
+        table = self.table(g)
+        pair, (pr, main) = self.pair(table, g), self.suites(table, g)
+
+        def context(suite: cl.SuiteResult, **new: str) -> cl.SuiteResult:
+            return suite._replace(setup=suite.setup._replace(context=suite.setup.context._replace(**new)))
+
+        def other(suite: cl.SuiteResult, **new: object) -> cl.SuiteResult:
+            return suite._replace(setup=suite.setup._replace(**new))
+
+        guard = "{ [ ! -f modules/wharf-runs/hooks/x.py ] || %s; }" % pr.command
+        for label, a, b, why in (
+                ("selector", pr._replace(command=pr.command.replace("jobs", "landing")), main, "command is not the audited"),
+                ("guard", pr._replace(command=guard), main._replace(command=guard), "command is not the audited"),
+                ("direct", pr._replace(laned=False), main, "command is not the audited"),
+                ("member gone", pr._replace(members=pr.members[:-1]), main, "members are not the audited"),
+                ("members swapped", pr, main._replace(members=main.members[::-1]), "members are not the audited"),
+                ("node", context(pr, node="v23.0.0"), main, r"differ \(node\)$"),
+                ("quality tools", pr, context(main, ruff="0.17.4", shellcheck="0.10.0"), r"differ \(ruff, shellcheck\)$"),
+                ("architecture", context(pr, arch="x64"), main, r"differ \(arch\)$"),
+                ("lane", context(pr, runner_class="hosted"), main, "not this job's"),
+                ("swapped sides", main, pr, "not this job's"),
+                ("the other workflow", other(pr, workflow="nightly"), main, "not this job's"),
+                ("another id", other(pr, suite_id=LANDING), main, "not this job's"),
+                ("another commit", other(pr, checkout=pr.setup.checkout._replace(head_sha="f" * 40)), main, "not this job's")):
+            with self.subTest(label), self.assertRaisesRegex(cp.Unknown, why):
+                table.verify_shard(g["repo"], pair, a, b)
+        # A red shard is as comparable as a green one: the environments are judged, never the verdicts.
+        self.assertTrue(table.verify_shard(g["repo"], pair, pr._replace(rc=1), main))
+
+    def test_every_difference_needs_its_own_pinned_reason(self) -> None:
+        g = self.seed()
+        full = fixture_shard(g["repo"], g["fork"], JOBS).reasons
+        for gone in full:
+            with self.subTest(gone):
+                table = self.table(g, reasons={k: v for k, v in full.items() if k != gone})
+                with self.assertRaisesRegex(cp.Unknown, "no reviewed reason"):
+                    table.verify_shard(g["repo"], self.pair(table, g), *self.suites(table, g))
+        # A relevant variable: one more export, or another value of a known one, is a difference nobody reviewed.
+        pr_wf, main_wf, setup = _fixture_parts()
+        for exports in ({"LINUX_TOOLS": "1", "HELM_BOARD_ANY_OS": "1"}, {"LINUX_TOOLS": "2"}):
+            with self.subTest(exports=exports):
+                table = cp.ProfileTable((replace(pr_wf, exports=exports), main_wf), (setup,), (fixture_shard(g["repo"], g["fork"], JOBS),))
+                with self.assertRaisesRegex(cp.Unknown, "no reviewed reason"):
+                    table.verify_shard(g["repo"], self.pair(table, g), *self.suites(table, g))
+        # So is another value of a checkout setting that differed before, or the same two values the other way round.
+        for new_pr, new_main in (({}, {"checkout_depth": 50}), ({"checkout_depth": 7}, {}), ({"persist_credentials": True}, {"persist_credentials": False})):
+            with self.subTest(pr=new_pr, main=new_main):
+                table = cp.ProfileTable((replace(pr_wf, **new_pr), replace(main_wf, **new_main)), (setup,), (fixture_shard(g["repo"], g["fork"], JOBS),))
+                with self.assertRaisesRegex(cp.Unknown, "no reviewed reason"):
+                    table.verify_shard(g["repo"], self.pair(table, g), *self.suites(table, g))
+        # A pair another table verified is no pair of this one.
+        table = self.table(g)
+        with self.assertRaisesRegex(cp.Unknown, "not verified by this table"):
+            cp.verify_shard(g["repo"], self.pair(table, g), *self.suites(table, g))
+        # Nor is one with a side's workflow or setup from elsewhere, equal or not, and no pair can hide its differences.
+        pair, suites = self.pair(table, g), self.suites(table, g)
+        for new in ({"workflow": replace(pair.pr.workflow)}, {"setup": replace(pair.pr.setup)}):
+            with self.subTest(new), self.assertRaisesRegex(cp.Unknown, "not verified by this table"):
+                table.verify_shard(g["repo"], replace(pair, pr=replace(pair.pr, **new)), *suites)
+        table = self.table(g, reasons={cp.EVENT_VARIABLES: "x"})
+        with self.assertRaisesRegex(cp.Unknown, "no reviewed reason"):
+            table.verify_shard(g["repo"], replace(self.pair(table, g), env_diffs={}, checkout_diffs=()), *suites)
+
+    def test_an_unreviewed_or_guarded_id_is_unknown_even_at_exit_zero(self) -> None:
+        g = self.seed()
+        table = self.table(g)
+        for mid in ("regatta", "plugin", "keel-dlist", "keel-side", "helm-ask-old", "helm-ships", "wharf-tools", "wharf-runs-queue",
+                    LANDING, "", None):
+            for reads in (table, cp):   # production refuses each too, its own landing review aside: these are not its commits
+                with self.subTest(mid), self.assertRaises(cp.Unknown) as got:
+                    reads.shard_at(g["repo"], g["base"], mid)
+                if mid != LANDING or reads is table:
+                    self.assertEqual(str(got.exception), "matrix id has no reviewed shard")
+        # The saved regatta nightly: a complete record, and still no review of what it reaches.
+        run, job = self.api.run(1006), next(j for j in self.api.jobs(1006)["jobs"] if j["id"] == 500029)
+        self.assertEqual(cl.read_suite(job, self.api.job_log(500029), run=run).command, "bash modules/regatta/tests/check.sh")
+
+    def test_no_audit_can_hold_a_guard_or_shell_syntax(self) -> None:
+        g = self.seed()
+        plain = "bash modules/keel/tests/check.sh --shard dlist"
+        for command in ("{ [ ! -f modules/keel/hooks/sheep_gate.py ] || %s; }" % plain,    # keel's guard as the line has it
+                        "{ [ ! -d modules/keel ] || %s; }" % plain, plain + "; }", plain + " && true", plain + " #", plain + "\n",
+                        "bash modules/keel/tests/check.sh", "claude plugin validate --strict .", "LINUX_TOOLS=1 " + plain,
+                        "bash modules/$X/tests/check.sh --shard dlist", ""):
+            with self.subTest(command), self.assertRaisesRegex(ValueError, "one plain check.sh shard"):
+                fixture_shard(g["repo"], g["fork"], JOBS, id="keel-dlist", command=command)
+        for changes, why in (({"members": ()}, "members"), ({"members": ("node", "node")}, "members"), ({"inputs": (PEER,)}, "member's script"),
+                             ({"unread": {"modules/*/tests/": "x"}}, "member's script"), ({"unread": {MAIN_RED: ""}}, "empty reason"),
+                             ({"sha256": "0"}, "digest"), ({"reasons": {"ID": ""}}, "empty reason"), ({"id": LANDING}, "of its id")):
+            with self.subTest(changes), self.assertRaisesRegex(ValueError, why):
+                fixture_shard(g["repo"], g["fork"], JOBS, **changes)
+        # check_compare's splitter is never asked: a guard's words would come back as files.
+        table = self.table(g)
+        with patch.object(check_compare, "files_of", side_effect=AssertionError("shell syntax handed to files_of")):
+            self.assertTrue(table.verify_shard(g["repo"], self.pair(table, g), *self.suites(table, g)))
+
+
 class PrivateRealWorkflowTests(unittest.TestCase):
     """Replay both real workflow definitions and setup chain; reject every unreviewed mutation, even identical on both."""
 
@@ -832,6 +1198,36 @@ class PrivateRealWorkflowTests(unittest.TestCase):
                                  checkout_action_sha=ACT)
                 with self.assertRaisesRegex(cp.Unknown, "not audited", msg="main side, mutation %s" % label):
                     cp.verify_main(g["repo"], m_r, m_j, "wharf-runs-jobs", checkout_action_sha=ACT)
+
+    def test_the_reviewed_shards_are_the_check_lines_own(self) -> None:
+        """Each production review's command, members and Linux eligibility where `check.sh` and `linux-ids` are the pinned ones, and
+        what production answers at this commit: the review, or a refusal once anything it could read has moved."""
+        lister = subprocess.run(["bash", "modules/wharf-runs/tests/check.sh", "--list-shards"], cwd=REPO, capture_output=True,
+                                text=True, stdin=subprocess.DEVNULL, check=True).stdout
+        shards = dict(row.split("\t") for row in lister.splitlines())
+        text = (REPO / "modules/wharf-runs/tests/check.sh").read_text()
+        ids = (REPO / ".github/ci/linux-ids").read_text().split()
+        self.assertEqual({a.id for a in cp.PRODUCTION._shards}, {JOBS, LANDING})
+        self.assertEqual({a.id for a in cp.PRODUCTION._shards if MAIN_RED in a.unread}, {JOBS})
+        cfg = self.t / "cfg"
+        cfg.write_text("")
+        # The files read above are the working tree's: judge them where they are the pinned ones, committed or not.
+        here = {p: _sha256((REPO / p).read_bytes()) for p in ("modules/wharf-runs/tests/check.sh", ".github/ci/linux-ids")}
+        for matrix_id in (JOBS, LANDING):
+            reviews = [a for a in cp.PRODUCTION._shards if a.id == matrix_id]
+            groups = {a.group for a in reviews}
+            if any(s.group in groups and here.items() <= {b.path: b.sha256 for b in s.blobs}.items() for s in cp.PRODUCTION._setups.values()):
+                linux_ok = re.search(r'^LINUX_OK="([^"]*)"$', text, re.M)
+                self.assertIsNotNone(linux_ok)
+                members = tuple(shards[matrix_id.rsplit("-", 1)[-1]].split())
+                self.assertIn(members, [a.members for a in reviews])
+                self.assertLessEqual(set(members), set(linux_ok.group(1).split()))
+                self.assertIn(matrix_id, ids)
+        stale = [mid for mid, audit in standing(cp.PRODUCTION, REPO, _git(REPO, cfg, "rev-parse", "HEAD")).items() if audit is None]
+        if stale:
+            why = "%s: an input changed since its audit, so production refuses it until it is reviewed" % ", ".join(stale)
+            print("skip: " + why)
+            self.skipTest(why)
 
 
 if __name__ == "__main__":
