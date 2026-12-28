@@ -5773,7 +5773,7 @@ def _backlog_judged(rec):
         import backlog
         fence = backlog.Fence(helmlib._common())
         if rec.get("sig") and not (fence.torn or fence.blind) and rec["sig"] == backlog.pass_sig(fence):
-            return backlog.public(rec["doc"], fence)
+            return backlog.shown(rec["doc"], fence)
         return backlog.refence(rec["doc"], fence)
     except (Exception, SystemExit):
         return backlog_empty("a required backlog input is unreadable")

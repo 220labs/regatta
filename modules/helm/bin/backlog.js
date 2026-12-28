@@ -32,9 +32,9 @@
     }
     function options(i) {
       if (i.group === 'at_sea' || i.group === 'blocked' || i.kind === 'bug') return [];  // a bug is the desk's, never the Course's
-      if (i.kind === 'idea' && i.proposal) return [['Go', true]].concat(i.proposal.ways.filter(function (w) {
+      if (i.kind === 'idea' && i.proposal) return [['Go', !i.approval || i.approval === 'go']].concat(i.proposal.ways.filter(function (w) {
         return w.id !== i.proposal.pick;
-      }).map(function (w) { return [w.label]; }), [['Hold'], ['Kill']]);
+      }).map(function (w) { return [w.label, i.approval === 'way:' + w.id]; }), [['Hold'], ['Kill']]);
       return i.group === 'sailing' ? [['Sail', true], ['Hold'], ['Kill']] : i.group === 'ready' ? [['Raise'], ['Hold'], ['Kill']] : [['Approve'], ['Hold', true], ['Kill']];
     }
     function course(d) { return (d.course || {}).url || '#backlog-course'; }
@@ -47,7 +47,7 @@
       var p = i.proposal, st = i.start_state || {}, idea = i.kind === 'idea' && p ? '<div class="bl-deck">' +
         esc(p.kind) + ' · home: ' + esc(i.guarded_home ? 'guarded' : p.home || 'unassigned') + ' · pick: ' + esc(p.pick) +
         '<br>Owner steps: ' + esc((p.held || []).join(', ') || 'none') + '<br>Start: ' + esc(st.state || 'waiting') +
-        (st.when ? ' · ' + esc(st.when) : '') + ' · ' + esc(st.why || '') + '</div>' : '';
+        (st.when ? ' · ' + esc(st.when) : '') + (st.amount ? ' · ' + esc(st.amount) : '') + ' · ' + esc(st.why || '') + '</div>' : '';
       return '<details class="bl-hull" data-k="bl-' + esc(i.key) + '" data-bl-key="' + esc(i.key) + '"' + (open[i.key] ? ' open' : '') + '><summary>' +
         '<span class="bl-title">' + esc(i.rank) + ' · ' + esc(i.title) + '</span><span class="bl-source">' + esc(i.project) + ' · ' + esc(i.source) + '</span>' +
         '<span class="bl-chips"><span class="bl-chip">' + (e.decisions_before ? esc(e.decisions_before) + ' decisions first' : 'no decisions owed before start') + '</span>' +

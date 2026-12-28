@@ -101,4 +101,10 @@ const ideaHtml = view.html();
 for (const word of ['home: guarded', 'pick: build', 'publish', 'reset', 'hold $72, cap $50', 'Design it first']) {
   assert(ideaHtml.includes(word), 'idea card includes ' + word);
 }
+Object.assign(doc.items[0], {group: 'ready', approval: 'way:design',
+  start_state: {state: 'go', when: 'next pass', amount: 'hold $9', why: 'way:design stands; waits for the starter', asks: 0}});
+assert(view.html().includes('Start: go · next pass · hold $9 · way:design stands'), 'a standing choice shows its amount and time');
+assert(view.html().includes('✓ Design it first') && !view.html().includes('✓ Go'), 'the choice that stands is the one ticked');
+Object.assign(doc.items[0], {group: 'at_sea', approval: null, start_state: {state: 'started', why: 'its run is queued or at work', asks: 0}});
+assert(view.html().includes('<div class="bl-opts"></div>') && !view.html().includes('waiting for Go'), 'a running idea offers nothing to answer');
 console.log('backlog view: escaped fields, generated idea fields, four portholes, disabled answers, Course link and keys passed');

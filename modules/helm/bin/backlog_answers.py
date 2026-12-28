@@ -4,6 +4,7 @@ else the owner may have said stops the idea, on an old page too. Rows change thr
 caller holds backlog_course.locked() and saves."""
 import hashlib
 import re
+import time
 import uuid
 
 import backlog_ideas as ideas
@@ -359,8 +360,94 @@ def held_why(row, now):
     stop_ = row["stop"]
     if stop_["killed"] is not None and now < stop_["killed"] + rows.KILL:
         return "killed: 90-day cooldown"
-    return {"unanswered": "held: unanswered for seven days",
+    return {"unanswered": "held: unanswered for seven days", "kill": "kill cooldown ended; the next pass asks again",
             "ambiguous": "held: its answer was no offered word"}.get(stop_["kind"], "held on the Course doc")
+
+
+RUNNING = ("starting", "started")   # a run may be queued or at work: at sea, and never a question
+RUNS = {"starting": "its run is being queued; the queue's answer is not read yet", "started": "its run is queued or at work",
+        "landed": "its run landed", "died": "its run ended without landing", "cancelled": "its run was cancelled"}
+STOPPING = {"starting": "a stop is recorded, pending until the queue answers", "started": "a stop is recorded; the run is not undone",
+            "ended": "a stop is recorded"}
+
+
+def clock(at):
+    return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(at))
+
+
+def _said(i, row, now):
+    """(when, why, dollars) of a row whose state says more than an open question's plain lines."""
+    state, grant, due = row["state"], row.get("grant"), row["due"]
+    if state == "held":
+        stop_ = row["stop"]
+        when = "next pass" if stop_["kind"] == "kill" else "once released"
+        if stop_["killed"] is not None and now < stop_["killed"] + rows.KILL:
+            when = "not before " + clock(stop_["killed"] + rows.KILL)
+        return when, held_why(row, now), None
+    if state in rows.LIVE:
+        run = next(a for a in row["attempts"] if a["id"] == row["attempt"])
+        why = RUNS[run["outcome"] or state] + ("; " + STOPPING[state] if "stop" in row else "")
+        return clock(run["at"]), why, "$%g charged" % round(run["usd"], 2)
+    if not grant:
+        return "Go", row["why"].rstrip(".") + "; a fresh Go is needed", None
+    hold = (i.get("est") or {}).get("hold_list_usd")
+    if "reserve" in row:
+        usd = "$%g reserved" % round(row["reserve"]["usd"], 2)
+    elif grant["choice"] != "go" or i["proposal"]["pick"] != "build":
+        usd = None   # the estimate prices the whole idea built, not another way
+    else:
+        usd = "hold $%g" % hold if rows.number(hold) else "hold unread"
+    word = "its start word" if grant["by"] == "word" else grant["choice"]
+    if state == "refused":
+        return clock(due) if due is not None and now < due else "next pass", "%s; %s stands and is tried again" % (row["why"].rstrip("."), word), usd
+    if due is None and state == "waiting":
+        return "ten minutes after its start text", word + " stands; its text is not sent yet", usd
+    ahead = due is not None and now < due
+    return clock(due) if due is not None else "next pass", word + (" stands; it starts then" if ahead else " stands; waits for the starter"), usd
+
+
+def _put(i, state, when, why, group, asks=0, amount=None):
+    """The display fields of one idea, all together. ASKS, the questions it owes the owner, is the estimate's count too."""
+    i["start_state"] = {"state": state, "when": when, "why": why, "amount": amount, "asks": asks}
+    i.update(group=group, at_sea=group == "at_sea", blocked=group == "blocked", decisions=asks,
+             blocked_why=why if group == "blocked" else None, word_why=None if group == "blocked" else why, shown=True)
+    if i.get("est"):
+        i["est"] = dict(i["est"], decisions_before=asks, owner_asks=asks)
+
+
+def unread(i, why):
+    """An idea whose row cannot be read for it here: no guess at a question, nor at a start."""
+    i.update(approval=None, approval_at=None)
+    _put(i, "unread", None, why, "blocked")
+
+
+def show(i, row, now):
+    """Bring I's display fields to ROW: the Course page, the JSON and the board's cached copy all show an idea by this alone.
+    An open question keeps the plain lines ideas.start_state() gave it, and the group its other guards did. I may be an
+    earlier pass's, so whatever that one showed is replaced."""
+    was, grant, state = i.get("start_state") or {}, row.get("grant"), row["state"]
+    asks = state in ("waiting", "refused") and not grant
+    sea = i.get("at_sea") and was.get("state") not in RUNNING   # evidence of work this row does not know of
+    i.update(approval=grant["choice"] if grant else None, approval_at=grant["at"] if grant else None)
+    plain = was.get("asks", 1) == 1 and was.get("state") in ("waiting", "refused")   # I showed an open question already
+    if state == "waiting" and asks:
+        spent = row["worded"] and i.get("start")
+        kept = plain and was["state"] == "waiting" and not spent
+        stamp = None if spent else (i.get("start") or {}).get("when")   # not the last display's: an earlier show() may have replaced it
+        when, why, amount = (stamp, was.get("why") or "waiting for Go", None) if kept else (
+            stamp, "waiting for Go; its start word is spent" if spent else "waiting for Go", None)
+    else:
+        when, why, amount = _said(i, row, now)
+    if sea and state not in rows.LIVE:
+        why = "work that names it is at sea; " + (why if not asks else "no Go is asked meanwhile")
+        _put(i, state, when, why, "at_sea", amount=amount)
+        return
+    open_ = ("waiting", "go", "refused")
+    guard = i.get("blocked_why") if i.get("blocked") and state in open_ and was.get("state") in open_ else None
+    group = "at_sea" if state in RUNNING else "blocked" if guard or state in ("held", "ended") else "word" if asks else "ready"
+    _put(i, state, when, why, group, int(asks), amount)
+    if guard:   # another guard's reason, on a question or a Go that stands
+        i.update(blocked_why=guard, word_why=why)
 
 
 def reask(key, state):

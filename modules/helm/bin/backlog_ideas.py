@@ -188,16 +188,18 @@ def start_state(i, common):
                        else "waiting for starter verification and weekly room")
             except (ValueError, TypeError):
                 why = "auto-start cap or hold unread; start held"
-    i["start_state"] = {"state": "waiting", "when": start["when"] if start else None, "why": why}
+    i["start_state"] = {"state": "waiting", "when": start["when"] if start else None, "why": why, "amount": None, "asks": 1}
     i["word_why"] = why
 
 
-def lines(i):
+def lines(i, asked=False):
+    """I's generated rows on the page. ASKED: its Go is a question there, with letters to answer by."""
     p, state = i["proposal"], i.get("start_state") or {}
     ways = "; ".join(w["id"] + ": " + w["label"] + " (" + w["road"] + ")" for w in p["ways"])
     return ["  Proposal: %s; home: %s; pick: %s; ways: %s." % (
                 p["kind"], "guarded" if i.get("guarded_home") else p["home"] or "unassigned", p["pick"], ways),
             "  Owner steps: %s." % (", ".join(p["held"]) or "none"),
-            "  Start: %s; when: %s; %s." % (state.get("state", "waiting"), state.get("when") or "Go",
-                i.get("blocked_why") or state.get("why", "waiting for Go")),
+            "  Start: %s; when: %s; %s%s%s." % (state.get("state", "waiting"), state.get("when") or ("Go" if state.get("asks", 1) else "unread" if state.get("state") == "unread" else "not asked now"),
+                state["amount"] + "; " if state.get("amount") else "", i.get("blocked_why") or state.get("why", "waiting for Go"),
+                "; answer with its letter, for = recommended holds it" if asked and state.get("asks") else ""),
             "  Estimate: " + b.estimate_line(i.get("est") or {}) + " (prior)."]

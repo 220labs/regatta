@@ -409,6 +409,31 @@ def cases(course):
             self.assertEqual(self.send(row["id"], "not now"), "duplicate")
             self.assertEqual((self.idea_row(i)["seen"], self.cards()), (["board:ev"], [answers.UNPICKED]))
 
+        def test_a_board_stop_shows_on_the_page_from_the_row_alone_through_every_refresh(self):
+            i, row = self.idea_page()
+            shown = lambda text: [l for l in text.splitlines() if l.startswith("  Start: ")]
+            self.change(i, event="choose", at=self.now - 50, id="g", offer=row["id"], choice="go", by="course")
+            def refresh():   # a fresh process: the state and the branch are all it has, no receipt of the board's
+                self.state = c.load()
+                c.apply(self.doc, self.state, self.now)
+                text = c.render(self.doc, self.state, c.choose(self.doc, self.state, self.now), self.blob(), self.keel)
+                self.state["cursor"] = c.commit(self.repo, self.branch, self.git("rev-parse", "refs/heads/" + self.branch), text, "a pass")
+                c.save(self.state)
+                return text
+            page = refresh()
+            self.assertRegex(shown(page)[0], r"^  Start: go; when: next pass; hold \$\S+; go stands; waits for the starter\.$")
+            noted = page.replace(shown(page)[0], shown(page)[0] + " Not before Friday.")
+            self.state["cursor"] = c.commit(self.repo, self.branch, self.state["cursor"], noted, "Web edit")
+            c.save(self.state)
+            self.assertEqual(self.send(row["id"], "not now"), "applied")
+            for _ in range(3):
+                page = refresh()
+                self.assertEqual(shown(page), ["  Start: held; when: once released; held: its answer was no offered word."])
+                self.assertIn("- %s: %s\n" % (row["id"], answers.UNPICKED), page)
+                self.assertEqual((page.count("Not before Friday."), page.count("release: Idea"), page.count("go: Idea")), (1, 1, 0))
+            self.assertEqual(self.send(row["id"], "not now"), "duplicate", "nor does a missing receipt release it")
+            self.assertEqual(shown(refresh())[0].split(";")[0], "  Start: held")
+
         def test_a_busy_writer_is_not_waited_for(self):
             i, row = self.idea_page()
             saved = self.file()

@@ -1001,14 +1001,15 @@ EST_FIELDS = ("lines lines_from band band_lines arm cost_list cost_eff hold_list
               "wall_hours slot_hours checks ci_minutes money_usd money_items money_list_only vendor_tokens "
               "decisions_before asks_during owner_asks owner_minutes basis").split()
 ITEM_FIELDS = "key project kind title source tier after human blocked blocked_why at_sea word_why group rank shown origins approval sail_after issue_ref issue_url desk_verdict wait_why size guarded_home".split()
-VOCAB_KEYS = frozenset(("group", "kind", "lines_from", "origins", "tier", "band", "basis"))
+VOCAB_KEYS = frozenset(("group", "kind", "lines_from", "origins", "tier", "band", "basis", "state"))
 # The words those fields take; a value outside this list is scrubbed like any text.
 VOCAB = frozenset(GROUPS + ("step", "todo", "bug", "proposal", "evolve", "tidy",
                             "idea", "doc", "prior", "prior (unmeasured)",
                             "worker", "sr-worker", "principal-worker", "human"))
 # A key whose words differ takes only its own: `tier` is a step's free session name, so only the tiers pass there
 # and any other name (`docs`, `Size docs`, `bug`) is scrubbed as text; a size or measure word passes only in its key.
-VOCAB_BY_KEY = {"band": frozenset(SIZE_BANDS), "basis": frozenset(("prior", "measured", "unmeasured")),
+VOCAB_BY_KEY = {"state": frozenset(("waiting", "go", "refused", "held", "starting", "started", "ended", "unread")),   # an idea's
+                "band": frozenset(SIZE_BANDS), "basis": frozenset(("prior", "measured", "unmeasured")),
                 "tier": frozenset(("worker", "sr-worker", "principal-worker", "human")),
                 "lines_from": frozenset(("doc", "prior", "prior (unmeasured)") + tuple("Size " + x for x in SIZE_BANDS))}
 SCHEMA_KEYS = frozenset(EST_FIELDS + ITEM_FIELDS + list(GROUPS) + list(LIMITS) + list(PRIORS["accuracy"]) + """as_of mode items_real counts counts_real fenced repos items projects name share_list spent_list synthetic
@@ -1016,7 +1017,7 @@ SCHEMA_KEYS = frozenset(EST_FIELDS + ITEM_FIELDS + list(GROUPS) + list(LIMITS) +
     in_flight_list ratio infra queue_waiting queue_running backlog_queued start_floor claude codex antigravity money
     lanes lane usd_per_minute state rate_state course path url est lift
     what usd list_usd eff_usd provider from list_only sizes_n sizes_date
-    proposal proposal_binding home held ways pick id label does road owner_steps start when strength mode start_state why""".split())
+    proposal proposal_binding home held ways pick id label does road owner_steps start when strength mode start_state why amount asks""".split())
 
 
 def _public_est(est, pick):
@@ -1068,7 +1069,7 @@ def public(doc, fence):
             dst["proposal"] = pick(p, ("kind", "home", "size", "held", "pick"))
             dst["proposal"]["ways"] = [pick(w, ("id", "label", "does", "road", "owner_steps")) for w in p.get("ways", [])]
             dst["start"] = pick(src.get("start"), ("when", "strength", "mode", "road")) or None
-            dst["start_state"] = pick(src.get("start_state"), ("state", "when", "why"))
+            dst["start_state"] = pick(src.get("start_state"), ("state", "when", "why", "amount", "asks"))
     scrubbed = fence.scrub(out)
     if any(i.get("kind") == "idea" for i in out["items"]):
         import backlog_ideas
@@ -1219,6 +1220,8 @@ def build(repos=None, scope=None, course_state=None, fence=None, keep=None, fetc
     if lift != limits:   # the pass's lifted starts-pass and queue-max: choose() offers sails up to them (S6)
         doc["lift"] = {k: lift[k] for k in LIFTED}
     doc = backlog_course.apply(doc, state, now)
+    if course_state is None and backlog_course.away():
+        doc = backlog_course.refresh(doc)   # this host's rows were made just now, or are an old copy
     if keep is not None:
         keep.update(raw=dict(doc, roots={k: str(v) for k, v in sources.repos.items()}), fence=fence)
     return public(doc, fence)
@@ -1237,7 +1240,16 @@ def pass_sig(fence):
     return hashlib.sha256(json.dumps([fence.reg, sorted(helmlib.GUARDED)], sort_keys=True, default=str).encode()).hexdigest()
 
 
+def shown(doc, fence):
+    """An earlier build's public DOC as the board may show it now: each idea by its row (backlog_course.refresh), then
+    projected and scrubbed again, for a row's reason is new text here."""
+    import backlog_course
+    return public(backlog_course.refresh(doc), fence)
+
+
 def write_pass(doc, fence, now):
+    """Keep the pass's public DOC for the board. An idea's row may have moved since DOC was built."""
+    doc = shown(doc, fence)
     p = pass_path(fence.common)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(".%s.%d.tmp" % (p.name, os.getpid()))
@@ -1257,7 +1269,7 @@ def read_pass(fence, now):
     if not isinstance(rec, dict) or not isinstance(rec.get("doc"), dict) or not isinstance(rec.get("at"), (int, float)) \
             or isinstance(rec["at"], bool) or not 0 <= now - rec["at"] < PASS_MAX_AGE:
         return None
-    return public(rec["doc"], fence) if rec.get("sig") == pass_sig(fence) else refence(rec["doc"], fence)
+    return shown(rec["doc"], fence) if rec.get("sig") == pass_sig(fence) else refence(rec["doc"], fence)
 
 
 def empty(why):

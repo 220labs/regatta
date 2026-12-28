@@ -360,6 +360,23 @@ unless a release typed on the branch, or the recorded end of an earlier kill, ca
 release or not, has a new number and an empty box, so an old page's answer grants nothing. Two ideas with one location
 stop the pass.
 
+The Course page, `helm backlog --json` and the board show an idea by its row alone (`backlog_answers.show`, idea-start S4):
+its state, when, the hold a build would take or the amount reserved or charged, the reason, and how many questions it owes
+you. On the backlog host `--json` previews the rows its next pass will save.
+
+| State | Group | Questions owed |
+| --- | --- | --- |
+| `waiting` or `refused`, no choice stands | Needs your word (Blocked where another guard holds it) | 1 |
+| `waiting` for its time, `go`, `refused` and tried again | Ready | 0 |
+| `starting`, `started`, a stop on it said too, as pending while starting | At sea | 0 |
+| `held`, `ended` | Blocked | 0 |
+| `unread`: the row is on another host, does not read, or is of another note text, proposal or start word than the card | Blocked | 0 |
+
+An idea a branch or pull request already names is At sea and owes nothing, whatever its row but `ended` or `unread`.
+
+A copy the board keeps (`backlog-pass.json`, its own build's) is brought to the rows again as it is written and as it is
+read (`backlog_course.refresh`), so a pass that ends late never shows a running idea as waiting for Go.
+
 A board answer is to reach the row through `backlog_board.py`'s `board_stop` (idea-start S20; nothing calls it yet), on
 the backlog host, before the board acknowledges it. It takes one event: its id, the document it was given on
 (`repo@branch:path`), the D-number, the words, whether it was signed and when a host of ours received it. A number on

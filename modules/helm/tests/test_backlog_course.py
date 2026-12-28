@@ -306,7 +306,7 @@ class Course(unittest.TestCase):
     def test_idea_detail_suffixes_and_owner_steps_survive_rewrites(self):
         idea, _ = self.idea_page()
         for selected in ([], [(idea, "go")]):
-            for detail in c.ideas.lines(idea):
+            for detail in c.ideas.lines(idea, bool(selected)):
                 with self.subTest(selected=bool(selected), detail=detail):
                     text = c.render(self.doc, self.state, selected, keel=self.keel)
                     text = text.replace(detail, detail + " DO NOT START BEFORE FRIDAY.", 1)
@@ -491,7 +491,7 @@ class Course(unittest.TestCase):
         idea, _ = self.idea_page()
         for selected in ([(idea, "go")], []):
             page = c.render(self.doc, self.state, selected, keel=self.keel)
-            anchors = [next(l for l in page.splitlines() if " · " + idea["key"] in l), *c.ideas.lines(idea)]
+            anchors = [next(l for l in page.splitlines() if " · " + idea["key"] in l), *c.ideas.lines(idea, bool(selected))]
             for anchor in anchors:
                 with self.subTest(selected=bool(selected), anchor=anchor):
                     text = page.replace(anchor, anchor + "\n  Wait for the audit first.", 1)

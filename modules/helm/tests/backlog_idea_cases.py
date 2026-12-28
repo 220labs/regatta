@@ -506,4 +506,199 @@ console.log(JSON.stringify(d.items.filter(i => html.includes('data-bl-key="' + i
             self.assertEqual({i["key"] for i, _ in selected}, {i["key"] for i in doc["items"]})
             self.assertEqual({state["asked"][i["key"]] for i in answered}, {1000})
 
+        def card(self, start=None, **row):
+            """One idea as a pass built it, asked and on the page: (it, the state on disk, that pass's public doc)."""
+            i = self.read([dict(self.row(start=start), rel="pool/one.md", **row)]).items[0]
+            i.update(group="word", est=b.estimate(i, b.PRIORS, .02, {}))
+            ideas.start_state(i, self.c)
+            state = self.state()
+            c.constrain([i], state, 1000)
+            doc = dict(b.empty("ok"), items=[i], limits={k: str(v) for k, v in b.LIMITS.items()}, budgets={"attention": {}})
+            c.choose(doc, state, 1000)
+            self.stand(i, state, 1000, event="published", offer=state["numbers"][i["key"]]["id"])
+            c.apply(doc, state, 1000)
+            c.save(state)
+            return i, state, b.public(copy.deepcopy(doc), self.fence)
+
+        def test_a_running_card_never_waits_for_go_however_late_an_older_cache_is_written(self):
+            import helm_render
+            i, state, old = self.card()
+            self.assertEqual((old["items"][0]["group"], old["items"][0]["start_state"]["asks"]), ("word", 1))
+            stop = dict(event="stop", kind="hold")
+            run = [dict(event="start", attempt="a", usd=12.5), dict(event="admitted", attempt="a", job="j")]
+            ended = lambda how: [*run, dict(event="ended", attempt="a", outcome=how)]
+            seen = [("go", "ready", "waits for the starter", []), ("starting", "at_sea", "being queued", run[:1]),
+                    ("starting", "at_sea", "a stop is recorded, pending", run[:1] + [stop]), ("started", "at_sea", "queued or at work", run),
+                    ("started", "at_sea", "the run is not undone", run + [stop]), ("ended", "blocked", "landed", ended("landed")),
+                    ("ended", "blocked", "without landing", ended("died")), ("ended", "blocked", "cancelled", ended("cancelled")),
+                    ("refused", "ready", "no room; go stands and is tried again", [dict(event="fail", why="no room", keep=True)]),
+                    ("held", "blocked", "held on the Course doc", [stop]), ("held", "blocked", "90-day cooldown", [dict(stop, kind="kill")])]
+            for name, group, why, events in seen:
+                with self.subTest(state=name, why=why), patch.object(c.time, "time", return_value=2001):
+                    now = copy.deepcopy(state)
+                    self.go(i, now, 1001)
+                    for n, event in enumerate(events):
+                        self.stand(i, now, 1010 + n, **event)
+                    c.save(now)
+                    b.write_pass(old, self.fence, 2000)   # a pass built before the row moved ends after it
+                    written = json.loads(b.pass_path(self.c).read_text())["doc"]
+                    b.pass_path(self.c).write_text(json.dumps({"at": 2000, "sig": b.pass_sig(self.fence), "doc": old}))
+                    child = helm_render._backlog_judged({"at": 2000, "sig": b.pass_sig(self.fence), "doc": copy.deepcopy(old)})
+                    for road, doc in (("written", written), ("read", b.read_pass(self.fence, 2001)), ("child", child)):
+                        card = doc["items"][0]
+                        self.assertEqual((card["start_state"]["state"], card["group"], doc["counts"][group]), (name, group, 1), road)
+                        self.assertIn(why, card["start_state"]["why"])
+                        self.assertEqual((card["start_state"]["asks"], card["est"]["owner_asks"], card["est"]["decisions_before"]), (0, 0, 0))
+                        self.assertNotIn("waiting for Go", json.dumps(doc) + "".join(ideas.lines(card)))
+                    if name in ("starting", "started", "ended"):
+                        self.assertEqual(card["start_state"]["amount"], "$12.5 charged")
+                    page = dict(old, items=[dict(copy.deepcopy(i))])   # the Course page reads the same row
+                    selected = c.choose(c.apply(page, now, 2000), now, 2000)
+                    self.assertEqual(ideas.lines(page["items"][0])[2], ideas.lines(card)[2])
+                    self.assertEqual([a for _, a in selected], {"ready": ["go"]}.get(group, ["release"] if "doc" in why else []))
+            c.save(state)
+            self.assertEqual(b.read_pass(self.fence, 2001)["items"], old["items"], "a row that stood still changes nothing")
+
+        def test_a_card_whose_row_does_not_answer_is_unread_and_asks_nothing(self):
+            i, state, old = self.card()
+            moved = copy.deepcopy(state)
+            rows.transition(moved, i["identity"], dict(event="propose", at=1002, revision=dict(moved["ideas"][i["identity"]]["revision"], binding="a" * 64)))
+            edited = copy.deepcopy(state)
+            rows.transition(edited, i["identity"], dict(event="propose", at=1002, revision=dict(edited["ideas"][i["identity"]]["revision"], key="note-ffffffffffff")))
+            def read(why):
+                card = b.shown(copy.deepcopy(old), self.fence)["items"][0]
+                self.assertEqual((card["start_state"]["state"], card["group"], card["est"]["owner_asks"], card["blocked_why"]), ("unread", "blocked", 0, why))
+                self.assertIn("  Start: unread; when: unread; %s." % why, ideas.lines(card))
+            unmade = copy.deepcopy(state)
+            unmade["ideas"].clear()   # captured since the last saved pass
+            for changed in (moved, edited, unmade):
+                c.save(changed)
+                read(c.MOVED)
+            for event in (None, dict(event="defer", due=1010 + 9 * c.DAY), dict(event="fail", why="no room", keep=True)):
+                answered = copy.deepcopy(moved)   # a Go on the new proposal is none on this card's
+                self.go(i, answered, 1003)
+                if event:
+                    self.stand(i, answered, 1010, **event)
+                c.save(answered)
+                read(c.MOVED)
+            c.save(state)
+            for verdict in ("skip", "closed", "refuse"):
+                with patch.object(self.c, "weekly_host", return_value=(verdict, "not here", []), create=True):
+                    read(c.AWAY)
+            c.state_path().write_text("{")
+            read("the Course state does not read here")
+
+        def test_a_nine_day_wait_asks_nothing_and_seven_days_run_again_only_from_a_reoffer(self):
+            i, state, _ = self.card()
+            doc = dict(b.empty("ok"), items=[i], limits={**b.LIMITS, "decisions-week": 0}, budgets={"attention": {}})
+            first, due = state["numbers"][i["key"]]["id"], 1002 + 9 * c.DAY
+            self.go(i, state, 1001)
+            self.stand(i, state, 1002, event="defer", due=due)
+            for at in (1003, 1000 + 8 * c.DAY, due - 1):
+                c.constrain([i], state, at)
+                self.assertEqual([a for _, a in c.choose(c.apply(doc, state, at), state, at)], ["go"], "it stays on the page, over no allowance")
+                self.assertEqual((i["start_state"]["state"], i["start_state"]["when"], i["start_state"]["asks"]), ("waiting", answers.clock(due), 0))
+                self.assertIn("0 questions for you", ideas.lines(i)[3])
+                self.assertIn("; hold $%g; go stands; it starts then." % i["est"]["hold_list_usd"], ideas.lines(i)[2])
+            self.assertEqual((state["asked"], state["numbers"][i["key"]]["id"]), ({i["key"]: 1000}, first))
+            self.stand(i, state, due, event="fail", why="its text failed")
+            doc["limits"]["decisions-week"] = 1
+            c.constrain([i], state, due + 1)
+            c.choose(c.apply(doc, state, due + 1), state, due + 1)
+            offer = state["numbers"][i["key"]]["id"]
+            self.assertNotEqual(offer, first)
+            self.assertEqual((i["start_state"]["state"], i["start_state"]["asks"], i["group"]), ("refused", 1, "word"))
+            self.assertIn("its text failed; a fresh Go is needed", ideas.lines(i)[2])
+            c.constrain([i], state, due + 8 * c.DAY)
+            self.assertEqual(i["start_state"]["state"], "refused", "unpublished, its seven days have not begun")
+            self.stand(i, state, due + 8 * c.DAY, event="published", offer=offer)
+            c.constrain([i], state, due + 15 * c.DAY - 1)
+            self.assertEqual(i["start_state"]["state"], "refused")
+            c.constrain([i], state, due + 15 * c.DAY)
+            self.assertEqual((i["start_state"]["state"], i["blocked_why"]), ("held", "held: unanswered for seven days"))
+
+        def test_a_card_of_another_start_word_is_unread_and_an_unread_one_stays_so_until_a_build(self):
+            i, state, old = self.card(start=dict(when="reset", strength="clause", mode="typed", road="board"))
+            for start in (None, dict(when="now", strength="clause", mode="typed", road="board")):
+                moved = copy.deepcopy(state)
+                rows.transition(moved, i["identity"], dict(event="propose", at=1002, revision=dict(moved["ideas"][i["identity"]]["revision"], start=start)))
+                for go in (False, True):
+                    if go:
+                        self.go(i, moved, 1003)
+                    c.save(moved)
+                    self.assertEqual(b.shown(old, self.fence)["items"][0]["start_state"]["state"], "unread")
+            c.save(state)
+            self.assertEqual(b.shown(old, self.fence)["items"], old["items"])
+            for change in (dict(at_sea=True, group="at_sea"), dict(blocked=True, group="blocked", blocked_why="its CI lane is unread")):
+                doc = copy.deepcopy(old)
+                doc["items"][0].update(change)
+                with patch.object(self.c, "weekly_host", return_value=("closed", "not told", []), create=True):
+                    b.write_pass(doc, self.fence, 2000)
+                card = b.read_pass(self.fence, 2001)["items"][0]   # the row reads again; what held the card is gone
+                self.assertEqual((card["start_state"]["state"], card["group"], card["est"]["owner_asks"]), ("unread", "blocked", 0))
+
+        def test_a_build_on_another_host_shows_no_row_of_its_own(self):
+            i, state, _ = self.card()
+            i.update(group="word", blocked=False)
+            def collect(r):
+                r.selected, r.ideas_whole = ["demo"], True
+                return [copy.deepcopy(i)]
+            keep = {}
+            with patch.object(s.Sources, "collect", collect):
+                for verdict, seen in (("skip", "unread"), ("run", "held")):   # asked in 1970, unanswered since
+                    with patch.object(self.c, "weekly_host", return_value=(verdict, "", []), create=True):
+                        doc = b.build(None, None, keep=keep)
+                    for card in (doc["items"][0], keep["raw"]["items"][0]):
+                        self.assertEqual((card["start_state"]["state"], card["start_state"]["asks"]), (seen, 0))
+                    self.assertEqual(doc["items"][0]["blocked_why"], c.AWAY if seen == "unread" else "held: unanswered for seven days")
+
+        def test_the_letter_is_named_only_where_the_page_offers_one_and_a_hold_only_for_the_build(self):
+            i, state, _ = self.card()
+            doc = dict(b.empty("ok"), items=[i], limits=b.LIMITS, budgets={"attention": {}})
+            hint = "answer with its letter, for = recommended holds it"
+            for selected, count in ([(i, "go")], 1), ([], 0):
+                page = c.render(doc, copy.deepcopy(state), selected, keel=self.keel)
+                self.assertEqual((page.count(hint), page.count("➤ Answer:")), (count, count))
+                self.assertIn(hint if count else "waiting for Go.", c.scrub_page(page, self.fence, self.keel, doc, state))
+            for choice, amount in (("go", "hold $%g" % i["est"]["hold_list_usd"]), ("way:design", None)):
+                now = copy.deepcopy(state)
+                self.stand(i, now, 1001, event="choose", id="g", offer=now["numbers"][i["key"]]["id"], choice=choice, by="course")
+                answers.show(i, answers.row_of(now, i["key"])[1], 1002)
+                self.assertEqual((i["start_state"]["state"], i["start_state"]["amount"]), ("go", amount))
+
+        def test_an_unanswered_card_at_sea_keeps_its_time_however_often_it_is_shown(self):
+            i, state, _ = self.card(start=dict(when="reset", strength="clause", mode="typed", road="board"))
+            i.update(at_sea=True, group="at_sea")
+            for _ in range(3):
+                answers.show(i, answers.row_of(state, i["key"])[1], 1001)
+                self.assertEqual((i["group"], i["start_state"]["when"], i["start_state"]["asks"]), ("at_sea", "reset", 0))
+            i["start"] = None
+            answers.show(i, answers.row_of(state, i["key"])[1], 1001)
+            self.assertIn("when: not asked now; work that names it is at sea; no Go is asked meanwhile", ideas.lines(i)[2])
+
+        def test_a_guarded_card_keeps_its_guard_and_a_reason_leaves_scrubbed(self):
+            self.reg["repos"]["sealed-repo"] = {}
+            self.reg["scopes"] = {"started": dict(repos=["sealed-repo"], confidential=True)}
+            self.fence = b.Fence(self.c)
+            i = self.read([dict(self.row("sealed-repo"), rel="pool/one.md")]).items[0]
+            i["est"], state = b.estimate(i, b.PRIORS, .02, {}), self.state()
+            ideas.start_state(i, self.c)
+            c.constrain([i], state, 1000)
+            self.assertEqual((i["start_state"]["why"], i["start_state"]["asks"]), ("home is guarded; start held", 1))
+            old = b.public(dict(b.empty("ok"), items=[copy.deepcopy(i)], limits=b.LIMITS), self.fence)
+            self.go(i, state, 1001)
+            self.stand(i, state, 1002, event="fail", why="sealed-repo has no room", keep=True)
+            c.save(state)
+            b.write_pass(old, self.fence, 2000)
+            for text in (b.pass_path(self.c).read_text(), json.dumps(b.read_pass(self.fence, 2001))):
+                self.assertNotIn("sealed-repo", text)
+                self.assertIn("has no room; go stands", text)
+            self.stand(i, state, 1003, event="retry")
+            self.stand(i, state, 1004, event="start", attempt="a", usd=5)
+            self.stand(i, state, 1005, event="admitted", attempt="a", job="sealed-repo-job")
+            c.save(state)
+            card = b.read_pass(self.fence, 2001)["items"][0]
+            self.assertEqual((card["start_state"]["state"], card["guarded_home"], card["proposal"]["home"]), ("started", True, None))
+            self.assertNotIn("sealed", json.dumps(card))
+
     return Ideas

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- idea-start S4 (2026-12-28): the Course page, the backlog's JSON and the board's cached copy show an idea by its row alone
+  (`backlog_answers.show`): its state, reason, time, amount and the questions it owes. A timed wait, a standing Go and a run
+  owe none. A cached backlog is brought to the rows as they stand when it is written and when it is read
+  (`backlog_course.refresh`), so a running idea never says waiting for Go; a row on another host, unreadable or of another
+  revision reads `unread`. An open question now says to answer with its letter, for the page's `= recommended` holds it. The
+  board ticks the choice that stands, else the recommended one. `tests/backlog_idea_cases.py`, `backlog_board_cases.py`, `backlog_proof.js`.
 - idea-start S22 (2026-12-28): new `board_room.py` reads the board's room once a pass, from zero, each page overlapping the
   last by one event, and saves the unbroken run of events straight after the saved position with everything it owes. It
   stops at the first thing it cannot place (a hole, a first event past the next position, an entry with no readable `seq`,

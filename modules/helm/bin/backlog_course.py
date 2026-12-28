@@ -470,9 +470,7 @@ def constrain(items, state, now, whole=True, preview=False):
     why = answers.settle(items, state, now, whole, lambda key, taken: proved(state, key, taken), preview)
     for i in items:
         if i.get("kind") == "idea":
-            row = answers.row_of(state, i["key"])[1]
-            if row["state"] == "held":
-                i.update(blocked=True, blocked_why=answers.held_why(row, now))
+            answers.show(i, answers.row_of(state, i["key"])[1], now)
             continue
         taken = state["words"].get(i["key"], {})
         w = taken.get("word")
@@ -494,11 +492,9 @@ def apply(doc, state, now):
         i["approval_at"] = None   # never public: the starter judges an ops:failed bug's approve by it (S19)
         i["sail_after"] = None
         if i.get("kind") == "idea":
-            idea = answers.row_of(state, key)[1] or {}
-            if idea.get("state") == "held" and i["group"] != "at_sea":
-                i.update(group="blocked", blocked=True, blocked_why=answers.held_why(idea, now))
-            elif idea.get("state") in ("waiting", "go", "refused") and "grant" in idea:
-                i["approval"], i["approval_at"] = idea["grant"]["choice"], idea["grant"]["at"]
+            idea = answers.row_of(state, key)[1]
+            if idea:
+                answers.show(i, idea, now)
         elif w == "hold" or w == "kill" and now < taken["at"] + 90 * DAY:
             if i["group"] != "at_sea":
                 i.update(group="blocked", blocked=True, blocked_why=stopped(taken))
@@ -514,6 +510,15 @@ def apply(doc, state, now):
             i["sail_after"] = since + grace if since is not None else None
             if since is not None and now >= since + grace:
                 i["approval"] = "standing sail"
+    regroup(doc)
+    doc["budgets"]["attention"]["used_decisions"] = weekly_asks(state, now)
+    url = b.course_url(state.get("url"))
+    doc["course"].update(url=url, state="published" if url else "not published")
+    return doc
+
+
+def regroup(doc):
+    """DOC's order, ranks, shown cards and counts, by the groups its items are in now."""
     doc["items"].sort(key=lambda i: (b.GROUPS.index(i["group"]), i.get("approval") != "raise", i.get("rank", 0)))
     for g in b.GROUPS:
         rows = [i for i in doc["items"] if i["group"] == g]
@@ -522,9 +527,44 @@ def apply(doc, state, now):
         if g == "word":
             b.mark_shown(rows, doc["limits"])
         doc["counts"][g] = doc["counts_real"][g] = len(rows)
-    doc["budgets"]["attention"]["used_decisions"] = weekly_asks(state, now)
-    url = b.course_url(state.get("url"))
-    doc["course"].update(url=url, state="published" if url else "not published")
+
+
+AWAY = "its row is on the backlog host; not read here"
+MOVED = "no pass has read its note and proposal as they stand here; the next pass shows it"
+
+
+def away():
+    """Whether another host keeps the ideas' rows, or none can be told: a state file here may be an old one."""
+    judge = getattr(helmlib._common(), "weekly_host", None)
+    return bool(judge) and judge("backlog")[0] != "run"
+
+
+def refresh(doc):
+    """An earlier pass's or child's DOC with each idea as its row stands now, however late DOC is written or read: the
+    row wins over what built DOC. A row of another revision than the card's answers for no question on it."""
+    if not any(i.get("kind") == "idea" for i in doc.get("items") or []):
+        return doc
+    doc = dict(doc, items=[dict(i) for i in doc["items"]], counts=dict(doc["counts"]), counts_real=dict(doc["counts_real"]))   # the caller keeps its own
+    mine = [i for i in doc["items"] if i.get("kind") == "idea"]
+    now, state, why = time.time(), None, AWAY
+    if not away():
+        try:
+            state = load()
+        except Refused:
+            why = "the Course state does not read here"
+    for i in mine:
+        if (i.get("start_state") or {}).get("state") == "unread":
+            continue   # what else held it was lost with that display: the next build shows it whole
+        row = answers.row_of(state, i["key"])[1] if state else None
+        if not state or not row and "ideas" in state:
+            answers.unread(i, MOVED if state else why)
+        elif row:
+            answers.show(i, row, now)
+            now_ = row["revision"]
+            if row["state"] in ("waiting", "go", "refused") and (   # what a changed revision resets
+                    ideas.signature(i) != now_["binding"] or (i.get("start") or None) != now_["start"]):
+                answers.unread(i, MOVED)
+    regroup(doc)
     return doc
 
 
@@ -950,7 +990,8 @@ def no_pick_boxes(keel, state, text, numbers=None):
 def render(doc, state, selected, previous="", keel=None, dropped=(), numbers=None, outgoing=None):
     """The page's text. OUTGOING, a list, gets the event of every box whose words it takes to Open feedback: the caller
     hands them to told() once the page is out."""
-    details = {i["key"]: ideas.lines(i) for i in doc["items"] if i.get("kind") == "idea"}
+    asked = {i["key"] for i, action in selected if action == "go"}
+    details = {i["key"]: ideas.lines(i, i["key"] in asked) for i in doc["items"] if i.get("kind") == "idea"}
     # Old state has no manifest: use today's exact rows as a conservative migration.
     # Unrecognized edits carry whole rather than being discarded by vocabulary.
     before = {**details, **state.get("idea_details", {})}
@@ -990,7 +1031,7 @@ def render(doc, state, selected, previous="", keel=None, dropped=(), numbers=Non
         lines += ["- **%s — %s: %s · %s**" % (row["id"], action, clean(i["title"]), key)]
         est = i.get("est") or {}
         if i.get("kind") == "idea":
-            lines += ideas.lines(i) + [""]
+            lines += details[key] + [""]
         elif est:
             cost = est.get("cost_eff")
             lines += ["  Estimate: %s; %s lines; ~%s hours (prior)." % (
@@ -1004,7 +1045,7 @@ def render(doc, state, selected, previous="", keel=None, dropped=(), numbers=Non
         if i["key"] not in picked:
             lines.append("- %s · %s · %s" % (i["group"], clean(i["title"]), clean(i["key"])))  # group: the fixed GROUPS word
             if i.get("kind") == "idea":
-                lines += ideas.lines(i)
+                lines += details[i["key"]]
     if state["cards"]:
         lines += ["", "## Refused answers", ""]
         lines += ["- %s: %s" % (c["id"], c["why"]) for c in state["cards"]]
@@ -1542,7 +1583,7 @@ def pull(keel, key, repo, branch, state, since=None):
 def scrub_page(text, fence, keel, public_doc, state):
     """Public proposal metadata is already fenced. Preserve its generated protocol, and
     exact leased option rows; scrub every owner addition and other free-text line."""
-    safe = {line for i in public_doc["items"] if i.get("kind") == "idea" for line in ideas.lines(i)}
+    safe = {line for i in public_doc["items"] if i.get("kind") == "idea" for asked in (False, True) for line in ideas.lines(i, asked)}
     # These fixed generated sentences carry no source text. Rewriting a vocabulary
     # collision here would turn the header itself into fresh feedback each pass.
     safe.update(INTRO[:3])
