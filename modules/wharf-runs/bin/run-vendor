@@ -3534,7 +3534,11 @@ def run(a):
                     raise v.GithubLimit("build-review prepare: " + err.strip(), reset)
             if rc:
                 error = v.Held if args[0] == "prepare" else v.Refused
-                raise error("build-review %s: %s" % (args[0], err.strip() or out.strip()))
+                stop = error("build-review %s: %s" % (args[0], err.strip() or out.strip()))
+                if args[0] == "prepare":
+                    with contextlib.suppress(ValueError, TypeError, KeyError):
+                        stop.transient = json.loads(out)["transient"]   # landingready.GithubDown's
+                raise stop
             return out.strip()
 
         def owner_order():
@@ -5793,6 +5797,8 @@ def run(a):
             outcome = "no result" if isinstance(ex, NoResult) else "held" if isinstance(ex, v.Held) else "failed"
             said_code = getattr(ex, "code", None) if isinstance(ex, v.Held) else None
             said_main = getattr(ex, "main_tip", None)   # park-prevention S3: the main a merge hold met (merge_main)
+            # park-wakes-redo S10: the service whose failure ended it, from the stop's own type, never from its words
+            state["transient"] = holdcode.transient_evidence(getattr(ex, "transient", None))
             state["failure_class"] = "unfinished" if isinstance(ex, v.Held) or getattr(ex, "turn_cap", False) else "unknown"
             state["failure_code"] = ("vendor-lifetime-cap" if getattr(ex, "turn_cap", False) else
                                      "vendor-held" if isinstance(ex, v.Held) else "vendor-failed")
@@ -5863,6 +5869,9 @@ def run(a):
                     pushed = True
                 except v.Refused:
                     pass
+                if pushed and checkpoints and outcome == "held" and state["transient"]:
+                    with contextlib.suppress(v.Refused, OSError, subprocess.SubprocessError):
+                        checkpoints.retire_pushed()   # else its park's wake waits for a person (park-wakes-redo S10)
                 if isinstance(ex, Blocked):
                     # once its commit is on origin, so whoever reads the D-item reads the pushed doc: push() refuses a
                     # tree left dirty after it pushed, and the question is on origin then too

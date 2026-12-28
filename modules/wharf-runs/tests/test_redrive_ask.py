@@ -544,7 +544,8 @@ class Pass(QueuePass):
         built = {"park": {"code": "land", "wake": "landed"}, "history": [{"outcome": "built", "kind": "build:claude"}]}
         for want, words, kw in (
                 (0, "waits for the owner", {"park": {"code": "cap", "cls": "person"}}), (0, "", built),
-                (0, "no handler", {"park": {"code": "other", "why": "HTTP 503 from the routing service"}}),
+                (0, "no handler", {"park": {"code": "policy"}}),
+                (0, "named no service", {"park": {"code": "other", "why": "HTTP 503 from the routing service"}}),
                 (0, "nothing is owed", {"park": {"code": "refused-for-good", "why": "refused for good, x.md S3 is stamped done on main"}}),
                 (0, "", {"kind": "finish", "park": {"code": "G1", "wake": "lander"}}), (0, "", {"state": "queued", "park": None}),
                 (1, "", {"park": {"code": "remedy-spent"}}), (1, "", {"park": {"code": "budget"}}), (1, "", {"park": {"code": "unproved"}}),
@@ -570,7 +571,7 @@ class Pass(QueuePass):
         with patch.dict(self.r.HANDLERS, transient=(wake, self.r.ASK)):
             self.put(self.job(**blip))
             self.assertEqual(self.go(), [])
-            self.assertIn("no handler", self.stays()["stays"])
+            self.assertIn("the service does not answer", self.stays()["stays"])
             for n, want in ((2, []), (3, ["sent"])):
                 self.put(dict(self.job(**blip), redrive={"tries": {TIP + " other": {"n": n, "waits": 0, "at": 1}}}))
                 self.assertEqual(self.go(), want)
@@ -1222,7 +1223,7 @@ class Overdue(QueuePass):
 
     def test_an_ask_not_reserved_or_a_job_held_twice_is_told_apart(self):
         self.put(self.overdue_job(1, age=48 * 3600, kind="finish", park={"code": "G1", "wake": "lander"}))
-        with patch.object(self.r, "act", lambda *a: ("held: the reservation did not read back", False)):
+        with patch.object(self.r, "act", lambda *a: "held: the reservation did not read back"):
             self.assertEqual((self.go(), self.last["cards"]), (["held: the reservation did not read back"], []), "nothing went out: the next pass decides")
         twin = self.overdue_job(1, age=48 * 3600, kind="finish", park={"code": "G1", "wake": "lander"})
         self.put(twin, dict(twin, id="id-9"))

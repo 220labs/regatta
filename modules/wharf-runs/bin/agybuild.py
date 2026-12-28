@@ -277,7 +277,6 @@ def _builder_fence(wt: str) -> tuple:
     a carried ref's own `at`). An expired ref is a login the owner
     carried past a spent refresh budget and whose own `at` aged past SLOT_FRESH: never a grant, but no revocation
     either, so a caller meeting that login says the owner cannot say (OwnerUnsure), never that it is unauthorized."""
-    import math
     import pwd
     import stat
     _, torn = common.read_registry()
@@ -307,11 +306,18 @@ def _builder_fence(wt: str) -> tuple:
             raise ValueError("owner publication missing or stale")
     except Exception as ex:   # noqa: BLE001 — fail closed on missing/stale/torn builder state
         raise LimitsHeld("owner's fence: limits unknown (%s)" % ex) from ex
+    return fence_verdict(owner, key, time.time())
+
+
+def fence_verdict(owner: dict, key: str, now_t: float) -> tuple:
+    """_builder_fence's answer for repo KEY from OWNER, an owner's runs.json as read, at NOW_T; LimitsHeld where it does not
+    grant. The owner's own park pass judges its publication by it too (redrive's routing proof)."""
+    import math
     ag = owner.get("antigravity")
     if not isinstance(ag, dict):
         raise LimitsHeld("owner's fence: limits unknown (no owner slot-share Antigravity publication)")
     at = ag.get("at")
-    if isinstance(at, bool) or not isinstance(at, (int, float)) or not math.isfinite(at) or not (-60 <= time.time() - at <= SLOT_FRESH):
+    if isinstance(at, bool) or not isinstance(at, (int, float)) or not math.isfinite(at) or not (-60 <= now_t - at <= SLOT_FRESH):
         raise LimitsHeld("owner's fence: limits unknown (owner slot-share Antigravity publication is stale or missing timestamp)")
     fence = ag.get("fence")
     if not isinstance(fence, dict) and ag.get("eligible") is False and ag.get("repos") == {} and ag.get("why"):
@@ -321,13 +327,13 @@ def _builder_fence(wt: str) -> tuple:
         why = str(ag["why"])
         raise LimitsHeld("owner's fence: %s" % (why if why.startswith("limits unknown") else "limits unknown (%s)" % why))
     at = fence.get("at") if isinstance(fence, dict) else None
-    if isinstance(at, bool) or not isinstance(at, (int, float)) or not math.isfinite(at) or not (-60 <= time.time() - at <= SLOT_FRESH):
+    if isinstance(at, bool) or not isinstance(at, (int, float)) or not math.isfinite(at) or not (-60 <= now_t - at <= SLOT_FRESH):
         raise LimitsHeld("owner's fence: limits unknown (routing verdict is stale or missing)")
     repos = fence.get("repos")
     rv = repos.get(key) if isinstance(repos, dict) else None
     if not isinstance(rv, dict):
         raise LimitsHeld("owner's fence: limits unknown (owner slot-share has no routing verdict for %s)" % key)
-    stale, now_t = "owner's fence: limits unknown (routing verdict for %s is stale or missing)" % key, time.time()
+    stale = "owner's fence: limits unknown (routing verdict for %s is stale or missing)" % key
     bad_at = lambda v: (isinstance(v, bool) or not isinstance(v, (int, float))
                         or not (abs(v) <= 2 ** 53 if isinstance(v, int) else math.isfinite(v)) or now_t - v < -60)
     if "at" in rv and (bad_at(rv["at"]) or now_t - rv["at"] > SLOT_FRESH):

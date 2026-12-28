@@ -75,6 +75,15 @@ class GithubLimit(Refused):
         self.reset = reset
 
 
+class GithubDown(Refused):
+    """GitHub answered the PR-hold read with a 5xx to the last try. `prepare` prints TRANSIENT, holdcode's structured evidence
+    of that service and read, which a vendor build's park keeps for the queue's own fresh read to prove (redrive.py)."""
+
+    def __init__(self, why, status):
+        super().__init__(why)
+        self.transient = {"kind": "http", "service": "github", "op": "pulls", "status": status}
+
+
 STOP = []   # build-review prepare's SIGTERM handler appends the signal; git() raises Stopped once and clears it
 DEFER = []  # while non-empty (stops_deferred), git() leaves a pending stop for the block's owner to take
 

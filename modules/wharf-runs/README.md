@@ -394,7 +394,15 @@ this host held back; `off` and `dry` card at settlement as before. A row moves o
 the proof `redrive.py`'s `HANDLERS` names for it. A handler that lands by a lander road names it
 (`stop`, `restart`: `autofinish-run`'s header), and `autofinish-run lander armed --road R` answers 0 only on a host whose own
 sweep serves R: the landings switch and `wharf-runs/redrive` on, and a sweep's pass in the last two hours. `--dry-run` always lists, whatever the switch says;
-under the brake it probes nothing.
+under the brake or when the scope registry does not read, it probes nothing.
+
+A build a failed service stopped (`transient`) wakes once that service answers the same read again (`transient_wake`). Its
+launcher names the service on the run's record, from the stop's own type (`holdcode.transient_evidence`): GitHub, where
+`build-review prepare`'s read of the branch's pull request ended on a 5xx, or the owner's Antigravity routing verdict, where
+the fence could not say (a timed wait today, so no build parks on it). The proof is GitHub's fresh answer to that read, or a
+routing verdict this host's owner published after the park. A park whose words alone say `HTTP 503` names nothing to read: it
+is never woken, and at 48 hours its skipper is asked and its card comes. Once its three tries at one commit,
+its two wakes or its step's attempts are spent, its skipper is asked.
 
 A build parked with no brief (`no-brief`) wakes once origin's own branch holds the dated brief a dispatch would read there: a
 plain file that says something, never one in a worktree alone. Its card goes out at 48 hours as any other's. At 14 days, and

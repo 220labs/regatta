@@ -6988,6 +6988,108 @@ sys.exit(m.main())
         self.assertEqual((state["outcome"], state["failure_code"], state["github_reset"], state["turns"], state["exit"]),
                          ("limit", "vendor-github-limit", 1234, 0, 1), state["end_reason"])
 
+    def test_githubs_5xx_at_the_preparation_is_kept_beside_the_holds_words(self):
+        # park-wakes-redo S10: what the queue's park pass reads again before it wakes the build
+        down = {"kind": "http", "service": "github", "op": "pulls", "status": 502}
+        for out, want in ((json.dumps({"transient": down}), down), (json.dumps({"transient": dict(down, url="x")}), None), ("", None)):
+            state = self.prepare_end(2, out, "build-review: preparation held: the PR hold does not read: HTTP 502")
+            self.assertEqual((state["outcome"], state["hold_code"], state["transient"]), ("held", "other", want), state["end_reason"])
+
+    def service_stop(self, preparation=1, **faults):
+        """(the state, why the queue's pass would not wake it) of a build whose PREPARATION-th prepare meets GitHub's 5xx, main
+        moved before it: the launcher's merge of it is unpushed then, and the end saves it first. FAULTS replace Checkpoints'."""
+        q = v.common.load_source("vendor_fixture_service_stop_queue", B / "dispatch-queue")
+        launcher = v.common.load_source("vendor_fixture_service_stop", B / "run-vendor")
+        import vendorcheckpoint
+        down, mover, asked = {"kind": "http", "service": "github", "op": "pulls", "status": 503}, self.root / "mover", []
+        cmd("git", "clone", "-q", "-b", "main", v.git(self.wt, "config", "--get", "remote.origin.url"), mover)
+        real, real_run = v.common.load_source, launcher.run_stoppable
+
+        def load(name, *args, **kw):
+            if name == "run_vendor_build_review" and len(asked) == preparation - 1 and not (mover / "other.txt").exists():
+                (mover / "other.txt").write_text("main moved\n")
+                for args_ in (("add", "."), ("commit", "-qm", "main moves"), ("push", "-q", "origin", "main")):
+                    self.assertEqual(cmd("git", "-C", mover, *args_).returncode, 0)
+            return real(name, *args, **kw)
+
+        def run(argv, *args, **kw):
+            if argv[2] == "prepare":
+                asked.append(argv)
+                if len(asked) == preparation:
+                    return 2, json.dumps({"transient": down}), "build-review: preparation held: the PR hold does not read: HTTP 503"
+            return real_run(argv, *args, **kw)
+        launch = SimpleNamespace(worktree=self.wt, cli="codex", model=v.MODEL, effort="xhigh", origin="",
+                                 record=self.record, brief=self.brief, preflight=False, next=False, timeout=90)
+        with patch.object(launcher, "run_stoppable", run), patch.object(v.common, "load_source", load), \
+                patch.multiple(vendorcheckpoint.Checkpoints, **faults) if faults else contextlib.nullcontext():
+            self.assertEqual(launcher.run(launch), 1)
+        state = self.state()
+        self.assertEqual((state["outcome"], len(asked), (mover / "other.txt").exists()), ("held", preparation, True), state["end_reason"])
+        entry = dict(id="entry", session=state["session"], state="running", repo=str(self.repo), branch="claude/laptop/build", running_on="laptop",
+                     claimed_by="laptop", claimed_at=10, job_id="1" * 32, step=1, lease_n=1, args=[], env={}, needs=["codex"], park_gen=0)
+        entries = {"shop/build": entry}
+        with patch.object(q, "free_fields", return_value={"running_on": None, "freed_at": int(time.time())}):
+            q.apply_op(entries, q.vendor_end_op("shop/build", entry, state, str(self.repo), "laptop", "fleet:shop/build"))
+        parked = entries["shop/build"]
+        self.assertEqual(parked["park"]["transient"], dict(down, lease=1))
+        return state, q.redrive_lib()._unsafe(q, parked, "wake", "transient")
+
+    def test_a_service_stop_leaves_no_snapshot_of_what_its_own_push_took(self):
+        state, why = self.service_stop()
+        self.assertEqual((state["snapshot"]["consumed"], state["snapshot_completion"]["consumed"], why), (True, True, ""))
+
+    def test_a_service_stop_at_a_later_preparation_leaves_none_either(self):
+        state, why = self.service_stop(preparation=2)   # the end puts the brief back, a commit past the snapshot's base
+        self.assertEqual((state["snapshot"]["consumed"], why), (True, ""))
+        self.assertNotEqual(state["snapshot"]["base"], v.git(self.wt, "rev-parse", "HEAD"))
+
+    def test_a_service_stop_whose_snapshot_push_was_refused_leaves_none_either(self):
+        state, why = self.service_stop(publish_snapshot=lambda self_, rec, *, spaced: (1, "not pushed: HTTP 503"))
+        self.assertEqual((state["snapshot"]["pushed"], state["snapshot"]["consumed"], why), (False, True, ""))
+
+    def test_a_service_stop_whose_retirement_is_not_published_leaves_none_either(self):
+        import vendorcheckpoint
+        owed = lambda self_, rec, *, spaced: (self_.remember_completion(dict(rec, note="owed: HTTP 503")), dict(rec, note="owed: HTTP 503"))[1]
+        state, why = self.service_stop(retry_completion=owed)
+        self.assertEqual((state["snapshot"]["consumed"], state["snapshot_completion"]["superseded"], why), (True, True, ""))
+        self.assertFalse(vendorcheckpoint.owed(state))
+
+    def service_stop_beside(self, retired):
+        """`service_stop` of a run that adopts an earlier cut turn's snapshot from origin's side ref, which takes no push
+        during it, or (RETIRED) the turn's own retirement of that snapshot alone. The branch takes its pushes."""
+        import vendorcheckpoint
+        (self.wt / "f.py").write_text("half done\n")
+        v.git(self.wt, "add", "f.py")
+        left = v.git(self.wt, "commit-tree", v.git(self.wt, "write-tree"), "-p", "HEAD", "-m",
+                     "wip\n\n%s\nBranch: claude/laptop/build\nSnapshot-Time: 1\nReason: cut" % vendorcheckpoint.TAG)
+        v.git(self.wt, "reset", "-q", "--hard")
+        v.git(self.wt, "push", "-q", "origin", left + ":refs/wip/claude/laptop/build")
+        hook = self.root / "origin.git/hooks/update"
+        hook.write_text('#!/bin/sh\ncase "$1" in refs/wip/claude/laptop/build) [ "$2" = "%s" ];; esac\n' % (left if retired else ""))
+        hook.chmod(0o755)
+        state, why = self.service_stop()
+        on_origin = dict(reversed(row.split()) for row in v.git(self.wt, "ls-remote", "origin").splitlines())
+        head, side = v.git(self.wt, "rev-parse", "HEAD"), on_origin["refs/wip/claude/laptop/build"]
+        self.assertEqual((state["restored_snapshot"]["sha"], on_origin["refs/heads/claude/laptop/build"]), (left, head))
+        self.assertEqual((state["snapshot_completion"]["expected_remote"], side == left, side == head), (side, not retired, False))
+        return vendorcheckpoint.owed(state), why
+
+    def test_a_service_stop_beside_an_older_snapshot_on_origin_stays_owed(self):
+        # settled, the next run's restore would put the older snapshot's files back over the finished build
+        owed, why = self.service_stop_beside(retired=False)
+        self.assertTrue(owed)
+        self.assertIn("not yet taken in", why)
+
+    def test_a_service_stop_beside_an_earlier_retirement_leaves_none_either(self):
+        self.assertEqual(self.service_stop_beside(retired=True), (False, ""))   # the side ref holds a commit HEAD contains
+
+    def test_a_service_stop_whose_retirement_hangs_still_ends_its_run(self):
+        def hang(self_):
+            raise subprocess.TimeoutExpired(["git", "rev-parse"], 60)
+        why = self.service_stop(retire_pushed=hang)[1]
+        self.assertIn("not yet taken in", why)
+        self.assertFalse((Path(v.git(self.wt, "rev-parse", "--absolute-git-dir")) / "claude/owner.json").exists())
+
     def test_githubs_hourly_limit_at_the_preparation_requeues_the_build_for_its_reset(self):
         # logbook #6223: a finished build whose PR-hold read met the spent hour parked for a person
         q = v.common.load_source("vendor_fixture_github_limit_queue", B / "dispatch-queue")

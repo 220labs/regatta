@@ -8269,6 +8269,9 @@ def vendor_park(op, e, code, cls=None, reason=None, rec=None):
         op["park"]["cls"] = cls
     if _as_dict(rec).get("built") or any(e.get(f) for f in BUILT_MARKS):
         op["park"]["vendor_built"] = True   # park-wakes-redo S4: a redrive of this park resumes the build (ledger_woke)
+    down = hold_mod().transient_evidence(_as_dict(rec).get("transient"), _whole(e.get("lease_n")))
+    if down:
+        op["park"]["transient"] = down   # park-wakes-redo S10: the service that failed under this run (redrive.transient_wake)
     return op
 
 
@@ -12243,6 +12246,9 @@ def _ledger_settle_after(
             cur["park"]["pending"] = True   # vendor_pending_op's park: pending_park keeps its resume mark
         if op["park"].get("vendor_built"):
             cur["park"]["vendor_built"] = True   # vendor_park's proof of a build, gone with the park
+        down = hold_mod().transient_evidence(op["park"].get("transient"))
+        if down:
+            cur["park"]["transient"] = down   # vendor_park's, gone with the park
         settle_fields(cur, op, claim=False)
         if op["park"].get("claude"):
             try:
@@ -27561,7 +27567,8 @@ def unclaimed_sweep_op(
 def kicks_mid_pass(ctx, h):
     """A kick heard while this pass ran: its kickstart found this job running and started nothing (launchctl
     kickstart without -k), and the pass may have fetched before its entry existed — one more hold and claim, or the
-    entry waited for the next interval (the S8 review, G3's 30 s). Called after the claims and after the hourly audit."""
+    entry waited for the next interval (the S8 review, G3's 30 s). Called after the claims, after the park pass and after
+    the hourly audit."""
     if not any(kicks_dir().glob("*.json")):
         return False
     kick_hold(ctx, h)

@@ -4593,8 +4593,13 @@ class LandingReadyTests(unittest.TestCase):
                 patch.dict(os.environ, {"BUILD_REVIEW_HOLD_WAITS": "0 0"}):
             br.preparation_hold(self.wt, self.branch)
             answer[0] = (503, None, "HTTP 503")
-            with self.assertRaisesRegex(ready.Refused, "does not read: HTTP 503, .* after 3 tries"):
+            with self.assertRaisesRegex(ready.GithubDown, "does not read: HTTP 503, .* after 3 tries") as cm:
                 br.preparation_hold(self.wt, self.branch)
+            self.assertEqual(cm.exception.transient["status"], 503)
+            answer[0] = (0, None, "network timed out after 15 s")
+            with self.assertRaises(ready.Refused) as cm:
+                br.preparation_hold(self.wt, self.branch)
+            self.assertNotIsInstance(cm.exception, ready.GithubDown, "no answer names no service")
             answer[0] = (200, [{"draft": False, "labels": []}], "HTTP 200")
             common.tool = lambda name: None
             with self.assertRaisesRegex(ready.Refused, "needs pr hold"):
@@ -4930,6 +4935,20 @@ class LandingReadyTests(unittest.TestCase):
         self.assertIn("preparation held: the PR hold does not read: x", err.getvalue())
         self.assertEqual(self.git("rev-parse", "HEAD"), self.raw)
         self.assertFalse((self.gd / "finishing").exists())
+
+    def test_prepare_cli_names_the_service_that_failed_apart_from_its_words(self):
+        message = self.t / "message"
+        message.write_text(MESSAGE)
+        for stop, want in ((ready.GithubDown("the PR hold does not read: HTTP 502", 502),
+                            {"transient": {"kind": "http", "service": "github", "op": "pulls", "status": 502}}),
+                           (ready.Refused("the PR hold does not read: HTTP 502"), None)):
+            out = io.StringIO()
+            with patch.object(br, "preparation_hold", side_effect=stop), contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                rc = br.main(["prepare", str(self.wt), "--message-file", str(message), "--brief", str(self.brief)])
+            self.assertEqual((rc, json.loads(out.getvalue() or "null")), (2, want))
+            self.assertIn("preparation held: the PR hold does not read: HTTP 502", err.getvalue())
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.raw)
 
     def test_preparation_keeps_the_course_doc_available_to_divergence(self):
         self.brief.write_text("Steps: S7 of docs/plan.md\n")

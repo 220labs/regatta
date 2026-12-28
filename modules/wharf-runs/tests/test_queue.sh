@@ -59,6 +59,8 @@ echo "the builder kick road (kicklib.kick_builders, ssh_target): tests/test_buil
 python3 "$(dirname "$0")/test_builder_kick.py" || exit 1
 fi   # part 1
 if part_on 2; then
+echo "prove kind-3 transient service recovery before requeue (park-wakes-redo S10): tests/test_redrive_transient.py"
+python3 "$(dirname "$0")/test_redrive_transient.py" || exit 1
 echo "each host's lanes on or off in real time (dispatch host, fleet-switch): tests/test_fleet_switch.py"
 python3 "$(dirname "$0")/test_fleet_switch.py" || exit 1
 echo "the queue's own logbook cards closed on proof, a dead entry put again once (issue loop S12): tests/test_queue_closers.py"

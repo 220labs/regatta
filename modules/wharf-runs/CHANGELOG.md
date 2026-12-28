@@ -119,6 +119,19 @@
   overlapping another. An existing node's unit is rewritten at its next `dispatch`, boot (`yard-clone`) or `yard-node
   up`; a builder's by a `builder-host make` that meets no running pass, and until then `check` reports the old plist as
   drift, which leaves the builder its feature (`tests/test_systemd.sh`, `tests/test_builder_host.sh`).
+- park-wakes-redo S10 (2026-12-27, docs/park-wakes-redo-2026-12-22.md): the park pass wakes a build a failed service stopped,
+  once that service answers the same read. `build-review prepare` prints which service failed when GitHub answers its read of
+  the PR hold with a 5xx (`landingready.GithubDown`), `run-vendor` keeps it on the run's record (`transient`, the owner's
+  unanswering routing fence too), and the park carries it, stamped with its lease, until the job leaves
+  (`holdcode.transient_evidence`, a closed list with no text in it). `redrive.transient_wake` then asks GitHub afresh, or reads
+  the owner's routing verdict newer than the park through the fence's own judge (`agybuild.fence_verdict`, taken out of
+  `_builder_fence`). Words alone wake nothing. A stop, at any of its preparations, whose own
+  push put its last snapshot's work on origin retires that snapshot (`vendorcheckpoint.retire_pushed`), which would else hold the
+  wake. With its tries, wakes
+  or step's attempts spent its skipper is asked, a build on its branch to read
+  that first, and a park only its host's breaker frees is never woken. The pass counts a move before its write, and
+  `lift --cleared` says how many jobs behind a dead branch it did not judge (`tests/test_redrive_transient.py`,
+  `tests/test_landing_ready.py`, `tests/test_vendor.py`).
 - quoted-stop-mark (2026-12-27, logbook #6665): `handover.reply_stop()` ignores `⚠` inside closed column-0 backtick fenced blocks and clean single-line code spans while failing closed on plain text, quotation marks, indented/nested/tilde/HTML/link blocks and unclosed fences or spans (`tests/test_handover.sh`).
 - park-wakes-redo S11 (2026-12-27, docs/park-wakes-redo-2026-12-22.md): the park pass moves a build parked with no brief.
   It wakes it once origin's branch holds the dated brief a dispatch would read there, and at 14 days, its one card out,

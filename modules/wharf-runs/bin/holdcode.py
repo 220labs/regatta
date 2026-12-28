@@ -188,7 +188,7 @@ def wake_of(code):
 #   kind      the plan's park kind 1-9, 0 for an owner's park or one an existing wake holds
 #   actor     who makes the next move: owner, skipper, sweep, lander, or launcher (run-vendor's remedy road)
 #   handler   the function that makes it today (dispatch-queue's, autofinish-run's for a lander road, or redrive.py's
-#             ask_skipper and brief_wakes), "" until its step lands: nothing may act on a row that names none
+#             ask_skipper, brief_wakes and transient_wake), "" until its step lands: nothing may act on a row that names none
 #   cause, proof, move   what stopped it, what shows that gone, what follows then
 #   deadline  seconds from the park to its card (R13): 0 at once, None never (D4-C: built work is shown, not carded).
 #             Main's own earlier cards stand until S8
@@ -229,7 +229,8 @@ _add("no-commit", 9, SKIPPER, "a fresh build turn committed nothing", _NO_PROOF,
 _add("prompt-cap", 9, SKIPPER, "a review prompt passes its CLI's message cap, its brief cut to nothing", _NO_PROOF, _READ)
 _add("other", 9, SKIPPER, "a vendor hold no code names", _NO_PROOF, _REDO)
 # `other`'s two causes only its launcher's words tell (_own_words)
-_add("transient", 3, SWEEP_ACT, "a service failed under it", "a fresh good read of the same service", "the same step again")
+_add("transient", 3, SWEEP_ACT, "a service failed under it", "a fresh good read of the same service", "the same step again",
+     handler="transient_wake")
 _add("policy", 4, SWEEP_ACT, "the vendor's checkpoint refused git's hooks or config",
      "a Claude host that can claim it under the same pin", "one Claude turn")
 # finish stops: code = the run's gate, else its outcome (dispatch-queue's finish_result)
@@ -599,6 +600,24 @@ def _built_row(e: dict, park: dict, code: str) -> str:
     return "built-declined" if code == "launch-declined" else code
 
 
+# park-wakes-redo S10: the services whose failure a launcher's typed stop names and whose recovery a trusted read proves
+# (redrive.transient_wake): GitHub's pull requests of the branch, and the owner's routing verdict for the repo.
+_TRANSIENTS = ({"kind": "http", "service": "github", "op": "pulls"}, {"kind": "routing", "service": "antigravity"})
+
+
+def transient_evidence(ev: object, lease: "int | None" = None) -> "dict | None":
+    """EV as a park may keep it, stamped with the LEASE of the run it ended where given, or None for anything off the closed
+    list. It holds no text, address, repo or host: what is read, and where, is the prover's own."""
+    if not isinstance(ev, dict) or {f: v for f, v in ev.items() if f not in ("status", "lease")} not in _TRANSIENTS:
+        return None
+    status, n = ev.get("status"), ev.get("lease") if lease is None else lease
+    if not (type(status) is int and 500 <= status <= 599 if ev["kind"] == "http" else "status" not in ev):
+        return None
+    if n is not None and type(n) is not int:
+        return None
+    return dict(ev) if n is None else dict(ev, lease=n)
+
+
 def _row_of(e: dict, park: dict) -> str:
     """The name of PARK's row for entry E: the owner's first, then the code's own, then the class's."""
     code, cls, wake = str(park.get("code") or ""), park.get("cls"), park.get("wake")
@@ -649,7 +668,7 @@ def _row_of(e: dict, park: dict) -> str:
     if code in ("other",) + _ENDED or not row:
         if _POLICY_RE.search(words):
             return "policy"
-        if _TRANSIENT_RE.search(words):
+        if _TRANSIENT_RE.search(words) or transient_evidence(park.get("transient")) is not None:
             return "transient"
     if not row:
         return "unclassified"
@@ -748,11 +767,16 @@ def _never_ran(e: dict, park: dict) -> bool:
         if a.get("cls") != "wait" and (a["i"] if isinstance(a.get("i"), int) else 0) >= since)
 
 
-def describe(e: dict, park: "dict | None") -> "dict | None":
+TRIES_SPENT = "the pass's 3 tries of it are spent"   # redrive.TRIES
+
+
+def describe(e: dict, park: "dict | None", spent: bool = False) -> "dict | None":
     """R1: what is said of entry E's PARK (dispatch-queue's park_of), or, with no PARK, of a queued E whose `after`
     branch the caller proved ended unlanded (None for one with no `after`): its row, `row` its name, `code` and `wake`
     as the park holds them, and `blocked`, why the row's own move cannot run now ("" when nothing known stops it), the
-    queue's word alone: a lander tick or autofinish's sweep may still move a finish. Read-only, and no proof: a word here only picks which one to ask."""
+    queue's word alone: a lander tick or autofinish's sweep may still move a finish. SPENT: the pass's own tries for it
+    are spent at this commit, so its skipper is offered the move before the pending, finish and breaker rewrites run.
+    Read-only, and no proof: a word here only picks which one to ask."""
     if park is None and not e.get("after"):
         return None
     name = "after" if park is None else _row_of(e, park if isinstance(park, dict) else {})
@@ -775,6 +799,11 @@ def describe(e: dict, park: "dict | None") -> "dict | None":
                    move="the scaffold is filled or dropped on its branch, then a person's put")
     if name == "person" and _OWNER_STOP_RE.search(_own_words(park)):
         row = dict(row, **_OWNER_STOPPED)
+    if spent and row["actor"] not in (OWNER, SKIPPER) and row["deadline"] is not None:
+        row = dict(row, **asked_of(e))
+        if e.get("kind") != "finish" and (name in ("ci", "review-held") or park.get("vendor_built") is True):
+            row["move"] = _READ
+        blocked = TRIES_SPENT
     if park.get("pending") is True and row["move"] in _REDOS:   # vendor_pending_op's: the next run resumes its work
         row = dict(row, cause="its check gave no verdict after its waits", proof="a person's put",
                    move="a person's put resumes the build, its work kept")
@@ -784,7 +813,7 @@ def describe(e: dict, park: "dict | None") -> "dict | None":
         row = dict(row, proof="its host's breaker open: the failed attempts were the host's",
                    move=row["move"] + "; only once that breaker can free it no more, or the job may run twice"
                    if row["actor"] == SKIPPER else "the same step again")
-        blocked = "only that breaker frees it by itself"
+        blocked = (blocked + "; " if blocked and spent else "") + "only that breaker frees it by itself"
     put = e.get("land_put")
     if row["handler"] == "land_put_step" and isinstance(put, dict) and put.get("at") == park.get("at"):
         said, blocked = _land_words(put)

@@ -674,6 +674,28 @@ class Checkpoints:
         self.remember_completion(completion)   # durable before the first network attempt or curation
         return self.retry_completion(completion, spaced=False)
 
+    def retire_pushed(self) -> None:
+        """Retire the snapshot that holds nothing origin's own branch lacks: its base's tree, on a base HEAD holds, and HEAD
+        pushed. A run whose launcher merged main and then stopped saves one just before its end's push, and the queue would
+        read it as work no run has taken in (redrive._unsaved). HEAD may be past the base, as the end puts the brief back.
+        An owed publication is settled here where the side ref left as it was adds nothing to the branch: none, that snapshot
+        (`restore_sha` adopts it) or a commit HEAD holds. Any other, or one that does not read (Refused), stays owed: an older
+        snapshot there would be restored over the finished build."""
+        rec, origin = self.state.get("snapshot") or {}, self.cp.origin_ref(self.branch)
+        if not (rec.get("sha") and rec.get("base") and origin) or rec.get("consumed"):
+            return
+        head, on_origin, tree, saved = self.command("rev-parse", "HEAD", origin, rec["base"] + "^{tree}", rec["sha"] + "^{tree}").decode().split()
+        if head != on_origin or tree != saved or self.command("rev-list", "--count", rec["base"], "^" + head).strip() != b"0":
+            return
+        done = self.retire_snapshot(rec["sha"])
+        if done.get("consumed") or done.get("superseded"):
+            return
+        left = done["expected_remote"]
+        if left in ("", rec["sha"]) or self.command("rev-list", "--count", left, "^" + head).strip() == b"0":
+            self.remember_completion(dict(done, superseded=True))
+            self.consume(done)
+            self.put(checkpoint_error=None)
+
     def completion(self) -> dict:
         if self.state.get("snapshot_completion"):
             return copy.deepcopy(self.state["snapshot_completion"])

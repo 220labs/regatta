@@ -225,6 +225,7 @@ class OwnerUnsure(LimitStop):
     (`wait:vendor-owner-unsure`). A LimitStop so every road that stops a build on a limit keeps its work: run-vendor's
     end reads it as `limit` and the queue puts the build back with a snapshot, the host skipping it the hour, instead
     of parking it for the owner as a plain Held (2026-12-19: a build parked `other` on the unavailable verdict)."""
+    transient = {"kind": "routing", "service": "antigravity"}   # holdcode.transient_evidence
 
 
 # agybuild.LimitsHeld's words of the owner's unknowns. The builder's own faults (`own login: limits unknown ...`) and the

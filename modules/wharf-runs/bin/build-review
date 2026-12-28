@@ -6025,6 +6025,8 @@ def preparation_hold(wt, branch):
     if st != 200 or not isinstance(prs, list):
         why = "the PR hold does not read: %s, with a token from %s%s" % (
             got, token_source(), ", after %d tries" % tries if tries > 1 else "")
+        if 500 <= st <= 599:
+            raise landingready.GithubDown(why, st)
         raise landingready.Refused(why) if reset is None else landingready.GithubLimit(why, reset)
     if not prs:
         return
@@ -13731,6 +13733,8 @@ def main(argv, ruled=""):
             return 75
         except (landingready.Refused, OSError, ValueError, subprocess.TimeoutExpired) as ex:
             print("build-review: preparation held: %s" % ex, file=sys.stderr)
+            if isinstance(ex, landingready.GithubDown):
+                print(json.dumps({"transient": ex.transient}))
             return 2
         print(json.dumps(result, sort_keys=True))
         return 0
