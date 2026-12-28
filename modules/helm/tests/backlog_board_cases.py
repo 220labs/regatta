@@ -1,8 +1,14 @@
-"""One board event at the backlog's writer (idea-start S20), on test_backlog_course's fixture: a real state file and lock."""
+"""One board event at the backlog's writer (idea-start S20) and on its way there (S24), on test_backlog_course's fixture:
+a real state file and lock, and a second host whose ssh is a stand-in."""
 import copy
 import errno
+import json
 import os
+from pathlib import Path
 import signal
+import subprocess
+import sys
+import time
 import unittest
 from unittest.mock import patch
 
@@ -13,6 +19,17 @@ import backlog_course as c
 import backlog_rows as rows
 
 SECRET = "not now, says the private note"
+# ssh as the laptop has it: only the configured alias is a road, and the far shell parses the words after it again
+SSH = """#!/bin/sh
+printf '%s\\n' "$*" >> "$SSH_LOG"
+while [ "$1" = -o ]; do shift 2; done
+host=$1; shift
+[ "$host" = buildbox-fleet ] && [ "$SSH_ROAD" != down ] || { echo "ssh: connect to $host: refused" >&2; exit 255; }
+printf 'Gr\\374\\337e from buildbox\\n'; printf 'Gr\\374\\337e\\n' >&2   # a login's banner, in no UTF-8
+export REGATTA_CONFIG="$SSH_CONFIG" CLAUDE_REPOS_JSON="$SSH_REPOS"
+[ "$SSH_ROAD" != lost ] || { sh -c "$*" >/dev/null; exit 255; }
+exec sh -c "$*"
+"""
 
 
 def cases(course):
@@ -444,6 +461,114 @@ def cases(course):
             with c.locked():
                 self.assertEqual((self.send(row["id"], "hold"), self.file()), ("busy", saved))
             self.assertEqual(self.send(row["id"], "hold"), "applied")
+
+        def two_hosts(self):
+            """This state's config dir is the backlog host's, `buildbox`; the laptop has one of its own that names it."""
+            import common   # the real core, for the laptop's readings and the peer's alike
+            self.core, self.log = common, self.root / "ssh.log"
+            self.ssh, self.laptop = self.root / "ssh", self.root / "laptop"
+            self.ssh.write_text(SSH)
+            self.ssh.chmod(0o755)
+            self.log.touch()
+            for cfg, key, value in ((self.common.CONFIG, "home", str(Path(c.__file__).resolve().parents[3])),
+                                    (self.common.CONFIG, "wharf-runs/host", "buildbox"), (self.common.CONFIG, "aurora/host", "buildbox"),
+                                    (self.laptop, "aurora/host", "BuildBox"), (self.laptop, "regatta/fleet-ssh", "buildbox: buildbox-fleet")):
+                (cfg / key).parent.mkdir(parents=True, exist_ok=True)
+                (cfg / key).write_text(value + "\n")
+
+        def deliver(self, entry, road="up", **kw):
+            """(outcome, settled) of ENTRY sent from the laptop; what it returns and what ssh was told hold none of its words."""
+            env = {"ASK_SSH": str(self.ssh), "SSH_ROAD": road, "SSH_LOG": str(self.log), "SSH_CONFIG": str(self.common.CONFIG),
+                   "SSH_REPOS": str(self.root / "registry.json")}
+            with patch.object(c.helmlib, "_common", return_value=self.core), patch.object(self.core, "CONFIG", self.laptop), \
+                    patch.object(self.core, "_host", "laptop"), patch.dict(os.environ, env), \
+                    patch.object(board.asklib, "_common", return_value=self.core), \
+                    patch.object(board.asklib, "peer_hosts", return_value={"buildbox": "buildbox"}):   # found by its bare name too
+                os.environ.pop("PLAN_NO_PEER", None)
+                reply = board.deliver(entry, **kw)
+            self.assertEqual(set(reply), {"version", "id", "item", "digest", "outcome", "settled"})
+            self.assertNotIn("private note", str(reply) + self.log.read_text())
+            return reply["outcome"], reply["settled"]
+
+        def test_two_hosts_stop_an_idea_once_whatever_the_road_does(self):
+            i, row = self.idea_page()
+            self.two_hosts()
+            page, event = self.file(), self.entry(row["id"], SECRET, received=self.now)
+            self.assertEqual((self.deliver(event, "down"), self.file()), (("unanswered", False), page))
+            with c.locked():
+                self.assertEqual((self.deliver(event), self.file()), (("busy", False), page))
+            (self.common.CONFIG / "aurora/host").write_text("elsewhere\n")   # the role moved, and only the peer has heard
+            self.assertEqual((self.deliver(event), self.file()), (("away", False), page))
+            (self.common.CONFIG / "aurora/host").write_text("buildbox\n")
+            self.assertEqual(self.deliver(event, "lost"), ("unanswered", False))   # saved there, its answer lost
+            saved = self.file()
+            self.assertNotEqual(saved, page)
+            self.assertEqual([self.deliver(event) for _ in "ab"], [("duplicate", True)] * 2)
+            self.assertEqual(self.file(), saved)
+            self.state = c.load()
+            self.assertEqual((self.idea_row(i)["seen"], self.stop_of(i)["at"], self.cards()), (["board:ev"], self.now, [answers.UNPICKED]))
+            self.assertEqual(self.deliver(self.entry(row["id"], "\udcff\u2028'\"\\\n", "two")), ("applied", True))   # any words arrive whole
+            self.assertTrue(all(" buildbox-fleet python3 - " in line for line in self.log.read_text().splitlines()), self.log.read_text())
+
+        def test_an_answer_that_came_too_late_is_asked_for_again(self):
+            i, row = self.idea_page()
+            self.two_hosts()
+            run, waits = subprocess.run, []
+
+            def late(cmd, timeout, **kw):
+                run(cmd, **kw)
+                waits.append(timeout)
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            event = self.entry(row["id"], "kill")
+            with patch.object(board.asklib.subprocess, "run", side_effect=late):
+                self.assertEqual(self.deliver(event, deadline=time.time() + 25), ("unanswered", False))
+            self.assertTrue(waits and all(0 < w <= 25 for w in waits), waits)
+            self.assertEqual(self.deliver(event), ("duplicate", True))
+
+        def test_only_the_writers_whole_reply_for_this_event_settles_it(self):
+            self.two_hosts()
+            event = self.entry("D1", received=self.now)
+            good = board._reply(board._bound(event), "applied")
+            none = dict.fromkeys(("id", "item", "digest"))
+
+            def answered(out):
+                with patch.object(board.asklib, "peer_ssh", return_value=(out, None)):
+                    return self.deliver(event)
+            for outcome in board.SETTLED + board.OWED:
+                with self.subTest(outcome=outcome):
+                    said = board._reply(none if outcome == "malformed" else board._bound(event), outcome)
+                    self.assertEqual(answered("a banner\n%s\n" % json.dumps(said)), (outcome, outcome in board.SETTLED))
+            wrong = [dict(good, **x) for x in ({"id": "other"}, {"item": "D2"}, {"digest": "0" * 64}, {"version": 2}, {"version": True},
+                                               {"version": 1.0}, {"settled": False}, {"settled": 1}, {"outcome": "stopped"}, {"outcome": ["applied"]},
+                                               {"outcome": "unproved", "settled": False}, {"outcome": "malformed", "settled": False}, none, {"why": "x"})]
+            wrong += [{k: v for k, v in good.items() if k != gone} for gone in good] + [[good], None, 7, "applied"]
+            for out in [json.dumps(w) for w in wrong] + ["", "\n", "{", json.dumps(good) + "\nbye", json.dumps(good)[:-1], "[" * 100000]:
+                with self.subTest(out=out[:200]):
+                    self.assertEqual(answered(out), ("unproved", False))
+            self.assertEqual(answered(None), ("unanswered", False))
+
+        def test_the_backlog_host_is_never_guessed_and_calls_itself(self):
+            i, row = self.idea_page()
+            self.two_hosts()
+            event = self.entry(row["id"], SECRET)
+            with patch.object(board.asklib, "peer_ssh", side_effect=AssertionError("ssh was asked")):
+                self.assertEqual(self.deliver(dict(event, title="go: One")), ("malformed", False))
+                self.assertEqual(self.deliver(event, deadline=time.time() + 3), ("unanswered", False))
+                clock, late, where = time.time, [0], self.core.weekly_host
+
+                def slow(job):   # git is slow to say which host it is: that time is the delivery's own
+                    late[0] = board.WAIT - 4
+                    return where(job)
+                with patch.object(time, "time", lambda: clock() + late[0]), patch.object(self.core, "weekly_host", slow):
+                    self.assertEqual(self.deliver(event), ("unanswered", False))
+                for text in ("", "buildbox\nother\n"):
+                    (self.laptop / "aurora/host").write_text(text)
+                    self.assertEqual(self.deliver(event), ("homeless", False))
+                (self.laptop / "aurora/host").write_text("farbox\n")
+                self.assertEqual(self.deliver(event), ("roadless", False))
+                self.assertEqual(board.deliver(event)["outcome"], "applied")   # on the backlog host itself
+            self.state = c.load()
+            self.assertEqual(self.idea_row(i)["seen"], ["board:ev"])
 
     for name in answer_cases.BORROWED:
         setattr(Board, name, getattr(course, name))

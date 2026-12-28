@@ -295,13 +295,32 @@ def peer_alias(host):
     return peer_hosts().get(host.lower()) if host else None
 
 
+def fleet_alias(host):
+    """The ssh alias that reaches HOST, as `regatta limit` reads the fleet: `regatta/fleet-ssh`, else `wharf-runs/ssh`."""
+    try:
+        c = _common()
+        lines = c.config_lines("regatta/fleet-ssh")
+        if lines is None:
+            lines = c.config_lines("wharf-runs/ssh") or []
+    except Exception:   # cq: broad-except no core here: no road to a peer
+        return None
+
+    def norm(h):
+        return re.sub(r"[^a-z0-9-]", "-", h.lower()).strip("-")
+    for line in lines:
+        h, colon, alias = str(line).partition(":")
+        if colon and norm(h) == norm(str(host or "")) and alias.strip():
+            return alias.strip()
+    return None
+
+
 def peer_ssh(alias, argv, script, timeout=PEER_TIMEOUT):
     """(stdout, None) of `python3 - ARGV` with SCRIPT on its stdin on ALIAS, or (None, why). ASK_SSH stands
     in for ssh (tests)."""
     cmd = [os.environ.get("ASK_SSH") or "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=%d" % PEER_CONNECT, alias,
            "python3 - " + " ".join(shlex.quote(a) for a in argv)]
     try:
-        r = subprocess.run(cmd, input=script, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, input=script, capture_output=True, text=True, errors="replace", timeout=timeout)   # any banner
     except (OSError, subprocess.TimeoutExpired) as e:
         return None, "ssh %s: %s" % (alias, e.__class__.__name__)
     if r.returncode != 0:

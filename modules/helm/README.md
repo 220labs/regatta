@@ -384,7 +384,7 @@ An idea a branch or pull request already names is At sea and owes nothing, whate
 A copy the board keeps (`backlog-pass.json`, its own build's) is brought to the rows again as it is written and as it is
 read (`backlog_course.refresh`), so a pass that ends late never shows a running idea as waiting for Go.
 
-A board answer is to reach the row through `backlog_board.py`'s `board_stop` (idea-start S20; nothing calls it yet), on
+A board answer is to reach the row through `backlog_board.py`'s `board_stop` (idea-start S20), on
 the backlog host, before the board acknowledges it. It takes one event: its id, the document it was given on
 (`repo@branch:path`), the D-number, the words, whether it was signed and when a host of ours received it. A number on
 another document, or from before this state's numbers began, names nothing here. It never grants: a listed yes passes
@@ -401,6 +401,22 @@ on the page. The reply names the event, the item and the digest of what was read
 | `applied`, `kept`, `stale`, `duplicate` | on disk: the idea stopped; the stop waits for its note; a release came surely after it (one the idea's row itself took); it was taken before |
 | `yes`, `verify`, `silent`, `other` | nothing to stop: a listed yes, a room's yes, no words, another kind of item; the document's own handling is still owed |
 | `busy`, `failed`, `away`, `malformed`, `unassigned` | not settled, keep the event: the Course lock is held; the state did not read or save; this is not the backlog host, or its registry or host key does not say so; the event does not read; no idea or item has that number, or it was asked on another document |
+
+`deliver` in the same file (idea-start S24; nothing calls it yet) gives one event to `board_stop` from any host: called
+directly where this host is the backlog's, else by the backlog host's own checkout over ssh. The road is the alias
+`regatta/fleet-ssh` names for that host, else `wharf-runs/ssh`, and only then a peer helm found by its name. ssh gets
+what is left of 30 seconds from the call's start, or of the caller's nearer deadline, once the host is found (git reads slow
+enough to pass that alone are not cut short), and the far side ends itself after as long. It sends
+the event's fields alone, on ssh's stdin, and passes on nothing the far side says but the outcome. An outcome is taken only from a
+whole reply that names this event, its item and its digest. Four outcomes of its own leave the event owed, so the caller
+sends the same one again, which stops the idea once:
+
+| Outcome | What it means |
+| --- | --- |
+| `homeless` | no host is known to be the backlog's: the registry or `aurora/host` does not say |
+| `roadless` | no ssh alias reaches the backlog host from here |
+| `unanswered` | ssh failed, no answer came in time, or no time was left to ask: the stop may be on disk there or not |
+| `unproved` | an answer came that is not this event's whole acknowledgement |
 
 The local Course state holds D-number leases for fourteen days after their last offer; numbers
 are never reused. Every D-item title carries its key. A key mismatch produces a refusal card.

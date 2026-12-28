@@ -8472,19 +8472,8 @@ def _engine_tool(name):
 
 
 def _engine_alias(host):
-    """The ssh alias that reaches HOST, as `regatta limit` reads the fleet: `regatta/fleet-ssh`, else `wharf-runs/ssh`."""
-    try:
-        c = helmlib._common()
-        lines = c.config_lines("regatta/fleet-ssh")
-        if lines is None:
-            lines = c.config_lines("wharf-runs/ssh") or []
-    except Exception:   # cq: broad-except no core here: no road to a peer
-        return None
-    for line in lines:
-        h, colon, alias = str(line).partition(":")
-        if colon and _engine_norm(h) == host and alias.strip():
-            return alias.strip()
-    return None
+    import asklib
+    return asklib.fleet_alias(host)
 
 
 def _engine_last(text):

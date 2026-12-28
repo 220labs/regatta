@@ -1,5 +1,6 @@
 """A board answer at the backlog's writer (idea-start S20): one event of the board's inbox, narrowed into the Course state
-on the backlog host before anything acknowledges it. No caller yet: S24 reaches it, S25 feeds it.
+on the backlog host before anything acknowledges it. `board_stop` is the writer's end; `deliver` (S24) reaches it from
+any host of the fleet. No caller yet: S25 feeds it.
 
 It stops an idea or changes nothing. A listed yes passes, for the document's own commit alone may grant it. The question
 is known by its number and read by the writer's own lease: a clone's copy of the page may be an older one. The stop, the
@@ -7,14 +8,18 @@ event's id and the refusal card go down in one replacement of the state, and a r
 read, once the idea was released too."""
 import contextlib
 import hashlib
+import json
+import os
 import time
 from pathlib import Path
 
+import asklib
 import backlog_answers as answers
 import backlog_course as course
 import backlog_rows as rows
 import board_inbox
 import durable
+import helmlib
 
 VERSION = 1
 # what an event says, and no more: a title or options from another host's clone are refused. RECEIVED is when a host of
@@ -23,7 +28,25 @@ MUST = {"id": str, "doc": str, "item": str, "text": str, "signed": bool}
 WRITTEN = ("applied", "kept", "stale")   # on disk now: the row stopped; it waits for its note; a release came after it
 # "duplicate" was on disk already. "yes", "verify" (a room's yes), "silent" and "other" (another kind of item) stop nothing
 # and leave the document's own handling owed.
+SETTLED = (*WRITTEN, "duplicate", "yes", "verify", "silent", "other")
 OWED = ("malformed", "away", "busy", "failed", "unassigned")   # not settled: the caller keeps the event
+# owed too, and deliver's own words, never the writer's: no host is known to be the backlog's; no ssh alias reaches it; no
+# answer came, so the stop may be on disk or not; an answer came that does not prove this event was read
+UNREACHED = ("homeless", "roadless", "unanswered", "unproved")
+WAIT = 30   # seconds one delivery may take from its start; finding the host counts, though its own git reads are not cut short
+# Runs on the backlog host, EVENT and WAIT set in front: its own checkout's endpoint, ended by the kernel past WAIT, since
+# an ssh client that gave up leaves it running. Python's own report of a failure is dropped there: it may quote the event.
+PEER_STOP = r"""
+import json, os, signal, sys
+from pathlib import Path
+signal.alarm(WAIT)
+sys.stderr = open(os.devnull, "w")
+cfg = Path(os.environ.get("REGATTA_CONFIG") or Path.home() / ".config/regatta")
+home = Path((cfg / "home").read_text(encoding="utf-8").splitlines()[0].strip()).expanduser()
+sys.path.insert(0, str(home / "modules/helm/bin"))   # cq: path-load on the peer, whose own checkout this is
+import backlog_board
+print("\n" + json.dumps(backlog_board.board_stop(json.loads(EVENT))))
+"""
 
 
 def event_of(ident):
@@ -132,16 +155,68 @@ def _reads(entry):
             and all(type(entry[k]) is t for k, t in MUST.items()) and entry["id"] and entry["id"] == entry["id"].strip())
 
 
+def _bound(entry):
+    """What a reply names of ENTRY: the event, its item and the digest of all it says; None each where it does not read."""
+    if _reads(entry):
+        with contextlib.suppress(board_inbox.Refused):
+            return {"id": entry["id"], "item": entry["item"], "digest": board_inbox.digest(entry)}
+    return {"id": None, "item": None, "digest": None}
+
+
+def _reply(bound, outcome):
+    return {"version": VERSION, **bound, "outcome": outcome, "settled": outcome in SETTLED}
+
+
+def _proved(bound, out):
+    """The outcome a peer's output OUT gives the event BOUND names. Only the writer's whole reply for this very event
+    counts, on the last line (a login's banner prints before it); anything else proves nothing, so it is `unproved`."""
+    try:
+        got = json.loads((out.strip().splitlines() or [""])[-1])
+    except (ValueError, RecursionError):
+        return "unproved"
+    outcome = got.get("outcome") if isinstance(got, dict) else None
+    if not isinstance(outcome, str) or outcome not in SETTLED + OWED:
+        return "unproved"
+    want = _reply(dict.fromkeys(bound) if outcome == "malformed" else bound, outcome)
+    # the types too: Python's 1 == True == 1.0
+    return outcome if got == want and all(type(got[k]) is type(want[k]) for k in want) else "unproved"
+
+
+def deliver(entry, deadline=None):
+    """Give ENTRY to board_stop on the backlog host, called here where this host is the one, else over ssh, which gets
+    what is left of WAIT seconds, or to DEADLINE (epoch s), once the host is found. The reply is board_stop's, with one of UNREACHED where no proof came
+    back: the caller sends the same ENTRY again, which stops once however often it arrives. Nothing here says why in a
+    peer's words, waits for a lock or calls the starter; call it outside the Course lock."""
+    end = time.time() + WAIT
+    end = end if deadline is None else min(end, deadline)
+    bound = _bound(entry)
+    if not bound["digest"]:
+        return _reply(bound, "malformed")
+    core = helmlib._common()
+    where = core.weekly_host("backlog")[0]
+    if where == "run":
+        return board_stop(entry)
+    home = core.role_home(core.WEEKLY_ROLES["backlog"], "aurora/host")[0] if where == "skip" else None
+    if not home:
+        return _reply(bound, "homeless")
+    # the configured alias first: a peer discovered by its bare name may be a road ssh does not have
+    alias = None if os.environ.get("PLAN_NO_PEER") else asklib.fleet_alias(home) or asklib.peer_alias(home)
+    if not alias:
+        return _reply(bound, "roadless")
+    left = int(end - time.time())
+    if left < asklib.PEER_CONNECT:
+        return _reply(bound, "unanswered")
+    out = asklib.peer_ssh(alias, [], "EVENT = %r\nWAIT = %d\n%s" % (json.dumps(entry), left, PEER_STOP), timeout=left)[0]
+    return _reply(bound, "unanswered" if out is None else _proved(bound, out))
+
+
 def board_stop(entry):
     """Take ENTRY, one board answer, on the backlog host; never waits for the Course lock. The reply names the event, its
     item and the digest of ENTRY as it was read here, and its outcome; `settled` is False where the caller still owes the stop. The document's handling is not in it."""
-    bound = {"id": None, "item": None, "digest": None}
-    if _reads(entry):
-        with contextlib.suppress(board_inbox.Refused):
-            bound = {"id": entry["id"], "item": entry["item"], "digest": board_inbox.digest(entry)}
+    bound = _bound(entry)
 
     def reply(outcome):
-        return {"version": VERSION, **bound, "outcome": outcome, "settled": outcome not in OWED}
+        return _reply(bound, outcome)
     if not bound["digest"]:
         return reply("malformed")
     try:

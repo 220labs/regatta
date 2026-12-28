@@ -49,6 +49,10 @@
   output when `keel list` times out or returns an unreadable answer before returning `[]`, so `ask poll`'s `poll_board`
   writes it to `ask-poll.log` (`tests/test_doc_pages.py`; ev26-keel-walk).
 
+- idea-start S24 (2026-12-27): `backlog_board.py`'s `deliver` brings one board answer to the backlog host's `board_stop`, here or
+  over ssh within 30 seconds, by the configured fleet alias before a peer found by its name. It takes an outcome only from
+  a whole reply bound to that event; a lost, late or foreign one leaves the answer owed, and the same one sent again stops
+  its idea once. No tool calls it yet (S25). `asklib.peer_ssh` no longer raises on output that is no UTF-8. The fleet alias reader moved from `helm_render` to `asklib.fleet_alias`.
 - park-wakes-redo S11 (2026-12-27): an adopted step whose build the queue ended because no brief came to its branch leaves
   its ship, though the branch still stands (`adoptlib._leaves`).
 - `helm_render._drain_doc_saves` finds a branch's worktree by keel's `_branch_wt` where keel has it, and leaves board
