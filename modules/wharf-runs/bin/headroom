@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""headroom — whether this host has the memory for one more run; dispatch asks it beside the run cap.
+"""headroom — whether this host has the memory, power and disk for one more run; dispatch asks it beside the run cap.
 
     headroom [check] [--json] [--no-log] [--floor PCT]
     headroom limits             this host's limits as it reads them (`avail=10,rate=40`) and where from;
@@ -18,25 +18,44 @@ Three readings, the same names on macOS and Linux:
          /proc/vmstat's pswpin + pswpout. The one that tells thrashing from busy: at the thrash and an
          hour later that host read 30 % / 11.2 GB and 29 % / 10.4 GB, while the rate is what moves.
   macOS swap is sticky (it is seldom given back), so `swap` is a backstop and `rate` the gate.
+Three more (battery-disk-floor, 2026-12-22), each read apart, so one that fails never hides another's refusal:
+  swapuse  % of the swap space in use, from the memory reading's own source; none where there is no swap
+  battery  % of charge left, read only on battery power (macOS `pmset -g batt`: `Now drawing from 'Battery Power'`);
+           plugged in, on a UPS, with no battery or off macOS there is no reading, and so no floor
+  disk     GB (GiB, as `df -g` counts) free on the volume holding HOME, where worktrees, logs and config dirs are
 
 The limits are per host, in `<config>/wharf-runs/headroom` (the overlay writes it), one line each:
 `<host>:avail=<min %>,swap=<max GB>,rate=<max MB/s>`, any of the three left out to skip that rule,
-`*:` for a host without a line; neither, or no file, is DEFAULT. Host names compare lower-case. A line
+`*:` for a host without a line; neither, or no file, is DEFAULT. Host names compare lower-case. A builder
+user's row (`<host>-gpt`) without a line of its own takes its host's, before `*:`: the one in its own file, else the
+one its owner publishes in the slot share (dispatch-rc's runs.json), since a builder's config holds no copy. Three more words have a default where the line
+leaves them out (floors()), since no line written for memory foresaw them:
+  battery=<min % charge>        30 on every host (the owner, 2026-12-15); 0 turns it off
+  swapuse=<max % of swap used>  80 on a laptop alone, its builder users included (macOS swap is sticky, and a big Mac
+                                holding this rule would stop claiming for good); 100 turns it off
+  disk=<min GB free>            20 on every host; 0 turns it off
+`headroom limits` prints the line's own words, never these defaults: `regatta limit`'s trial read compares what it
+prints with the value tried; `--json` holds every limit judged (`limits`) and the line's own words (`line`). A line
 or a rule it cannot read, or a file it cannot open, is no reading (exit 2), never a dropped rule. A host over any limit gets no new
 run: dispatch leaves it queued, as it does at the cap, and a host with room claims it (S3 of
 docs/dispatch-queue-2026-10-25.md, which supersedes the 2026-10-08 "refused, not queued"); a host with no
 queue home (wharf-runs/queue-repo) still refuses it.
 
 `--floor PCT` is the force's line (dispatch-queue S4, D2-A of docs/dispatch-queue-2026-10-25.md): the
-host's own line with its `avail` lowered to PCT where it is higher, `swap` and `rate` kept — the rate is
-what told thrashing from busy on 2026-10-22, so a force run never passes a host that swaps. A line with
+host's own line with its `avail` lowered to PCT where it is higher, every other rule kept — the rate is
+what told thrashing from busy on 2026-10-22, so a force run never passes a host that swaps, nor one about to
+sleep on an empty battery or to run out of disk. A line with
 no `avail` rule gains none: the floor only ever lowers a limit.
-Exit 0 room, 3 over a limit (the reason on stdout), 2 when it cannot read this host's memory or its
-limits, or fails in any other way: then dispatch goes ahead, saying so — a broken probe must not stop
+Exit 0 room, 3 over a limit (the reason on stdout, naming each one), 2 when it cannot read this host's limits, or
+its memory with no other limit passed, or fails in any other way (a battery or a disk that does not read is said
+beside the verdict and refuses nothing): then dispatch goes ahead, saying so — a broken probe must not stop
 every run. Over is 3, never 1: 1 is what Python exits with on an uncaught error (review, 2026-10-22). Every check is a row in
 ~/Library/Logs/claude-weekly/headroom.jsonl, for setting the limits from samples. HEADROOM_SAMPLE
-("<avail> <swap GB> <rate MB/s>"), HEADROOM_HOST, and HEADROOM_OS=Linux with HEADROOM_PROC (a folder
-holding meminfo and vmstat), and HEADROOM_SAMPLE_S (the sample's seconds) stand in for the tests. Python 3.9, stdlib only.
+("<avail> <swap GB> <rate MB/s> [<swap in use %>]"), HEADROOM_HOST, and HEADROOM_OS=Linux with HEADROOM_PROC (a folder
+holding meminfo and vmstat), and HEADROOM_SAMPLE_S (the sample's seconds) stand in for the tests; HEADROOM_PMSET (a
+command for pmset) and HEADROOM_DISK (the GB free) for the other two readings. Under HEADROOM_SAMPLE those two are
+read only where their own stand-in is set, so a suite's calm memory never meets its host's battery or disk.
+Python 3.9, stdlib only.
 """
 import argparse
 import json
@@ -44,6 +63,7 @@ import math
 import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -62,7 +82,19 @@ except Exception as e:   # the core refusing an incomplete overlay: no reading, 
 KEY = "wharf-runs/headroom"
 DEFAULT = {"avail": 10.0, "rate": 50.0}   # no host named: a neutral floor, no swap rule
 SAMPLE_S = float(os.environ.get("HEADROOM_SAMPLE_S") or 2.0)
-RULES = (("avail", "min", "%% free, under %g %%"), ("swap", "max", "GB swap, over %g GB"), ("rate", "max", "MB/s swapping, over %g MB/s"))
+# The words a line may leave out and still be held to (battery-disk-floor, 2026-12-22): a laptop ran the queue on battery
+# until it slept at 1 %, and full disks stopped a node. The battery's 30 and "never when plugged in" are the owner's
+# (docs/queue-stability-2026-12-15.md, P11)
+BATTERY_FLOOR = 30.0      # % charge, on battery power alone
+SWAPUSE_LAPTOP = 80.0     # % of the swap space, on a laptop alone
+DISK_FLOOR = 20.0         # GB free on HOME's volume
+# (word, side, its refusal's words), the reading then the limit. dispatch-queue's room_word reads which kind held from
+# "on battery power" and "free on disk"
+RULES = (("battery", "min", "%g %% charge on battery power, under %g %%"), ("avail", "min", "%g %% free, under %g %%"),
+         ("swap", "max", "%g GB swap, over %g GB"), ("rate", "max", "%g MB/s swapping, over %g MB/s"),
+         ("swapuse", "max", "%g %% of swap in use, over %g %%"), ("disk", "min", "%g GB free on disk, under %g GB"))
+WORDS = ("avail", "swap", "rate", "battery", "swapuse", "disk")   # as `headroom limits` prints them
+PERCENTS = ("battery", "swapuse")
 
 
 def log_path():
@@ -79,25 +111,42 @@ def parse_limits(text):
     out = {}
     for part in (p.strip() for p in text.split(",") if p.strip()):
         k, _, v = (x.strip() for x in part.partition("="))
-        if k not in ("avail", "swap", "rate"):
+        if k not in WORDS:
             raise ValueError("unknown rule %r" % k)
         out[k] = float(v)
         # nan or inf never compares over a limit, and a negative one never under: either switches the rule off
         # unsaid (the live-limits review), so it is no limit, as a word it cannot read is none
         if not math.isfinite(out[k]) or out[k] < 0:
             raise ValueError("%s=%s is no limit (a finite number, 0 or more)" % (k, v))
+        if k in PERCENTS and out[k] > 100:   # a battery floor past 100 would hold every host off its charger
+            raise ValueError("%s=%s is no limit (a percentage, 0 to 100)" % (k, v))
     return out
 
 
+def host_line():
+    """The limits line this builder user's host is judged by, as its owner last published it, or None: no builder
+    here, or a publication that is missing, torn or stale (builder_refusal refuses the builder's claims then; a start
+    already claimed is judged by `*:` or the default). "" is a host's line that sets no rule."""
+    if not os.path.lexists(common.CONFIG / "wharf-runs/builder-source"):
+        return None
+    try:
+        _, owner = common.load_source("headroom_rc", str(HERE / "dispatch-rc")).builder_state()
+        line = (owner or {}).get("headroom")
+        if not isinstance(line, str):
+            return None
+        parse_limits(line)   # a line that does not read is none
+        return line
+    except Exception:   # noqa: BLE001  # cq: broad-except a dispatch-rc that does not load leaves `*:` or the default
+        return None
+
+
 def limits(host):
-    """(limits, where from) for host: its own line, else `*`, else DEFAULT."""
+    """(limits, where from) for host: its own line, else (a builder's row) its host's, else `*`, else DEFAULT."""
     lines, err = common.config_read(KEY)
     if err:
         raise ValueError("%s: %s" % (KEY, err))
-    if not lines:
-        return dict(DEFAULT), "default (no %s)" % KEY
     table = {}
-    for l in lines:
+    for l in lines or []:
         name, colon, rules = l.partition(":")
         if not colon:
             raise ValueError("%s: a line without <host>: (%r)" % (KEY, l))
@@ -106,10 +155,31 @@ def limits(host):
         # it (the round-1 review of the laptop run)
         table.setdefault(name.strip().lower(), rules)
     host = host.lower()
-    for name in (host, "*"):
+    for name in dict.fromkeys((host, common.split_builder_row(host)[0])):
         if name in table:
             return parse_limits(table[name]), "%s %s:" % (KEY, name)
+    published = host_line()
+    if published is not None:
+        return parse_limits(published), "%s, its host's line (the owner's publication)" % KEY
+    if "*" in table:
+        return parse_limits(table["*"]), "%s *:" % KEY
+    if not lines:
+        return dict(DEFAULT), "default (no %s)" % KEY
     return dict(DEFAULT), "default (%s has no %s: or *:)" % (KEY, host)
+
+
+def on_laptop(host):
+    """HOST is a laptop, or a builder user's row on one (`<laptop>-<vendor>`, which shares its swap)."""
+    return common.is_laptop(host) or common.is_laptop(common.split_builder_row(host)[0])
+
+
+def floors(lim, host):
+    """LIM with the three words that have a default where it leaves them out (the module docstring)."""
+    out = {"battery": BATTERY_FLOOR, "disk": DISK_FLOOR}
+    if on_laptop(host):
+        out["swapuse"] = SWAPUSE_LAPTOP
+    out.update(lim)
+    return out
 
 
 def _sh(*cmd):
@@ -133,35 +203,87 @@ def _linux_swapped():
     return int(v["pswpin"]) + int(v["pswpout"]), os.sysconf("SC_PAGE_SIZE")
 
 
-def read():
-    """{"avail", "swap", "rate"} for this host, measured."""
+def _gb(size):
+    n, unit = size
+    return float(n) / {"K": 1024 ** 2, "M": 1024, "G": 1}[unit]
+
+
+def _swapuse(used, total):
+    """{"swapuse": %} of a swap space TOTAL, or {} where there is none: no swap is no swap pressure."""
+    return {"swapuse": round(100.0 * used / total, 1)} if total > 0 else {}
+
+
+def read_memory():
+    """{"avail", "swap", "rate"} for this host, measured, and "swapuse" where it has swap."""
     t = os.environ.get("HEADROOM_SAMPLE")
     if t:
-        a, s, r = (float(x) for x in t.split())
-        return {"avail": a, "swap": s, "rate": r}
+        words = [float(x) for x in t.split()]
+        if len(words) not in (3, 4):
+            raise ValueError("HEADROOM_SAMPLE takes 3 or 4 numbers, not %r" % t)
+        return dict(zip(("avail", "swap", "rate", "swapuse"), words))
     if (os.environ.get("HEADROOM_OS") or platform.system()) == "Darwin":
         avail = float(_sh("sysctl", "-n", "kern.memorystatus_level").strip())
-        m = re.search(r"used = ([\d.]+)([KMG])", _sh("sysctl", "vm.swapusage"))
-        swap = float(m.group(1)) / {"K": 1024 ** 2, "M": 1024, "G": 1}[m.group(2)]
+        said = _sh("sysctl", "vm.swapusage")
+        swap = _gb(re.search(r"used = ([\d.]+)([KMG])", said).groups())
+        total = re.search(r"total = ([\d.]+)([KMG])", said)
+        total = _gb(total.groups()) if total else 0
         swapped = _mac_swapped
     else:
         info = {l.split(":")[0]: int(l.split()[1]) for l in _proc("meminfo").splitlines() if l.endswith("kB")}
         avail = 100.0 * info["MemAvailable"] / info["MemTotal"]
-        swap = (info.get("SwapTotal", 0) - info.get("SwapFree", 0)) / 1024 ** 2
+        total = info.get("SwapTotal", 0) / 1024 ** 2
+        swap = total - info.get("SwapFree", 0) / 1024 ** 2
         swapped = _linux_swapped
     n0, size = swapped()
     time.sleep(SAMPLE_S)
     n1, _ = swapped()
-    return {"avail": round(avail, 1), "swap": round(swap, 2), "rate": round((n1 - n0) * size / 1024 ** 2 / SAMPLE_S, 1)}
+    return dict({"avail": round(avail, 1), "swap": round(swap, 2), "rate": round((n1 - n0) * size / 1024 ** 2 / SAMPLE_S, 1)},
+                **_swapuse(swap, total))
 
 
-def judge(sample, lim):
-    """The rules this sample breaks, as words; [] is room."""
+def read_battery():
+    """{"battery": % charge} on battery power, else {}: plugged in, on a UPS, with no battery, or off macOS."""
+    cmd = os.environ.get("HEADROOM_PMSET")
+    if not cmd and (os.environ.get("HEADROOM_SAMPLE") or (os.environ.get("HEADROOM_OS") or platform.system()) != "Darwin"):
+        return {}
+    said = _sh(cmd or "pmset", "-g", "batt")
+    source = re.search(r"Now drawing from '([^']+)'", said)
+    if not source:
+        raise ValueError("pmset -g batt names no power source")
+    if source.group(1) != "Battery Power":
+        return {}
+    # ` -InternalBattery-0 (id=1234)<tab>25%; discharging; 1:20 remaining present: true`
+    charge = re.search(r"InternalBattery[^\n]*?\b(\d{1,3})%", said)
+    if not charge:
+        raise ValueError("pmset -g batt names no charge")
+    return {"battery": float(charge.group(1))}
+
+
+def read_disk():
+    """{"disk": GB free} to this login on the volume holding HOME."""
+    t = os.environ.get("HEADROOM_DISK")
+    if t:
+        return {"disk": float(t)}
+    if os.environ.get("HEADROOM_SAMPLE"):
+        return {}
+    return {"disk": round(shutil.disk_usage(os.environ.get("HOME") or str(Path.home())).free / 1024 ** 3, 1)}
+
+
+def broken(sample, lim):
+    """The rules this sample breaks, as (rule, words); [] is room."""
     over = []
     for k, side, words in RULES:
-        if k in lim and ((side == "min" and sample[k] < lim[k]) or (side == "max" and sample[k] > lim[k])):
-            over.append(("%g " + words) % (sample[k], lim[k]))
+        # a word with no reading (no battery, no swap, a probe that failed) breaks no rule
+        if k in lim and k in sample and ((side == "min" and sample[k] < lim[k]) or (side == "max" and sample[k] > lim[k])):
+            over.append((k, words % (sample[k], lim[k])))
     return over
+
+
+def measured(sample):
+    """The room line's words: each reading SAMPLE holds."""
+    return ", ".join(w % sample[k] for k, w in (
+        ("avail", "%g %% free"), ("swap", "%g GB swap"), ("rate", "%g MB/s swapping"), ("swapuse", "%g %% of swap in use"),
+        ("battery", "on battery power at %g %%"), ("disk", "%g GB free on disk")) if k in sample)
 
 
 def floored(lim, floor):
@@ -179,15 +301,30 @@ def headroom(write_log=True, floor=None):
         row["floor"] = floor
     try:
         lim, source = limits(host)
+        row["line"] = lim
+        lim = floors(lim, host)
         if floor is not None:
             lim, source = floored(lim, floor), "%s, floor %g %%" % (source, floor)
         row.update(limits=lim, source=source)
-        row["sample"] = sample = read()
-        over = judge(sample, lim)
-        row.update(over=over, room=not over)
-        row["reason"] = ("no room: " + "; ".join(over)) if over else "room: %g %% free, %g GB swap, %g MB/s swapping" % (
-            sample["avail"], sample["swap"], sample["rate"])
-    except Exception as e:   # any failure is no reading: dispatch goes ahead
+        # each reading apart: a meminfo that does not read never hides a full disk, nor a failed pmset the memory
+        sample, unread = {}, {}
+        for name, probe in (("memory", read_memory), ("battery", read_battery), ("disk", read_disk)):
+            try:
+                sample.update(probe())
+            except Exception as e:   # cq: broad-except any failure of a probe is no reading of it, said in the reason
+                unread[name] = "%s unreadable here (%s: %s)" % (name, e.__class__.__name__, e)
+        row["sample"] = sample
+        held = broken(sample, lim)
+        over = [words for _, words in held]
+        said = "".join("; " + w for w in unread.values())
+        if over:
+            row.update(over=over, held=[k for k, _ in held], room=False,   # `held`: dispatch-queue's memory_run
+                       reason="no room: " + "; ".join(over) + said)
+        elif "memory" in unread:   # no verdict without the memory: dispatch goes ahead, saying so
+            row.update(room=None, reason=said[2:])
+        else:
+            row.update(over=over, room=True, reason="room: " + measured(sample) + said)
+    except Exception as e:   # any other failure is no reading: dispatch goes ahead
         row.update(room=None, reason="memory unreadable here (%s: %s)" % (e.__class__.__name__, e))
     if write_log:
         try:
@@ -205,7 +342,7 @@ def main(argv=None):
     ap.add_argument("verb", nargs="?", default="check", choices=["check", "limits"])
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--no-log", action="store_true", help="write no headroom.jsonl row")
-    ap.add_argument("--floor", type=float, help="the force's line: avail lowered to this %%, swap and rate kept")
+    ap.add_argument("--floor", type=float, help="the force's line: avail lowered to this %%, every other rule kept")
     a = ap.parse_args(argv)
     if a.verb == "limits":
         try:
@@ -213,7 +350,7 @@ def main(argv=None):
         except ValueError as e:
             print("headroom: %s" % e, file=sys.stderr)
             return 2
-        print(",".join("%s=%g" % (k, lim[k]) for k in ("avail", "swap", "rate") if k in lim))
+        print(",".join("%s=%g" % (k, lim[k]) for k in WORDS if k in lim))
         print("(%s)" % src, file=sys.stderr)
         return 0
     if a.floor is not None and not 0 <= a.floor <= 100:

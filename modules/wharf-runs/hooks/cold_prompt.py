@@ -19,14 +19,12 @@ run reads the branch and the runner's bundle (the old session's prompts and repl
   runner command, run by the session itself; a runner that refuses leaves the `/finish` to run here.
   The summary goes first because the runner takes the lock, after which this panel writes nothing.
 
-On the laptop (`common.LAPTOP`) the runner gets `--merge` too, on both roads: there the owner's typed
-`/finish` is the yes to merge (the finish skill's step 11.4), and the run may land on the peer (D3-A,
-the night-landings digest of 2026-10-25: "your typed word stays the yes, wherever the run lands"). The
-peer's `--from=<laptop>` (D2-A) already takes the laptop's path for every landing the laptop sends;
-`--merge` is the typed word's own, so it holds where `--from` is not honoured (a peer whose
-`regatta/laptop` names another host) and the run's state says `merge`. On any other Mac a typed `/finish` merges only on the owner's explicit yes, which a
-hand-off cannot ask: no `--merge` there. autofinish-run still refuses `--merge` to an unattended caller
-and to any `--by` but a person's.
+The runner gets `--merge` too, on both roads and on every host: the owner's typed `/finish` is the yes to
+merge (the finish skill's step 11.4), wherever the run lands. Until never-block S2 (2026-11-25; the owner's D2-B of
+2026-10-25: "let's make all machines merge their PRs") only the laptop's carried it (D3-A of the night-landings
+digest, 2026-10-25), and on any other Mac 11.4 asked a question a hand-off cannot ask. The ladder's hold still
+holds it (autofinish-run's landing()), and autofinish-run still refuses `--merge` to an unattended caller and to
+any `--by` but a person's.
 
 The runner pre-writes the worktree lock in its own session's name, so this panel is locked out from
 then on and checkpoint.py says why at its next prompt. `/finish` with any other argument (`--here`,
@@ -53,8 +51,7 @@ stops at its first gate with nothing written: a wasted run, never two writers (r
 Never exits non-zero (exit 2 on UserPromptSubmit erases the prompt), stdlib, Python 3.9.
 Tests: modules/wharf-runs/tests/cold_prompt.sh (moved from the overlay's hooks/test_hooks.sh with
 S7). Seams: COLD_PROMPT_NOW, CLAUDE_AUTOFINISH_RUN,
-COLD_PROMPT_TIMEOUT (seconds, in place of RUN_TIMEOUT_S), COLD_PROMPT_HOST (this Mac, in place of
-common.host_name(); REGATTA_LAPTOP names the laptop).
+COLD_PROMPT_TIMEOUT (seconds, in place of RUN_TIMEOUT_S).
 """
 import json
 import os
@@ -86,11 +83,16 @@ except Exception as exc:  # a broken core as well as a missing one: never exit 1
 # queue still arrives warm (design section 2b).
 COLD_S = 55 * 60
 # Price of re-writing the context, per million tokens, at the 1-hour write (2x base): Opus 5.5
-# base $4 → $8, Fable 5.1 base $10 → $20 (pricing page, read 2026-10-04; design section 3).
-WRITE_PER_M = {"opus": 8.0, "fable": 20.0, "sonnet": 6.0}
+# base $4 → $8 (pricing page, read 2026-10-04; design section 3), Fable 5.2 base $8 → $16 (read
+# 2026-11-09: the `fable` alias is 5.2 since Claude Code 2.1.321), Sonnet 5.5 base $2 → $4 (usage-report's
+# row). A family's row is its newest model; an older id whose price differs keeps its own row in
+# WRITE_PER_ID (each the 1-hour write of its usage-report PRICES row).
+WRITE_PER_M = {"opus": 8.0, "fable": 16.0, "sonnet": 4.0}
+WRITE_PER_ID = {"claude-fable-5-1": 20.0, "claude-fable-5": 20.0, "claude-opus-5": 10.0}
 RUNNER = os.environ.get("CLAUDE_AUTOFINISH_RUN") or str(Path(__file__).resolve().parent.parent / "bin" / "autofinish-run")
 RUN_TIMEOUT_S = 45  # autofinish-run returns once dispatch has said whether the run began, within its typed bound (40 + 3 s; not confirmed exits 0), after its origin gate and ending a warm run (30 s cap for --by typed, less what the gate spent); its account pick is --cached
-ORIGIN_RC = 6  # autofinish-run's origin gate refused: origin's branch holds what this tip lacks, and nothing ran
+ORIGIN_MOVED_S = 10  # the warm road's origin_moved() bound across ls-remote and merge-base, deducted from RUN_TIMEOUT_S
+ORIGIN_RC = getattr(common, "ORIGIN_RC", 6)  # autofinish-run's origin gate refused: origin's branch holds what this tip lacks, and nothing ran
 
 
 def now():
@@ -119,6 +121,11 @@ def family(model):
     return next((k for k in WRITE_PER_M if k in m), "opus")
 
 
+def write_per_m(model):
+    """The 1-hour write price for this model: its own row, else its family's."""
+    return WRITE_PER_ID.get((model or "").lower()) or WRITE_PER_M[family(model)]
+
+
 def model_name(model):
     """The family for a model the price table knows, else the model as written: never a guess."""
     m = model.lower()
@@ -129,15 +136,17 @@ def age(s):
     return f"{int(s // 3600)} h" if s >= 3600 else f"{int(s // 60)} min"
 
 
-def on_laptop():
-    """True on the laptop, where a typed /finish is the owner's yes to merge (the header)."""
-    here = os.environ.get("COLD_PROMPT_HOST") or common.host_name()
-    return bool(here) and here.lower() == str(common.LAPTOP).lower()
+# autofinish-run's PRIO_UNATTENDED: a caller it refuses `--merge` (exit 2). A skipper's typed /finish carries
+# SKIPPER_SCOPE, not CLAUDE_UNATTENDED, so decide() lets it reach the runner; without `--merge` it still hands off,
+# where with it the refusal would leave the whole /finish to run in this cold tab (PR 972's landing review).
+NO_MERGE_ENV = ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "SKIPPER_SCOPE", "AUTOFINISH_CALLER_UNATTENDED")
 
 
 def runner_args():
-    """What follows the worktree on the runner's line: a typed hand-off, with the yes on the laptop."""
-    return ["--rule", "C", "--by", "typed"] + (["--merge"] if on_laptop() else [])
+    """What follows the worktree on the runner's line: a typed hand-off, with the owner's yes, on every host;
+    no `--merge` for a caller autofinish-run refuses it (NO_MERGE_ENV)."""
+    yes = [] if any(os.environ.get(n) for n in NO_MERGE_ENV) else ["--merge"]
+    return ["--rule", "C", "--by", "typed"] + yes
 
 
 def handover_context(ctx, model, top, sid):
@@ -158,18 +167,22 @@ def handover_context(ctx, model, top, sid):
             f"the owner its line. The owner's `/finish --here` always runs it in this tab.")
 
 
-def origin_moved(cwd, branch):
+def origin_moved(cwd, branch, budget=ORIGIN_MOVED_S):
     """True when origin's branch holds what this tip lacks: a commit not here, or one the tip does not contain.
-    What cannot be read is False, as the runner's own gate passes it, and a warm session goes on as before."""
+    What cannot be read inside `budget` is False, as the runner's own gate passes it, and a warm session goes on as before."""
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    end = time.monotonic() + budget
     try:
         r = subprocess.run(["git", "-C", cwd, "ls-remote", "origin", "refs/heads/" + branch],
-                           capture_output=True, text=True, timeout=10, env=env)
+                           capture_output=True, text=True, timeout=max(0.5, end - time.monotonic()), env=env)
         remote = (r.stdout.split() or [""])[0]
         if r.returncode or not remote:
             return False
+        left_s = end - time.monotonic()
+        if left_s <= 0:
+            return False
         return subprocess.run(["git", "-C", cwd, "merge-base", "--is-ancestor", remote, "HEAD"],
-                              capture_output=True, timeout=10).returncode != 0
+                              capture_output=True, timeout=left_s).returncode != 0
     except (OSError, subprocess.TimeoutExpired):
         return False
 
@@ -200,6 +213,7 @@ def decide(data):
         return None
     if not common.autofinish_armed():
         return None
+    started = time.monotonic()
     cwd = data.get("cwd") or os.getcwd()
     r = subprocess.run(["git", "-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"],
                        capture_output=True, text=True, timeout=10)
@@ -226,13 +240,21 @@ def decide(data):
                 return None
             return "context", handover_context(ctx, model, top, data.get("session_id"))
     # priced before the runner starts: nothing may raise once it has detached
-    price = common.cost_text(ctx * WRITE_PER_M[family(model)] / 1e6)
+    price = common.cost_text(ctx * write_per_m(model) / 1e6)
     cmd = [RUNNER, top] + runner_args()
     if data.get("session_id"):
         cmd += ["--session", data["session_id"]]  # this panel's own lock is no refusal
+    override_s = os.environ.get("COLD_PROMPT_TIMEOUT")
+    run_s = float(override_s) if override_s else max(5.0, RUN_TIMEOUT_S - (time.monotonic() - started))
+    run_env = None
+    if not override_s and not os.environ.get("AUTOFINISH_SEND_BUDGET"):
+        # autofinish-run's typed margin is 3 s (SEND_BUDGET_TYPED 40 + 3 < 45): deduct what decide() spent before the
+        # runner (origin_moved) so its checks, strict reads and verdict bound finish inside run_s, never past RUN_TIMEOUT_S
+        budget_s = min(40, max(1, int(run_s - (4.5 if run_s >= 8 else 3.5))))
+        run_env = dict(os.environ, AUTOFINISH_SEND_BUDGET=str(budget_s))
+    head_before = head(cwd) if moved else None
     try:
-        run = subprocess.run(cmd, capture_output=True, text=True,
-                             timeout=float(os.environ.get("COLD_PROMPT_TIMEOUT") or RUN_TIMEOUT_S))
+        run = subprocess.run(cmd, capture_output=True, text=True, timeout=run_s, env=run_env)
     except subprocess.TimeoutExpired:
         # it may have written its lock and detached already: never a second /finish beside it
         return "block", ("the launcher did not answer in time — it may be starting /finish in its own window "
@@ -241,15 +263,49 @@ def decide(data):
     if run.returncode == ORIGIN_RC:
         said = (run.stderr.strip().splitlines() or ["origin's branch holds what this tip lacks"])[-1]
         said = re.sub(r"^autofinish-run: not starting \S+ — ", "", said)
-        if "neither holds the other" in said:   # a rebase would replay the pre-rewrite commits (AGENTS.md's trap)
+        if "finishes on its own (never killed mid-move)" in said:
+            # the tree move outlived its wait (stalecopy's tree_move): git is still writing this copy
+            return "block", said + " (git is still moving this copy to origin's tip: once it has, /finish again)"
+        if "moved again while its warm run ended" in said:
+            # origin moved twice in one start: the next start judges which road (fast-forward or reset) it is now
+            return "block", said + " (start /finish again: it judges this copy anew)"
+        if "origin has no such branch:" in said:
+            # origin deleted the branch (finish-gone-branch): a rebase onto nothing, or a reset, would land a stale copy
+            return "block", said + (" (origin's branch is gone: if its PR merged there is nothing to land; else push "
+                                    "it again, then /finish; never /finish --here onto this copy)")
+        if "could not be judged" in said:
+            # no verdict yet (a test out of time, a read that failed): a start judges it anew, and resets with a backup
+            return "block", said + " (start /finish again: it judges this copy anew; never a reset by hand)"
+        if "neither holds the other" in said or re.search(r"^resetting \S+ to origin's \S+ refused:", said):
+            # a rebase would replay the pre-rewrite commits (AGENTS.md's trap); a reset the settle refused is no reset yet
             return "block", said + " (reset to origin's tip once its commits hold this tip's, then /finish again)"
+        if re.search(r"holding every change of|not reset to origin's", said):
+            # the gate's reset road (finish-stale-tip (a)): origin's curated tip holds this copy; a rebase would replay it
+            # the block may be dirt or a busy run (said names which): the hint names neither (the landing's review)
+            return "block", said + (" (origin's tip holds every change here: once nothing above blocks it, /finish again "
+                                    "resets this copy to it; never /finish --here, whose rebase would replay the "
+                                    "pre-rewrite commits)")
+        if "not fast-forwarded yet:" in said or "not moved yet:" in said:
+            # behind origin, blocked before the tree moved (a busy warm run, or origin unread once it ended; finish-stale-tip (b)):
+            # exit 6 blocks so /finish does not start on the stale tip beside a busy run, without inviting /finish --here into it
+            how = "fast-forwards" if "not fast-forwarded yet:" in said else "moves"
+            return "block", said + (f" (origin's branch moved ahead: once nothing above blocks it, /finish again "
+                                    f"{how} this copy to it)")
         return "block", said + " (/finish --here runs it in this tab, taking origin's commits in by a rebase)"
+    said_last = (run.stderr.strip().splitlines() or [""])[-1] if run.returncode else ""
+    if run.returncode and moved and "out of time" in said_last and head(cwd) == head_before:
+        # origin's branch holds what this tip lacks (origin_moved, above), and the runner's budget ran out before its
+        # gate read origin (a spent budget's one pass): never /finish in this tab on a tip origin moved past. Any other
+        # refusal (no retry on this tip, a lock, a gate that moved the tree first) lets it run here, as before
+        said = re.sub(r"^autofinish-run: not starting (\S+ )?— ", "", said_last)
+        return "block", (f"origin's branch holds what this tip lacks, and the launcher ran out of time first: {said} "
+                         f"(start /finish again: its gate takes origin's tip in)")
     if run.returncode:
         return None  # refused or failed: the typed /finish runs here, as before
-    m = re.search(r'Remote Control "([^"]+)"', run.stdout)
+    # "window and Remote Control" is the older launcher's wording (until 2026-12-05), which a peer may still print
+    m = re.search(r'window (?:and Remote Control )?"([^"]+)"', run.stdout)
     window = m.group(1) if m else "finish · …"
-    # The phone lists Remote Control sessions of its own login only, and the pool may pick the work login
-    # (docs/work-account-2026-10-06.md, R4): name the account rather than promise the phone.
+    # the pool may pick the work login (docs/work-account-2026-10-06.md, R4): name the account
     a = re.search(r", account ([^;]+);", run.stdout)
     on = f" on {a.group(1)}" if a and a.group(1) != "None" else ""
     peer = sent_to(run.stdout)
@@ -258,14 +314,26 @@ def decide(data):
     why = (f"cold {ctx // 1000}k ({age(idle)})" if idle > COLD_S else f"on Fable, {ctx // 1000}k" if fable
            else f"origin's branch moved on, {ctx // 1000}k")
     here = "/finish --here runs it in this tab" + ("" if moved else f" at the full re-write (~{price})")   # warm: no re-write
+    hm = re.search(r"^held: (.*)$", run.stdout or "", re.M)
+    if hm:
+        # the queue named a run of the branch that may be going (a build step, another session's finish, a finish
+        # whose end is not recorded yet, work held on another host): block, never a second run beside it
+        return "block", f"{why} — /finish did not start: {hm.group(1)}"
+    lm = re.search(r"^landed: (.*)$", run.stdout or "", re.M)
+    if lm:
+        # the queue already holds a landed record for this tip: block cleanly without suggesting /finish --here
+        return "block", f"{why} — /finish did not start ({lm.group(1)})"
     qm = re.search(r"^queued: (.*)$", run.stdout or "", re.M)
+    if qm and qm.group(1).startswith("busy landing ("):
+        # its landing's pull request is open and waits to merge: no queued run to cancel, and no second landing here
+        return "block", f"{why} — /finish did not start: {qm.group(1).split(', in hand')[0]} waits to merge (dispatch --queue)"
     if qm:
         # a finish in the fleet queue (finish-as-task): the first host with room runs it, maybe not this one
         q = qm.group(1).split(" — ")[0]
         return "block", (f"{why} — /finish is queued ({q}): the first host with room runs it, in the window \"{window}\" "
                          f"there (dispatch --queue); its PR carries the report. To run it in this tab instead, cancel that "
                          f"one first (dispatch <branch> --cancel), then /finish --here — never both")
-    return "block", (f"{why} — /finish runs by itself in the window \"{window}\"{on} (the phone shows it on its own login); "
+    return "block", (f"{why} — /finish runs by itself in the window \"{window}\"{on}; "
             f"its PR carries the report; {here}")
 
 

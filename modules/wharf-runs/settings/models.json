@@ -1,0 +1,22 @@
+{
+  "_": "Cross-vendor roles. A config wharf-runs/models.json replaces this whole table. A provider shape may be off; provider: off disables the role. Arms retain builder-odds order in buildercoin; only their shapes live here. A Claude model is its family's alias (quality's model-pin): the newest generation the CLI knows, the id that served on record.",
+  "sites": {
+    "vendor.build": {"kind": "role", "prefer": "same", "shapes": {"codex": {"model": "gpt-6.1-sol", "effort": "high"}, "antigravity": {"model": "gemini-4-neon-high", "effort": "high"}, "claude": {"model": "opus", "effort": "high"}}, "arms": {
+      "opus-high": {"provider": "claude", "model": "opus", "effort": "high"},
+      "sonnet-high": {"provider": "claude", "model": "sonnet", "effort": "high"},
+      "argon-high": {"provider": "antigravity", "model": "gemini-4-argon-high", "effort": "high"},
+      "gpt-big": {"provider": "codex", "model": "gpt-6.1-sol", "effort": "xhigh"},
+      "gpt-mid": {"provider": "codex", "model": "gpt-6.1-sol", "effort": "high"},
+      "carbon-high": {"provider": "antigravity", "model": "gemini-4-carbon-high", "effort": "high"},
+      "neon-high": {"provider": "antigravity", "model": "gemini-4-neon-high", "effort": "high"},
+      "hydrogen-high": {"provider": "antigravity", "model": "gemini-4-hydrogen-high", "effort": "high"},
+      "hydrogen-xhigh": {"provider": "antigravity", "model": "gemini-4-hydrogen-xhigh", "effort": "xhigh"},
+      "opus-xhigh": {"provider": "claude", "model": "opus", "effort": "xhigh"},
+      "neon-xhigh": {"provider": "antigravity", "model": "gemini-4-neon-xhigh", "effort": "xhigh"}
+    }},
+    "vendor.review": {"kind": "role", "prefer": "other", "shapes": {"codex": {"model": "gpt-6.1-sol", "effort": "high"}, "antigravity": {"model": "gemini-4-neon-high", "effort": "high"}, "claude": {"model": "opus", "effort": "high"}}},
+    "vendor.redesign-judge": {"kind": "role", "prefer": "other", "shapes": {"codex": {"model": "gpt-6.1-sol", "effort": "high"}, "antigravity": {"model": "gemini-4-neon-high", "effort": "high"}, "claude": {"model": "opus", "effort": "high"}}},
+    "vendor.rebuild": {"kind": "role", "prefer": "same", "shapes": {"codex": {"model": "gpt-6.1-sol", "effort": "high"}, "antigravity": {"model": "gemini-4-neon-high", "effort": "high"}, "claude": {"model": "opus", "effort": "high"}}},
+    "vendor.design-pass": {"kind": "role", "prefer": "other", "shapes": {"codex": {"model": "gpt-6.1-sol", "effort": "high"}, "antigravity": {"model": "gemini-4-neon-high", "effort": "high"}, "claude": {"model": "opus", "effort": "high"}}}
+  }
+}

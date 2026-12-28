@@ -9,13 +9,13 @@
 # xhigh (D1-A), each with the Receipt its hand-back owes. No network, no model.
 #   bash modules/wharf/tests/test_agents.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
 B="$(cd "$(dirname "$0")/.." && pwd)"   # the module (B6)
 A="$B/agents"
 # keel is a peer (its own module, or an overlay's legacy bin/): found through the core, its cases skipped without it.
 KEEL=$(python3 "$B/../regatta/bin/regatta" which keel 2>/dev/null) || KEEL=""   # none: a line on stdout, exit 1
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 
 echo "agents: the architect pair has one body"
 shared() { awk '/^<!-- shared:/{f=1} f' "$1"; }
@@ -25,7 +25,7 @@ if shared "$A/architect.md" | diff -q - <(shared "$A/sr-architect.md") > /dev/nu
 else echo "  FAIL the shared parts differ — edit one, copy its shared part to the other:"; shared "$A/architect.md" | diff - <(shared "$A/sr-architect.md") | head -20; fails=$((fails+1)); fi
 check "$(shared "$A/architect.md" | wc -l | tr -d ' ' | awk '{print ($1 > 40)}')" "1" "the shared part is the body, not a stub"
 check "$(grep -c '^effort: high$' "$A/architect.md")" "1" "architect runs at high"
-check "$(grep -c '^effort: high$' "$A/sr-architect.md")" "1" "sr-architect runs at high too (xhigh only as an escalation, docs/xhigh-design-test-2026-10-04.md D1)"
+check "$(grep -c '^effort: high$' "$A/sr-architect.md")" "1" "sr-architect runs at high too (xhigh only as an escalation, docs/record/xhigh-design-test-2026-10-04.md D1)"
 for f in architect sr-architect; do
   check "$(sed -n 's/^effort: //p' "$A/$f.md") $(grep -o '^- \*\*Effort `[a-z]*`' "$A/$f.md" | grep -o '`[a-z]*`' | tr -d '`')" "high high" "$f's body says the effort its frontmatter sets"
 done
@@ -50,11 +50,14 @@ check "$(echo "$phead" | grep -c "stays \`sounder\`'s, run at \`effort: xhigh\` 
 check "$(grep -c 'principal' <(sed -n 's/^description: //p' "$P") | awk '{print ($1 > 0)}') $(awk '/^<!-- shared:/{exit} {print}' "$P" | grep -c '/Users/')" "1 0" "  …its description says principal, its head names no absolute home path"
 check "$(grep -c "agents/principal-architect.md" <(shared "$A/architect.md"))" "1" "the shared marker names the fourth file"
 
+check "$(shared "$A/architect.md" | grep -c 'the step rule')" "1" "the shared architect body names the blueprint unit a step"
+check "$(grep -c 'one-step ship' "$B/skills/todo/SKILL.md")" "1" "todo describes the seed as a one-step ship"
+
 # A probe without these runs every user hook against the real repos (sync, the vault commit and
 # push, the transcript archive) in auto mode, with Bash and the claude.ai connectors (Gmail send,
 # Drive share). Probed 2026-10-04 on 2.1.289 (lessons/claude-code.md): this shape authenticates
 # on the Max login with an empty tool list, no MCP server, no hook record, mode default.
-check "$(shared "$A/architect.md" | grep -c "^claude -p --restricted --strict-mcp-config --settings '{\"disableAllHooks\":true}' --tools \"\" --model claude-sonnet-5-5")" "1" "the probe shape: restricted, no MCP, every hook off, no tools"
+check "$(shared "$A/architect.md" | grep -c "^claude -p --restricted --strict-mcp-config --settings '{\"disableAllHooks\":true}' --tools \"\" --model sonnet")" "1" "the probe shape: restricted, no MCP, every hook off, no tools"
 check "$(shared "$A/architect.md" | tr '\n' ' ' | grep -c 'Forbidden: `--add-dir`, any bypass permission mode, `--dangerously-skip-permissions`')" "1" "…and names what a probe may never add"
 
 # What an architect writes (the retrospective of 2026-10-26, docs/architect-outputs-2026-10-26.md:
@@ -106,8 +109,9 @@ if [ -f "$S" ]; then
   check "$(grep -h '^tools:' "$A/architect.md" "$S" | sort -u | wc -l | tr -d ' ')" "1" "  …with the architects' tools"
   head_=$(awk '/^<!-- shared:/{exit} {print}' "$S" | tr '\n' ' ' | tr -s ' ')
   check "$(echo "$head_" | grep -c 'Scope: an idea outside any repo\*\* — a venture, a film or content pitch, a marketing project')" "1" "its scope: an idea outside any repo"
-  check "$(echo "$head_" | grep -c 'four gates — \*\*pain, wallet, channel, build\*\*')" "1" "  …held to the ventures README's four gates"
-  check "$(echo "$head_" | grep -c '## Money flow — .*## Smallest test — ')" "1" "  …with the two components every sounding has"
+  check "$(echo "$head_" | grep -c 'the gates its README names')" "1" "  …held to the gates the ventures README names"
+  check "$(echo "$head_" | grep -ciE 'money flow|four gates|wallet')" "0" "  …and none of its own that assume a buyer"
+  check "$(echo "$head_" | grep -c '## What keeps it going — who gives what.*## Smallest test — ')" "1" "  …with the two components every sounding has"
   check "$(echo "$head_" | grep -c "The Landscape's partner place leads")" "1" "  …and the partners first in its Landscape"
   check "$(echo "$head_" | grep -c 'it stays on its seeded `claude/\*` branch\|It stays on its seeded `claude/\*` branch')" "1" "  …and its doc on its own branch until answered"
   check "$(awk '/^<!-- shared:/{exit} {print}' "$S" | grep -c '/Users/')" "0" "its head names no absolute home path (the body's are the scrub's)"
@@ -147,10 +151,14 @@ check "$(python3 "$KEEL" parse "$T/shape.md" | python3 -c 'import json,sys; i=js
   "1 D3 ['A', 'B', 'C'] B '' new" "the example parses: three options, Recommended B, an empty answer"
 # …but for its placeholder `Reversible: yes|no`, which keel lint warns on until the architect picks (the Keel, 2026-10-15)
 check "$(python3 "$KEEL" lint "$T/shape.md")" "$T/shape.md: warning: D3 (line 7): no \`Reversible: yes|no\` line — no default can ever take it (yolo, the stand sweep); mark it above \`➤ Recommended:\`" "…and lints clean (bullets, no pre-fill) but for the placeholder Reversible mark"
+check "$(grep -c '^| [ABC] |' "$T/shape.md") $(grep -c '^| | Gets | Costs or risks | Outcome when |$' "$T/shape.md")" "3 1" \
+  "…with its trade-offs table, a row per option and the outcome column, which keel lint asks for (d-tradeoffs)"
 check "$(python3 "$KEEL" parse "$T/shape.md" | python3 -c 'import json,sys; print(json.load(sys.stdin)["items"][0]["reversible"])')" "None" \
   "…and its Reversible: mark is the placeholder, unmarked until the architect picks (E12)"
 else echo "  --   keel not installed: the D-item shape cases skipped"; fi
 check "$(shared "$A/architect.md" | tr '\n' ' ' | grep -c '`no` for anything physical, money, a new *dependency or a deletion')" "1" "…and says what is never reversible"
+check "$(shared "$A/architect.md" | tr '\n' ' ' | tr -s ' ' | grep -c '\*\*Pick one, or pick any\.\*\* .*`Pick: any` on a line of its own above `Reversible:`')" "1" "…and teaches the Pick: any mark above Reversible:"
+check "$(shared "$A/architect.md" | tr '\n' ' ' | tr -s ' ' | grep -c 'joined by a plus (`A + C`), or `none`; never the word "all"')" "1" "…and spells a recommended set with a plus or none, never all"
 
 echo "every agent's frontmatter parses as YAML"
 # A plain `description:` holding a colon and a space ("`Tier:` line") is a mapping YAML refuses: the principal

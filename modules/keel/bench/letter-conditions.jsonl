@@ -1,0 +1,74 @@
+{"n": 1, "answer": "B - the sessions should also publish, but they should only send status updates, with no transcript text otherwise.", "intended": "letter", "asked": true}
+{"n": 2, "answer": "A - but make sure the owner doesn't have to run anything by hand. Run it from the owner's user.", "intended": "letter", "asked": true}
+{"n": 3, "answer": "B - but premiere being closed should not be required.", "intended": "letter", "asked": true}
+{"n": 4, "answer": "A - but we should also consider updating the principle if we have to break it. Should be 2 separate options: break a principle, or update it so it's not broken.", "intended": "letter", "asked": true}
+{"n": 5, "answer": "B - but the confidential sessions should still show up on the account - we had a design to filter out actual transcripts and only send status messages. Use it, and refine as needed.", "intended": "letter", "asked": true}
+{"n": 6, "answer": "B – with tests", "intended": "letter", "asked": true}
+{"n": 7, "answer": "D1: B - with tests", "intended": "letter", "asked": true}
+{"n": 8, "answer": "Taken in chat ({owner}, 2026-12-13 06:00Z): Other — B - with tests", "intended": "letter", "asked": true}
+{"n": 9, "answer": "B - with no manual steps", "intended": "letter", "asked": true}
+{"n": 10, "answer": "B - but I want tests first", "intended": "letter", "asked": true}
+{"n": 11, "answer": "B - but the client must retry", "intended": "letter", "asked": true}
+{"n": 12, "answer": "B - with the agent's own login", "intended": "letter", "asked": true}
+{"n": 13, "answer": "B - make sure the content is escaped", "intended": "letter", "asked": true}
+{"n": 14, "answer": "B - but the account must be the owner's", "intended": "letter", "asked": true}
+{"n": 15, "answer": "B - with the current config", "intended": "letter", "asked": true}
+{"n": 16, "answer": "B - but test against the real API", "intended": "letter", "asked": true}
+{"n": 17, "answer": "B - and the other hosts too", "intended": "letter", "asked": true}
+{"n": 18, "answer": "B - without the cron", "intended": "letter", "asked": true}
+{"n": 19, "answer": "B - add tests", "intended": "letter", "asked": true}
+{"n": 20, "answer": "B - please add tests", "intended": "letter", "asked": true}
+{"n": 21, "answer": "B - once S3 lands", "intended": "letter", "asked": true}
+{"n": 22, "answer": "B - run it from the owner's user", "intended": "letter", "asked": true}
+{"n": 23, "answer": "B - absolutely not", "intended": "none", "asked": true}
+{"n": 24, "answer": "B - veto", "intended": "none", "asked": true}
+{"n": 25, "answer": "B - against", "intended": "none", "asked": true}
+{"n": 26, "answer": "B - god no", "intended": "none", "asked": true}
+{"n": 27, "answer": "B - I disagree", "intended": "none", "asked": true}
+{"n": 28, "answer": "B - reject", "intended": "none", "asked": true}
+{"n": 29, "answer": "B - over my dead body", "intended": "none", "asked": true}
+{"n": 30, "answer": "B - let's discuss", "intended": "none", "asked": true}
+{"n": 31, "answer": "B - postpone", "intended": "none", "asked": true}
+{"n": 32, "answer": "B - TBD", "intended": "none", "asked": true}
+{"n": 33, "answer": "B - skip", "intended": "none", "asked": true}
+{"n": 34, "answer": "B – we should not do this", "intended": "none", "asked": true}
+{"n": 35, "answer": "B - This feels wrong", "intended": "none", "asked": true}
+{"n": 36, "answer": "B - I hate it", "intended": "none", "asked": true}
+{"n": 37, "answer": "B - same as a", "intended": "none", "asked": true}
+{"n": 38, "answer": "B - but not this week", "intended": "none", "asked": true}
+{"n": 39, "answer": "B - with the other road's cron", "intended": "none", "asked": true}
+{"n": 40, "answer": "Taken in chat ({owner}, 2026-12-13 06:00Z): Other — B - veto", "intended": "none", "asked": true}
+{"n": 41, "answer": "B - but I don’t like it", "intended": "none", "asked": true}
+{"n": 42, "answer": "B - but it won’t work", "intended": "none", "asked": true}
+{"n": 43, "answer": "B - but I can’t support this", "intended": "none", "asked": true}
+{"n": 44, "answer": "B - the worst of the three", "intended": "none", "asked": true}
+{"n": 45, "answer": "B - the cost is too high", "intended": "none", "asked": true}
+{"n": 46, "answer": "B - the first one is better", "intended": "none", "asked": true}
+{"n": 47, "answer": "B - the answer is the first", "intended": "none", "asked": true}
+{"n": 48, "answer": "B - but too risky", "intended": "none", "asked": true}
+{"n": 49, "answer": "B - but honestly it's a mess", "intended": "none", "asked": true}
+{"n": 50, "answer": "B - but I prefer the first", "intended": "none", "asked": true}
+{"n": 51, "answer": "B - so B is out", "intended": "none", "asked": true}
+{"n": 52, "answer": "B - but it's out of scope", "intended": "none", "asked": true}
+{"n": 53, "answer": "B - and that's a mistake", "intended": "none", "asked": true}
+{"n": 54, "answer": "B - also too slow", "intended": "none", "asked": true}
+{"n": 55, "answer": "B - but reject it", "intended": "none", "asked": true}
+{"n": 56, "answer": "B - and drop it", "intended": "none", "asked": true}
+{"n": 57, "answer": "B - but I'm against", "intended": "none", "asked": true}
+{"n": 58, "answer": "B - but I'm against the idea", "intended": "none", "asked": true}
+{"n": 59, "answer": "B - put it on hold", "intended": "none", "asked": true}
+{"n": 60, "answer": "B - no, a cron job", "intended": "none", "asked": true}
+{"n": 61, "answer": "B - but I'm not convinced", "intended": "none", "asked": true}
+{"n": 62, "answer": "B - I'd rather not", "intended": "none", "asked": true}
+{"n": 63, "answer": "B - not really", "intended": "none", "asked": true}
+{"n": 64, "answer": "B - but none of these work", "intended": "none", "asked": true}
+{"n": 65, "answer": "b - with tests", "intended": "none", "asked": false}
+{"n": 66, "answer": "a - lot of work but fine", "intended": "none", "asked": false}
+{"n": 67, "answer": "B - why?", "intended": "none", "asked": false}
+{"n": 68, "answer": "A - with C", "intended": "none", "asked": false}
+{"n": 69, "answer": "B - prefer c", "intended": "none", "asked": false}
+{"n": 70, "answer": "B - with A's cron", "intended": "none", "asked": false}
+{"n": 71, "answer": "B -- simpler", "intended": "none", "asked": false}
+{"n": 72, "answer": "B — with tests, as before", "intended": "none", "asked": false}
+{"n": 73, "answer": "B — god no", "intended": "none", "asked": false}
+{"n": 74, "answer": "B: against", "intended": "none", "asked": false}

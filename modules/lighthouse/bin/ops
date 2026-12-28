@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """ops — the operations desk's own verbs (docs/lighthouse-ops-2026-10-26.md; S1 built usage and pick, S2
-the sampler: sample, status, is-host; S4 the intake: ingest, intake; S5 the sense, logged: classify, digest).
+the sampler: sample, status, is-host; S4 the intake: ingest, intake; S5 the sense, logged: classify, digest; the
+issue loop's S7, docs/issue-loop-2026-11-21.md, the desk judges and closes: takeable, land, arm).
 
     ops sample [--print]             one row of the desk's metrics appended to the log dir's ops.jsonl
                                      (docs/lighthouse-ops-metrics-2026-10-26.md): the queue, the run slots,
-                                     machine load, check slots, CI budgets, the token's standing, token
+                                     machine load, CI budgets, the token's standing, token
                                      weeks and cost; ci-usage.json rewritten on the way. Then the budget
                                      alarms, the pick over ops.json's `pick_repos` (below), and a refresh of
-                                     any login read over 30 min before (refresh_weeks). Only in the
-                                     desk's own job on `lighthouse/ops-host` (exit 2 elsewhere); --print
+                                     any login read over 30 min before (refresh_weeks), after `drain record` and `drain apply`
+                                     (bin/drain: the account drain's recorder). Only in the
+                                     desk's own job on the desk's host (is-host's; exit 2 elsewhere,
+                                     0 with a skip line where the registry names another); --print
                                      prints the row and writes nothing, anywhere, with no token read
     ops status [--json]              the last row, readable; --json: {row, age_s, stale, line, sig} for
                                      helm's board (`line` its ops row, `sig` the row without its clocks
@@ -19,23 +22,49 @@ the sampler: sample, status, is-host; S4 the intake: ingest, intake; S5 the sens
                                      a row an event, metadata and the body's hash only; a confidential scope
                                      whose yard is not this host skipped (`skipped: fenced`), a torn registry
                                      nothing (exit 3), a pass that read no repo at all exit 5. Then `classify`'s
-                                     pass, in the same job. Only in the desk's job on the ops host (exit 2 elsewhere)
+                                     pass and `land`'s, in the same job. Only in the desk's job on the ops host (exit 2
+                                     elsewhere)
     ops classify                     each new open issue the intake holds through four gate rows, a rung of the
                                      ladder and every cap, one verdict row each appended to the log dir's
-                                     ops-verdicts.jsonl; nothing laid, commented, labelled or seeded (S5 is log-only).
+                                     ops-verdicts.jsonl; a rung-1 bug judged so twice a day apart is takeable, and
+                                     labelled ops:takeable once armed (S7); nothing else laid, commented or seeded.
                                      Off without `lighthouse/ops.json`; exit 3 when it or the registry will not read;
                                      the desk's job on the ops host only, as ingest (exit 2 elsewhere)
+    ops land                         each bug the desk labelled followed to its close (S7): the fix's pull request
+                                     found by its topic, labelled ops:auto and linked; its run's cost written back; the
+                                     issue closed on R9's three facts, reopened on a red over its merge, ops:failed on a
+                                     failed attempt — written only once armed. The desk's job on the ops host, as ingest
+    ops prs [--dry-run] [--round URL]  the pull-request round, after land in the ingest job (lib/ops_prs.py's header)
+    ops sweep [--dry-run] [--limit]  a stalled or parked job's logbook issue closed on its own fresh reading, after land
+                                     in the ingest job, once armed; --dry-run anywhere (lib/ops_sweep.py's header)
+    ops bound [--json|--limit NAME|--arm|--off|--check|--reopen DATE]   each repo's live bugs against its bound, after
+                                     sweep in the ingest job, once armed; plain, on the ops host, it only reads (lib/ops_bound.py)
+    ops judge [--dry-run] [--limit]  an open bug whose own file changed on main since it was filed, read once by a vendor,
+                                     hourly, once armed; --dry-run anywhere (lib/ops_judge.py's header)
+    ops arm [--off|--check]          arm the desk's writes (S7): the owner's word, on the ops host, refused to an
+                                     unattended caller and to the desk's own job; --off takes it back, from anyone
+                                     there; --check exit 0 armed, 3 not; on another host each refuses (exit 2)
     ops digest [--days 7] [--json]   the logged days' verdicts counted by rung, kind and would, the caps' refusals,
                                      rung-1 candidates on published paths (D4's fact), errors and the gate's spend
-    ops intake [--json]              the open issues the intake holds, each judged against the registry as it
-                                     reads now; --json: {open, why, sig} for helm's board, a card each
-    ops is-host                      exit 0 on `lighthouse/ops-host`, 3 on another host, 4 when the key
-                                     names none or cannot be read (install.sh --schedule asks it)
+    ops intake [--json] [--check]    the open issues the intake holds, each judged against the registry as it
+                                     reads now; --json: {open, why, sig} for helm's board, a card each; --check
+                                     (read-only): list repos whose reconcile age passes RECONCILE * N or with
+                                     `since: None` as unread (exit 0 ok, 1 stale/unread, 3 unreadable)
+    ops is-host                      exit 0 on the desk's host (the home of the registry's role `desk`, else
+                                     `lighthouse/ops-host`), 3 on another host, 4 when neither says or the role is
+                                     closed here, 6 on a standby of the role (install.sh --schedule asks it)
     ops usage [--write] [--json]     CI minutes and credits used this month, per account in the config
                                      dir's `lighthouse/ci-budgets.json`: GitHub's billing usage endpoint
                                      (a user's or an organization's) and CircleCI's insights summary
                                      (--write: the log dir's ci-usage.json, which `ci-provider --pick`
                                      reads; only in the desk's own job)
+    ops overflow [--dry-run]         `ci-provider REPO --overflow tick` for each repo ops.json's `pick_repos`
+                                     names, the desk token as WHARF_READ_TOKEN (the runner list is an admin's
+                                     read): an overflow host's CI runners started while the primaries cannot
+                                     take the Linux share, stopped once quiet (wharf's README, "Overflow
+                                     runners"); each repo's own switch decides, off unless it says on. Only in
+                                     the desk's job on the ops host (exit 2 elsewhere), every minute;
+                                     --dry-run: each repo's plan, run anywhere, with no token read
     ops pick [--apply] [REPO…]       `ops usage --write`, then `ci-provider REPO --pick [--apply]` for
                                      each REPO (default: every registry repo cloned on this host);
                                      a repo the pick refuses or does not handle is counted, exit 3
@@ -55,8 +84,9 @@ or dispatched, is refused it, and so is a shell that never said it is the desk).
 accident guard, not a wall: any process of the node's agent user can read the file by intent, and
 the wall would be an OS user of the desk's own (not built). `secrets_guard` refuses a session's tool
 call that names the dir when `lighthouse/guarded-dirs` lists it; `ops usage` says so when it does not.
-The token goes into one request header, and ci-provider's environment for its admin-only reads
-(`WHARF_READ_TOKEN`), and nowhere else: never an argv, a log, a row or the output.
+The token goes into one request header, ci-provider's environment (`WHARF_READ_TOKEN`) and, with `runner_labels`,
+the environment (`GH_TOKEN`) of `burst`'s own `gh api` queue and rate-limit reads, and nowhere else: never an argv,
+a log, a row or the output. `ops overflow` ends with `burst tick` where `lighthouse/burst.json` is, never gcloud.
 Without it (absent, refused, unreadable) every account reads `absent` or `refused`, and the pick
 treats every hosted lane of a private repo as over budget.
 
@@ -79,19 +109,20 @@ as null and the reason under `why`, and never aborts the row (`partial` says the
            (`wharf-runs/queue-repo`) is null, and `slots` stands for it
   slots    `dispatch --slots`: busy runs of the cap      load   the 5-minute load per core (berth's rule)
   mem      `headroom --json --no-log` (its own log stays its own): avail %, swap GB, swap MB/s
-  check    wharf-runs' check slots under ~/Library/Caches/check-slots (CHECK_SLOT_DIR): busy, waiting
   budget   per budgeted account, S1's usage(): state, used, cap, share; ci-usage.json is written from it
   token    `plan` the billing read's standing (S1's usage), `project` a GraphQL `viewer { projectsV2 }`
            read, never a write: `ok`, `refused` or `absent` each, for S1's and S7's cases; null when the
            endpoint did not answer. The token goes into the request header only, as above.
   weeks    `account limits --all --orca --cached --json`, per login label: weekly, five_hour, fable, locked, eligible,
-           sampled (when the reading was taken), here; an agent Orca reads (Antigravity, Cursor) with `report` true,
+           sampled (when the reading was taken), here, both reset times (weekly_resets, five_hour_resets), an
+           Antigravity reading's buckets, provider, primary, same_as and `rolled` (the figure account's rolled() zeroed past
+           a reset, from its `rolled_from`) (account-drain S1); an agent Orca reads (Antigravity, Cursor) with `report` true,
            never walked, as fresh as the last uncached `limits --orca` on this host (plumb's widget). After the row the
            job reads again each login here read over 30 minutes before, at most once a half hour (refresh_weeks:
            account's probe, no model call); week_cap leaves out report rows and readings over 6 hours old
   cost     plumb's `usage-report numbers --json`: the week's list price, and its effective figure by the
            core's cost ratio (null when the ratio is unread)
-  registry `ok` or `unreadable` (the core's registry_unreadable(): a torn file reads as no repos)
+  registry `ok`, or `unreadable` where it tore during the pass (a torn one closes the desk before it: no row)
 CI queues (`ci.lanes.<lane>.queued_s_p50`, which `ci-provider --pick` reads) are not sampled yet.
 
 Budget alarms (ci-budgets, 2026-10-31). After each row the job judges every budgeted account it read: `reserve`
@@ -106,29 +137,50 @@ the old level, so the next sample tries again. An account read unread or absent 
 The pick in the job: ops.json's `pick_repos` (registry keys, cloned here) are picked after the alarms, with
 `--apply` only when `pick_apply` is true; an empty list (the default) picks nothing.
 
-The jobs: every 15 minutes on `lighthouse/ops-host` alone, with LIGHTHOUSE_DESK=1 and no Claude Code
-variable, running `ops sample`; every 10 minutes, the same way, `ops ingest` (S4). On a Mac it is lighthouse's install.sh --schedule (a LaunchAgent);
-elsewhere — the yard node's agent guest — a systemd timer is yard-node S5's, and install.sh prints the
-unit's lines rather than writing one. Either way each job is its command and that environment.
+The jobs: every 15 minutes on the desk's host alone (is-host's; a standby of the registry's role `desk` keeps them
+loaded, and each start there says one skip line and exits 0), with LIGHTHOUSE_DESK=1 and no Claude Code
+variable, running `ops sample`; every 10 minutes, the same way, `ops ingest` (S4); every minute, the same way,
+`ops overflow` (runner-overflow, 2026-11-16: the desk is the one host that brokers CI routing, so no two hosts
+start and stop one runner, and its token's Administration: read is what lists the runners; neither the queue's
+sweep nor reef, which rides it, runs each minute or holds a token, and both run on every host). lighthouse's
+install.sh --schedule writes and loads them: LaunchAgents on a Mac, elsewhere the same plists as systemd user timers
+(wharf-runs' systemd-launchctl). Either way each job is its command and that environment.
 
 The intake's row (S4), one an event: seen, repo (the registry key), slug, number, event (seen on a first
-pass, opened, reopened, edited, closed, comment, comment-edited, item), kind (deadman, stall, contact, bug,
-other: the first of those a label names, by that order), label, state, created, updated (epoch seconds; G3 is seen − created),
+pass, opened, reopened, edited, closed, comment, comment-edited, item), kind (deadman, stall, budget, contact,
+override, bug, other: the first of those a label names, by that order), label, state, created, updated (epoch seconds; G3 is seen − created),
 author (self: the registry's `machine_account`; member: an owner, member or collaborator; else stranger),
-body_sha (16 hex of the body's sha256, never the body), url, scope (the registry's); a Project item adds
+body_sha (16 hex of the body's sha256, never the body), url, latent and held (true on a bug so labelled), scope (the registry's); a Project item adds
 project, item, type and fields (single-select, number, date and iteration values: never a text field). A
-skip is a row once per change of reason: {scope, skipped: fenced} or {repo|project, skipped: unread, why}.
+skip is a row once per change of reason: {scope, skipped: fenced, repos, unnamed} (`unnamed` counts the guard-listed
+ones) or {repo|project, skipped: unread, why}.
 Beside the registry the intake reads the two repos the issue road files into (S5): `helm/logbook-repo` and beacon's
-`sink.repo` (an issue there with no kind label is a contact), each keyed by its slug; `lighthouse/ops-bots` names the
-GitHub Apps that file for the road (author `bot`, self-like); a repo's open set is re-read once a day (`event:
-dropped` for a card GitHub no longer lists open); the first cursor is the newest `updated_at` read.
+`sink.repo` (an issue there with no kind label is a contact), plus each non-confidential registry repo's `.helloworld/remote`
+public twin (kind `other`, read-only polling), each keyed by its slug; `lighthouse/ops-bots` names the
+GitHub Apps that file for the road (author `bot`, self-like); per-repo reads are submitted oldest-reconciled first
+(never-read first, then key), so a repo the deadline cuts waits about a RECONCILE at most, never weeks; a twin
+whose remote one pass cannot read keeps its cursor a RECONCILE; a repo's open set is re-read once a day
+(`event: dropped` for a card GitHub no longer lists open); the first cursor is the newest `updated_at` read.
 LIGHTHOUSE_OPS_GH replaces `gh` (the suite's stub).
 
 The verdict row (S5), one an issue classified: ts, key (`<repo>#<number>`), repo, number, kind, author, scope, event,
+body_sha (the intake row's, of the body this verdict read),
 labels {importance, urgency, cost, clarity}, rung (0-4) and rung_why, caps {cap: ok | why}, would (lay, skipper, ask,
-alarm, none), held (the classes the text names), published (yes, no, unknown: D4's fact), dry, laid (false in S5),
-gate {provider, model, cost_usd, items} and gate_cost_usd (this issue's share), or error and tries. Never a title, a
-body, a path the text names or an address: the issue's words reach the gate and nothing else.
+alarm, none), held (the classes the text names), published (yes, no, unknown: D4's fact), dry, laid (an ops:takeable
+label written, S7), gate {provider, model, cost_usd, items} and gate_cost_usd (this issue's share), or error and tries.
+S7 adds target (the registry repo a fix would change, only where place_of passes it), pass (1 a candidate, 2 its
+confirmation a day on), takeable (a confirmation every cap passes), and label_error, labelled_before, unlabel and
+unlabelled where they apply. A run's cost written back is a row of its own: ts, key, repo, number, target, amends (the
+verdict's ts), pr and run_cost_usd (the growth since the last such row), which week_cap sums. Never a title, a body, a
+path the text names or an address: the issue's words reach the gate and nothing else.
+`ops bound` adds a row a repo a pass there (event bound, bound_of; no key, no repo): lib/ops_bound.py's `run`.
+The land row (S7, the log dir's ops-land.jsonl), one an event: ts, key, repo, number, target, state, event (taken,
+linked, merged, closed, reopened, failed, gone, waiting, held, unread, would, spent, S23's rides and rider refused, S27's
+covers refused (a bug a merged body's `Covers:` names and the desk may not close) and covers unresolved (its keys), or a
+write's name: pr label, taken comment, linked comment, close, close comment, reopen, reopen comment, fail comment, fail
+label), armed, and why, pr, run, what or error where they apply, and S23's lead and role (a rides row, the rider's
+own key) or rider (a rider refused row, on the lead's key); its state, ops-land.json, a bug a key, kept LAND_KEEP_DAYS
+after its end.
 
 Tests: tests/ops.sh; the pick's own cases are wharf's tests/test_ci_provider.sh; the board's row is
 helm's tests/test_helm.sh.
@@ -138,6 +190,7 @@ import datetime
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -149,6 +202,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import find_core  # noqa: E402
+import burst_live  # noqa: E402
+import desk_gate as desk_gate_lib  # noqa: E402  (whether this host is the desk's)
+import issue_classes  # noqa: E402
+import said_names  # noqa: E402  (the repos a summary may name)
+import ops_bound  # noqa: E402  (backlog-flow S3's bound, lib/ops_bound.py)
+import ops_intake  # noqa: E402  (extra sources, poll order, `ops intake --check`, lib/ops_intake.py)
+import ops_judge  # noqa: E402  (S28's vendor read of a bug whose file moved, lib/ops_judge.py)
+import ops_land  # noqa: E402  (S7's land pass, lib/ops_land.py)
+import ops_prs  # noqa: E402  (the desk's pull-request round, lib/ops_prs.py; docs/pr-desk-2026-12-14.md)
+import ops_s13  # noqa: E402  (S13's closers, outcomes and recurrence)
+import ops_sweep  # noqa: E402  (S30's closes on a fresh reading, lib/ops_sweep.py)
 
 sys.path.insert(0, find_core.hooks())
 import common  # noqa: E402
@@ -165,12 +229,18 @@ WEIGHT = (("macos", 10.0), ("windows", 2.0))   # included minutes spent per minu
 TIMEOUT = 10                                    # s a read; the metrics doc's bound
 WEEKS_FRESH = 30 * 60   # s: a login's reading older than this is refreshed after the row (refresh_weeks)
 REFRESH_TIMEOUT = 180   # s a refresh pass may take, one login after another: ~4 s a live login, 60 s a dead one
-PROBE_BOUND = 70        # s one login's `account limits LABEL`: account's two tries of 30 s, and its start
+PROBE_BOUND = 100       # s one login's `account limits LABEL`: account's two tries of 30 s, its login-end read's 30 s, and its start
 WEEK_READ_OLD = 6 * 3600   # s: week_cap leaves out a login whose reading is older (a refresh failing for hours)
+DRAIN_TIMEOUT = 150     # s drain record may take: its hosts read (90 s) and the rest
+DRAIN_APPLY_TIMEOUT = 260   # s drain apply may take: its own hosts read (90 s), the put (120 s) and the rest
 
 
 class Refused(Exception):
-    pass
+    """Why a read did not answer; `status` is the HTTP status gh named, `body` the error answer gh printed, or None."""
+
+    def __init__(self, msg, status=None, body=None):
+        super().__init__(msg)
+        self.status, self.body = status, body
 
 
 def desk_refusal():
@@ -471,11 +541,109 @@ def run_picks(repos, apply, path, cp):
     return (3 if seen.get(3) else 0), line
 
 
+OVERFLOW_TIMEOUT = 110  # s one repo's tick: ci-provider sends no move past its own 80 s deadline (OVERFLOW_DEADLINE),
+                        # and a move sent is one 20 s ssh, so a move ends with its row, never as this kill; a slow
+                        # read (each GitHub read 15 s, each ssh 20 s) ends as exit 3 or this kill, nothing moved
+                        # (launchd and a timer start no second run while one runs)
+OVERFLOW_DROPPED = 4    # ci-provider's tick: a runner it knew that GitHub no longer lists (registration dropped)
+
+
+def overflow_alarms_file():
+    return common.LOG_DIR / "ci-overflow-alarms.json"
+
+
+def overflow_alarm(repo_key, got):
+    """One logbook issue per repo while its tick exits OVERFLOW_DROPPED, closed by the next clean tick (exit 0):
+    an overflow host whose registrations GitHub dropped is capacity that is gone when the primaries next fail."""
+    path = overflow_alarms_file()
+    try:
+        st = json.loads(path.read_text(encoding="utf-8"))
+        st = st if isinstance(st, dict) else {}
+    except (OSError, ValueError):
+        st = {}
+    issue = st.get(repo_key) if isinstance(st.get(repo_key), int) else None
+    line = None
+    if got == OVERFLOW_DROPPED and not issue:
+        ask, awhy = helm_ask()
+        title = "CI overflow: %s's overflow runners dropped by GitHub" % repo_key
+        body = ("`ci-provider --overflow tick` for %s knew an overflow host's runner that GitHub no longer lists: "
+                "GitHub removes a runner unconnected for 14 days, so that capacity is gone the next time the primary "
+                "runners are busy or offline.\n\nWhat to do: `ci-provider <repo> --runner status` names the host, then "
+                "`--runner install` there registers it again. This issue closes itself at the next clean tick.\n\n"
+                "Filed by lighthouse's `ops overflow` on %s; the desk's ops-overflow.log has the tick's line."
+                % (repo_key, common.host_name()))
+        n, err = ask.issue_open(title, body, labels=("bug",), mention=False) if ask else (None, awhy)
+        if not n:
+            return "ops overflow: %s: runners dropped, not filed (%s); the next tick tries again" % (repo_key, err)
+        st[repo_key] = n
+        line = "ops overflow: %s: runners dropped — logbook issue #%d" % (repo_key, n)
+    elif got == 0 and issue:
+        ask, awhy = helm_ask()
+        ok, err = ask.issue_state(issue, "closed", "Cleared: the overflow tick is clean again.") if ask else (False, awhy)
+        if not ok:
+            return "ops overflow: %s: issue #%d left open (%s); the next tick tries again" % (repo_key, issue, err)
+        st.pop(repo_key)
+        line = "ops overflow: %s: issue #%d closed, the tick clean" % (repo_key, issue)
+    else:
+        return None
+    os.makedirs(path.parent, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(st, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+    return line
+
+
+def cmd_overflow(a):
+    """`ci-provider REPO --overflow tick` for each of ops.json's `pick_repos` cloned here (the header)."""
+    if not a.dry_run:
+        off = stands_off("overflow")
+        if off is not None:
+            return off
+    cfg, why = ops_config()
+    if why:
+        print("ops overflow: not run, %s" % why, file=sys.stderr)
+        return 3
+    if not cfg or not cfg["pick_repos"]:
+        print("ops overflow: no repo (ops.json's pick_repos is empty)")
+        return 0
+    cp = common.tool("ci-provider")
+    if not cp:
+        print("ops overflow: wharf's ci-provider is not installed", file=sys.stderr)
+        return 2
+    env = child_env()
+    env.pop("WHARF_READ_TOKEN", None)
+    if not a.dry_run:
+        tok = tokens()[0].get("GITHUB_TOKEN")
+        if tok:
+            env["WHARF_READ_TOKEN"] = tok
+    rc = 0
+    for k in cfg["pick_repos"]:
+        r = common.PROJECTS / k
+        if not (r / ".git").exists():
+            print("ops overflow: %s is not cloned at %s, skipped" % (k, r))
+            continue
+        cmd = [str(cp), str(r), "--overflow", "tick"] + (["--dry-run"] if a.dry_run else [])
+        try:
+            got = subprocess.run(cmd, env=env, timeout=OVERFLOW_TIMEOUT, stdin=subprocess.DEVNULL).returncode
+        except subprocess.TimeoutExpired:
+            print("ops overflow: %s took over %d s, stopped" % (k, OVERFLOW_TIMEOUT), file=sys.stderr)
+            got = 124
+        # 3 is a read that failed (nothing moved): the next minute tries again; 4 a dropped registration, the alarm
+        # filed once; anything else is the job's failure
+        if not a.dry_run:
+            line = overflow_alarm(k, got)
+            if line:
+                print(line, file=sys.stderr)
+        if got not in (0, 3):
+            rc = 1
+    return rc
+
+
 # ---- the sampler (S2; the header's "The sampler's row") ----------------------------------------
 SAMPLE_DEADLINE = 60     # s a whole sample (the metrics doc's bound); a read still out then is `partial`
 STALE = 3600             # s: an older row is stale on the board (the metrics doc's "the ops host is down")
 TAIL = 65536             # bytes read from the end of ops.jsonl: the file grows 96 rows a day, never read whole
-FIELDS = ("registry", "queue", "slots", "load", "mem", "check", "budget", "weeks", "cost")
+FIELDS = ("registry", "queue", "slots", "load", "mem", "budget", "weeks", "cost")
 NO_QUEUE = "no queue home (wharf-runs/queue-repo): the run slots stand for it"
 
 
@@ -484,18 +652,15 @@ def ops_file():
 
 
 def ops_host():
-    """(0, None) on `lighthouse/ops-host`; (3, why) on another host; (4, why) when the key names none
-    or cannot be read — the desk is then off everywhere, as ci-provider's --apply reads it."""
-    lines, why = common.config_read("lighthouse/ops-host")
-    if why:
-        return 4, "lighthouse/ops-host cannot be read (%s)" % why
-    if not lines:
-        return 4, "lighthouse/ops-host names no host: the desk is off"
-    if len(lines) > 1:
-        return 4, "lighthouse/ops-host names one host, and it has %d lines" % len(lines)
-    if lines[0].lower() != common.host_name():
-        return 3, "this host is %s, not lighthouse/ops-host's %s: the desk runs there only" % (common.host_name(), lines[0])
-    return 0, None
+    return desk_gate_lib.ops_host(common)
+
+
+def desk_gate():
+    return desk_gate_lib.gate(common, desk_refusal(), ops_host())
+
+
+def stands_off(verb):
+    return desk_gate_lib.stands_off(verb, *desk_gate())
 
 
 def child_env():
@@ -587,41 +752,9 @@ def read_mem():
     s = d.get("sample") if isinstance(d, dict) else None
     if not isinstance(s, dict):
         return None, "headroom answered no sample"
+    if not isinstance(s.get("avail"), (int, float)):   # a full disk or a low battery refuses though the memory did not read
+        return None, d.get("reason") or "headroom read no memory"
     return {"avail": s.get("avail"), "swap_gb": s.get("swap"), "rate": s.get("rate"), "room": d.get("room")}, None
-
-
-def read_check():
-    """wharf-runs' check slots on this login: a slot-<i> dir whose `pid` runs, a ticket in queue/ whose
-    name ends in a running pid (check's header). No slot dir is no check run yet: zero, not unread."""
-    d = Path(os.environ.get("CHECK_SLOT_DIR") or Path.home() / "Library" / "Caches" / "check-slots")
-
-    def alive(pid):
-        try:
-            if int(pid) <= 0:   # kill(0) is the process group, never a holder (hosts' checks(), the same rule)
-                return False
-            os.kill(int(pid), 0)
-        except (ValueError, ProcessLookupError, OverflowError):
-            return False
-        except PermissionError:
-            return True
-        except OSError:
-            return False
-        return True
-    try:
-        if not d.is_dir():
-            return {"slots_busy": 0, "waiting": 0}, None
-        busy = 0
-        for s in d.glob("slot-*"):
-            try:
-                busy += alive((s / "pid").read_text().strip())
-            except OSError:
-                pass
-        q = d / "queue"
-        # `.t.<pid>` is check's ticket being written, a moment before its rename
-        waiting = sum(1 for t in (q.iterdir() if q.is_dir() else []) if not t.name.startswith(".") and alive(t.name.rsplit(".", 1)[-1]))
-    except OSError as e:
-        return None, "the check slots at %s are unreadable (%s)" % (d, e.strerror or type(e).__name__)
-    return {"slots_busy": busy, "waiting": waiting}, None
 
 
 def read_weeks():
@@ -629,7 +762,8 @@ def read_weeks():
     (`sampled`, so the board can tell a stale week) and whether the login is set up on this host (`here`); and
     every agent Orca last read (`--orca --cached`: account's last Orca reading, nothing started), `report` true,
     never walked. refresh_weeks keeps the logins fresh; the report rows change only where something runs
-    `account limits --orca` uncached (plumb's widget, on a Mac), so on a host without one their age just grows."""
+    `account limits --orca` uncached (plumb's widget, on a Mac), so on a host without one their age just grows.
+    `confined` and `probe` (account-drain S6's landing review): drain's room gives such a login no slack."""
     d, why = peer_json("account", ["limits", "--all", "--orca", "--cached", "--json"])
     if why:
         return None, why
@@ -642,10 +776,72 @@ def read_weeks():
             out[str(r.get("label") or "default")] = {
                 "weekly": lim.get("seven_day"), "five_hour": lim.get("five_hour"), "fable": lim.get("fable_week"),
                 "locked": lim.get("locked") or [], "eligible": r.get("eligible"),
-                "sampled": r.get("sampled") if num(r.get("sampled")) else None, "here": r.get("here") is not False}
+                "sampled": r.get("sampled") if num(r.get("sampled")) else None, "here": r.get("here") is not False,
+                # account-drain S1: both reset times, each vendor bucket's, and who the row is, for drain record
+                "weekly_resets": lim.get("seven_day_resets") if num(lim.get("seven_day_resets")) else None,
+                "five_hour_resets": lim.get("five_hour_resets") if num(lim.get("five_hour_resets")) else None,
+                "buckets": week_buckets(lim), "provider": r.get("provider"), "primary": r.get("primary") is True,
+                "same_as": r.get("same_as") if isinstance(r.get("same_as"), str) else None,
+                # a window account's rolled() read as 0 past its reset: the figure and reset it held (drain's last reading)
+                "rolled": week_rolled(lim), "confined": r.get("confined") is True, "probe": bool(r.get("probe"))}
             if r.get("report"):
                 out[str(r.get("label") or "default")]["report"] = True
     return out, None
+
+
+def week_buckets(lim):
+    """An Antigravity reading's buckets, each its window, family or name, figure and reset (account's parse_agy keeps
+    them as window_buckets, an Orca reading as buckets); None for a reading with neither."""
+    got = lim.get("window_buckets") if isinstance(lim.get("window_buckets"), list) else lim.get("buckets")
+    if not isinstance(got, list):
+        return None
+    keep = ("w", "win", "family", "name", "daily", "window_s")
+    return [dict({k: b[k] for k in keep if isinstance(b.get(k), (str, int, float))},
+                 percent=b.get("percent") if num(b.get("percent")) else None, resets=b.get("resets") if num(b.get("resets")) else None)
+            for b in got if isinstance(b, dict)]
+
+
+def week_rolled(lim):
+    """{week|five_hour: {percent, resets}} of the windows account's rolled() zeroed in a cached reading, or None."""
+    rf = lim.get("rolled_from") if isinstance(lim.get("rolled_from"), dict) else {}
+    out = {name: {"percent": rf[w]["percent"], "resets": rf[w]["resets"]}
+           for w, name in (("seven_day", "week"), ("five_hour", "five_hour"))
+           if isinstance(rf.get(w), dict) and num(rf[w].get("percent")) and num(rf[w].get("resets"))}
+    return out or None
+
+
+def record_drain():
+    """drain record after the row (account-drain S1), then drain apply (S4: the plan to the hosts ref, from the rows
+    record just wrote): a line each. drain reads no token; the desk's marker is passed to it alone, as what lets it
+    write, never to any other child (child_env)."""
+    p = common.tool("drain")
+    if not p:
+        return ["drain: not installed here"]
+    out = []
+    for verb, bound in (("record", DRAIN_TIMEOUT), ("apply", DRAIN_APPLY_TIMEOUT)):
+        cmd = [str(p), verb] if os.access(str(p), os.X_OK) else [sys.executable, str(p), verb]
+        try:
+            # its own process group, killed whole on the bound; apply's put has a session of its own, stopped with its
+            # git push by drain's own PUT_TIMEOUT, and the bound outlasts the hosts read and that put together
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                    stdin=subprocess.DEVNULL, env=dict(child_env(), LIGHTHOUSE_DESK="1"),
+                                    start_new_session=True)
+        except OSError as e:
+            out.append("drain: %s did not start (%s)" % (verb, e.strerror or type(e).__name__))
+            continue
+        try:
+            so, se = proc.communicate(timeout=bound)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            proc.communicate()
+            out.append("drain: %s took over %d s" % (verb, bound))
+            continue
+        last = ((so or "") + (se or "")).strip().splitlines()[-1:]
+        out.append(last[0][:300] if last else "drain: %s exited %d" % (verb, proc.returncode))
+    return out
 
 
 def refresh_path():
@@ -934,7 +1130,7 @@ def sample(now=None, read_token=True):
     def registry():
         return ("unreadable" if common.registry_unreadable() else "ok"), None
     jobs = {"registry": registry, "queue": read_queue, "slots": read_slots, "load": read_load, "mem": read_mem,
-            "check": read_check, "weeks": read_weeks, "cost": read_cost}
+            "weeks": read_weeks, "cost": read_cost}
     toks = tokens() if read_token else None
     if read_token:
         jobs["budget"] = lambda: read_budget(now, toks, keep)
@@ -1019,7 +1215,7 @@ def num(v):
 def status_line(row, now):
     """The board's ops row: one line, its age last."""
     bits = []
-    q, s, c, l, m = (row.get(k) if isinstance(row.get(k), dict) else None for k in ("queue", "slots", "check", "load", "mem"))
+    q, s, l, m = (row.get(k) if isinstance(row.get(k), dict) else None for k in ("queue", "slots", "load", "mem"))
     if q:
         by = q.get("by_priority") or {}
         order = ("force", "high", "normal", "low")
@@ -1029,8 +1225,6 @@ def status_line(row, now):
         bits.append("queue off")
     if s:
         bits.append("runs %s/%s" % (s.get("busy"), s.get("max")))
-    if c:
-        bits.append("checks %s busy%s" % (c.get("slots_busy"), ", %s waiting" % c["waiting"] if c.get("waiting") else ""))
     if l and num(l.get("per_core")):
         bits.append("load %.2f/core" % l["per_core"])
     if m and num(m.get("avail")):
@@ -1058,7 +1252,7 @@ def row_sig(row, now):
     a token's word, an unread field or the stale mark changes, and the hourly redeploy refreshes the rest
     (AGENTS.md's trap on clocks in a rendered state)."""
     import hashlib
-    keep = {k: row.get(k) for k in ("host", "registry", "queue", "slots", "check", "token")}
+    keep = {k: row.get(k) for k in ("host", "registry", "queue", "slots", "token")}
     keep.update(unread=unread(row), partial=bool(row.get("partial")), stale=now - row["as_of"] > STALE)
     return hashlib.sha256(json.dumps(keep, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
@@ -1078,11 +1272,10 @@ def say_status(row, now):
     else:
         line("queue", "%s pending%s, %s live" % (q.get("pending"), " (%s)" % ", ".join(
             "%s %s" % (n, p) for p, n in sorted((q.get("by_priority") or {}).items())) if q.get("by_priority") else "", q.get("live")))
-    s, l, m, c = (row.get(k) or {} for k in ("slots", "load", "mem", "check"))
+    s, l, m = (row.get(k) or {} for k in ("slots", "load", "mem"))
     line("slots", "%s of %s runs" % (s.get("busy"), s.get("max")))
     line("load", "%s per core (%s cores, 5 min)" % (l.get("per_core"), l.get("cores")))
     line("mem", "%s%% free, %s GB swap, %s MB/s swapping" % (m.get("avail"), m.get("swap_gb"), m.get("rate")))
-    line("check", "%s slots busy, %s waiting" % (c.get("slots_busy"), c.get("waiting")))
     if row.get("budget") is None:
         line("budget", "")
     elif not row["budget"]:
@@ -1115,16 +1308,18 @@ def cmd_sample(a):
         row, _ = sample(read_token=False)
         print(json.dumps(row, indent=1, sort_keys=True))
         return 0
-    why = desk_refusal() or ops_host()[1]
-    if why:
+    off = stands_off("sample")
+    if off is not None:
         # a session's row, or another host's, would stand beside the desk's own as if it were one
-        print("ops sample: %s" % why, file=sys.stderr)
-        return 2
+        return off
     row, urow = sample()
     upath = write_usage(urow) if urow is not None else common.LOG_DIR / "ci-usage.json"
     path = append_row(row)
     print("ops sample: %s — %s" % (path, status_line(row, time.time())))
-    for line in budget_alarms(row.get("budget"), row["as_of"]) + job_picks(upath) + refresh_weeks(row.get("weeks"), time.time()):
+    # drain first: the picks may take minutes, and drain records only a fresh row
+    for line in (record_drain() + budget_alarms(row.get("budget"), row["as_of"])
+                 + ops_s13.overdraw_closers(OPS, row.get("weeks"), row["as_of"]) + job_picks(upath)
+                 + refresh_weeks(row.get("weeks"), time.time())):
         print(line)
     return 0
 
@@ -1148,8 +1343,8 @@ def cmd_status(a):
 
 def cmd_is_host(a):
     rc, why = ops_host()
-    print(why or "this host is lighthouse/ops-host's %s" % common.host_name())
-    return rc
+    print(why or "this host is the desk's: %s" % common.host_name())
+    return 6 if rc == 3 and common.role_host("desk")[0] == "standby" else rc
 
 
 # ---- the intake (S4; docs/lighthouse-ops-intake-2026-10-26.md) -------------------------------------
@@ -1162,17 +1357,19 @@ def cmd_is_host(a):
 # seen), `edge` (the ids seen at exactly `since`, which GitHub's `since` answers again), `open` (number ->
 # the open issue's metadata, the board's cards) and `skip` (the last reason it was skipped, so a reason is
 # written once, not every 10 minutes); per Project its own `since` and `edge`; `fenced` the scopes skipped.
+# `twins_listed` holds, per public twin, when a pass last listed it and the registry key whose clone named it.
 # A row is written when an issue is new to the cursor, closes, reopens or changes its label or body; a
 # comment is a row of its own; an issue whose only change is a comment writes only the comment's row.
 # S9's `ops kick <repo>` calls ingest(only={key}): one repo, no Projects, under the same lock.
 
 INTAKE_DEADLINE = 300    # s a whole pass; a repo still out then is unread and keeps its cursor
 RECONCILE = 86400        # s between a repo's `state=open` re-reads (S5: a gone issue's card dropped)
+RECONCILE_STALE_MULT = ops_intake.RECONCILE_STALE_MULT
 NO_READ = 5              # ingest's exit when the pass read no repo at all (never 1, a crash's; 2 and 3 are taken)
 GH_TIMEOUT = 60          # s one `gh api --paginate` read
 GH_WORKERS = 6           # repos read side by side: 39 repos x 2 reads well inside 10 minutes
 PROJECT_PAGES = 10       # 100 items a page: a Project's read is bounded
-KINDS = ("deadman", "stall", "budget", "contact", "bug")   # a label naming one is the kind; first wins, else `other`
+KINDS = ("deadman", "stall", "budget", "contact", "override", "bug")   # a label naming one is the kind; first wins, else `other`
 MEMBER = {"OWNER", "MEMBER", "COLLABORATOR"}     # GitHub's author_association a member holds
 
 
@@ -1252,30 +1449,15 @@ def bots():
 
 
 def beacon_sink():
-    """beacon's `sink.repo` (owner/name) from its config (bin/beacon's path: $BEACON_CONFIG, else the config
-    dir's beacon/config.json), or None: read for the slug alone, never validated here."""
-    p = Path(os.environ.get("BEACON_CONFIG") or common.CONFIG / "beacon" / "config.json").expanduser()
-    try:
-        d = json.loads(p.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError, UnicodeDecodeError):
-        return None
-    r = (d.get("sink") or {}).get("repo") if isinstance(d, dict) and isinstance(d.get("sink"), dict) else None
-    return r if isinstance(r, str) and r.count("/") == 1 else None
+    return ops_intake.beacon_sink(common)
 
 
-def extra_repos(repos):
-    """{key: (slug, default kind)} for the two config keys the issue road files into beside the registry (AGENTS.md,
-    "Where an issue goes"): `helm/logbook-repo` (bugs, stalls, alarms) and beacon's `sink.repo` (contacts only, so
-    an issue there with no kind label is a contact). The key is the slug itself; a slug the registry already
-    reads is skipped. Never in a scope: they are the owner's own private repos, named by the owner's config."""
-    have = {e.get("github", "").lower() for e in repos.values() if isinstance(e, dict) and isinstance(e.get("github"), str)}
-    out = {}
-    log = (common.config_lines("helm/logbook-repo") or [None])[0]
-    # the sink first: a slug it shares with the logbook stays a contact (strangers' words never reach a model)
-    for slug, kind in ((beacon_sink(), "contact"), (log, "other")):
-        if isinstance(slug, str) and slug.count("/") == 1 and slug.lower() not in have and slug not in out:
-            out[slug] = (slug, kind)
-    return out
+def extra_repos(repos, reg=None, host=None, include_twins=True):
+    return ops_intake.extra_repos(repos, common, repo_fenced, reg=reg, host=host, include_twins=include_twins)
+
+
+def is_public_twin(repo: object, slug: object, repos: object, reg: object = None, host: object = None) -> bool:
+    return ops_intake.is_public_twin(repo, slug, repos, common, repo_fenced_fn=repo_fenced, reg=reg, host=host)
 
 
 def gh_lines(path, paginate=True):
@@ -1293,7 +1475,7 @@ def gh_lines(path, paginate=True):
         last = (cp.stderr or "").strip().splitlines()[-1:]
         raise Refused("gh exited %d%s" % (cp.returncode, (": " + last[0][:200]) if last else ""))
     out = []
-    for line in cp.stdout.splitlines():
+    for line in cp.stdout.split("\n"):   # splitlines() also cuts at U+0085, which gh prints raw inside a string
         if line.strip():
             try:
                 d = json.loads(line)
@@ -1368,7 +1550,7 @@ def advance(items, since, edge):
     return new, top or None, sorted(edge)
 
 
-def repo_rows(key, slug, scope, rs, issues, comments, me, now, still=None, bots=(), default_kind="other", head=None):
+def repo_rows(key, slug, scope, rs, issues, comments, me, now, still=None, bots=(), default_kind="other", head=None, openings_out=None):
     """The rows of one repo's read, and its state after: the cursor moved, the open set kept. `still`: the open
     numbers a reconcile read (read_repo's third), whose absence from it drops a card (`event: dropped`)."""
     first = not rs.get("since")
@@ -1381,15 +1563,21 @@ def repo_rows(key, slug, scope, rs, issues, comments, me, now, still=None, bots=
         # ahead would lose an update made in the gap (S4's landing review). No issue read leaves no cursor: the
         # next pass is a first pass again, the open issues alone
         _, top, edge = advance(list(issues) + list(head or []), None, [])   # `head`: read_repo's fourth
-        # a first pass read the open set whole: it counts as the day's re-read
-        after = {"since": top, "edge": edge, "comments_since": top, "comments_edge": [], "reconciled": int(now)}
+        after = {"since": top, "edge": edge, "comments_since": top, "comments_edge": [], "reconciled": int(now), "began": int(now)}   # the day's re-read too
     else:
         # issues and comments each keep their own cursor: one shared `since` would skip a label change made
         # between the two reads whenever a comment landed after it
         issues, top_i, edge_i = advance(issues, since, rs.get("edge"))
         comments, top_c, edge_c = advance(comments, csince or since, rs.get("comments_edge"))
-        after = {"since": top_i, "edge": edge_i, "comments_since": top_c, "comments_edge": edge_c}
+        after = {"since": top_i, "edge": edge_i, "comments_since": top_c, "comments_edge": edge_c,
+                 **{k: rs[k] for k in ("began",) if k in rs}}   # no opening before the first pass was heard: ops_prune reads it
+    if default_kind != "contact":   # the sink's issues are contacts whatever a label says
+        issues, comments, after["records"], gone = ops_intake.split_records(issues, comments, opened, rs.get("records"))
+        rows += [ops_intake.dropped_row(base, o, i.get("state"), epoch(i.get("updated_at"))) for i, o in gone]
     kinds = {n: (o.get("kind"), o.get("label")) for n, o in opened.items()}
+    by_issue = {}
+    for c in comments:
+        by_issue.setdefault(ops_intake.comment_issue(c), []).append(c)
     touched = set()
     for i in issues:
         n = str(i.get("number"))
@@ -1398,38 +1586,58 @@ def repo_rows(key, slug, scope, rs, issues, comments, me, now, still=None, bots=
         # the sink's issues are contacts whatever a label says: a label never sends a visitor's words to a model
         kind = "contact" if default_kind == "contact" else default_kind if kind == "other" else kind
         kinds[n] = (kind, label)
-        meta = {"number": i.get("number"), "kind": kind, "label": label, "created": epoch(i.get("created_at")),
-                "author": author_of(i, me, bots), "body_sha": body_sha(i.get("body")), "url": i.get("html_url")}
+        meta = ops_bound.open_card(OPS, i, kind, label, author_of(i, me, bots))
         prev = opened.get(n)
+        cls_id = None
+        if kind != "contact":
+            c = issue_classes.classify_title(i.get("title"))
+            cls_id = c["id"] if c else None
+        if cls_id:
+            meta["class_id"] = cls_id
         if i.get("state") == "open":
+            if prev and prev.get("close_hint"):
+                meta["close_hint"] = prev["close_hint"]
             if first:
                 event = "seen"
             elif prev is None:
                 event = "opened" if (i.get("created_at") or "") > since else "reopened"
-            elif (prev.get("kind"), prev.get("label"), prev.get("body_sha")) != (kind, label, meta["body_sha"]):
+            elif any(prev.get(k) != meta.get(k) for k in ("kind", "label", "body_sha", "latent", "held")):
                 event = "edited"
             else:
                 event = None
             opened[n] = meta
         else:
             # closed: a row when it was open here, or when it opened and closed between two passes
-            event = "closed" if prev is not None or (not first and (i.get("created_at") or "") > since) else None
+            both = (prev is None) and (not first) and ((i.get("created_at") or "") > since)
+            event = "closed" if prev is not None or both else None
             opened.pop(n, None)
         if event:
-            rows.append(dict(base, event=event, state=i.get("state"), updated=epoch(i.get("updated_at")), **meta))
+            extra = {}
+            if event == "closed" and kind != "contact":
+                hint = prev.get("close_hint") if isinstance(prev, dict) else None
+                out_kind, cls_id2, close_why = issue_classes.classify_close(i, by_issue.get(n, ()), cached_hint=hint)
+                extra["outcome"], extra["close_reason"] = out_kind, close_why
+                if cls_id2:
+                    extra["issue_class"] = cls_id2
+                if both and openings_out is not None:
+                    openings_out.append({"repo": key, "slug": slug, "issue": i, "event": "opened", "ts": meta["created"] or int(now)})
+            elif openings_out is not None and event in ("opened", "reopened") and kind != "contact":
+                ts = (meta["created"] if event == "opened" else epoch(i.get("updated_at"))) or int(now)  # the issue's time: a replay dedupes
+                openings_out.append({"repo": key, "slug": slug, "issue": i, "event": event, "ts": ts})
+            rows.append(dict(base, event=event, state=i.get("state"), updated=epoch(i.get("updated_at")), **meta, **extra))
+    ops_s13.update_open_hints(opened, by_issue)
     if still is not None:
         # an open card GitHub no longer lists as open, untouched by this pass's read: deleted, transferred, or closed
         # where `since` never showed it. Its row keeps the card's metadata; the card goes
         for n in sorted(set(opened) - still - touched, key=lambda x: int(x) if x.isdigit() else 0):
-            o = opened.pop(n)
-            rows.append(dict(base, event="dropped", state=None, updated=None,
-                             **{k: o.get(k) for k in ("number", "kind", "label", "created", "author", "body_sha", "url")}))
+            rows.append(ops_intake.dropped_row(base, opened.pop(n)))
         after["reconciled"] = int(now)
-    elif rs.get("reconciled"):
+    elif not first and rs.get("reconciled"):
+        # a first pass read the open set whole and keeps its own stamp: an empty repo stays a first pass every
+        # pass, and the old stamp written back would age it past `ops intake --check`'s stale bound
         after["reconciled"] = rs["reconciled"]
     for c in comments:
-        m = str(c.get("issue_url") or "").rstrip("/").rsplit("/", 1)
-        n = m[-1] if len(m) == 2 and m[-1].isdigit() else None
+        n = ops_intake.comment_issue(c)
         kind, label = kinds.get(n, ("other", None))
         rows.append(dict(base, event="comment" if (c.get("created_at") or "") > (csince or since or "") else "comment-edited",
                          number=int(n) if n else None, comment=c.get("id"), kind=kind, label=label,
@@ -1497,13 +1705,13 @@ def item_fields(item):
     return out
 
 
-def ingest(now=None, only=None):
+def ingest(now=None, only=None, openings=None):
     """(rows, summary, refused): one pass over the fleet — `only` a set of registry keys (S9's kick: one repo,
     no Projects). A torn registry ingests nothing; a fenced scope is skipped and named once; a read that fails
     writes its reason and the rest go on."""
     from concurrent.futures import ThreadPoolExecutor, wait
     now = time.time() if now is None else now
-    reg, torn = common.read_registry()
+    reg, torn = policy = common.read_registry()   # policy: as read, so a missing registry is told from an empty one
     if torn:
         return [], None, "the registry %s cannot be read: nothing ingested (a torn registry is no fence)" % common.repos_json(), 0
     reg = reg or {}
@@ -1514,9 +1722,10 @@ def ingest(now=None, only=None):
     st = load_intake_state()
     st_repos = st.setdefault("repos", {})
     fenced_before = set(st.get("fenced") or [])
-    fenced_now, rows, unread, todo = set(), [], {}, {}
+    fenced_now, unread, todo = {}, {}, {}   # fenced_now: {scope: its repos' keys}, named, never read
     base = {"seen": int(now)}
     sink = beacon_sink()
+    logbook_slug = (common.config_lines("helm/logbook-repo") or [None])[0]
     for key, entry in sorted(repos.items()):
         if only is not None and key not in only:
             continue
@@ -1526,30 +1735,48 @@ def ingest(now=None, only=None):
         name, _ = common.scope_of_repo(key, reg=reg)
         fence = repo_fenced(key, reg, host)
         if fence:
-            fenced_now.add(fence)
+            fenced_now.setdefault(fence, set()).add(key)
             st_repos.pop(key, None)   # a fenced repo's cursor and open set never stay on this host
             continue
         # a registered repo that is also beacon's sink keeps the sink's kind: contact, whatever its labels
         todo[key] = (slug, name, "contact" if sink and slug.lower() == sink.lower() else "other")
-    for key, (slug, kind) in sorted(extra_repos(repos).items()):
+    extras = extra_repos(repos, reg=reg, host=host)
+    for key, (slug, kind) in sorted(extras.items()):
         if only is None or key in only:
             todo[key] = (slug, None, kind)
-    for name in sorted(fenced_now - fenced_before):
-        rows.append(dict(base, scope=name, skipped="fenced"))
-    st["fenced"] = sorted(fenced_now | (fenced_before if only is not None else set()))
+    rows, fenced_said = ops_intake.fenced_skips(fenced_now, fenced_before, base, common.repo_name_guard(policy))
+    st["fenced"] = sorted(set(fenced_now) | (fenced_before if only is not None else set()))
     pool = ThreadPoolExecutor(max_workers=GH_WORKERS)
     def due(k):
         rs = st_repos.get(k) or {}
         return bool(rs.get("since")) and now - (rs.get("reconciled") or 0) >= RECONCILE
-    futs = {k: pool.submit(read_repo, slug, (st_repos.get(k) or {}).get("since"), (st_repos.get(k) or {}).get("comments_since"), due(k))
-            for k, (slug, _, _) in todo.items()}
+    ordered = sorted(todo, key=lambda k: ops_intake.poll_order_key(k, st_repos))
+    futs = {k: pool.submit(read_repo, todo[k][0], (st_repos.get(k) or {}).get("since"),
+                           (st_repos.get(k) or {}).get("comments_since"), due(k))
+            for k in ordered}
     done, _ = wait(list(futs.values()), timeout=INTAKE_DEADLINE)
     # the queued reads are cancelled: the interpreter joins a pool's threads at exit, so a repo still queued
     # would be read after the pass gave it up (a running one ends within twice GH_TIMEOUT: two reads a repo)
     pool.shutdown(wait=False, cancel_futures=True)
     if only is None:
-        for gone in set(st_repos) - set(todo):
+        # a twin is listed by a file in a clone's working tree: one pass that cannot read it (a checkout
+        # rewriting it) keeps its cursor and open set a RECONCILE, so its return writes no `seen` row again
+        # each listed twin records the registry key whose clone named it: a missed listing is judged from that
+        # key alone, so a repo turned confidential or fenced drops its twin without its clone being opened
+        listed = st.get("twins_listed") if isinstance(st.get("twins_listed"), dict) else {}
+        sources = ops_intake.twin_sources(repos, common, repo_fenced, reg=reg, host=host)
+        listed.update({k: {"at": int(now), "from": sources[k]} for k in todo
+                       if k in extras and k in sources and k not in (sink, logbook_slug)})
+        for gone in sorted(set(st_repos) - set(todo)):
+            if ops_intake.twin_listing_holds(gone, listed.get(gone), repos, common, repo_fenced, reg=reg,
+                                             host=host, now=now, window=RECONCILE):
+                continue
             st_repos.pop(gone)   # a repo gone from the registry, or with no github any more
+            listed.pop(gone, None)
+        # a twin read for the first time joins st_repos only below: this pass's sources keep their stamp
+        for gone in set(listed) - set(st_repos) - set(todo):
+            listed.pop(gone)
+        st["twins_listed"] = listed
     for key, f in sorted(futs.items()):
         slug, scope, dkind = todo[key]
         rs = st_repos.get(key) or {}
@@ -1569,7 +1796,8 @@ def ingest(now=None, only=None):
                 rows.append(dict(base, repo=key, slug=slug, scope=scope, skipped="unread", why=why))
             st_repos[key] = dict(rs, skip=why)
             continue
-        got, after = repo_rows(key, slug, scope, rs, issues, comments, me, now, still, bot_logins, dkind, head)
+        got, after = repo_rows(key, slug, scope, rs, issues, comments, me, now, still, bot_logins, dkind, head,
+                               openings_out=openings if openings is not None and logbook_slug and slug.lower() == logbook_slug.lower() else None)
         rows += got
         st_repos[key] = after
     projects, punread, ptrunc = 0, {}, {}
@@ -1614,6 +1842,8 @@ def ingest(now=None, only=None):
                     rslug, url = "", None
                 else:
                     url = c.get("url")
+                if ops_intake.is_record((c.get("labels") or {}).get("nodes"), c.get("body")):
+                    continue   # helm's record of a ship, a step or a day's jobs: no intake item
                 kind, label = kind_of((c.get("labels") or {}).get("nodes")) if c.get("__typename") == "Issue" else ("other", None)
                 rows.append(dict(base, event="item", project=spec, item=it.get("id"), type=it.get("type"),
                                  repo=key, slug=rslug or None, scope=name, number=c.get("number"), kind=kind, label=label,
@@ -1628,12 +1858,15 @@ def ingest(now=None, only=None):
     st["as_of"] = int(now)
     # rows before the cursor: a crash between the two repeats a pass's rows next time, never loses them
     append_rows(rows)
+    # S13's openings on disk before the cursor moves past them: recurrence drains them under its own lock
+    if openings:
+        ops_s13.append_pending(OPS, openings)
     save_intake_state(st)
     events = sum(1 for r in rows if "event" in r)
     summary = "%d repos read, %d events, %d open issues%s%s%s%s%s" % (
         len(todo) - len(unread), events, sum(len((v or {}).get("open") or {}) for v in st_repos.values()),
         "; %d Project items" % projects if projects else "",
-        "; fenced: %s" % ", ".join(sorted(fenced_now)) if fenced_now else "",
+        "; fenced: %s" % fenced_said if fenced_said else "",
         "; unread: %s" % "; ".join("%s (%s)" % kv for kv in sorted(unread.items())) if unread else "",
         "; Projects unread: %s" % "; ".join("%s (%s)" % kv for kv in sorted(punread.items())) if punread else "",
         "; Projects cut at their first %s" % "; ".join("%s (%d items)" % kv for kv in sorted(ptrunc.items())) if ptrunc else "")
@@ -1655,70 +1888,45 @@ def intake_lock():
 
 
 def open_items(now=None):
-    """(cards, why) — the open issues of intake-state.json, each judged against the registry as it reads now: a
-    torn registry gives none (the fence trap), a repo whose scope is fenced here is dropped."""
-    now = time.time() if now is None else now
-    reg, torn = common.read_registry()
-    if torn:
-        return [], "the registry cannot be read: no intake cards (a torn registry is no fence)"
-    reg = reg or {}
-    try:
-        st = json.loads(intake_state_file().read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return [], "no intake yet at %s (the desk's job writes it: `ops ingest`)" % intake_state_file()
-    except (OSError, ValueError, UnicodeDecodeError) as e:
-        return [], "%s unreadable (%s)" % (intake_state_file(), type(e).__name__)
-    host = common.host_name()
-    repos = reg.get("repos") if isinstance(reg.get("repos"), dict) else {}
-    extras = extra_repos(repos)
-    out = []
-    for key, rs in sorted(((st.get("repos") or {}) if isinstance(st, dict) else {}).items()):
-        if (key not in repos and key not in extras) or not isinstance(rs, dict):
-            continue
-        if key in extras:
-            name, slug = None, extras[key][0]
-        else:
-            name, _ = common.scope_of_repo(key, reg=reg)
-            if repo_fenced(key, reg, host):
-                continue
-            slug = (repos.get(key) or {}).get("github")
-        for n, o in sorted((rs.get("open") or {}).items(), key=lambda kv: int(kv[0]) if kv[0].isdigit() else 0):
-            if isinstance(o, dict):
-                out.append({"repo": key, "slug": slug, "number": o.get("number"), "kind": o.get("kind") or "other",
-                            "label": o.get("label"), "created": o.get("created"), "author": o.get("author"),
-                            "url": o.get("url"), "scope": name})
-    order = {k: i for i, k in enumerate(KINDS + ("other",))}
-    out.sort(key=lambda c: (order.get(c["kind"], 9), c["repo"], c["number"] or 0))
-    return out, None
+    return ops_intake.open_items(OPS, now=now)
 
 
 def cmd_ingest(a):
-    why = desk_refusal() or ops_host()[1]
-    if why:
+    off = stands_off("ingest")
+    if off is not None:
         # a session's pass, or another host's, would move the desk's cursor and write a second intake
-        print("ops ingest: %s" % why, file=sys.stderr)
-        return 2
+        return off
     lock = intake_lock()
     if lock is None:
         print("ops ingest: another pass holds %s; this one skipped" % (common.LOG_DIR / "intake.lock"))
         return 0
+    openings = []
     try:
-        rows, summary, refused, read = ingest()
+        rows, summary, refused, read = ingest(openings=openings)
     finally:
         lock.close()
     if refused:
         print("ops ingest: %s" % refused, file=sys.stderr)
         return 3
     print("ops ingest: %s — %s" % (intake_file(), summary))
-    # the classifier runs in the same job, after the pass (S5): off without lighthouse/ops.json
+    # the classifier runs in the same job, after the pass (S5), and the land pass after it (S7): off without
+    # lighthouse/ops.json; the land pass needs no gate, so it runs whatever classify said
     crc = run_classify()
+    lrc = run_land()
+    src = ops_sweep.run(OPS)
+    brc = ops_bound.run(OPS)
+    prc = ops_prs.run_prs(OPS)   # the pull-request round (lib/ops_prs.py): off and silent without lighthouse/prs.json
+    for ln in ops_s13.run_recur(OPS):   # the openings ingest() kept in ops-recur-pending.jsonl
+        print(ln)
     if not read:
         print("ops ingest: no repo read at all — the fleet has none with a `github` key, or every read failed", file=sys.stderr)
         return NO_READ
-    return crc
+    return crc or lrc or src or brc or prc
 
 
 def cmd_intake(a):
+    if getattr(a, "check", False):
+        return ops_intake.cmd_intake_check(OPS, a)
     cards, why = open_items()
     if a.json:
         import hashlib
@@ -1738,17 +1946,20 @@ def cmd_intake(a):
 # `ops classify` takes each new open issue the intake holds through four rows of the core's gate
 # (lighthouse.importance, .urgency, .cost, .clarity), derives a rung of the ladder from the labels and the
 # issue's facts (ladder(), a pure function), judges every cap before a lay (judge_caps()), and appends one
-# verdict row to the log dir's ops-verdicts.jsonl. S5 lays nothing, comments nothing, labels nothing, seeds
-# nothing, whatever `dry` says: `ops send` is S6's, and reads `dry` there. The issue's title and body are
+# verdict row to the log dir's ops-verdicts.jsonl. It comments nothing and seeds nothing, whatever `dry` says (`ops
+# send`, the sense doc's S6, was never built); since the issue loop's S7 it labels a takeable bug ops:takeable once
+# `ops arm` armed the desk, the arm alone deciding: `dry` stays on the row, read by nothing. The issue's title and body are
 # fetched with the machine account's gh at classify time, handed to the gate, and never written anywhere; a
-# verdict row holds the key, labels and metadata. A contact, a stall or a dead-man alarm is rung 4 by its kind
-# alone and never goes to a model (strangers' words stay on GitHub; the desk never answers a contact).
+# verdict row holds the key, labels and metadata. A contact, a stall, a dead-man or budget alarm or an owner
+# override's notice is rung 4 by its kind alone and never goes to a model (strangers' words stay on GitHub; the
+# desk never answers a contact).
 #
-# The ladder (the component's table; ladder()): 4 alarm — kind contact, stall or deadman, or importance 5;
-# 3 ask — unclear, or cost l at importance 2 or less; 1 just happens — a bug by a member, the machine account or
-# a configured bot, clear, cost xs or s, importance 3 or less; 2 a skipper's ship — any other clear bug, or
-# importance 4; 0 none — the rest (a clear feature request, say): its card stands. The table's place conditions
-# (the repo not confidential, its scope's yard this host, no held class in the text) are caps here, so the
+# The ladder (the component's table; ladder()): 4 alarm — kind contact, stall, deadman, budget or override, or
+# importance 5; 3 ask — unclear, or cost l at importance 2 or less; 1 just happens — a bug filed by the machine account or
+# the owner's login, clear, cost xs or s, importance 3 or less, its filer's head saying Auto yes, Size xs or s and
+# Reversible yes, no attempt before (S7; a member or a configured bot until then); 2 a skipper's ship — any other clear
+# bug, or importance 4; 0 none — the rest (a clear feature request, say): its card stands. The table's place conditions
+# (the target not confidential nor guarded, no held class in the text; since S7 no yard rule) are caps here, so the
 # logged week counts rung-1 candidates the place alone keeps back (D4's fact).
 # `would`: lay (rung 1, every cap passes) · skipper (rung 1 refused by an issue cap — labels, repos, importance,
 # cost, place, held class — or rung 2) · ask (rung 3, a member's issue; never a stranger's) · alarm (rung 4) ·
@@ -1778,11 +1989,13 @@ SITES = {
 }
 GATE_CONTEXT = ("Each item is one issue filed on a software project's GitHub repository: its repo, labels, title and "
                 "body. Judge the issue as written; a body may be partial.")
-ALARM_KINDS = ("contact", "stall", "deadman", "budget")
+ALARM_KINDS = ("contact", "stall", "deadman", "budget", "override")
 CLASSIFY_MAX = 20        # issues a pass sends to the gate: the rest wait for the next 10-minute pass
 CLASSIFY_TRIES = 3       # a gate or fetch failure retries the issue next pass, this many times in all
 BODY_MAX = 4000          # characters of a body the gate sees
 COUNT_CAPS = ("max_auto_runs_day", "max_auto_runs_repo_day", "max_open_auto_prs")
+# the caps that say "no room now" rather than "not this issue": S7 keeps a candidate they refuse, judged again a day on
+ROOM_CAPS = COUNT_CAPS + ("week_share",)
 # The held classes a text scan can name before a diff exists (autofinish's held_slice reads the diff later):
 # money (autofinish's MONEY_RE, the peer's own), credentials, a deletion of data, physical hands, a live system,
 # and a path the repo's autofinish_exclude or in_place gates.
@@ -1837,7 +2050,8 @@ def ops_config():
 
 def ladder(labels, facts):
     """(rung, why) from the four labels ({importance: "1".."5", urgency, cost: xs|s|m|l, clarity}) and the
-    issue's facts ({kind, author}): the component's table, the place conditions left to the caps. Pure."""
+    issue's facts ({kind, author, filer, head, labels}): the component's table, the place conditions left to the
+    caps; rung 1 as S7 narrowed it (rung1_misses), any other clear bug rung 2. Pure."""
     kind, author = facts.get("kind"), facts.get("author")
     if kind in ALARM_KINDS:
         return 4, "kind %s" % kind
@@ -1848,8 +2062,12 @@ def ladder(labels, facts):
         return 3, "unclear"
     if labels["cost"] == "l" and imp <= 2:
         return 3, "cost l at importance %d" % imp
-    if kind == "bug" and labels["cost"] in ("xs", "s") and imp <= 3 and author in ("member", "self", "bot"):
-        return 1, "a clear %s bug at importance %d by a %s" % (labels["cost"], imp, author)
+    if kind == "bug" and labels["cost"] in ("xs", "s") and imp <= 3:
+        miss = rung1_misses(facts)
+        if not miss:
+            return 1, "a clear %s bug at importance %d, filed by %s, its head Auto yes, Size %s, Reversible yes" % (
+                labels["cost"], imp, "the machine account" if facts.get("filer") == "self" else "the owner", facts["head"]["Size"])
+        return 2, "a clear %s bug at importance %d, not rung 1: %s" % (labels["cost"], imp, "; ".join(miss))
     if kind == "bug":
         return 2, "a clear bug, cost %s, importance %d%s" % (labels["cost"], imp,
                                                              "" if author in ("member", "self", "bot") else ", by a stranger")
@@ -1880,10 +2098,9 @@ _AF = []
 def autofinish():
     """wharf-runs' autofinish loaded once (its MONEY_RE, repo_config, published, branches.main_branch), or None."""
     if not _AF:
-        from importlib.machinery import SourceFileLoader
         p = common.tool("autofinish")
         try:
-            _AF.append(SourceFileLoader("autofinish_for_ops", str(p)).load_module() if p else None)
+            _AF.append(common.load_source("autofinish_for_ops", str(p)) if p else None)
         # SystemExit too: autofinish's header exits when wharf's branches.py is missing (S5's landing review)
         except (Exception, SystemExit):   # noqa: BLE001 — an unloadable peer is "unread", a hold, never the pass's end
             _AF.append(None)
@@ -1908,7 +2125,7 @@ def repo_paths(key):
 
 def held_classes(text, paths):
     """The held classes the issue's text names ([word]); `paths` repo_paths()' answer. A class it cannot read
-    (no autofinish for money, no clone for the gated paths) is named as unread: a hold, never a pass."""
+    (no autofinish for money) is named as unread: a hold, never a pass. `paths` is kept for callers."""
     import re
     out = [name for name, pat in HELD_TEXT if re.search(pat, text, re.I)]
     af = autofinish()
@@ -1916,12 +2133,8 @@ def held_classes(text, paths):
         out.append("money unread (no autofinish)")
     elif af.MONEY_RE.search(text):
         out.append("money")
-    named = named_paths(text)
-    if paths is None:
-        if named:
-            out.append("gated paths unread (no clone here)")
-    elif any(p.startswith(tuple(paths[0])) for p in named if paths[0]):
-        out.append("a gated path")
+    # a gated path (`autofinish_exclude`, `in_place`) is no held class since the owner's word of 2026-12-05
+    # (autofinish's GATES comment): a fix to one lands unattended as any other does, its review at the top tier
     return out
 
 
@@ -1950,19 +2163,30 @@ def published_of(text, paths):
     return "yes" if any(p in pub or any(x.startswith(p.rstrip("/") + "/") for x in pub) for p in named) else "no"
 
 
-def gh_json(path):
-    """One `gh api PATH` answer, parsed (no pagination), or Refused naming why. The machine account's gh."""
+def gh_json(path, jq=None):
+    """One `gh api PATH` answer, parsed (no pagination), or Refused naming why. The machine account's gh. `jq` keeps
+    only what a caller reads (a compare's status, never its file list)."""
     gh = os.environ.get("LIGHTHOUSE_OPS_GH") or "gh"
     try:
-        cp = subprocess.run([gh, "api", "-H", "Accept: application/vnd.github+json", path],
+        cp = subprocess.run([gh, "api", "-H", "Accept: application/vnd.github+json", path] + (["--jq", jq] if jq else []),
                             capture_output=True, text=True, timeout=GH_TIMEOUT, env=child_env(), stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         raise Refused("gh took over %d s" % GH_TIMEOUT)
     except OSError as e:
         raise Refused("gh did not start (%s)" % (e.strerror or type(e).__name__))
     if cp.returncode:
-        last = (cp.stderr or "").strip().splitlines()[-1:]
-        raise Refused("gh exited %d%s" % (cp.returncode, (": " + last[0][:200]) if last else ""))
+        import re
+        err = (cp.stderr or "").strip()
+        last = err.splitlines()[-1:]
+        # The status is read from the whole of stderr, never the last line alone: gh may print a scopes hint or an
+        # SSO "Authorize in your web browser:" line after its `(HTTP nnn)` line. gh prints the error answer on stdout.
+        m = re.search(r"\(HTTP (\d{3})\)", err)
+        try:
+            body = json.loads(cp.stdout)
+        except ValueError:
+            body = None
+        raise Refused("gh exited %d%s" % (cp.returncode, (": " + last[0][:200]) if last else ""),
+                      status=int(m.group(1)) if m else None, body=body if isinstance(body, dict) else None)
     try:
         return json.loads(cp.stdout)
     except ValueError:
@@ -1971,8 +2195,7 @@ def gh_json(path):
 
 def gate_module():
     """The core's bin/gate, loaded as bin/jev's callers load it (its header)."""
-    from importlib.machinery import SourceFileLoader
-    return SourceFileLoader("gate", str(Path(find_core.hooks()).parent / "bin" / "gate")).load_module()
+    return common.load_source("gate", str(Path(find_core.hooks()).parent / "bin" / "gate"))
 
 
 def gate_reason(e):
@@ -1983,7 +2206,7 @@ def gate_reason(e):
 
 
 # The command a row's provider runs on this host, by the variable that overrides it, as the core's gate looks it up
-# (_classify_claude). codex joins when the gate has a classify adapter for it; jev is HTTP, never probed here.
+# (claude: its claude_bin, the installer's .local/bin link after PATH). codex joins with a classify adapter; jev is HTTP.
 GATE_BINS = {"claude": ("CLAUDE_BIN", "claude")}
 # The providers the gate's classify() has an adapter for; any other row raises per call and spends a try per item
 GATE_ADAPTERS = ("jev", "claude")
@@ -2013,13 +2236,13 @@ def gate_down():
             return "%s: a %s %s row, no classify adapter in the gate" % (site, row.get("provider"), row.get("kind"))
         var, name = GATE_BINS.get(row.get("provider"), (None, None))
         if var:
-            cmd = os.environ.get(var, name)   # the gate's own spelling: an empty CLAUDE_BIN runs "", never claude
-            if not cmd or not shutil.which(cmd):
+            cmd = g.claude_bin() if var == "CLAUDE_BIN" and hasattr(g, "claude_bin") else os.environ.get(var, name)
+            if not cmd or not shutil.which(cmd):   # None: none anywhere; "": an empty CLAUDE_BIN runs "", never claude
                 # the home folder as ~: the reason is a log line and may be quoted on, never a login's name
                 home = os.path.expanduser("~")
                 path = ":".join("~" + p[len(home):] if home != "/" and (p == home or p.startswith(home + "/")) else p
                                 for p in os.environ.get("PATH", os.defpath).split(":"))
-                return "%s runs %s, not found on PATH %s" % (site, cmd or '""', path)
+                return "%s runs %s, not found on PATH %s" % (site, name if cmd is None else cmd or '""', path)
     return None
 
 
@@ -2049,7 +2272,7 @@ def run_gate(items, sources):
                 why = "%s is off (when_off: skip)" % site
                 continue
             cost += float(r.get("cost_usd") or 0)
-            meta = {"provider": r.get("provider"), "model": r.get("model")}
+            meta = {"provider": r.get("provider"), "model": r.get("model"), "model_served": r.get("model_served") or []}
             got.update({i: v["label"] for i, v in r["items"].items()})
         return dim, got, why, cost, meta
     out, total, meta = {}, 0.0, {}
@@ -2081,8 +2304,9 @@ def read_verdicts(since):
 def week_cap(cfg, spent, now):
     """The week_share cap against S2's token weeks: "ok" or why it refuses. The last ops.jsonl row must be fresh;
     no eligible login is the week over; the desk's own spend (the gate's, from the verdict log, and S6's runs'
-    `run_cost_usd`) over the fleet's week list spend (the row's `cost.week_list`) must stay under week_share. The row
-    holds no reset time, so a pace (tight) is not judged here: autofinish's week_tight judges it at the launch."""
+    `run_cost_usd`) over the fleet's week list spend (the row's `cost.week_list`) must stay under week_share. A pace
+    (tight) is not judged here, though the row now holds each login's reset times (account-drain S1): autofinish's
+    week_tight judges it at the launch."""
     row, why = last_row()
     if row is None:
         return "the week is unread (%s)" % ("no ops sample yet" if why.startswith("no sample") else "ops.jsonl unreadable")
@@ -2109,18 +2333,33 @@ def week_cap(cfg, spent, now):
     return "ok"
 
 
+def cannot_search(e: Exception) -> bool:
+    """Whether Refused E is search's 422 for an owner or a repo this account cannot see: an answer for good, no failure."""
+    errs = (getattr(e, "body", None) or {}).get("errors")
+    return getattr(e, "status", None) == 422 and isinstance(errs, list) and any(
+        isinstance(x, dict) and "cannot be searched" in str(x.get("message", "")) for x in errs)
+
+
 def open_auto_prs(owners):
-    """The open pull requests labelled ops:auto across `owners`, by GitHub's search (one read an owner), or None."""
-    n = 0
+    """The open pull requests labelled ops:auto across `owners`, by GitHub's search (one read an owner), or None.
+    An owner GitHub will not search for this account counts 0: search answers 422 "cannot be searched" for an owner
+    the account cannot see, and an account cannot have labelled a pull request where it sees nothing. Before this,
+    one registry owner the machine account could not see read the whole count as unread, which refused every rung-1
+    bug on the open-PR cap for a week (the issue loop's S18 measure, 2026-12-13). Any other refusal, another 422
+    among them, still reads None, and so does a registry no owner of which could be searched. A known limit: GitHub
+    gives a renamed owner's old login the same answer, so its PRs go uncounted until the registry names the new one."""
+    n, read = 0, False
     for o in sorted(owners):
         try:
             d = gh_json("search/issues?q=%s" % urllib.parse.quote('is:pr is:open label:"ops:auto" user:%s' % o))
-        except Refused:
+        except Refused as e:
+            if cannot_search(e):
+                continue
             return None
         if not isinstance(d, dict) or not isinstance(d.get("total_count"), int):
             return None
-        n += d["total_count"]
-    return n
+        n, read = n + d["total_count"], True
+    return n if read or not owners else None
 
 
 def judge_caps(cfg, rung, v, facts, ctx):
@@ -2134,84 +2373,142 @@ def judge_caps(cfg, rung, v, facts, ctx):
     caps = {"week_share": ctx["week"]}
     if rung == 2:
         return caps
-    lays = [r for r in ctx["day"] if r.get("would") == "lay" or r.get("laid")]
+    # a lay is a label written (S7: laid), never a logged `would`, so the caps read what the backlog may start
+    lays = [r for r in ctx["day"] if r.get("laid")]
     caps["max_auto_runs_day"] = "ok" if len(lays) < cfg["max_auto_runs_day"] else \
         "%d laid in the last day, the cap %d" % (len(lays), cfg["max_auto_runs_day"])
-    here = [r for r in lays if r.get("repo") == v["repo"]]
+    target = v.get("target") or v["repo"]
+    here = [r for r in lays if (r.get("target") or r.get("repo")) == target]
     caps["max_auto_runs_repo_day"] = "ok" if len(here) < cfg["max_auto_runs_repo_day"] else \
-        "%d laid in %s in the last day, the cap %d" % (len(here), v["repo"], cfg["max_auto_runs_repo_day"])
+        "%d laid in %s in the last day, the cap %d" % (len(here), target, cfg["max_auto_runs_repo_day"])
     if "prs" not in ctx:
         ctx["prs"] = open_auto_prs(ctx["owners"])
-    caps["max_open_auto_prs"] = "the open ops:auto PRs are unread" if ctx["prs"] is None else \
-        "ok" if ctx["prs"] < cfg["max_open_auto_prs"] else "%d open ops:auto PRs, the cap %d" % (ctx["prs"], cfg["max_open_auto_prs"])
+    # a labelled bug with no PR yet counts too, this pass's lays included: the cap bounds the labels the desk writes
+    fly = len([k for k in ctx.get("labelled") or () if k != v.get("key")])
+    caps["max_open_auto_prs"] = "the open ops:auto PRs are unread" if ctx["prs"] is None else "ok" if ctx["prs"] + fly < \
+        cfg["max_open_auto_prs"] else "%d open ops:auto PRs%s, the cap %d" % (ctx["prs"], " and %d labelled bugs" % fly if fly else "", cfg["max_open_auto_prs"])
     imp = int(v["labels"]["importance"])
     caps["importance_auto_max"] = "ok" if imp <= cfg["importance_auto_max"] else \
         "importance %d over %d" % (imp, cfg["importance_auto_max"])
     caps["cost_auto"] = "ok" if v["labels"]["cost"] in cfg["cost_auto"] else "cost %s not in %s" % (v["labels"]["cost"], ", ".join(cfg["cost_auto"]))
     have = {x.lower() for x in facts.get("labels") or []}
     caps["labels"] = "ok" if have & {x.lower() for x in cfg["labels"]} else "no label of %s" % ", ".join(cfg["labels"])
-    caps["repos"] = "ok" if "*" in cfg["repos"] or v["repo"] in cfg["repos"] else "%s is not in repos" % v["repo"]
+    caps["repos"] = "ok" if "*" in cfg["repos"] or target in cfg["repos"] else "%s is not in repos" % target
     caps["place"] = facts["place"]
     caps["held"] = "ok" if not facts["held"] else "held: %s" % ", ".join(facts["held"])
     return caps
 
 
-def place_of(key, reg, host):
-    """"ok" when a rung-1 fix could be laid here: a registry repo, in no confidential scope, whose scope's yard is
-    this host (the component's "a scope whose yard is another host is out of rung 1"); else why not."""
+PLACE_GONE = ("its target names no registry repo", "in a confidential scope", "a guarded repo")   # unread lists aside
+
+
+def place_of(key, reg):
+    """"ok" when a fix for registry repo `key` may be taken: a registry repo, in no confidential scope and not
+    guarded; else why not. Since S7 the scope's yard is no condition (the fleet queue picks the host: the issue loop's
+    settled fixer), and a confidential scope is never named: a logbook issue's `Repo:` line may point at one, and a
+    verdict row names no scope the desk may not read. `key` None is a logbook issue whose head names no repo."""
     repos = reg.get("repos") if isinstance(reg.get("repos"), dict) else {}
+    if key is None:
+        return "no target repo: the issue's head names none"
     if key not in repos:
-        return "%s is not a registry repo" % key
+        return "its target names no registry repo"
     scopes = reg.get("scopes") if isinstance(reg.get("scopes"), dict) else {}
     for n, sc in sorted(scopes.items()):
         if isinstance(sc, dict) and sc.get("confidential") is True and common.scope_of_repo(key, reg={"scopes": {n: sc}, "repos": repos})[0]:
-            return "in confidential scope %s" % n
-    name, _ = common.scope_of_repo(key, reg=reg)
-    yard = (scopes.get(name) or {}).get("yard") if name else None
-    if not (isinstance(yard, str) and yard.lower() == host):
-        return "its scope's yard is %s, not this host" % (yard or "unnamed")
+            return "in a confidential scope"
+    glines, gwhy = common.config_read("regatta/guarded")
+    if gwhy:
+        return "the guarded list does not read (%s)" % gwhy
+    slug = (repos.get(key) or {}).get("github") if isinstance(repos.get(key), dict) else None
+    # the key, its last part (a nested key's folder, as the core's fenced_scopes reads it) and the GitHub name
+    names = {key.casefold(), os.path.basename(key).casefold()} | ({slug.split("/")[-1].casefold()} if isinstance(slug, str) and slug else set())
+    if names & common.guarded_names(reg, lines=glines or []):   # the lines read above: a second read could fail open
+        return "a guarded repo"
     return "ok"
 
 
-def pending_rows(cst, st):
-    """({key: {row, tries}}, offset): the state's queue with the open issue rows intake.jsonl gained past its offset
-    merged in (the last row per issue; a new body or label starts its tries again), less what is classified at that
-    body and label, and what intake-state.json no longer holds open. An issue over a pass's CLASSIFY_MAX stays queued."""
-    path = intake_file()
-    off = cst.get("offset") or 0
-    chunk = b""
+# ---- the desk judges and closes (the issue loop's S7, docs/issue-loop-2026-11-21.md) -----------------
+# A bug wharf's `todo-md file` filed carries a head, a field a line before its first blank line (issue_body):
+# Repo, Where, Found, Class, Size, Auto, Reversible, Done means, Key. classify reads it from that block alone, so a
+# `Repo:` line in the evidence below never counts. The target, the repo a fix would change, is the head's `Repo:`
+# where the issue has a head, else the issue's own registry repo; place_of, the held scan and the repos cap judge it.
+# Rung 1 (ladder) narrows to the filer the machine account or the owner's login, the head saying `Auto: yes`, Size
+# xs or s and `Reversible: yes`, and no attempt before (ops:auto or ops:failed on the issue).
+# Takeable: a `lay` verdict makes the issue a candidate (classify-state's `cand`, pass 1); a day on (TAKE_GAP) the
+# candidate is fetched and judged again, and a second `lay` at the same body is the confirmation (pass 2, takeable).
+# Armed (`ops arm`), the desk then labels the issue ops:takeable, once; unarmed, or a label write that failed and
+# reads back absent, the confirmation is logged (laid false) and starts the next pair. The count caps count labels written (laid), so a
+# dry week reads every cap with room. It starts nothing: the backlog's starter takes a labelled bug (S10).
+# `ops land` (the same job, after classify) follows each bug the desk labelled to its close: lib/ops_land.py, whose
+# header says how (the pull request linked, its run's cost written back, R9's close, the reopen, ops:failed). Every
+# write is the machine account's gh, once, and only armed; unarmed, the event row says `would`.
+TAKEABLE, AUTO, FAILED = "ops:takeable", "ops:auto", "ops:failed"
+TAKE_GAP = 86400          # s between the two verdicts that make a bug takeable (the backlog's two sorts a day apart)
+CAND_KEEP = 7 * 86400     # s a candidate is kept while its repo's intake state is missing (a read that failed), then dropped
+# the filer's head and who filed it: lib/ops_land.py's pure readers, named here as classify reads them; where_files, the
+# files a head's Where names, for helm's starter (S23: a lead's riders share its file), which loads this module as a peer
+HEAD_KEYS, head_fields, filer_of = ops_land.HEAD_KEYS, ops_land.head_fields, ops_land.filer_of
+where_files = ops_land.where_files
+read_group_max = ops_land.read_group_max   # S23: helm/bug-group-max's one reader, for helm's starter as for the desk
+related_of = ops_land.related_of           # S24: a `similar` filing's Related line, for helm's rider pick as for the desk
+
+
+def owner_login():
+    """The owner's GitHub login, lowercased: the first `@login` of `helm/mention` (the line the stall road leads an
+    alarm with), or the line itself when it is a bare login; None when the key is absent or reads neither:
+    lib/ops_land.py's owner_of, which the lander's riders marker read shares."""
+    return ops_land.owner_of(common)
+
+
+def rung1_misses(facts):
+    """Why a clear bug of cost xs or s at importance 3 or less is not rung 1, [] when it is (S7, R6): the filer the
+    machine account or the owner, the head's `Auto: yes`, Size xs or s and `Reversible: yes`, no attempt before, no
+    `held` label (backlog-flow R17: it starts on the owner's approve alone)."""
+    out = []
+    if facts.get("filer") not in ("self", "owner"):
+        out.append("filed by neither the machine account nor the owner")
+    head = facts.get("head")
+    if head is None:
+        out.append("no filer's head")
+    else:
+        if head.get("Auto") != "yes":
+            out.append("Auto is not yes")
+        if head.get("Size") not in ("xs", "s"):
+            out.append("Size is not xs or s")
+        if head.get("Reversible") != "yes":
+            out.append("Reversible is not yes")
+    had = sorted({str(x).lower() for x in facts.get("labels") or []} & {AUTO, FAILED})
+    if had:
+        out.append("an attempt before (%s)" % ", ".join(had))
+    if ops_bound.HELD in {str(x).lower() for x in facts.get("labels") or []}:
+        out.append("labelled held")
+    return out
+
+
+def armed():
+    """(True, None) when `ops arm` armed the desk, else (False, why): lib/ops_land.py's `armed`, where the arm lives."""
+    return ops_land.armed(OPS)
+
+
+def gh_write(method, path, body):
+    """One `gh api -X METHOD PATH` with BODY as JSON on stdin, its answer parsed (None for an empty one), or Refused
+    naming why. The machine account's gh, as every read here; a single shot, which the caller records."""
+    gh = os.environ.get("LIGHTHOUSE_OPS_GH") or "gh"
     try:
-        if path.stat().st_size < off:
-            off = 0   # the file was replaced or cut: read it again, `done` keeps what was classified
-        with open(path, "rb") as fh:
-            fh.seek(off)
-            chunk = fh.read()
-    except FileNotFoundError:
-        off = 0
-    end = chunk.rfind(b"\n") + 1   # a torn last line waits for the next pass
-    queue = {k: q for k, q in (cst.get("pending") or {}).items() if isinstance(q, dict) and isinstance(q.get("row"), dict)}
-    for line in chunk[:end].splitlines():
-        try:
-            r = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(r, dict) or r.get("event") not in ("seen", "opened", "reopened", "edited") \
-                or r.get("state") != "open" or not r.get("repo") or not isinstance(r.get("number"), int):
-            continue
-        key = "%s#%d" % (r["repo"], r["number"])
-        old = (queue.get(key) or {}).get("row") or {}
-        same = (old.get("body_sha"), old.get("label")) == (r.get("body_sha"), r.get("label"))
-        queue[key] = {"row": r, "tries": queue[key]["tries"] if key in queue and same else 0}
-    done = cst.get("done") or {}
-    out = {}
-    for key, q in queue.items():
-        r = q["row"]
-        if str(r.get("number")) not in (((st.get("repos") or {}).get(r.get("repo")) or {}).get("open") or {}):
-            continue   # closed or dropped since
-        if done.get(key) == [r.get("body_sha"), r.get("label")]:
-            continue
-        out[key] = q
-    return out, off + end
+        cp = subprocess.run([gh, "api", "-X", method, "-H", "Accept: application/vnd.github+json", path, "--input", "-"],
+                            input=json.dumps(body), capture_output=True, text=True, timeout=GH_TIMEOUT, env=child_env())
+    except subprocess.TimeoutExpired:
+        raise Refused("gh took over %d s" % GH_TIMEOUT)
+    except OSError as e:
+        raise Refused("gh did not start (%s)" % (e.strerror or type(e).__name__))
+    if cp.returncode:
+        import re
+        last, m = (cp.stderr or "").strip().splitlines()[-1:], re.search(r"\(HTTP (\d{3})\)", cp.stderr or "")
+        raise Refused("gh exited %d%s" % (cp.returncode, (": " + last[0][:200]) if last else ""), status=int(m.group(1)) if m else None)
+    try:
+        return json.loads(cp.stdout) if cp.stdout.strip() else None
+    except ValueError:
+        raise Refused("gh printed no JSON")
 
 
 def classify(now=None):
@@ -2224,7 +2521,7 @@ def classify(now=None):
         return [], why, 3
     if cfg is None:
         return [], "off: no %s (the desk is off)" % (common.CONFIG / "lighthouse" / "ops.json"), 0
-    reg, torn = common.read_registry()
+    reg, torn = policy = common.read_registry()   # policy: as read, so a missing registry is told from an empty one
     if torn:
         return [], "the registry %s cannot be read: nothing classified (a torn registry is no fence)" % common.repos_json(), 3
     reg = reg or {}   # read once: every repo is judged against this one read (the trap on a re-read mid-loop)
@@ -2235,15 +2532,78 @@ def classify(now=None):
         cst = cst if isinstance(cst, dict) else {}
     except (OSError, ValueError, UnicodeDecodeError):
         cst = {}
-    queue, offset = pending_rows(cst, st)
+    queue, offset = ops_intake.pending_rows(OPS, cst, st)
     done = dict(cst.get("done") or {})
+    aside = ops_bound.aside_keys(st)
+    # no second reading of a held bug: what it was judged at goes with its label, never with an intake state that lacks its repo
+    judged_aside = {k: v for k, v in (cst.get("aside") or {}).items() if k in aside or not isinstance(
+        ((st.get("repos") or {}).get(k.rsplit("#", 1)[0]) or {}).get("open"), dict)}
+    for key in aside & set(done):   # live again, it is judged anew: a verdict of before its label, or under it, lays nothing
+        judged_aside[key] = done.pop(key)
     repos = reg.get("repos") if isinstance(reg.get("repos"), dict) else {}
-    extras = extra_repos(repos)
-    rows, fenced, gone = [], 0, 0
+    extras = extra_repos(repos, reg=reg, host=host, include_twins=False)
+    rows, fenced, gone = [], [], 0
+    me = reg.get("machine_account") if isinstance(reg.get("machine_account"), str) else None
+    owner, (arm, _) = owner_login(), armed()
+    # S7's candidates: a `lay` verdict waits a day (TAKE_GAP) to be judged again; one still open is fetched then, its
+    # tries fresh; a bug the desk labelled stays here, for `ops land` to take up, until the intake no longer holds it open
+    cand = {k: c for k, c in (cst.get("cand") or {}).items() if isinstance(c, dict) and isinstance(c.get("row"), dict)}
+
+    def unlabel(slug, number):
+        """(True, None) once ops:takeable is off the issue (taken back, or gone already: GitHub's 404); else (False, why):
+        unarmed, or a write that failed, which the candidate keeps owed (`unlabel`) for the next pass."""
+        if not arm:
+            return False, "not armed"
+        try:
+            gh_write("DELETE", "repos/%s/issues/%d/labels/%s" % (slug, number, urllib.parse.quote(TAKEABLE)), {})
+            return True, None
+        except Refused as e:
+            return ("HTTP 404" in str(e)), str(e)
+    def drop_cand(key):
+        """A candidate no longer judged takeable, gone: a label the desk put is owed back first (`unlabel`), as a bug
+        closed, or turned an alarm, keeps no label of the desk's that nothing owns (the build review, round 3)."""
+        old = cand.pop(key, None) or {}
+        if old.get("by") == "desk" and old.get("state") in ("labelled", "unlabel"):
+            if unlabel(old.get("slug"), (old.get("row") or {}).get("number"))[0]:
+                back.append(key)
+            else:
+                cand[key] = dict(old, state="unlabel")
+    back = []
+    for key, c in sorted(cand.items()):
+        r = c["row"]
+        if is_public_twin(r.get("repo"), c.get("slug"), repos, reg=reg, host=host):
+            cand.pop(key, None)   # public twins are read-only: never label, unlabel, or follow
+            continue
+        rst = (st.get("repos") or {}).get(r.get("repo"))
+        if c.get("state") == "unlabel":
+            # owed whatever the issue's state: a closed one reopened unchanged is never judged again, its label kept
+            if unlabel(c.get("slug"), r.get("number"))[0]:
+                cand.pop(key)   # a label the desk owed back, taken back now
+                back.append(key)
+        elif repos and c.get("state") == "labelled" and c.get("by") == "desk" and place_of(c.get("target"), reg) in PLACE_GONE:
+            drop_cand(key)   # its target fenced or gone since the label, which no intake row says: the label goes back
+        elif not isinstance(rst, dict):
+            # the repo's intake state is missing this pass (its config read failed, an entry without github): no proof
+            # the issue closed, so the candidate is kept, not requeued, until the repo is read again or CAND_KEEP passes;
+            # a labelled one is kept whatever its age (its ts is the label's), so its `by` survives until drop_cand settles it
+            if c.get("state") != "labelled" and now - (c.get("ts") or now) > CAND_KEEP:
+                cand.pop(key)
+        elif str(r.get("number")) not in (rst.get("open") or {}):
+            drop_cand(key)   # closed or dropped since; reopened unchanged, `done` keeps its verdict until an edit
+        elif rst["open"][str(r.get("number"))].get("latent"):
+            drop_cand(key)   # moved, or filed, latent: no fix's lead, so a label the desk put goes back
+        elif c.get("state") != "labelled" and now - (c.get("ts") or now) >= TAKE_GAP and key not in queue:
+            queue[key] = {"row": r, "tries": 0}
     week = read_verdicts(now - 7 * 86400)
     ctx = {"now": now, "day": [r for r in week if r["ts"] >= now - 86400],
            "spent": sum(float(r.get("gate_cost_usd") or 0) + float(r.get("run_cost_usd") or 0) for r in week),
            "owners": {(e.get("github") or "").split("/")[0] for e in repos.values() if isinstance(e, dict) and isinstance(e.get("github"), str)} - {""}}
+    # in flight: a bug land linked (the search counts its PR), ended or keeps as a tombstone holds no slot
+    lst = ops_land.read_json(ops_land.state_file(OPS))
+    lb, le = lst.get("bugs"), lst.get("ended")
+    settled = {k for k, b in (lb if isinstance(lb, dict) else {}).items() if isinstance(b, dict) and (b.get("pr") or b.get("state") in ops_land.ENDED)}
+    settled |= set(le if isinstance(le, (dict, list)) else ())
+    ctx["labelled"] = {k for k, c in cand.items() if c.get("state") == "labelled" and k not in settled}
 
     def verdict(key, r, **kw):
         v = {"ts": int(now), "key": key, "repo": r["repo"], "number": r["number"], "kind": r.get("kind"),
@@ -2251,40 +2611,122 @@ def classify(now=None):
         v.update(kw)
         return v
     def finish(key, r):
-        done[key] = [r.get("body_sha"), r.get("label")]
+        f = facts.get(key) or {}
+        if key not in aside and ops_bound.is_held(f.get("kind"), f.get("labels")):
+            done.pop(key, None)   # an earlier verdict of it would drop the row
+            queue[key] = {"row": r, "tries": 0, "held": True}   # its card does not say so: judged again once the label is off
+            return
+        (judged_aside if key in aside else done)[key] = [r.get("body_sha"), r.get("label")]
         queue.pop(key, None)
+
+    def take(key, v, f, r, held):
+        """S7's two passes. Rung 1 refused by no cap but a room cap (the counts, the week) is a candidate: pass 1, or,
+        a day after the candidate's verdict at the same body, pass 2, the confirmation, takeable when `would` is lay,
+        and then labelled ops:takeable when armed — once. Unarmed, no land lock HELD, a write that failed or no room: this verdict starts
+        the next pair. Anything else drops the candidate, and takes back a label the desk may have put (armed)."""
+        refused = {k for k, x in (v.get("caps") or {}).items() if x != "ok"}
+        low = {x.lower() for x in f["labels"]}
+        if v.get("rung") != 1 or not refused <= set(ROOM_CAPS):
+            old = cand.pop(key, None) or {}
+            if old.get("by") == "desk" and TAKEABLE in low and AUTO not in low:
+                # a bug the desk labelled, judged otherwise since (an edit, a reopen): its label goes before a run takes
+                # it, owed until a write takes it (unarmed, or a write that failed: each pass tries again); a label the
+                # desk did not put (the owner's own word) is never taken back
+                v["unlabel"] = True
+                ok, why = unlabel(f["slug"], r["number"])
+                if ok:
+                    v["unlabelled"] = True
+                else:
+                    cand[key] = dict(old, state="unlabel")
+                    if arm:
+                        v["label_error"] = why
+            return
+        entry = {"row": r, "slug": f["slug"], "target": f["target"], "verdict_ts": v["ts"]}
+        if TAKEABLE in low:
+            # labelled already (an earlier pass whose state was lost, or the owner's own word): never labelled twice,
+            # and followed by `ops land` as the desk's own
+            v["labelled_before"] = True
+            cand[key] = dict(entry, state="labelled", ts=v["ts"], by=(cand.get(key) or {}).get("by"))
+            return
+        if handed := ops_land.handed(OPS, key):   # asked now: `ops judge` may hand one over during the gate's calls (S28)
+            cand.pop(key, None)
+            if handed.get("judged"):   # S28: a comment may end that guess, the bug still open: a candidate again, a day on
+                cand[key], v["pass"] = dict(entry, ts=v["ts"], sha=f["sha"]), 1
+            return
+        c = cand.get(key)
+        # the same body: the one fetched and judged now, never the queued row's (an edit the intake missed)
+        if c and c.get("sha") == f["sha"] and v["ts"] - (c.get("ts") or v["ts"]) >= TAKE_GAP:
+            v["pass"] = 2
+            if v["would"] == "lay":
+                v["takeable"] = True
+                if arm and held:
+                    try:
+                        gh_write("POST", "repos/%s/issues/%d/labels" % (f["slug"], r["number"]), {"labels": [TAKEABLE]})
+                        v["laid"] = True
+                    except Refused as e:
+                        v["label_error"] = str(e)
+                        try:   # a POST whose reply was lost may have landed: the label read back is the desk's
+                            back = gh_json("repos/%s/issues/%d" % (f["slug"], r["number"]))
+                            v["laid"] = TAKEABLE in {str((x.get("name") if isinstance(x, dict) else x) or "").lower()
+                                                     for x in (back.get("labels") or [] if isinstance(back, dict) else [])}
+                        except Refused:
+                            pass
+                if v["laid"]:
+                    cand[key] = dict(entry, state="labelled", ts=v["ts"], by="desk")
+                    return
+        else:
+            v["pass"] = 1
+        cand[key] = dict(entry, ts=v["ts"], sha=f["sha"])
 
     def failed(key, r, **kw):
         tries = queue[key]["tries"] + 1
         rows.append(verdict(key, r, labels=kw.pop("labels", None), rung=None, caps={}, would="none", tries=tries, **kw))
+        if key in cand and cand[key].get("state") not in ("labelled", "unlabel"):
+            # a candidate whose judging failed waits another day: done still holds its first verdict, so pending_rows
+            # drops the retry and only the day's requeue brings it back (the build review, round 1)
+            cand[key]["ts"] = int(now)
         if tries >= CLASSIFY_TRIES:
             finish(key, r)
         else:
             queue[key]["tries"] = tries
     batch, facts, fetched, held = {}, {}, 0, 0
-    down = gate_down() if any(q["row"].get("kind") not in ALARM_KINDS for q in queue.values()) else None
+    down, down_checked = None, False
     for key, q in sorted(queue.items(), key=lambda kv: (kv[1]["row"].get("seen") or 0, kv[0])):
         r = q["row"]
+        if is_public_twin(r.get("repo"), r.get("slug"), repos, reg=reg, host=host):
+            queue.pop(key)
+            continue
         if r["repo"] not in repos and r["repo"] not in extras:
             queue.pop(key)
             continue
         if r["repo"] in repos and repo_fenced(r["repo"], reg, host):
-            fenced += 1   # never fetched, never sent to a model, no row, no state: a confidential scope is classified on its yard
+            fenced.append(r["repo"])   # never fetched, never sent to a model, no row, no state: a confidential scope is classified on its yard
             queue.pop(key)
             continue
         if r.get("kind") in ALARM_KINDS:
             rows.append(verdict(key, r, labels=None, rung=4, rung_why="kind %s" % r["kind"], caps={}, would="alarm",
                                 gate="skipped: an alarm kind goes to no model", gate_cost_usd=0.0, published="unknown"))
             finish(key, r)
+            drop_cand(key)   # a bug turned an alarm is no candidate: its day's requeue would judge the old row's kind
             continue
+        if key not in aside and (q.get("wait") or 0) > now:
+            continue
+        if not down_checked:
+            down, down_checked = gate_down(), True
         if down:
             held += 1   # kept queued, its tries untouched: the gate's failure is no fault of the item's
             continue
         # every fetch counts against the pass's limit, a failed one too: a hung gh costs GH_TIMEOUT each
+        slug = (repos.get(r["repo"]) or {}).get("github") if r["repo"] in repos else extras[r["repo"]][0]
+        if not isinstance(slug, str) or "/" not in slug:
+            queue.pop(key)
+            continue
+        if slug != r.get("slug") and is_public_twin(r.get("repo"), slug, repos, reg=reg, host=host):
+            queue.pop(key)   # the slug this pass fetches and labels, from today's registry, is a twin's
+            continue
         if fetched >= CLASSIFY_MAX:
             continue
         fetched += 1
-        slug = (repos.get(r["repo"]) or {}).get("github") if r["repo"] in repos else extras[r["repo"]][0]
         try:
             issue = gh_json("repos/%s/issues/%d" % (slug, r["number"]))
             if not isinstance(issue, dict):
@@ -2297,20 +2739,60 @@ def classify(now=None):
         if not str(issue.get("repository_url") or "").lower().endswith("/repos/" + slug.lower()):
             gone += 1
             queue.pop(key, None)
+            if (cand.get(key) or {}).get("state") not in ("labelled", "unlabel"):
+                cand.pop(key, None)
             continue
         if issue.get("state") != "open":
             gone += 1
             queue.pop(key, None)   # not `done`: a reopened issue, unchanged, is classified then
+            if (cand.get(key) or {}).get("state") not in ("labelled", "unlabel"):
+                cand.pop(key, None)   # its first pass again, once an edit or a reopen with a change brings it back
             continue
         names = [l.get("name") if isinstance(l, dict) else l for l in issue.get("labels") or []]
         names = [n for n in names if isinstance(n, str)]
+        # the kind is the fetched issue's labels, never the queued row's: a candidate's requeue carries its first row
+        kind, klabel = kind_of(names)
+        if kind == "other" and r.get("kind") not in ALARM_KINDS:
+            kind = r.get("kind")   # no kind label: the intake's default kind for the repo stands
+        if kind != r.get("kind"):
+            r = dict(r, kind=kind, label=klabel)
+        if ops_bound.is_latent(kind, names):   # labelled since the intake read it: its next row says so and drops the entry
+            q["wait"] = int(now) + TAKE_GAP    # and where the label went before that, no row comes: looked at again
+            done.pop(key, None)
+            drop_cand(key)
+            continue
+        if q.get("held") and ops_bound.is_held(kind, names):   # judged under the label once: no second paid reading
+            if key in aside:
+                finish(key, r)   # the intake knows of it now, and says when it goes
+            else:
+                q["wait"] = int(now) + TAKE_GAP
+            continue
+        if kind in ALARM_KINDS:
+            rows.append(verdict(key, r, labels=None, rung=4, rung_why="kind %s" % kind, caps={}, would="alarm",
+                                gate="skipped: an alarm kind goes to no model", gate_cost_usd=0.0, published="unknown"))
+            finish(key, r)
+            drop_cand(key)
+            continue
         title, body = str(issue.get("title") or ""), str(issue.get("body") or "")
         text = "%s\n%s" % (title, body)
-        paths = repo_paths(r["repo"]) if r["repo"] in repos else None
+        head = head_fields(body)
+        # the target (S7): the head's Repo line, else the issue's own registry repo; one place_of refuses (no registry
+        # repo, a confidential scope, a guarded repo) is never written to a verdict: place_of says why, unnamed
+        tkey = head["Repo"] if head else (r["repo"] if r["repo"] in repos else None)
+        place = place_of(tkey, reg)
+        # the issue's own registry repo is judged too: a confidential or guarded repo's issue never carries its words
+        # into another repo's fix, whatever its head names (the build review, round 1; main judged the issue's repo)
+        own = place_of(r["repo"], reg) if r["repo"] in repos and r["repo"] != tkey else "ok"
+        if own != "ok":
+            place = "the issue's own repo: %s" % own
+        target = tkey if place == "ok" else None
+        paths = repo_paths(target) if target else None
         batch[key] = "repo: %s\nlabels: %s\ntitle: %s\nbody: %s" % (r["repo"], ", ".join(names) or "none", title, body[:BODY_MAX])
-        facts[key] = {"kind": r.get("kind"), "author": r.get("author"), "labels": names, "held": held_classes(text, paths),
-                      "place": place_of(r["repo"], reg, host), "published": published_of(text, paths), "row": r}
-        del title, body, text   # the issue's words go to the gate and nowhere else
+        facts[key] = {"kind": kind, "author": r.get("author"), "labels": names, "held": held_classes(text, paths),
+                      "place": place, "published": published_of(text, paths), "row": r, "slug": slug, "target": target,
+                      "filer": filer_of(issue, me, owner), "sha": body_sha(body),
+                      "head": {k: head[k] for k in ("Auto", "Size", "Reversible") if k in head} if head else None}
+        del title, body, text, head   # the issue's words go to the gate and nowhere else
     if batch:
         ids = {key: "i%d" % n for n, key in enumerate(sorted(batch))}
         got, cost, meta = run_gate({ids[k]: t for k, t in batch.items()},
@@ -2325,19 +2807,22 @@ def classify(now=None):
             gate = dict(meta, cost_usd=round(cost, 6), items=len(ids))
             if errs:
                 failed(key, r, labels=labels, error="gate: " + "; ".join(errs), gate=gate, gate_cost_usd=share,
-                       published=f["published"])
+                       published=f["published"], body_sha=f["sha"])
                 continue
             rung, rwhy = ladder(labels, f)
             v = verdict(key, r, labels=labels, rung=rung, rung_why=rwhy, gate=gate, gate_cost_usd=share, published=f["published"],
-                        held=f["held"])
+                        held=f["held"], target=f["target"], body_sha=f["sha"])
             v["caps"] = judge_caps(cfg, rung, v, f, ctx)
             v["would"] = would_of(rung, v["caps"], f)
+            with ops_land.lock_held(OPS) as held:   # no hand-over between the look and the label
+                take(key, v, f, r, held)
             rows.append(v)
-            if v["would"] == "lay":
-                ctx["day"].append(v)   # this pass's lays count against the day's caps too
+            if v.get("laid"):
+                ctx["day"].append(v)   # this pass's labels count against the day's caps too
+                ctx["labelled"].add(key)   # …and against the open-PR cap
             finish(key, r)
     append_verdicts(rows)
-    cst.update(offset=offset, done=done, pending=queue, as_of=int(now))
+    cst.update(offset=offset, done=done, aside=judged_aside, pending=queue, cand=cand, as_of=int(now))
     path = classify_state_file()
     os.makedirs(path.parent, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
@@ -2346,12 +2831,15 @@ def classify(now=None):
     by = {}
     for v in rows:
         by[v["would"]] = by.get(v["would"], 0) + 1
-    summary = "%d verdicts (%s)%s%s%s%s" % (
+    took = sum(1 for v in rows if v.get("takeable"))
+    laid = sum(1 for v in rows if v.get("laid"))
+    summary = "%d verdicts (%s)%s%s%s%s%s" % (
         len(rows), ", ".join("%d %s" % (n, w) for w, n in sorted(by.items())) or "none",
-        "; %d fenced" % fenced if fenced else "", "; %d closed since" % gone if gone else "",
-        "; %d queued for the next pass" % len(queue) if queue else "",
-        "" if cfg["dry"] else "; dry is false, but S5 lays nothing: `ops send` is S6's")
-    if down:
+        "; %d takeable, %d labelled%s" % (took, laid, "" if arm else " (not armed)") if took else "",
+        "; %d label(s) the desk owed taken back" % len(back) if back else "",
+        "; %d fenced (in %s)" % (len(fenced), said_names.said(fenced, common.repo_name_guard(policy))) if fenced else "", "; %d closed since" % gone if gone else "",
+        "; %d queued for the next pass" % len(queue) if queue else "")
+    if down and held:
         return rows, "%s; the gate cannot classify, %d held, no try spent: %s" % (summary, held, down), 3
     return rows, summary, 0
 
@@ -2395,56 +2883,73 @@ def run_classify():
 
 
 def cmd_classify(a):
-    why = desk_refusal() or ops_host()[1]
-    if why:
+    off = stands_off("classify")
+    if off is not None:
         # a session's pass would send issues to a model outside the desk's job and move its state
-        print("ops classify: %s" % why, file=sys.stderr)
-        return 2
+        return off
     return run_classify()
 
 
-def digest(days, now=None):
-    """The logged week's counts: by rung, kind and would; the caps' refusals; rung-1 candidates on published
-    paths (D4's fact); errors; the gate's spend."""
-    now = time.time() if now is None else now
-    rows = read_verdicts(now - days * 86400)
-    d = {"days": days, "verdicts": len(rows), "issues": len({r.get("key") for r in rows}), "by_rung": {}, "by_kind": {},
-         "by_would": {}, "refused": {}, "rung1_published": {"yes": 0, "no": 0, "unknown": 0}, "errors": 0,
-         "gate_usd": round(sum(float(r.get("gate_cost_usd") or 0) for r in rows), 4)}
-    for r in rows:
-        if r.get("error"):
-            d["errors"] += 1
-            continue
-        for k, v in (("by_rung", str(r.get("rung"))), ("by_kind", str(r.get("kind"))), ("by_would", str(r.get("would")))):
-            d[k][v] = d[k].get(v, 0) + 1
-        for c, v in (r.get("caps") or {}).items():
-            if v != "ok":
-                d["refused"][c] = d["refused"].get(c, 0) + 1
-        if r.get("rung") == 1:
-            p = r.get("published") if r.get("published") in ("yes", "no") else "unknown"
-            d["rung1_published"][p] += 1
-    ratio, _ = common.cost_ratio()
-    d["gate_effective_usd"] = round(d["gate_usd"] * ratio, 4) if ratio else None
-    return d
+# ---- land (S7): lib/ops_land.py, which reads this module's seams through OPS --------------------------------
+
+class _Self:
+    """This module as an object, its globals read at each use: the land pass calls its GitHub reads and writes, its
+    fences and its state files through it, so a suite's patch of one of them reaches the pass too."""
+
+    def __getattr__(self, name):
+        try:
+            return globals()[name]
+        except KeyError:
+            raise AttributeError(name) from None
 
 
-def cmd_digest(a):
-    d = digest(a.days)
-    if a.json:
-        print(json.dumps(d, indent=1, sort_keys=True))
+OPS = _Self()
+
+
+def land_log_file():
+    return ops_land.log_file(OPS)
+
+
+def land(now=None):
+    return ops_land.land(OPS, now)
+
+
+def land_lock():
+    import fcntl
+    path = common.LOG_DIR / "land.lock"
+    os.makedirs(path.parent, exist_ok=True)
+    fh = open(path, "a")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return None
+    return fh
+
+
+def run_land():
+    lock = land_lock()
+    if lock is None:
+        print("ops land: another pass holds %s; this one skipped" % (common.LOG_DIR / "land.lock"))
         return 0
-    names = {"0": "none", "1": "just happens", "2": "a skipper's ship", "3": "ask", "4": "alarm"}
-    print("ops digest: the last %d days — %d verdicts on %d issues, %d errors" % (d["days"], d["verdicts"], d["issues"], d["errors"]))
-    for k in sorted(d["by_rung"]):
-        print("  rung %s (%s): %d" % (k, names.get(k, k), d["by_rung"][k]))
-    print("  would:   %s" % (", ".join("%s %d" % kv for kv in sorted(d["by_would"].items())) or "none"))
-    print("  kinds:   %s" % (", ".join("%s %d" % kv for kv in sorted(d["by_kind"].items())) or "none"))
-    print("  refused: %s" % (", ".join("%s %d" % kv for kv in sorted(d["refused"].items())) or "none"))
-    p = d["rung1_published"]
-    print("  rung 1 on published paths (D4's fact): %d yes, %d no, %d unknown" % (p["yes"], p["no"], p["unknown"]))
-    print("  the gate: %s list (%s)" % (common.usd(d["gate_usd"]), "%s effective" % common.usd(d["gate_effective_usd"])
-                                         if d["gate_effective_usd"] is not None else "effective unknown: no ratio"))
-    return 0
+    try:
+        _, summary, code = land()
+    finally:
+        lock.close()
+    print("ops land: %s — %s" % (ops_land.state_file(OPS), summary), file=sys.stderr if code else sys.stdout)
+    return code
+
+
+def cmd_land(a):
+    off = stands_off("land")
+    if off is not None:
+        # a session's pass would label, comment and close as the desk, outside its job, and move its state
+        return off
+    return run_land()
+
+
+def digest(days, now=None):
+    return ops_s13.digest(OPS, days, now)
 
 
 def main(argv):
@@ -2457,21 +2962,37 @@ def main(argv):
     sub.add_parser("is-host")
     sub.add_parser("ingest")
     sub.add_parser("classify")
+    sub.add_parser("land")
+    ar = sub.add_parser("arm")
+    g = ar.add_mutually_exclusive_group()
+    g.add_argument("--off", action="store_true")
+    g.add_argument("--check", action="store_true")
     dg = sub.add_parser("digest")
     dg.add_argument("--days", type=int, default=7)
     dg.add_argument("--json", action="store_true")
     it = sub.add_parser("intake")
     it.add_argument("--json", action="store_true")
+    it.add_argument("--check", action="store_true")
     u = sub.add_parser("usage")
     u.add_argument("--write", action="store_true")
     u.add_argument("--json", action="store_true")
+    o = sub.add_parser("overflow")
+    o.add_argument("--dry-run", action="store_true")
+    ops_prs.add_parser(sub)
+    ops_sweep.add_parser(sub)
+    ops_bound.add_parser(sub)
+    ops_judge.add_parser(sub)
     k = sub.add_parser("pick")
     k.add_argument("--apply", action="store_true")
     k.add_argument("repo", nargs="*")
     a = ap.parse_args(argv)
-    return {"usage": cmd_usage, "pick": cmd_pick, "sample": cmd_sample, "status": cmd_status,
+    rc = {"usage": cmd_usage, "pick": cmd_pick, "sample": cmd_sample, "status": cmd_status,
             "is-host": cmd_is_host, "ingest": cmd_ingest, "intake": cmd_intake, "classify": cmd_classify,
-            "digest": cmd_digest}[a.verb](a)
+            "digest": lambda a: ops_s13.cmd_digest(OPS, a), "overflow": cmd_overflow, "land": cmd_land,
+            "arm": lambda a: ops_land.cmd_arm(OPS, a), "prs": lambda a: ops_prs.cmd_prs(OPS, a),
+            "sweep": lambda a: ops_sweep.cmd(OPS, a), "bound": lambda a: ops_bound.cmd(OPS, a),
+            "judge": lambda a: ops_judge.cmd(OPS, a)}[a.verb](a)
+    return burst_live.after_overflow(OPS, a, rc) if a.verb == "overflow" else rc
 
 
 if __name__ == "__main__":

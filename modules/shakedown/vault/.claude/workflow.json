@@ -1,0 +1,6 @@
+{
+  "checkpoint": true,
+  "main": "main",
+  "autofinish": "all",
+  "in_place": ["bulletin.md", "memory/", "dreams/", "ideas/", "log.md", "reports/"]
+}

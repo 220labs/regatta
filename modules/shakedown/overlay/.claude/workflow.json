@@ -1,0 +1,5 @@
+{
+  "checkpoint": true,
+  "main": "main",
+  "autofinish": "all"
+}

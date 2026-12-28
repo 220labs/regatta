@@ -1,0 +1,332 @@
+== the plan as JSON: exit 0
+{
+ "head": {
+  "repo": "<scratch>/golden/goldrepo",
+  "doc": "docs/fork-2026-11-20.md",
+  "main": "main",
+  "base": "<sha>",
+  "slug": "fork",
+  "picks": {
+   "step": {},
+   "skip": [],
+   "only": null
+  },
+  "picks_sha": "",
+  "picks_remote": true,
+  "conflicts": [],
+  "size_problems": [],
+  "size_keys": [],
+  "size_why": ""
+ },
+ "steps": [
+  {
+   "id": "S1",
+   "n": 1,
+   "what": "the base",
+   "topic": "fork-s1",
+   "tier": "sr-worker",
+   "after": [],
+   "status": "not started",
+   "branch": "claude/laptop/<day>-fork-s1",
+   "waits": [],
+   "why": "",
+   "state": "seed"
+  },
+  {
+   "id": "S2",
+   "n": 2,
+   "what": "the left",
+   "topic": "fork-s2",
+   "tier": "worker",
+   "after": [
+    "S1"
+   ],
+   "status": "not started",
+   "branch": "claude/laptop/<day>-fork-s2",
+   "waits": [
+    [
+     "S1",
+     "claude/laptop/<day>-fork-s1"
+    ]
+   ],
+   "why": "",
+   "state": "seed"
+  },
+  {
+   "id": "S3",
+   "n": 3,
+   "what": "the right",
+   "topic": "fork-s3",
+   "tier": "sr-worker",
+   "after": [
+    "S1"
+   ],
+   "status": "not started",
+   "branch": "claude/laptop/<day>-fork-s3",
+   "waits": [
+    [
+     "S1",
+     "claude/laptop/<day>-fork-s1"
+    ]
+   ],
+   "why": "",
+   "state": "seed"
+  },
+  {
+   "id": "S4",
+   "n": 4,
+   "what": "the join",
+   "topic": "fork-s4",
+   "tier": "sr-worker",
+   "after": [
+    "S2",
+    "S3"
+   ],
+   "status": "not started",
+   "branch": "claude/laptop/<day>-fork-s4",
+   "waits": [
+    [
+     "S2",
+     "claude/laptop/<day>-fork-s2"
+    ],
+    [
+     "S3",
+     "claude/laptop/<day>-fork-s3"
+    ]
+   ],
+   "why": "",
+   "state": "seed"
+  },
+  {
+   "id": "S5",
+   "n": 5,
+   "what": "the old one",
+   "topic": "fork-s5",
+   "tier": "worker",
+   "after": [],
+   "status": "done",
+   "branch": null,
+   "waits": [],
+   "why": "",
+   "state": "done"
+  },
+  {
+   "id": "S6",
+   "n": 6,
+   "what": "the dropped one",
+   "topic": "fork-s6",
+   "tier": "worker",
+   "after": [
+    "S5"
+   ],
+   "status": "superseded",
+   "branch": null,
+   "waits": [],
+   "why": "",
+   "state": "done"
+  },
+  {
+   "id": "S7",
+   "n": 7,
+   "what": "by hand",
+   "topic": "fork-s7",
+   "tier": "",
+   "after": [
+    "S4"
+   ],
+   "status": "not started",
+   "branch": null,
+   "waits": [
+    [
+     "S4",
+     "claude/laptop/<day>-fork-s4"
+    ]
+   ],
+   "why": "a human step",
+   "state": "held"
+  },
+  {
+   "id": "S8",
+   "n": 8,
+   "what": "after hands",
+   "topic": "fork-s8",
+   "tier": "worker",
+   "after": [
+    "S7"
+   ],
+   "status": "not started",
+   "branch": null,
+   "waits": [],
+   "why": "waits on S7, held",
+   "state": "held"
+  },
+  {
+   "id": "S9",
+   "n": 9,
+   "what": "after the question",
+   "topic": "fork-s9",
+   "tier": "worker",
+   "after": [
+    "D1"
+   ],
+   "status": "not started",
+   "branch": null,
+   "waits": [],
+   "why": "waits on D1, not answered",
+   "state": "held"
+  }
+ ]
+}
+-- stderr
+-- puts
+
+== the plan: exit 0
+ship docs/fork-2026-11-20.md in goldrepo, as origin/main reads it (<sha>): 9 steps
+  S1   seed+queue the base
+         branch claude/laptop/<day>-fork-s1
+         waits on: —
+  S2   seed+queue the left
+         branch claude/laptop/<day>-fork-s2
+         waits on: claude/laptop/<day>-fork-s1 (S1)
+  S3   seed+queue the right
+         branch claude/laptop/<day>-fork-s3
+         waits on: claude/laptop/<day>-fork-s1 (S1)
+  S4   seed+queue the join
+         branch claude/laptop/<day>-fork-s4
+         waits on: claude/laptop/<day>-fork-s2 (S2), claude/laptop/<day>-fork-s3 (S3)
+  S5   done       the old one
+  S6   done       the dropped one
+  S7   held       by hand
+         (a human step)
+  S8   held       after hands
+         (waits on S7, held)
+  S9   held       after the question
+         (waits on D1, not answered)
+would seed and queue 4, queue 0; 0 queued or live already, 2 done, 3 held
+-- stderr
+-- puts
+
+== the first ship: exit 0
+ship docs/fork-2026-11-20.md in goldrepo, as origin/main reads it (<sha>): 9 steps
+  S1   seed+queue the base
+         branch claude/laptop/<day>-fork-s1
+         waits on: —
+  S2   seed+queue the left
+         branch claude/laptop/<day>-fork-s2
+         waits on: claude/laptop/<day>-fork-s1 (S1)
+  S3   seed+queue the right
+         branch claude/laptop/<day>-fork-s3
+         waits on: claude/laptop/<day>-fork-s1 (S1)
+  S4   seed+queue the join
+         branch claude/laptop/<day>-fork-s4
+         waits on: claude/laptop/<day>-fork-s2 (S2), claude/laptop/<day>-fork-s3 (S3)
+  S5   done       the old one
+  S6   done       the dropped one
+  S7   held       by hand
+         (a human step)
+  S8   held       after hands
+         (waits on S7, held)
+  S9   held       after the question
+         (waits on D1, not answered)
+seed and queue 4, queue 0; 0 queued or live already, 2 done, 3 held
+S1 seeded claude/laptop/<day>-fork-s1
+S1 queued claude/laptop/<day>-fork-s1
+S2 seeded claude/laptop/<day>-fork-s2
+S2 queued claude/laptop/<day>-fork-s2
+S3 seeded claude/laptop/<day>-fork-s3
+S3 queued claude/laptop/<day>-fork-s3
+S4 seeded claude/laptop/<day>-fork-s4
+S4 queued claude/laptop/<day>-fork-s4
+🛑 SAM, THIS SESSION IS WAITING FOR YOU — the ship docs/fork-2026-11-20.md is queued, but these wait on you: S7 (a human step); S9 (waits on D1, not answered) — then run dispatch --ship again
+-- stderr
+-- puts
+claude/laptop/<day>-fork-s1 --repo <scratch>/golden/goldrepo --queue-only
+claude/laptop/<day>-fork-s2 --repo <scratch>/golden/goldrepo --after claude/laptop/<day>-fork-s1 --queue-only
+claude/laptop/<day>-fork-s3 --repo <scratch>/golden/goldrepo --after claude/laptop/<day>-fork-s1 --queue-only
+claude/laptop/<day>-fork-s4 --repo <scratch>/golden/goldrepo --after claude/laptop/<day>-fork-s2 --after claude/laptop/<day>-fork-s3 --queue-only
+
+== claude/laptop/<day>-fork-s1
+-- docs/handoff/<day>-fork-s1.md
+Work: {"version":1,"original_id":"<id>","bundle_id":"<id>","kind":"step","members":["docs/fork-2026-11-20.md#S1"]}
+# fork S1 — the base (a step of a queued ship)
+Task: build S1 of docs/fork-2026-11-20.md (the base) as its entry in the doc's Action plan reads when this run starts.
+Tier: sr-worker
+Steps: S1 of docs/fork-2026-11-20.md
+Ship: docs/fork-2026-11-20.md S1 (queued whole by dispatch --ship on <day>: each later step not held then waits on the queue already)
+Start here: the step's entry under the doc's Action plan (`git show origin/main:docs/fork-2026-11-20.md`): its sub-bullets, each `carry:` note an earlier step left under it, and the sections it names. This brief copies none of it: the doc is the step's text.
+Done means: what the entry names is built, its cases pass, the project's check is green, and S1 is marked done in docs/fork-2026-11-20.md.
+Not this: another step of docs/fork-2026-11-20.md (each is its own entry, or held until `dispatch --ship` is run again); `dispatch --next` for a later step.
+
+== claude/laptop/<day>-fork-s2
+-- docs/handoff/<day>-fork-s2.md
+Work: {"version":1,"original_id":"<id>","bundle_id":"<id>","kind":"step","members":["docs/fork-2026-11-20.md#S2"]}
+# fork S2 — the left (a step of a queued ship)
+Task: build S2 of docs/fork-2026-11-20.md (the left) as its entry in the doc's Action plan reads when this run starts.
+Tier: worker
+Steps: S2 of docs/fork-2026-11-20.md
+Ship: docs/fork-2026-11-20.md S2 (queued whole by dispatch --ship on <day>: each later step not held then waits on the queue already)
+After: claude/laptop/<day>-fork-s1
+Start here: the step's entry under the doc's Action plan (`git show origin/main:docs/fork-2026-11-20.md`): its sub-bullets, each `carry:` note an earlier step left under it, and the sections it names. This brief copies none of it: the doc is the step's text.
+Done means: what the entry names is built, its cases pass, the project's check is green, and S2 is marked done in docs/fork-2026-11-20.md.
+Not this: another step of docs/fork-2026-11-20.md (each is its own entry, or held until `dispatch --ship` is run again); `dispatch --next` for a later step.
+
+== claude/laptop/<day>-fork-s3
+-- docs/handoff/<day>-fork-s3.md
+Work: {"version":1,"original_id":"<id>","bundle_id":"<id>","kind":"step","members":["docs/fork-2026-11-20.md#S3"]}
+# fork S3 — the right (a step of a queued ship)
+Task: build S3 of docs/fork-2026-11-20.md (the right) as its entry in the doc's Action plan reads when this run starts.
+Tier: sr-worker
+Steps: S3 of docs/fork-2026-11-20.md
+Ship: docs/fork-2026-11-20.md S3 (queued whole by dispatch --ship on <day>: each later step not held then waits on the queue already)
+After: claude/laptop/<day>-fork-s1
+Start here: the step's entry under the doc's Action plan (`git show origin/main:docs/fork-2026-11-20.md`): its sub-bullets, each `carry:` note an earlier step left under it, and the sections it names. This brief copies none of it: the doc is the step's text.
+Done means: what the entry names is built, its cases pass, the project's check is green, and S3 is marked done in docs/fork-2026-11-20.md.
+Not this: another step of docs/fork-2026-11-20.md (each is its own entry, or held until `dispatch --ship` is run again); `dispatch --next` for a later step.
+
+== claude/laptop/<day>-fork-s4
+-- docs/handoff/<day>-fork-s4.md
+Work: {"version":1,"original_id":"<id>","bundle_id":"<id>","kind":"step","members":["docs/fork-2026-11-20.md#S4"]}
+# fork S4 — the join (a step of a queued ship)
+Task: build S4 of docs/fork-2026-11-20.md (the join) as its entry in the doc's Action plan reads when this run starts.
+Tier: sr-worker
+Steps: S4 of docs/fork-2026-11-20.md
+Ship: docs/fork-2026-11-20.md S4 (queued whole by dispatch --ship on <day>: each later step not held then waits on the queue already)
+After: claude/laptop/<day>-fork-s2, claude/laptop/<day>-fork-s3
+Start here: the step's entry under the doc's Action plan (`git show origin/main:docs/fork-2026-11-20.md`): its sub-bullets, each `carry:` note an earlier step left under it, and the sections it names. This brief copies none of it: the doc is the step's text.
+Done means: what the entry names is built, its cases pass, the project's check is green, and S4 is marked done in docs/fork-2026-11-20.md.
+Not this: another step of docs/fork-2026-11-20.md (each is its own entry, or held until `dispatch --ship` is run again); `dispatch --next` for a later step.
+
+== a second ship over an empty queue: exit 0
+ship docs/fork-2026-11-20.md in goldrepo, as origin/main reads it (<sha>): 9 steps
+  S1   queue      the base
+         branch claude/laptop/<day>-fork-s1
+         waits on: —
+  S2   queue      the left
+         branch claude/laptop/<day>-fork-s2
+         waits on: claude/laptop/<day>-fork-s1 (S1)
+  S3   queue      the right
+         branch claude/laptop/<day>-fork-s3
+         waits on: claude/laptop/<day>-fork-s1 (S1)
+  S4   queue      the join
+         branch claude/laptop/<day>-fork-s4
+         waits on: claude/laptop/<day>-fork-s2 (S2), claude/laptop/<day>-fork-s3 (S3)
+  S5   done       the old one
+  S6   done       the dropped one
+  S7   held       by hand
+         (a human step)
+  S8   held       after hands
+         (waits on S7, held)
+  S9   held       after the question
+         (waits on D1, not answered)
+seed and queue 0, queue 4; 0 queued or live already, 2 done, 3 held
+S1 queued claude/laptop/<day>-fork-s1
+S2 queued claude/laptop/<day>-fork-s2
+S3 queued claude/laptop/<day>-fork-s3
+S4 queued claude/laptop/<day>-fork-s4
+🛑 SAM, THIS SESSION IS WAITING FOR YOU — the ship docs/fork-2026-11-20.md is queued, but these wait on you: S7 (a human step); S9 (waits on D1, not answered) — then run dispatch --ship again
+-- stderr
+-- puts
+claude/laptop/<day>-fork-s1 --repo <scratch>/golden/goldrepo --queue-only
+claude/laptop/<day>-fork-s2 --repo <scratch>/golden/goldrepo --after claude/laptop/<day>-fork-s1 --queue-only
+claude/laptop/<day>-fork-s3 --repo <scratch>/golden/goldrepo --after claude/laptop/<day>-fork-s1 --queue-only
+claude/laptop/<day>-fork-s4 --repo <scratch>/golden/goldrepo --after claude/laptop/<day>-fork-s2 --after claude/laptop/<day>-fork-s3 --queue-only

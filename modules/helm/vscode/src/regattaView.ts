@@ -5,10 +5,12 @@
 // Board view's welcome can say how to add it. Moved from Sheepfold's src/regattaView.ts (2026-11-02).
 
 import * as vscode from 'vscode';
-import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { CliError, run, timedOut } from './cli';
+import { Entered, IDEA_ARGS, IDEA_ENV, IDEA_TIMEOUT_MS, IdeaOutcome, editorAct, ideaCommand, ideaOutcome, ideaProblem } from './idea';
 import { expandHome, firstLine, moreLabel } from './util';
 import {
   BOARD_CLI_EVERY_MS,
@@ -22,9 +24,12 @@ import {
   Meeting,
   NextCache,
   boardFileCandidates,
+  boardEmptyNote,
   boardHeadline,
-  boardLayout,
+  boardIsEmpty,
   boardMessage,
+  boardNodes,
+  effectiveBoardUrl,
   helmNotes,
   launchArgs,
   meetingNudge,
@@ -89,40 +94,21 @@ function helmEnv(): Record<string, string> | undefined {
   return dir ? { PLAN_CACHE_DIR: dir } : undefined;
 }
 
-/** A CLI that failed; `timedOut`: it was killed at its timeout, so its answer is unknown, not no. */
-class CliError extends Error {
-  constructor(
-    message: string,
-    readonly timedOut: boolean,
-    /** The program itself is gone (a moved clone, a removed worktree): it is looked up again. */
-    readonly gone = false,
-  ) {
-    super(message);
-  }
-}
-
-const timedOut = (e: unknown) => e instanceof CliError && e.timedOut;
-
-/**
- * Run a CLI. On Windows a `.cmd` shim runs only through a shell, the program quoted (as Sheepfold
- * runs the spacesheep CLI). `env`: variables added to this process's own.
- */
-function run(program: string, args: readonly string[], timeout: number, env?: Record<string, string>): Promise<string> {
-  const win = process.platform === 'win32';
-  const command = win ? [`"${program.replace(/"/g, '')}"`, ...args.map((a) => `"${a.replace(/"/g, '')}"`)].join(' ') : program;
-  return new Promise((resolve, reject) => {
-    const opts = { timeout, maxBuffer: 32 * 1024 * 1024, windowsHide: true, shell: win, env: env ? { ...process.env, ...env } : undefined };
-    execFile(command, win ? [] : [...args], opts, (err, stdout, stderr) => {
-      if (err) reject(new CliError(firstLine(String(stderr)) || err.message, err.killed === true, (err as NodeJS.ErrnoException).code === 'ENOENT'));
-      else resolve(String(stdout));
-    });
-  });
+function configDir(): string {
+  return process.env.REGATTA_CONFIG ? expandHome(process.env.REGATTA_CONFIG, os.homedir()) : path.join(os.homedir(), '.config', 'regatta');
 }
 
 function readHomeFile(): string | null {
-  const dir = process.env.REGATTA_CONFIG ? expandHome(process.env.REGATTA_CONFIG, os.homedir()) : path.join(os.homedir(), '.config', 'regatta');
   try {
-    return fs.readFileSync(path.join(dir, 'home'), 'utf8');
+    return fs.readFileSync(path.join(configDir(), 'home'), 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+function readBoardUrlFile(): string | null {
+  try {
+    return fs.readFileSync(path.join(configDir(), 'helm', 'board-url'), 'utf8');
   } catch {
     return null;
   }
@@ -189,11 +175,12 @@ class Regatta {
     }
   }
 
-  async run(args: readonly string[], timeout: number, env?: Record<string, string>): Promise<string> {
+  /** `input`: what the program reads on stdin. */
+  async run(args: readonly string[], timeout: number, env?: Record<string, string>, input?: string): Promise<string> {
     const p = await this.find();
-    if (!p) throw new CliError(this.missingWhy(), this.uncertain);
+    if (!p) throw new CliError(this.missingWhy(), this.uncertain, false, { ran: false });
     try {
-      return await run(p, args, timeout, env);
+      return await run(p, args, timeout, env, input);
     } catch (e) {
       if (e instanceof CliError && e.gone) this.forget();
       throw e;
@@ -271,6 +258,7 @@ class BoardProvider implements vscode.TreeDataProvider<BoardNode> {
   readonly onDidChangeTreeData = this.changed.event;
 
   board: Board | null = null;
+  publishedUrl: string | null = null;
   private nodes: BoardNode[] = [];
   error: string | null = null;
   /** A fresh board is being asked of the CLI (it reads every repo's pull requests: a minute or so). */
@@ -286,21 +274,31 @@ class BoardProvider implements vscode.TreeDataProvider<BoardNode> {
     private readonly deps: RegattaDeps,
   ) {}
 
+  /** The empty wording when the link row alone shows (`boardEmptyNote`), else null. */
+  get emptyNote(): string | null {
+    return boardEmptyNote(this.nodes);
+  }
+
   get status(): 'loading' | 'error' | 'empty' | 'ok' {
-    if (this.board) return this.nodes.length ? 'ok' : 'empty';
+    // The link row alone is no board: 'empty', and publishBoard says so in the message.
+    if (this.board) return boardIsEmpty(this.nodes) ? 'empty' : 'ok';
     if (this.error) return 'error';
     return 'loading';
   }
 
   relayout(): void {
-    if (this.board) {
-      this.nodes = boardLayout(this.board, {
+    const cfgUrl = readBoardUrlFile();
+    this.publishedUrl = effectiveBoardUrl(this.board, cfgUrl);
+    this.nodes = boardNodes(
+      this.board,
+      {
         nowMs: Date.now(),
         sessionLabel: (id) => this.deps.sessionLabel(id),
         perSection: setting<number>('perSection', BOARD_PER_SECTION),
         unfolded: this.unfolded,
-      });
-    }
+      },
+      cfgUrl,
+    );
     this.changed.fire(undefined);
   }
 
@@ -315,6 +313,7 @@ class BoardProvider implements vscode.TreeDataProvider<BoardNode> {
   reset(): void {
     this.generation++;
     this.board = null;
+    this.publishedUrl = null;
     this.nodes = [];
     this.error = null;
     this.errorAt = 0;
@@ -370,6 +369,7 @@ class BoardProvider implements vscode.TreeDataProvider<BoardNode> {
   async refresh(force = false, visible = true): Promise<void> {
     const gen = this.generation;
     const found = this.readFile();
+    this.publishedUrl = effectiveBoardUrl(this.board, readBoardUrlFile());
     // A board file helm cannot write (boardCacheDir false) is never asked of the CLI on the timer:
     // each run would read every repo and still leave the file missing. The view says so instead of
     // "Reading the board…".
@@ -383,8 +383,8 @@ class BoardProvider implements vscode.TreeDataProvider<BoardNode> {
     if (force || (!found && writable && visible && Date.now() - this.lastCliRun > BOARD_CLI_EVERY_MS)) void this.readFromCli();
     const skippersDue = Date.now() - this.lastSkippers > 5 * 60_000;
     if (skippersDue) {
-      // The file's board shows at once; the skipper notes (a CLI call of up to 30 s) follow.
-      if (found) {
+      // The file's board (or a configured board-url's title-bar action) shows at once; the skipper notes (a CLI call of up to 30 s) follow.
+      if (found || this.publishedUrl) {
         this.deps.setHelmNotes(helmNotes(this.board, this.skippers));
         this.relayout();
       }
@@ -699,6 +699,8 @@ export function activateRegatta(context: vscode.ExtensionContext, deps: RegattaD
 
   let hasHelm = false;
   let hasNavigator = false;
+  // The last look at helm timed out, whatever the navigator answered: not an answer about helm.
+  let helmUnsure = false;
   // What the Board view's welcome says before helm answers: `looking`, `missing` (no CLI),
   // `noModules` (a CLI with neither helm nor the navigator), then `helm`, or `navigator` alone.
   let found: 'looking' | 'missing' | 'noModules' | 'helm' | 'navigator' = 'looking';
@@ -708,6 +710,7 @@ export function activateRegatta(context: vscode.ExtensionContext, deps: RegattaD
     ctx('regatta.found', found === 'helm' || found === 'navigator');
     ctx('regatta.helm', hasHelm);
     ctx('regatta.navigator', hasNavigator);
+    if (!hasHelm) ctx('regatta.boardUrl', false);
   };
   publishFound();
   /**
@@ -739,7 +742,7 @@ export function activateRegatta(context: vscode.ExtensionContext, deps: RegattaD
       }
       clearTimeout(retryTimer);
       retryDelay = 30_000;
-      hasHelm = hasNavigator = false;
+      hasHelm = hasNavigator = helmUnsure = false;
       found = 'missing';
     } else {
       let unsure = false;
@@ -747,6 +750,7 @@ export function activateRegatta(context: vscode.ExtensionContext, deps: RegattaD
         if (!full && had) return true;
         const answer = await regatta.has(module);
         unsure ||= answer === null;
+        if (module === 'helm') helmUnsure = answer === null;
         return answer ?? had;
       };
       [hasHelm, hasNavigator] = await Promise.all([ask('helm', hasHelm), ask('navigator', hasNavigator)]);
@@ -772,13 +776,15 @@ export function activateRegatta(context: vscode.ExtensionContext, deps: RegattaD
   const publishBoard = () => {
     // `off` without helm, so only the welcome that says why (regatta.status) shows.
     ctx('regatta.boardStatus', hasHelm ? board.status : 'off');
+    ctx('regatta.boardUrl', Boolean(hasHelm && board.publishedUrl));
     boardView.description = board.board ? (boardHeadline(board.board) ?? undefined) : undefined;
     const msg = board.board
       ? boardMessage(board.board, Date.now(), board.reading ? 'reading a fresh board…' : board.error ? `the last read failed: ${board.error}` : null)
       : board.reading
         ? 'Reading the board: it looks at every repo, so about a minute.'
         : board.error;
-    boardView.message = msg ?? undefined;
+    // With the link row up the tree is not empty, so the 'empty' welcome cannot show: say it here.
+    boardView.message = [board.board ? board.emptyNote : null, msg].filter(Boolean).join(' · ') || undefined;
   };
   const publishMeetings = () => {
     ctx('regatta.meetingsStatus', meetings.status);
@@ -941,6 +947,62 @@ export function activateRegatta(context: vscode.ExtensionContext, deps: RegattaD
     }
   };
 
+  // `regatta.idea`: a text box, then `regatta helm idea` (ideaCommand). No log line carries an idea's words.
+  const fileIdea = async ({ text, nowMs, focused }: Entered): Promise<IdeaOutcome> => {
+    const act = editorAct(text, {
+      uuid: randomUUID(),
+      nowMs,
+      focused,
+      remote: vscode.env.remoteName !== undefined,
+    });
+    const filing = regatta.run(IDEA_ARGS, IDEA_TIMEOUT_MS, IDEA_ENV, JSON.stringify(act)).then(
+      (out) => ideaOutcome(out, null),
+      // Any other error came before a program was started (a setting that is no text).
+      (e) => (e instanceof CliError ? ideaOutcome(e.stdout, e) : ideaOutcome('', { message: e instanceof Error ? e.message : String(e), ran: false, code: null })),
+    );
+    const got = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: 'Filing the idea' }, () => filing);
+    deps.log()?.info(`idea: filed ${got.filed}${got.why ? ` (${got.why})` : ''}`);
+    return got;
+  };
+  const newIdea = ideaCommand({
+    // createInputBox: showInputBox hears a change only 100 ms after it, and not at all once it closes.
+    box: (value, typed, accepted) =>
+      new Promise((resolve) => {
+        const box = vscode.window.createInputBox();
+        box.title = 'New idea';
+        box.prompt = 'Enter files it in Sparks as it stands here. A box that closes keeps its text for the next one.';
+        box.placeholder = 'What should exist?';
+        box.ignoreFocusOut = true;
+        box.value = value;
+        let taken: Entered | undefined;
+        const judge = (text: string) => {
+          typed(text);
+          box.validationMessage = ideaProblem(text) ?? undefined;
+        };
+        box.onDidChangeValue(judge);
+        box.onDidAccept(() => {
+          if (ideaProblem(box.value)) return;
+          // Read here: by the time the box has closed, the focus may have moved on.
+          taken = { text: box.value, nowMs: Date.now(), focused: vscode.window.state.focused };
+          accepted();
+          box.hide();
+        });
+        box.onDidHide(() => {
+          resolve(taken);
+          box.dispose();
+        });
+        judge(value);
+        box.show();
+      }),
+    file: fileIdea,
+    say: async (kind, message, button) => {
+      const show = kind === 'info' ? vscode.window.showInformationMessage : vscode.window.showWarningMessage;
+      return (await show(message, ...(button ? [button] : []))) !== undefined;
+    },
+    openPage: (url) => deps.openPage(url),
+    copy: async (text) => vscode.env.clipboard.writeText(text),
+  });
+
   context.subscriptions.push(
     boardView,
     meetingsView,
@@ -989,6 +1051,19 @@ export function activateRegatta(context: vscode.ExtensionContext, deps: RegattaD
       if (touches(e, 'boardFile')) board.reset();
       if (touches(e, 'cli') || touches(e, 'boardFile')) void start();
     }),
+    vscode.commands.registerCommand('regatta.board.openPublished', async () => {
+      if (!hasHelm) return;
+      const url = effectiveBoardUrl(board.board, readBoardUrlFile());
+      if (url !== board.publishedUrl) board.relayout();
+      if (url) await openLink({ kind: 'web', url });
+    }),
+    // No argument is taken: only what is typed in the box is filed.
+    vscode.commands.registerCommand('regatta.idea', async () => {
+      if (hasHelm) await newIdea();
+      // A key binding reaches this before the first look ends, or after one that timed out: not an answer.
+      else if (found === 'looking' || regatta.uncertain || helmUnsure) void vscode.window.showInformationMessage('Still looking for the regatta CLI. Try again in a moment.');
+      else void vscode.window.showInformationMessage('Filing an idea needs the regatta CLI with helm, which was not found here.');
+    }),
     vscode.commands.registerCommand('regatta.board.refresh', async () => {
       if (!hasHelm) return;
       await board.refresh(true);
@@ -996,6 +1071,13 @@ export function activateRegatta(context: vscode.ExtensionContext, deps: RegattaD
     }),
     vscode.commands.registerCommand('regatta.board.open', async (arg: unknown) => {
       const node = arg as BoardNode | undefined;
+      if (node?.kind === 'row' && node.id === 'board:spacesheep') {
+        if (!hasHelm) return;
+        const url = effectiveBoardUrl(board.board, readBoardUrlFile());
+        if (url !== board.publishedUrl) board.relayout();
+        if (url) await openLink({ kind: 'web', url });
+        return;
+      }
       if (node?.kind === 'row' && node.link) await openLink(node.link);
     }),
     vscode.commands.registerCommand('regatta.board.toggleFold', (arg: unknown) => {

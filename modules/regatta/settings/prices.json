@@ -1,0 +1,22 @@
+{
+  "_": "List prices for vendor token totals, in dollars per million tokens, as common.token_cost reads them when the model's host key is absent (google: wharf-runs/argon-price, wharf-runs/carbon-price, wharf-runs/neon-price, wharf-runs/hydrogen-price, one per Gemini 4 family, none standing in for another; openai: wharf-runs/openai-price, same grammar: `in=… out=… cache=…`). A host key that exists overrides the row whole and has no date, and one that does not parse prices nothing, never this table. Google's entry is a `models` map of dated rows per family (`since`, `until` inclusive, absent = no change announced; the shape sextant's rate table keeps), so tokens are priced at the rate of the day they were spent (common.token_rate's `at`); a day no row covers prices nothing. `read` is when a price was read and `source` where. `ratio` is the cost-ratio file's entry these tokens are bought through (the subscription bag: docs/subscription-bags-2026-10-29.md), which an effective figure uses (common.price_ratio_key).",
+  "providers": {
+    "google": {"ratio": "agy-gemini", "read": "2026-11-20", "models": {
+      "gemini-4-carbon": [
+        {"since": "2026-11-10", "until": "2026-11-30", "in": 2, "out": 10, "cache": 0.1, "source": "Google's Gemini API pricing page (ai.google.dev/gemini-api/docs/pricing, which redirects to Google AI Studio's docs), Standard tab, paid tier, read 2026-11-20: \"through November 30, 2026\" / \"starting December 1, 2026\""},
+        {"since": "2026-12-01", "in": 4, "out": 20, "cache": 0.2, "source": "Google's Gemini API pricing page (ai.google.dev/gemini-api/docs/pricing, which redirects to Google AI Studio's docs), Standard tab, paid tier, read 2026-11-20: \"through November 30, 2026\" / \"starting December 1, 2026\""}
+      ],
+      "gemini-4-argon": [
+        {"since": "2026-10-13", "until": "2026-11-30", "in": 2, "out": 10, "cache": 0.1, "source": "Google's Gemini API pricing page (ai.google.dev/gemini-api/docs/pricing, which redirects to Google AI Studio's docs), Standard tab, paid tier, read 2026-11-20: \"through November 30, 2026\" / \"starting December 1, 2026\""},
+        {"since": "2026-12-01", "in": 4, "out": 20, "cache": 0.2, "source": "Google's Gemini API pricing page (ai.google.dev/gemini-api/docs/pricing, which redirects to Google AI Studio's docs), Standard tab, paid tier, read 2026-11-20: \"through November 30, 2026\" / \"starting December 1, 2026\""}
+      ],
+      "gemini-4-neon": [
+        {"since": "2026-11-18", "in": 3, "out": 15, "cache": 0.15, "source": "Google's Gemini API pricing page (ai.google.dev/gemini-api/docs/pricing, which redirects to Google AI Studio's docs), Standard tab, paid tier, read 2026-11-20"}
+      ],
+      "gemini-4-hydrogen": [
+        {"since": "2026-11-12", "in": 1.5, "out": 7.5, "cache": 0.075, "source": "Google's Gemini API pricing page (ai.google.dev/gemini-api/docs/pricing, which redirects to Google AI Studio's docs), Standard tab, paid tier, read 2026-11-20"}
+      ]
+    }},
+    "openai": {"in": 2, "out": 10, "cache": 0.1, "ratio": "codex", "model": "gpt-6.1-sol (the Codex arm), and no other GPT model (common.openai_price_key)", "read": "2026-11-14", "source": "OpenAI's API pricing page (platform.openai.com/docs/pricing), Standard tab: gpt-6.1-sol $2 in / $10 out / $0.10 cached input, as aggregators gave on 2026-11-09; the page also prices cache writes, which token_cost leaves unknown"}
+  }
+}

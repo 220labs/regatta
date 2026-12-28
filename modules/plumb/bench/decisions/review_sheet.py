@@ -47,7 +47,7 @@ def main():
     out = []
     out.append("# The %d decisions nobody recorded an answer to — your memory, one line per doc (%s)\n" % (
         total, dt.date.today().isoformat()))
-    out.append("Companion to [jev-pipeline-2026-10-02.md](../../docs/record/jev-pipeline-2026-10-02.md) (D4, \"re-decide after "
+    out.append("Companion to [jev-pipeline-2026-10-02.md](../../../../docs/record/jev-pipeline-2026-10-02.md) (D4, \"re-decide after "
                "data clean-up\"). Each item below is one document; under it, the decisions whose pre-filled answer "
                "was never edited and never got a `> **Done.**` reply. The transcripts could not say what you did "
                "with them (section 6 there, F10). Answer per document: **applied** (you said go, in any form), "
@@ -64,7 +64,7 @@ def main():
         n += 1
         repo = its[0]["repo"]
         out.append("- **D%d — %s** (%s, %s): %d unanswered of its D-items." % (
-            n, os.path.basename(f), repo, its[0]["doc_date"], len(its)))
+            n, os.path.basename(f), repo, its[0]["doc_date"] or "undated", len(its)))
         for i in its:
             rec = (i["recommendation"] or "").replace("\n", " ")
             # the id in backticks: a bare `- D3 — …` would read as a D-item of this sheet to bin/memo

@@ -1,0 +1,7 @@
+{
+  "name": "outlook-rig",
+  "version": "0.1.0",
+  "description": "Microsoft public-client sign-in, token custody, Graph reading, drafting, sending, a 15-minute watch with idea intake, and the /outlook skill on comms' book.",
+  "author": {"name": "220 Labs"},
+  "dependencies": ["regatta", "comms"]
+}

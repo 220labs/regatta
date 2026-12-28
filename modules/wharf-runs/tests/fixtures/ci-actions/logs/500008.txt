@@ -1,0 +1,147 @@
+﻿2026-11-28T19:51:18.9833650Z Current runner version: '2.338.2'
+2026-11-28T19:51:18.9866436Z ##[group]Runner Image Provisioner
+2026-11-28T19:51:18.9867546Z Hosted Compute Agent
+2026-11-28T19:51:18.9868369Z Version: 20261111.635
+2026-11-28T19:51:18.9869161Z Commit: 255d6ee0aa09aa6b1f6615138fe71a517c90f5aa
+2026-11-28T19:51:18.9870052Z Build Date: 2026-11-11T01:49:01Z
+2026-11-28T19:51:18.9871224Z Worker ID: {00000000-0000-4000-8000-000000000007}
+2026-11-28T19:51:18.9872166Z Region: eastus
+2026-11-28T19:51:18.9872893Z Cloud: Azure
+2026-11-28T19:51:18.9873578Z ##[endgroup]
+2026-11-28T19:51:18.9875380Z ##[group]Operating System
+2026-11-28T19:51:18.9876245Z Ubuntu
+2026-11-28T19:51:18.9876936Z 26.04.1
+2026-11-28T19:51:18.9877766Z LTS
+2026-11-28T19:51:18.9878423Z ##[endgroup]
+2026-11-28T19:51:18.9879204Z ##[group]Runner Image
+2026-11-28T19:51:18.9879980Z Image: ubuntu-26.04
+2026-11-28T19:51:18.9880982Z Version: 20261122.9.1
+2026-11-28T19:51:18.9882626Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261122.9/images/ubuntu/Ubuntu2604-Readme.md
+2026-11-28T19:51:18.9884695Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261122.9
+2026-11-28T19:51:18.9885913Z ##[endgroup]
+2026-11-28T19:51:18.9887433Z ##[group]GITHUB_TOKEN Permissions
+2026-11-28T19:51:18.9889786Z Contents: read
+2026-11-28T19:51:18.9890715Z Metadata: read
+2026-11-28T19:51:18.9891402Z ##[endgroup]
+2026-11-28T19:51:18.9894163Z Secret source: Actions
+2026-11-28T19:51:18.9895282Z Cache mode: write
+2026-11-28T19:51:18.9896447Z Prepare workflow directory
+2026-11-28T19:51:19.0283266Z Prepare all required actions
+2026-11-28T19:51:19.0340060Z Getting action download info
+2026-11-28T19:51:19.1658473Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-11-28T19:51:19.3362437Z Complete job name: suite (wharf-runs-landing)
+2026-11-28T19:51:19.4119822Z ##[group]Run actions/checkout@v4
+2026-11-28T19:51:19.4121167Z with:
+2026-11-28T19:51:19.4121821Z   ref: 07d52c1aa7d1b3428cd71779593bad359259e484
+2026-11-28T19:51:19.4122642Z   fetch-depth: 0
+2026-11-28T19:51:19.4123299Z   persist-credentials: false
+2026-11-28T19:51:19.4123954Z   repository: acme/widget
+2026-11-28T19:51:19.4128596Z   token: ***
+2026-11-28T19:51:19.4128979Z   ssh-strict: true
+2026-11-28T19:51:19.4129353Z   ssh-user: git
+2026-11-28T19:51:19.4129716Z   clean: true
+2026-11-28T19:51:19.4130092Z   sparse-checkout-cone-mode: true
+2026-11-28T19:51:19.4130742Z   fetch-tags: false
+2026-11-28T19:51:19.4131129Z   show-progress: true
+2026-11-28T19:51:19.4131515Z   lfs: false
+2026-11-28T19:51:19.4131869Z   submodules: false
+2026-11-28T19:51:19.4132252Z   set-safe-directory: true
+2026-11-28T19:51:19.4132681Z   allow-unsafe-pr-checkout: false
+2026-11-28T19:51:19.4133400Z ##[endgroup]
+2026-11-28T19:51:19.6802487Z Syncing repository: acme/widget
+2026-11-28T19:51:19.6805704Z ##[group]Getting Git version info
+2026-11-28T19:51:19.6844227Z Working directory is '/home/runner/work/widget/widget'
+2026-11-28T19:51:19.6846707Z [command]/usr/bin/git version
+2026-11-28T19:51:19.6848203Z git version 2.56.1
+2026-11-28T19:51:19.6852776Z ##[endgroup]
+2026-11-28T19:51:19.6894126Z Temporarily overriding HOME='/home/runner/work/_temp/00000000-0000-4000-8000-000000000008' before making global git config changes
+2026-11-28T19:51:19.6896596Z Adding repository directory to the temporary git global config as a safe directory
+2026-11-28T19:51:19.6914202Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/widget/widget
+2026-11-28T19:51:19.7025972Z Deleting the contents of '/home/runner/work/widget/widget'
+2026-11-28T19:51:19.7051993Z ##[group]Initializing the repository
+2026-11-28T19:51:19.7071836Z [fixture: 16 lines omitted]
+2026-11-28T19:51:19.7295169Z ##[endgroup]
+2026-11-28T19:51:19.7296554Z ##[group]Disabling automatic garbage collection
+2026-11-28T19:51:19.7298160Z [command]/usr/bin/git config --local gc.auto 0
+2026-11-28T19:51:19.7347434Z ##[endgroup]
+2026-11-28T19:51:19.7350328Z ##[group]Setting up auth
+2026-11-28T19:51:19.7351610Z [fixture: 7 lines omitted]
+2026-11-28T19:51:19.8699840Z ##[endgroup]
+2026-11-28T19:51:19.8712515Z ##[group]Fetching the repository
+2026-11-28T19:51:19.8714458Z [command]/usr/bin/git -c protocol.version=2 fetch --prune --no-recurse-submodules origin +refs/heads/*:refs/remotes/origin/* +refs/tags/*:refs/tags/*
+2026-11-28T19:51:26.3045678Z From https://github.com/acme/widget
+2026-11-28T19:51:26.3049303Z [fixture: 882 lines omitted]
+2026-11-28T19:51:26.6161547Z [command]/usr/bin/git rev-parse --verify --quiet 07d52c1aa7d1b3428cd71779593bad359259e484^{object}
+2026-11-28T19:51:26.6163675Z 07d52c1aa7d1b3428cd71779593bad359259e484
+2026-11-28T19:51:26.6166747Z ##[endgroup]
+2026-11-28T19:51:26.6168349Z ##[group]Determining the checkout info
+2026-11-28T19:51:26.6170154Z ##[endgroup]
+2026-11-28T19:51:26.6171386Z [command]/usr/bin/git sparse-checkout disable
+2026-11-28T19:51:26.6174481Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-11-28T19:51:26.6178116Z ##[group]Checking out the ref
+2026-11-28T19:51:26.6179908Z [command]/usr/bin/git checkout --progress --force 07d52c1aa7d1b3428cd71779593bad359259e484
+2026-11-28T19:51:26.8522959Z Note: switching to '07d52c1aa7d1b3428cd71779593bad359259e484'.
+2026-11-28T19:51:26.8550982Z [fixture: 16 lines omitted]
+2026-11-28T19:51:26.8568795Z HEAD is now at 07d52c1a a commit's subject
+2026-11-28T19:51:26.8582770Z ##[endgroup]
+2026-11-28T19:51:26.8634232Z [command]/usr/bin/git log -1 --format=%H
+2026-11-28T19:51:26.8670649Z 07d52c1aa7d1b3428cd71779593bad359259e484
+2026-11-28T19:51:26.8671765Z ##[group]Removing auth
+2026-11-28T19:51:26.8672982Z [fixture: 8 lines omitted]
+2026-11-28T19:51:26.9582818Z ##[endgroup]
+2026-11-28T19:51:26.9777435Z ##[group]Run d=.github/ci; [ -f "$d/share.sh" ] || d=.circleci
+2026-11-28T19:51:26.9777902Z [36;1md=.github/ci; [ -f "$d/share.sh" ] || d=.circleci[0m
+2026-11-28T19:51:26.9778192Z [36;1mbash "$d/linux-tools.sh"[0m
+2026-11-28T19:51:26.9813120Z shell: /usr/bin/bash -e {0}
+2026-11-28T19:51:26.9813369Z ##[endgroup]
+2026-11-28T19:51:26.9993192Z Ubuntu 26.04.1 LTS; /bin/sh is /usr/bin/dash; ls (uutils coreutils) 0.10.0
+2026-11-28T19:51:27.1841997Z websockets-15.0.1-py3-none-any.whl: OK
+2026-11-28T19:51:28.2186103Z node-v22.23.5-linux-x64.tar.xz: OK
+2026-11-28T19:51:32.8750053Z 
+2026-11-28T19:51:32.8750946Z added 2 packages in 3s
+2026-11-28T19:51:33.0353863Z python3 is /usr/bin/python3: PyYAML 6.0.3; websockets 15.0.1
+2026-11-28T19:51:33.0388951Z v22.23.5
+2026-11-28T19:51:33.0517865Z 2.1.302 (Claude Code)
+2026-11-28T19:51:33.0607259Z quality's tools: ruff 0.17.3; shellcheck 0.11.0
+2026-11-28T19:51:33.0712109Z ##[group]Run # a persistent runner's job keeps to its own HOME and TMPDIR, the ones linux-tools.sh made under
+2026-11-28T19:51:33.0712788Z [36;1m# a persistent runner's job keeps to its own HOME and TMPDIR, the ones linux-tools.sh made under[0m
+2026-11-28T19:51:33.0713320Z [36;1m# RUNNER_TEMP, which the runner empties after each job; never the runner login's own[0m
+2026-11-28T19:51:33.0713724Z [36;1mif [ "${RUNNER_ENVIRONMENT:-}" = self-hosted ]; then[0m
+2026-11-28T19:51:33.0714177Z [36;1m  export HOME="$RUNNER_TEMP/home" TMPDIR="$RUNNER_TEMP/tmp" GIT_CONFIG_GLOBAL="$RUNNER_TEMP/home/.gitconfig"[0m
+2026-11-28T19:51:33.0714871Z [36;1m  [ -f "$HOME/.linux-path" ] || { echo "check-linux: this head's linux-tools.sh predates the self-hosted lane: rebase onto main"; exit 1; }[0m
+2026-11-28T19:51:33.0715348Z [36;1mfi[0m
+2026-11-28T19:51:33.0715754Z [36;1m# LINUX_TOOLS=1: linux-tools.sh ran, so the quality gate fails on a missing ruff or shellcheck (code-quality S3)[0m
+2026-11-28T19:51:33.0716252Z [36;1mexport PATH="$(cat "$HOME/.linux-path")" LINUX_TOOLS=1[0m
+2026-11-28T19:51:33.0716590Z [36;1md=.github/ci; [ -f "$d/share.sh" ] || d=.circleci[0m
+2026-11-28T19:51:33.0716901Z [36;1mbash "$d/share.sh" linux "wharf-runs-landing"[0m
+2026-11-28T19:51:33.0749368Z shell: /usr/bin/bash -e {0}
+2026-11-28T19:51:33.0749623Z ##[endgroup]
+2026-11-28T19:51:33.6244655Z === bash modules/wharf-runs/tests/check.sh --shard landing
+2026-11-28T19:51:33.6685031Z == C1: every bin/ name is free on a stock PATH (tidy sits in libexec/, reached as `regatta tidy`)
+2026-11-28T19:51:33.8988573Z   ok   regatta which tidy: /home/runner/work/widget/widget/modules/wharf-runs/libexec/tidy
+2026-11-28T19:51:33.9010740Z == lib/core_path.py is wharf's, byte for byte (one finder, two copies: a process loads both modules)
+2026-11-28T19:51:33.9031091Z   ok   identical
+2026-11-28T19:51:33.9294830Z == lanes: 1, printed as it runs
+2026-11-28T19:51:33.9362455Z == lane 1 of 1: test_autofinish_run (printed as it runs)
+2026-11-28T19:51:34.0448412Z == test_autofinish_run
+2026-11-28T19:51:36.0613726Z a stop: the lock before the start, the state at each stage, the ⚠ on the PR
+2026-11-28T19:51:38.0798122Z   ok   started
+2026-11-28T19:51:38.0821306Z   ok   a direct finish starts under a force floor (its one-use finish-pick receipt)
+2026-11-28T19:51:38.0832251Z   ok     the caller returned once dispatch had spoken, inside the bound (the run's end is the child's)
+2026-11-28T19:51:38.0833129Z   ok     and said where to watch
+2026-11-28T19:51:38.0833767Z   ok   the lock named the session before claude started (P8)
+2026-11-28T19:51:38.0834480Z [fixture: 886 lines omitted]
+2026-11-28T19:58:25.2094877Z   ok       said with the yard's mark
+2026-11-28T19:58:25.2095595Z   ok     a seed brief main carries (inherited, not the branch's): still the yard's
+2026-11-28T19:58:27.2084879Z   ok   --by yard through the whole start (--dry): judged past the refusals and landing()
+2026-11-28T19:58:27.2085883Z   ok     a base with no automerge.yml: nothing would merge a readied PR, so /finish
+2026-11-28T19:58:27.2087040Z   ok     and the start goes on as handed, today's road
+2026-11-28T19:58:27.2091307Z all ok
+2026-11-28T19:58:27.2091772Z   (test_autofinish_run: 413 s, exit 0)
+2026-11-28T19:58:27.2125205Z == lane 1 of 1 — exit 0, 413 s
+2026-11-28T19:58:27.2174589Z == lanes: all ended in 414 s
+2026-11-28T19:58:27.2268285Z === rc=0 414s
+2026-11-28T19:58:27.2375621Z Post job cleanup.
+2026-11-28T19:58:27.3231532Z [fixture: 12 lines omitted]
+2026-11-28T19:58:27.5138894Z Cleaning up orphan processes
+2026-11-28T19:58:27.5422500Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/

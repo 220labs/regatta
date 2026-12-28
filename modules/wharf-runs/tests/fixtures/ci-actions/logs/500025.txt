@@ -1,0 +1,197 @@
+﻿2026-12-26T03:42:44.9384552Z Current runner version: '2.338.0'
+2026-12-26T03:42:44.9391374Z Runner name: 'runner-15'
+2026-12-26T03:42:44.9392164Z Runner group name: 'Default'
+2026-12-26T03:42:44.9393035Z Machine name: '09ad62a3c6ee'
+2026-12-26T03:42:44.9395859Z ##[group]GITHUB_TOKEN Permissions
+2026-12-26T03:42:44.9398207Z Contents: read
+2026-12-26T03:42:44.9398794Z Metadata: read
+2026-12-26T03:42:44.9399496Z ##[endgroup]
+2026-12-26T03:42:44.9401642Z Secret source: Actions
+2026-12-26T03:42:44.9402649Z Cache mode: write
+2026-12-26T03:42:44.9403309Z Prepare workflow directory
+2026-12-26T03:42:44.9694456Z Prepare all required actions
+2026-12-26T03:42:44.9753692Z Getting action download info
+2026-12-26T03:42:45.4577957Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-12-26T03:42:45.8222862Z Complete job name: suite (wharf-runs-jobs)
+2026-12-26T03:42:45.8845715Z ##[group]Run mkdir -p "$RUNNER_TEMP/fetch-meter" && cat /proc/net/dev > "$RUNNER_TEMP/fetch-meter/start" || true
+2026-12-26T03:42:45.8847950Z [36;1mmkdir -p "$RUNNER_TEMP/fetch-meter" && cat /proc/net/dev > "$RUNNER_TEMP/fetch-meter/start" || true[0m
+2026-12-26T03:42:45.8848999Z [36;1ms="${CI_CHECKOUT_SEED:-}"[0m
+2026-12-26T03:42:45.8850030Z [36;1mif [ -z "$s" ] || [ ! -d "$s" ] || [ -n "$(ls -A .)" ]; then echo "no checkout seed here: checkout as before"; exit 0; fi[0m
+2026-12-26T03:42:45.8851427Z [36;1m# a seed with no main (an image built from a bundle that did not read) seeds nothing[0m
+2026-12-26T03:42:45.8852730Z [36;1mgit -C "$s" rev-parse -q --verify HEAD > /dev/null || { echo "the checkout seed holds no main: checkout as before"; exit 0; }[0m
+2026-12-26T03:42:45.8854061Z [36;1mplain() { find . -mindepth 1 -delete; echo "$1: checkout as before"; exit 0; }[0m
+2026-12-26T03:42:45.8854941Z [36;1mt0=$(date +%s)[0m
+2026-12-26T03:42:45.8856149Z [36;1m{ git clone -q --shared --no-checkout "$s" . && git remote set-url origin "$URL"; } || plain "the checkout seed did not clone"[0m
+2026-12-26T03:42:45.8857723Z [36;1mauth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"[0m
+2026-12-26T03:42:45.8859121Z [36;1mtimeout 300 git -c http.extraheader="$auth" fetch -q --no-tags origin "$HEAD_SHA" '+refs/heads/main:refs/remotes/origin/main' \[0m
+2026-12-26T03:42:45.8860508Z [36;1m  || plain "the head and main did not fetch"[0m
+2026-12-26T03:42:45.8861622Z [36;1m# the clone's local main goes: actions/checkout leaves none, and a suite reading `main` would read the seed's[0m
+2026-12-26T03:42:45.8863096Z [36;1m{ git checkout -q --detach "$HEAD_SHA" && git branch -q -D main; } || plain "the head did not check out"[0m
+2026-12-26T03:42:45.8864257Z [36;1m[ "$(git rev-parse HEAD)" = "$HEAD_SHA" ] || plain "HEAD is not the PR's head"[0m
+2026-12-26T03:42:45.8865127Z [36;1mecho "done=true" >> "$GITHUB_OUTPUT"[0m
+2026-12-26T03:42:45.8866433Z [36;1mecho "checked out ${HEAD_SHA:0:9} over the seed (main at $(git -C "$s" rev-parse --short HEAD)): head and main fetched in $(( $(date +%s) - t0 )) s"[0m
+2026-12-26T03:42:45.8884232Z shell: /usr/bin/bash -e {0}
+2026-12-26T03:42:45.8885143Z env:
+2026-12-26T03:42:45.8889598Z   TOKEN: ***
+2026-12-26T03:42:45.8890368Z   HEAD_SHA: 460e2cfd85e39368192d51dc1e6956e37cd99b22
+2026-12-26T03:42:45.8891193Z   URL: https://github.com/acme/widget
+2026-12-26T03:42:45.8891937Z ##[endgroup]
+2026-12-26T03:42:51.4163908Z checked out 460e2cfd8 over the seed (main at 6cadf60f): head and main fetched in 6 s
+2026-12-26T03:42:51.4301058Z ##[group]Run d=.github/ci; [ -f "$d/share.sh" ] || d=.circleci
+2026-12-26T03:42:51.4301700Z [36;1md=.github/ci; [ -f "$d/share.sh" ] || d=.circleci[0m
+2026-12-26T03:42:51.4302181Z [36;1mbash "$d/linux-tools.sh"[0m
+2026-12-26T03:42:51.4312808Z shell: /usr/bin/bash -e {0}
+2026-12-26T03:42:51.4313198Z ##[endgroup]
+2026-12-26T03:42:51.4510351Z Ubuntu 26.04.1 LTS; /bin/sh is /usr/bin/dash; ls (uutils coreutils) 0.10.0
+2026-12-26T03:42:51.5805794Z quality's tools: kept (the runner image's, or an earlier job's)
+2026-12-26T03:42:51.5860843Z Node: node-v22.24.0-linux-arm64, kept (the runner image's)
+2026-12-26T03:42:51.6157509Z claude: 2.1.302, kept (the runner image's, or an earlier job's)
+2026-12-26T03:42:51.6766456Z python3 is /usr/bin/python3: PyYAML 6.0.3; websockets 15.0.1
+2026-12-26T03:42:51.6789302Z v22.24.0
+2026-12-26T03:42:51.6858803Z 2.1.302 (Claude Code)
+2026-12-26T03:42:51.6915668Z quality's tools: ruff 0.17.3; shellcheck 0.11.0
+2026-12-26T03:42:51.7034845Z ##[group]Run # a persistent runner's job keeps to its own HOME and TMPDIR, the ones linux-tools.sh made under
+2026-12-26T03:42:51.7035665Z [36;1m# a persistent runner's job keeps to its own HOME and TMPDIR, the ones linux-tools.sh made under[0m
+2026-12-26T03:42:51.7036406Z [36;1m# RUNNER_TEMP, which the runner empties after each job; never the runner login's own[0m
+2026-12-26T03:42:51.7036992Z [36;1mif [ "${RUNNER_ENVIRONMENT:-}" = self-hosted ]; then[0m
+2026-12-26T03:42:51.7037746Z [36;1m  export HOME="$RUNNER_TEMP/home" TMPDIR="$RUNNER_TEMP/tmp" GIT_CONFIG_GLOBAL="$RUNNER_TEMP/home/.gitconfig"[0m
+2026-12-26T03:42:51.7038677Z [36;1m  [ -f "$HOME/.linux-path" ] || { echo "check-linux: this head's linux-tools.sh predates the self-hosted lane: rebase onto main"; exit 1; }[0m
+2026-12-26T03:42:51.7039285Z [36;1mfi[0m
+2026-12-26T03:42:51.7039738Z [36;1m# LINUX_TOOLS=1: linux-tools.sh ran, so the quality gate fails on a missing ruff or shellcheck (code-quality S3)[0m
+2026-12-26T03:42:51.7040559Z [36;1mexport PATH="$(cat "$HOME/.linux-path")" LINUX_TOOLS=1[0m
+2026-12-26T03:42:51.7041012Z [36;1md=.github/ci; [ -f "$d/share.sh" ] || d=.circleci[0m
+2026-12-26T03:42:51.7041516Z [36;1mrc=0; bash "$d/share.sh" linux "wharf-runs-jobs" || rc=$?[0m
+2026-12-26T03:42:51.7042088Z [36;1m# what this job downloaded, by phase and by package manager (fetch-meter.sh; a head forked before it has[0m
+2026-12-26T03:42:51.7042853Z [36;1m# none): its lines, a summary row and a warning per download the image should hold, never the verdict[0m
+2026-12-26T03:42:51.7043514Z [36;1mif [ "${RUNNER_ENVIRONMENT:-}" = self-hosted ] && [ -f "$d/fetch-meter.sh" ]; then[0m
+2026-12-26T03:42:51.7044010Z [36;1m  bash "$d/fetch-meter.sh" mark suite || true[0m
+2026-12-26T03:42:51.7044511Z [36;1m  bash "$d/fetch-meter.sh" report "wharf-runs-jobs" || true[0m
+2026-12-26T03:42:51.7044936Z [36;1mfi[0m
+2026-12-26T03:42:51.7045232Z [36;1mexit "$rc"[0m
+2026-12-26T03:42:51.7055765Z shell: /usr/bin/bash -e {0}
+2026-12-26T03:42:51.7056239Z ##[endgroup]
+2026-12-26T03:42:52.4715085Z === bash modules/wharf-runs/tests/check.sh --shard jobs
+2026-12-26T03:42:52.5218526Z == C1: every bin/ name is free on a stock PATH (tidy sits in libexec/, reached as `regatta tidy`)
+2026-12-26T03:42:52.7851990Z   ok   regatta which tidy: /runner/actions-runner/_work/widget/widget/modules/wharf-runs/libexec/tidy
+2026-12-26T03:42:52.7853217Z == lib/core_path.py is wharf's, byte for byte (one finder, two copies: a process loads both modules)
+2026-12-26T03:42:52.7861537Z   ok   identical
+2026-12-26T03:42:52.8018786Z == lanes: 1, printed as it runs
+2026-12-26T03:42:52.8046419Z == lane 1 of 1: node test_hail test_clock test_berth test_canary_probe (printed as it runs)
+2026-12-26T03:42:52.8104246Z == node
+2026-12-26T03:42:54.8190297Z   ok   identity writer lock cleanup: success
+2026-12-26T03:42:54.8197910Z   ok   identity writer lock cleanup: failure
+2026-12-26T03:42:54.8198816Z   ok   identity writer lock cleanup: foreign
+2026-12-26T03:42:54.8199545Z   ok   identity writer lock cleanup: overridden
+2026-12-26T03:42:54.8200784Z   ok   node identity writer preserves the next writer's lock and cleans up only its own
+2026-12-26T03:43:57.0420320Z ........................
+2026-12-26T03:43:57.0427643Z [fixture: 6 lines omitted]
+2026-12-26T03:44:01.0662257Z node tenancy: one handover before expanded clones; employer denied; sparse carry and first-up failure fences kept
+2026-12-26T03:44:01.0663211Z [fixture: 803 lines omitted]
+2026-12-26T03:44:43.2731055Z   ok   …fetches Node's linux-x64 build
+2026-12-26T03:44:43.2731414Z [fixture: 6 lines omitted]
+2026-12-26T03:44:43.2733270Z   ok   …fetches Node's linux-arm64 build
+2026-12-26T03:44:43.2733622Z [fixture: 2089 lines omitted]
+2026-12-26T03:48:57.0447782Z yard-watch: log append failed ([Errno 17] File exists: '/tmp/node.YAYbDw/wlog/as-file')
+2026-12-26T03:48:57.0448336Z [fixture: 347 lines omitted]
+2026-12-26T03:49:19.1944176Z   ok   …naming drop --node sd1 on exit 6
+2026-12-26T03:49:19.1944457Z == N6: no private word in the templates, the tool, this suite or a render
+2026-12-26T03:49:19.1944789Z   --   the publish gate's word list: no list here, skipped
+2026-12-26T03:49:19.1945064Z   --   the overlay's private names: no list here, skipped
+2026-12-26T03:49:19.1945256Z 
+2026-12-26T03:49:19.1945314Z node: all ok
+2026-12-26T03:49:19.1945458Z   (node: 386 s, exit 0)
+2026-12-26T03:49:19.1945611Z == test_hail
+2026-12-26T03:49:19.1945791Z fleet message peers: nodes need no placement alias
+2026-12-26T03:49:21.2045829Z   ok   fleet names discovered, configured aliases win, self and unsafe names excluded
+2026-12-26T03:49:21.2057778Z   ok   the harness's existing peers remain placement-only
+2026-12-26T03:49:21.2058658Z   ok   berth offers the registered fleet to placement, no unsafe, torn or day-old row, this host last (main's each peer, then H)
+2026-12-26T03:49:21.2059332Z   ok   harness --host still refuses a fleet-only node
+2026-12-26T03:49:21.2059822Z   ok   hosts get --cached reads the local ref without fetching or taking the queue lock
+2026-12-26T03:49:21.2060538Z [fixture: 380 lines omitted]
+2026-12-26T03:50:21.6832637Z   ok     said
+2026-12-26T03:50:21.6832997Z   ok   an answer in the sender's name: refused where the frame is built
+2026-12-26T03:50:21.6833405Z   ok     said
+2026-12-26T03:50:21.6833755Z   ok   hail's ROADS are helm's surfaces.py default and known names
+2026-12-26T03:50:21.6834080Z 
+2026-12-26T03:50:21.6834266Z test_hail: all passed
+2026-12-26T03:50:21.6834536Z   (test_hail: 61 s, exit 0)
+2026-12-26T03:50:21.6834796Z == test_clock
+2026-12-26T03:50:21.6835139Z list: launchd here and on the peer, Orca here and on the Orca this one drives
+2026-12-26T03:50:21.6835528Z   ok   list exits 0
+2026-12-26T03:50:21.6836007Z   ok   …a script job
+2026-12-26T03:50:21.6836383Z   ok   …its pid, from launchctl list
+2026-12-26T03:50:21.6836795Z   ok   …a dated job is a one-shot
+2026-12-26T03:50:21.6837446Z   ok   …the night job's calendar
+2026-12-26T03:50:21.6837899Z [fixture: 570 lines omitted]
+2026-12-26T03:51:34.2910638Z   ok   …no placeholder left
+2026-12-26T03:51:34.2910815Z   ok   board --json
+2026-12-26T03:51:34.2910997Z   ok   an unknown verb: usage, exit 2
+2026-12-26T03:51:34.2911186Z   ok   --help
+2026-12-26T03:51:34.2911271Z 
+2026-12-26T03:51:34.2911336Z all clock tests pass
+2026-12-26T03:51:34.2911496Z   (test_clock: 75 s, exit 0)
+2026-12-26T03:51:34.2911663Z == test_berth
+2026-12-26T03:51:34.2911884Z privacy: the scope's berths, in order, crossed with the clone hosts
+2026-12-26T03:51:36.3068398Z   ok   berths in the scope's order
+2026-12-26T03:51:36.3068898Z   ok     a host the repo is not cloned on is left out
+2026-12-26T03:51:36.3069280Z   ok     --candidates names them on one line, no peer asked
+2026-12-26T03:51:36.3069743Z   ok       and none (exit 4) where the registry does not read
+2026-12-26T03:51:36.3070852Z   ok   berths and clone hosts that share none: no berth, exit 3
+2026-12-26T03:51:36.3071282Z   ok   an open scope whose repos is a string beside it: no crash, the berths as before
+2026-12-26T03:51:36.3071885Z   ok     …saying why
+2026-12-26T03:51:36.3072453Z   ok   a scope with no berths: every fleet host, narrowed by explicit clone hosts
+2026-12-26T03:51:36.3072944Z log-only (neither key set): the first that answers, the load rule's pick beside it
+2026-12-26T03:51:36.3073410Z   ok   a loaded peer: still the pick, the load rule would take this Mac
+2026-12-26T03:51:36.3073794Z   ok   a peer that does not answer is no candidate
+2026-12-26T03:51:38.3335198Z   ok     …this Mac still answers: a pick
+2026-12-26T03:51:38.3335644Z   ok     the peer's row says it did not answer
+2026-12-26T03:51:38.3335971Z enforced (the keys set without log)
+2026-12-26T03:51:38.3336295Z   ok   the first host with a slot under load-max: taken
+2026-12-26T03:51:38.3336729Z   ok   the first loaded, a later one lighter by the margin: the later one
+2026-12-26T03:51:38.3337355Z   ok     lighter, but not by the margin: the first stays the pick (its cap refuses at fire time)
+2026-12-26T03:51:38.3337933Z   ok   the first full: a later one with a slot, whatever its load (no bar to beat)
+2026-12-26T03:51:38.3338363Z   ok   a peer whose dispatch predates --slots counts as free
+2026-12-26T03:51:38.3338687Z   ok   `1.5 log`: log-only again
+2026-12-26T03:51:38.3339108Z   ok   load-max set alone, load-margin unset: enforced, the margin at its default (landing review 19)
+2026-12-26T03:51:38.3339658Z a torn registry: no candidates, exit 3, the reason names it (landing review B1)
+2026-12-26T03:51:38.3340104Z   ok   a repos.json that will not read: refused, never every host
+2026-12-26T03:51:38.3340540Z   ok     …the reason names the registry
+2026-12-26T03:51:38.3340865Z the row, the time (G4: no model call, under 2 s)
+2026-12-26T03:51:38.3341174Z   ok   a pick takes under 2 s
+2026-12-26T03:51:38.3341614Z   ok   its row in berth.jsonl: the repo, the pick, each host's samples, the scope
+2026-12-26T03:51:38.3342076Z   ok   the peer read over its wharf-runs/ssh alias, BatchMode, 10 s connect
+2026-12-26T03:51:38.3342477Z dispatch: --slots, and --on auto placing by berth
+2026-12-26T03:51:38.3342786Z   ok   --slots: the busy runs and the cap
+2026-12-26T03:51:40.3466352Z   ok   the default is auto: berth picks this Mac (enforced, the peer loaded)
+2026-12-26T03:51:40.3469389Z   ok     …and nothing is scheduled on the peer
+2026-12-26T03:51:40.3470088Z   ok   log-only: the first berth that answers (the peer), as dispatch did before
+2026-12-26T03:51:40.3470548Z   ok     scheduled on the peer through its alias
+2026-12-26T03:51:42.3627719Z   ok   a repo no berth may take: refused
+2026-12-26T03:51:42.3628566Z   ok     …saying so
+2026-12-26T03:51:42.3629020Z   ok   --dry-run: berth asked with --no-log, no row in the log-only week (landing review 21)
+2026-12-26T03:51:44.3771526Z   ok   --on a host with no wharf-runs/ssh alias: refused
+2026-12-26T03:51:44.3775643Z 
+2026-12-26T03:51:44.3775977Z test_berth: all passed
+2026-12-26T03:51:44.3776556Z   (test_berth: 8 s, exit 0)
+2026-12-26T03:51:44.3776826Z == test_canary_probe
+2026-12-26T03:51:44.3776987Z which logins
+2026-12-26T03:51:44.3777519Z   ok   --dry-run
+2026-12-26T03:51:44.3777689Z   ok   an enabled claude login set up here
+2026-12-26T03:51:44.3778173Z   ok   …and the primary
+2026-12-26T03:51:44.3778510Z   ok     …the dry run's line the call itself, its login reason word for word
+2026-12-26T03:51:44.3778944Z   ok   …not parked (disabled, another provider, not here, another row's login)
+2026-12-26T03:51:44.3779394Z [fixture: 60 lines omitted]
+2026-12-26T03:51:52.4313122Z   ok   no enabled login here: nothing to probe, not a failure
+2026-12-26T03:51:52.4313415Z   ok   …said
+2026-12-26T03:51:52.4313563Z   ok   rows that are not JSON: exit 2
+2026-12-26T03:51:52.4313766Z   ok   an unknown flag: refused
+2026-12-26T03:51:52.4313888Z 
+2026-12-26T03:51:52.4313959Z all canary-probe tests pass
+2026-12-26T03:51:52.4314142Z   (test_canary_probe: 9 s, exit 0)
+2026-12-26T03:51:52.4331421Z == lane 1 of 1 — exit 0, 539 s
+2026-12-26T03:51:52.4378996Z == lanes: all ended in 540 s
+2026-12-26T03:51:52.4447785Z === rc=0 540s
+2026-12-26T03:51:52.4688566Z fetch-meter: wharf-runs-jobs — setup 0.7 MB, checkout 46.9 MB, tools 0.0 MB, suite 0.0 MB down; 0.5 MB up
+2026-12-26T03:51:52.4689801Z fetch-meter: id=wharf-runs-jobs setup=761872 checkout=49217172 tools=491 suite=35814 up=515211 flags=1
+2026-12-26T03:51:52.4716055Z ##[warning]the checkout fetched 46.9 MB: the image's seed of main is old or absent; ci-provider --runner seed refreshes it
+2026-12-26T03:51:52.4856699Z Cleaning up orphan processes
