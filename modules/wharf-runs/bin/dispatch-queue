@@ -3034,12 +3034,12 @@ class Local:
     def _read(self):
         out = {}
         try:
-            st = os.lstat(self.dir)
+            st = os.stat(self.dir)   # through a link: a store kept on another disk is read as local_stores() lists it
         except FileNotFoundError:
             return out
         except OSError as exc:
             raise Torn("%s does not read (%s)" % (self.dir, exc))
-        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        if not stat.S_ISDIR(st.st_mode):
             raise Torn("%s is not a directory" % self.dir)
         try:
             with os.scandir(self.dir) as it:

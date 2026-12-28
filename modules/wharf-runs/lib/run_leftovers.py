@@ -65,6 +65,9 @@ SESSION_SCRIPTS = frozenset((
     "claude", "claude.js", "claude-code", "codex", "codex.js", "codex-cli",
     "agy", "agy.js", "antigravity", "antigravity.js", "gemini", "gemini.js",
 ))
+# tools the CLIs ship: Claude Code's `rg` is the claude binary itself under argv[0] `rg`, Codex's `rg` and `bwrap` sit
+# in its package folder, so the path of the program says "session" for a search left waiting on its stdin
+BUNDLED_TOOLS = frozenset(("rg", "bwrap"))
 SESSION_PATH_MARKERS = (
     "/claude/versions/",
     "/@openai/codex/",
@@ -622,6 +625,8 @@ def is_session_proc(info, live_session_pids=()):
         return False
     if info["pid"] in live_session_pids:
         return True
+    if info["argv"] and os.path.basename(info["argv"][0]) in BUNDLED_TOOLS:
+        return False
     comm_low = info["comm"].lower()
     if comm_low in SESSION_NAMES or any(m in comm_low for m in SESSION_PATH_MARKERS):
         return True
@@ -700,6 +705,17 @@ def _is_git_upkeep(argv):
             and ("gc" in argv or "maintenance" in argv))
 
 
+def _is_git_tree_move(argv):
+    """True for the git `stalecopy.tree_move` leaves moving a worktree past its wait (`git -C WT reset --keep …`,
+    `git -C WT merge --ff-only …`): stopped, it leaves half a tree. Never another `git reset` or `git merge`."""
+    if _exec_basename(argv) != "git":
+        return False
+    rest = argv[1:]
+    if len(rest) > 2 and rest[0] == "-C":
+        rest = rest[2:]
+    return bool(rest) and ((rest[0] == "reset" and "--keep" in rest) or (rest[0] == "merge" and "--ff-only" in rest))
+
+
 def is_detached_helper(info, live_waiter_pids=()):
     """True if INFO is a purposefully detached helper (autofinish-run's /finish waiter,
     run wrapper/watcher, detached hook writer, sessionpipe worker/hook, or queue upkeep helper)."""
@@ -719,7 +735,7 @@ def is_detached_helper(info, live_waiter_pids=()):
         return True
     if _is_sessionpipe_node_helper(info["argv"]):
         return True
-    if _is_git_upkeep(info["argv"]):
+    if _is_git_upkeep(info["argv"]) or _is_git_tree_move(info["argv"]):
         return True
     return False
 
@@ -1566,6 +1582,10 @@ def _inspect_and_stop(cg_dir, label, uinfo, entries, stores_unreadable, recs, cl
         return {"label": label, "action": "unread", "why": detail, "line": line}
     if hold is not None:
         res = {"label": label, "action": hold, "run": run_desc, "pid": detail}
+        if hold == "live-session" and len(candidate_pids) > 1:
+            res["line"] = "run-leftovers: kept %s (unit %s.service) — its run ended, but session pid %d is still in the group" % (
+                run_desc, label, detail)
+            note(res["line"])
         if hold == "detached-helper" and victims:
             res["line"] = "run-leftovers: kept %d process(es) of %s (unit %s.service) — helper pid %d is still in the group" % (
                 len(victims), run_desc, label, detail)

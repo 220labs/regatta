@@ -276,7 +276,7 @@
   run ended, an inactive unit (or exiting `dispatch` caller), readable cgroup and `/proc` entries (failing closed on
   pid 0, symlinks, or permission errors), and no live session (`claude`, `codex`, `agy`, `screen`, `tmux`) or purposefully
   detached helper (`HELPER_NAMES`: `autofinish-run`'s waiter, the hooks' writers, a `keel serve` form, `ask`'s log child,
-  `account overdraw-log`, helm's board; git's own `--auto` upkeep) remaining in the cgroup. A run's exit waits up to 45 s for
+  `account overdraw-log`, helm's board; git's own `--auto` upkeep and a worktree move still running past its wait) remaining in the cgroup. A run's exit waits up to 45 s for
   such a helper to go where a leftover sits beside it, since the exit's own claim starts one (`hosts sample --put`); a run record that
   does not read holds back only runs begun before its last write, and in a sweep every run while such a run's group stands. Non-run groups and unreadable groups are left
   alone and reported in one line; each stop logs the run, process count, and CPU time (`queue.jsonl`

@@ -1173,6 +1173,7 @@ class InactiveUnitLiveSessionKept(BaseCase):
             self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
             self.assertTrue(self.is_alive(spid), "%s session process must survive" % tag)
             self.assertTrue(self.is_alive(cpid), "%s sibling process must survive" % tag)
+            self.assertIn("its run ended, but session pid %d is still in the group" % spid, r.stdout)
             self.assertNotIn("stopped ", r.stdout)
             shutil.rmtree(self.app_slice / ("%s.service" % label))
 
@@ -1647,6 +1648,36 @@ class DetachedHelpersSurvive(BaseCase):
             self.assertTrue(helper(argv), argv)
         for argv in (["git", "log"], ["git", "gc"], ["git", "fetch", "--auto-gc"], ["bash", "-c", "git gc --auto"]):
             self.assertFalse(helper(argv), argv)
+
+    def test_git_tree_move_past_its_wait_keeps_its_group(self):
+        """The git `stalecopy.tree_move` leaves running (its callers' two forms) is a helper; another reset or merge
+        is a leftover, and so is a git whose ref or folder merely spells the words."""
+        def helper(argv):
+            return rl.is_detached_helper({"pid": 995, "comm": "git", "state": "S", "argv": argv})
+        for argv in (["git", "-C", "/w", "reset", "--keep", "-q", "abc"], ["git", "-C", "/w", "merge", "-q", "--ff-only", "abc"]):
+            self.assertTrue(helper(argv), argv)
+        for argv in (["git", "-C", "/w", "reset", "--hard", "abc"], ["git", "merge", "abc"], ["git", "log", "reset", "--keep"],
+                     ["git", "-C", "merge", "log", "--ff-only"], ["bash", "-c", "git reset --keep abc"]):
+            self.assertFalse(helper(argv), argv)
+
+    def test_a_bundled_search_tool_is_no_session(self):
+        """Claude Code's `rg` (its own binary under argv[0] `rg`) and Codex's `rg` and `bwrap` left waiting are stopped
+        with the rest of an ended run's group, never read as its live session."""
+        rows = [("2.1.358", ["rg", "needle"], "/opt/u/.local/share/claude/versions/2.1.358"),
+                ("rg", ["/n/@openai/codex/codex-path/rg", "x"], "/n/@openai/codex/codex-path/rg"),
+                ("bwrap", ["/n/@openai/codex/codex-resources/bwrap", "sh"], "/n/@openai/codex/codex-resources/bwrap")]
+        label = "%s.dispatch.demo.toolrg.202612261642" % PREFIX
+        self.write_run_record("sid-toolrg", label, self.tmp / "proj" / "demo", "claude/%s/2026-12-26-toolrg" % HOST,
+                              "toolrg", ended=int(time.time()))
+        pids = [self.spawn_detached() for _ in rows]
+        for i, (pid, (comm, argv, exe)) in enumerate(zip(pids, rows)):
+            self.write_proc_exe(self.write_proc(pid, comm, argv, starttime=770 + i), exe)
+        self.set_unit_state(label, active="inactive")
+        self.make_unit_cgroup("%s.service" % label, pids)
+        r = self.run_cli("sweep", proc_override=True)
+        self.assertIn("stopped 3 leftover process(es) of demo/toolrg", r.stdout, r.stderr)
+        for pid in pids:
+            self.assertTrue(self.wait_dead(pid))
 
     def test_helper_beside_a_leftover_is_said_and_both_live(self):
         """A helper that outlasts the exit's wait keeps the group, with one line and one event naming it."""
@@ -2319,6 +2350,28 @@ class NonRunAndUnreadableGroups(BaseCase):
         self.assertEqual(len(l3), 1, l3)
         self.assertIn("linked-other.service", l3[0])
         self.assertIn("did not read", l3[0])
+
+    def test_linked_queue_local_store_still_reads(self):
+        """A `queue-local/<scope>` that links to a folder elsewhere is read through the link, as `local_stores()` lists it."""
+        there = self.tmp / "other-disk"
+        there.mkdir()
+        (there / "demo--linked.json").write_text(json.dumps({
+            "id": "1", "state": "queued", "repo": str(self.tmp / "proj" / "demo"),
+            "branch": "claude/%s/2026-12-26-linked" % HOST, "at": int(time.time())}), encoding="utf-8")
+        qlocal = self.home / "Library" / "Caches" / "run-seed" / "queue-local"
+        qlocal.mkdir(parents=True)
+        (qlocal / "myscope").symlink_to(there)
+        driver = (
+            "import importlib.machinery, importlib.util, sys\n"
+            "loader = importlib.machinery.SourceFileLoader('dq_link', sys.argv[1])\n"
+            "dq = importlib.util.module_from_spec(importlib.util.spec_from_loader('dq_link', loader))\n"
+            "sys.modules['dq_link'] = dq\n"
+            "loader.exec_module(dq)\n"
+            "print([(st.name, sorted(st.entries())) for st in dq.local_stores()])\n"
+        )
+        r = subprocess.run([sys.executable, "-B", "-c", driver, str(BIN / "dispatch-queue")], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=60, env=self.base_env())
+        self.assertIn("('local=myscope', ['demo--linked'])", r.stdout, r.stderr)
 
     def test_unreadable_queue_local_dir_fails_closed_in_cli_and_sweep(self):
         """A mode-000 `queue-local/<scope>/` (or `queue-local/`) directory raises `Torn` in
