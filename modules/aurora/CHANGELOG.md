@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Council ownership protects a home that does not exist yet under its other spellings as well: a path whose missing
+  names differ from it only in case or Unicode form, below the same existing folder, is refused before anything is
+  written. A folder that already exists beside it under such a name stays usable where the disk tells the two apart.
+- Council ownership checks inode ancestry as well as path spelling, so case aliases of homes, the anchor and
+  owner state cannot authorize scratch, worker boxes or cleanup debts. A failed passwd lookup now refuses those
+  authorizations rather than dropping the login home's protection; a UID with no passwd entry remains supported.
+- Council ownership refuses unreadable home or state path components before publishing a claim or changing a
+  worker-box or cleanup-debt record. Its bounded path walk preserves symlink-before-`..` resolution and protects
+  traversed links without closing unrelated sibling scratch. The ownership cases accept `TEST_SCOPE_OWNER_TMPDIR`
+  for restricted builders whose system temp root is read-only; production path checks still apply.
 - A scope gets one pass a week, whichever host runs it (evolve-any-node S1): `scope-pass proof --cycle C` (and `receipt
   --cycle C`) fetches the vault and the anchor and reads every host's records branches of the week and a day either side.
   An open scope's pass is whole with the dream's receipt and Evolve's; a dream alone is `HALF`, exit 6, and an origin that
@@ -18,6 +28,12 @@
   in both. Without it each keeps the rule it had, and says so on stderr.
 - `evolve coverage` run from a git worktree judges trim by the same repo as a run from the main checkout. With no
   `aurora/trim-repos` it took the worktree itself, which no scope lists, and read the cell `observed` with no age.
+- `lib/scope_owner.py` claims exclusive host-local ownership of a scope for Aurora's weekly council (council-pass-redo S4):
+  a nonblocking `flock` on a stable, never-unlinked, non-inheritable lock inode and one durably synced JSON owner record
+  keyed by canonical scope (independent of date, model, login and log rotation). It reserves the future scratch root
+  before creation, serializes intent, registration, terminal outcomes and cleanup debts bound to the active token,
+  fails closed on torn writes, stale tokens or sync errors before any open, and deletes the owner record last only once
+  every handle and debt is settled. No run claims one yet.
 - `evolve people --scope <scope>` gives lens 7 its reader: the open items of the scope's committed `TODO.md` and docs that
   wait on a named person, with their age, oldest first, the undated counted, and the names `helm/people` holds (absent is
   said so). The lens had one source and nothing read it, so a wait of weeks on a collaborator never reached a pass. The
