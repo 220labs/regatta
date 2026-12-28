@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `runner-daemon` gives each Mac runner a security session of its own (`SessionCreate` in its LaunchDaemon). Without it the jobs
+  ran in the system's session, where macOS never looks in the login's keychains or a moved HOME's, so a suite's stand-in keychain
+  read as empty. A runner found without it is repaired and restarted between two jobs; `--check` names it.
 - `/finish <branch>` reads and reports `pickup open`'s `⚠ named by <branch> (<file>:<line>)` and goes on; every other ⚠
   still stops it (pickup-named-by-redo S3, `skills/finish/other-branch.md`). It reads `pickup show` first for a
   launched branch, which `open --here` does not refuse, though the skill said it did.
