@@ -3504,6 +3504,9 @@ check "$(python3 -I "$M/tests/run_context.py" "$M/hooks" 2>&1)" "ok" \
 echo "start_key: whose repository a session's start folder is in, read once at the stamp (vendor-github-parity-redo S14)"
 check "$(python3 -I "$M/tests/start_key.py" "$M/hooks" 2>&1)" "ok" \
   "  probe k1's and k4's layouts on a real git, the run's own moves after the stamp, GIT_DIR, a sleeping and an absent git"
+echo "jev_named: one function names a source from a path, a key or nothing (jev-gates-split S4)"
+check "$(python3 -I "$M/tests/jev_named.py" "$M" 2>&1)" "ok" \
+  "  real-git fixtures for rows 01-52, readlink mount bound, NUL/unencodable rejection, symlink loops, peer paths"
 echo "gh_core: every module tool that starts gh imports the core, which drops the gate at import, or is named (R4)"
 check "$(python3 -I "$M/tests/gh_core.py" "$ROOT" 2>&1)" "ok" \
   "  each tool starting gh without the core in its text is named with why; no stale row"
