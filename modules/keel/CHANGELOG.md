@@ -38,6 +38,31 @@
   tag and not in the hide; and a note that lost its line keeps its quote's comment or fence marks, so lint refuses the
   repaired doc until that line is reworded (reader-page S9).
 
+- `keel sheep pull`, `fold_page_saves`, `lookout_events`, `lookout_gone`, `save_owed`, and `waiting_saves` now share one
+  exact rule for a settled Save (`settled_exactly`): a live (unfenced) `> **Settled.** Save <savedAt>:` line on the doc.
+  Bare sequence numbers and closed fenced examples never discard a Save; a legacy line left inside an unclosed code fence
+  holds folding (`sheep_pull`, `fold_page_saves`, `lookout_gone`) and names the repair (close the fence above the genuine
+  record and commit). `keel settle` searches both `pin["saves"]` (including pageless `held_only` pins) and the room,
+  refuses an ambiguous bare sequence across restarts, closes any open fence with `fence_closer` only when no earlier
+  `> **Settled.** Save` line sits inside it, accepts a pinned waiting Save even when git already holds or overruled its
+  words, and refuses a Save without `savedAt`. Settled Saves are excluded before attribution, priority, merge, and lookout
+  `save` event emission; a written pull acknowledges them in its receipt (alone without a commit or alongside later
+  answers), preview consumes nothing, approval-only Saves stay out of `waiting_saves` for their judge, and an unjudged
+  Approve carrying words names its missing prerequisite. A page's feedback, note or answer that reads as a settlement is
+  quoted or indented, so only `keel settle` writes a live one. The board of the host that settles a Save hears at once it was left
+  out, not taken; the lookout skips its event, before or after the pull that acknowledges it, and with no live session
+  tries again each pass one held by an unclosed fence. `keel sheep wait` listens on past it. With a doc
+  that does not read for two minutes the wait ends 1, naming the unsettled Save that waits and the commands that take it in
+  (beside new comments too); an Approve, or a Save the doc settled when it last read, waits to the idle limit. A `savedAt`
+  that is no whole ISO time counts as none. A Save without one that a pull here refused holds no gate again; one a pull
+  took in holds none on the branch that took it nor on a ref with that commit (`bare_saves`, which moves with the page on
+  an adoption); elsewhere the gate names the branch whose pull took it. Two Saves of one time are not settled while a
+  pull can still take either: `keel settle` asks for the pull first, then settles both by one line and names them. A
+  thread's `--why` that reads as a Save's own settlement is refused. On a page drawn with Approve a settled Save stands
+  for no older one, so the lookout still hears of that.
+  A settlement that later words closed inside a fence reads as an example, so its Save folds again. Page
+  updates can still hide pending answers until S16 (keel-deploy-saves S13).
+
 - A room or a pin map that does not read whole no longer costs a Save. A drain refuses a `live_events` answer with no
   event list or cursor, an event with no number, a Save with no answers or a page that repeats, and moves no cursor: once
   the room answers whole, the next drain takes what the bad one showed. A bad Save the room keeps stops that page's

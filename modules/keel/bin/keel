@@ -6952,10 +6952,12 @@ def held_steps(top, ref, pairs, handed=None, handed_texts=None):
                     saves, applied = handed[rel]
                     merged, _, viewers, refused = fold_page_saves(top, rel, show.stdout, saves, applied=applied, ref=r)
                     if not viewers:
-                        raise Stop("Save for %s could not merge (%s)" % (rel, refused[0][1] if refused else "empty"))
-                    sv_pair = (merged, viewers)
-                    if r == ref and handed_texts is not None:
-                        handed_texts[rel] = merged
+                        if refused:
+                            raise Stop("Save for %s could not merge (%s)" % (rel, refused[0][1]))
+                    else:
+                        sv_pair = (merged, viewers)
+                        if r == ref and handed_texts is not None:
+                            handed_texts[rel] = merged
                 holds[(r, rel)] = nopick_holds(top, r, rel, released=rels[(r, rel)], save=sv_pair)
             except Stop as e:
                 holds[(r, rel)] = str(e)
@@ -12090,7 +12092,17 @@ def seeded_priorities(top: str, ref: str, brief: str) -> dict:
         handed = parse_handed_save(raw)
     except Stop:   # none beside it, one whose run has started, or no Save's shape
         return {}
-    words = {rel: saves_priority(saves, top, ref, rel) for rel, (saves, _) in handed.items()}
+    words = {}
+    for rel, (saves, _) in handed.items():
+        if git(top, "--literal-pathspecs", "ls-tree", "--name-only", ref, "--", rel).stdout:
+            doc = git_bytes_text(top, "show", "%s:%s" % (ref, rel))
+            if doc is None:
+                raise Stop("git show %s:%s did not answer" % (ref[:9], rel))
+            try:
+                saves, _ = partition_settled(saves, doc, rel)
+            except Stop:   # which Saves it settles cannot be told: this doc's word is left out, the others' stand
+                continue
+        words[rel] = saves_priority(saves, top, ref, rel)
     return {rel: w for rel, w in words.items() if w}
 
 
@@ -12160,8 +12172,9 @@ def merge(text, answers, today=None, others=(), judged=None):
             if it["answer_line"] is not None:
                 guard_block(it, lines, ind)
             body = block_text("", new.split("\n")).split("\n")
-            # indented where it would read as the doc's Status line (R4): never quoted, since a `>` line ends an answer
-            rep = [prefix + ANSWER] + [(ind or " " * bool(KEEL_STATUS_RE.match(l))) + l if l.strip() else "" for l in body]
+            # indented where it would read as the doc's Status line (R4) or a settlement: never quoted, since a `>` line ends an answer
+            rep = [prefix + ANSWER] + [(ind or " " * bool(KEEL_STATUS_RE.match(l) or l.startswith(SETTLED_SAVE))) + l
+                                       if l.strip() else "" for l in body]
             if end < len(lines):
                 rep.append("")
             edits.append((start, end, rep))
@@ -12238,10 +12251,14 @@ def lf(text):
     return re.sub(r"\r\n?", "\n", text)
 
 
+SETTLED_SAVE = "> **Settled.** Save "   # settle_save's line, at column 0: a pull drops the Save it names
+
+
 def no_approve_line(line):
     """A line of a page's note or feedback as merge writes it: one that reads as the doc's Status line, whose `approved <date>`
-    approves the doc, is quoted, so only approve_text writes one (keel-approve-split R4)."""
-    return "> " + line if KEEL_STATUS_RE.match(line.strip()) else line
+    approves the doc, is quoted, so only approve_text writes one (keel-approve-split R4); so is one that reads as a Save's
+    settlement, which only settle_save writes."""
+    return "> " + line if KEEL_STATUS_RE.match(line.strip()) or line.strip().startswith(SETTLED_SAVE) else line
 
 
 def no_approve(words):
@@ -16179,7 +16196,7 @@ def read_threads(mcp, k, space, timeout, fallback, sent=None, team=False):
     if not threads and raw and not empty:
         raise Stop("the comments came back in a shape this tool cannot read")
     return threads
-ADOPT_SAME_DOC = ("saves", "refused_saves", "applied", "applied_at", "receipt", "receipt_shown")
+ADOPT_SAME_DOC = ("saves", "refused_saves", "bare_saves", "applied", "applied_at", "receipt", "receipt_shown")
 
 
 def page_fork(top, ref):
@@ -16260,6 +16277,12 @@ def kept_miss(mine, was, have=None, what=""):
     print("memo: %s, and both pages hold an update miss not drained — no adoption this time; the next deploy drains "
           "this doc's first" % what, file=sys.stderr)
     return None
+
+
+def waiting_saves(q, text):
+    """Pin Q's Saves a pull still owes the doc TEXT: not one the doc settles, nor an Approve alone (no words to lose, and a
+    pull may leave it there unjudged)."""
+    return [sv for sv in (q or {}).get("saves") or [] if not approve_alone(sv) and not settled_exactly(sv, text)]
 
 
 def adopt_page(top, branch, rel, key, repo, ref="HEAD", deadline=None):
@@ -17854,6 +17877,20 @@ def fold_saves(answers, taken, skipped, saves, top=None, rel=None, now=None, tex
     return out
 
 
+STAMP_RE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)", re.ASCII)
+
+
+def sent_stamp(sv):
+    """The page's own time of Save SV, which its receipt names and the sending browser compares, or "". Only a whole ISO
+    time counts: settle_save writes it into the doc, and a viewer's event could carry a line of its own there."""
+    v = sv["data"].get("savedAt") if isinstance(sv.get("data"), dict) else None
+    v = v.strip() if isinstance(v, str) else ""
+    return v if STAMP_RE.fullmatch(v) else ""
+
+
+NOTHING_NEW = "nothing new (the doc had it, or settled it)"   # the receipt's word where a settled Save may be among them
+
+
 def receipt_what(rep):
     """What a pull's merge put into the doc, in the page's words: `D1, D2, 1 note, the feedback, priority high`."""
     n = rep.get("notes") or 0
@@ -18040,6 +18077,7 @@ def fold_page_saves(top, rel, text, saves, applied=None, kept_out=None, ref="HEA
     history a Save's priority is judged by (saves_priority); where git does not answer that, the answers fold without it:
     both callers judge answers alone, and the pull that takes the Save in reads the priority itself."""
     import copy
+    saves, _ = partition_settled(saves, text, rel)
     try:
         now, _ = answers_of(text)
     except Stop:
@@ -18534,8 +18572,10 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
         pin = recover_save_progress(key, loc, pin)
     # what origin says of the doc, asked where a Save is an Approve and before the doc is read: an edit a session makes
     # while the fetches run is then read, never written over
+    text0 = p.read_text() if p else loc["text"]
     ground = unjudged = None
-    if any(map(is_approve, pin.get("saves") or [])):
+    if any(is_approve(sv) and not settled_exactly(sv, text0) and unclosed_settled_line(sv, text0) is None
+           for sv in pin.get("saves") or []):
         try:
             if separate_saves:
                 raise Stop("this road commits each Save's words apart, and takes no Approve")
@@ -18546,11 +18586,18 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
     base = loc["base"] if loc else git(top, "rev-parse", "HEAD").stdout.strip()
     text = p.read_text() if p else loc["text"]
     saves = team_seamed(pin.get("saves") or [], key, pin, top, p, text)   # one held raw (a let-go page's too): S6
-    if p and ground and ground["main"] is None and not ground["dropped"]:   # a stamp written here must be committed here
+    # an ambiguous legacy settlement line inside an unclosed code fence holds before folding; live ones leave before attribution, priority and merge
+    saves, settled = partition_settled(saves, text, rel)
+    for sv in settled:
+        print("  [save %s] → left out: the doc settles it" % sv.get("seq"))
+    if p and ground and ground["main"] is None and not ground["dropped"] and any(map(is_approve, saves)):
         road = serve_commit_road(p, text, unattended_ok=True)
         unjudged = None if road[0] else "nothing could be committed here: %s" % road[2]
-    if unjudged:
-        print("  an Approve waits in the pin, not judged: %s" % unjudged)
+    if unjudged and any(map(is_approve, saves)):
+        has_words = any(is_approve(sv) and not approve_alone(sv) for sv in saves)
+        print("  an Approve%s waits in the pin, not judged: %s%s" % (
+            " with words" if has_words else "", unjudged,
+            " — neither its words nor the approval were taken" if has_words else ""))
         out["approve_waits"] = unjudged
         saves = [sv for sv in saves if not is_approve(sv)]
     approves, verdicts = [sv for sv in saves if is_approve(sv)], []
@@ -18735,7 +18782,7 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
     # this pull does; one not pushed rides the session's next push, whose checkpoint deploys it (it shows only what
     # GitHub holds; a judged Approve alone redraws the page from the branch's text here, pushed or not: R6)
     deploy_now = bool(p and committed and committed[1] in ("pushed", "no origin"))
-    done = {(s.get("seq"), s.get("at")) for s in saves}
+    done = {(s.get("seq"), s.get("at")) for s in saves + settled}
     set_aside = [dict(sv, why=why) for sv, why in refused if not approve_alone(sv)]
     # what became of each of the page's Saves, for the lookout's outcome lines (page_saves_outcome): set aside or written,
     # each by its seq and its own time (a Save carried from a lost space, M19, or a room that restarted its seqs shares a
@@ -18744,7 +18791,8 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
     def save_at(sv):
         return epoch(str(sv.get("at") or ""))
     out.update(space=pin.get("space"),
-               refused=[{"seq": sv.get("seq"), "at": save_at(sv), "space": sv.get("space"), "why": why} for sv, why in refused],
+               refused=[{"seq": sv.get("seq"), "at": save_at(sv), "space": sv.get("space"), "why": why} for sv, why in refused]
+               + settled_words(settled),   # its box may be blank: never `taken`, which the board reads as answered
                taken=[{"seq": sv.get("seq"), "at": save_at(sv), "space": sv.get("space"), "kept": kept_by.get(id(sv)) or []}
                       for sv in saves if all(sv is not r for r, _ in refused)],
                on_origin=not committed or str(committed[1]) in ("pushed", "no origin"))
@@ -18762,6 +18810,11 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
     wrote = answers_of(new_text)[0]
     applied = {d: " ".join(wrote.get(d, "").split()) for d in answers["items"]}
     applied_at = take_in_times(applied, now, now_ts())
+    bare = [sv for sv in saves if not sent_stamp(sv)]
+    holds = out["committed"]   # the commit that holds what this pull took in: its own, else the tip that held it all already
+    if bare and not holds and new_text == text:
+        tip = git(top, "rev-parse", "HEAD" if p else loc["base"], check=False).stdout.strip()
+        holds = tip if git(top, "show", "%s:%s" % (tip, rel), check=False).stdout == text else None
     update_pin(key, lambda pin: dict(pin, saves=[s for s in pin.get("saves") or [] if (s.get("seq"), s.get("at")) not in done],
                                      applied=dict(pin.get("applied") or {}, **applied),
                                      applied_at=dict(pin.get("applied_at") or {}, **applied_at),
@@ -18769,19 +18822,30 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
                                      talking=sorted(set(pin.get("talking") or []) - ids),
                                      seen_replies=dict(pin.get("seen_replies") or {}, **seen),
                                      resolved_seen=sorted(set(pin.get("resolved_seen") or []) | {t["id"] for t in unread}),
-                                     refused_saves=((pin.get("refused_saves") or []) + set_aside)[-10:]))
-    if saves:  # the doc is written: the page hears it now, before any reply below can fail part-way (M4)
+                                     refused_saves=((pin.get("refused_saves") or []) + set_aside)[-10:],
+                                     # the unstamped ones it took in or refused, as many as a room keeps (bare_done)
+                                     bare_saves=((pin.get("bare_saves") or []) + [
+                                         dict({"seq": sv.get("seq"), "at": sv.get("at"), "space": sv.get("space") or pin.get("space")},
+                                              **({"refused": True} if any(sv is r for r, _ in refused) else {"commit": holds}))
+                                         for sv in bare])[-500:],
+                                     # which these were, for a lookout event still on its way (event_settled)
+                                     settled_saves=((pin.get("settled_saves") or []) + [
+                                         {"seq": sv.get("seq"), "at": sv.get("at"), "space": sv.get("space") or pin.get("space"),
+                                          "data": {"savedAt": sent_stamp(sv)}} for sv in settled])[-10:]))
+    if saves or settled:  # the doc is written: the page hears it now, before any reply below can fail part-way (M4)
         bad = {(sv.get("seq"), sv.get("at")) for sv, _ in refused}
-        stamp_of = lambda sv: str((sv.get("data") or {}).get("savedAt") or "") if isinstance(sv.get("data"), dict) else ""
         receipt = {"at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
-                   "saves": sorted(filter(None, (stamp_of(sv) for sv in saves if (sv.get("seq"), sv.get("at")) not in bad))),
+                   "saves": sorted(filter(None, (sent_stamp(sv) for sv in saves + settled if (sv.get("seq"), sv.get("at")) not in bad))),
                    "what": receipt_what(rep), "kept": kept, "priority": doc_priority(new_text.split("\n")),
-                   "refused": [{"saved": stamp_of(sv), "why": why[:200]} for sv, why in refused if not approve_alone(sv)]
-                   + [{"saved": stamp_of(sv), "why": why, "approve": True} for sv, v, why in verdicts
+                   "refused": [{"saved": sent_stamp(sv), "why": why[:200]} for sv, why in refused if not approve_alone(sv)]
+                   + [{"saved": sent_stamp(sv), "why": why, "approve": True} for sv, v, why in verdicts
                       if v not in ("approved", "already")]}
         if any(v in ("approved", "already") for _, v, _ in verdicts):
             receipt["approved"] = approval_of(new_text)
             receipt["what"] = "the approval of %s" % receipt["approved"] + (", " + receipt["what"] if out["words"] else "")
+        if settled:
+            n_s = "a Save" if len(settled) == 1 else "%d Saves" % len(settled)
+            receipt["what"] = NOTHING_NEW if new_text == text and not receipt.get("approved") else receipt["what"] + ", less %s the doc settles" % n_s
         update_pin(key, lambda pin: dict(pin, receipt=receipt))
         if held_only or away:   # no page to show it on (or one about to be deleted): the doc's next page carries it
             print("  receipt: kept on the pin; the doc's next page shows it")
@@ -18806,7 +18870,7 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
                 print("  receipt: the page redeployed with it")
             except Exception as e:  # Stop (the CLI, the network) — the pull has done its part
                 print("  receipt: not redeployed (%s); the next deploy carries it" % e)
-    if deploy_now and not saves and not away:   # comments alone, committed and pushed here: the page shows them now, as a Save's receipt does
+    if deploy_now and not saves and not settled and not away:   # comments alone, committed and pushed here: the page shows them now, as a Save's receipt does
         try:
             sheep(p, plain=True)
             print("  page: redeployed with the take-in")
@@ -19051,6 +19115,9 @@ def sheep_reply(memo, tid, text, take=False):
                    "the thread talking until then" % (root["id"], e, p or rel, root["id"]))
 
 
+WAIT_AWAY = 120   # seconds a wait bears a doc that does not read while a Save waits: a rebase, not a rename
+
+
 def sheep_wait(memo, quiet=WAIT_QUIET, idle=110 * 60, poll=WAIT_POLL):
     """Listen on the page until the owner answers there, then exit — the exit is what wakes the
     session, run as its background shell exactly as `memo serve` was (a detached one wakes nobody).
@@ -19060,13 +19127,41 @@ def sheep_wait(memo, quiet=WAIT_QUIET, idle=110 * 60, poll=WAIT_POLL):
     nothing in: the session answers it (`sheep reply`) or takes it in (`sheep pull --write`; part D
     of docs/sheep-listen-2026-10-24.md, where a question taken in as an answer was never answered).
     Comments open when it starts are not new. Exits 0 having woken or, after `idle` seconds, not; 1
-    when spacesheep kept failing or the pull of a Save refused (the Saves stay in the pin)."""
+    when spacesheep kept failing, the pull of a Save refused, or the doc stayed away while a Save it does not settle
+    waits (the Saves stay in the pin)."""
     import fcntl
     import time
     p, top, branch, rel, slug, key, _ = sheep_where(memo)
     team_fence(pins().get(key), top, rel, (pins().get(key) or {}).get("space"))
     hb = watch_reads(p)
-    if hb and (pins().get(key) or {}).get("saves"):
+    last = ""   # the doc as it last read: what it settled then holds nothing while it is away
+
+    def left():
+        return [sv for sv in pin_of(key).get("saves") or [] if not settled_exactly(sv, last)]
+
+    def unsettled():
+        """The pin's Saves the doc does not settle, or None while the doc does not read (a rebase has it away): one it
+        settles holds nothing to act on, and the next written pull acknowledges it."""
+        nonlocal last
+        try:
+            last = p.read_text()
+        except (OSError, UnicodeDecodeError):
+            return None if pin_of(key).get("saves") else []
+        return left()
+
+    def left_line(away):
+        """The line on what still waits in the pin, the doc AWAY or back; the exit code: 1 where a Save with words needs the
+        doc back first."""
+        held = left()
+        words = [sv for sv in held if not is_approve(sv)]
+        if held:
+            print("keel sheep wait: %s%s still waits in the pin — stopped; `%s sheep pull %s --write` takes it%s" % (
+                "%s does not read, and " % rel if away else "",
+                "a Save (%s)" % ", ".join(str(sv.get("seq")) for sv in words) if words else "an Approve", keel_cmd(), p,
+                " once the doc is back; if it was renamed, commit that, run `%s sheep <new path>`, then pull there with --write"
+                % keel_cmd() if away else " in"))
+        return 1 if away and words else 0
+    if hb and unsettled() != []:
         hb = None   # a Save already drained into the pin: the wait below takes it in at once, as it always has
     if hb:   # the host rule: a run another host has is that host's lookout's to hail, and this host's row is not
         here = lookout_host()[0]   # there, so a waiter here keeps listening (the S4 build review)
@@ -19109,13 +19204,19 @@ def sheep_wait(memo, quiet=WAIT_QUIET, idle=110 * 60, poll=WAIT_POLL):
         base = dict(woke.get("words") or {})
     if woke:
         update_pin(key, lambda pin: {kk: v for kk, v in pin.items() if kk != "woke"})
-    asked, waits = 0.0, None
+    asked, waits, gone = 0.0, None, None
 
     def due():
         """Whether the pin holds a Save to take in now. An Approve alone that origin cannot answer for yet is none: it is
         asked about again every APPROVE_ASK, and the wait listens on."""
-        nonlocal asked, waits
-        saves = pin_of(key).get("saves") or []
+        nonlocal asked, waits, gone
+        saves = unsettled()
+        if saves is None:   # nothing is pulled into a doc that does not read: asked again next round, for WAIT_AWAY
+            gone = gone or time.time()
+            return False
+        gone = None
+        if not any(map(is_approve, saves)):
+            waits = None   # none waits any more: settled, or taken by another pull
         if not saves or not all(map(is_approve, saves)):
             return bool(saves)
         if waits and time.time() < asked + APPROVE_ASK:
@@ -19137,6 +19238,9 @@ def sheep_wait(memo, quiet=WAIT_QUIET, idle=110 * 60, poll=WAIT_POLL):
         # pin_of parses sheep.json only when it changed (P13)
         if due():
             why = "a Save already drained from the page"
+            break
+        # renamed or deleted, not a rebase: the session must hear of a Save; an Approve alone waits to the idle limit
+        if gone and time.time() - gone >= WAIT_AWAY and not all(map(is_approve, left())):
             break
         try:
             mcp = mcp or Mcp(k)
@@ -19171,7 +19275,11 @@ def sheep_wait(memo, quiet=WAIT_QUIET, idle=110 * 60, poll=WAIT_POLL):
                       "%s sheep pull %s once it answers" % (fails, e, keel_cmd(), p))
                 return 1
             time.sleep(min(60, 5 * fails))
-    if not why and waits and pin_of(key).get("saves"):
+    if not why and gone and due():
+        why = "a Save already drained from the page"
+    if not why and gone and left():
+        return left_line(True)
+    if not why and waits and left():
         print("keel sheep wait: an Approve still waits in the pin after %d min, not judged: %s — stopped; `%s sheep pull %s "
               "--write` takes it once that is fixed" % (idle // 60, waits, keel_cmd(), p))
         return 0
@@ -19180,17 +19288,21 @@ def sheep_wait(memo, quiet=WAIT_QUIET, idle=110 * 60, poll=WAIT_POLL):
         return 0
     if why == "comments":
         ids = list(dict.fromkeys(t.partition("+")[0] for t in seen))
+        away = False
+        try:   # before `woke` is written: the next wait would else pass words nobody was shown
+            last = doc = p.read_text()
+        except (OSError, UnicodeDecodeError):
+            doc, away = "", True
         update_pin(key, lambda pin: dict(pin, woke={"ts": time.time(), "words": words}))
         pin = pins().get(key) or pin
         print("keel sheep wait: %d thread%s with new words — not taken in; answer or take in:"
               % (len(ids), "" if len(ids) == 1 else "s"))
         print(TALK_HEAD)
-        doc = p.read_text()
         for t in threads:
             if t["id"] in ids:
                 print("\n".join(thread_lines(t, pin, doc, talking=t["id"] in talking_ids(pin, threads=threads))))
         print("\n".join(talk_moves(p, ids)))
-        return 0
+        return left_line(away) if gone else 0
     print("keel sheep wait: %s — taking it in" % why, flush=True)
     took = {}
     try:
@@ -19938,18 +20050,135 @@ def room_saves(mcp, space):
 
 
 def save_stamp(sv):
-    """How a doc's `> **Settled.**` line names a Save: the page's own `savedAt`, the same on every
-    host, else its seq in the room."""
-    d = sv.get("data") if isinstance(sv.get("data"), dict) else {}
-    return str(d.get("savedAt") or "") or "seq %s" % sv.get("seq")
+    """How messages and settle's argument name a Save: the page's own `savedAt`, the same on every host,
+    else `seq <n>`, its number in the room, which no `> **Settled.**` line settles (settled_exactly)."""
+    return sent_stamp(sv) or "seq %s" % sv.get("seq")
+
+
+def unclosed_fence_start(lines):
+    """Index of the line opening an unclosed fenced block in LINES, or None when every fence closes."""
+    cm = _common()
+    opener, indent, start = None, 0, None
+    for i, l in enumerate(lines):
+        if opener is None:
+            opener = cm.fence_opener(l)
+            if opener is not None:
+                indent, start = cm.fence_indent(l), i
+        elif cm.fence_closes(l, opener, indent):
+            opener, start = None, None
+    return start
+
+
+def _strip_quote(line):
+    """Strip one leading `>` blockquote marker (and one optional space) from LINE, or None when LINE is not quoted."""
+    s = line.lstrip()
+    if not s.startswith(">"):
+        return None
+    s = s[1:]
+    return s[1:] if s.startswith(" ") else s
+
+
+def line_fenced(lines):
+    """For each line in LINES: whether it sits inside a fenced code block at top level or inside any (possibly nested)
+    `>` blockquote run, as CommonMark reads it. render_md differs where a quoted fence follows a list line with no blank
+    between: this says fenced there, so nothing is settled by it."""
+    mask = [False] * len(lines)
+    stack = [(list(range(len(lines))), lines)]
+    while stack:
+        idxs, chunk = stack.pop()
+        cf = fenced(chunk)
+        i, n = 0, len(chunk)
+        while i < n:
+            if cf[i]:
+                mask[idxs[i]] = True
+                i += 1
+                continue
+            if _strip_quote(chunk[i]) is None:
+                i += 1
+                continue
+            sub_i, sub_l = [], []
+            while i < n and not cf[i]:
+                stripped = _strip_quote(chunk[i])
+                if stripped is None:
+                    break
+                sub_i.append(idxs[i])
+                sub_l.append(stripped)
+                i += 1
+            stack.append((sub_i, sub_l))
+    return mask
+
+
+def settled_exactly(sv, text):
+    """Whether TEXT holds a live (unfenced) exact settlement line naming Save SV's own savedAt stamp.
+    A bare seq may be another room's, and a line inside any code fence — top-level or blockquoted, closed or
+    unclosed — is never live."""
+    at = sent_stamp(sv)
+    if not at:
+        return False
+    lines = lf(text).split("\n")
+    prefix = SETTLED_SAVE + at + ":"
+    return any(not f and l.startswith(prefix) for l, f in zip(lines, line_fenced(lines)))
+
+
+def unclosed_settled_line(sv, text):
+    """1-based line number of a `> **Settled.** Save <savedAt>:` line for SV inside an unclosed fence when TEXT holds
+    no live settlement for SV, else None: ambiguous until the fence is closed above the genuine record."""
+    at = sent_stamp(sv)
+    if not at or settled_exactly(sv, text):
+        return None
+    lines = lf(text).split("\n")
+    start = unclosed_fence_start(lines)
+    if start is None:
+        return None
+    prefix = SETTLED_SAVE + at + ":"
+    return next((i + 1 for i in range(start + 1, len(lines)) if lines[i].startswith(prefix)), None)
+
+
+def partition_settled(saves, text, rel):
+    """Split SAVES into (unsettled, settled) against TEXT; Stop before folding on an ambiguous legacy settlement inside
+    an unclosed code fence."""
+    for sv in saves or ():
+        at_line = unclosed_settled_line(sv, text)
+        if at_line is not None:
+            # the repair first: the lookout's cards and rows cut the message
+            raise Stop("close the code fence above line %d of %s, commit it and pull again: nothing folded, since the "
+                       "`> **Settled.**` line there for Save %s (%s) is inside an unclosed code fence"
+                       % (at_line, rel, sv.get("seq"), sent_stamp(sv)))
+    settled = [sv for sv in saves or () if settled_exactly(sv, text)]
+    return [sv for sv in saves or () if not settled_exactly(sv, text)], settled
+
+
+def settled_words(settled):
+    """SETTLED Saves as page_saves_outcome's refused rows: left out for good, so the board reads their items unanswered."""
+    return [{"seq": sv.get("seq"), "at": epoch(str(sv.get("at") or "")), "space": sv.get("space"),
+             "why": "the doc settles it"} for sv in settled]
+
+
+def event_settled(ev, saves, pin, text):
+    """The Saves the lookout's `save` event EV stands for, where TEXT settles every one, else []: of SAVES, the pin's
+    waiting ones, or of those a written pull left out since (PIN's `settled_saves`)."""
+    saves = list(saves or []) + list(pin.get("settled_saves") or [])
+    pairs = ev.get("save_ats") or [[s] for s in ev.get("seqs") or []]
+    mine = [[sv for sv in saves if p_[0] == sv.get("seq") and (len(p_) < 2 or p_[1] == epoch(str(sv.get("at") or "")))
+             and (len(p_) < 3 or p_[2] == (sv.get("space") or ev.get("space")))] for p_ in pairs]
+    # one that no list holds was taken in or refused by a pull: somebody is still to hear of it
+    return [m[0] for m in mine] if mine and all(m and all(settled_exactly(sv, text) for sv in m) for m in mine) else []
+
+
+def skip_settled(ev, settled, dry):
+    """The lookout's row for a `save` event the doc has settled since it was read, its outcome noted for the board."""
+    if not dry:
+        page_saves_outcome(ev, "", {"space": ev.get("space"), "taken": [], "refused": settled_words(settled)})
+    return {"action": "skipped", "why": "the doc settles it"}
 
 
 def save_owed(sv, text, top=None, rel=None):
     """Whether Save `sv` holds what the doc still owes it: save_lacks, less an answer git changed
     after the commit the page showed — git's is then the newer word, as fold_saves keeps it — and
     never one the doc settles (`keel settle <doc> save:<seq>`): a Save whose commit no host can read,
-    or one a pull refused, would else hold the gate for good (S2's finish review, finding 3)."""
-    if "**Settled.** Save %s:" % save_stamp(sv) in text or not save_lacks(sv, text):
+    or one a pull refused, would else hold the gate for good (S2's finish review, finding 3). One with no
+    `savedAt` cannot be settled: a pull alone clears it, taken in or set aside (routed_check)."""
+    if settled_exactly(sv, text) or not save_lacks(sv, text):
         return False
     d = sv.get("data") if isinstance(sv.get("data"), dict) else {}
     try:
@@ -20158,12 +20387,37 @@ def routed_judge(threads, key, space, repo, routing=(), log=True):
     return owed, judged
 
 
-def routed_check(key, text, space, pin=None, top=None, routing=(), log=True, new_work=False):
+def bare_done(key, top, ref):
+    """Which Saves with no `savedAt` are done with for KEY's doc at REF, as a function of (Save, its page's space): True,
+    or the branch whose pull took it in where that says nothing of REF, or None for one no pull took. None can be settled, so one a pull on this host refused is, whichever branch's pin says so: a seed's gate reads the page of
+    the doc's `Routed:` line, on no pin of its own. One a pull took in is where its words went: on the branch whose pin
+    took it, and on a REF that holds the take-in's commit. A squash landing drops that commit, so a seed off main waits."""
+    at = lambda sv, q: (sv.get("seq"), sv.get("at"), sv.get("space") or q.get("space"))
+    done, took = set(), {}
+    for k, q in pins().items():
+        done |= {at(sv, q) for sv in q.get("refused_saves") or [] if not sent_stamp(sv)}
+        for sv in q.get("bare_saves") or []:
+            if sv.get("refused") or k == key:
+                done.add(at(sv, q))
+            else:
+                took.setdefault(at(sv, q), {})[k] = sv.get("commit")
+
+    def state(sv, space):
+        one = at(sv, {"space": space})
+        if one in done or top and any(c and git(top, "merge-base", "--is-ancestor", c, ref, check=False).returncode == 0
+                                      for c in took.get(one, {}).values()):
+            return True
+        return next((key_parts(k)[1] for k in took.get(one, ())), None)
+    return state
+
+
+def routed_check(key, text, space, pin=None, top=None, routing=(), log=True, new_work=False, ref="HEAD"):
     """The gate on one doc: (refusal or None, notes). Exit 3's text names the threads and the Saves,
     and how each is cleared; it stays out of PICKUP_PASSING_RE, so the lookout cards it once. A page
     that does not read refuses with "run it again" (a pass through); a host with no key reads nothing
     and judges nothing, and says so (the design's first case) — bar `new_work` (a seed's gate): there it
-    refuses, as a host that cannot see the page cannot know what the start would miss (S3)."""
+    refuses, as a host that cannot see the page cannot know what the start would miss (S3). REF: where in TOP the
+    TEXT is from."""
     name, branch, rel = key_parts(key)
     k = sheep_key()
     if not k:
@@ -20199,14 +20453,21 @@ def routed_check(key, text, space, pin=None, top=None, routing=(), log=True, new
     pre = "save:%s:" % (space or "")[:8]
     through = max([int(str(x)[len(pre):]) for x in routing
                    if str(x).startswith(pre) and str(x)[len(pre):].isdigit()] or [0])
-    lacking = [sv for sv in saves if save_owed(sv, text, top, rel) and int(sv.get("seq") or 0) > through]
+    bare = bare_done(key, top, ref)
+    lacking = [sv for sv in saves if save_owed(sv, text, top, rel) and int(sv.get("seq") or 0) > through
+               and (sent_stamp(sv) or bare(sv, space) is not True)]
     notes = ["%s: %d thread%s read, %d judged here" % (rel, len(threads), "" if len(threads) == 1 else "s", judged)]
     if not (owed or lacking):
         return None, notes
     why = "unreflected on %s's page: %d thread%s, %d Save%s — `keel sheep pull %s --write`, or `keel settle %s <id|save:seq> --why \"…\"`" % (
         rel, len(owed), "" if len(owed) == 1 else "s", len(lacking), "" if len(lacking) == 1 else "s", rel, rel)
     why += "".join("; [%s] %s" % (t["id"], w) for t, w in owed[:5]) + ("; …" if len(owed) > 5 else "")
-    why += "".join("; [save:%s] %s" % (sv.get("seq"), save_stamp(sv)) for sv in lacking[:5]) + ("; …" if len(lacking) > 5 else "")
+
+    def bare_why(sv):
+        on = None if sent_stamp(sv) else bare(sv, space)
+        return "" if sent_stamp(sv) else " (no savedAt: only the pull clears it)" if not on else (
+            " (no savedAt: a pull on %s took it in, in no commit known to be in this text's history; no pull or settle here clears it)" % on)
+    why += "".join("; [save:%s] %s%s" % (sv.get("seq"), save_stamp(sv), bare_why(sv)) for sv in lacking[:5]) + ("; …" if len(lacking) > 5 else "")
     if log:
         routed_log({"event": "refused", "doc": key, "space": space, "threads": [t["id"] for t, _ in owed],
                     "saves": [sv.get("seq") for sv in lacking]})
@@ -20290,7 +20551,7 @@ def routed_line_cmd(top, ref, branch, brief, check=False, drop=False, routing=()
         else:
             if check:
                 why, more = routed_check(key, text, space, pin=pins().get(pkey) if pkey else None, top=top,
-                                         routing=routing, log=not dry, new_work=True)
+                                         routing=routing, log=not dry, new_work=True, ref=ref)
                 notes += more
                 if why:
                     refused.append(why)
@@ -20409,6 +20670,10 @@ def settle(memo, tid, why):
         at, quote = len(lines), "> **Settled.** %s" % why
         while at > 0 and not lines[at - 1].strip():
             at -= 1
+    of = STAMP_RE.match(quote[len(SETTLED_SAVE):]) if quote.startswith(SETTLED_SAVE) else None
+    if of and quote[len(SETTLED_SAVE) + of.end():].startswith(":"):   # settled_exactly would read a Save's own settlement
+        raise Stop("settle: a thread's reason that starts `Save %s:` would settle that Save too — reword it, or `keel settle "
+                   "<doc> save:%s --why …` for the Save; nothing posted" % (of[0], of[0]))
     lines[at:at] = ["", quote]
     new = post_mark(key, pin, t["id"], mark_body("settled", who=login_label(), date=date, why=why))
     p.write_text("\n".join(lines))
@@ -20420,33 +20685,81 @@ def settle(memo, tid, why):
 
 def settle_save(memo, which, why):
     """settle's road for a Save the gate holds (`save:<seq>`, or its savedAt): no thread to mark, so the
-    doc alone carries it — `> **Settled.** Save <stamp>: <why>` at its end, which save_owed reads on
-    every host. Only a Save the doc still owes: one it holds needs no settling."""
+    doc alone carries it — `> **Settled.** Save <stamp>: <why>` at its end, which settled_exactly reads on
+    every host. Only a Save the doc still owes or the pin still holds waiting: one already settled needs none."""
     p, top, branch, rel, slug, key, _ = sheep_where(memo)
     text = p.read_text()
     pin = doc_page(key, text, top=top, rel=rel)
-    if not pin or not pin.get("space"):
+    held_only = bool(pin and not pin.get("space") and pin.get("saves"))
+    if not pin or not (pin.get("space") or held_only):
         raise Stop("no page for %s on %s on this Mac, and no `Routed:` line in it" % (rel, branch))
-    k = sheep_key()
-    if not k:
-        raise Stop("no SPACESHEEP_KEY here (environment, the config dir's regatta/.env, or the CLI's login)")
+    k = None
+    if pin.get("space"):
+        k = sheep_key()
+        if not k:
+            raise Stop("no SPACESHEEP_KEY here (environment, the config dir's regatta/.env, or the CLI's login)")
     if git(p.parent, "status", "--porcelain", "--", p.name).stdout.strip():
         raise Stop("%s has uncommitted changes — commit them first; nothing written" % p.name)
-    sv = next((sv for sv in team_seamed(room_saves(Mcp(k), pin["space"]), key, pin, top, p)
-               if which in (str(sv.get("seq")), save_stamp(sv))), None)
-    if not sv:
-        raise Stop("no Save %s in %s's room" % (which, rel))
-    if not save_owed(sv, text, top, rel):
+    raw = list(pin.get("saves") or []) + (room_saves(Mcp(k), pin["space"]) if pin.get("space") else [])
+    at_of, cands, hits = lambda sv: (sv.get("seq"), sv.get("at")), [], []
+    for sv in team_seamed(raw, key, pin, top, p, text):   # the pin's copy and the room's are one; a stamp alone never says so
+        st = sent_stamp(sv)
+        one = next((c for c in cands if sent_stamp(c) == st and (at_of(c) == at_of(sv) or st and c.get("data") == sv.get("data"))), None)
+        if one is None:
+            cands.append(one := sv)
+        if which in (str(sv.get("seq")), save_stamp(sv)) and all(one is not h for h in hits):   # by a repeat's own number too
+            hits.append(one)
+    if not hits:
+        raise Stop("no Save %s in %s's %s" % (which, rel, "pin or room" if pin.get("space") else "pin"))
+    if len(hits) > 1:   # a restarted room counts from 1 again: one the doc settles already is not the one meant
+        hits = [sv for sv in hits if not settled_exactly(sv, text)] or hits[:1]
+    if len({save_stamp(sv) for sv in hits}) > 1:
+        stamps = [save_stamp(sv) for sv in hits]
+        raise Stop("Save %s matches %d Saves on %s (%s) — name it by timestamp: `keel settle %s save:<savedAt> --why …`"
+                   % (which, len(hits), rel, ", ".join(stamps), rel))
+    waits = {at_of(w) for w in waiting_saves(pin, text)}
+    owing = lambda w: save_owed(w, text, top, rel) or at_of(w) in waits
+    sv = next(filter(owing, hits), hits[0])
+    at_line = unclosed_settled_line(sv, text)
+    if at_line is not None:
+        raise Stop("%s:%d already has `> **Settled.** Save %s:` inside an unclosed code fence — "
+                   "close the fence above it and commit %s" % (rel, at_line, sent_stamp(sv), rel))
+    stamp = sent_stamp(sv)
+    if settled_exactly(sv, text) or not owing(sv):
         raise Stop("Save %s owes %s nothing — no settling needed" % (which, rel))
+    if not stamp:
+        raise Stop("Save %s has no savedAt timestamp, so it cannot be settled by exact stamp" % which)
+    pinned, seen = {at_of(w) for w in pin.get("saves") or []}, epoch(str(pin.get("events_at") or ""))
+    # not drained yet, too: past the cursor, or newer than all this pin has seen (a restarted room counts from 1 again)
+    pulls = lambda w: at_of(w) in pinned or int(w.get("seq") or 0) > int(pin.get("events_after") or 0) \
+        or seen is not None and (epoch(str(w.get("at") or "")) or 0) > seen
+    # an Approve alone is owed no word, and the line would drop it unjudged
+    twins = [w for w in cands if w is not sv and sent_stamp(w) == stamp and (owing(w) or at_of(w) in pinned or is_approve(w) and pulls(w))]
+    # a viewer's Save may copy the owner's time: the line names a time alone, so it settles every one. A pull takes in or
+    # refuses each first; with none left for it, the line is the one way out. Named by its time, SV is no less a guess
+    if twins and any(map(pulls, twins + ([sv] if which == stamp else []))):
+        raise Stop("Saves %s on %s carry one time, %s, so settling one would settle all — `keel sheep pull %s --write` first, "
+                   "then settle what is still owed; nothing written"
+                   % (", ".join(str(w.get("seq")) for w in [sv] + twins), rel, stamp, rel))
     lines = text.split("\n")
     at = len(lines)
     while at > 0 and not lines[at - 1].strip():
         at -= 1
-    lines[at:at] = ["", "> **Settled.** Save %s: %s" % (save_stamp(sv), why)]
+    lf_lines = lf(text).split("\n")
+    open_at = unclosed_fence_start(lf_lines[:at])
+    if open_at is not None:
+        trapped = next((i + 1 for i in range(open_at + 1, at) if lf_lines[i].startswith(SETTLED_SAVE)), None)
+        if trapped is not None:
+            raise Stop("%s:%d has a `> **Settled.** Save` line inside an unclosed code fence — "
+                       "close the fence above it and commit %s before settling another Save" % (rel, trapped, rel))
+    lines[at:at] = fence_closer(lines[:at]) + ["", "%s%s: %s" % (SETTLED_SAVE, stamp, why)]
     p.write_text("\n".join(lines))
-    routed_log({"event": "settled", "doc": key, "space": pin["space"], "save": sv.get("seq"),
+    routed_log({"event": "settled", "doc": key, "space": pin.get("space") or sv.get("space"), "save": sv.get("seq"),
                 "session": os.environ.get("CLAUDE_CODE_SESSION_ID") or None, "why": why})
-    print("settled Save %s on %s: %s — commit %s" % (save_stamp(sv), p.name, why, p.name))
+    # the board's note of the Save, if this host's watch made one: its box may be blank, so it reads unanswered again
+    page_saves_outcome({"doc": key, "space": pin.get("space")}, "", {"taken": [], "refused": settled_words([sv] + twins)})
+    print("settled Save %s%s on %s: %s — commit %s" % (
+        stamp, " (%s, of one time)" % ", ".join(map(str, sorted(int(w.get("seq") or 0) for w in [sv] + twins))) if twins else "", p.name, why, p.name))
     return 0
 
 
@@ -26188,6 +26501,13 @@ def lookout_gone(ev, kind, row, dry):
             pin_sv = event_pin(ev) or {}
             saves = team_seamed(pin_sv.get("saves") or [], ev["doc"], pin_sv, text=doc_text)   # one held raw: here (S6)
             kept = []
+            settled = event_settled(ev, saves, pin_sv, doc_text)
+            if settled:
+                return skip_settled(ev, settled, dry)
+            try:
+                saves, _ = partition_settled(saves, doc_text, ev["rel"])
+            except Stop as e:   # tried again: the repair is a commit that makes no new event
+                return lookout_card(ev, "%s; no seed started" % str(e)[:160], action=GATED)
             try:
                 merged, rep, viewers, refused = fold_page_saves(ref[0], ev["rel"], doc_text, saves, applied=pin_sv.get("applied"),
                                                                 kept_out=kept, ref=ref[1])
@@ -26349,6 +26669,7 @@ def pending_of(ev, row):
     """The fields an event is carried to the next pass with: a Save taken in keeps its plumb line,
     so a retried event does not read the emptied page as a Save still waiting (S11 item 2)."""
     out = {k: ev.get(k) for k in ("doc", "kind", "id", "key", "keys", "at", "items", "skip", "sessions", "saved_by", "branch", "rel", "threads", "talk", "space",
+                                  "seqs",   # with save_ats, the Saves it stands for: event_settled, page_saves_outcome
                                   "label", "why_tier", "act", "cls", "said", "how", "offers", "questions", "starting_at",
                                   "claim_run", "save_ats")}   # a stop carried by a gate keeps the run its claim names (the S4 fix)
     if row.get("plumb"):
@@ -27334,7 +27655,7 @@ def lookout_events(asks, prev, pinned, runs, mcp_box, dry, notes, only=None, mai
                 raised |= {(key, ev["id"]) for ev in mine}
                 passed_on[key] = "the Save is a `save` event's now, or the doc or a newer Save holds its words"
             for doc, on, text, saves in groups:
-                lacking = [sv for sv in saves if text and save_lacks(sv, text)]
+                lacking = [sv for sv in saves if text and not settled_exactly(sv, text) and save_lacks(sv, text)]
                 if not lacking:
                     continue
                 # every Save is taken in, whoever saved it; who did is recorded with it (the owner on S3's
@@ -27983,10 +28304,11 @@ def approve_split(key, pin, saves, top, branch, rel, read, text, carried):
             last[(r["doc"], r.get("id"))] = r
     settled = [r for r in last.values() if r.get("action") in SETTLED]
     held = text if read.get("why") else read.get("text") or ""
+    live = [sv for sv in saves if not settled_exactly(sv, held)]   # a settled one says nothing again, nor asks a priority
     mine, theirs, landed, restated = [], [], [], []
     for n, sv in enumerate(saves):
         mark, words = save_mark(sv, pin), not is_approve(sv)
-        again = [save_mark(x, pin) for x in saves[n + 1:] if _save_restated(sv, x)] if words else []
+        again = [save_mark(x, pin) for x in saves[n + 1:] if any(x is y for y in live) and _save_restated(sv, x)] if words else []
         if again:
             restated.append((mark, again[-1]))
             continue
@@ -27998,8 +28320,8 @@ def approve_split(key, pin, saves, top, branch, rel, read, text, carried):
         if read.get("open") and (words or not read.get("ended") and save_lacks(sv, text)):
             (landed if read.get("ended") and read["ground"]["main"] is not None else theirs).append(sv)
             continue
-        if words and (any(save_covered(r, mark) for r in settled) or not save_lacks(sv, held)
-                      and not _save_moves_priority(sv, saves, top, branch, rel, held, read.get("ended"))):
+        if words and (settled_exactly(sv, held) or any(save_covered(r, mark) for r in settled) or not save_lacks(sv, held)
+                      and not _save_moves_priority(sv, live, top, branch, rel, held, read.get("ended"))):
             continue
         mine.append({"doc": key, "kind": APPROVE_SAVE, "id": approve_save_id(mark[2], sv), "space": mark[2], "at": mark[1],
                      "save_ats": [list(mark)], "items": [], "skip": None, "sessions": [], "top": top,
@@ -28358,6 +28680,12 @@ def lookout_act(ev, here, runs, dry):
             row.update(target=target["session_id"], via=target["via"], state="gone", tokens=target["tokens"])
         else:
             row["wake"] = wake_why   # why today's seed and not the doc's own session: S10 reads it beside `woke` rows
+    if kind == "save" and how != "none" and ev["top"]:   # settled since the pass that read it: nothing to take in or hail for (lookout_gone asks too)
+        gd, tip = newer_tip(ev["top"], ev["branch"])
+        pin = event_pin(ev)
+        settled = event_settled(ev, pin.get("saves"), pin, git_bytes_text(gd, "show", "%s:%s" % (tip, ev["rel"])) or "")
+        if settled:
+            return dict(row, **skip_settled(ev, settled, dry))
     take, woke_gated = None, False
     # under the override the hail is read only and takes nothing: the run's host still takes the event and acts
     # (its take would read this host's `acted` and stand down; the fix round's narrow review, 2026-12-05)

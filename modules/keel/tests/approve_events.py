@@ -273,6 +273,34 @@ for name, how in (("landed", {"main": CLOSED}), ("dropped", {})):
     got = look()
     check((got, len(k.pins()[key]["saves"]), len(cards()[of_main(key)]), "receipt" in k.pins()[key], look(), ACTED, outcomes()),
           ([(AP, key, "refused")], 1, 1, False, [], [], ["held"]), "%s, words with no D-item open: left on the page, one card, no run" % name)
+SAID = "2026-12-24T10:07:00Z"
+for name, line, want in (("the doc settles", SAID, ([], {}, 1)), ("whose time no line names", "2026-12-24T10:08:00Z", ([(AP, "refused")], {1}, 1))):
+    key = scene(main=CLOSED + "\n> **Settled.** Save %s: a slip\n" % line)
+    save(key, feedback="one more thing", savedAt=SAID)
+    got, card = look(), cards().get(of_main(key))
+    check(([(e, a) for e, _, a in got], {len(card)} if card else {}, len(k.pins()[key]["saves"])), want,
+          "landed, no D-item open, a Save %s: %s" % (name, "one card" if want[0] else "no event and no card"))
+
+for name, how, want in (("open here", {"text": OPEN}, [("save", "card")]), ("landed, nothing open", {"main": CLOSED}, [(AP, "refused")])):
+    key = scene(**how)
+    line = "\n> **Settled.** Save %s: a slip\n" % SAID
+    ref = "main" if how.get("main") else k.key_parts(key)[1]
+    put(ref, k.key_parts(key)[2], (how.get("main") or OPEN) + line)
+    save(key, ago=90, feedback="one", **({"items": {"D1": "B"}} if ref != "main" else {}))
+    save(key, feedback="one and two", savedAt=SAID, **({"items": {"D1": "A"}} if ref != "main" else {}))
+    got = look()
+    check([(e, a) for e, _, a in got], want, "%s, the newer of two Saves settled: the older is still heard" % name)
+
+key = scene(OPEN + "\ncaf\udce9\n")   # Latin-1
+save(key, items={"D1": "B"})
+real, hailed = (k.resolve_session, k.hail_session, k.lookout_take), []
+k.resolve_session = lambda *a, **kw: ("idle", {"session_id": "s" * 8, "state": "idle"}, "x")
+k.lookout_take = lambda *a, **kw: (None, None)
+k.hail_session = lambda rec, about, kind, *a, **kw: hailed.append(kind) or {"verdict": "delivered"}
+got = look()
+k.resolve_session, k.hail_session, k.lookout_take = real
+check(([(e, a) for e, _, a in got], len(hailed)), ([("save", "hailed")], 1), "a doc no UTF-8 whose session is live: its Save is hailed, and the pass goes on")
+
 key = scene(main=CLOSED)
 ap(key, feedback="and a word")
 look()

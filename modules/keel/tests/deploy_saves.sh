@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Tests for keel's strict reads (keel-deploy-saves S12): a room, a pin map or a git that does not read whole moves no
-# cursor, writes no pin and draws no page. A scratch HOME, config, state and origin; spacesheep's CLI and its MCP server
-# are local stand-ins.
+# Tests for keel's strict reads and settlements (keel-deploy-saves S12–S13): a room, a pin map or a git that does not read
+# whole moves no cursor, writes no pin and draws no page, and settled Saves follow one exact rule. A scratch HOME, config,
+# state and origin; spacesheep's CLI and its MCP server are local stand-ins.
 #   bash modules/keel/tests/deploy_saves.sh [DeploySaves.test_<case>…]
 # Without a case named, each runs in a process and scratch dir of its own, four at once.
 set -u
