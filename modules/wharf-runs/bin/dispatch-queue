@@ -2629,7 +2629,8 @@ class Fleet:
                 finally:
                     _RETIRE_HBASE[0] = None
             except Unreachable as e:
-                last, whole = str(e), ""
+                last = self.offline = str(e)
+                whole = ""
                 break
             moves = []
             rblame = _round_blame_open(self, base, entries, ops)
@@ -2696,6 +2697,8 @@ class Fleet:
             # A cached register cannot prove this host was not retired since the last fetch,
             # even for an entry only its own outbox holds. Claims always need the home's CAS.
             raise Unreachable(last)
+        if not self.offline:
+            self.offline = last or "unwritten"
         view = self.with_outbox(self.read(self.cached(), cached=True))
         out = []
         for op in ops:
@@ -3030,7 +3033,23 @@ class Local:
 
     def _read(self):
         out = {}
-        for p in sorted(self.dir.glob("*.json")):
+        try:
+            st = os.lstat(self.dir)
+        except FileNotFoundError:
+            return out
+        except OSError as exc:
+            raise Torn("%s does not read (%s)" % (self.dir, exc))
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            raise Torn("%s is not a directory" % self.dir)
+        try:
+            with os.scandir(self.dir) as it:
+                entries = sorted((e for e in it if e.name.endswith(".json")), key=lambda e: e.name)
+        except FileNotFoundError:
+            return out
+        except OSError as exc:
+            raise Torn("%s does not read (%s)" % (self.dir, exc))
+        for entry in entries:
+            p = Path(entry.path)
             try:
                 e = json.loads(p.read_text())
                 assert isinstance(e, dict)
@@ -22528,7 +22547,7 @@ def _claim(ctx, out=None):
             drop_landing(qid)
             continue
         drop_landing(qid, claimed=True)
-        event("claimed", key=qid, host=h, label=label, priority=e.get("priority"), queued_at=e.get("queued_at"),
+        event("claimed", key=qid, host=h, label=label, claimed_at=t, priority=e.get("priority"), queued_at=e.get("queued_at"),
               event_at=ev, claim_s=t - ev, tier=rk[1])
         out.append((qid, label, log))
     if peer_bit or peer_rec or os.path.exists(cache() / PEER_HOLDS):
@@ -24477,7 +24496,7 @@ def cmd_enqueue(a, ctx):
         if dead:
             put["dead"] = {"job": cur.get("job") or "", "claimed_at": cur.get("claimed_at"), "state": cur.get("state")}
             r = store.do([put], "enqueue %s by %s, its claim here dead" % (k, h))[0]
-            event("claim-dead", key="%s:%s" % (store.name, k), host=h, job=cur.get("job"), result=r)
+            event("claim-dead", key="%s:%s" % (store.name, k), host=h, job=cur.get("job"), result=r, **({"offline": True} if store.offline else {}))
     if r.startswith("retired host"):
         raise Refused("dispatch-queue: %s — refused, never queued" % r, 2)
     if open_fleet(store) and not store.offline and r in ("queued", "replaced") and not e.get("host") \
@@ -25278,7 +25297,7 @@ def records(strict=False, since=None):
             out.append(dict(rec, _record_file=str(p)))
         except (OSError, ValueError) as x:
             if strict and not _older(p, since):
-                raise Torn("a run record could not be read") from x
+                raise Torn("run record %s could not be read" % p.name) from x
             continue
     return out
 
@@ -27057,6 +27076,91 @@ def sweep_stop_retired_runs(h):
             _stop_lost_record(rec, "host %s is retired" % h)
 
 
+def _scope_stores_unread(reg):
+    """True when any confidential scope declaring a queue_repo cloned on this host failed to resolve
+    its origin or could not stat its .git directory (scopes with no queue_repo or not cloned here are ok)."""
+    for sc_name, (sc_st, sc_why) in (scope_stores(reg) or {}).items():
+        if sc_st is not None or not sc_why:
+            continue
+        if sc_why.endswith("has no origin here"):
+            return True
+        if sc_why.endswith("is not cloned here"):
+            sc = common.confidential_scopes(reg=reg).get(sc_name)
+            qr = sc.get("queue_repo") if isinstance(sc, dict) else None
+            if isinstance(qr, str) and qr.strip():
+                try:
+                    os.stat(repo_path(qr) / ".git")
+                except (FileNotFoundError, NotADirectoryError):
+                    pass
+                except OSError:
+                    return True
+    return False
+
+
+def sweep_leftovers(ctx, sweep_stores, stores_unreadable, h):
+    """On a Linux node (or a fixture with RUN_LEFTOVERS_CGROUP), stop runaway processes left in an ended
+    dispatched run's systemd cgroup after proving the run ended and no live session or detached helper remains."""
+    rl_path = HERE.parent / "lib" / "run_leftovers.py"
+    if not rl_path.is_file():
+        return
+    rl = common.load_source("dq_run_leftovers", str(rl_path))
+    lc = getattr(ctx, "launchctl", None) if ctx is not None else None
+    if not rl.active_here(launchctl=lc):
+        return
+    fresh_entries = {}
+    if not stores_unreadable and rl._local_stores_unreadable(cache() / "queue-local", OLD_LAND):
+        stores_unreadable = True
+    if not stores_unreadable:
+        for s in sweep_stores or ():
+            if getattr(s, "offline", None):
+                stores_unreadable = True
+                break
+            was_off = getattr(s, "offline", None)
+            is_fleet = isinstance(s, Fleet)
+            had_down = is_fleet and s.url in _DOWN
+            prev_down = _DOWN.get(s.url) if had_down else None
+            try:
+                post_entries, post_off = s.view()
+                if is_fleet and not post_off and s.ob_ops():
+                    sha_s = s.cached()
+                    if not sha_s and open_fleet(s):
+                        raise Torn("never fetched here")
+                    post_entries = s.read(sha_s, cached=True)
+            except (Unreachable, Torn):
+                stores_unreadable = True
+                break
+            finally:
+                s.offline = was_off
+                if is_fleet:
+                    if had_down:
+                        _DOWN[s.url] = prev_down
+                    else:
+                        _DOWN.pop(s.url, None)
+            if post_off or post_entries is None:
+                stores_unreadable = True
+                break
+            for k_s, e_s in post_entries.items():
+                fresh_entries["%s:%s" % (s.name, k_s)] = e_s
+    prefixes = tuple(dict.fromkeys(
+        p.strip() for p in (
+            getattr(ctx, "prefix", "") if ctx is not None else "",
+            getattr(ctx, "prefix_previous", "") if ctx is not None else "",
+            *rl.default_prefixes(),
+            DEFAULT_PREFIX,
+        ) if p and p.strip()
+    ))
+    out = rl.sweep(
+        entries=fresh_entries,
+        stores_unreadable=stores_unreadable,
+        recs=lambda since: records(strict=True, since=since),   # a torn record of an older run holds nothing here
+        prefixes=prefixes,
+        host=h,
+        launchctl=lc,
+    )
+    for ln in out.get("lines") or ():
+        print(ln)
+
+
 def sweep_reconcile_lost_leases(s, entries, recs, h):
     """S5 (R10): stop any live ledger run on this host whose lease moved in store S."""
     prefix = s.name + ":"
@@ -27761,12 +27865,16 @@ def _sweep(a, ctx, vendor_rescued=(), land=None):
         else:
             del _DOWN[k]
     recs = records()
+    _, sweep_home_why = common.config_read("wharf-runs/queue-repo")
+    sweep_reg, sweep_reg_torn = common.read_registry()
+    sweep_stores = stores({} if sweep_reg_torn else (sweep_reg or {}))
+    sweep_stores_unread = bool(sweep_home_why) or sweep_reg_torn or _scope_stores_unread(sweep_reg or {})
     base_dead, base_spent = set(), [0.0]   # S11: one sweep's dead origins and proof time, across its stores
     land = {"cands": [], "wait": []} if land is None else land
     land_cands = land["cands"]   # park-prevention S5 (D4-C) & park-wakes-redo S16: due built work across all stores (_land_pass)
     land_wait = land["wait"]   # lander_waits(), read once a pass at its first due entry, across its stores
     pass_on = redrive_on()   # once a sweep: a flip between a card's mark and the card would lose it (S27)
-    for s in stores():
+    for s in sweep_stores:
         collected, early = False, None
         # on a full or nearly-full disk, reclaim stale temp packs and expired loose objects before fetch() can fail
         # ENOSPC (or hit the _DOWN mark retirement_view() just cached from ENOSPC) and wedge the sweep
@@ -27780,6 +27888,7 @@ def _sweep(a, ctx, vendor_rescued=(), land=None):
                 flush(s, replay=True, give_way=True)
             entries = s.entries()
         except (Unreachable, Torn) as x:
+            sweep_stores_unread = True
             print("queue unreachable (%s): %s" % (s.name, x))
             event("sweep-unreachable", store=s.name, why=str(x))
             if isinstance(s, Fleet) and not collected and _clone_ready(s) and _disk_low(s.clone):
@@ -27793,6 +27902,7 @@ def _sweep(a, ctx, vendor_rescued=(), land=None):
         ops, woken, wake_cards = [], {}, []   # S2: a wake's event and an unproved wake's card, each after its write
         room_cards = []   # a pinned landing's card for a host with no room, after its mark's own write
         no_commit_parks = {}   # no-commit-lands: a parked landing's record, its `launch` rewritten once the park lands
+        died_ops = {}   # dead local run records settled `died` by this sweep, each a `run-died` event once its op lands
         base_clean = base_wakes(entries, base_dead, base_spent)   # S11: oldest-asked first, within BASE_WAKE_BUDGET
         silent_by_host = {}
         t = now()
@@ -28087,8 +28197,10 @@ def _sweep(a, ctx, vendor_rescued=(), land=None):
                         free.update(dict.fromkeys(VENDOR_WAIT_FIELDS))   # its next claim's wait starts afresh
                         if vendor_gave_up:
                             free["vendor_snapshot_behind"] = True   # rescue confirmed nothing: its new files may be there alone
-                    ops.append(end_op(k, e, cond, outcome="died", why="its claude is gone with no end recorded", fields=free,
-                                      tip=ran_tip(e, rec.get("session")) if ledger(e) else None))
+                    died_op = end_op(k, e, cond, outcome="died", why="its claude is gone with no end recorded", fields=free,
+                                     tip=ran_tip(e, rec.get("session")) if ledger(e) else None)
+                    ops.append(died_op)
+                    died_ops[id(died_op)] = (rec, e.get("job"), qid)
                     if vendor_gave_up:
                         card("queue-gone", qid, e, vendor_wait_spent(e, vendor_gave_up))
                     elif not ledger(e) or e.get("kind") == FINISH:
@@ -28362,7 +28474,7 @@ def _sweep(a, ctx, vendor_rescued=(), land=None):
                 if o.get("op") == "expire-reservation" and r in ("queued", PARKED, "replaced") and not getattr(s, "offline", None):
                     pe = entries.get(o["key"]) or {}
                     event("reservation-expired", key="%s:%s" % (s.name, o["key"]), host=h,
-                          of=pe.get("claimed_by"), lease_n=pe.get("lease_n"), result=r)
+                          job=pe.get("job"), of=pe.get("claimed_by"), lease_n=pe.get("lease_n"), result=r)
                     print("expired reservation %s:%s (%s)" % (s.name, o["key"], r))
                 if not getattr(s, "offline", None) and ((o.get("op") in ("settle", "expire-reservation", "finish-result") and r == PARKED and o.get("outcome") != "ended")
                                                         or (o.get("op") in ("unland", "branch-gone", "prove") and r == PARKED)
@@ -28390,6 +28502,9 @@ def _sweep(a, ctx, vendor_rescued=(), land=None):
                     event("stranded-cleared", key=o["qid"], host=h)
                 if id(o) in no_commit_parks and r == PARKED and not getattr(s, "offline", None):
                     no_commit_park_launch(no_commit_parks[id(o)])
+                if id(o) in died_ops and settled(r) and not getattr(s, "offline", None):
+                    drec, djob, dqid = died_ops[id(o)]
+                    event("run-died", key=dqid, host=h, job=djob, session=drec.get("session"), result=r, outcome="died", by=op_actor(o))
                 if o.get("held_released") and r == "set" and not getattr(s, "offline", None):   # S12: once it landed
                     event("held-released", key="%s:%s" % (s.name, o["key"]), host=h)
                 if o.get("handback_woke") and r in ("queued", DONE) and not getattr(s, "offline", None):
@@ -28438,7 +28553,15 @@ def _sweep(a, ctx, vendor_rescued=(), land=None):
             # collection's, skips it, never the claim below (S2a review, item 7.3: Unreachable there, or from
             # the flush above, ended the sweep before it claimed anything)
             _sweep_collect(s)
+        if getattr(s, "offline", None):
+            sweep_stores_unread = True
     _land_pass(h, ctx, land)
+    # after the lander's steps: they still write to these stores, and the leftovers' proof is a view taken once every
+    # write of this pass is in (a store one of them left offline proves nothing). A pass a store's fault ends skips it.
+    try:
+        sweep_leftovers(ctx, sweep_stores, sweep_stores_unread, h)
+    except Exception as x:   # noqa: BLE001  # cq: broad-except leftover reaping never stops a sweep
+        event("run-leftovers-error", host=h, why="%s: %s" % (type(x).__name__, str(x)[:200]))
     try:
         if memory_alarm(h, now()):
             print("memory on %s refuses every start: said on the logbook" % h)
@@ -32609,7 +32732,8 @@ def fire_arm_redraw(a, s, k, lcond, h):
         raise Refused("queue %s: refused — %r is not the entry's drawn arm" % (a.qid, word))
     road = "owed" if getattr(a, "arm_road", "") == "owed" else "dead"
     r = s.do([arm_redraw_op(k, e, lcond, a.why, road, getattr(a, "brief_class", "") or "")], "arm re-draw %s" % k)[0]
-    event("arm-redraw", key=a.qid, host=h, word=word, road=road, why=a.why)
+    event("arm-redraw", key=a.qid, host=h, job=a.label, result=r, word=word, road=road, why=a.why,
+          **({"offline": True} if s.offline else {}))
     return r
 
 
@@ -32623,7 +32747,8 @@ def fire_vendor_ask(a: "object", s: "object", k: str, lcond: dict, h: str) -> st
     r = s.do([op], "vendor pre-flight ask park %s" % k)[0]
     if op["op"] == "settle" and r == PARKED and not s.offline:
         park_card(s, k, e, h, op["park"]["why"], op["at"], code="ask")
-    event("vendor-ask-park", key=a.qid, host=h, why=a.why, result=r)
+    event("vendor-ask-park", key=a.qid, host=h, job=a.label, why=a.why, result=r,
+          **({"offline": True} if s.offline else {}))
     return r
 
 
@@ -32859,18 +32984,22 @@ def end_claim(a, s, k, cond, h):
             r = "removed"
     r = "removed" if r == "set" else r
     if r == "removed" and a.verb == "landed":
-        event("finished", key=a.qid, host=h, outcome=outcome, why=a.why, result=r, by=op_actor(op), **tip_said(op))
+        event("finished", key=a.qid, host=h, job=getattr(a, "label", None) or e.get("job"), outcome=outcome, why=a.why, result=r, by=op_actor(op), **({"offline": True} if s.offline else {}), **tip_said(op))
     elif r == "removed" and (a.why or "").startswith("FAILED: --if-room:"):
         # --if-room's own outcome (no week room, no run), carried by the entry as the one-shot carried it:
         # a skip, never a failure — a queue-failed card nothing reads would stand for it (S3's landing
         # review, item 7; S4). queue.jsonl keeps the line
-        event("if-room-skip", key=a.qid, host=h, why=a.why)
-    elif r == "removed" and op["op"] == "settle" and (was_parked or (parked and e.get("kind") != FINISH)):
-        park_card(s, k, e, h, a.why or "the run failed before it started", now())   # S3: parked, not off the queue
-    elif r == "removed" and (op["op"] != "settle" or parked):
-        # A stale job's word moves nothing, and its card would name the newer claim and, by its mark,
-        # hide that claim's own (the second review's item 16).
-        card("queue-failed", a.qid, e, a.why or "the run failed before it started")
+        event("if-room-skip", key=a.qid, host=h, job=getattr(a, "label", None) or e.get("job"), result=r, why=a.why, **({"offline": True} if s.offline else {}))
+    else:
+        if r == "removed" and op["op"] == "settle" and (was_parked or (parked and e.get("kind") != FINISH)):
+            park_card(s, k, e, h, a.why or "the run failed before it started", now())   # S3: parked, not off the queue
+        elif r == "removed" and (op["op"] != "settle" or parked):
+            # A stale job's word moves nothing, and its card would name the newer claim and, by its mark,
+            # hide that claim's own (the second review's item 16).
+            card("queue-failed", a.qid, e, a.why or "the run failed before it started")
+        if a.verb != "landed":
+            event("failed", key=a.qid, host=h, job=getattr(a, "label", None) or e.get("job"), result=r,
+                  cls=op.get("cls"), code=op.get("code"), why=a.why, **({"offline": True} if s.offline else {}))
     return r
 
 
@@ -33191,7 +33320,8 @@ def cmd_fire(a, ctx):
     elif a.verb == "vendor-fallback":
         e = s.view()[0].get(k) or {}
         r = s.do([vendor_fallback_op(k, e, lcond, a.why)], "vendor pre-flight fallback %s" % k)[0]
-        event("vendor-fallback", key=a.qid, host=h, why=a.why)
+        event("vendor-fallback", key=a.qid, host=h, job=a.label, result=r, why=a.why,
+              **({"offline": True} if s.offline else {}))
     elif a.verb == "refused":
         contended_word(a)
         capped = host_fail_capped(s, a.qid, k, h) if a.host_failure else None
@@ -33216,6 +33346,8 @@ def cmd_fire(a, ctx):
                     park_card(s, k, e, h, why, now(), code=op.get("code"))   # S3: parked, not off the queue
                 elif op["op"] != "settle" or parked:
                     card("queue-host-failed", a.qid, e, why)
+                event("refused", key=a.qid, host=h, job=a.label, result=r, why=a.why, host_failure=True, capped=True,
+                      **({"offline": True} if s.offline else {}))
                 said = "parked" if op["op"] == "settle" and parked and e.get("kind") != FINISH else r   # a park, said so
                 print("queue %s: %s at the host-failure cap%s" % (a.qid, said, " (outbox)" if s.offline else ""))
                 return 3
@@ -33231,7 +33363,7 @@ def cmd_fire(a, ctx):
                     park_card(s, k, e, h, why_text, op["at"], code=op.get("code"), then=refused_card_then(op, r))
             else:
                 r = s.do([_refuse_op(a, k, h, cond)], "refused %s on %s" % (k, h))[0]
-        event("refused", key=a.qid, host=h, why=a.why, host_failure=bool(a.host_failure) or None)
+        event("refused", key=a.qid, host=h, job=a.label, result=r, why=a.why, host_failure=bool(a.host_failure) or None, **({"offline": True} if s.offline else {}))
     else:
         r = end_claim(a, s, k, cond, h)
     if a.verb != "waiting" and settled(r) and not s.offline:   # a settle's word too (S3): replaced, parked, done
@@ -33290,8 +33422,8 @@ def _branch_word_ended(s, k, e, off, rec, a, repo, h, vendor_next):
     apply_lease_identity(a, e, record_tip(op, rec), qid="%s:%s" % (s.name, k))
     result = s.do([op], "vendor ended %s on %s" % (k, h))[0]
     if settled(result):   # as a Claude build's end is said (cmd_branch_word); its receipt takes these words (attempts.py)
-        event("ended", key="%s:%s" % (s.name, k), host=h, session=a.session, result=result, vendor=True,
-              outcome=op.get("outcome"), cls=op.get("cls"), code=op.get("code"), by=op_actor(op), **tip_said(op))
+        event("ended", key="%s:%s" % (s.name, k), host=h, job=e.get("job"), session=a.session, result=result, vendor=True,
+              outcome=op.get("outcome"), cls=op.get("cls"), code=op.get("code"), by=op_actor(op), **({"offline": True} if s.offline else {}), **tip_said(op))
     if op["op"] == "settle" and result == PARKED and (op.get("outcome") not in ("built", "ended") or asked_built(op)) \
             and not s.offline and not sweep_waked(op):
         park_card(s, k, e, h, op.get("why") or op.get("code") or "its vendor build ended", op["at"], code=op.get("code"))
@@ -33430,8 +33562,8 @@ def cmd_branch_word(a, ctx):
                 op_rel = vendor_marked(relayed_end(k, e, {"session": a.session}, RELAYED, repo, h, qid_bw, tip=note_taint(e, rec).get("tip")), e, rec)
                 apply_lease_identity(a, e, op_rel, qid=qid_bw)
                 r = s.do([op_rel], "ended %s on %s" % (k, h))[0]
-                event("ended", key="%s:%s" % (s.name, k), host=h, session=a.session, result=r, closing=RELAYED, vendor=True,
-                      by=op_actor(op_rel), **tip_said(op_rel))
+                event("ended", key="%s:%s" % (s.name, k), host=h, job=e.get("job"), session=a.session, result=r, closing=RELAYED, vendor=True,
+                      by=op_actor(op_rel), **({"offline": True} if s.offline else {}), **tip_said(op_rel))
                 if r == "replaced" and not off and not s.offline:
                     vendor_next = "a person's waiting --replace took the branch's job"
                 elif settled(r) and not off and not s.offline:
@@ -33464,9 +33596,9 @@ def cmd_branch_word(a, ctx):
                     and not s.offline and not sweep_waked(op):
                 park_card(s, k, e, h, op.get("why") or _as_dict(op.get("park")).get("reason") or "its run ended", op["at"],
                           code=op.get("code"))
-            event("ended", key="%s:%s" % (s.name, k), host=h, session=a.session, result=r,
+            event("ended", key="%s:%s" % (s.name, k), host=h, job=e.get("job"), session=a.session, result=r,
                   closing=getattr(a, "closing", None) or None,
-                  outcome=op.get("outcome"), cls=op.get("cls"), code=op.get("code"), by=op_actor(op), **tip_said(op))
+                  outcome=op.get("outcome"), cls=op.get("cls"), code=op.get("code"), by=op_actor(op), **({"offline": True} if s.offline else {}), **tip_said(op))
             if op.get("op") == "settle" and (getattr(a, "finish_spec", None) or getattr(a, "outcome", None) == "built"
                                              or (op.get("outcome") in ("built", "ended") and isinstance(e.get("next"), dict))):
                 if s.offline or off:
@@ -35517,7 +35649,7 @@ def cmd_finished(a, ctx):
         park_card(s, k, cur_e, h, "its finish ended %s at %s" % (a.outcome, a.gate or "no gate"), _whole(op.get("at")) or now())   # R18 (S3)
     if job:   # the slot a yard's `started --keep-slot` kept; a session's own start spent its already
         unreserve(a.qid, label=job)
-    event("finished", key=a.qid, host=h, session=a.session, outcome=a.outcome, gate=a.gate or None, result=r, by=op_actor(op), **tip_said(op))
+    event("finished", key=a.qid, host=h, job=job, session=a.session, outcome=a.outcome, gate=a.gate or None, result=r, by=op_actor(op), **({"offline": True} if s.offline else {}), **tip_said(op))
     print("queue %s: %s" % (a.qid, r))
     return 0
 

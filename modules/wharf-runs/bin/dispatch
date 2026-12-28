@@ -7595,6 +7595,12 @@ cleanup() {
   elif [ "$qfreed" = 1 ] && [ -n "$qchain" ] && [ -z "$qsig$qnoclaim" ]; then
     echo "== no claim at this exit: an exit claim started this job (one claim per chain); the sweep claims for its slot" >> "$log"
   fi
+  # On a Linux node (or in a test with RUN_LEFTOVERS_CGROUP), stop runaway children left in this run's
+  # cgroup once the queue and run record confirm the run ended, leaving live sessions and detached helpers alone.
+  if [ "$dry" = 0 ] && [ -z "$qsig" ] && [ -n "${DISPATCH_LABEL:-}" ] && [ -z "$landq" ] \
+      && { [ -n "${RUN_LEFTOVERS_CGROUP:-}" ] || { [ "$(uname 2>/dev/null)" = Linux ] && [ "$(basename "${LC:-}" 2>/dev/null)" = systemd-launchctl ]; }; }; then
+    python3 "$here/lib/run_leftovers.py" clean "$DISPATCH_LABEL" --self-pid "$$" --host "$self_host" >> "$log" 2>&1 || true
+  fi
   # the signal trap goes before the bootout: bootout SIGTERMs this very script, and a trapped TERM would wait
   # for the foreground bootout to return (the finish review, a bash 3.2 probe: 0.1 s untrapped, the stand-in's
   # whole wait trapped)
@@ -8052,6 +8058,7 @@ chain_record() {
   crec+=(max_h="$max_h")   # the lifetime cap's hours, dispatch-rc's watcher's (run_max_s); `life` names a landing's
   [ -n "$life" ] && crec+=(life="$life")
   [ -n "$fromq" ] && crec+=(queue="$fromq" queue_job="${DISPATCH_LABEL:-}")
+  [ -z "$fromq$landq" ] && [ -n "${DISPATCH_LABEL:-}" ] && crec+=(label="$DISPATCH_LABEL")
   [ -z "${att:-}" ] || crec+=(attempt="$att" start_tip="${att_tip:-}")   # what its later receipts are written from
   [ -z "$land_att" ] || crec+=(attempt="$land_att")   # a landing's, its start commit in it already
   # the put (overhead-roi S1, R19): when the work was asked for, from the fired job's plist on both roads — the claimed

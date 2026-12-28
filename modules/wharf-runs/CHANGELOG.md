@@ -270,6 +270,17 @@
   slot, never its store's pass. The sweep's landings now run after every store's pass, still before its claim.
   Every bound on a lander's mark is judged half a sweep early (`pass_slack`), so a try is made again at the pass main made it;
   a vendor snapshot origin has whole holds no later build's approval; an odd process name ends no sweep (`ancestry`).
+- run-leftover-procs (2026-12-26): on Linux systemd nodes, ended dispatched runs now have their leftover cgroup
+  processes stopped (`lib/run_leftovers.py`, called from `dispatch`'s cleanup and `dispatch-queue`'s sweep) while
+  keeping `KillMode=process` on every unit. Stopping requires positive proof from the queue and run records that the
+  run ended, an inactive unit (or exiting `dispatch` caller), readable cgroup and `/proc` entries (failing closed on
+  pid 0, symlinks, or permission errors), and no live session (`claude`, `codex`, `agy`, `screen`, `tmux`) or purposefully
+  detached helper (`HELPER_NAMES`: `autofinish-run`'s waiter, the hooks' writers, a `keel serve` form, `ask`'s log child,
+  `account overdraw-log`, helm's board; git's own `--auto` upkeep) remaining in the cgroup. A run's exit waits up to 45 s for
+  such a helper to go where a leftover sits beside it, since the exit's own claim starts one (`hosts sample --put`); a record that
+  does not read holds back only runs it could be. Non-run groups and unreadable groups are left
+  alone and reported in one line; each stop logs the run, process count, and CPU time (`queue.jsonl`
+  `run-leftovers-stopped`). macOS has no cgroup proof and is unchanged (`tests/test_run_leftovers.sh`).
 - zero-limits-split S1 (2026-12-26): a run cap of 0 pauses a host. `wharf-runs/run-cap <host>:0` and `DISPATCH_MAX_RUNS=0`
   read as 0 (the file's 0 was refused and read as the default 3), and nothing starts or is claimed there: fleet and
   node-local entries, a pin, force (which took one slot over a cap of 0), a direct start and the builder lanes, which an

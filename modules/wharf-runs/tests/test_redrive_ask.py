@@ -995,7 +995,7 @@ class Overdue(QueuePass):
         self.put(self.job(1, park=ci_park), fp)
         ctx = SimpleNamespace(launchctl="/bin/false", cap=1, prefix="org.example", jobbin="/bin/false")
         sweep_a = SimpleNamespace(cap=1)
-        with patch.object(self.q, "stores", lambda: [self.store]), patch.object(self.q, "ci_wake", lambda e: None), \
+        with patch.object(self.q, "stores", lambda reg=None: [self.store]), patch.object(self.q, "ci_wake", lambda e: None), \
                 patch.object(self.q, "records", lambda: []), patch.object(self.q, "base_wakes", lambda *a, **kw: {}), \
                 patch.object(self.q, "shadow_sweep", lambda *a, **kw: None), patch.object(self.q, "reput_dead", lambda *a, **kw: []), \
                 patch.object(self.q, "claim", lambda *a, **kw: []), patch.object(self.q, "retired_hosts", lambda: set()), \
@@ -1087,7 +1087,7 @@ class Overdue(QueuePass):
     def sweeping(self, **kw):
         """_sweep on this one store, everything that is no park of it stood in."""
         ctx = SimpleNamespace(launchctl="/bin/false", cap=1, prefix="org.example", jobbin="/bin/false")
-        with patch.object(self.q, "stores", lambda: [self.store]), patch.object(self.q, "ci_wake", kw.get("ci_wake", lambda e: None)), \
+        with patch.object(self.q, "stores", lambda reg=None: [self.store]), patch.object(self.q, "ci_wake", kw.get("ci_wake", lambda e: None)), \
                 patch.object(self.q, "records", lambda: []), patch.object(self.q, "base_wakes", lambda *a, **k: {}), \
                 patch.object(self.q, "shadow_sweep", lambda *a, **k: None), patch.object(self.q, "reput_dead", lambda *a, **k: []), \
                 patch.object(self.q, "claim", lambda *a, **k: []), patch.object(self.q, "retired_hosts", lambda: set()), \
