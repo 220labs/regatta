@@ -14,7 +14,8 @@ machine the config no longer lists stays in `binding.away`, outside the view, an
 to it stays open until someone settles it. A machine listed again, under any name, finds its own entries.
 
 The saved state names its form: `where` at the top level, {name: where} as of that save. A state without it is by name.
-`bill` and `uncommitted` pass through as they are (S15 owns them), as does `guard_stops`, by `where` in both forms.
+`bill`, `uncommitted` and `guard_stops` pass through as they are. The bill is by `where` in the view too, since it holds
+machines that have no name now: burst_bill takes it from there, and load() refuses one still kept by name.
 
 A machine rebuilt at the same project, zone and instance cannot be told from the one before it. Before that path is used
 again a person settles what the old one left, with forget(), and its ssh pin is verified anew."""
@@ -23,6 +24,7 @@ import copy
 import types
 
 import burst as rule
+import burst_bill
 import burst_policy
 
 # Every field that holds a VM, in the state and in its `rule`. burst_guard_test.py fails on a field of theirs in neither
@@ -92,6 +94,8 @@ def load(saved, vms):
     last good config's. ValueError on a state that is by name, holds a VM by name, or on VMS that name a machine twice."""
     if not isinstance(saved, dict) or not isinstance(saved.get("where"), dict):
         raise ValueError("the state is not kept by where")
+    if saved.get("bill"):
+        burst_bill.check(saved["bill"])
     was = _places(saved["where"].items(), "the state's where")
     now = _places([(vm["name"], rule.where(vm)) for vm in vms], "the config")
     names = {w: n for n, w in now.items()}
@@ -127,9 +131,11 @@ def save(view, binding):
     return out
 
 
-def adopt(state, inventory):
+def adopt(state, inventory, earlier=None):
     """STATE, kept by name under no guard, as its first save by `where`: for the attended adoption alone. INVENTORY is
     {name: where} of the machines the person verified. A name's machine is the one the last tick billed (`bill.where`).
+    EARLIER is {name: where} of names this month's ledger rows hold and that tick did not: left out, such a machine listed
+    again would have its last run billed twice.
 
     ValueError where that history proves nothing: the state is guarded already, a binding is given twice, a billed machine
     is not in the inventory, a name is another machine's there, or a VM with no binding still has more than READINGS. A
@@ -142,10 +148,14 @@ def adopt(state, inventory):
     billed = bill.get("where") if isinstance(bill, dict) else None
     bound = _places((billed if isinstance(billed, dict) else {}).items(), "bill.where")
     known = _places(inventory.items(), "the inventory")
-    faults = ["%s was %s at the last tick, which the inventory does not list" % (n, w)
+    faults = ["the earlier %s: a name billed at the last tick, or no project/zone/instance" % n
+              for n, w in sorted((earlier or {}).items()) if n in bound or not burst_policy._where(w)]
+    faults += ["%s was %s at the last tick, which the inventory does not list" % (n, w)
               for n, w in sorted(bound.items()) if w not in known.values()]
     faults += ["%s was %s at the last tick and is %s in the inventory" % (n, w, known[n])
                for n, w in sorted(bound.items()) if w in known.values() and known.get(n, w) != w]
+    if earlier and not bill:
+        faults.append("no bill to keep the earlier names in: let one tick run, then adopt")
     clean = copy.deepcopy(state)
     for _, holder, key in _fields(clean):
         stray = [x for x in holder[key] if x not in bound]
@@ -155,13 +165,15 @@ def adopt(state, inventory):
             faults.append("%s holds %s, which no tick has billed" % (key, ", ".join(sorted(stray))))
     if faults:
         raise ValueError("; ".join(faults))
+    if bill:
+        clean["bill"] = burst_bill.by_where(bill, bound, earlier)
     return save(clean, Binding(bound, {}))
 
 
 def forget(saved, place):
     """SAVED, a state by `where`, without what it holds of the machine PLACE: for the attended settlement alone, once the
     machine is confirmed down for good. Its alarms go too, so one rebuilt there sends its own. Its spending is not here: the
-    track has a forget() of its own. ValueError on a state by name or a PLACE that is none."""
+    bill (burst_bill) and the track (burst_window) have a forget() of their own, both owed. ValueError on a state by name or a PLACE that is none."""
     if not isinstance(saved, dict) or not isinstance(saved.get("where"), dict) or not burst_policy._where(place):
         raise ValueError("forget() takes a state kept by where, and a project/zone/instance")
     out = copy.deepcopy(saved)

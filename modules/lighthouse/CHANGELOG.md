@@ -16,6 +16,11 @@
   rate limit can still show room when runs and jobs have spent their hourly allowance. Its role
   fixtures pin registry freshness so a containing scratch checkout cannot alter their role verdicts.
   The reading setup is factored out to keep the tick coordinator within the function-length limit.
+- `burst`'s spend guard can bill and track its VMs by machine (spend-guard-s2-redo S15), which no command does yet:
+  `lib/burst_bill.py` keeps the bill by `where`, so a rename or a swap moves no money and a machine that takes over a name
+  pays for itself alone. One that `burst.json` lets go of while it runs, stops or still owes is described and billed on
+  until it reads down. Each new ledger row says its machine and its name of now, and old rows are matched by the machine
+  their name was. A re-arm bills a machine that was down for proved runs only. Without a guard mark nothing changes.
 - The overlay's installer links the owner's account skills from the vault's `account-skills/`, one link a folder that
   holds a `SKILL.md`, once `account work-skills` says no employer login loads the shared folder; `--check` fails while such a
   link stands and one may. None on a yard node, whose logins share one folder, nor where the tenancy or the

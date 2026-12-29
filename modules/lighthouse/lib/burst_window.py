@@ -58,11 +58,11 @@ def _timed(r):
     return rule.number(r.get("from")) and rule.number(r.get("seconds")) and r["seconds"] > 0
 
 
-def _paid(rows):
+def _paid(rows, places=None):
     by = {}
-    for r in rows:
-        if _place(r) and _timed(r):
-            by.setdefault(r["where"], []).append((r["from"], r["from"] + r["seconds"]))
+    for r, w in zip(rows, places if places is not None else (_place(x) for x in rows)):
+        if w and _timed(r):
+            by.setdefault(w, []).append((r["from"], r["from"] + r["seconds"]))
     return {w: _join(spans) for w, spans in by.items()}
 
 
@@ -165,13 +165,13 @@ def _waiting(rows, pending):
     return rule.uncommitted(*([dict(r, vm=_place(r) or r.get("vm")) for r in some] for some in (pending, near)))
 
 
-def _account(alias, lo, hi, rows, paid, track, projects, skip):
+def _account(alias, lo, hi, rows, places, paid, track, projects, skip):
     why, usd, held, uncovered, settled = set(), [], [], [], [track["at"]]
-    for r in rows:
-        share = _share(r, lo, min(hi, skip.get(_place(r), hi)))
-        owner = projects.get(_place(r).split("/")[0]) if share and _place(r) else None
+    for r, w in zip(rows, places):
+        share = _share(r, lo, min(hi, skip.get(w, hi)))
+        owner = projects.get(w.split("/")[0]) if share and w else None
         if share and owner is None:   # refused, never dropped: it may be this account's
-            why.add(("row-unmapped", "a row of %s: no account has its project" % _place(r)) if _place(r) else
+            why.add(("row-unmapped", "a row of %s: no account has its project" % w) if w else
                     ("row-nameless", "a row of %s names no project/zone/instance" % r.get("vm")))
         elif share and owner == alias:
             usd.append(r["usd"] * share)
@@ -209,11 +209,12 @@ def window(track, rows, pending, projects, windows, now, skip=None):
     elif not why and not _extends(track["ledger"], rows):
         why.append(("ledger-short", "the ledger no longer begins with the %d rows it held" % track["ledger"]["rows"]))
     rows = [] if why else rows + _waiting(rows, pending)
-    paid, out = _paid(rows), {}
+    places = [_place(r) for r in rows]
+    paid, out = _paid(rows, places), {}
     for alias, (lo, hi) in windows.items():
         hi = now if hi is None else hi
         bad = not (rule.number(lo) and rule.number(hi) and lo <= hi <= now)
-        out[alias] = _account(alias, lo, hi, rows, paid, track, projects, skip) if not (why or bad) else {
+        out[alias] = _account(alias, lo, hi, rows, places, paid, track, projects, skip) if not (why or bad) else {
             "why": [("window-unread", "no credit reading to count from, or a time past now")] if bad else [],
             "usd": None, "uncovered": [], "uncovered_usd": None, "settled": None}
     return {"why": why, "accounts": out}

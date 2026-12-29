@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # lighthouse's bin/burst, lib/burst.py, lib/burst_nodes.py and lib/burst_live.py:
 #   - pure rule cases (burst_rule.py), and the spend guard's (burst_policy_test.py, burst_window_test.py, burst_limits_test.py)
-#   - the spend guard's state by machine (burst_guard_test.py), its budget notices (burst_notices_test.py) and its
-#     input snapshot (burst_decode_test.py)
+#   - the spend guard's state by machine (burst_guard_test.py), its bill (burst_bill_test.py), its budget
+#     notices (burst_notices_test.py) and its input snapshot (burst_decode_test.py)
 #   - CLI cases against a stub gcloud (describe/get-guest-attributes/start/stop only), saved readings, ledger/ceiling
 #   - rampctl5.sh-compatible fixture replays (`burst tick --dry-run --config <cfg> --fixture <dir>`), and the same
 #     worlds given to the stand-in's own script where the tree holds it (burst_parity.py)
@@ -50,6 +50,11 @@ echo "-- the spend guard's state by machine"
 python3 "$C/tests/burst_guard_test.py" > "$T/guard.out" 2>&1; rc=$?
 [ "$rc" = 0 ] || cat "$T/guard.out"
 check "$rc" 0 "burst_guard_test.py: all passed"
+
+echo "-- the spend guard's bill by machine"
+python3 "$C/tests/burst_bill_test.py" > "$T/bill.out" 2>&1; rc=$?
+[ "$rc" = 0 ] || cat "$T/bill.out"
+check "$rc" 0 "burst_bill_test.py: all passed"
 
 echo "-- the spend guard's budget notices"
 python3 "$C/tests/burst_notices_test.py" > "$T/notices.out" 2>&1; rc=$?
