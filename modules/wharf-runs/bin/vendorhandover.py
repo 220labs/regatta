@@ -865,6 +865,65 @@ def _origin_has_tip(wt, run, v, split=False):
         return False, "origin could not vouch for this build tip (%s)" % type(ex).__name__
 
 
+def pending_text(data: object) -> str:
+    """Every string in DATA on lines of its own, for the fence: JSON's escapes put a letter before a line's first word,
+    and a credential or a short scope name there is then not seen."""
+    if isinstance(data, dict):
+        return "\n".join(pending_text(x) for x in data.values())
+    if isinstance(data, list):
+        return "\n".join(pending_text(x) for x in data)
+    return data if isinstance(data, str) else ""
+
+
+def pending_step(data: object, branch: str, tip: str) -> dict:
+    """Validate the queue's continuation before using any of its text or paths."""
+    if (not isinstance(data, dict) or data.get("branch") != branch or data.get("tip") != tip
+            or not re.fullmatch(r"[0-9a-f]{40}", str(tip))):
+        raise ValueError("pending build does not match this branch and check")
+    topic = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", branch.rsplit("/", 1)[-1])
+    result = data.get("result")
+    if (not re.fullmatch(r"docs/handoff/\d{4}-\d{2}-\d{2}-%s\.md" % re.escape(topic), str(data.get("brief")))
+            or not re.fullmatch(r"[0-9a-f]{40}", str(data.get("blob")))
+            or not isinstance(data.get("work"), str) or not isinstance(data.get("intent"), str) or not data["intent"] or not isinstance(data.get("last_answer"), str)
+            or not data["last_answer"].strip() or not isinstance(result, dict) or result.get("outcome") != "done"
+            or not re.fullmatch(r"[0-9a-f]{40}", str(result.get("tip")))
+            or data.get("shape") not in ("free", "loop") or len(json.dumps(data).encode()) > MAX_BYTES):
+        raise ValueError("pending build lacks its brief or completed builder reply")
+    return data
+
+
+def pending_files(folder: str, branch: str, tip: str, wt: str) -> None:
+    """Read the claimed entry on stdin. Keep the reply off launchd's environment and command lines. With no FOLDER only the
+    preparation is recovered: a Claude run of the step reads its brief from the branch."""
+    for line in reversed(sys.stdin.read().splitlines()):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict) and entry.get("branch") == branch and entry.get("vendor_pending_tip") == tip:
+            step = pending_step(entry.get("vendor_pending_context"), branch, tip)
+            recovery = step.pop("recovery", None)
+            if recovery and not preparation_tool().adopt_intent(wt, pending_tip=tip, recovery=recovery):
+                raise ValueError("could not recover the pending preparation")
+            if not folder:
+                return
+            (Path(folder) / "brief.md").write_text(step["intent"])
+            record = dict(vendor_pending_context=step, vendor_pending_tip=tip, brief=step["brief"])
+            (Path(folder) / "record").write_text(json.dumps(record))
+            return
+    raise ValueError("no pending build in the current claim")
+
+
+def pending_reply_matches(run: dict) -> bool:
+    """A check-only resume must hand over the same step and the reply the queue carried."""
+    try:
+        step = pending_step(run.get("vendor_pending_context"), run["branch"], run["resumed_ci"])
+    except ValueError:
+        return False
+    return (run.get("brief_blob") == step["blob"] and run.get("vendor_pending_tip") == step["tip"]
+            and all(run.get(k) == step[k] for k in ("brief", "result", "last_answer")))
+
+
 def typed_done(run: object) -> bool:
     """True when RUN is a clean vendor build whose last turn recorded a typed `done` result."""
     if not isinstance(run, dict) or run.get("mode") != "vendor" or run.get("outcome") != "clean":
@@ -901,6 +960,8 @@ def prepare_handover(wt, run, check_origin=None, on_main=False, log=False):
     if mode not in ("default", "yolo", "dnd"):
         return None, None, "declined: the mode was %s at start; to land: run /finish on this branch" % (mode or "unreadable")
     text = run.get("last_answer") or ""
+    if run.get("resumed_ci") and not run.get("turns") and not pending_reply_matches(run):
+        return None, None, "no launch — the pending builder's hand-over evidence changed"
     end = v.common.ending(text)
     # The hand-over is judged from the run's state, not the words its last reply ended on (queue-robust, 2026-12-15):
     # a clean vendor run (outcome clean: its check and review loop passed), its review record clean on this tip

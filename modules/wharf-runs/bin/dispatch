@@ -1349,6 +1349,8 @@ coin_roads="${DISPATCH_COIN_ROADS:-}"; unset DISPATCH_COIN_ROADS   # the tests' 
 # handed on to the session or a --next
 vendor_retry_why="${DISPATCH_VENDOR_RETRY_WHY:-}"; vendor_retry_built="${DISPATCH_VENDOR_RETRY_BUILT:-}"
 vendor_limit_built="${DISPATCH_VENDOR_LIMIT_BUILT:-}"; vendor_pending_built="${DISPATCH_VENDOR_PENDING_BUILT:-}"
+vendor_pending_tip="${DISPATCH_VENDOR_PENDING_TIP:-}"; unset DISPATCH_VENDOR_PENDING_TIP
+vendor_pending_restore=""; pending_dir=""; pending_launch_brief=""
 vendor_wake="${DISPATCH_VENDOR_WAKE:-}"   # park-prevention S2: a proved `ci` wake's words, the run resumes its build
 unset DISPATCH_VENDOR_RETRY_WHY DISPATCH_VENDOR_RETRY_BUILT DISPATCH_VENDOR_LIMIT_BUILT DISPATCH_VENDOR_PENDING_BUILT DISPATCH_VENDOR_WAKE
 # park-prevention S3: a vendor hold's Claude remedy run (dispatch-queue's remedy_op turned the entry to it): its code, the
@@ -7742,8 +7744,11 @@ cleanup() {
   [ -n "$landq" ] && [ -z "$fromq" ] && clab="$qlabel"
   drop_lock 2>/dev/null
   [ -z "${runner_mine:-}" ] || rm -f "$runner_mine"   # run_rc's script, where a signal ended this before the run began
+  if [ -n "${pending_dir:-}" ]; then
+    rm -f "$pending_dir/brief.md" "$pending_dir/record"; rmdir "$pending_dir" 2>/dev/null || true
+  fi
   # before the queue's word below: a merge no run took is no commit for held_here to pin the requeued step by.
-  # base_unmerge is defined further down, where only a merge base_merge made sets bm_tip
+  # base_unmerge takes back only an unpublished base merge or this fire’s pending brief restore.
   [ -z "${bm_tip:-}" ] || base_unmerge
   # the plist before the queue's network call below: a shutdown's timeout cut short here would leave a
   # RunAtLoad job that fires again at the next login (the review's item 3)
@@ -8287,6 +8292,8 @@ chain_record() {
   [ -n "$vendor_retry_why" ] && [ "$vendor_retry_built" = 1 ] && crec+=(vendor_retry_built=1)
   [ "$vendor_limit_built" = 1 ] && crec+=(vendor_limit_built=1)   # a limit stop after its build: the run resumes
   [ "$vendor_pending_built" = 1 ] && crec+=(vendor_pending_built=1)   # a CI pending wait after its build: the run resumes
+  [ -z "${vendor_pending_tip:-}" ] || crec+=(pending_record="$pending_dir/record")
+  [ -z "${vendor_pending_restore:-}" ] || crec+=(vendor_pending_restore="$vendor_pending_restore")
   [ -n "$vendor_wake" ] && crec+=(vendor_wake="$vendor_wake")   # a proved wake after its build: the run resumes
   [ -n "$remedy_done" ] && crec+=(remedied_by="$remedy_done")   # park-prevention S3 (R11): the remedy before this arm's run
   crec+=(prio="$prio")   # the run's rank in the queue (dispatch --priority); S4's --next inherits it
@@ -8359,6 +8366,8 @@ import json, sys
 INTS = ("pid", "started", "ended", "window", "watcher", "screen_pid", "idle", "depth", "probe", "yolo", "handed", "fix_round", "no_push", "put_at", "queue_lease_n")
 st = dict(a.split("=", 1) for a in sys.argv[2:])
 st.update((k, int(v)) for k, v in list(st.items()) if k in INTS and v.isdecimal())
+if "pending_record" in st:
+    st.update(json.load(open(st.pop("pending_record"))))
 if "work" in st:
     try:
         st["work"] = json.loads(st["work"])
@@ -8586,9 +8595,10 @@ run_vendor() {
     # the verdict is run-vendor's last stderr line: a note a peer printed first (harness's public-repos warning)
     # is shown in the log, never made the FAILED line's head, which helm reads alone (FOR_GOOD_RE)
     local verr; verr=$(mktemp "${TMPDIR:-/tmp}/run-vendor.XXXXXX")
+    [ -z "${vendor_pending_tip:-}" ] || vflags+=(--record "$pending_dir/record")
     # the brief rides here too, read as the real call reads it, so the principal gate falls back rather than refuse late
     # a ship step's note too: what another clone's doc puts in the prompt is judged before any turn (ship_note_fence)
-    DISPATCH_SHIP_REF="${sm_left_ref:-}" DISPATCH_SHIP_DOC="${ship_at:-}" DISPATCH_SHIP_NOTE="${ship_vnote:-}" python3 "$here/bin/run-vendor" "$wt" --cli "$vendor_cli" --model "$model" --effort "$effort" --brief "${brief:-}" \
+    DISPATCH_SHIP_REF="${sm_left_ref:-}" DISPATCH_SHIP_DOC="${ship_at:-}" DISPATCH_SHIP_NOTE="${ship_vnote:-}" python3 "$here/bin/run-vendor" "$wt" --cli "$vendor_cli" --model "$model" --effort "$effort" --brief "${pending_launch_brief:-${brief:-}}" \
       --origin "${origin_marker:-${origin_held:-}}" --preflight ${vflags[@]+"${vflags[@]}"} 2>"$verr"; vrc=$?
     why=$(grep -v '^[[:space:]]*$' "$verr" | tail -1)
     [ "$(grep -c . "$verr")" -gt 1 ] && sed '$d' "$verr" | sed 's/^/== /'
@@ -8890,7 +8900,7 @@ run_vendor() {
   env -u DISPATCH_MODE -u REGATTA_QUEUE_ACTOR -u AUTOFINISH_SWEEP -u SESSIONPIPE_LAUNCHED_BY -u DISPATCH_QUEUE_JOB -u DISPATCH_QUEUE_LEASE -u DISPATCH_QUEUE_SPAWN -u DISPATCH_SHIP_REF "DISPATCH_LAUNCHED_BY=${launchby:-}" "${chain[@]}" ${menv[@]+"${menv[@]}"} \
     ${sm_left_ref:+"DISPATCH_SHIP_REF=$sm_left_ref"} DISPATCH_ANSWERS_APPLIED="${stored_applied:-}" \
   python3 "$here/bin/run-vendor" "$wt" --cli "$vendor_cli" --model "$model" --effort "$effort" \
-    --origin "${origin_marker:-${origin_held:-}}" --record "$state" --brief "$brief" --timeout "$max_s" \
+    --origin "${origin_marker:-${origin_held:-}}" --record "$state" --brief "${pending_launch_brief:-$brief}" --timeout "$max_s" \
     ${shape_word:+--shape "$shape_word"}; vrc=$?
   # run-vendor's own refusal before any turn, a race its pre-flight's probe missed (a launcher or owner that came
   # since, a registry torn since): the cap's waiting words, and the entry stays for its lease or a requeue
@@ -10161,6 +10171,7 @@ prompt_host() {
 after_merge() {
   local b v m judged=(${afters[@]+"${afters[@]}"})
   merge_run_left || return 1   # before every skip below
+  [ -z "${vendor_pending_tip:-}" ] || return 0   # a CI wait resumes on its checked commit: run-vendor merges if it must
   # the put refuses --after on forge none; a brief's After: line read at fire time is refused the same way
   if [ "${dforge:-}" = none ]; then
     set_fail_class job refused-for-good
@@ -10497,6 +10508,7 @@ screen_live() {
 base_merge() {
   local m out rc un why lm n pre w l="" inway=() errf own gd mb cur merging fz
   merge_run_left || return 1   # before the switch: off starts no run beside a live one either
+  [ -z "${vendor_pending_tip:-}" ] || return 0   # a CI wait resumes on its checked commit: run-vendor merges if it must
   # the switch from a fresh process (the comment above). Its stdout alone: the startup's own warnings (a run-cap line
   # that is no cap, an unreadable config file) come first on stderr, and only the switch's word is relayed
   errf=$(mktemp "${TMPDIR:-/tmp}/base-merge.XXXXXX") || errf=/dev/null
@@ -10608,11 +10620,38 @@ PY
   bm_pre="$pre"; bm_tip=$(git -C "$wt" rev-parse HEAD 2>/dev/null)
   echo "== base merge: merged origin/$m into $branch (main ahead by ${n:-?}; a merge, never a rebase)"
 }
+# the claimed entry's checked step into folder $1, its unpublished preparation into this worktree (no folder: that alone)
+pending_import() {
+  printf '%s' "${mine:-}" | python3 -I -B -c 'import sys
+sys.path[:0] = [sys.argv[1]]
+import vendorhandover
+vendorhandover.pending_files(*sys.argv[2:])' "$here/bin" "$1" "$branch" "$vendor_pending_tip" "$wt" \
+    || { host_fail "the checked step and its builder reply could not be read from the claim" pending-step; return 1; }
+}
+# an answer this fire committed ends the CI wait: the branch is past the checked tip, so the run takes the ordinary road and
+# every gate below reads the brief on HEAD, the one run-vendor builds from
+pending_moved() {
+  local now
+  [ -n "$vendor_pending_tip" ] || return 0
+  now=$(git -C "$wt" rev-parse HEAD 2>/dev/null) || { host_fail "could not read $branch after its answers" pending-step; exit 1; }
+  if [ "$now" = "$vendor_pending_tip" ] || [ "$now" = "$vendor_pending_restore" ]; then return 0; fi
+  echo "== the CI wait ends: $branch moved past its checked commit, so this run builds and checks again"
+  vendor_pending_tip=""; vendor_pending_restore=""; sm_left_ref=""; bm_tip=""; bm_pre=""
+  [ -n "$pending_launch_brief" ] || return 0
+  brief="$pending_launch_brief"; pending_launch_brief=""
+  wip_judged=0; wip_limit_gate "$brief"   # judged so far: the waiting step's brief alone
+}
 # the merge base_merge made, taken back where no session started on it (the comment above base_merge). Only while HEAD
 # is still that merge, and by `reset --keep`, which refuses rather than drop a local change
 base_unmerge() {
   [ -n "${bm_tip:-}" ] && [ -n "${bm_pre:-}" ] || return 0
   local t="$bm_tip"; bm_tip=""
+  if [ "$t" = "${vendor_pending_restore:-}" ]; then
+    # commit_restore uses update-index --cacheinfo. Refresh its stat data before reset --keep,
+    # and leave any work a different writer staged or edited alone.
+    git -C "$wt" update-index -q --refresh && git -C "$wt" diff --quiet HEAD -- \
+      && git -C "$wt" diff --cached --quiet HEAD -- || return 0
+  fi
   if [ "$(git -C "$wt" rev-parse -q --verify HEAD 2>/dev/null)" != "$t" ]; then
     echo "== base merge: kept, $branch moved past it"; return 0
   fi
@@ -10977,11 +11016,31 @@ print("qeid=%s qpin=%s qheld=%s" % (shlex.quote(i if len(i) <= 80 and re.fullmat
   # are run-vendor's to merge, on either road below
   merge_for=""
   if vendor_pending || { [ -n "$remedy_code" ] && [ -n "$fromq" ]; }; then merge_for=vendor; fi
+  # Leave a queued CI wait on its checked head. run-vendor verifies origin again under its lock
+  # and takes the ordinary start merge if the branch moved or the PR conflicts.
+  if [ "$vendor_pending_built" != 1 ] || [ "$vendor_pending_tip" != "$att_tip" ]; then
+    vendor_pending_tip=""
+  elif ! vendor_pending; then
+    # turned to a Claude run: where origin refused the build's intent, only the claim can give this host its brief back
+    [ -z "$vendor_pending_tip" ] || pending_import "" || exit 1
+    vendor_pending_tip=""
+  fi
+  if [ -n "$vendor_pending_tip" ]; then
+    merge_run_left || exit 1
+    sm=$(python3 "$here/bin/landed.py" main "$repo" 2>/dev/null) || sm=main
+    [ -n "$sm" ] || sm=main
+    git -C "$wt" fetch -q origin "+refs/heads/$sm:refs/remotes/origin/$sm" 2>&1 \
+      && sm_left_ref=$(git -C "$wt" rev-parse "refs/remotes/origin/$sm") \
+      || { host_fail "could not read current main for the pending step's holds" fetch; exit 1; }
+    # A newer brief on HEAD belongs to --next. Read this step's own intent for the fire gates.
+    pending_dir=$(mktemp -d "${TMPDIR:-/tmp}/pending-step.XXXXXX") || exit 1
+    pending_import "$pending_dir" || exit 1
+  fi
   # the WIP limit judges the brief before an --after merge: origin/main's files merged in here would read as the step's
   # own work since its brief, "already started" (the wip-limit build review, round 2)
   [ ${#afters[@]} -eq 0 ] || [ -z "$rel" ] || wip_limit_gate "$wt/$rel"
   # the owner's stored answers, before the merge of main: a brief a preparation took off is restored first (below)
-  [ -z "$rel" ] || [ ${#afters[@]} -eq 0 ] || stored_fire
+  [ -z "$rel" ] || [ ${#afters[@]} -eq 0 ] || { stored_fire; pending_moved; }
   mpre=$(git -C "$wt" rev-parse HEAD 2>/dev/null)
   [ ${#afters[@]} -eq 0 ] || after_merge "${merge_for:-}" || exit 1
   after_judged "$mpre"
@@ -10991,10 +11050,21 @@ print("qeid=%s qpin=%s qheld=%s" % (shlex.quote(i if len(i) <= 80 and re.fullmat
     # and stopped before its `end` (a limit, a crash, a restart, helm's stall road) gets the brief back from the
     # validated receipt in this worktree, committed here, before it is read. A host with no receipt adopts the one the
     # preparation published to origin's refs/build-intent/<branch> (D2-C); where that publication failed, the receipt
-    # is this host's alone until `end` writes the durable record, and the queue pins the step here (held_here)
+    # is this host's alone until `end` writes the durable record, unless the pending claim supplied its bundle above
     rout=$(python3 "$p_review" restore-brief "$wt" 2>&1); rrc=$?
     case "$rrc" in
       0) echo "== $rout"
+         # Only this fire's own local restore may be taken back for the check.
+         if [ -n "$vendor_pending_tip" ]; then
+           vendor_pending_restore=$(git -C "$wt" rev-parse HEAD) || exit 1
+           # base_took/base_back and base_unmerge also own this exact local commit until a run takes it.
+           bm_pre="$vendor_pending_tip"; bm_tip="$vendor_pending_restore"
+           # the pre-flight reads this record: without the restore it could not tell the step's own commit, nor judge its text
+           python3 -I -B -c 'import json, sys
+p, tip = sys.argv[1:]
+d = json.load(open(p)); d["vendor_pending_restore"] = tip
+json.dump(d, open(p, "w"))' "$pending_dir/record" "$vendor_pending_restore" || exit 1
+         fi
          rel=$(git -C "$wt" ls-tree -r --name-only HEAD -- docs/handoff | grep -E -- "$brief_re" | sort | tail -1);;
       3) ;;
       5) set_fail_class job refused-for-good
@@ -11008,6 +11078,9 @@ print("qeid=%s qpin=%s qheld=%s" % (shlex.quote(i if len(i) <= 80 and re.fullmat
   fi
   [ -n "$rel" ] || { set_fail_class job no-brief; echo "FAILED: refused for good, no docs/handoff/<YYYY-MM-DD>-$topic.md on $branch"; exit 1; }
   brief="$wt/$rel"
+  if [ -n "$vendor_pending_tip" ] && ! cmp -s "$brief" "$pending_dir/brief.md"; then
+    pending_launch_brief="$brief"; brief="$pending_dir/brief.md"
+  fi
   # no --after: current main all the same (fire-merge-main), stopped only by a conflict no merge run settled (R9). Once the brief is found, so restore-brief
   # judges its receipt on the tip it validated and a run with no brief makes no merge; before the brief's doc is read
   # (the Ship: step, keel held, the tier), so those read main's newer copy, as an --after step's do. The WIP gate
@@ -11016,6 +11089,7 @@ print("qeid=%s qpin=%s qheld=%s" % (shlex.quote(i if len(i) <= 80 and re.fullmat
   # road by fire-merge-main); its verdict is final for the run (wip_judged), so the later call returns at once
   [ ${#afters[@]} -gt 0 ] || wip_limit_gate "$brief"
   stored_fire   # where it did not run above
+  pending_moved
   [ ${#afters[@]} -gt 0 ] || mpre=$(git -C "$wt" rev-parse HEAD 2>/dev/null)
   [ ${#afters[@]} -gt 0 ] || base_merge "${merge_for:-}" || exit 1
   stored_merged "$mpre"

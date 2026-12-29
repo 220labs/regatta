@@ -2704,7 +2704,14 @@ class CI:
         pr_head = pr.get("headRefOid") if pr else None
         has_asked = self.asked_for(pr)
         self.had_round = self.labelled(pr, CI_ROUND)   # read here: hold() rewrites the labels before round_label()
-        if self.green(pr, names):
+        reuse = self.green(pr, names)
+        # same_head also read mergeability. A cached verdict can predate a conflict with main.
+        if ((reuse or self.existing_red) and self.builder and self.merge_main == "never"
+                and pr_head == self.local_head and self.pr_merge_state == "DIRTY"):
+            self.patient(self.git, "fetch", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main")
+            if self.git("merge-base", "origin/main", "HEAD") != self.git("rev-parse", "origin/main"):
+                return self.retake(pr, pr_head, names, dirty_why(pr["number"]))
+        if reuse:
             if has_asked:
                 self.claim_ask(pr_head, pr["number"])
             return self.complete(pr["number"], pr["headRefOid"], names, commands, reused=True)

@@ -121,6 +121,13 @@
   is not the login's own, or another host's `DISPATCH_HOST`, is refused (3); a thread's own folder, a socket bound by a relative name or through a link, a session record of
   another process table and a login folder no row names each keep a session. The run records are read before the queue,
   so a run put back between the two is no longer missed (#6874 [scratch-records-order]) (`tests/test_scratch_tidy.py`).
+- pending-keeps-ci-tip (2026-12-29, logbook #7742) — A vendor build waiting on CI leaves the checked commit on
+  the PR. Dispatch can recover the brief on another host and read CI before a builder turn or a merge of main.
+  The queue keeps the original task and builder reply across waits, including owner holds and follow-up briefs.
+  Dispatch checks current main for holds. An owner's answer applied at the start ends the wait, and the gates then
+  read the brief that run builds. A changed branch or a conflict takes the usual build path, and a CI run
+  that was cancelled whole or never started still gets a new head
+  (`tests/test_vendor.py`, `tests/test_check_ci.sh`).
 - A step's criteria leave out the receipt keel writes over a saved page note (keel-save-notes S1).
 
 - `autofinish-run` leaves the renewal command out of a refused pick's rows, so the next login's reset still stands in the

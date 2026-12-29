@@ -640,7 +640,7 @@ def intent_at(wt, branch, receipt, tip="HEAD"):
     return saved_intent(wt, receipt, branch=branch)
 
 
-def adopt_intent(wt, replace_stale=False):
+def adopt_intent(wt, replace_stale=False, pending_tip=None, recovery=None):
     """Another host's preparation, published on origin, as this worktree's receipt, so restore-brief restores its brief
     here (D2-C). The adopted receipt, or None when there is nothing to adopt: a brief on HEAD, this host's own receipt of
     the branch (it is the evidence), no published intent, or one for another history of the branch (its prepared tip not
@@ -648,16 +648,31 @@ def adopt_intent(wt, replace_stale=False):
     or its objects do not verify: nothing is written then."""
     wt = Path(wt).resolve()
     branch = git(wt, "branch", "--show-current")
-    if not intent_ref(branch) or _brief_on(wt, "HEAD", branch):
+    # A checked step can leave a follow-up brief on HEAD. Only its exact prepared commit can
+    # recover the previous step's receipt in that case, and the follow-up stays on the branch.
+    if not intent_ref(branch) or (not pending_tip and _brief_on(wt, "HEAD", branch)):
         return None
     gd = Path(git(wt, "rev-parse", "--absolute-git-dir")) / "claude"
     local = read_receipt(gd / "landing-ready.json")
-    if isinstance(local, dict) and local.get("branch") == branch and not (replace_stale and not _on_history(wt, local["tip"])):
+    if (pending_tip and isinstance(local, dict) and local.get("branch") == branch
+            and local.get("tip") == pending_tip == git(wt, "rev-parse", "HEAD")):
+        return local   # this host prepared that commit: its receipt names the raw backup, which a carried copy cannot
+    if not pending_tip and isinstance(local, dict) and local.get("branch") == branch and not (replace_stale and not _on_history(wt, local["tip"])):
         return None   # REPLACE_STALE: a receipt of an older history of the branch (an earlier loop's) gives way
-    commit, payload = fetch_intent(wt, branch)
+    if pending_tip and recovery:
+        # The branch push succeeded but origin refused the separate intent ref. Import the queue's
+        # bounded bundle with the same source checks, without claiming origin has the ref.
+        commit, payload = None, recovery
+        if (not isinstance(payload, dict) or not isinstance(payload.get("receipt"), dict)
+                or set(payload["receipt"]) != set(PUBLISHED_KEYS) or not payload.get("bundle")):
+            raise ValueError("invalid pending preparation")
+    else:
+        commit, payload = fetch_intent(wt, branch)
     if not payload:
         return None
     published = payload["receipt"]
+    if pending_tip and not (pending_tip == published.get("tip") == git(wt, "rev-parse", "HEAD")):
+        return None
     if published.get("branch") != branch or not re.fullmatch(r"[0-9a-f]{40}", str(published.get("tip") or "")):
         raise ValueError("origin's published intent is not this branch's")
     if git(wt, "cat-file", "-t", published["tip"], ok=(0, 1, 128)) != "commit" or not _on_history(wt, published["tip"]):
@@ -668,7 +683,8 @@ def adopt_intent(wt, replace_stale=False):
     receipt = dict(published, phase="published", backup=None, remote_before="",
                    brief=str(gd / "landing-brief.md"), intent_ref=commit, adopted=True)
     write_receipt(gd / "landing-ready.json", receipt)
-    git(wt, "update-ref", intent_ref(branch), commit)
+    if commit:
+        git(wt, "update-ref", intent_ref(branch), commit)
     return receipt
 
 

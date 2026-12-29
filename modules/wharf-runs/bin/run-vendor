@@ -72,6 +72,8 @@ class CheckPending(v.Held):
         self.code = code
 
 
+# check_ci's two ends that owe no verdict on this head, as its last summary line starts
+NO_VERDICT_COMING = ("PENDING CI \u2014 CI run cancelled whole", "PENDING CI \u2014 hosted CI did not start")
 CHECK_FAILURE_LIMIT = 12000
 CHECK_LOG_GAP = "…"
 
@@ -3650,12 +3652,29 @@ def one_line(text: object) -> str:
 PRINCIPAL_REFUSED = "principal tiers run Claude; no vendor build"
 
 
+def pending_input(a, wt: Path) -> dict:
+    """Read only this step's checked continuation, on the original commit or this fire's restore."""
+    run = record_on_disk(a.record) if getattr(a, "record", "") else {}
+    tip = run.get("vendor_pending_tip")
+    if not tip or v.git(wt, "rev-parse", "HEAD") not in (tip, run.get("vendor_pending_restore")):
+        return {}
+    try:
+        step = vendorhandover.pending_step(run.get("vendor_pending_context"), v.git(wt, "branch", "--show-current"), tip)
+        v.fence(wt, a.cli, a.origin, text=vendorhandover.pending_text(step), text_limit=vendorhandover.MAX_BYTES)
+        return step
+    except (ValueError, v.Refused) as ex:   # a registry that changed since: a wait at the checked tip, never a final refusal
+        raise ForNow(str(ex)) from ex
+
+
 def effective_brief(a, wt):
     """(path, text) of the brief this run builds, inside WT. A ship's Course step can raise the tier after its brief was
     seeded, so it is the same effective brief as dispatch's: fired retains an explicit principal floor and returns None
     for a missing or unreadable Course doc. At the ref dispatch read it at, where it passed one (DISPATCH_SHIP_REF: an
     --after conflict left to this run's merge)."""
     import shipqueue
+    step = pending_input(a, wt) if getattr(a, "preflight", False) else {}
+    if step:
+        return wt / step["brief"], step["intent"]
     brief = Path(a.brief).resolve()
     brief.relative_to(wt)
     text = shipqueue.fired(wt, brief, ref=os.environ.get("DISPATCH_SHIP_REF") or None)
@@ -3815,7 +3834,8 @@ def run(a):
                 and time.time() - owner.get("seen", 0) < v.common.OWNER_TTL):
             raise ForNow("another session holds this worktree")
         return 0
-    brief, brief_text = effective_brief(a, wt)
+    step = pending_input(a, wt)
+    brief, brief_text = (wt / step["brief"], step["intent"]) if step else effective_brief(a, wt)
     # review-vendors (the landing half of S4 and S6): a vendor landing review round, the brief's last `## Fix round`
     # holding `Review: landing <cli> <tip>` (build-review landing-review --write): no build turn, the loop alone.
     # Evaluated before `Review: finish only` so an earlier finish-only line on the branch never overrides a trailing
@@ -3823,7 +3843,7 @@ def run(a):
     import handover
     import shipqueue
     landing = handover.landing_review(brief_text)
-    work = handover.work_of(brief.read_text(encoding="utf-8"))   # each round says it: the builder may write the next step's brief
+    work = step["work"] if step else handover.work_of(brief.read_text(encoding="utf-8"))
     answers_note = os.environ.get("DISPATCH_ANSWERS_APPLIED", "").strip()
     go_on = ""   # what a taken Redesign? B tells the run, its reviews too where no builder turn reads the task
     if landing and a.cli != landing[0]:
@@ -3844,7 +3864,7 @@ def run(a):
     # the shape (buildend.py's header): the queue entry's, as dispatch hands it on, else the branch's hash against the
     # share here (a direct call). A brief's own `finish only` runs free outside the hash's population, and a landing
     # review round is the review loop itself, never free whatever the branch's hash
-    shape = getattr(a, "shape", None) or buildend.shape_of(branch)
+    shape = step.get("shape") or getattr(a, "shape", None) or buildend.shape_of(branch)
     population = "finish-only" if finish_only else "landing" if landing else "hash"
     free = bool(finish_only) or (shape == "free" and not landing)
     started_free = free
@@ -3921,7 +3941,7 @@ def run(a):
                      brief_class=state.get("brief_class") or v.buildercoin.rotates(brief_text) or "",
                      review_mode="finish_only" if finish_only else "landing" if landing else "build", docs_lane=None,
                      dispatch_mode=dispatch_mode,
-                     cap_park=None, split=None, land_split=None,
+                     cap_park=None, split=None, land_split=None, resumed_ci=None, pending_context=None,
                      shape=shape, population=population, road="free" if free else "loop", result=None, nudges=0,
                      model=a.model, effort=a.effort,
                      origin_slug=origin_slug,
@@ -5068,6 +5088,58 @@ def run(a):
                     and not v.git(wt, "status", "--porcelain", "--", doc))
 
         checks = []
+        check_head = None
+        resumed_check = None
+
+        def origin_holds(tip: str) -> "bool | None":
+            ref = "refs/heads/" + branch
+            try:
+                return v.git(wt, "ls-remote", "origin", ref, timeout=45).split() == [tip, ref]
+            except (v.Refused, OSError, subprocess.TimeoutExpired):
+                return None   # silence proves no movement and grants no permission to resume
+
+        def keep_step(tip: str) -> None:
+            """Only the validated turn's evidence travels with the job, never the conversation or a host path."""
+            prep = state.get("preparation") or {}
+            tool = vendorhandover.preparation_tool()
+            try:
+                context = dict(branch=branch, tip=tip, brief=brief.relative_to(wt).as_posix(),
+                               blob=env["DISPATCH_BRIEF"], intent=brief_text, work=work, shape=shape, prepared=prepared,
+                               result=state.get("result"), last_answer=state.get("last_answer"),
+                               next_blob=next_blob(), next=bool(a.next or step.get("next")))
+                if prep.get("intent") and not prep.get("intent_ref") and prep.get("tip") == tip:
+                    context["recovery"] = dict(receipt={k: prep.get(k) for k in tool.PUBLISHED_KEYS},
+                                               bundle=tool.intent_bundle(wt, prep))
+                vendorhandover.pending_step(context, branch, tip)
+                v.fence(wt, a.cli, a.origin, text=vendorhandover.pending_text(context), text_limit=vendorhandover.MAX_BYTES)
+            except (tool.Refused, v.Refused, OSError, ValueError) as err:
+                state["pending_evidence_error"] = str(err)[:300]
+                print("== vendor CI: the next run takes the usual road, this step was not carried: %s" % str(err)[:300], flush=True)
+                return
+            state["pending_context"] = context
+
+        def next_blob() -> str:
+            """A named rewrite is still the next step after a later fix replaces the builder's reply."""
+            named = brief.name in (state.get("last_answer") or "")
+            if (named or step.get("next_blob")) and brief.is_file():
+                blob = v.git(wt, "rev-parse", "HEAD:" + str(brief.relative_to(wt)))
+                if blob != env.get("DISPATCH_BRIEF") and (named or blob == step.get("next_blob")):
+                    return blob
+            return ""
+
+        def pending_head() -> "str | None":
+            """The check's own head (it can merge main), unless the worktree or origin moved."""
+            tip = check_head
+            with contextlib.suppress(OSError, ValueError, RecursionError):
+                meta = json.loads((checks[-1] / ".check-run.json").read_text())
+                if isinstance(meta, dict):
+                    if meta.get("road") != "ci":
+                        return None
+                    tip = meta.get("head", tip)
+            with contextlib.suppress(v.Refused, OSError, subprocess.TimeoutExpired):
+                if tip and tip == v.git(wt, "rev-parse", "HEAD") and origin_holds(tip) is not False:
+                    return tip
+            return None
 
         def summary():
             with contextlib.suppress(OSError):
@@ -5144,6 +5216,8 @@ def run(a):
             v.fence(wt, a.cli, a.origin, text)
             # a landing round's first fix turn opens the conversation: no build prompt ever gave it the card
             card = "" if state["conversation"] else buildend.card(tool, buildend.result_path(wt), a.timeout, free=False)
+            if state.get("resumed_ci") and not state["conversation"]:   # nor did a run resumed at its check, and its brief is off the branch
+                text = "The task this branch was built for, as its brief gave it:\n\n" + brief_text + "\n\n" + text
             build_turn((card + "\n" if card else "") +
                        "Fix only the confirmed WRONG S1/S2 findings below, and any failing check shown below; "
                        "commit the fixes (or leave them in the worktree if your sandbox refuses git writes, with the "
@@ -5618,8 +5692,7 @@ def run(a):
             message.write_text("%s\n\n%s\n\nCo-Authored-By: %s <%s>\n" % (subject, body, name, addr))
             args = ["prepare", str(wt), "--base", "origin/" + main, "--message-file", str(message)]
             # An explicitly rewritten next brief stays on the branch for --next.
-            if brief.exists() and not (brief.name in (state.get("last_answer") or "") and
-                    v.git(wt, "rev-parse", "HEAD:" + str(brief.relative_to(wt))) != env.get("DISPATCH_BRIEF")):
+            if brief.exists() and not next_blob():
                 args += ["--brief", str(brief)]
             else:
                 # no brief named: one at the receipt's path that differs from the intent is this road's rewritten next
@@ -5629,12 +5702,14 @@ def run(a):
             prepared = True
             save_state()
 
-        def check_once(merged=0):
+        def check_once(merged=0, resume=False):
+            nonlocal check_head
+            check_head = v.git(wt, "rev-parse", "HEAD")
             exe = os.environ.get("VENDOR_CHECK") or str(v.HERE / "check")
             checks.append(record.parent / ("%s.check-%d" % (record.stem, len(checks) + 1)))
             for attempt in (1, 2):
                 args = [exe, str(wt), "--builder", "--out", str(checks[-1])]
-                if prepared:
+                if prepared or resume:
                     args.append("--ci-no-merge")
                 try:
                     left = remaining()
@@ -5705,6 +5780,10 @@ def run(a):
             return rc in (0, 3)
 
         def check():
+            nonlocal resumed_check
+            if resumed_check is not None:
+                green, resumed_check = resumed_check, None
+                return green
             for attempt in (1, 2):
                 try:
                     return check_once()
@@ -5712,6 +5791,54 @@ def run(a):
                     if not prepared or attempt == 2:
                         raise v.Held("the prepared base kept moving; no builder repair requested: %s" % ex)
                     prepare()
+
+        def resume_ci(tip: str) -> "bool | None":
+            """Rejoin CI before the start merge. Dispatch needed the brief for its own gates. Only its
+            just-recorded, unpublished restore may come off, and a conflict needs it back for the builder."""
+            nonlocal prepared, base_tip
+            head = v.git(wt, "rev-parse", "HEAD")
+            if head not in (tip, state.get("vendor_pending_restore")) or v.git(wt, "status", "--porcelain"):
+                return None
+            same = origin_holds(tip)
+            if same is None:
+                wait = v.Refused("origin did not confirm the pending CI head")
+                wait.no_push = True
+                raise wait
+            if not same:
+                return None
+            _remedy_preflight(wt)
+            push_guard(wt, a.cli, a.origin)
+            if head != tip:
+                review = vendorhandover.review_tool()
+                paths = v.git(wt, "diff", "--no-renames", "--name-only", "-z", tip, head).strip("\0").split("\0")
+                restores = v.git(wt, "log", "-z", "--format=%B", tip + ".." + head).strip("\0").split("\0")
+                if (not all(p.startswith("docs/handoff/") for p in paths)
+                        or v.git(wt, "merge-base", tip, head) != tip
+                        or not all(review.RESTORED_RE.match(msg) and msg.rstrip().endswith("\nStood-By: dispatch fire")
+                                   for msg in restores)):
+                    return None
+                v.git(wt, "reset", "--keep", tip)
+                state["preparation"] = review.prepared_evidence(wt)
+            elif step.get("prepared"):
+                tool = vendorhandover.preparation_tool()
+                receipt = tool.read_receipt(gd / "landing-ready.json")
+                if not receipt or receipt.get("tip") != tip or receipt.get("branch") != branch:
+                    receipt = tool.adopt_intent(wt, pending_tip=tip)
+                if receipt and receipt.get("tip") == tip:
+                    state["preparation"] = receipt
+            prepared = bool(step.get("prepared") or state.get("preparation"))
+            state.update(last_answer=step["last_answer"], result=step["result"], brief=step["brief"],
+                         brief_blob=step["blob"], resumed_ci=tip)
+            base_tip = tip
+            save_state()
+            try:
+                return check_once(resume=True)
+            except MainMoved:
+                if head != tip:
+                    br_call("restore-brief", str(wt))
+                prepared = False
+                state["resumed_ci"] = None
+                return None
 
         def merge_main():
             """Merge the fetched origin main into the branch. A conflict confined to keel plan headers is settled by
@@ -5837,7 +5964,16 @@ def run(a):
             found = v.git(wt, "rev-parse", "HEAD^{tree}")
             if found not in builder_trees(state):
                 state["builder_trees"] = builder_trees(state) + [found]
-            if not restored:
+            yes = ("1", "True", "true")
+            pending_resume = str(state.get("vendor_pending_built") or "") in yes
+            pending_tip = str(state.get("vendor_pending_tip") or "")
+            if (step and pending_resume and re.fullmatch(r"[0-9a-f]{40}", pending_tip)
+                    and not restored and not standing and not answered and not answers_note):
+                env["DISPATCH_BRIEF"] = step["blob"]
+                if a.cli == "codex":   # its first turn may be the review, whose pre-flight judges an agy login's limits alone
+                    v.limits_gate(a.cli, wt, first_ask())
+                resumed_check = resume_ci(pending_tip)
+            if not restored and resumed_check is None:
                 try:
                     merge_main()
                 except v.HandoffNotReady as ex:
@@ -5860,13 +5996,19 @@ def run(a):
             # Launcher housekeeping is not a builder commit. A vendor that
             # fails before committing still gets its one vendor retry.
             base_tip = v.git(wt, "rev-parse", "HEAD")
-            first_brief = v.git(wt, "rev-parse", "HEAD:" + str(brief.relative_to(wt)))
+            first_brief = (step["blob"] if step else
+                           v.git(wt, "rev-parse", "HEAD:" + str(brief.relative_to(wt))))
             env["DISPATCH_BRIEF"] = first_brief
             name, addr = vendor_identity(a.cli)
             title = v.common.session_name(build_verb(v, brief), state["topic"])
             task = ("Fix only the findings in the brief's Build fix round section, following the owner's Cap park answer. "
                     + park_order + "\n\nRead the brief at %s." % brief.relative_to(wt) if park_order else
                     "Build the task in the brief at %s." % brief.relative_to(wt))
+            if step:   # a later step's brief may stand on the branch in this one's place, or at its very path
+                held = v.git(wt, "ls-tree", "HEAD", "--", str(brief.relative_to(wt))).split()
+                if held[2:3] != [step["blob"]]:
+                    task = ("Build the task below. Its brief is not on the branch any more: a brief under docs/handoff is a "
+                            "later step's, to leave as it is.\n\n%s\n\n" % brief_text)
             # the owner's answers dispatch applied to the branch before this run, in the words a Claude run gets
             task += (" " + answers_note).rstrip() + (" " + go_on).rstrip()
             prompt = ("%s\n\n"
@@ -5920,10 +6062,8 @@ def run(a):
             # step on a branch that holds an earlier step's build is no resume (the landing review's second round)
             # A run stopped on a usage limit or waiting on CI after its build turn committed resumes the same way
             # (vendor_limit_built, account-drain S5; vendor_pending_built, vendor-pending-retry), with no failure to fix
-            yes = ("1", "True", "true")
             retry_resume = bool(state.get("vendor_retry_why")) and str(state.get("vendor_retry_built") or "") in yes
             limit_resume = str(state.get("vendor_limit_built") or "") in yes
-            pending_resume = str(state.get("vendor_pending_built") or "") in yes
             # park-prevention S2: a `ci` park its sweep woke (CI answered on the held tip) resumes too: the build is on
             # the branch, and the loop goes on from its check, which now reads CI's verdict (green: its review; red: its
             # fix round)
@@ -5978,7 +6118,10 @@ def run(a):
                     stop = vendorreview.refuse(rcli, rwhy) if rwhy else None
                     if isinstance(stop, v.LimitStop):   # a spent limit, the owner's unknown or a host fault waits; a hold goes on
                         raise stop
-            if standing:
+            if resumed_check is not None:
+                refused = None
+                print("== vendor CI: resumed the check at %s without a build turn" % pending_tip[:12], flush=True)
+            elif standing:
                 refused = None
                 print("== vendor split: an earlier run's stands on the branch (%s); no build turn, it is taken up where it "
                       "stopped" % standing["hit"][:9], flush=True)
@@ -6000,7 +6143,7 @@ def run(a):
                       and buildend.brief_steps(brief_text, wt))
             # a claims-only launcher commit or a design's brief removal is no work of the build's (no_work, built_since)
             if (not landing and not standing and not stamps and not built_since(base_tip, v.git(wt, "rev-parse", "HEAD"))
-                    and not resuming and not restored):
+                    and not resuming and not restored and resumed_check is None):
                 # no-commit-lands (2026-12-21): a fresh turn (no retry or wake word from the queue, and no limit or
                 # pending word over a build; a limit or CI wait that built nothing sends no word) on a branch whose own
                 # commits built something (built_by_branch: never a seed's, nor what a seed carries of another branch, nor
@@ -6041,7 +6184,7 @@ def run(a):
                         outcome, why, exit_code = split_road(standing if standing.get("trailer") else None)
                         diverged = True
                         break
-                    if not finish_only and json.loads(br_call("lane", str(wt)))["build_loop"]:
+                    if resumed_check is None and not finish_only and json.loads(br_call("lane", str(wt)))["build_loop"]:
                         prepare()
                     reviewed_green = green = check()
                     docs_only = not json.loads(br_call("lane", str(wt)))["build_loop"]
@@ -6372,7 +6515,13 @@ def run(a):
                                      "vendor-held" if isinstance(ex, v.Held) else "vendor-failed")
             # CheckPending (vendor-pending-retry): `pending`, which the queue requeues as a timed wait (~30 min, twice)
             # before parking by its hold code (CI's wake only on the CI road, otherwise a person's)
+            # a run cancelled whole or never started owes no verdict on this tip (check_ci's settle): a new head asks again
+            keep_tip = (isinstance(ex, CheckPending) and ex.code == "ci" and not why.startswith(NO_VERDICT_COMING)
+                        and pending_head())
             if isinstance(ex, CheckPending):
+                state["checked_tip"] = keep_tip or None
+                if keep_tip:
+                    keep_step(keep_tip)
                 outcome = "pending"
                 state["failure_class"] = "wait"
                 state["failure_code"] = "vendor-ci-pending"
@@ -6420,7 +6569,8 @@ def run(a):
                     state["checkpoint_error"] = str(stop)[:500]
                 checkpoint_final = True
             with contextlib.suppress(v.Refused):
-                if (not before_turn and not free and (not docs_only or review_started or prepared)
+                # A CI wait leaves the loop open: end held would retire the shared intent and publish a new head.
+                if (not keep_tip and not before_turn and not free and (not docs_only or review_started or prepared)
                         and not tainted and not review_ended and not owner_stop
                         # over a written split trailer a held end is taken, and its fresh record would no longer mark that
                         # split as this worktree's to end (split_to_resume); over an open hit build-review refuses it
@@ -6429,8 +6579,13 @@ def run(a):
                     br_call("end", str(wt), "--outcome", "held", "--why",
                             {"failed": "failed: ", "limit": END_PREFIX.get(type(ex), "usage limit: "),
                              "pending": "pending CI: "}.get(outcome, "") + why, *landing_read(why))
+            # a wait before the resume took dispatch's own brief restore off: pushed, it would replace the head CI reads
+            unsent = False
+            if before_turn and not tainted and state.get("vendor_pending_restore"):
+                with contextlib.suppress(v.Refused, OSError, subprocess.SubprocessError):
+                    unsent = v.git(wt, "rev-parse", "HEAD") == state["vendor_pending_restore"]
             # a merge run that may still run (merge_run's no_push hold): its tree is no proven tip, so nothing is pushed
-            if not tainted and not owner_stop and not getattr(ex, "no_push", False):
+            if not keep_tip and not unsent and not tainted and not owner_stop and not getattr(ex, "no_push", False):
                 pushed = False
                 with contextlib.suppress(v.Refused, OSError):
                     drop_result()
@@ -6544,12 +6699,11 @@ def run(a):
         next_ready = False
         if outcome == "clean" and latest and not brief_restored:
             with contextlib.suppress(v.Refused):
-                next_ready = latest[-1].resolve() != brief or (
-                    v.git(wt, "rev-parse", "HEAD:" + str(latest[-1].relative_to(wt))) != env.get("DISPATCH_BRIEF")
-                    and latest[-1].name in (state.get("last_answer") or ""))
-        if split_landed and (a.next or next_ready):
+                next_ready = latest[-1].resolve() != brief or bool(next_blob())
+        schedule_next = a.next or step.get("next") or next_ready
+        if split_landed and schedule_next:
             print("== vendor end: the split lands first, so no next step was dispatched: start it after that landing")
-        if outcome == "clean" and (a.next or next_ready) and not split_landed:
+        if outcome == "clean" and schedule_next and not split_landed:
             # dispatch releases this session's owner itself. Marking a
             # handover first would mean a tab already took the next step.
             # The launcher lock goes first: the next step's own pre-flight probes it,

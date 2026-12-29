@@ -1132,7 +1132,8 @@ else:
         subprocess.run(['git','commit','-qm','fixture: the next step, in place'],cwd=wt,check=True)
     if os.environ.get('NEXT_BRIEF'):
         brief=wt/'docs/handoff/2099-01-01-build.md'
-        brief.write_text('The next step.\n')
+        brief.write_text('The next step.\n' + ('Review: finish only\n' if os.environ.get('NEXT_FINISH_ONLY') else '')
+                         + os.environ.get('NEXT_STEPS',''))
         subprocess.run(['git','add',str(brief)],cwd=wt,check=True)
         subprocess.run(['git','commit','-qm','fixture: next brief'],cwd=wt,check=True)
     hl=os.environ.get('HANDOVER_LINE')
@@ -5480,6 +5481,7 @@ class VendorEndTests(unittest.TestCase):
             path = root / ('vendor-%d.json' % i)
             path.write_text(json.dumps(self.record(repo=str(root), session=sid, outcome='pending',
                                                    end_reason=why, hold_code=code, built=built,
+                                                   checked_tip='a' * 40 if code == 'ci' else None,
                                                    ended=ended_at, snapshot=saved)))
             with patch.object(self.q, 'stores', return_value=[]), patch.object(self.q, '_HOST', None), \
                     patch.object(self.q, 'host_name', return_value='laptop'), \
@@ -5492,6 +5494,7 @@ class VendorEndTests(unittest.TestCase):
                 self.assertEqual(self.q.main(['ended', '--repo', str(root), '--branch', led['branch'],
                                               '--session', sid, '--vendor-record', str(path)]), 0)
             written = json.loads(path.read_text())
+            self.assertEqual(led.get('vendor_pending_tip'), written['checked_tip'])
             if i <= 2:
                 self.assertEqual((led['state'], led['not_before'], led['vendor_pending_retries'], led['vendor_pending_built']),
                                  ('queued', ended_at + 1800, i, True))
@@ -6236,7 +6239,8 @@ class VendorTests(EarlyRoadCases, unittest.TestCase):
                          'if [ -n "$CHECK_HEADS" ]; then printf "%s %s\\n" "$(git -C "$1" rev-parse HEAD)" '
                          '"$(git -C "$1" ls-remote origin "refs/heads/$(git -C "$1" symbolic-ref --short HEAD)" | cut -f1)" '
                          '>> "$CHECK_HEADS"; fi\n'
-                         'mkdir -p "$4"; printf \'{"road":"%s"}\\n\' "${CHECK_ROAD:-ci}" > "$4/.check-run.json"\n'
+                         'mkdir -p "$4"; printf \'{"road":"%s","head":"%s"}\\n\' "${CHECK_ROAD:-ci}" '
+                         '"$(git -C "$1" rev-parse HEAD)" > "$4/.check-run.json"\n'
                          'if [ -n "$CHECK_SLEEP" ]; then : > "$4/sleeping"; sleep "$CHECK_SLEEP"; fi\n'
                          'if [ -n "$CHECK_MAIN_MOVED" ] && { [ ! -f "$CHECK_MAIN_MOVED" ] || [ -n "$CHECK_MAIN_ALWAYS" ]; }; then\n'
                          '  touch "$CHECK_MAIN_MOVED"\n'
@@ -6799,8 +6803,349 @@ class VendorTests(EarlyRoadCases, unittest.TestCase):
                          ("wait", "vendor-ci-pending", False, True))
         self.assertIn("PENDING CI — no CI verdict within --ci-wait",s["end_reason"]); self.assertFalse(s["retry_claude"])
         self.assertEqual(s.get("hold_code"),"ci")   # park-prevention S2: CheckPending's code, a wake a sweep proves
+        self.assertEqual(s["checked_tip"], s["preparation"]["tip"])
+        self.assertEqual(s["tip"], s["checked_tip"])
+        self.assertEqual(v.git(self.root / "origin.git", "rev-parse", s["branch"]), s["tip"])
         self.assertEqual(calls.read_text().splitlines(),["call"])
         self.assertEqual([c["mode"] for c in self.calls()],["build"])
+
+    def pending_fire(self, fresh=False, small=True, **extra):
+        if small:
+            self.small_seed()
+        r = self.launch(CHECK_RC="75", CHECK_SUMMARY="PENDING CI — waiting\\n", **extra)
+        old = self.state()
+        self.assertEqual(old["outcome"], "pending", r.stdout + r.stderr)
+        tip, branch = old["checked_tip"], old["branch"]
+        self.assertEqual(v.git(self.root / "origin.git", "rev-parse", branch), tip)
+        if fresh:
+            entry = self.ledger_entry()
+            self.queue_end(entry)
+            self.assertEqual(entry["vendor_pending_context"], old["pending_context"])
+            self.assertFalse(entry.get("pinned_why"), entry.get("pinned_why"))
+            self.repo = self.root / "peer" / "repo"
+            self.repo.parent.mkdir()
+            r = cmd("git", "clone", "--no-local", "-b", "main", self.root / "origin.git", self.repo)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.wt = self.repo / ".claude/worktrees/peer"
+            v.git(self.repo, "worktree", "add", "--no-track", "-b", branch, str(self.wt), "origin/" + branch)
+            self.brief = self.wt / old["brief"]
+            os.environ["BUILD_REVIEW_LOG"] = str(self.root / "peer/review.jsonl")
+            import vendorhandover
+            with patch.object(sys, "stdin", io.StringIO(json.dumps(entry))):
+                vendorhandover.pending_files(self.repo.parent, branch, tip, self.wt)
+            old["pending_context"] = json.loads((self.repo.parent / "record").read_text())["vendor_pending_context"]
+        if extra.get("NEXT_BRIEF") or extra.get("REWRITE_BRIEF"):
+            self.brief = sorted((self.wt / "docs/handoff").glob("*-build.md"))[-1]
+            self.assertIn("The next step.", self.brief.read_text())
+        else:
+            self.assertFalse(self.brief.exists())
+            r = cmd(sys.executable, B / "build-review", "restore-brief", self.wt)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(self.brief.read_text(), "Build it.\n")
+        self.record = self.root / "resume.json"
+        self.record.write_text(json.dumps(dict(session=old["session"] + "-again", repo=str(self.repo), topic="build",
+            vendor_pending_built="1", vendor_pending_tip=tip, vendor_pending_context=old["pending_context"],
+            vendor_pending_restore=v.git(self.wt, "rev-parse", "HEAD"))))
+        self.audit.write_text("")
+        return tip
+
+    def test_pending_ci_green_reviews_the_same_tip_in_a_fresh_clone(self):
+        tip = self.pending_fire(fresh=True)
+        v.git(self.repo, "commit", "--allow-empty", "-qm", "main moved without a conflict")
+        v.git(self.repo, "push", "-q", "origin", "main")
+        (self.root / "pushes").touch()
+        hook = self.repo / ".git/hooks/pre-push"
+        hook.write_text('#!/bin/sh\ncat >> "%s"\n' % (self.root / "pushes"))
+        hook.chmod(0o755)
+        heads = self.root / "heads"
+        r = self.launch(CLEAN_REVIEWS="1", CHECK_HEADS=str(heads))
+        self.assertEqual(self.state()["outcome"], "clean", r.stdout + r.stderr)
+        self.assertEqual(heads.read_text().splitlines(), [tip + " " + tip])
+        self.assertEqual([c["mode"] for c in self.calls()], ["review"])
+        self.assertEqual(self.state()["tip"], tip)
+        self.assertNotIn("refs/heads/", (self.root / "pushes").read_text())
+
+    def test_pending_ci_red_reaches_the_fix(self):
+        self.pending_fire(BUILD_ANSWER="Before the repair.")
+        r = self.launch(CLEAN_REVIEWS="1", CHECK_FAIL_ONCE=str(self.root / "red"), NO_COMMIT="1",
+                        BUILD_ANSWER="Repaired.", FIX_ANSWER="Repaired.",
+                        CHECK_SUMMARY="10:00 rc=1 0s CI check — FAIL a\\nFAILED 0/1 CI checks passed\\n")
+        self.assertEqual(self.state()["outcome"], "clean", r.stdout + r.stderr)
+        self.assertEqual(self.state()["last_answer"], "Repaired.")
+        self.assertEqual(self.calls()[0]["mode"], "review")
+        self.assertIn("FAIL the first CI log", self.calls()[1]["prompt"])
+        self.assertIn("Build it.", self.calls()[1]["prompt"])   # a new conversation, and no brief on the branch
+
+    def pending_dispatch(self, **extra):
+        entry = dict(self.ledger_entry(), vendor_pending_built=True)
+        self.queue_end(entry)
+        tip = entry["vendor_pending_tip"]
+        self.assertEqual(entry["vendor_pending_context"], self.state()["pending_context"])
+        # Only the queue's transport is a stand-in. Feed its end word back through the real ledger.
+        q = self.root / "queue.py"
+        (self.root / "entry").write_text(json.dumps(entry))
+        q.write_text("""import json, sys
+from pathlib import Path
+here = Path(__file__).parent
+if sys.argv[1] == 'mine':
+    print((here / 'entry').read_text())
+elif sys.argv[1] == 'answers':
+    print('[]')
+elif sys.argv[1] == 'ended':
+    (here / 'end').write_text(json.dumps(sys.argv[2:]))
+""")
+        env = self.fire_env(DISPATCH_VENDOR_PENDING_BUILT="1", DISPATCH_VENDOR_PENDING_TIP=tip,
+                            DISPATCH_QUEUE_BIN=str(q), CLEAN_REVIEWS="1", **extra)
+        r = cmd(B / "dispatch", entry["branch"], "--repo", self.repo, "--harness", "codex",
+                "--from-queue", "fleet:repo--build", env=env, timeout=300)
+        return r.stdout + r.stderr + (self.log.read_text() if self.log.exists() else "")
+
+    def test_pending_ci_again_keeps_the_same_tip(self):
+        tip = self.pending_fire(BUILD_ANSWER="Built before the wait.")
+        r = self.launch(CHECK_RC="75", CHECK_SUMMARY="PENDING CI — still waiting\\n")
+        self.assertEqual(self.state()["outcome"], "pending", r.stdout + r.stderr)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.state()["checked_tip"], tip)
+        self.assertEqual(self.state()["pending_context"]["last_answer"], "Built before the wait.")
+        self.assertEqual(v.git(self.root / "origin.git", "rev-parse", self.state()["branch"]), tip)
+        # Refuse the fire after restore. This worktree must retry at the same checked head.
+        site = self.root / "site"
+        site.mkdir()
+        (site / "sitecustomize.py").write_text("import os, sys\nif sys.argv[0].endswith('run-vendor') and '--preflight' in sys.argv:\n"
+                                               "    sys.stderr.write('fixture preflight wait\\n'); sys.stderr.flush(); os._exit(4)\n")
+        log = self.pending_dispatch(PYTHONPATH=str(site))
+        self.assertIn("fixture preflight wait", log)
+        self.assertEqual(v.git(self.wt, "rev-parse", "HEAD"), tip, log)
+        self.assertFalse(self.brief.exists())
+        v.git(self.repo, "commit", "--allow-empty", "-qm", "main advanced")
+        v.git(self.repo, "push", "-q", "origin", "main")
+        heads = self.root / "heads"
+        log = self.pending_dispatch(CHECK_HEADS=str(heads))
+        self.assertIn("vendor end: clean", log)
+        self.assertEqual(heads.read_text().splitlines(), [tip + " " + tip])
+        self.assertEqual([c["mode"] for c in self.calls()], ["review"])
+
+    def test_pending_ci_review_failure_retries_without_a_builder_turn(self):
+        tip = self.pending_fire(small=False)
+        r = self.launch(CLEAN_REVIEWS="1", CODE_REVIEW_TEXT="  \n")
+        s = self.state()
+        self.assertEqual((s["outcome"], s["turns"], s["resumed_ci"]), ("failed", 0, tip), r.stdout + r.stderr)
+        entry = dict(self.ledger_entry(), vendor_pending_built=True, vendor_pending_tip=tip)
+        q, out = self.queue_end(entry)
+        self.assertEqual((entry["state"], entry["vendor_retries"]), ("queued", 1), out)
+        self.assertFalse(q.vendor_attempted(entry, s), "a later step has no pending proof")
+
+    def test_pending_ci_reply_holds_across_hosts(self):
+        import vendorhandover
+        answer = "Built.\n\n⚠ build incomplete"
+        self.pending_fire(fresh=True, BUILD_ANSWER=answer)
+        r = self.launch(CLEAN_REVIEWS="1")
+        s = self.state()
+        self.assertEqual(s["outcome"], "clean", r.stdout + r.stderr)
+        self.assertEqual((s["last_answer"], s["result"]["outcome"]), (answer, "done"))
+        self.assertIn("⚠ stop", vendorhandover.prepare_handover(self.wt, s)[2])
+        for missing in ("last_answer", "result", "vendor_pending_context"):
+            self.assertIn("no launch", vendorhandover.prepare_handover(self.wt, dict(s, **{missing: None}))[2])
+
+    def test_pending_ci_failed_probe_keeps_the_head_until_recovery(self):
+        site = self.root / "site"
+        site.mkdir()
+        (site / "sitecustomize.py").write_text(MAC_WALL_SITE + """
+import os, sys, subprocess
+if sys.argv[0].endswith('run-vendor'):
+    original = subprocess.run
+    def run(args, **kw):
+        if 'ls-remote' in args and os.path.exists(os.environ['CHECK_CALLS']) and not os.path.exists(os.environ['BLIP']):
+            open(os.environ['BLIP'], 'w').close()
+            raise subprocess.TimeoutExpired(args, 45)
+        return original(args, **kw)
+    subprocess.run = run
+""")
+        mark = self.root / "blip"
+        tip = self.pending_fire(CHECK_CALLS=str(self.root / "checked"), BLIP=str(mark), PYTHONPATH=str(site))
+        self.assertTrue(mark.exists())
+        r = self.launch(CLEAN_REVIEWS="1")
+        self.assertEqual((self.state()["tip"], self.state()["turns"]), (tip, 0), r.stdout + r.stderr)
+        self.assertEqual([c["mode"] for c in self.calls()], ["review"])
+
+    def test_pending_ci_recovers_a_rejected_intent_in_a_fresh_clone(self):
+        hook = self.repo / ".git/hooks/pre-push"
+        hook.write_text('#!/bin/sh\nwhile read -r l s r o; do case "$r" in refs/build-intent/*)\n'
+                        '  touch "$0.refused"; exit 1;; esac; done\nexit 0\n')
+        hook.chmod(0o755)
+        tip = self.pending_fire(fresh=True)
+        self.assertTrue(Path(str(hook) + ".refused").is_file())
+        r = self.launch(CLEAN_REVIEWS="1")
+        self.assertEqual((self.state()["tip"], self.state()["turns"]), (tip, 0), r.stdout + r.stderr)
+        self.assertEqual(self.state()["outcome"], "clean")
+
+    def test_pending_ci_current_main_can_hold_the_step(self):
+        self.small_seed()
+        plan = self.repo / "docs/roads.md"
+        plan.parent.mkdir(exist_ok=True)
+        plan.write_text("# Roads (design, 2026-11-03)\n\n- **D1 — which road**\n  - A — one road\n  - B — another road\n\n"
+                        "  Reversible: yes\n\n  ➤ Recommended: A\n\n  ➤ Answer:\n\n## Action plan\n\n"
+                        "- **S1 — build it** — the work · session `worker` · after: D1 · status: not started\n")
+        self.git("add", "docs"); self.git("commit", "-qm", "open plan"); self.git("push", "-q", "origin", "main")
+        self.brief.write_text("Build it.\nSteps: S1 of docs/roads.md\n")
+        v.git(self.wt, "commit", "-qam", "name the step")
+        r = self.launch(CHECK_RC="75", CHECK_SUMMARY="PENDING CI — waiting\\n")
+        self.assertEqual(self.state()["outcome"], "pending", r.stdout + r.stderr)
+        plan.write_text(plan.read_text().replace("➤ Answer:", "➤ Answer:\n  none of these, a third road"))
+        self.git("commit", "-qam", "a hold since the check"); self.git("push", "-q", "origin", "main")
+        self.audit.write_text("")
+        log = self.pending_dispatch()
+        self.assertIn("docs/roads.md S1 waits on D1", log)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(v.git(self.wt, "rev-parse", "HEAD"), self.state()["checked_tip"])
+
+    def test_pending_ci_answer_at_the_fire_gates_the_brief_it_builds(self):
+        # an answer moves the branch off the checked tip, so the next step's brief is what runs: its own hold stops it
+        self.small_seed()
+        plan = self.repo / "docs/roads.md"
+        plan.parent.mkdir(exist_ok=True)
+        plan.write_text("# Roads (design, 2026-11-03)\n\n- **D1 — which road**\n  - A — one road\n  - B — another road\n\n"
+                        "  Reversible: yes\n\n  ➤ Recommended: A\n\n  ➤ Answer:\n  none of these, a third road\n\n"
+                        "## Action plan\n\n"
+                        "- **S1 — build it** — the work · session `worker` · after: D1 · status: not started\n")
+        self.git("add", "docs"); self.git("commit", "-qm", "held plan"); self.git("push", "-q", "origin", "main")
+        r = self.launch(CHECK_RC="75", CHECK_SUMMARY="PENDING CI — waiting\\n", NEXT_BRIEF="1",
+                        NEXT_STEPS="Steps: S1 of docs/roads.md\n")
+        self.assertEqual(self.state()["outcome"], "pending", r.stdout + r.stderr)
+        self.audit.write_text("")
+        copy = self.root / "answered"
+        shutil.copytree(B.parents[1], copy, symlinks=True, ignore=shutil.ignore_patterns("__pycache__", "node_modules"))
+        launcher = copy / "wharf-runs/bin/dispatch"
+        text, head = launcher.read_text(), "\nstored_fire() {\n"
+        self.assertEqual(text.count(head), 1)
+        launcher.write_text(text.replace(head, head + '  [ "$stored_fired" = 0 ] || return 0; stored_fired=1\n'
+            '  git -C "$wt" commit -q --allow-empty -m "an answer" && git -C "$wt" push -q origin HEAD; return 0\n'))
+        with patch.dict(globals(), B=copy / "wharf-runs/bin"):
+            log = self.pending_dispatch()
+        self.assertIn("the CI wait ends:", log)
+        self.assertIn("docs/roads.md S1 waits on D1", log)
+        self.assertEqual(self.calls(), [])
+
+    def pending_next(self, **flags):
+        launcher = v.common.load_source("pending_next_launcher", str(B / "run-vendor"))
+        self.pending_fire(fresh=True, **flags)
+        calls, real = [], subprocess.run
+
+        def run(argv, **kw):
+            if str(argv[0]) == str(B / "dispatch"):
+                calls.append(argv)
+                return subprocess.CompletedProcess(argv, 0)
+            return real(argv, **kw)
+
+        args = SimpleNamespace(worktree=self.wt, cli="codex", model=v.MODEL, effort="xhigh", origin="",
+                               record=self.record, brief=self.brief, preflight=False, next=False, timeout=150)
+        with patch.dict(os.environ, CLEAN_REVIEWS="1"), patch.object(launcher.subprocess, "run", side_effect=run):
+            self.assertEqual(launcher.run(args), 0, self.state())
+        self.assertEqual([c["mode"] for c in self.calls()], ["review"])
+        self.assertIn("Build it.", self.calls()[0]["prompt"])
+        self.assertEqual(len(calls), 1)
+        self.assertIn("--next", calls[0])
+        self.assertTrue(self.state()["next_scheduled"])
+
+    def test_pending_ci_newer_brief_waits_for_its_own_step(self):
+        self.pending_next(NEXT_BRIEF="1", NEXT_FINISH_ONLY="1")
+
+    def test_pending_ci_rewritten_brief_waits_for_its_own_step(self):
+        self.pending_next(REWRITE_BRIEF="build")
+
+    def test_pending_ci_new_tip_runs_the_builder(self):
+        self.pending_fire()
+        v.git(self.wt, "commit", "-qm", "another change", "--allow-empty")
+        v.git(self.wt, "push", "-q", "origin", "HEAD")
+        r = self.launch(NO_COMMIT="1", CLEAN_REVIEWS="1")
+        self.assertEqual(self.state()["outcome"], "clean", r.stdout + r.stderr)
+        self.assertEqual(self.calls()[0]["mode"], "build")
+
+    def later_brief_conflict(self, **later):
+        self.pending_fire(**later)
+        r = self.launch(CHECK_MAIN_MOVED=str(self.root / "moved"), NO_COMMIT="1", CLEAN_REVIEWS="1")
+        self.assertEqual(self.calls()[0]["mode"], "build", r.stdout + r.stderr)
+        self.assertIn("Build it.", self.calls()[0]["prompt"])
+        self.assertNotIn("Build the task in the brief at", self.calls()[0]["prompt"])
+
+    def test_pending_ci_conflict_with_a_newer_brief_builds_its_own_step(self):
+        self.later_brief_conflict(NEXT_BRIEF="1")
+
+    def test_pending_ci_conflict_with_a_rewritten_brief_builds_its_own_step(self):
+        self.later_brief_conflict(REWRITE_BRIEF="build")
+
+    def test_pending_ci_wait_before_the_resume_leaves_the_checked_tip(self):
+        launcher = v.common.load_source("pending_limit_launcher", str(B / "run-vendor"))
+        tip = self.pending_fire()
+        restore = v.git(self.wt, "rev-parse", "HEAD")
+        self.assertNotEqual(restore, tip)
+        args = SimpleNamespace(worktree=self.wt, cli="codex", model=v.MODEL, effort="xhigh", origin="",
+                               record=self.record, brief=self.brief, preflight=False, next=False, timeout=150)
+        with patch.object(launcher.v, "limits_gate", side_effect=launcher.v.LimitStop("the login is spent")):
+            self.assertEqual(launcher.run(args), 4, self.state())
+        self.assertEqual((self.state()["outcome"], self.state()["turns"]), ("limit", 0))
+        self.assertEqual(v.git(self.root / "origin.git", "rev-parse", self.state()["branch"]), tip)
+        self.assertEqual(self.calls(), [])
+        with patch.object(launcher.v, "fence", side_effect=launcher.v.Held("a scope since the wait")):
+            with self.assertRaises(launcher.ForNow):   # a registry that changed: another pass or host, never the end
+                launcher.pending_input(args, self.wt)
+
+    def no_verdict_end(self, why):
+        r = self.launch(CHECK_RC="75", CHECK_SUMMARY="PENDING CI — " + why + "\\n")
+        s = self.state()
+        self.assertEqual((s["outcome"], s["checked_tip"]), ("pending", None), r.stdout + r.stderr)
+        self.assertIsNone(s["pending_context"])
+        self.assertEqual(v.git(self.root / "origin.git", "show", s["branch"] + ":" + s["brief"]), "Build it.")
+
+    def test_pending_ci_cancelled_whole_pushes_a_new_head(self):
+        self.no_verdict_end("CI run cancelled whole: check")
+
+    def test_pending_ci_never_started_pushes_a_new_head(self):
+        self.no_verdict_end("hosted CI did not start: check")
+
+    def test_pending_ci_unpublished_intent_serves_its_own_host_and_a_claude_run(self):
+        import handover
+        import vendorhandover
+        hook = self.repo / ".git/hooks/pre-push"
+        hook.write_text('#!/bin/sh\nwhile read -r l s r o; do case "$r" in refs/build-intent/*) exit 1;; esac; done\nexit 0\n')
+        hook.chmod(0o755)
+        self.small_seed()
+        r = self.launch(CHECK_RC="75", CHECK_SUMMARY="PENDING CI — waiting\\n")
+        s = self.state()
+        self.assertEqual(s["outcome"], "pending", r.stdout + r.stderr)
+        tip, branch, step = s["checked_tip"], s["branch"], s["pending_context"]
+        self.assertTrue(step["recovery"]["bundle"])
+        self.assertEqual(step["work"], handover.work_of("Build it.\n"))
+        entry = json.dumps(dict(branch=branch, vendor_pending_tip=tip, vendor_pending_context=step))
+        receipt = Path(v.git(self.wt, "rev-parse", "--absolute-git-dir")) / "claude/landing-ready.json"
+        before = json.loads(receipt.read_text())
+        self.assertTrue(before["backup"])
+        with patch.object(sys, "stdin", io.StringIO(entry)):
+            vendorhandover.pending_files(self.root, branch, tip, self.wt)
+        self.assertEqual(json.loads(receipt.read_text()), before)
+        peer, wt = self.root / "peer", self.root / "peer-wt"
+        self.assertEqual(cmd("git", "clone", "-q", "--no-local", "-b", "main", self.root / "origin.git", peer).returncode, 0)
+        v.git(peer, "worktree", "add", "-q", "--no-track", "-b", branch, str(wt), "origin/" + branch)
+        self.assertEqual(cmd(sys.executable, B / "build-review", "restore-brief", wt).returncode, 3)
+        with patch.object(sys, "stdin", io.StringIO(entry)):
+            vendorhandover.pending_files("", branch, tip, wt)
+        r = cmd(sys.executable, B / "build-review", "restore-brief", wt)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((wt / s["brief"]).read_text(), "Build it.\n")
+
+    def test_pending_ci_keeps_a_credential_out_of_the_queue(self):
+        self.small_seed()
+        r = self.launch(CHECK_RC="75", CHECK_SUMMARY="PENDING CI — waiting\\n", BUILD_ANSWER="Built.\n" + "ghp_" + "a1B2" * 9)
+        s = self.state()
+        self.assertEqual(s["outcome"], "pending", r.stdout + r.stderr)
+        self.assertIsNone(s["pending_context"])
+        self.assertTrue(s["pending_evidence_error"])
+
+    def test_pending_ci_conflict_restarts_the_build(self):
+        self.pending_fire()
+        r = self.launch(CHECK_MAIN_MOVED=str(self.root / "moved"), NO_COMMIT="1", CLEAN_REVIEWS="1")
+        self.assertEqual(self.state()["outcome"], "clean", r.stdout + r.stderr)
+        self.assertEqual(self.calls()[0]["mode"], "build")
 
     def test_the_check_ci_wait_stays_inside_the_cap(self):
         # builder-check-timeout (logbook #1388): the check's --ci-wait is what is left of the build's cap less its
@@ -6855,6 +7200,7 @@ if sys.argv[0].endswith("run-vendor"):
         self.assertEqual((s["failure_class"], s["failure_code"], s["built"]), ("wait", "vendor-ci-pending", True))
         self.assertIn("the build's time cap ended inside its check",s["end_reason"]); self.assertFalse(s["retry_claude"])
         self.assertEqual(s.get("hold_code"), "ci")   # its park's wake reads the tip's CI
+        self.assertEqual(s["checked_tip"], v.git(self.root / "origin.git", "rev-parse", s["branch"]))
         self.assertIn("--ci-wait 0",args.read_text())   # 60 s of cap less the 300 s margin: no CI window at all
         self.assertEqual([c["mode"] for c in self.calls()],["build"])
 
@@ -6864,6 +7210,7 @@ if sys.argv[0].endswith("run-vendor"):
         self.assertEqual((s["outcome"], s["hold_code"], s["built"]), ("pending", "other", True), r.stdout + r.stderr)
         self.assertIn("PENDING CHECK", s["end_reason"])
         self.assertIn("the local check needs another run", s["end_reason"])
+        self.assertIsNone(s["checked_tip"])
         self.assertNotIn("CI", s["end_reason"])
         self.assertEqual([c["mode"] for c in self.calls()], ["build"])
 
@@ -6912,6 +7259,7 @@ if sys.argv[0].endswith("run-vendor"):
         self.assertNotEqual(r.returncode,0,r.stdout+r.stderr)
         s=self.state(); self.assertEqual(s["outcome"],"held",r.stdout+r.stderr)
         self.assertIn("REFUSED no check line",s["end_reason"]); self.assertFalse(s["retry_claude"])
+        self.assertEqual(v.git(self.root / "origin.git", "show", s["branch"] + ":" + s["brief"]), "Build it.")
         self.assertEqual([c["mode"] for c in self.calls()],["build"])
 
     def test_an_exit_5_asks_redesign_and_repeats_no_round(self):
@@ -9862,6 +10210,8 @@ sys.exit(m.main())
         self.assertEqual(v.git(self.wt, "show", "refs/remotes/origin/claude/laptop/build:" + rel),
                          self.brief.read_text().strip())
         self.assertEqual(state["cap_park"]["road"], "fix-round", r.stdout + r.stderr)
+        self.assertEqual(v.git(self.root / "origin.git", "show", state["branch"] + ":" + rel),
+                         self.brief.read_text().strip())
         loop = self.br_record()
         self.assertEqual(state["cap_park"]["ended"], loop["ended"])
         self.assertEqual(state["cap_park"]["session"], state["session"])
@@ -9965,7 +10315,7 @@ sys.exit(m.main())
         rec=self.br_record()
         self.assertEqual((rec["outcome"],rec["why"]),("held","an S1 remains unverifiable"),r.stdout+r.stderr)
 
-    def test_clean_vendor_build_with_open_ask_restores_and_pushes_brief(self):
+    def seed_open_ask(self):
         # issue [ask-end-brief-lost]: a rewritten vendor build whose clean end still holds an open owner D-item
         # restores its dispatch brief and pushes it to origin so the answered resume starts on any host.
         plan = self.repo / "docs/plan.md"
@@ -9980,6 +10330,24 @@ sys.exit(m.main())
         wt_plan = self.wt / "docs/plan.md"
         wt_plan.write_text(wt_plan.read_text().replace("status: not started", "status: done 2026-12-16 claude/laptop/build"))
         self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qam", "mark S4 done while D4 stays open").returncode, 0)
+
+    def test_pending_ci_open_ask_keeps_its_answer_wake(self):
+        self.seed_open_ask()
+        r = self.launch(CHECK_RC="75", CHECK_SUMMARY="PENDING CI — waiting\\n")
+        self.assertEqual(self.state()["outcome"], "pending", r.stdout + r.stderr)
+        self.audit.write_text("")
+        log = self.pending_dispatch()
+        self.assertIn("vendor end: clean", log)
+        args = json.loads((self.root / "end").read_text())
+        self.assertEqual(args[args.index("--code") + 1], "ask", args)
+        self.record = Path(args[args.index("--vendor-record") + 1])
+        self.assertEqual(self.state()["turns"], 0)
+        entry = self.ledger_entry()
+        q, out = self.queue_end(entry, *args[args.index("--outcome"):args.index("--host")])
+        self.assertEqual((entry["state"], entry["park"]["wake"]), (q.PARKED, "answer"), out)
+
+    def test_clean_vendor_build_with_open_ask_restores_and_pushes_brief(self):
+        self.seed_open_ask()
         r = self.launch(CLEAN_REVIEWS="1")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         state = self.state()

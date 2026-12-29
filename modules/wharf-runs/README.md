@@ -2072,6 +2072,17 @@ a row, no PR, the helper killed by a signal) or a local input past
 `CHECK_CI_LOCAL_BOUND` (1800 s) ends the summary `PENDING CI — <why>` and exits 75,
 and the run ends `pending`, which the queue requeues for a later look at CI and
 then parks on its `ci` wake (builder-ci-only, 2026-11-28; vendor-pending-retry).
+When origin still holds the checked commit, the pending run records it as
+`checked_tip`. The queue carries the original brief and builder reply across
+waits, plus the preparation's recovery bundle if origin refused the intent ref.
+Dispatch checks owner holds against current main and can restore the brief in a
+fresh clone. To read CI on the same commit, run-vendor takes back only that
+launch's unpublished brief restores. A follow-up brief waits for its own step.
+Green goes to review, red to the usual fix round. A changed branch or a PR
+conflict takes the usual start merge and builder turn.
+A CI run cancelled whole, or one that never started, owes no verdict: that end
+pushes the restored brief, and the new head asks CI again.
+
 A refusal that clears by itself (a rate limit, an HTTP 5xx, the network) is waited
 out within the window, a rate limit at 60, 120, then 300 s, and counts as none of
 the four; so is a sign-in refused after a read of the same check was answered, for

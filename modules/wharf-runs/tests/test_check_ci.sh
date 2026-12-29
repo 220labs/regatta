@@ -3070,6 +3070,18 @@ sys.exit(int(os.environ.get('GATE_RC', '0')))
         self.assertEqual(rc, 0, (self.out / 'summary').read_text())
         self.assertEqual(self.g('rev-parse', 'HEAD'), before)
 
+    def test_cached_verdict_does_not_hide_a_conflict_on_a_builder_resume(self):
+        self.builder_contract()
+        self.advance_main()
+        for red in (False, True):
+            with self.subTest(red=red):
+                self.set_state(pr=True, ready=True, pre_green=True, red=red, dirty=True)
+                p = self.run_check('--builder', '--ci-no-merge')
+                self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+                last = (self.out / 'summary').read_text().splitlines()[-1]
+                self.assertTrue(last.startswith('FAILED main moved; PR #17 reads DIRTY'), last)
+                self.assertFalse(any(e[:2] in (['git', 'push'], ['git', 'merge']) for e in self.events()))
+
     def test_no_merge_moved_dirty_fails_main_moved(self):
         # landing-conflicts S1 (R6): a moved head whose PR holds that head and reads DIRTY fails at once with
         # `FAILED main moved;` (the prefix run-vendor prepares again on), with no push or merge
