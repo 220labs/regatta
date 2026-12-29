@@ -8,6 +8,9 @@
                                               unlisted named chats by name, kind and #N alone
   imessage-rig read --chat NAME|#N|self [--last N] [--since ISO] [--all] [--json]
                                               messages in a listed chat, printed as data
+  imessage-rig send (--self | --to NAME|#N) [--via direct|outbox] TEXT
+                                              one message to yourself, or to a person in a listed chat
+                                              (attended callers only); exit 0 done, 2 refused, 3 not proved
   imessage-rig allow NAME|#N [--scope public|own]
                                               list a named person or group (attended callers only)
   imessage-rig disallow NAME|#N [--scope public|own]
@@ -24,6 +27,12 @@ a chat is its key, for a person a digest of the number or address itself. A numb
 guessed, so a key is guarded as the number is: it stays in memory here, and no output shows it. A list
 that comms says is on the book is read there and never from its old file; one that does not read refuses.
 There `allow` adds a contact by the chat's key, named after its title: `(2)` where the name is taken.
+
+A direct send is one Apple Event to Messages, which gets the recipient and the text as arguments, and it is done
+only once the store holds the owner's row of it, sent and with no error. Anything less is exit 3, which is never
+tried again: the message may have gone. With `send.outbox` set (a command that queues a text), `--self` is queued there
+instead, on any machine, and `--via outbox` queues a `--to`; its lines and exit codes are its own, its 2 being
+"it may be queued".
 
 Config: `$REGATTA_CONFIG/imessage-rig/config.json` (public list under `chats`, optional `self`,
 `send`, `ideas`). Confidential scopes' lists: `.regatta/imessage-rig.json` in each scope's anchor
@@ -49,13 +58,15 @@ import sqlite3
 import subprocess
 import sys
 import shlex
+import signal
 import stat
 import tempfile
+import threading
 import time
 import unicodedata
 import urllib.parse
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, NamedTuple, Optional, TextIO
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))  # cq: path-load the module's own lib, to find the core
 import find_core  # noqa: E402
@@ -80,6 +91,15 @@ REPO_PATH_ESCAPE = re.compile(r"([\\*?\[])")
 PHONE_SHAPED = re.compile(r"[\s\d+().\-\u00a0\u2010\u2011\u200e\u200f\u202a-\u202e\u2066-\u2069]+")
 NUMBER_RUN = re.compile(r"\+?\d(?:[\s().\- ‐‑]*\d){6,}")
 EMAIL_SHAPED = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+
+SELF_SIGNOFF = "🤖 imessage-rig"  # ends every direct note to yourself: `ideas`, on any Mac, skips a note by it
+FALLBACK_SIGNATURE = "🤖 sent by an agent"  # comms' `DEFAULT_SIGNATURE`, for a `--to` where comms does not load
+GROUPS_PROVED = False  # a send to a group by its chat id was never made live: until one is, a group refuses
+SERVICES = ("iMessage", "SMS", "RCS")  # Messages' own words for an account's service; the chat's is used, never chosen
+NOT_GONE = {-1743: "this program may not control Messages: allow it in System Settings, Privacy & Security, Automation",
+            -1728: "Messages finds no such recipient", -600: "Messages is not running"}
+EVENT_WAIT, PROOF_WAIT, OUTBOX_WAIT, COMMS_WAIT = 30.0, 15.0, 90.0, 10.0  # seconds; a caller may give up on the rig at 120
+QUEUED = re.compile(r"queued \d+-[0-9a-f]+\b")
 
 # Store column map copied from 220 Labs' MIT-licensed messenger tool:
 # Copyright (c) 2026 220 Labs — MIT License
@@ -758,6 +778,39 @@ class Store:
                 own.add(addr)
         return own
 
+    def recipient(self, chat_id: int) -> tuple[str, str, str]:
+        """(guid, service, handle) of a chat, "" for what it lacks: for the Apple Event alone, never printed."""
+        try:
+            row = self.c.execute(
+                "select c.guid, c.service_name, (select h.id from chat_handle_join j join handle h on h.ROWID = j.handle_id "
+                "where j.chat_id = c.ROWID limit 1) from chat c where c.ROWID = ?", (chat_id,)).fetchone()
+        except sqlite3.Error as e:
+            raise Refused("the Messages store does not read (%s)" % e)
+        guid, service, handle = ((str(v) if v else "").strip() for v in row or ("", "", ""))
+        return guid, service, handle
+
+    def last_row(self) -> int:
+        try:
+            return int(self.c.execute("select coalesce(max(ROWID), 0) from message").fetchone()[0])
+        except sqlite3.Error as e:
+            raise Refused("the Messages store does not read (%s)" % e)
+
+    def sent_rows(self, chat_ids: list[int], after: int, since: float, text: str) -> list[tuple[int, int, int]]:
+        """(is_sent, is_finished, error) of the owner's messages in these chats that came after row `after`, were made
+        no earlier than `since` (epoch) and hold exactly `text`."""
+        try:
+            rows = list(self.c.execute(
+                "select distinct m.ROWID, m.date, m.text, m.attributedBody, m.is_sent, m.is_finished, m.error "
+                "from chat_message_join j join message m on m.ROWID = j.message_id "
+                "where j.chat_id in (%s) and m.ROWID > ? and m.is_from_me = 1 and coalesce(m.item_type, 0) = 0 "
+                "and coalesce(m.associated_message_type, 0) = 0 order by m.ROWID" % ",".join("?" * len(chat_ids)),
+                [*chat_ids, after]))
+        except sqlite3.Error as e:
+            raise Refused("the Messages store does not read (%s)" % e)
+        want = _clean_body(text).strip()
+        return [(int(sent or 0), int(done or 0), int(error or 0)) for _, date, body, blob, sent, done, error in rows
+                if (core_seconds(date) or 0.0) + CORE_DATA_EPOCH >= math.floor(since) and body_of(body, blob).strip() == want]
+
     def stats(self) -> tuple[int, int, Optional[str]]:
         try:
             chats_n = self.c.execute("select count(*) from chat").fetchone()[0]
@@ -1326,6 +1379,11 @@ def visible_view(
     return visible, unlisted
 
 
+def masked(text: str) -> str:
+    """`text` with each number and address in it hidden."""
+    return NUMBER_RUN.sub(HIDDEN, EMAIL_SHAPED.sub("(address hidden)", text))
+
+
 def resolve_visible_chat(visible: list[dict[str, Any]], ref: str) -> dict[str, Any]:
     m = re.fullmatch(r"#(\d+)", ref.strip())
     if m:
@@ -1344,7 +1402,7 @@ def resolve_visible_chat(visible: list[dict[str, Any]], ref: str) -> dict[str, A
 
 
 def send_counts() -> Optional[dict[str, int]]:
-    counts = {"days": 30, "total": 0, "proved": 0, "refused": 0, "not_proved": 0, "other": 0}
+    counts = {"days": 30, "total": 0, "proved": 0, "queued": 0, "refused": 0, "not_proved": 0, "other": 0}
     path = state_dir() / "sends.jsonl"
     if not path.exists():
         return counts
@@ -1364,6 +1422,8 @@ def send_counts() -> Optional[dict[str, int]]:
                 if time_now() - 30 * 86400 <= at <= time_now():
                     counts["total"] += 1
                     key = {0: "proved", 2: "refused", 3: "not_proved"}.get(code, "other")
+                    if row.get("road") == "outbox" and code in (0, 1, 2) and row.get("refused") is not True:  # the outbox's own codes: its 2 may be queued
+                        key = ("queued", "refused", "other")[code]
                     counts[key] += 1
     except (OSError, ValueError, KeyError, TypeError):
         raise Refused("the send counts do not read; repair sends.jsonl in the rig's state folder")
@@ -1595,33 +1655,40 @@ def lost_hint(comms: Any, reg: Optional[dict[str, Any]], units: dict[str, Any], 
     return "; restore that file" + (", or see what its old list would bring back: comms migrate --rig imessage --check" if alone else "")
 
 
+def outbox_setting(cfg: dict[str, Any]) -> tuple[list[str], str]:
+    """(the outbox's command, ""), ([], "") where none is set, or ([], what is wrong with the setting)."""
+    outbox, send_cfg = os.environ.get("IMESSAGE_RIG_OUTBOX"), cfg.get("send")
+    if outbox is None:
+        if send_cfg is not None and not isinstance(send_cfg, dict):
+            return [], "send in config must be an object"
+        outbox = (send_cfg or {}).get("outbox")
+    if outbox is None or outbox == "":
+        return [], ""
+    if not isinstance(outbox, str) or not outbox.strip():
+        return [], "send.outbox must be a non-empty command string"
+    try:
+        words = shlex.split(outbox)
+    except ValueError:
+        words = []
+    script = next((w for w in words[1:] if w.startswith(("/", "~"))), None)
+    if script and not os.path.exists(os.path.expanduser(script)):  # an interpreter's own exit 2 would read as "it may be queued"
+        return [], "send.outbox names a file that is not there"
+    return words, "" if words else "send.outbox does not parse as a command"
+
+
 def check_outbox_and_ideas(cfg: dict[str, Any]) -> bool:
     ok = True
-    env_outbox = os.environ.get("IMESSAGE_RIG_OUTBOX")
-    send_cfg = cfg.get("send")
-    if env_outbox is None and send_cfg is not None and not isinstance(send_cfg, dict):
-        print("FAIL  the outbox: send in config must be an object")
+    words, why = outbox_setting(cfg)
+    if why:
+        print("FAIL  the outbox: %s" % why)
         ok = False
+    elif not words:
+        print("owed  the outbox: send.outbox not set (direct send only)")
     else:
-        outbox = env_outbox if env_outbox is not None else (send_cfg.get("outbox") if isinstance(send_cfg, dict) else None)
-        if outbox is None or outbox == "":
-            print("owed  the outbox: send.outbox not set (direct send only)")
-        elif not isinstance(outbox, str) or not outbox.strip():
-            print("FAIL  the outbox: send.outbox must be a non-empty command string")
-            ok = False
-        else:
-            try:
-                words = shlex.split(outbox)
-            except ValueError:
-                words = []
-            if not words:
-                print("FAIL  the outbox: send.outbox does not parse as a command")
-                ok = False
-            else:
-                cmd = words[0]
-                found = Path(cmd).expanduser().is_file() or bool(shutil.which(cmd))
-                print(("ok    " if found else "FAIL  ") + "the outbox: %s" % cmd)
-                ok = ok and found
+        cmd = words[0]
+        found = Path(cmd).expanduser().is_file() or bool(shutil.which(cmd))
+        print(("ok    " if found else "FAIL  ") + "the outbox: %s" % cmd)
+        ok = ok and found
     ideas_raw = cfg.get("ideas")
     if ideas_raw is not None and not isinstance(ideas_raw, dict):
         print("FAIL  the ideas inbox: ideas in config must be an object")
@@ -1728,7 +1795,7 @@ def cmd_check(a: argparse.Namespace) -> int:
     else:
         print(buf.getvalue(), end="")
         if counts is not None:
-            print("ok    sends (last 30 days): %(total)d tried, %(proved)d proved, %(refused)d refused, "
+            print("ok    sends (last 30 days): %(total)d tried, %(proved)d proved, %(queued)d queued, %(refused)d refused, "
                   "%(not_proved)d not proved, %(other)d other" % counts)
     return code
 
@@ -1795,17 +1862,25 @@ def resolve_read_chat(visible: list[dict[str, Any]], ref: str) -> dict[str, Any]
     return chat
 
 
+def nameable_view(
+    all_chats: list[dict[str, Any]], lists: dict[str, Any], role: str, own_scope: Optional[str],
+) -> list[dict[str, Any]]:
+    """What `read` and `send` may find for this caller: every visible chat, its tier beside it."""
+    vis, _ = visible_view(all_chats, lists, role, own_scope)
+    if any(info["status"] == "absent_checkout" for sname, info in lists["scopes"].items() if sname != own_scope):
+        # That scope's chats cannot be subtracted here, so an unlisted chat may be its contact:
+        # refuse it as missing, never by name (allowlist-cases.csv, the absent-checkout read row).
+        vis = [c for c in vis if c["tier"] != "unlisted"]
+    return vis
+
+
 def cmd_read(a: argparse.Namespace) -> int:
     if a.last is not None and a.last < 1:
         raise Refused("--last takes 1 or more")
     since = parse_since(a.since) if a.since is not None else None
     last = a.last if a.last is not None else (None if since is not None else 30)
     with open_store_context(need_all_scopes=False) as (role, own_scope, lists, all_chats, names, own, store):
-        vis, _ = visible_view(all_chats, lists, role, own_scope)
-        if any(info["status"] == "absent_checkout" for sname, info in lists["scopes"].items() if sname != own_scope):
-            # That scope's chats cannot be subtracted here, so an unlisted chat may be its contact:
-            # refuse it as missing, never by name (allowlist-cases.csv, the absent-checkout read row).
-            vis = [c for c in vis if c["tier"] != "unlisted"]
+        vis = nameable_view(all_chats, lists, role, own_scope)
         chats = resolve_read_chats(vis, a.chat)
         shown = next(c for c in vis if c["id"] == chats[0]["id"])
         chat = dict(shown, name=shown_name(shown))
@@ -1866,6 +1941,353 @@ def _print_unlisted(unlisted: list[dict[str, Any]], match: Optional[str], limit:
     if unnamed_n or not named:
         print("unnamed (not listable by name): %d" % unnamed_n)
     return 0
+
+
+# ---------------------------------------------------------------- send
+
+# The two scripts copied from 220 Labs' MIT-licensed messenger tool, with the recipient as the first argument:
+# Copyright (c) 2026 220 Labs — MIT License
+# Permission is hereby granted, free of charge, to any person obtaining a copy of this
+# software and associated documentation files (the "Software"), to deal in the Software
+# without restriction, including without limitation the rights to use, copy, modify,
+# merge, publish, distribute, sublicense, and/or sell copies of the Software, and to
+# permit persons to whom the Software is furnished to do so, subject to the following
+# conditions:
+# The above copyright notice and this permission notice shall be included in all copies
+# or substantial portions of the Software.
+#
+# Both values are arguments, never spliced in, and in this order: osascript reads options up to its first plain word,
+# and a text may start with a dash. {service} is one of SERVICES, since a word of Messages' own cannot be an argument.
+SEND_TO_PERSON = """on run argv
+  tell application "Messages"
+    set b to participant (item 1 of argv) of (1st account whose service type = {service})
+    send (item 2 of argv) to b
+  end tell
+end run"""
+SEND_TO_GROUP = """on run argv
+  tell application "Messages" to send (item 2 of argv) to chat id (item 1 of argv)
+end run"""
+
+
+class Place(NamedTuple):
+    """A direct send's place in comms' count, taken before it is made."""
+
+    lib: Any
+    ledger: Any
+    row: dict[str, Any]
+    caller: Any
+    account: Any
+
+
+def tell(text: str, stream: Optional[TextIO] = None) -> None:
+    """One line that never costs the exit code: where its reader has gone the null device takes its place, or the
+    flush at exit would end a proved send in 120, and its caller would make it again."""
+    out = stream or sys.stdout
+    line = one_line(text)
+    try:
+        try:
+            print(line, file=out, flush=True)
+        except UnicodeEncodeError:  # a terminal that is not UTF-8: a name in it is escaped, and the line still said
+            print(line.encode(out.encoding, "backslashreplace").decode(out.encoding), file=out, flush=True)
+    except (OSError, ValueError):
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            os.dup2(os.open(os.devnull, os.O_WRONLY), out.fileno())
+
+
+def log_send(start: float, road: str, code: int, refused: bool) -> None:
+    """One try for `check` to count: when, by which road and how it ended, never to whom or what. `refused` tells the
+    rig's own refusal, by which nothing went, from an exit 2 of the outbox's."""
+    row = {"time": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "road": road, "exit": code,
+           "refused": refused, "seconds": round(time.monotonic() - start, 3)}
+    try:
+        state_dir().mkdir(parents=True, exist_ok=True)
+        with (state_dir() / "sends.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row) + "\n")
+    except OSError:
+        tell("imessage-rig: this send is not in the rig's counts: sends.jsonl does not take it", sys.stderr)
+
+
+def send_rule(role: str, chat: Optional[dict[str, Any]] = None) -> None:
+    """Who may be written to, before either road. A confidential session writes to its own scope's chats alone: the
+    chat with yourself (`chat` None) and every public one are read by open sessions."""
+    if role == "torn":
+        raise Refused("the repo registry cannot be read — failing closed")
+    if role == "mixed":
+        raise Refused("read only: this session's folders are not all in one scope, so it sends nothing")
+    if role == "own" and (chat is None or chat["tier"] != "own"):
+        raise Refused("read only: a session in a confidential scope sends to its own scope's chats, and %s"
+                      % ("the chat with yourself is public" if chat is None or chat["kind"] == "self"
+                         else "%s (#%d) is not one" % (shown_name(chat), chat["id"])))
+
+
+def chat_to_send(vis: list[dict[str, Any]], ref: str, role: str) -> dict[str, Any]:
+    """The listed 1:1 (or group, once one was sent to live) that `--to` names, or Refused."""
+    try:
+        chat = resolve_read_chat(vis, ref)
+    except Refused as e:  # a number is the likeliest wrong name to type here
+        raise Refused(masked(str(e)))
+    send_rule(role, chat)
+    if chat["kind"] == "self":
+        raise Refused("#%d is the chat with yourself: `send --self`" % chat["id"])
+    if chat["kind"] == "group" and not GROUPS_PROVED:
+        raise Refused("%s (#%d) is a group, and this rig does not send to groups yet" % (shown_name(chat), chat["id"]))
+    if chat["kind"] not in ("person", "group"):
+        raise Refused("#%d is neither one person nor a group: nothing sent" % chat["id"])
+    return chat
+
+
+def via_outbox(a: argparse.Namespace, to: list[str], text: str) -> int:
+    """The outbox's `text`: its own refusals, its lines (a number or an address in them hidden) and its exit codes: 0 with
+    its `queued` line, 1 without one, 2. Any other ending is a 3 here."""
+    words, why = outbox_setting(a.cfg)
+    if why or not words:
+        raise Refused(why or "send.outbox is not set: there is no outbox to queue in")
+    a.asked = True
+    try:
+        r = subprocess.run([*(os.path.expanduser(w) for w in words), "text", *to, "--", text],
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=OUTBOX_WAIT)
+    except OSError as e:
+        raise Refused("the outbox could not be started (%s): nothing sent" % (e.strerror or "no reason given"))
+    except subprocess.TimeoutExpired:
+        tell("imessage-rig: not proved: the outbox gave no answer in %d s and may have queued it — do not send it again" % OUTBOX_WAIT, sys.stderr)
+        return 3
+    queued = False
+    for said, stream in ((r.stdout, sys.stdout), (r.stderr, sys.stderr)):
+        for line in said.decode("utf-8", "replace").splitlines():
+            m = QUEUED.match(line)  # its id is mostly digits, and no number
+            head = m.group() if m else ""
+            queued = queued or bool(m)
+            tell(head + masked(line[len(head):]), stream)
+    if r.returncode == 2 or (r.returncode, queued) in ((0, True), (1, False)):
+        return r.returncode
+    tell("imessage-rig: not proved: the outbox ended in %d %s a `queued` line, and may have queued it — do not send it again"
+         % (r.returncode, "after" if queued else "without"), sys.stderr)
+    return 3
+
+
+def in_time(work: Callable[[], Any]) -> Any:
+    """`work`, a call of comms, with an end to it: comms waits for its ledger's lock for as long as another holds it. A call
+    given up on ends with this process; a row it still wrote stays at 3 and counts."""
+    done: list[tuple[Any, Optional[BaseException]]] = []
+
+    def run() -> None:
+        try:
+            done.append((work(), None))
+        except BaseException as e:  # cq: broad-except handed to the caller's thread, which raises it
+            done.append((None, e))
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(COMMS_WAIT)
+    if not done:
+        raise TimeoutError("comms gave no answer in %d s" % COMMS_WAIT)
+    value, error = done[0]
+    if error is not None:
+        raise error
+    return value
+
+
+def take_place(lib: Any, unit: str, entry: Any) -> Place:
+    """The send's row in comms' ledger, at 3 until it is proved. comms' `decide` has the last word on the send: the
+    contact's own `send`, the day's cap, and an account that this caller may use. `entry` None is yourself."""
+    if not all(callable(getattr(lib, n, None)) for n in ("reserve_send", "settle_send", "load_book", "caller_scope")):
+        raise Refused("comms here is too old to count a send on its contact book: update it")
+    roots = {"config_dir": config_root(), "projects_dir": common.PROJECTS}
+    try:
+        caller = lib.caller_scope(**roots)
+        book = lib.load_book(reg=caller.reg, torn_reg=caller.kind == "torn", include_state=False, **roots)
+        ids = [a["id"] for a in lib.visible_accounts(book, caller, "imessage") if a["tier"] == ("own" if unit != "public" else "public")]
+        if len(ids) != 1:
+            raise Refused("the shared contact book holds no one valid iMessage account: nothing sent" if unit == "public" else
+                          "this scope's contact book needs one iMessage account of its own to send from: the owner adds it")
+        held = in_time(lambda: lib.reserve_send(book, caller, ids[0], "self" if entry is None else [entry.name]))
+    except lib.Refused as e:
+        raise Refused(str(e).replace("refused: ", "", 1))
+    except TimeoutError as e:
+        raise Refused("%s: nothing sent" % e)
+    place = Place(lib, held.ledger, held.row, caller, held.decision.account)
+    if entry is not None and tuple(held.decision.handles) != (entry.key,):
+        settle(place, 2, 0.0)  # comms finds a contact by its name, own scope first: it judged another one
+        raise Refused("the contact's name is another contact's too: rename one, then send")
+    return place
+
+
+def settle(place: Optional[Place], code: int, took: float) -> None:
+    """Settle the row to 0 (proved) or 2 (it did not go). Whatever stops that, Ctrl-C too, is a warning, never a failed
+    send that a caller would make again: the row stays at 3 and counts."""
+    if place is None:
+        return
+    try:
+        in_time(lambda: place.lib.settle_send(place.ledger, place.row, exit_code=code, seconds=took))
+    except (Exception, KeyboardInterrupt) as e:  # cq: broad-except the send's own end stands, whatever comms does
+        tell("imessage-rig: comms' send ledger was not settled (%s): the send's row stays at not proved" % type(e).__name__, sys.stderr)
+
+
+def signed(lib: Any, place: Optional[Place], text: str) -> str:
+    """`text` with the robot's signature by comms' `sign`, which leaves a household scope's as it is. Where comms is
+    absent or does not say, the caller's scope is unknown and the text signs as any other."""
+    try:
+        if place is not None:
+            return lib.sign(text, (place.caller, place.account))
+        return lib.sign(text, lib.caller_scope(config_dir=config_root(), projects_dir=common.PROJECTS))
+    except Exception:  # cq: broad-except any comms that does not load or read: the scope is unknown, so it signs
+        return text if text.endswith(FALLBACK_SIGNATURE) else text + "\n\n" + FALLBACK_SIGNATURE
+
+
+def apple_event(script: str, recipient: str, text: str) -> str:
+    """Make the send once: "" where Messages took it, else what is unclear about it. Refused where it surely did not go.
+    Only osascript's error number is ever shown: its words may hold the recipient."""
+    try:
+        r = subprocess.run([os.environ.get("IMESSAGE_RIG_OSASCRIPT") or "osascript", "-e", script, recipient, text],
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=EVENT_WAIT)
+    except subprocess.TimeoutExpired:
+        return "Messages gave no answer in %d s; " % EVENT_WAIT
+    except OSError as e:
+        raise Refused("osascript could not be started (%s): nothing sent" % (e.strerror or "no reason given"))
+    if r.returncode == 0:
+        return ""
+    m = re.search(r"\((-?\d{1,6})\)\s*$", r.stderr.decode("utf-8", "replace"))
+    number = int(m.group(1)) if m else None
+    if number in NOT_GONE:
+        raise Refused("%s (error %d): nothing sent" % (NOT_GONE[number], number))
+    return "osascript failed (%s); " % ("error %d" % number if m else "no error number")
+
+
+def proof(store: Store, chat_ids: list[int], after: int, since: float, text: str) -> tuple[bool, str]:
+    """(whether the store shows the message sent, the flags it rests on), looked for until the wait is over."""
+    end = time.monotonic() + PROOF_WAIT
+    while True:
+        try:
+            rows, unread = store.sent_rows(chat_ids, after, since, text), ""
+        except Refused as e:  # Messages may be writing: look again
+            rows, unread = [], str(e)
+        good = [r for r in rows if r[0] == 1 and r[2] == 0]
+        if good or time.monotonic() >= end:
+            flags = "is_sent %d, is_finished %d, error %d" % (good or rows)[-1] if rows else unread or "no row of it in the store"
+            return bool(good), flags
+        time.sleep(0.5)
+
+
+def send_direct(a: argparse.Namespace, text: str) -> int:
+    """One Apple Event, then its proof. After the event nothing refuses: whatever goes wrong is exit 3."""
+    # One direct send at a time in this login, from before the lists are read (one may lose the chat while this waits) and
+    # before its last row, to its proof: two of the same words at once would both be proved by the one that went. Another
+    # Mac's, synced here in those seconds, still could.
+    lock = list_lock(EVENT_WAIT + PROOF_WAIT + 5, "send", "another send is still being proved: nothing sent, try again")
+    with lock, open_store_context(need_all_scopes=False) as (role, own_scope, lists, all_chats, _, _, store):
+        vis = nameable_view(all_chats, lists, role, own_scope)
+        if a.to is None:
+            send_rule(role)
+            chats = resolve_read_chats(vis, "self")
+            chat = next(c for c in vis if c["kind"] == "self")  # of two, the one last written in
+            unit, label = "public", "yourself"
+        else:
+            chat = chat_to_send(vis, a.to, role)
+            chats = [chat]
+            unit, label = own_scope if chat["tier"] == "own" else "public", "#%d %s" % (chat["id"], shown_name(chat))
+        guid, service, handle = store.recipient(chat["id"])
+        group = chat["kind"] == "group"
+        if not group and service not in SERVICES:
+            raise Refused("the chat's service is none that Messages can be asked to send by: nothing sent")
+        if not (guid if group else handle):
+            raise Refused("the store holds no address for that chat: nothing sent")
+        lib = load_comms()
+        place = None
+        if unit in lists["book"]:
+            entry = None if a.to is None else next(e for e in lists["book"][unit] if e.grants and e.key == chat["key"])
+            place = take_place(lib, unit, entry)
+        began, start = time_now(), time.monotonic()
+        try:
+            if a.to is not None:
+                text = signed(lib, place, text)
+            elif not text.endswith(SELF_SIGNOFF):
+                text += "\n\n" + SELF_SIGNOFF
+            after = store.last_row()
+            a.asked = True
+            unclear = apple_event(SEND_TO_GROUP if group else SEND_TO_PERSON.replace("{service}", service),
+                                  guid if group else handle, text)
+        except Refused:
+            settle(place, 2, time.monotonic() - start)
+            raise
+        try:
+            proved, flags = proof(store, [c["id"] for c in chats], after, began, text)
+        except (OSError, ValueError) as e:
+            proved, flags = False, one_line(str(e))
+        if not proved:
+            tell("imessage-rig: not proved: %s%s — it may have gone: look in Messages, and do not send it again"
+                 % (unclear, flags), sys.stderr)
+            return 3
+        tell("sent to %s: proved in the store (%s)" % (label, flags))
+        settle(place, 0, time.monotonic() - start)
+        return 0
+
+
+def nobody_there() -> str:
+    """Why this caller is taken for one with no person at it, or "". Asked for every road and list, as comms' `is_attended`
+    is for a direct send on the book: no marker is no proof of a person (a launchd job, a headless `claude -p`)."""
+    marker = common.unattended_caller() or next((v for v in ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS",) if os.environ.get(v)), None)
+    said = os.environ.get("CLAUDE_CODE_SESSION_ATTENDED")
+    if marker or said == "0":
+        return marker or "CLAUDE_CODE_SESSION_ATTENDED=0"
+    return "" if said == "1" or (sys.stdin is not None and sys.stdin.isatty()) else "no session that says it is attended, and no terminal"
+
+
+def send(a: argparse.Namespace, text: str) -> int:
+    if not text:
+        raise Refused("nothing to send")
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:  # argv bytes that are not UTF-8: the store's copy would never compare
+        raise Refused("the text is not valid UTF-8: nothing sent")
+    who = nobody_there()
+    if a.to is not None and who:
+        raise Refused("an unattended caller (%s) sends only to yourself: `send --to` takes a session with the owner in it" % who)
+    if a.via != "outbox":
+        return send_direct(a, text)
+    role = caller_scope()[0]
+    if a.to is None:
+        send_rule(role)
+        return via_outbox(a, ["--self"], text)
+    with open_store_context(need_all_scopes=False) as (role, own_scope, lists, all_chats, _, _, _):
+        chat = chat_to_send(nameable_view(all_chats, lists, role, own_scope), a.to, role)
+    if chat["kind"] != "person" or shown_name(chat) in (HIDDEN, UNNAMED):
+        raise Refused("#%d has no person's name to look up in the outbox's contact books" % chat["id"])
+    return via_outbox(a, ["--to=" + shown_name(chat)], text)
+
+
+def cmd_send(a: argparse.Namespace) -> int:
+    start, code, refused, a.asked = time.monotonic(), 2, False, False
+
+    def stop(_sig: int, _frame: Any) -> None:  # once: what is left to do is to say how it ended
+        for s in stops:
+            signal.signal(s, signal.SIG_IGN)
+        raise KeyboardInterrupt
+
+    # A caller's timeout or a closed window ends in the same words as Ctrl-C, and the child it waits on is stopped too.
+    stops = [s for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP) if signal.getsignal(s) != signal.SIG_IGN]
+    for s in stops:
+        signal.signal(s, stop)
+    # The send settings alone: a list that does not read is judged where a list is asked.
+    a.cfg, err = read_config_raw(old_list=False)
+    if a.via is None:
+        a.via = "outbox" if a.to is None and outbox_setting(a.cfg) != ([], "") else "direct"
+    try:
+        if err:
+            raise Refused(err)
+        code = send(a, a.text.strip())
+        return code
+    except Refused:
+        refused = True
+        raise
+    except KeyboardInterrupt:
+        refused = not a.asked
+        code = 3 if a.asked else 2
+        tell("imessage-rig: not proved: stopped after the send was asked for — it may have gone: do not send it again" if a.asked
+             else "imessage-rig: stopped before the send was asked for: nothing sent", sys.stderr)
+        return code
+    finally:
+        log_send(start, a.via, code, refused)
+
 
 
 def _resolve_target_scope(role: str, own_scope: Optional[str], asked: Optional[str], verb: str) -> str:
@@ -1954,14 +2376,14 @@ def cmd_list_edit(a: argparse.Namespace, adding: bool) -> int:
 
 
 @contextlib.contextmanager
-def list_lock(wait: float = 30.0) -> Any:
-    """One list edit at a time on this Mac: read, change, write and read back under one lock."""
+def list_lock(wait: float = 30.0, name: str = "lists", busy: str = "another list edit holds the lock; try again") -> Any:
+    """One list edit at a time on this Mac: read, change, write and read back under one lock. `send` has one of its own."""
     d = state_dir()
     try:
         d.mkdir(parents=True, exist_ok=True)
-        fh = open(d / "lists.lock", "a")
+        fh = open(d / (name + ".lock"), "a")
     except OSError as e:
-        raise Refused("the list lock cannot be taken (%s)" % (e.strerror or e))
+        raise Refused("the %s lock cannot be taken (%s)" % (name.rstrip("s"), e.strerror or e))
     try:
         deadline = time.monotonic() + wait
         while True:
@@ -1970,7 +2392,7 @@ def list_lock(wait: float = 30.0) -> Any:
                 break
             except BlockingIOError:
                 if time.monotonic() > deadline:
-                    raise Refused("another list edit holds the lock; try again")
+                    raise Refused(busy)
                 time.sleep(0.1)
         yield
     finally:
@@ -2161,6 +2583,13 @@ def build_parser() -> argparse.ArgumentParser:
     rd.add_argument("--all", action="store_true")
     rd.add_argument("--json", action="store_true")
     rd.set_defaults(fn=cmd_read)
+    se = sub.add_parser("send")
+    who = se.add_mutually_exclusive_group(required=True)
+    who.add_argument("--self", action="store_true")
+    who.add_argument("--to", default=None, metavar="NAME|#N")
+    se.add_argument("--via", choices=["direct", "outbox"], default=None)
+    se.add_argument("text")
+    se.set_defaults(fn=cmd_send)
     for verb, adding in (("allow", True), ("disallow", False)):
         ed = sub.add_parser(verb)
         ed.add_argument("target", metavar="NAME|#N")

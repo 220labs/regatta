@@ -70,6 +70,7 @@ class World:
     def __init__(self, root: Path) -> None:
         self.root = root
         self.said: list[str] = []
+        self.tool = [sys.executable, str(suite.TOOL)]
         self.config, home = root / "config", root / "user"
         self.repo = {name: home / "projects" / (name + "-repo") for name in ("open", "acme", "beta")}
         gitcfg = root / "gitconfig"
@@ -139,7 +140,7 @@ class World:
     def run(self, caller: str, *args: str, **more: str) -> tuple[int, str, str]:
         env = {**self.env, **({"CLAUDE_CODE_SESSION_ID": caller} if caller in ("mixed", "both") else {}), **more}
         cwd = self.repo[{"mixed": "open", "both": "acme"}.get(caller, caller)]
-        r = subprocess.run([sys.executable, str(suite.TOOL), *args], capture_output=True, encoding="utf-8", env=env,
+        r = subprocess.run([*self.tool, *args], capture_output=True, encoding="utf-8", env=env,
                            cwd=cwd, timeout=60, stdin=subprocess.DEVNULL)
         self.said.append(r.stdout + r.stderr)  # a list: `each` runs this on several threads
         return r.returncode, r.stdout, r.stderr

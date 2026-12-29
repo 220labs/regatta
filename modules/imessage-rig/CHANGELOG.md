@@ -22,6 +22,10 @@
   closed to the caller, which scopes have yet to move, what the old shared list names that the book lacks, that `read: all`
   is ignored, and why `comms` does not load.
 
+- `send` and the `/imessage` skill (imessage-rig S3): `send --self` and `send --to NAME|#N`, to the chats the caller's lists allow, by an Apple
+  Event proved in the Messages store (exit 0, 2 refused, 3 not proved and never retried) or by an outbox (`send.outbox`, `--via outbox`).
+  `--to` refuses a caller with no sign of a person at it, and a group refuses. On the contact book each direct send is counted by comms. `check` counts queued sends apart.
+
 - `disallow` on the contact book (imessage-book-split S6): on a list that is on the book, `disallow` takes one contact's key off it, by
   the contact's name, `#N` or a title, once the chat has left the store too. Another chat of the same title stays listed. An
   old list is edited as before.

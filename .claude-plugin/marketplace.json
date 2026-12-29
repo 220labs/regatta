@@ -103,7 +103,7 @@
     {
       "name": "imessage-rig",
       "source": "./modules/imessage-rig",
-      "description": "Your iMessage from a session: the chats you list, by scope, and their messages read as data from Messages on the Mac."
+      "description": "Your iMessage from a session: the chats you list, by scope, and their messages read as data from Messages on the Mac, and a message sent when you ask."
     },
     {
       "name": "shakedown",

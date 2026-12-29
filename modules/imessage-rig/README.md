@@ -10,10 +10,12 @@ verbs and exit codes), scoped by the regatta registry's confidentiality model.
 | `bin/imessage-rig chats [--limit N] [--json]` | lists chats the caller may see (`public` or `own`), newest first, each with `#N` |
 | `bin/imessage-rig chats --unlisted [--match TEXT] [--limit N] [--json]` | proposes unlisted named chats by name, kind and `#N` alone (no count or date); unnamed chats appear as one total |
 | `bin/imessage-rig read --chat NAME\|#N\|self [--last N] [--since ISO] [--all] [--json]` | reads a listed chat's messages (`--last` defaults to 30 unless `--since` is set, `--all` adds tapbacks and group events), printed as data under a non-instruction header |
+| `bin/imessage-rig send (--self \| --to NAME\|#N) [--via direct\|outbox] TEXT` | sends one message to yourself, or to the person of a listed chat (attended callers only); exits 0 done, 2 refused, 3 not proved (by the outbox, its own codes) |
+| `skills/imessage/SKILL.md` | the `/imessage` skill: when a session may read, list and send, and what it says on a refusal |
 | `bin/imessage-rig allow NAME\|#N [--scope public\|own]` | adds a named person or group to the shared `public` list or the caller's confidential scope list (attended callers only) |
 | `bin/imessage-rig disallow NAME\|#N [--scope public\|own]` | removes a chat from the shared `public` list or the caller's confidential scope list (attended callers only) |
 | `window/window.m`, `window/window.py` | `Regatta Messages.app`, the rig behind a window for a Mac with the core's Antigravity kit: it asks before each command, answers there and tells its caller nothing. The core's `agy-kit messages on` builds it (its README, "The Antigravity kit") |
-| `tests/check.sh` | runs the synthetic store and registry suite (`tests/imessage.py`), the same list suite on comms' contact book after a synthetic apply (`tests/book.py`), the keys' (`tests/keys.py`), the view's (`tests/view.py`) and the window program's (`tests/window.py`); macOS and Linux |
+| `tests/check.sh` | runs the synthetic store and registry suite (`tests/imessage.py`), the same list suite on comms' contact book after a synthetic apply (`tests/book.py`), the keys' (`tests/keys.py`), the view's (`tests/view.py`), `send`'s with stand-ins for `osascript` and the outbox, so that no case sends a message (`tests/send.py`), and the window program's (`tests/window.py`); macOS and Linux |
 
 ## How the store and lists work
 
@@ -29,6 +31,28 @@ verbs and exit codes), scoped by the regatta registry's confidentiality model.
   international `+` handles and 8–10 digit national formats as well as lower-cased e-mail addresses.
   A run of seven or more digits inside a contact or group name shows as `(number hidden)`, in
   output and in the lists `allow` writes.
+- **Who may be written to**, whichever the road: a session outside every confidential scope sends to yourself and to `public`
+  chats. One inside a scope sends to that scope's own chats alone, since open sessions read the rest: "read only". One with folders on both sides,
+  or in two scopes, sends nothing. An unlisted chat, another scope's and a name two chats share refuse as `read` does. A group refuses until one was
+  sent to live.
+- **A direct send** is one Apple Event by `osascript`, no window and no key press: the recipient and the text are arguments, never part of the
+  script. A person is a participant on the chat's own service (iMessage, SMS or RCS), never one you choose. It exits 0 only once
+  the store holds your row, made after the send began, in that chat (for `--self`, either chat with yourself), with those words, `is_sent = 1`
+  and `error = 0`. Where Messages surely did not take it (the program may not control Messages, no such recipient, Messages not running) it exits 2. Anything
+  else within 15 s is exit 3 with the row's flags: it may have gone, so it is never tried again. A stop meanwhile (Ctrl-C, a caller's timeout, a closed terminal) is exit 3 too. Of `osascript`'s own words only the error number is shown.
+  One direct send runs at a time in a login, so that two of the same words are never proved by one row. It needs a logged-in desktop, and one click on macOS's Automation prompt for each app that sends.
+- **The sign-off:** a direct `--to` ends in comms' signature (`🤖 sent by an agent` where comms does not load; nothing for a household scope). A
+  direct `--self` ends in `🤖 imessage-rig`, by which an intake on any Mac can tell a note of the rig's from yours.
+- **The outbox:** `send.outbox` in the config is the command of a sibling 220 Labs tool, which queues a text for a Mac that sends it. The rig calls it as
+  `<command> text --self -- TEXT` or `text --to=NAME -- TEXT`. With it set, `--self`
+  goes there and needs no Messages store here; `--via direct` does not. `--to NAME --via outbox` is judged here first, then looked up in the outbox's own
+  contact books by the name `chats` shows. Its lines, its refusals and its exit codes are its own (0 queued, 1 nothing queued, 2 it may be queued on the far
+  side), and it signs as it does; a number or an address in its lines is hidden. No answer in 90 s, or an ending that is neither a `queued` line and 0, nor 1 without one, nor 2, is exit 3.
+- **Counts:** each try is a row in `$REGATTA_STATE/imessage-rig/sends.jsonl` (when, road, exit, whether the rig itself refused, seconds), which `check` sums up. On the contact
+  book a direct send also takes its place in comms' ledger before the Apple Event: comms may refuse it (the day's cap on unattended
+  sends, 10 unless the account says), and a send not proved stays counted. A scope's list on the book sends from an iMessage account of its own in that
+  book, never the shared one: `{"id": "<scope>-imessage", "rig": "imessage", "scopes": ["<scope>"]}` among its `accounts`, with an id the shared book does not use. Without one
+  a direct send refuses there, and `comms migrate` does not add it. `--via outbox` asks comms nothing: a scope's session that names it hands the text and the contact's name to the outbox.
 - **A chat's key:** where `comms` loads, each chat also gets its key on the contact book (`comms`'s
   `imessage_key`: a group by its identifier, a person by the one handle in the store) and the Contacts
   cards its handle is on, in memory only. A person's key is a digest of the number, which can be guessed,
@@ -106,6 +130,6 @@ verbs and exit codes), scoped by the regatta registry's confidentiality model.
   - `allow` and `disallow` hold a lock in the rig's state folder, and write through a linked list file.
   - Another confidential scope's listed chat refuses byte-for-byte identically to a missing name.
 - **Unattended callers** (`REGATTA_UNATTENDED`, `CLAUDE_UNATTENDED` or `AUTOFINISH_CALLER_UNATTENDED`)
-  are refused `allow` and `disallow`.
+  are refused `allow`, `disallow` and `send --to`, and so is `send --to` from any caller that neither says it is attended (`CLAUDE_CODE_SESSION_ATTENDED=1`) nor has a terminal, or that has `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` set; `send --self` goes.
 
 Install as a plugin: `claude plugin install imessage-rig@regatta` (requires `regatta`; `comms` once a list is on the contact book).
