@@ -21,6 +21,10 @@
   or a prose file is none) is dropped before its check and again at its promotion. A split over one is
   refused, and the build patches. The step's `early-redesign` row says `confirmed_s1: true` (`tests/approach_cases.py`,
   `tests/decide_cases.py`, `tests/test_claude_road.py`, `tests/test_early_road.py`).
+- ci-wake-reads-round (2026-12-29, logbook #7767) — `dispatch-queue`'s `ci_wake()` now reads `check_ci.py`'s `ROUND_CTX`
+  (`check-linux: round`) in place of `LINUX_CTX` for a parked build when the required Linux context is absent on the held
+  tip, keeping the required context in charge whenever present and keeping finishes on required contexts alone
+  (`tests/test_queue_keeps.py`).
 - `message_peers.READ_S` (2026-12-28): how long the fleet ref's cached read may take, 5 s as before for `hail` and the Stop
   hook; a caller that is no hook sets its own copy longer (`tests/test_hail.sh`).
 - agy-mac-user-site (2026-12-28): when a login moves HOME, the agy adapter pins the user base reported by PATH's

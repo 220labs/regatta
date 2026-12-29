@@ -4165,6 +4165,61 @@ with patch.object(q, "no_origin", return_value=False), patch.object(q, "git_in",
     got = q.ci_wake(pe)
 ok(got and got[0] == "green" and [tuple(x[2]) for x in gh[-2:]] == [("check",), ("ci/circleci: check-linux",)],
    "  ci_wake reads main's committed protection before the API, each context in turn (%s, %s)" % (got, gh[-2:]))
+# ci-wake-reads-round: a parked build reads check_ci's ROUND_CTX in place of LINUX_CTX when LINUX_CTX is absent;
+# when both are present, the required Linux context wins; a parked finish reads required contexts alone
+CCI = q.check_ci_mod()
+def round_api(statuses, check_concl="success", linux_runs=(), run_status="completed", fail_status_once=False):
+    seen_st = [0]
+    def api(method, path, **kw):
+        if "/check-runs?check_name=check&" in path:
+            return 200, {"check_runs": [{"id": 10, "status": "completed", "conclusion": check_concl}]}
+        if "/check-runs?" in path:
+            return 200, {"check_runs": list(linux_runs) if "ci%2Fcircleci" in path else []}
+        if "/status?" in path:
+            seen_st[0] += 1
+            if fail_status_once and seen_st[0] == 1:
+                return 502, None
+            return 200, {"statuses": list(statuses)}
+        if "/actions/runs/91/jobs" in path:
+            return 200, {"jobs": [{"id": 92, "status": "completed", "conclusion": "failure",
+                                   "steps": [{"name": "suite", "conclusion": "failure"}], "runner_name": "r1"}]}
+        if path.endswith("/actions/runs/91"):
+            return 200, {"id": 91, "status": run_status}
+        if path.endswith("/check-runs/92/annotations"):
+            return 200, []
+        return 404, None
+    return api
+def wake_with(entry, statuses, **kw):
+    with patch.object(q, "no_origin", return_value=False), patch.object(q, "git_in", fake_git), \
+            patch.object(q.common, "api", round_api(statuses, **kw)):
+        return q.ci_wake(entry)
+got = wake_with(pe, [{"context": CCI.ROUND_CTX, "state": "success"}])
+ok(got and got[0] == "green", "  round green and check green, required Linux absent: wakes green (%s)" % (got,))
+got = wake_with(pe, [{"context": CCI.ROUND_CTX, "state": "failure",
+                      "target_url": "https://github.com/example/shop/actions/runs/91"}])
+ok(got and got[0] == "red" and CCI.ROUND_CTX in got[1],
+   "  round red wakes red with the round's words (%s)" % (got,))
+got = wake_with(pe, [{"context": CCI.ROUND_CTX, "state": "failure",
+                      "target_url": "https://github.com/example/shop/actions/runs/91"}], run_status="in_progress")
+ok(got is None, "  round red whose Actions run still goes on is no verdict: no wake (%s)" % (got,))
+ok(wake_with(pe, [{"context": CCI.ROUND_CTX, "state": "pending"}]) is None,
+   "  round pending with required Linux absent: no wake")
+ok(wake_with(pe, []) is None, "  round absent and required Linux absent: no wake")
+got = wake_with(pe, [{"context": CCI.LINUX_CTX, "state": "success"}, {"context": CCI.ROUND_CTX, "state": "failure"}])
+ok(got and got[0] == "green", "  both present (required green, round red): required wins (%s)" % (got,))
+got = wake_with(pe, [{"context": CCI.LINUX_CTX, "state": "failure"}, {"context": CCI.ROUND_CTX, "state": "success"}])
+ok(got and got[0] == "red" and CCI.LINUX_CTX in got[1],
+   "  both present (required red, round green): required wins (%s)" % (got,))
+ok(wake_with(pe, [{"context": CCI.LINUX_CTX, "state": "pending"}, {"context": CCI.ROUND_CTX, "state": "success"}]) is None,
+   "  both present (required pending, round green): required wins, no wake")
+ok(wake_with(pe, [{"context": CCI.LINUX_CTX, "state": "failure"}, {"context": CCI.ROUND_CTX, "state": "success"}],
+             fail_status_once=True) is None,
+   "  an unread status blip on the required check does not let round green override it")
+pe_fin = dict(pe, kind=q.FINISH, finish={"by": "typed"})
+ok(wake_with(pe_fin, [{"context": CCI.ROUND_CTX, "state": "success"}]) is None,
+   "  a parked finish with only a round green: no wake")
+got = wake_with(pe_fin, [{"context": CCI.LINUX_CTX, "state": "success"}])
+ok(got and got[0] == "green", "  a parked finish with the required Linux context green still wakes green (%s)" % (got,))
 E = {"repo--h2wake": copy.deepcopy(pe)}
 r = run(E, q.wake_op("repo--h2wake", pe, "ci", "CI green on bbbbbbbb: its review goes on", 900))
 w = E["repo--h2wake"]
