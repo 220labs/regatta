@@ -24,7 +24,7 @@ LATER_KINDS = frozenset(("snooze", "done", "bringback", "unsnooze"))
 CARD_KINDS = LATER_KINDS | frozenset(("hail", "open"))
 NEVER_BACKLOG = CARD_KINDS | frozenset(("idea",))   # unrelated whatever its key or doc names; any other kind only while neither names the backlog
 BACKLOG_RE = re.compile(r"(?<![\w.-])" + re.escape(BACKLOG_DOC) + r"(?![\w-]|\.\w)")
-STRIP_CLAIMS = ("road", "signed", "token", "drained_at", "received_at", "viewer")
+STRIP_CLAIMS = ("road", "signed", "token", "drained_at", "kept_at", "kept_from", "received_at", "viewer")
 RAW_CAP = 8192
 NAME_CAP, NAMES_CAP = 300, 100
 _LINE_BREAKS = {"\u2028": "\\u2028", "\u2029": "\\u2029", "\x85": "\\u0085"}   # str.splitlines() breaks at them, json leaves them raw
@@ -124,21 +124,26 @@ def read_lines(path):
 
 
 def append_action(env, state_log, cache_log=None, strict=False):
-    """Append ENV to persistent STATE_LOG (fsynced, marker-confirmed) and distinct disposable CACHE_LOG."""
+    """Append ENV to persistent STATE_LOG (fsynced, marker-confirmed) and distinct disposable CACHE_LOG. Returns whether
+    either took the whole line."""
     text = json.dumps(env, ensure_ascii=False, sort_keys=True)
     for ch, esc in _LINE_BREAKS.items():
         text = text.replace(ch, esc)
     line = (text + "\n").encode("utf-8", "replace")
+    kept = False
     try:
         _append_file(state_log, line, sync=True, marker=log_initialized(state_log))
+        kept = True
     except OSError:
         if strict:
             raise
     if cache_log is not None and not same_path(state_log, cache_log):
         try:
             _append_file(cache_log, line, sync=False)
+            kept = True
         except OSError:
             pass
+    return kept
 
 
 def _clean(v):

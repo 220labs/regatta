@@ -2732,5 +2732,488 @@ class LandedAnswersS1(unittest.TestCase):
         self.assertNotIn("not taken in — ", said.getvalue().split("How far")[0].replace("not taken in; ", ""))
 
 
+class RecoverWaitingAnswersS3(unittest.TestCase):
+    """What outlives a refusal: a room answer's words in the board's log, a page Save's in its pin."""
+    cmd, g, landed, write_doc = (getattr(LandedAnswersS1, n) for n in ("cmd", "g", "landed", "write_doc"))
+    WORDS = "B\n\nFirst, the north road.\n\n  - keep “the bridge” \\ and its #2 sign\nThen\u2028home."
+
+    def setUp(self):
+        LandedAnswersS1.setUp(self)
+        self.root, self.log = self.box / "board", self.box / "helm" / "actions.jsonl"
+        self.room, self.pushed = [], []
+        env = mock.patch.dict(os.environ, {"HELM_ACTIONS_FILE": str(self.log), "MEMO_SHEEP_MCP": "stand-in",
+                                           "PLAN_CACHE_DIR": str(self.root)})
+        for p in (env, mock.patch.object(h, "board_space", return_value="room"),
+                  mock.patch.object(h, "_mcp", return_value=mock.Mock(call=self.call))):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def call(self, name, args):
+        if name == "live_push":
+            self.pushed.append(args["edits"][0]["html"])
+            return {}
+        return {"events": [e for e in self.room if e["seq"] > args["after"]]}
+
+    def say(self, viewer="Sam", **data):
+        self.room.append({"seq": len(self.room) + 1, "name": h.ACTION_EVENT, "from": {"name": viewer}, "at": "2026-12-24T01:00:00Z",
+                          "data": dict(self.envelope, **data)})
+
+    def drain(self, **kw):
+        a._LANDED.clear()
+        h.act_drain(root=self.root, **kw)
+        self.state = h.read_board_state(self.root)
+        return {i: r["state"] for i, r in self.state["receipts"].items() if r["id"] == i}   # not the doc's own alias row
+
+    def forget(self):
+        """The room emptied, and the state aged past RECEIPT_DAYS with this host's cache purged."""
+        self.room.clear()
+        old = h.read_board_state(self.root)
+        for r in old["receipts"].values():
+            r["at"] = time.time() - (h.RECEIPT_DAYS + 1) * 86400
+        h.write_board_state(old, self.root)
+        self.assertEqual(h.read_board_state(self.root)["receipts"], {})
+        h.cache_actions_file(self.root).unlink(missing_ok=True)
+
+    def rows_of(self, eid="answer-1"):
+        return [e for e in map(json.loads, self.log.read_text().splitlines()) if e["id"] == eid]
+
+    def cards(self):
+        with mock.patch.object(h, "read_board_state", return_value=self.state):
+            return h.answer_wait_cards()
+
+    def taken(self, ref=None):
+        return self.cmd("--git-dir", str(self.origin), "show", "%s:%s" % (ref or self.branch, self.rel))
+
+    def gone(self):
+        """The branch is off origin and landed nowhere, so a later pass may meet it again."""
+        self.cmd("--git-dir", str(self.origin), "update-ref", "-d", "refs/heads/" + self.branch)
+
+    def back(self):
+        self.g("push", "-q", "origin", "%s:refs/heads/%s" % (self.head, self.branch))
+
+    def test_a_room_answer_outlives_its_room_and_its_receipt(self):
+        self.gone()
+        self.say(text=self.WORDS)
+        self.assertEqual(self.drain(), {"answer-1": "retry"})
+        self.assertIn("saved words wait", self.state["receipts"]["answer-1"]["why"])
+        self.assertEqual((len(self.rows_of()), self.rows_of()[0]["text"]), (1, self.WORDS))
+        self.assertNotIn("signed", self.rows_of()[0])
+        self.drain()
+        self.assertEqual(len(self.rows_of()), 1, "kept once, not once a pass")
+        self.forget()
+        self.assertEqual(self.drain(), {"answer-1": "retry"})
+        self.assertEqual((len(self.cards()), len(self.rows_of())), (1, 1))
+        self.back()
+        self.assertEqual(self.drain(), {"answer-1": "pushed"})
+        self.assertEqual(self.cards(), [])
+        self.assertEqual(k.answers_of(self.taken())[0]["D1"].split(), self.WORDS.split())
+        tip = self.cmd("--git-dir", str(self.origin), "rev-parse", self.branch)
+        self.forget()
+        self.assertEqual(self.drain(), {}, "a drained copy is not replayed")
+        h.write_board_state({"receipts": {}, "drained": {}, "later": []}, self.root)
+        h.state_drained_file().unlink()
+        with mock.patch.object(h, "_drain_doc_saves", side_effect=AssertionError("replayed")):
+            self.assertEqual(self.drain(), {}, "nor with the drained ids lost: the log's own row says so")
+        self.assertEqual(self.cmd("--git-dir", str(self.origin), "rev-parse", self.branch), tip)
+        self.assertEqual(self.taken().count("the north road"), 1)
+
+    def test_a_room_answer_is_kept_before_the_first_fetch_and_an_unread_history(self):
+        self.say(text=self.WORDS)
+        for what in (mock.patch.object(k, "fetch", side_effect=k.Stop("no route to host")),
+                     mock.patch.object(h, "_board_events_on", return_value=None)):
+            with what:
+                self.assertEqual(self.drain(), {"answer-1": "retry"})
+            self.assertNotIn("answer-1", self.state["drained"])
+            self.assertEqual([r["text"] for r in self.rows_of()], [self.WORDS])
+            self.forget()
+        self.assertEqual(self.drain(), {"answer-1": "pushed"})
+        self.assertEqual(k.answers_of(self.taken())[0]["D1"].split(), self.WORDS.split())
+
+    def test_a_save_of_delivered_and_waiting_answers_keeps_one_receipt_each(self):
+        two = MEMO + "\n" + MEMO.split("\n\n", 1)[1].replace("D1 — Which route?", "D2 — Which pace?")
+        self.write_doc(two)
+        hashes = {d: r["hash"] for d, r in h.helmlib.doc_decisions(k, two, {"D1", "D2"})[1].items()}
+        parent = {"id": "save-1", "kind": "save", "doc": self.key, "feedback": "Slower\n\nplease.",
+                  "items": {d: {"text": t, "hash": hashes[d]} for d, t in (("D1", "B"), ("D2", "A"))}}
+        # another host drained one child, and the branch went from origin before the rest
+        self.g("checkout", "-q", self.branch)
+        (self.top / self.rel).write_text(two.replace("➤ Answer:", "➤ Answer: B", 1))
+        self.g("commit", "-qam", "answer\n\nBoard-Event: save-1-D1")
+        self.g("push", "-q", "origin", self.branch)
+        self.g("checkout", "-q", "main")
+        self.head = self.g("rev-parse", self.branch)
+        self.gone()
+        for _ in range(2):   # the parent twice in the room, and beside its journalled children in the second pass
+            self.say(**parent)
+        real, given = h._drain_doc_saves, []
+        for _ in range(2):
+            with mock.patch.object(h, "_drain_doc_saves", side_effect=lambda key, rows, *more: given.append(
+                    [r[0]["id"] for r in rows]) or real(key, rows, *more)):
+                self.assertEqual(self.drain(), {"save-1-D1": "pushed", "save-1-D2": "retry", "save-1-feedback": "retry"})
+            self.assertEqual(len(given[-1]), len(set(given[-1])))
+            self.assertEqual({i for i in self.state["drained"] if i.startswith("save-1")}, {"save-1-D1"})
+        self.assertEqual([len([r for r in self.rows_of(i) if r.get("kept_at")]) for i in ("save-1-D2", "save-1-feedback")], [1, 1])
+        self.forget()
+        self.back()
+        self.assertEqual(self.drain(), {"save-1-D2": "pushed", "save-1-feedback": "pushed"})
+        self.assertEqual(k.answers_of(self.taken())[0]["D2"], "A")
+        self.assertEqual(self.taken().count("Slower\n\nplease."), 1)
+        log = self.cmd("--git-dir", str(self.origin), "log", "--format=%B", self.branch)
+        self.assertEqual([log.count("Board-Event: save-1-" + i) for i in ("D1", "D2", "feedback")], [1, 1, 1])
+
+    def test_a_guarded_repos_kept_answer_stays_on_this_host(self):
+        self.landed(drop=True)
+        self.say(text=self.WORDS)
+        self.assertEqual(self.drain(), {"answer-1": "retry"})
+        self.pushed.clear()
+        with mock.patch.object(h.helmlib, "board_strips", return_value=True), \
+                mock.patch.object(h.helmlib, "guarded", return_value=True):   # its repo is guarded from here on
+            self.assertEqual((self.cards()[0]["guarded"], self.cards()[0]["fenced"]), (True, True))
+            self.assertEqual(self.drain(), {"answer-1": "refused"})
+            self.assertEqual(self.cards(), [])
+        self.assertTrue(self.pushed)
+        self.assertFalse([p for p in self.pushed if "north road" in p or "answer-1" in p or "route" in p])
+        self.assertEqual(self.rows_of()[0]["text"], self.WORDS)
+
+    def test_words_no_log_took_are_not_called_saved(self):
+        self.landed(drop=True)
+        self.say()
+        with mock.patch.object(h.board_input, "_append_file", side_effect=OSError(28, "full")):
+            self.drain()
+        why = self.state["receipts"]["answer-1"]["why"]
+        self.assertIn("could not save the words", why)
+        self.assertNotIn("saved words wait", why)
+        self.drain()
+        self.assertIn("saved words wait", self.state["receipts"]["answer-1"]["why"])
+        self.assertEqual(len(self.rows_of()), 1)
+
+    def test_marks_from_the_room_and_another_viewer_are_never_the_logs(self):
+        self.landed(drop=True)
+        self.say(drained_at=9e12, kept_at=9e12, kept_from="Eve", road="board (signed)", signed=True)
+        self.say(viewer="Eve", id="answer-2")
+        self.assertEqual(self.drain(), {"answer-1": "retry", "answer-2": "refused"})
+        row, = self.rows_of()
+        self.assertEqual((row["road"], row["kept_from"], "signed" in row, "drained_at" in row), ("room", "Sam", False, False))
+        self.assertLess(row["kept_at"], 9e11)
+        self.assertEqual(self.rows_of("answer-2"), [])
+
+    def test_an_id_another_viewer_reuses_leaves_the_kept_answer_waiting(self):
+        self.gone()
+        self.say(text=self.WORDS)
+        self.drain()
+        self.say(viewer="Eve", id="save-9", kind="save", doc=self.key, items={"D9": {"id": "answer-1", "text": "A"}})
+        self.assertEqual(self.drain(), {"answer-1": "retry"})
+        self.assertEqual((len(self.cards()), "answer-1" in self.state["drained"]), (1, False))
+        self.back()
+        self.assertEqual(self.drain(), {"answer-1": "pushed"})
+        self.assertEqual(k.answers_of(self.taken())[0]["D1"].split(), self.WORDS.split())
+
+    def replayed(self, after, emptied=True):
+        """What becomes of a listed name's kept answer once the branch is back and the list of the owner's names reads AFTER."""
+        names = T / "config" / k.OWNER_VIEWERS_KEY
+        names.parent.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(names.unlink, missing_ok=True)
+        names.write_text("Sammy\n")
+        self.gone()
+        self.say(viewer="Sammy")
+        self.assertEqual(self.drain(), {"answer-1": "retry"})
+        if emptied:
+            self.forget()
+        self.back()
+        names.unlink()
+        if after is not None:
+            names.write_bytes(after)
+        out = self.drain()["answer-1"]
+        self.assertEqual((len(self.cards()), "answer-1" in self.state["drained"]), (int(out == "retry"), out != "retry"))
+        self.assertEqual((k.answers_of(self.taken())[0].get("D1") or "").strip(), "B" if out == "pushed" else "")
+        return out, names
+
+    def test_a_kept_answer_is_refused_once_its_name_left_the_list(self):
+        self.assertEqual(self.replayed(b"Samuel\n")[0], "refused")
+
+    def test_a_kept_answer_still_in_the_room_is_refused_alike(self):
+        self.assertEqual(self.replayed(b"Samuel\n", emptied=False)[0], "refused")
+
+    def test_a_kept_answer_is_refused_once_the_list_is_empty(self):
+        self.assertEqual(self.replayed(b"")[0], "refused")
+
+    def test_a_kept_answer_is_refused_once_the_list_is_gone(self):
+        self.assertEqual(self.replayed(None)[0], "refused")
+
+    def test_a_kept_answer_waits_while_the_list_does_not_read(self):
+        out, names = self.replayed(b"\xff\xfe\x00")
+        self.assertEqual(out, "retry")
+        names.write_text("Sammy\n")
+        self.assertEqual(self.drain(), {"answer-1": "pushed"})
+
+    def unread_once(self, *faults):
+        """A listed name's kept answer waits through one pass under FAULTS, the branch back, and is delivered by the next."""
+        names = T / "config" / k.OWNER_VIEWERS_KEY
+        names.parent.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(names.unlink, missing_ok=True)
+        names.write_text("Sammy\n")
+        self.gone()
+        self.say(viewer="Sammy")
+        self.assertEqual(self.drain(), {"answer-1": "retry"})
+        self.back()
+        with contextlib.ExitStack() as stack:
+            for f in faults:
+                stack.enter_context(f)
+            self.assertEqual((self.drain(), self.state["drained"]), ({"answer-1": "retry"}, {}))
+        self.assertEqual(self.drain(), {"answer-1": "pushed"})
+
+    def test_a_kept_answer_waits_while_keel_does_not_load(self):
+        self.unread_once(mock.patch.object(h, "_keel", return_value=None), mock.patch.object(h, "_mcp", return_value=None))
+
+    def test_a_kept_answer_is_judged_by_the_one_read_of_the_list(self):
+        real, reads = k._config_lines, []
+
+        def first_fails(key, *a_, **kw):
+            if key == k.OWNER_VIEWERS_KEY:
+                reads.append(key)
+                if len(reads) == 1:
+                    return None
+            return real(key, *a_, **kw)
+        self.unread_once(mock.patch.object(k, "_config_lines", side_effect=first_fails))
+
+    def test_a_requeued_answer_is_kept_once_beside_its_older_drained_copy(self):
+        self.gone()
+        h.append_local_action(dict(self.envelope, road="room", drained_at=time.time() - 60), self.root)
+        h.write_board_state({"receipts": {"answer-1": {"id": "answer-1", "kind": "answer", "state": "refused", "status": "refused",
+                                                       "why": h.DIVERGED_WHY, "at": time.time()}},
+                             "drained": {"answer-1": time.time()}, "later": []}, self.root)
+        for _ in range(3):
+            self.assertEqual(self.drain(), {"answer-1": "retry"})
+        self.assertEqual(len(self.rows_of()), 2)
+
+    def test_a_failed_push_beside_a_moved_branch_keeps_the_answer(self):
+        self.say()
+        real = k.git
+        def offline(top, *args, **kw):
+            if args[0] == "push":
+                self.g("update-ref", "refs/heads/" + self.branch, moved)   # a session's commit, in the same moment
+                return subprocess.CompletedProcess(args, 128, "", "fatal: unable to access: no network")
+            return real(top, *args, **kw)
+        moved = self.other_tip()
+        with mock.patch.object(k, "git", offline):
+            self.assertEqual(self.drain(), {"answer-1": "retry"})
+        self.assertIn("no network", self.state["receipts"]["answer-1"]["why"])
+        self.assertEqual((self.g("rev-parse", self.branch), "answer-1" in self.state["drained"]), (moved, False))
+
+    def test_a_host_without_the_repo_keeps_none_of_its_words(self):
+        self.say()
+        with mock.patch.object(h.helmlib, "repo_tops", return_value={}):
+            self.drain()
+        self.assertFalse(self.log.exists() and self.rows_of())
+        self.assertNotIn("answer-1", self.state["drained"])
+
+    def test_a_record_keeps_the_words_and_raises_no_card(self):
+        LandedAnswersS1.write_record(self)
+        self.say(text=self.WORDS)
+        for _ in range(2):
+            self.assertEqual(self.drain(), {"answer-1": "retry"})
+            self.assertEqual((self.cards(), "answer-1" in self.state["drained"]), ([], False))
+            self.forget()
+        self.assertEqual([r["text"] for r in self.rows_of()], [self.WORDS])
+
+    def test_another_answer_on_main_does_not_settle_a_kept_one(self):
+        self.say(text="B")
+        self.landed(MEMO.replace("➤ Answer:", "➤ Answer: A"), drop=True)
+        self.assertEqual(self.drain(), {"answer-1": "retry"})
+        self.forget()
+        self.assertEqual(self.drain(), {"answer-1": "retry"})
+        self.assertEqual(len(self.cards()), 1)
+
+    def test_a_waiting_doc_does_not_hold_up_a_new_answer(self):
+        self.landed(drop=True)
+        self.say()
+        self.drain()
+        self.write_doc(MEMO, branch="main", path="docs/other.md")
+        self.g("branch", "claude/test/a-new", "main")
+        self.g("push", "-q", "origin", "claude/test/a-new")
+        self.say(id="answer-new", key="demo@claude/test/a-new:docs/other.md#D1")
+        order = []
+        with mock.patch.object(h, "_drain_doc_saves", side_effect=lambda key, *_: order.append(key)):
+            self.drain()
+        self.assertEqual([o.partition("@")[2].partition(":")[0] for o in order], ["claude/test/a-new", self.branch])
+
+    def dropping(self, real, then=None):
+        """REAL, run once origin's branch is gone (or stands at THEN)."""
+        def call(*args, **kw):
+            ref = "refs/heads/" + self.branch
+            self.cmd("--git-dir", str(self.origin), "update-ref", *([ref, then] if then else ["-d", ref]))
+            return real(*args, **kw)
+        return call
+
+    def other_tip(self):
+        tree = self.g("rev-parse", self.head + "^{tree}")
+        sha = self.g("commit-tree", tree, "-p", self.head, "-m", "a peer's")
+        self.g("push", "-q", "origin", sha + ":refs/heads/peer")
+        return sha
+
+    def test_a_branch_gone_or_moved_before_the_boards_push_keeps_the_answer(self):
+        peer = self.other_tip()
+        self.say()
+        for then in (None, peer):
+            with self.subTest(then=then), mock.patch.object(k, "plumb_commit", self.dropping(k.plumb_commit, then)):
+                for _ in range(1 if then else 2):   # where it only moved, the next pass goes on from its new tip
+                    self.assertEqual(self.drain(), {"answer-1": "retry"})
+                    self.assertNotIn("answer-1", self.state["drained"])
+                self.assertEqual(self.g("rev-parse", self.branch), then or self.head)
+                refs = self.cmd("--git-dir", str(self.origin), "for-each-ref", "--format=%(objectname)", "refs/heads/" + self.branch)
+                self.assertEqual(refs, then or "")
+                self.assertEqual(len(self.cards()), 1)
+            self.back() if not then else None
+        self.forget()
+        self.assertEqual(self.drain(), {"answer-1": "pushed"})
+        self.assertEqual(self.cmd("--git-dir", str(self.origin), "rev-parse", self.branch + "^"), peer)
+
+    def pull(self, **kw):
+        live = {self.key: self.pin}
+        def update(key, change):
+            live[key] = self.pin = change(self.pin)
+            return self.pin
+        with mock.patch.object(k, "pins", return_value=live), mock.patch.object(k, "pins_strict", return_value=live), \
+                mock.patch.object(k, "update_pin", side_effect=update), mock.patch.object(k, "sheep_key", return_value="k"), \
+                mock.patch.object(k, "Mcp", return_value=mock.Mock()), mock.patch.object(k, "drain_saves", return_value=[]), \
+                mock.patch.object(k, "sheep_comments", return_value={"comments": []}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            return k.sheep_pull(write=True, wake_park=False, **kw)
+
+    def test_a_branch_gone_before_a_page_pulls_push_keeps_the_save(self):
+        saves = list(self.pin["saves"])
+        real = k.git
+        def deaf(top, *args, **kw):   # origin refuses the push, then answers nothing
+            return subprocess.CompletedProcess(args, 124, "", "timed out") if args[0] == "ls-remote" else real(top, *args, **kw)
+        for reader in (real, deaf):
+            with self.subTest(reader=reader.__name__), \
+                    mock.patch.object(k, "plumb_commit", self.dropping(k.plumb_commit)), mock.patch.object(k, "git", reader), \
+                    self.assertRaisesRegex(k.AnswerGuardStop, "moved or was deleted.*saved words wait"):
+                self.pull(memo=self.key, plumb=True)
+            self.assertEqual((self.pin["saves"], self.g("rev-parse", self.branch)), (saves, self.head))
+            self.assertEqual(self.cmd("--git-dir", str(self.origin), "for-each-ref", "refs/heads/" + self.branch), "")
+            self.back()
+
+    def test_a_branch_gone_before_a_sessions_push_keeps_the_save_and_serve_is_as_it_was(self):
+        self.g("checkout", "-q", self.branch)
+        doc, net = self.top / self.rel, k.serve_net
+        new = MEMO.replace("➤ Answer:", "➤ Answer: B")
+        for when in ("push", "ls-remote"):   # gone at the push, and before the road's own first read of origin
+            def gone(top, *args, **kw):
+                return (self.dropping(net) if args[0] == when else net)(top, *args, **kw)
+            with self.subTest(when), mock.patch.object(k, "serve_net", gone), \
+                    self.assertRaisesRegex(k.Stop, "Saves stay in the pin"):
+                k.session_takein(doc, MEMO, new, "one Save", ["Sam"], ["D1"])
+            self.assertEqual((doc.read_text(), self.g("rev-parse", "HEAD"), self.g("status", "--porcelain")), (MEMO, self.head, ""))
+            self.assertEqual(self.cmd("--git-dir", str(self.origin), "for-each-ref", "refs/heads/" + self.branch), "")
+            self.back()
+        # keel serve's own Save: the push it always made, no lease
+        said = []
+        doc.write_text(new)
+        with mock.patch.object(k, "serve_net", side_effect=lambda top, *args: said.append(args) or net(top, *args)):
+            sha, note = k.serve_commit(self.top, self.rel, self.branch, self.head, new, "one Save")
+        self.assertEqual((note, said[-1]), ("pushed", ("push", "-q", "origin", "%s:refs/heads/%s" % (sha, self.branch))))
+
+    def on_disk(self, **pin):
+        folder = self.box / "pins"
+        folder.mkdir()
+        for p in (mock.patch.object(k, "SHEEP_STATE", folder), mock.patch.object(k, "pins", REAL_PINS)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.pin = dict(self.pin, branch=self.branch, deployed=k.dt.datetime.fromtimestamp(time.time() - 30 * 86400).astimezone().isoformat(), **pin)
+        (folder / "sheep.json").write_text(json.dumps({self.key: self.pin}))
+        (folder / "pages" / k.slugify(self.key)).mkdir(parents=True)
+        self.landed(drop=True)
+        self.g("branch", "-D", self.branch)
+        self.g("update-ref", "-d", "refs/remotes/origin/" + self.branch)
+        return folder / "pages" / k.slugify(self.key)
+
+    def prune(self):
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            k.sheep_prune()
+        return said.getvalue()
+
+    def test_prune_keeps_a_waiting_save_with_both_refs_gone(self):
+        page = self.on_disk()
+        self.assertIn("0 pins dropped, 1 kept", self.prune())
+        self.assertEqual((k.pins_strict()[self.key]["saves"], page.is_dir()), (self.pin["saves"], True))
+        k.update_pin(self.key, lambda p: dict(p, saves=[]))
+        self.assertIn("1 pin dropped, 0 kept", self.prune())
+        self.assertEqual((k.pins_strict(), page.is_dir()), ({}, False))
+
+    def test_prune_rechecks_a_pin_a_drain_wrote_meanwhile(self):
+        saves, page = self.pin["saves"], None
+        page = self.on_disk(saves=[])
+        real, asked = k.pins_strict, []
+        def racing():
+            got = real()
+            if not asked.append(1) and len(asked) == 1:   # between the scan and the lock
+                k.update_pin(self.key, lambda p: dict(p, saves=saves, events_after=1))
+            return got
+        with mock.patch.object(k, "pins_strict", racing):
+            said = self.prune()
+        self.assertIn("0 pins dropped, 1 kept", said)
+        self.assertNotIn("dropped " + self.key, said)
+        self.assertEqual((real()[self.key]["saves"], page.is_dir()), (saves, True))
+
+    def test_a_drain_that_meets_a_pruned_pin_puts_it_back_with_its_save(self):
+        self.on_disk(saves=[], events_after=0)
+        event = {"seq": 1, "at": "2026-12-24T01:00:00Z", "name": k.SAVE_EVENT, "from": {"name": "Sam"},
+                 "data": {"items": {"D1": self.WORDS}}}
+        def call(name, args):
+            return {"events": [event] if args["after"] < 1 else [], "next_after": 1}
+        real = k.update_pin
+        def after(fn):
+            return lambda *args: (self.prune(), fn(*args))[1]
+        for room, write in ((call, after(real)), (after(call), real)):   # pruned at the write, and inside the room's read
+            real(self.key, lambda p: dict(self.pin))
+            with mock.patch.object(k, "update_pin", write):
+                k.drain_saves(mock.Mock(call=room), self.key, "scratch-page", seam=False)
+            pin = k.pins_strict()[self.key]
+            self.assertEqual((pin["space"], pin["branch"], pin["repo_path"], pin["events_after"]),
+                             ("scratch-page", self.branch, str(self.top), 1))
+            sv, = pin["saves"]
+            self.assertEqual((sv["seq"], sv["at"], k.save_viewer(sv), sv["data"]["items"]["D1"]), (1, event["at"], "Sam", self.WORDS))
+
+    def look(self, log):
+        """One pass over the waiting Save: its row, and what the pass would log and carry."""
+        with mock.patch.object(k, "page_saves_outcome", side_effect=lambda *args: self.pushed.append(args[1])), \
+                mock.patch.object(k, "pass_rows", return_value=log):
+            row = k.lookout_act(self.event, "test-host", [], False)
+        row = dict(row, ts=row.get("ts") or time.time())
+        logged = not log or k.log_sig(log[-1]) != k.log_sig(row)
+        if logged:
+            log.append(row)
+        self.event = dict(self.event, **k.pending_of(self.event, row))
+        return row, logged
+
+    def test_a_waiting_saves_card_follows_its_reason_and_its_latest_row_ends_it(self):
+        log, tops = [], {"demo": self.top}
+        self.gone()
+        row, logged = self.look(log)
+        self.assertEqual((row["action"], logged, len(self.pushed)), (k.GATED, True, 1))
+        self.assertEqual(self.look(log)[1:], (False,))
+        self.assertEqual(len(self.pushed), 1, "said once for one reason")
+        self.back()
+        self.landed()
+        self.assertTrue(self.look(log)[1], "a new reason is logged")
+        self.assertEqual((len(log), len(self.pushed)), (2, 2))
+        self.assertNotEqual(log[0]["card"], log[1]["card"])
+        self.assertEqual((self.event["seqs"], self.event["space"], self.event["id"]), ([1], "scratch-page", "save:scratch-page:1"))
+        k.state_dir().mkdir(parents=True, exist_ok=True)
+        lookout = k.state_dir() / k.LOOKOUT_LOG
+        self.addCleanup(lambda: lookout.unlink(missing_ok=True))
+        def shown(rows):
+            lookout.write_text("".join(json.dumps(r) + "\n" for r in rows))
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                k.lookout_status(as_json=True)
+            return [c["card"] for c in json.loads(out.getvalue())["cards"]]
+        self.g("branch", "-D", self.branch)
+        self.assertTrue(k.card_open(log[-1], tops))
+        self.assertEqual(shown(log), [log[1]["card"]])
+        for last in ({"action": "skipped", "record": True}, {"action": "pulled"}):
+            self.assertEqual(shown(log + [dict({n: log[-1][n] for n in ("doc", "id", "event", "ts")}, **last)]), [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -147,8 +147,6 @@ def test_tip_pushes():
     br = "claude/x/2026-12-24-tip"
     for only in (False, True):
         for mode in ("lands", "refused", "moved", "gone"):
-            if not only and mode == "moved":
-                continue
             d = TIP / ("push-%s-%s" % ("lease" if only else "local", mode))
             o, r = d / "o.git", d / "r"
             subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(o)], check=True)
@@ -190,8 +188,11 @@ def test_tip_pushes():
                 check((stopped, done[1].startswith("not pushed"), at_o == base, at_r == done[0]), (False, True, True, True),
                       "local push refused: not stopped by stranded, local moved")
             elif not only and mode == "gone":
-                check((stopped, done[1], at_o == done[0], at_r == done[0]), (False, "pushed", True, True),
-                      "local push on dropped branch: unleased road recreates branch")
+                check((stopped, done[1], at_o, at_r == base), (True, k.LEASE_LOST, "", True),
+                      "local push on dropped branch: leased too, never brought back, the local branch where it was")
+            elif not only and mode == "moved":
+                check((stopped, done[1], at_o == moved_sha, at_r == base), (True, k.LEASE_LOST, True, True),
+                      "local push when origin moved: refused, both branches where they were")
             elif only and mode == "lands":
                 track = git("rev-parse", "refs/remotes/origin/" + br, top=r)
                 check((stopped, done[1], at_o == done[0], track == done[0], at_r == done[0]),

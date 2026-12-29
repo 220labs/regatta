@@ -2579,7 +2579,7 @@ try:
     assert "Saved-By: Sam" in room_log and "Board-Event: ev-room-d3" in room_log, room_log
     # the room event asked for `board (signed)`: the drainer kept it as the room's, never the signed road's
     kept = [json.loads(l) for l in h.state_actions_file().read_text().splitlines() if l.strip()]
-    assert [x.get("road") for x in kept if x.get("id") == "ev-room-d3"] == ["room"] and not any(x.get("signed") for x in kept if x.get("id") == "ev-room-d3"), kept
+    assert [(x.get("road"), "kept_at" in x, "drained_at" in x) for x in kept if x.get("id") == "ev-room-d3"] == [("room", True, False), ("room", False, True)] and not any(x.get("signed") for x in kept if x.get("id") == "ev-room-d3"), kept
     pushes = [json.loads(l) for l in mcp_log.read_text().splitlines() if l.strip()]
     assert len(pushes) >= 1 and pushes[-1]["edits"][0]["anchor"] == "helm-receipt" and "ev-room-d3" in pushes[-1]["edits"][0]["html"], pushes
     # CLI --listen --once

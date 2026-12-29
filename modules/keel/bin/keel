@@ -13339,11 +13339,11 @@ SERVE_TAKEN_BY = "Taken-By: keel serve"
 SERVE_NET_TIMEOUT = 60   # origin's read and the push: a Save's reply waits on them (helm's drain bounds its own alike)
 
 
-def serve_net(top: Path, *args: str) -> subprocess.CompletedProcess:
+def serve_net(top: Path, *args: str, **env: str) -> subprocess.CompletedProcess:
     """git against origin for serve's commit road: bounded, and never a credential prompt (the reply waits on it)."""
     try:
         return subprocess.run(["git", "-C", str(top), *args], capture_output=True, text=True, timeout=SERVE_NET_TIMEOUT,
-                              env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+                              env=dict(os.environ, GIT_TERMINAL_PROMPT="0", **env))
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(args, 124, "", "timed out after %ds" % SERVE_NET_TIMEOUT)
 
@@ -13401,7 +13401,7 @@ def serve_commit_road(path: Path, text: str, own: tuple = None, unattended_ok: b
 
 
 def serve_commit(top: Path, rel: str, branch: str, head: str, new_text: str, what: str, msg: str = None,
-                 reflog: str = "keel serve: a Save from the page") -> tuple:
+                 reflog: str = "keel serve: a Save from the page", lease: bool = False) -> tuple:
     """Commit the Save serve wrote (its file, nothing else) on `branch`, and push it when it is the one commit past
     origin's branch. Refused where HEAD moved since serve_commit_road judged the doc (a checkpoint's commit meanwhile:
     the Save, merged from the older text, would undo it under the owner's name), where origin does not answer, or where
@@ -13411,7 +13411,9 @@ def serve_commit(top: Path, rel: str, branch: str, head: str, new_text: str, wha
     made as plumb_commit makes one (a scratch index, commit-tree on `head`) and the branch moved by compare-and-swap, so
     a session's commit landing meanwhile refuses it rather than riding under it, or being reverted by it (round 4's
     verifier: `git commit` committed on whatever HEAD was, and its index.lock retry widened the window). Returns (sha,
-    note) or (None, why not). `msg` (sheep pull's session road): the commit's whole message, else serve's own."""
+    note) or (None, why not). `msg` (sheep pull's session road): the commit's whole message, else serve's own. `lease`
+    (that road too): push only while origin's branch stands where it was read; where it moved or went, the commit is
+    taken back, so the caller leaves the Save on its pin."""
     import tempfile, time
     tip, net = None, git(top, "remote", "get-url", "origin", check=False).returncode == 0
     if net:
@@ -13420,6 +13422,8 @@ def serve_commit(top: Path, rel: str, branch: str, head: str, new_text: str, wha
         if o.returncode:
             return None, "origin did not answer (%s), so the Save is not committed where it could strand" % git_reason(o)
         tip = (o.stdout.split() or [None])[0]
+        if lease and not tip and not unpublished_branch(top, branch):   # it was on origin, and went since the guard read it
+            return None, LEASE_LOST[len("not pushed: "):]
         if tip and git(top, "merge-base", "--is-ancestor", tip, "HEAD", check=False).returncode:
             return None, "origin's %s holds commits this checkout lacks: pull it first" % branch
     if git(top, "rev-parse", "HEAD").stdout.strip() != head or (top / rel).read_text() != new_text:
@@ -13461,7 +13465,12 @@ def serve_commit(top: Path, rel: str, branch: str, head: str, new_text: str, wha
         return sha, "not pushed: origin has no %s" % branch
     if tip != head:
         return sha, "not pushed: the branch holds commits origin lacks, which the session's own push carries"
-    p = serve_net(top, "push", "-q", "origin", "%s:refs/heads/%s" % (sha, branch))   # this commit, never what the ref holds now
+    p = serve_net(top, "push", "-q", *(["--force-with-lease=refs/heads/%s:%s" % (branch, tip)] if lease else []),
+                  "origin", "%s:refs/heads/%s" % (sha, branch), **({"LC_ALL": "C"} if lease else {}))   # this commit, never what the ref holds now
+    if lease and lease_refused(p, top, branch, tip, sha) and \
+            git(top, "update-ref", "-m", reflog + ", taken back", "refs/heads/" + branch, head, sha, check=False).returncode == 0:
+        git(top, "reset", "-q", "--", rel, check=False)
+        return None, LEASE_LOST[len("not pushed: "):]
     return sha, "pushed" if p.returncode == 0 else "not pushed: " + git_reason(p)
 
 
@@ -18357,18 +18366,20 @@ def sheep_prune(dry=False):
     never a call to spacesheep: the page itself stays, unreachable from here, which is what a
     deleted branch's page is. A pin goes when its branch has neither an `origin/<branch>` ref nor a
     local one in its repo (no network: `sync.py` prunes what GitHub deleted) and was last deployed
-    over 14 days ago; a pin whose repo cannot be found, with no deploy time, or holding a page left outside its Team (S4), stays. An empty pin
-    (a space the server lost, M19) goes at once."""
+    over 14 days ago; a pin whose repo cannot be found, with no deploy time, holding a page left outside its Team (S4), or
+    holding a Save not taken in (its only copy once the room ages out), stays, and so does one written since it was judged
+    (a drain running beside this). An empty pin (a space the server lost, M19) goes at once."""
     import fcntl
     import shutil
     now = now_ts()
-    drop, keep = [], 0
-    for key, pin in sorted(pins_strict().items()):
+    drop, keep, judged = [], 0, pins_strict()
+    for key, pin in sorted(judged.items()):
         if not pin:
             drop.append((key, "an empty pin"))
             continue
         branch, repo = pin.get("branch"), key.partition("@")[0]
-        if pin.get("team_strays") or pin.get("team_miss"):  # a page left outside its Team, not yet deleted: the only record of it (S4)
+        # a page left outside its Team, not yet deleted: the only record of it (S4); a Save nobody took in yet: the words
+        if pin.get("team_strays") or pin.get("team_miss") or pin.get("saves"):
             keep += 1
             continue
         try:
@@ -18386,13 +18397,13 @@ def sheep_prune(dry=False):
             drop.append((key, "branch %s gone, deployed %d days ago" % (branch, age)))
         else:
             keep += 1
-    for key, why in drop:
-        print("  %s %s: %s" % ("would drop" if dry else "dropped", key, why))
     if not dry and drop:
         SHEEP_STATE.mkdir(parents=True, exist_ok=True)
         with open(SHEEP_STATE / "sheep.lock", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             d = pins_strict()
+            moved = [key for key, _ in drop if d.get(key) != judged[key]]
+            drop, keep = [x for x in drop if x[0] not in moved], keep + len(moved)
             for key, _ in drop:
                 d.pop(key, None)
             tmp = SHEEP_STATE / ("sheep.json.%d.tmp" % os.getpid())
@@ -18404,6 +18415,8 @@ def sheep_prune(dry=False):
             old = SHEEP_STATE / "pages" / slugify(key)
             if old.is_dir() and not any(slugify(k) == slugify(key) for k in d):
                 shutil.rmtree(old, ignore_errors=True)
+    for key, why in drop:
+        print("  %s %s: %s" % ("would drop" if dry else "dropped", key, why))
     print("%d pin%s %s, %d kept" % (len(drop), "" if len(drop) == 1 else "s", "to drop" if dry else "dropped", keep))
     return 0
 
@@ -19000,7 +19013,8 @@ def drain_saves(mcp, key, space, wait=0, path=None, row=None, counts=None, miss=
     fix round)."""
     def cur(pin):
         return (pin.get("team_miss") if isinstance(pin.get("team_miss"), dict) else {}) if miss else pin
-    mine = cur(pin_of(key))   # P13: one read, parsed only when sheep.json changed
+    first = pin_of(key)
+    mine = cur(first)   # P13: one read, parsed only when sheep.json changed
     start = int(mine.get("events_after") or 0)
     after, got, restarted, opens, reads, probing, ats = start, [], False, [], [], False, []
     seen_at = epoch(str(mine.get("events_at") or "")) or 0
@@ -19055,6 +19069,8 @@ def drain_saves(mcp, key, space, wait=0, path=None, row=None, counts=None, miss=
             row = None
 
     def take(whole):
+        if got and not whole:   # pruned while the room was read: the Saves keep the page, repo and branch they were left on
+            whole = now_pin or first
         pin = cur(whole)
         held = [_team_better(sv, redo.get((sv.get("seq"), sv.get("at")))) for sv in whole.get("saves") or []]
         have = {(sv.get("seq"), sv.get("at")) for sv in held}
@@ -19710,7 +19726,8 @@ def session_takein(p, text, new_text, what, saved_by, items, unsure=None):
         return None, branch
     msg = takein_message(rel, what, saved_by, items, "keel sheep pull")
     try:
-        sha, note = serve_commit(top, rel, branch, head, new_text, what, msg=msg, reflog="keel sheep pull: a take-in from the page")
+        sha, note = serve_commit(top, rel, branch, head, new_text, what, msg=msg, reflog="keel sheep pull: a take-in from the page",
+                                 lease=True)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, Stop) as e:   # git's check=True calls
         why = git_reason(e) if isinstance(e, subprocess.CalledProcessError) else (str(e).strip().splitlines() or [type(e).__name__])[-1][:160]
         sha, note = None, "the commit failed (%s)" % why
@@ -20320,6 +20337,8 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
                 event=save_event_id(pin["space"], sv) if sv is not None else None)
             stranded(loc, committed)
             previous, base = version, committed[0]
+            if committed[1] == "pushed":   # the next commit's lease
+                loc["tip"] = base
             if sv is not None:
                 save_progress(key, pin["space"], sv, version, explicit, now_ts(), loc["top"], base)
             print("  committed %s on %s (%s)" % (base[:7], branch, committed[1]))
@@ -20463,9 +20482,10 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
             print("  receipt: the host holding the page's pin redeploys it")
         elif new_text == text or deploy_now or judged_here:  # no rewrite, or session_takein's pushed commit, which no checkpoint deploys
             try:
-                # past a diverged branch the page is deployed from origin's tip, which the take-in moved, never from
-                # this host's stale branch (the landing review, item 7)
-                sheep(p, plain=True) if p else sheep_blob(key, ref=("refs/remotes/origin/" + branch) if loc and loc.get("origin_only") else None)
+                # past a diverged branch, or one a worktree kept from following the push, the page is deployed from origin's
+                # tip, which the take-in moved, never from this host's stale branch (the landing review, item 7)
+                sheep(p, plain=True) if p else sheep_blob(key, ref=("refs/remotes/origin/" + branch) if loc and (
+                    loc.get("origin_only") or committed and committed[1] == "pushed") else None)
                 print("  receipt: the page redeployed with it")
             except Exception as e:  # Stop (the CLI, the network) — the pull has done its part
                 print("  receipt: not redeployed (%s); the next deploy carries it" % e)
@@ -23415,7 +23435,7 @@ def plumb_where(memo, origin_tip=False, approves=False, deadline=None, recover=F
     base = git(top, "rev-parse", "-q", "--verify", "refs/heads/" + branch, check=False).stdout.strip()
     if not base and not origin_tip:
         raise Stop("%s: no local branch %s in %s" % (key, branch, top))
-    origin_only = False
+    origin_only, o = False, None
     wt = _branch_wt(top, branch)
     if wt:
         why = held_by(wt) or (("a git %s in progress" % git_busy(wt)) if git_busy(wt) else None)
@@ -23480,7 +23500,7 @@ def plumb_where(memo, origin_tip=False, approves=False, deadline=None, recover=F
         why, historical = record_stop(top, base, rel, text)
         raise AnswerGuardStop(why, historical=historical)
     return {"key": key, "top": top, "branch": branch, "rel": rel, "slug": slug,
-            "repo": name, "wt": wt, "base": base, "text": text, "origin_only": origin_only}
+            "repo": name, "wt": wt, "base": base, "text": text, "origin_only": origin_only, "tip": o}
 
 
 def plumb_advance(top, wt, branch, new, old):
@@ -23503,10 +23523,25 @@ def takein_message(rel, what, saved_by=(), items=(), by="the lookout", event=Non
         ("Saved-Event: %s\n" % event if event else "") + ("%s %s\n" % (RUN_OWED, owed) if owed else "") + TAKEN_BY)
 
 
+LEASE_LOST = "not pushed: origin's branch moved or was deleted before the answer reached it"
+
+
+def lease_refused(p: subprocess.CompletedProcess, top: object, branch: str, tip: str, sha: str) -> bool:
+    """Whether the push P (run under LC_ALL=C) of SHA, leased on origin's BRANCH at TIP, failed as that branch moved or
+    went: git's own `stale info`, or, where the server refused it, the branch asked now standing neither at TIP nor at SHA
+    (an origin that does not answer says neither)."""
+    if p.returncode == 0 or "(stale info)" in (p.stderr or ""):
+        return p.returncode != 0
+    r = git(top, "ls-remote", "origin", "refs/heads/" + branch, check=False, timeout=_answer_net_timeout(), env=_answer_git_env(top))
+    return r.returncode == 0 and (r.stdout.split() or [""])[0] not in (tip, sha)
+
+
 def stranded(loc, committed):
-    """A take-in onto origin's tip, whatever the branch here, that did not push is on no branch (plumb_commit keeps it under
+    """A take-in whose lease origin refused waits as any refused answer does (AnswerGuardStop). A take-in onto origin's tip, whatever the branch here, that did not push is on no branch (plumb_commit keeps it under
     refs/keel/pending/): the pull stops before it records the Save as taken, so the next pass writes it again (the
     landing review, item 3)."""
+    if committed and committed[1] == LEASE_LOST:
+        raise AnswerGuardStop("%s; saved words wait for retry" % LEASE_LOST)
     if loc.get("origin_only") and committed and committed[1] != "pushed":
         raise Stop("%s: the answer onto origin's tip was %s; kept at refs/keel/pending/%s/%s, the Save waits for the next "
                    "pass" % (loc["branch"], committed[1], loc["branch"], committed[0][:12]))
@@ -23534,38 +23569,48 @@ def plumb_commit(loc, new_text, what, saved_by=(), items=(), event=None, owed=No
     msg = takein_message(rel, what, saved_by, items, "the lookout", event, owed)
     sha = subprocess.run(["git", "-C", str(top), "commit-tree", tree, "-p", loc["base"], "-F", "-"], input=msg,
                          capture_output=True, text=True, check=True, env=commit_env(top)).stdout.strip()
-    b = loc["branch"]
-    if loc.get("origin_only"):
-        # onto origin's tip, this host's diverged branch untouched (plumb_where): the commit itself is pushed with a
-        # lease on the tip it was judged on (so a dropped or moved branch is refused, never brought back: R10), and
-        # the tracking ref follows it; a local branch here that was its ancestor is fast-forwarded once it has landed
-        r = git(top, "push", "-q", "--force-with-lease=refs/heads/%s:%s" % (b, loc["base"]),
-                "origin", "%s:refs/heads/%s" % (sha, b), check=False)
-        if r.returncode:
+    b, only = loc["branch"], loc.get("origin_only")
+    if not only and git(top, "remote", "get-url", "origin", check=False).returncode:
+        plumb_advance(top, loc["wt"], b, sha, loc["base"])
+        return sha, "no origin"
+    # the commit itself is pushed, with a lease on origin's tip as it was judged and only as its descendant, so a branch
+    # dropped or moved since is refused, never brought back or overwritten (R10); the tracking ref follows it. A local
+    # branch that was its ancestor is fast-forwarded once it has landed; a diverged one is untouched (plumb_where)
+    tip = loc["base"] if only else loc.get("tip") or git(top, "rev-parse", "-q", "--verify", "refs/remotes/origin/" + b, check=False).stdout.strip()
+    if tip and git(top, "merge-base", "--is-ancestor", tip, sha, check=False).returncode == 0:
+        r = git(top, "push", "-q", "--force-with-lease=refs/heads/%s:%s" % (b, tip),
+                "origin", "%s:refs/heads/%s" % (sha, b), check=False, env=dict(os.environ, LC_ALL="C"))
+        why = "not pushed: " + (r.stderr or r.stdout).strip()[:120]
+        lost = lease_refused(r, top, b, tip, sha)
+    else:
+        r, why, lost = None, "not pushed: the commit does not follow origin's %s" % b, False
+    if r is None or r.returncode:
+        if only or lost:
             # no local ref holds this commit (the branch here, if any, stays where it is): it is kept on a ref of its own, so the
             # words outlive gc whatever the caller does next; keel's own pull refuses the take on it (sheep_pull), and helm's
             # drain retries it as any failed push (the landing review, item 3)
             git(top, "update-ref", "refs/keel/pending/%s/%s" % (b, sha[:12]), sha, check=False)
-            return sha, "not pushed: " + (r.stderr or r.stdout).strip()[:120]
-        git(top, "update-ref", "--create-reflog", "refs/remotes/origin/" + b, sha, check=False)
-        cur = git(top, "rev-parse", "-q", "--verify", "refs/heads/" + b, check=False).stdout.strip()
-        if cur and cur != sha and git(top, "merge-base", "--is-ancestor", cur, sha, check=False).returncode == 0:
-            wt = _branch_wt(top, b)
-            busy = bool(wt and (held_by(wt) or git_busy(wt)))
-            if wt and not busy:
-                st = git(wt, "status", "--porcelain", "--untracked-files=no", check=False)
-                busy = bool(st.returncode or st.stdout.strip())
-            if not busy:
-                try:
-                    plumb_advance(top, wt, b, sha, cur)
-                except Stop as e:
-                    print("  local %s not fast-forwarded: %s" % (b, e), file=sys.stderr)
-        return sha, "pushed"
-    plumb_advance(top, loc["wt"], loc["branch"], sha, loc["base"])
-    if git(top, "remote", "get-url", "origin", check=False).returncode:
-        return sha, "no origin"
-    r = git(top, "push", "-q", "origin", "refs/heads/%s:refs/heads/%s" % (b, b), check=False)
-    return sha, "pushed" if r.returncode == 0 else "not pushed: " + (r.stderr or r.stdout).strip()[:120]
+        else:
+            try:
+                plumb_advance(top, loc["wt"], b, sha, loc["base"])
+            except Stop as e:   # the branch or its worktree moved meanwhile: the words are on no branch, so they wait
+                raise AnswerGuardStop("%s, and the branch here moved meanwhile (%s); saved words wait for retry" % (
+                    why, (str(e).splitlines() or ["Stop"])[0][:120])) from None
+        return sha, LEASE_LOST if lost else why
+    git(top, "update-ref", "--create-reflog", "refs/remotes/origin/" + b, sha, check=False)
+    cur = git(top, "rev-parse", "-q", "--verify", "refs/heads/" + b, check=False).stdout.strip()
+    if cur and cur != sha and git(top, "merge-base", "--is-ancestor", cur, sha, check=False).returncode == 0:
+        wt = _branch_wt(top, b)
+        busy = bool(wt and (held_by(wt) or git_busy(wt)))
+        if wt and not busy:
+            st = git(wt, "status", "--porcelain", "--untracked-files=no", check=False)
+            busy = bool(st.returncode or st.stdout.strip())
+        if not busy:
+            try:
+                plumb_advance(top, wt, b, sha, cur)
+            except Stop as e:
+                print("  local %s not fast-forwarded: %s" % (b, e), file=sys.stderr)
+    return sha, "pushed"
 
 
 def sheep_blob(key, ref=None, gd=None, unasked=False):

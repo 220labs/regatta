@@ -111,6 +111,11 @@
   page this host never drew or adopted (`pin_drawn_here`); a plain answer's pull redeploys as before. The pages a pass
   reads, and how often, are held by `tests/approve_redeploy.py` (keel-approve-split S7).
 
+- `keel sheep prune` keeps a pin that holds a Save not taken in, asked again under the pins' lock, and a drain whose pin
+  was pruned meanwhile puts it back with the Save. A page's or a board's answer is pushed only while origin's branch
+  stands where it was read: one deleted or moved since is refused, never brought back, and the Save stays on its pin.
+  `keel serve`'s own push is as it was (answer-to-merged-branch-redo S3).
+
 - `_memo_rows()` now walks the six legacy doc folders and each worktree with `os.scandir`, listing each checkout
   folder once and passing worktree entries to `repo_label()` only when the checkout lacks that name (leaving symlinked
   checkout entries for `exists()` to judge). The rows returned, newest-copy-wins and the `docs/record/` and

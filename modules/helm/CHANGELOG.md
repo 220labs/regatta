@@ -150,6 +150,11 @@
 - The ask poll keeps the time of each whole read of origin in its mirror (`regatta-origin-read`), one that found nothing
   moved included, for keel's `moved_since` (keel-approve-split S4).
 
+- An answer, take or feedback given on the board's page and refused outlives its room and its receipt: the drain writes
+  its words whole to `actions.jsonl` before it reads where they go, and takes them again from there until they are
+  delivered. A refusal promises saved words only where a copy was written. A branch that moved or went from origin
+  before the push keeps the answer waiting and is never made again (answer-to-merged-branch-redo S3).
+
 - The tug's alarm regression intercepts the core's current `_gh_urlopen` transport and asserts that it was reached, preserving its check that an API read cannot swallow the pass deadline (gh-call-record, 2026-12-26).
 - answer-echo (2026-12-26): the commit `ask answer` and `ask apply` write into the doc names the session that recorded
   the answer, in a trailer of its own, `Ask-Session:`, so keel's lookout does not hail that session about it. The core
