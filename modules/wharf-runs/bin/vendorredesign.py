@@ -1321,16 +1321,19 @@ def _unfit(wt: "str | Path", branch: str, session: str, head: str, ruled: dict, 
     record = br.where(wt)[0]
     d, kept = br.load(record) or {}, br.load(record.with_name("approach.json")) or {}
     spent, held = next((t for t in ts if t["sha"] == reservation), {}), kept.get("reservation")
+    stopped = br.approach_stopped(wt, branch, ts, spent.get("after_cap") == "yes")
     for bad, why in (
             (not (ruled.get("valid") and ruled.get("verdict") == "REDESIGN_IN_PLACE"), "no valid REDESIGN_IN_PLACE ruling"),
             (not tip or br.git(wt, "rev-parse", tip + "^@") != head, "no replacement stands on the reviewed head"),
             ((spent.get("kind"), spent.get("reviewed"), spent.get("session")) != (br.APPROACH, head, session),
              "%s reserves no decision of this session's at the reviewed head" % (reservation[:9] or "no commit")),
             (br.armed_round(ts), "an armed hit stands, and only its own answer lifts it"),
-            (br.open_stops(ts), "a stop or a cap stands on the branch"),
+            (stopped, stopped),
             (d.get("session") == session and d.get("branch") == branch and (d.get("ended") or d.get("review") == br.LANDING),
              "this session's build loop ended, or is a landing's"),
             (not isinstance(held, dict) or held.get("tip") != reservation, "the reviewed round's own findings are not on record here"),
+            (br.approach_review_credit(wt, branch, session, spent.get("after_cap") == "yes"),
+             "no whole review entitlement remains after the cap: split or patch"),
             (any(br.git(wt, "rev-parse", "-q", "--verify", x) for x in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD")),
              "a git operation is unfinished in the worktree")):
         if bad:
@@ -1462,6 +1465,7 @@ def promote(wt: "str | Path", branch: str, session: str, base: str, head: str, r
                     return no(unread)
                 done = br.own_redesign(wt, session, reservation, ts, head)
                 if not done:
+                    code = 4 if why == br.APPROACH_UNREAD else code   # no word from origin is no refusal: the same call again
                     return no(why)
         if not done:
             new = _raw(wt, "commit-tree", "--no-gpg-sign", tip + "^{tree}", "-p", head, "-m", PROMOTED,

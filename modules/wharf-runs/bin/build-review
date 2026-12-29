@@ -645,8 +645,10 @@ judge's to rule on (S35), unless the round trips a rule of its own (D11's) or an
 unsettled S1s are not known here; one not settled, here or in an earlier round, is not. The arm is a hash of the step
 (`wharf-runs/diverge-early-ab-share`, 0.5, the treatment's share); gated is landing_floor's word or an in_place repo,
 the A/B's own stratum. `approach_row` makes its one log line (`kind: early-redesign`), with `confirmed_s1: true` where the
-round confirmed an S1. `approach` alone
-runs them, and under `diverge-early-mode` `off` or `shadow` nothing is reserved.
+round confirmed an S1. S26 also admits the step's second whole build review after a cap or continue where its cap is one
+and its chance is unspent. These reservations and log rows alone carry `after_cap`; a replacement uses an existing
+whole-round entitlement, checked again at promotion, and grants no new cap. Without one the ruling can only split or patch.
+`approach` alone runs them, and under `diverge-early-mode` `off` or `shadow` nothing is reserved.
 `approach WT --verdicts FILE --check green|red|none [--proposal FILE] [--brief FILE] [--reply FILE] [--session ID]` (S21)
 is that decision whole, asked once a round is reviewed and verified and before anything of it is fixed or recorded. It
 prints one JSON object, `action`, `why` and, where a PROPOSAL does not stand, `proposal`, the reason: `patch`, go on with
@@ -3328,6 +3330,13 @@ def rounds_on_branch(wt, d, branch):
     return count_rounds(wt, d, branch, *sync_ref(wt, branch))
 
 
+def counted_round(t: dict) -> dict:
+    """A round's trailer T in the rules' shape: a count that did not read (`added=-`) is None, never its text."""
+    return {"found": t["found"] if isinstance(t.get("found"), int) else 0, "own": rule_found(t),
+            **{k: t.get(k) if isinstance(t.get(k), int) else None for k in ("added", "added_code", "added_tests")},
+            "session": t.get("session"), "sha": t["sha"], "armed": bool(t.get("armed"))}
+
+
 def count_rounds(wt, d, branch, tip, why):
     """rounds_on_branch's answer from a round ref already read: its tip, and why where it did not read. Writes nothing."""
     prior = d.get("rounds") or []
@@ -3355,12 +3364,7 @@ def count_rounds(wt, d, branch, tip, why):
                                        t.get("by") != "park" else "last step's cap park land",
                                        "split": "last step's land and split",
                                        REDESIGN: "early redesign"}.get(t["kind"], "continue"), t["sha"][:9])
-    rounds = [{"found": t["found"] if isinstance(t.get("found"), int) else 0, "own": rule_found(t),
-               "added": t.get("added") if isinstance(t.get("added"), int) else None,
-               "added_code": t.get("added_code") if isinstance(t.get("added_code"), int) else None,
-               "added_tests": t.get("added_tests") if isinstance(t.get("added_tests"), int) else None,
-               "session": t.get("session"), "sha": t["sha"], "armed": bool(t.get("armed"))}
-              for t in ts[start:] if t["kind"] == "round"]
+    rounds = [counted_round(t) for t in ts[start:] if t["kind"] == "round"]
     return rounds, since, None, 1 + sum(1 for t in ts[step_at:] if t["kind"] == "round"), branch_armed
 
 
@@ -12133,6 +12137,16 @@ def read_origin(wt: str, branch: str) -> "tuple[str | None, str | None]":
     return sync_ref(wt, branch)
 
 
+def redesign_record(d: dict, ts: "list[dict]", at: int, expect: str) -> bool:
+    """Record TS[AT]'s redesign on D, granting a cap only outside S26's existing entitlement. Return whether its
+    reservation EXPECT was after the cap; the caller saves this record once the shared redesign stands."""
+    after_cap = any(t["sha"] == expect and t.get("after_cap") == "yes" for t in ts)
+    if not after_cap:
+        d.update(since_round=first_after(d, ts[at + 1:]), grants=d.get("grants", 0) + 1)
+    d["redesigns"] = d.get("redesigns", []) + [ts[at]["sha"]]
+    return after_cap
+
+
 def publish_redesign(wt: str, branch: str, session: str, pre: str, expect: str) -> int:
     """An accepted early redesign of this session's open build loop, put on the branch's round ref (the header): PRE is
     the head whose code is given up, EXPECT the round ref's tip the caller judged from (inspect_ref_tip's, "" for none).
@@ -12223,12 +12237,13 @@ def publish_redesign(wt: str, branch: str, session: str, pre: str, expect: str) 
         return stop(4, "origin holds it at %s, but this host's round ref did not take it" % sha[:9])
     if all(t["sha"] != sha for t in redesigns(ts)):
         return stop(2, "it stands at %s, but the step ended over it" % sha[:9])
-    d.update(since_round=first_after(d, ts[at + 1:]), grants=d.get("grants", 0) + 1, redesigns=d.get("redesigns", []) + [sha])
+    after_cap = redesign_record(d, ts, at, expect)
     try:
         save(path, d)
     except OSError as ex:
         return stop(4, "origin holds it at %s, but the record did not save (%s)" % (sha[:9], ex))
-    print("build-review: early redesign recorded at %s: the next round is the rules' round 1, with one more cap" % sha[:9])
+    print("build-review: early redesign recorded at %s: the next round is the rules' round 1, %s" % (
+        sha[:9], "using the existing cap" if after_cap else "with one more cap"))
     return 0
 
 
@@ -12337,29 +12352,41 @@ def approach_ineligible(wt: str, branch: str, d: dict, ts: "list[dict]", tip: st
     out by PAIRED, pair_round's gate line, blocks and tops; the early signal fires on them, or the fixer PROPOSED; nothing is the owner's or a stop's; and UNFIT, what the caller found amiss with the step's evidence, is "".
     ROAD, asked once all that stands, says why a replacement could not be checked here, with its own code (unchecked).
     `signal` is named from where it was read on, in a refusal after it too."""
-    counted, since, short, _, _ = count_rounds(wt, d, branch, tip, None)
-    before, n = open_rounds(ts), len(counted) + 1
-    signal = {"signal": "", "count_round": n}
+    fresh, since, short, _, _ = count_rounds(wt, d, branch, tip, None)
+    counted, before, n, step = fresh, open_rounds(ts), len(fresh) + 1, step_trailers(ts)
+    whole = [t for t in step if t["kind"] == "round" and not t.get("narrow")]   # a narrow round is no whole one
+    at_cap = bool(d.get("rounds") and len(d["rounds"]) >= loop_cap(d, wt, "build"))
+    after_cap = len(whole) == 1 and rounds_cap(wt, d, "build") == 1 and (
+        at_cap or any(t["kind"] in ("cap", "continue") for t in step))
+    if after_cap:
+        # A continue restarts the ordinary count, but S26 asks on the step's second whole review, on every host.
+        # `fresh` stays the ordinary count: a stop of this round's own is judged as `round` will judge it.
+        counted, before, n, since = [counted_round(t) for t in whole], whole, 2, "the step's first whole review"
+    signal = {"signal": "", "count_round": n, **({"after_cap": True} if after_cap else {})}
     split, unread = split_to_resume(wt, branch)
+    stopped = approach_stopped(wt, branch, ts, after_cap)
     report = carried_text(report, lambda: standing_split(ts))[0]   # as `round` reads it: an S1 is never carried
     for bad, why in (
             (short, "the count does not read (%s)" % short),
             (armed_round(ts), "an armed hit stands, and only its own answer lifts it"),
             (split or unread, "a split is owed first (%s)" % (unread or "the run makes no round")),
-            (open_stops(ts), "a stop or a cap stands on the branch"),
+            (stopped, (4, stopped) if stopped == APPROACH_UNREAD else stopped),
             (step_ended(ts[:len(ts) - len(step_trailers(ts))], units), "a loop of this step ended before: a fix round is no first or second review"),
+            (after_cap and approaches_spent(ts, units), "the step's early decision was spent before: no second judge after a cap"),
             (n > 2, "round %d of the count: only the first two are early" % n),
-            (any(t["kind"] == "continue" for t in step_trailers(ts)), "the step was continued: no first or second review"),
+            (after_cap and at_cap and narrow_grant(wt, d, where(wt)[2], "build")[0],
+             "only a narrow review is granted after the cap"),
+            (not after_cap and any(t["kind"] == "continue" for t in step), "the step was continued: no first or second review"),
             (any(t.get("source") != "build" or t.get("narrow") or t.get("review") for t in before),
              "the count holds a landing's or a narrow round"),
-            (d.get("rounds") and len(d["rounds"]) >= loop_cap(d, wt, "build"), "the loop is at its cap: only a narrow round follows")):
+            (at_cap and not after_cap, "the loop is at its cap: only a narrow round follows")):
         if bad:
             return why, signal
     head, sizes = round_added(wt, d, branch, "build", int(time.time()))
     if not (head == reviewed == git(wt, "rev-parse", "HEAD")) or dirty_paths(wt, prose=True) != []:
         return "the evidence is stale: the newest review read %s, not a clean worktree at %s" % (
             (head or "no logged head")[:12], reviewed[:12] or "no head"), signal
-    tagged, whole = sum(b["sev"] in ("S1", "S2") for b in confirmed_blocks(report)), verdicts(report)[1]
+    tagged, every = sum(b["sev"] in ("S1", "S2") for b in confirmed_blocks(report)), verdicts(report)[1]
     this = {"found": tagged, "own": own_found(tagged, *paired, tagged=True), **sizes}
     if rule_found(this) < EARLY_FINDINGS:
         return "%d confirmed finding(s) tagged S1 or S2, fewer than %d%s" % (rule_found(this), EARLY_FINDINGS, extra_words([this])), signal
@@ -12367,7 +12394,7 @@ def approach_ineligible(wt: str, branch: str, d: dict, ts: "list[dict]", tip: st
     early = judge_early(counted + [this], since, ratio, lines, mode)
     signal["signal"] = early["rules"][0] if early else ""
     armed = diverge_limit("wharf-runs/diverge-mode") == "arm" and judge(
-        counted + [{"found": whole, "own": own_found(whole, *paired), **sizes}], diverge_limit("wharf-runs/diverge-floor"), ratio, lines)
+        fresh + [{"found": every, "own": own_found(every, *paired), **sizes}], diverge_limit("wharf-runs/diverge-floor"), ratio, lines)
     if armed and diverge_limit("wharf-runs/diverge-road") == "ask":
         return "this round arms a stop of its own, whose question is the owner's", signal
     # on the split road a first trip only goes on, bar one D11 gives the owner: there a confirmed S1 is the owner's still. So
@@ -12450,9 +12477,9 @@ def reserve_approach(wt: str, branch: str, session: str, brief: str, report: str
         got["confirmed_s1"] = True   # the readout's own stratum (S35), in both arms: no other row has the key
     # the nonce: two runs of one session in one second would else write one sha, and both read it back as theirs
     sha, why = trailer_commit(wt, tip, "Review loop: one early redesign decision reserved at %s" % reviewed[:9],
-                              "%s step=%s reviewed=%s arm=%s gated=%s signal=%s session=%s nonce=%s" % (
+                              "%s step=%s reviewed=%s arm=%s gated=%s signal=%s session=%s nonce=%s%s" % (
                                   APPROACH, identity, reviewed, got["arm"], "yes" if got["gated"] else "no",
-                                  signal["signal"] or "-", session, os.urandom(4).hex()))
+                                  signal["signal"] or "-", session, os.urandom(4).hex(), " after_cap=yes" if signal.get("after_cap") else ""))
     if not sha:
         return no(2, why)
     if ref_tip(wt, ref) != tip:   # asked last: a push now would spend the chance on a tip that moved
@@ -12498,7 +12525,8 @@ def log_unjudged(got: dict) -> None:
     if got["code"] != 2 or not got.get("signal") or got["why"] == APPROACH_CHECK or any(
             (r.get("kind"), r.get("branch"), r.get("reviewed")) == (UNJUDGED, got["branch"], got["reviewed"]) for r in jsonl(log_path())):
         return
-    log({"kind": UNJUDGED, "at": int(time.time()), **{k: x for k, x in got.items() if k != "code"}})
+    # `after_cap` marks a decision's row alone (S26)
+    log({"kind": UNJUDGED, "at": int(time.time()), **{k: x for k, x in got.items() if k not in ("code", "after_cap")}})
 
 
 # approach.json's `action` where its reservation may still owe the log its line: a push not yet known to have landed, a vendor's
@@ -12606,13 +12634,16 @@ def approach_brief(wt, branch, path):
     return text or ""
 
 
-def earlier_rounds(d, before):
+def earlier_rounds(d: dict, before: int, after_cap: bool = False) -> str:
     """The confirmed findings of the BEFORE rounds of the count ahead of this one, as their verifier wrote them, each round
-    with its counts of fixed and left: what D, this session's record, holds of them."""
-    rounds = (d.get("rounds") or [])[-before:] if before else []
+    with its counts of fixed and left: what D, this session's record, holds of them. AFTER_CAP (S26): every round D holds,
+    the narrow ones too, since the count is then the step's whole rounds alone; one with no whole round is said."""
+    held = d.get("rounds") or []
+    rounds = held if after_cap else held[-before:] if before else []
+    lacks = all(r.get("narrow") for r in rounds) if after_cap else len(rounds) < before
     out = ["Round %s, fixed %s, left %s:\n%s" % (r.get("round"), r.get("fixed"), r.get("left"), fixed_findings(r) or "none tagged above S3")
            for r in rounds]
-    return "\n\n".join((["An earlier round was recorded elsewhere: its findings are not here."] if len(rounds) < before else []) + out)
+    return "\n\n".join((["An earlier round was recorded elsewhere: its findings are not here."] if lacks else []) + out)
 
 
 def approach_idle(got):
@@ -12628,11 +12659,14 @@ def approach_idle(got):
 
 
 def approach_moved(wt, st):
-    """Why the code or the round ref is not what ST's reservation was made on any more, "" where both are."""
+    """Why the code, round ref or S26 Cap park authorization changed since ST's reservation, "" where all still stand."""
     if git(wt, "rev-parse", "HEAD") != st["reviewed"] or git(wt, "branch", "--show-current") != st["branch"] or dirty_paths(wt, prose=True) != []:
         return "the worktree moved since its review"
     tip, why = read_origin(wt, st["branch"])
-    return "the round ref does not read (%s)" % why if why else "" if tip == st["reservation"]["tip"] else "the round ref moved since the reservation"
+    if why or tip != st["reservation"]["tip"]:
+        return "the round ref does not read (%s)" % why if why else "the round ref moved since the reservation"
+    # The round ref still stands, but the owner's answer on origin's branch may have changed during the judge.
+    return approach_stopped(wt, st["branch"], [], True) if st["reservation"].get("after_cap") else ""
 
 
 def approach_no_split(wt, branch, step, owed):
@@ -12674,6 +12708,39 @@ def approach_open(wt, st, _why):
     return ""
 
 
+def approach_review_credit(wt, branch, session, after_cap):
+    """Why S26's replacement has no existing whole-round entitlement. It grants none, even after promotion."""
+    if not after_cap:
+        return ""
+    d = load(where(wt)[0]) or {}
+    if (d.get("branch"), d.get("session")) != (branch, session):
+        d = {}   # this session's first round, as reserve_approach reads it
+    rounds = d.get("rounds") or []
+    since = d.get("since_round", 0) if d.get("grants") else 0   # a narrow round before a continue spent that earlier cap's
+    return "no whole review entitlement remains after the cap: split or patch" if (
+        d.get("ended") or any(r.get("narrow") for r in rounds[since:]) or len(rounds) >= loop_cap(d, wt, "build")) else ""
+
+
+APPROACH_UNREAD = "origin's copy of the branch does not read, so whether its cap still stands is not known"
+
+
+def approach_stopped(wt, branch, ts, after_cap):
+    """Why a stop holds the early decision, "" where none does: S26 passes a build's cap, never an attended stop or a Cap
+    park whose owner has not authorized a fix round. APPROACH_UNREAD where a copy of the branch did not read: ask again."""
+    stops, stands, item = open_stops(ts), "a stop or a cap stands on the branch", []
+    if not after_cap:
+        return stands if stops else ""
+    if any(t["kind"] == "stop" for t in stops):
+        return stands
+    # A continue clears the trailer stop, but never vouches for the owner's current Cap park answer.
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        code = parked(wt, branch, vendor=True, item_out=item)   # all copies, no session: no take, round-ref sync or queue write
+    if code == 3 or code == 0 and out.getvalue().startswith(CAP_FIX):
+        return ""
+    return APPROACH_UNREAD if PARK_UNREAD in item else stands
+
+
 def approach_rule(path, st, ruled, say):
     """What the ruling RULED comes to for ST: its action said, and its line logged but where a replacement comes next. Where no
     ruling may act (approach_idle) the caller is told one thing for all three verdicts: a control arm that reads what the
@@ -12690,7 +12757,8 @@ def approach_rule(path, st, ruled, say):
     act, does = ("split", approach_split) if said == "SPLIT_AND_REDO" else ("rebuild", approach_open)
     landed = act == "split" and split_landed(wt, st)   # an earlier call's, cut before its line
     try:
-        advice = "" if landed else idle or approach_moved(wt, st)
+        advice = "" if landed else idle or approach_moved(wt, st) or (
+            approach_review_credit(wt, st["branch"], st["session"], st["reservation"].get("after_cap")) if act == "rebuild" else "")
         if act == "split" and not (landed or advice):
             st["action"] = "splitting"
             save(path, st)
@@ -12763,7 +12831,7 @@ def approach_turn(path, st, d, text, proposed, seat, raised, say):
     try:
         st["action"] = "judging"
         save(path, st)
-        more = {"raised": raised, "earlier": earlier_rounds(d, st["reservation"]["count_round"] - 1),
+        more = {"raised": raised, "earlier": earlier_rounds(d, st["reservation"]["count_round"] - 1, bool(st["reservation"].get("after_cap"))),
                 "no_split": approach_no_split(wt, st["branch"], st["reservation"]["step"], st["severe"])}
         asked = (st["base"], st["reviewed"], text, st["held"], Path(st["brief"]).read_text(encoding="utf-8"), proposed)
         if seat.get("provider") in vendorlib.CLIS:
@@ -13478,6 +13546,7 @@ CAP_ANSWERS = {"A": ("fix", re.compile(r"(?i)^\s*one more fix round\b")),
 PARKED_STANDS = "build-review: parked: a Cap park item stands"
 # the opening of `parked`'s order for an answered C, which run-vendor reads (vendorlib's CAP_STOP) to end held, no turn
 CAP_STOP = "build-review: stop here ("
+CAP_FIX = "build-review: one more fix round ("
 # what parked's ITEM_OUT holds when --vendor could not read every copy of the branch: that exit 2 judged no item, so
 # main prints no PARKED_STANDS for it and run-vendor waits (PARK_UNJUDGED, below)
 PARK_UNREAD = ""
@@ -13603,7 +13672,7 @@ def park_fix_order(p, rel, iid, want):
         raw = ""
     at = re.search(r"^\s*-\s+\*\*%s\s*[—–-]\s*%s" % (re.escape(iid), re.escape(want)), raw, re.M)
     newer = at and re.search(r"^#{2,3} Build fix round\b", raw[at.end():], re.M)
-    print("build-review: one more fix round (%s %s, answered A): fix the findings in the %s on this branch, then "
+    print(CAP_FIX + "%s %s, answered A): fix the findings in the %s on this branch, then "
           "run the review loop as the prompt says (a new cap; the branch's divergence count runs on); a further "
           "cap dispatches another round only while its count left open falls (none open on both: the confirmed count), "
           "within the ceiling, else parks again" % (
@@ -15289,7 +15358,8 @@ def main(argv, ruled=""):
             print("build-review: %d rounds already, the cap, and round %d found nothing: %s" % (
                 cap, prev.get("round", n - 1), no_more_rounds(a.worktree, prev, phase)), file=sys.stderr)
             return 4
-        if n > cap and not narrow and not green_owed:
+        # a judge's split ends the loop on the round it read: recorded past the cap (S26), it grants no other
+        if n > cap and not narrow and not green_owed and not ruled:
             print("build-review: %d rounds already, the cap%s: fix nothing more in this run; end the record "
                   "(build-review end %s%s --outcome cap) and end naming what is left" % (
                       cap, " and its narrow round" if any(r.get("narrow") for r in d["rounds"])

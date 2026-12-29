@@ -208,6 +208,105 @@ class ClaudeRoadTests(unittest.TestCase):
 
     # --- the cases
 
+    def after_cap_prior(self, *tails, own=5, local=False):
+        """The first whole review on the shared ref; a continuation may be another host's, with no local record."""
+        sha, why = self.br.append(str(self.wt), MINE, "first review",
+                                    "round 1 found=5 own=%d fixed=0 check=green added=8 source=build session=prior%s" % (
+                                        own, " " + tails[0] if tails else ""))
+        self.assertIsNone(why)
+        for tail in tails[1:]:
+            _, why = self.br.append(str(self.wt), MINE, "boundary", tail)
+            self.assertIsNone(why)
+        if local:
+            d = self.br.fresh_record(str(self.wt), MINE, str(self.main), SESSION)
+            d["rounds"] = [{"found": 5, "check": "green", "trailer": sha}]
+            self.br.save(self.state / "build-review.json", d)
+
+    def test_after_cap_a_second_round_uses_its_existing_review_only(self):
+        self.after_cap_prior("", "cap source=build session=prior")
+        self.standing()
+        reservation = self.kept()["reservation"]
+        self.assertEqual((reservation["after_cap"], reservation["count_round"], reservation["signal"]), (True, 2, "E"))
+        self.assertIn("after_cap=yes", v.git(self.wt, "log", "-1", "--format=%B", reservation["tip"]))
+        self.assertEqual(self.call("rebuild", "--finish", "--found", "0")["action"], "promoted")
+        d = self.br.load(self.state / "build-review.json")
+        self.assertEqual((d.get("grants", 0), self.br.loop_cap(d, str(self.wt)), self.rows()[0]["after_cap"]), (0, 1, True))
+        self.recorded("--found", "0", "--fixed", "0", "--left", "0")
+        self.assertEqual(len(self.br.load(self.state / "build-review.json")["rounds"]), 1)
+        self.assertIn("spent", self.ask("--check", "green")["why"])
+
+    def test_after_cap_no_entitlement_withholds_a_rebuild_and_grants_nothing(self):
+        self.after_cap_prior(local=True)
+        self.assertEqual(self.ask("--check", "green")["action"], "judge")
+        held = self.kept()["held"]
+        self.put(self.top, **{"reply.txt": RULING % (NOTE, "\n".join("%s: kept — its maker sorts it" % c for c in held))})
+        got = self.call("approach", "--reply", str(self.top / "reply.txt"))
+        self.assertEqual(got["action"], "patch")
+        self.assertIn("no whole review entitlement", got["why"])
+        self.assertEqual((self.rows()[0]["after_cap"], self.rows()[0]["outcome"], self.checks()), (True, "withheld", []))
+        d = self.br.load(self.state / "build-review.json")
+        self.assertEqual((d.get("grants", 0), len(d["rounds"]), v.git(self.wt, "rev-parse", "HEAD")), (0, 1, self.head))
+
+    def test_after_cap_the_judge_reads_every_round_this_session_holds(self):
+        self.put(self.top, **{"first.txt": report(*("S2",) * 7)})
+        self.call("round", "--verdicts", str(self.top / "first.txt"), "--fixed", "0", "--check", "green", "--reviewers", "reviewer")
+        path = self.state / "build-review.json"
+        d = self.br.load(path)
+        sha, why = self.br.append(str(self.wt), MINE, "narrow", "round 2 found=7 fixed=0 left=7 check=green added=8 source=build session=%s narrow=a..b" % SESSION)
+        self.assertIsNone(why)
+        self.br.append(str(self.wt), MINE, "continue", "continue session=" + SESSION)
+        d["rounds"].append(dict(d["rounds"][0], round=2, narrow={"cap": 1}, trailer=sha))
+        d.update(grants=1, since_round=2)
+        self.br.save(path, d)
+        time.sleep(1.1)   # the gate's line is read by the second, after the round's
+        self.reviewed(self.wt, self.head, "shop")
+        got = self.ask("--check", "green")
+        self.assertEqual((got["action"], self.kept()["reservation"]["after_cap"]), ("judge", True), got)
+        prompt = Path(got["prompt"]).read_text()
+        self.assertEqual([x in prompt for x in ("Round 1, fixed 0", "Round 2, fixed 0", "recorded elsewhere")], [True, True, False])
+        narrow = {"round": 2, "narrow": {"cap": 1}}
+        self.assertEqual(["recorded elsewhere" in self.br.earlier_rounds({"rounds": x}, 1, True) for x in ([], [narrow], [{"round": 1}, narrow])],
+                         [True, True, False], "a record with no whole round says so")
+
+    def test_after_cap_promotion_rechecks_the_review_entitlement(self):
+        self.after_cap_prior("", "continue session=owner")
+        self.standing()
+        d = self.br.load(self.state / "build-review.json")
+        d["rounds"] = [{"found": 5, "check": "green"}]
+        self.br.save(self.state / "build-review.json", d)
+        got = self.call("rebuild", "--finish", "--found", "0")
+        self.assertEqual(got["action"], "patch")
+        self.assertIn("no whole review entitlement", got["why"])
+        self.assertEqual((v.git(self.wt, "rev-parse", "HEAD"), self.rows()[0]["outcome"]), (self.head, "discarded"))
+
+    def test_after_cap_thresholds_read_own_findings_on_both_rounds(self):
+        self.after_cap_prior("", "continue session=owner", own=2)
+        self.pilot = report(*("S2",) * 4)
+        self.put(self.top, **{"pilot.txt": self.pilot})
+        got = self.call("approach", "--verdicts", str(self.top / "pilot.txt"), "--check", "green")
+        self.assertEqual((got["action"], got["why"]), ("patch", self.br.APPROACH_NO_SIGNAL))
+        self.assertFalse((self.state / "approach.json").exists())
+        paired = ({"items": [{"file": "shop.py", "line": n, "claim": "claim %d" % n, "severity": "S2", "sent": True,
+                              "sources": ["third-reader"]} for n in range(1, 5)]}, self.br._ledger_blocks(self.pilot), ())
+        with patch.object(self.br, "pair_round", return_value=(None, *paired)):
+            got = self.call("approach", "--verdicts", str(self.top / "pilot.txt"), "--check", "green")
+        self.assertEqual(got["action"], "patch")
+        self.assertIn("fewer than 3", got["why"])
+
+    def test_after_cap_keeps_the_owners_and_finished_steps_refusals(self):
+        self.after_cap_prior("", "continue session=owner")
+        for report_text, words in ((report("S1", *("S2",) * 6), "the owner's"),
+                                   (report(*("S2",) * 7) + "\nReversible: no\n", "the owner's")):
+            with self.subTest(words=report_text[:30]):
+                self.put(self.top, **{"pilot.txt": report_text})
+                got = self.call("approach", "--verdicts", str(self.top / "pilot.txt"), "--check", "green")
+                self.assertIn(words, got["why"])
+        self.assertFalse((self.state / "approach.json").exists())
+        for line, words in (("round 2 found=5 source=build session=other armed=A", "armed hit"),
+                            ("clean session=owner steps=S1", "fix round")):
+            self.br.append(str(self.wt), MINE, "refusal", line)
+            self.assertIn(words, self.ask("--check", "green")["why"])
+
     def test_a_clean_replacement_is_promoted_then_recorded_as_the_steps_round(self):
         got = self.built()
         prompt, folder = Path(got["prompt"]).read_text(), Path(got["folder"])
@@ -317,6 +416,7 @@ class ClaudeRoadTests(unittest.TestCase):
             time.sleep(1.1)   # a review counts for the round after it by its whole second
             self.reviewed(self.wt, self.head, "shop")
             self.standing()
+            self.assertNotIn("after_cap", self.kept()["reservation"], "an ordinary second round is a separate stratum")
             self.assertIn("Round 1, fixed 7", (self.state / "approach-judge.md").read_text())
             done = self.call("rebuild", "--finish", *self.verdicts("S2"))
             self.assertEqual((done["action"], v.git(self.wt, "rev-parse", "HEAD^")), ("promoted", self.head))

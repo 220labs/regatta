@@ -436,6 +436,15 @@ ck("  the new step holds its findings", ("## Split from S1 into S3" in plan, "go
 g(c.wt, "push", "-q", "origin", c.b)
 rc, _ = c.br("end", c.wt, "--outcome", "land-split")
 ck("  and the loop ends on it", (rc, m.load(m.where(c.wt)[0])["outcome"]), (0, "land-split"))
+c = Case("split-at-cap")   # S26: with no review left a split may still follow, and grants none
+with patched(m, rounds_cap=lambda *a, **k: 1):
+    ck("the cap's one round", c.br("round", c.wt, "--verdicts", c.file(c.text), "--fixed", "0", "--check", "green")[0], 0)
+    c.read([], later=1)
+    ck("a judge's split at the cap, no review left", (c.ask(), c.reply(reply("SPLIT_AND_REDO", n)), c.ends(), c.rows()[0].get("after_cap")),
+       ((0, "judge"), (0, "split"), [("split", "SPLIT_AND_REDO", True)], True))
+    d = m.load(m.where(c.wt)[0])
+    ck("  recorded armed, and nothing granted", (len(d["rounds"]), d.get("grants", 0), m.loop_cap(d, c.wt, "build"), c.t()["road"]), (2, 0, 1, "split"))
+    ck("  the split verb takes it", c.br("split", c.wt)[0], 0)
 for name, kw, words in (("HEAD's brief builds another step", {"brief_targets": lambda *a: [("docs/plan.md", "S2")]}, "another than"),
                         ("the owner's trip", {"trip_road": lambda *a: ("ask", [("B", "x")], 1, "the owner's")}, "not recorded")):
     c = Case("split-" + name.split()[-1][:4]); c.ask(); LIMITS["diverge-mode"] = "arm"

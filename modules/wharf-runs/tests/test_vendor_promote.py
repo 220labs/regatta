@@ -42,7 +42,7 @@ class VendorPromoteTests(unittest.TestCase):
         self.br = r._br()
         self.fixture()
 
-    def fixture(self, new=None, ignored=(), before=(), pilot=("S2",) * 3):
+    def fixture(self, new=None, ignored=(), before=(), pilot=("S2",) * 3, after_cap=False):
         """A build at its reviewed head, its decision reserved, and a replacement in no ref: NEW's files over the head's
         ({name: None} takes one out). BEFORE: trailers under the reservation. PILOT: the reviewed round's findings."""
         tmp = tempfile.TemporaryDirectory(dir=T)
@@ -68,7 +68,8 @@ class VendorPromoteTests(unittest.TestCase):
         v.git(self.wt, "reset", "-q", "--hard", self.head)
         self.put(self.wt, dict(ignored))
         self.ref = ""
-        for line in (*before, "approach step=x reviewed=%s arm=treatment gated=no signal=E1 session=s nonce=1" % self.head):
+        for line in (*before, "approach step=x reviewed=%s arm=treatment gated=no signal=E1 session=s nonce=1%s" % (
+                self.head, " after_cap=yes" if after_cap else "")):
             self.ref = self.trailer(line)
         v.git(main, "update-ref", ROUNDS, self.ref)
         v.git(main, "push", "-q", "origin", "main", HEADS, ROUNDS)
@@ -175,6 +176,45 @@ class VendorPromoteTests(unittest.TestCase):
         self.put(self.wt, {"shop.py": "d = 4\n"})
         later = self.commit(self.wt)
         self.assertEqual((self.ask()["tip"], v.git(self.wt, "rev-parse", "HEAD")), (new, later), "nor takes a fix made since away")
+
+    def test_after_cap_promotion_preserves_the_continues_existing_grant_and_boundary(self):
+        self.fixture(before=("round 1 found=5 source=build session=s", "continue session=s"), after_cap=True)
+        d = self.br.fresh_record(str(self.wt), MINE, str(self.main), "s")
+        d.update(rounds=[{"found": 5}], since_round=1, grants=1)
+        self.br.save(self.state / "build-review.json", d)
+        with patch.object(self.br, "rounds_cap", return_value=1):
+            got = self.ask()
+            self.assertEqual((got["promoted"], got["code"]), (True, 0), got)
+            d = self.br.load(self.state / "build-review.json")
+            self.assertEqual((d["grants"], d["since_round"], self.br.loop_cap(d, str(self.wt))), (1, 1, 2))
+            self.assertEqual(self.ask()["tip"], got["tip"], "a recovered promotion adds no grant either")
+        self.assertEqual(self.br.load(self.state / "build-review.json")["grants"], 1)
+
+    def test_after_cap_promotion_without_a_review_entitlement_changes_nothing(self):
+        self.fixture(after_cap=True)
+        d = self.br.fresh_record(str(self.wt), MINE, str(self.main), "s")
+        d["rounds"] = [{"found": 5}]
+        self.br.save(self.state / "build-review.json", d)
+        was = self.all_of_it()
+        with patch.object(self.br, "rounds_cap", return_value=1):
+            got = self.ask()
+        self.assertEqual((got["promoted"], got["code"], self.all_of_it()), (False, 2, was))
+        self.assertIn("no whole review entitlement", got["why"])
+
+    def test_after_cap_an_unread_branch_copy_holds_the_promotion_for_a_retry(self):
+        self.fixture(before=("round 1 found=5 source=build session=prior", "cap session=prior source=build"), after_cap=True)
+        was = self.all_of_it()
+
+        def unread(*a, item_out=None, **k):
+            item_out.append(self.br.PARK_UNREAD)
+            return 2
+        with patch.object(self.br, "rounds_cap", return_value=1):
+            with patch.object(self.br, "parked", side_effect=unread):
+                got = self.ask()
+            self.assertEqual((got["promoted"], got["code"], got["why"], self.all_of_it()), (False, 4, self.br.APPROACH_UNREAD, was))
+            with patch.object(self.br, "parked", return_value=2):
+                self.assertEqual(self.ask()["code"], 2, "a cap that does stand is a refusal")
+            self.assertEqual(self.ask()["code"], 0, "the same call again, once origin answers")
 
     def test_the_same_call_again_leaves_the_next_fix_alone_before_it_is_committed(self):
         new = self.promoted(self.ask())

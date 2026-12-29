@@ -34,9 +34,27 @@
   (`tests/test_queue_keeps.py`).
 - `message_peers.READ_S` (2026-12-28): how long the fleet ref's cached read may take, 5 s as before for `hail` and the Stop
   hook; a caller that is no hook sets its own copy longer (`tests/test_hail.sh`).
+- early-redesign S26 landing review (2026-12-29): a narrow round no longer counts as the step's second whole one, so the
+  usual whole, narrow, cap road may ask; a first round whose size did not read no longer stops `approach` with an error;
+  a stop of the round's own is judged on `round`'s count, not across a continue; a branch copy that does not read holds the
+  ask and the promotion for a retry (code 4) and discards nothing; a judge's split is recorded at the cap and grants no
+  round; `early-unjudged` lines carry no `after_cap`; the judge asked after a cap reads every round its session holds
+  (`tests/approach_cases.py`, `tests/decide_cases.py`, `tests/test_vendor_promote.py`).
+- early-redesign S26 authorization (2026-12-29): a continue no longer skips the current Cap park answer. New split and
+  rebuild rulings recheck it after the judge returns, so a revoked A withholds the ruling even when HEAD and the round
+  ref stay unchanged. Recovery of a split already recorded still settles it without acting again; review grants and
+  count boundaries stay unchanged (`tests/approach_cases.py`).
 - agy-mac-user-site (2026-12-28): when a login moves HOME, the agy adapter pins the user base reported by PATH's
   `python3` under the original HOME, preserving macOS user packages and caller-supplied `PYTHONUSERBASE` values
   (`tests/test_agy.sh`).
+- early-redesign S26 review fix (2026-12-28): eligibility reads every branch copy's Cap park answer before reserving
+  the judge. A newer owner stop on origin overrides a stale local fix answer; conflicting or unreadable copies refuse
+  too. The read takes no answer and grants no review (`tests/approach_cases.py`).
+- early-redesign S26 (2026-12-28): a step's second whole build review after a cap or continue may ask its first early
+  judge at a cap of one. Its reservation and decision row carry `after_cap`; both rounds' thresholds still count only
+  findings raised by their own readers. A replacement consumes an existing whole review entitlement and grants no
+  extra cap; an exhausted entitlement leaves the ruling to split or patch. The owner's exceptions, stops, armed hits,
+  landing and narrow reviews, and finished steps keep their refusals (`tests/test_claude_road.py`).
 - early-redesign S23 (2026-12-28): an extra reader never moves a threshold. A round keeps `own` beside `found`, how many of
   its confirmed findings its own readers raised, on the record and in its commit's trailer (`own=N`). Rules A and F, the early
   signals, a continue's `window=` and the floors of three (`approach`, a proposal and its offer) read that number; `found`

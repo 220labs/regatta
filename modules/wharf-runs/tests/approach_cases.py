@@ -4,11 +4,30 @@ import contextlib
 import importlib.machinery
 import importlib.util
 import io
+from itertools import product
 import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
+
+if len(sys.argv) == 1:   # `check --only` can run this targeted file without the parent shell suite
+    with tempfile.TemporaryDirectory(prefix="approach-cases-") as tmp:
+        env = {k: x for k, x in os.environ.items() if not k.startswith(("CLAUDE", "DISPATCH_")) and k not in (
+            "REGATTA_UNATTENDED", "REGATTA_BUILD_AGENT", "BUILD_REVIEW_KIND", "CHECK_LOGS", "AUTOFINISH_CALLER_UNATTENDED")}
+        env.update(HOME=tmp + "/home", REGATTA_CONFIG=tmp + "/config", GIT_CONFIG_GLOBAL=tmp + "/gitconfig",
+                   MEMO_STATE_DIR=tmp + "/memo", MEMO_SHEEP_STATE=tmp + "/sheep", MEMO_SHEEP_BIN=tmp + "/no-space",
+                   BUILDERCOIN_PUBLISH="off", PYTHONDONTWRITEBYTECODE="1")
+        os.makedirs(env["HOME"])
+        os.makedirs(env["REGATTA_CONFIG"])
+        with open(env["GIT_CONFIG_GLOBAL"], "w") as fh:
+            fh.write("[user]\n\tname = t\n\temail = t@t\n[init]\n\tdefaultBranch = main\n")
+        got = subprocess.run([sys.executable, __file__, os.path.join(os.path.dirname(__file__), "../bin/build-review"), tmp],
+                             env=env, capture_output=True, text=True)
+        print(got.stdout, end="")
+        print(got.stderr, end="", file=sys.stderr)
+        sys.exit(got.returncode or int(got.stdout.strip() != "ok"))
 
 BR, T = sys.argv[1], sys.argv[2]
 loader = importlib.machinery.SourceFileLoader("br_approach", BR)
@@ -77,6 +96,7 @@ ck("a larger share takes no step out", {m.approach_arm("s%d" % i, 0.9) for i in 
 # --- a repo with a Course doc, a bare origin and a second clone
 O, R, C = (os.path.join(T, "approach-" + x) for x in ("origin.git", "repo", "clone"))
 os.environ["REVIEW_GATE_LOG"] = GATE = os.path.join(T, "approach-gate.jsonl")
+os.environ["BUILD_REVIEW_LOG"] = os.path.join(T, "approach-loop.jsonl")
 subprocess.run(["git", "init", "-q", "--bare", "-b", "main", O], check=True)
 subprocess.run(["git", "init", "-q", "-b", "main", R], check=True)
 os.makedirs(R + "/docs")
@@ -137,6 +157,19 @@ class Case:
         was = (self.here, self.there); got = self.ask(**kw)
         ck(name, (got["code"], words in got["why"] or got["why"]), (code, True))
         ck("  " + name + ": nothing written", (self.here, self.there), was)
+        return got
+
+    def cap_answer(self, answer, wt=None):
+        topic = self.b.rsplit("/", 1)[-1][11:]
+        rel = "docs/handoff/2026-12-24-%s.md" % topic
+        wt = wt or self.wt
+        os.makedirs(os.path.join(wt, "docs/handoff"), exist_ok=True)
+        with open(os.path.join(wt, rel), "w") as fh:
+            fh.write(BRIEF + "\n- **D1 — Cap park: %s's build stopped**\n" % topic +
+                     "  - A — one more fix round\n  - B — split and redo\n  - C — stop here\n\n"
+                     "  Reversible: no\n\n  ➤ Answer: %s\n" % answer)
+        g(wt, "add", rel); g(wt, "commit", "-q", "-m", "Owner answers " + (answer or "park"))
+        return g(wt, "rev-parse", "HEAD")
 
     def far(self, line):   # another host's commit, on origin alone
         g(C, "fetch", "-q", "origin", self.ref) if self.there else None
@@ -344,16 +377,145 @@ for topic, words, lines in (
         ("landing", "landing", [ROUND % 5 + " review=landing"]), ("finish", "landing", [(ROUND % 5).replace("source=build", "source=finish")]),
         ("cont", "continued", [ROUND % 5, "continue session=s by=rule"]), ("armed", "armed hit", [ROUND % 5 + " armed=A"]),
         ("stop", "stop or a cap", ["stop session=y source=attended outcome=held"])):
-    c = Case("no-" + topic, *lines); c.refused(topic, words)
+    c = Case("no-" + topic, *lines)
+    with patched(rounds_cap=lambda *a, **k: 2):   # ordinary continues still refuse; S26 widens a cap of one alone
+        c.refused(topic, words)
 c = Case("rec"); p = m.where(c.wt)[0]
 m.save(p, {"branch": c.b, "session": "s", "rounds": [], "review": "landing"}); c.refused("a landing's own loop", "landing's review")
 m.save(p, {"branch": c.b, "session": "s", "rounds": [], "ended": 5}); c.refused("an ended loop", "loop ended")
 m.save(p, {"branch": c.b, "session": "s", "rounds": [{"trailer": "f" * 40}]}); c.refused("a round of its own the ref lacks", "count does not read")
 c = Case("cap", ROUND % 5); m.save(m.where(c.wt)[0], {"branch": c.b, "session": "s", "rounds": [{"found": 5, "trailer": c.tip}]})
-with patched(loop_cap=lambda *a, **k: 1):
+with patched(loop_cap=lambda *a, **k: 1, rounds_cap=lambda *a, **k: 2):
     c.refused("a loop at its cap", "at its cap")
 with patched(landing_session=lambda *a: True):
     c.refused("a landing's session", "no build session")
+
+# S26 never admits a landing, a narrow round, a standing stop or a second judge, even across a continue.
+for topic, first, tail, words in (
+        ("narrow", ROUND % 5 + " narrow=yes", "continue session=owner", "continued"),   # no whole round came first
+        ("finish", (ROUND % 5).replace("source=build", "source=finish"), "continue session=owner", "landing"),
+        ("landing", ROUND % 5 + " review=landing", "continue session=owner", "landing"),
+        ("stop", ROUND % 5, "stop session=prior source=attended", "stop or a cap"),
+        ("spent", ROUND % 5, "approach step=approach-repo:docs/plan.md#S1 session=prior", "spent before")):
+    c = Case("s26-" + topic, first, "continue session=owner", tail)
+    with patched(rounds_cap=lambda *a, **k: 1):
+        LIMITS["early-redesign-max"] = 2
+        c.refused("after cap: " + topic, words)
+        LIMITS.pop("early-redesign-max")
+c = Case("s26-live", ROUND % 5, "continue session=owner")
+with patched(rounds_cap=lambda *a, **k: 1):
+    c.refused("a live system after a cap", "Live:", brief=BRIEF + "Live: the node\n")
+c = Case("s26-owner-cap", ROUND % 5, "cap session=prior source=build")
+with patched(rounds_cap=lambda *a, **k: 1, parked=lambda *a, **k: 2):
+    c.refused("an unanswered Cap park after a cap", "stop or a cap")
+
+# A local A grants no authority over a newer C, a conflicting answer or an unread copy. Keep the real Cap park
+# judgment and transport: origin's branch changes independently of this worktree and its stale tracking ref.
+for topic, continued in product(("newer-stop", "conflicting-stop", "unread-copy", "current-fix"), (False, True)):
+    c = Case("s26-cap-" + topic + ("-continued" if continued else ""), ROUND % 5, "cap session=prior source=build",
+             *(["continue session=owner"] if continued else []))
+    if continued:
+        ck("the continue cleared the trailer stop", m.open_stops(m.trailers(c.wt, c.here)), [])
+    asked = c.cap_answer(""); a = c.cap_answer("A")
+    g(c.wt, "push", "-q", "origin", (asked if topic == "conflicting-stop" else a) + ":refs/heads/" + c.b)
+    if topic in ("newer-stop", "conflicting-stop"):
+        g(C, "fetch", "-q", "origin", c.b)
+        g(C, "checkout", "-q", "--detach", asked if topic == "conflicting-stop" else "FETCH_HEAD")
+        c.cap_answer("C", C); g(C, "push", "-q", "origin", "HEAD:refs/heads/" + c.b)
+    elif topic == "unread-copy":
+        g(c.wt, "update-ref", "refs/remotes/origin/" + c.b, g(c.wt, "rev-parse", a + "^{tree}"))
+    c.read()
+    called = []
+    hooks = {"ready": lambda: called.append("ready") or "", "pend": lambda got: called.append("pend")}
+    with patched(rounds_cap=lambda *a, **k: 1):
+        if topic == "current-fix":
+            got = c.ask(**hooks)
+            ck("the current owner's A still permits the second round", (got["code"], got.get("after_cap")), (0, True))
+            ck("  one readiness check and reservation", called, ["ready", "pend"])
+        else:
+            unread = topic == "unread-copy"   # no answer from origin is no refusal: the caller asks again
+            got = c.refused("Cap park copies: " + topic, "does not read" if unread else "stop or a cap", code=4 if unread else 2, **hooks)
+            ck("  the refusal read S26's widened round", got.get("after_cap"), None if unread else True)
+            ck("  no judge or reservation was started", called, [])
+            ck("  the step's judge remains unspent", m.approaches_spent(m.trailers(c.wt, c.here), {"docs/plan.md#S1"}), 0)
+    ck("  no Cap park answer was taken", "park-taken" in c.kinds(), False)
+
+# The owner's authorization may change on origin while the judge runs, leaving HEAD and the round ref unchanged.
+# Keep the real authorization and ruling paths; observe only the boundary that would record a new armed split round.
+for pick in ("A", "C"):
+    c = Case("s26-judge-" + pick.lower(), ROUND % 5, "cap session=prior source=build", "continue session=owner")
+    c.cap_answer("A"); g(c.wt, "push", "-q", "origin", "HEAD:refs/heads/" + c.b)
+    c.read()
+    with patched(rounds_cap=lambda *a, **k: 1):
+        got = c.ask(report=report(*["S2"] * 4))
+    ck("the second round reserved under A", (got["code"], got.get("after_cap")), (0, True))
+    path = m.where(c.wt)[0].with_name("approach.json")
+    st = {"action": "judge", "wt": c.wt, "branch": c.b, "session": "s", "reviewed": c.head, "reservation": got}
+    m.save(path, st)
+    g(C, "fetch", "-q", "origin", c.b); g(C, "checkout", "-q", "--detach", "FETCH_HEAD")
+    if pick == "C":
+        c.cap_answer("C", C); g(C, "push", "-q", "origin", "HEAD:refs/heads/" + c.b)
+    ruled = {"valid": True, "verdict": "SPLIT_AND_REDO", "reason": "one sorted list"}
+    called = []
+    with patched(approach_split=lambda *a: called.append("split") or ""):
+        said = m.approach_rule(path, st, ruled, lambda action, why: {"action": action, "why": why})
+    ck("a split acts only under the current A: " + pick, (said["action"], called),
+       ("split", ["split"]) if pick == "A" else ("patch", []))
+    ck("  the ruling's outcome", m.load(path)["outcome"], "split" if pick == "A" else "withheld")
+    ck("  neither review credit nor a new round was granted", (m.load(m.where(c.wt)[0]), c.here, c.there), (None, got["tip"], got["tip"]))
+    ck("  no Cap park answer was taken", "park-taken" in c.kinds(), False)
+    if pick == "C":
+        ck("  the stop is why the ruling was withheld", "stop or a cap" in said["why"], True)
+    else:
+        # A call cut after its split round owes settlement even if the owner's answer changes later.
+        sha = commit(R, c.here, "round 2 found=4 source=build session=s armed=J road=split")
+        g(R, "update-ref", c.ref, sha); g(R, "push", "-q", "origin", c.ref)
+        c.cap_answer("C", C); g(C, "push", "-q", "origin", "HEAD:refs/heads/" + c.b)
+        st["action"] = "splitting"; m.save(path, st); called.clear()
+        ck("  origin now revokes A", bool(m.approach_stopped(c.wt, c.b, [], True)), True)
+        with patched(approach_split=lambda *a: called.append("split") or ""):
+            said = m.approach_rule(path, st, ruled, lambda action, why: {"action": action, "why": why})
+        ck("  an already recorded split is recovered, never acted on again", (said["action"], called), ("split", []))
+
+# The step's second WHOLE round: a narrow one between the cap and it does not count, here or for the review still owed.
+NARROW = "round 2 found=1 fixed=0 left=1 check=green added=2 source=build session=x tip=- narrow=a..b"
+for end in ("cap session=x source=build", "continue session=owner"):
+    word = end.split()[0]
+    with patched(rounds_cap=lambda *a, **k: 1):
+        got = Case("s26-whole-narrow-" + word, ROUND % 5, NARROW, end).ask()
+        ck("whole, narrow, " + word + ": the second whole round may ask", (got["code"], got.get("after_cap"), got.get("signal")), (0, True, "E"))
+        got = Case("s26-unread-added-" + word, (ROUND % 5).replace("added=10", "added=- added_code=- added_tests=-"), end).ask()
+        ck("a first round whose size did not read, " + word, (got["code"], got.get("after_cap"), got.get("signal")), (0, True, "E"))
+c = Case("s26-credit", ROUND % 5)
+with patched(rounds_cap=lambda *a, **k: 1):
+    for name, more, want in (("a narrow round spent it", {}, False), ("a continue after it grants a whole one", {"grants": 1, "since_round": 2}, True)):
+        m.save(m.where(c.wt)[0], dict({"branch": c.b, "session": "s", "rounds": [{"found": 5}, {"found": 1, "narrow": {"cap": 1}}]}, **more))
+        ck("review credit: " + name, not m.approach_review_credit(c.wt, c.b, "s", True), want)
+
+# A stop of this round's own is judged as `round` will judge it: a continue starts that count afresh, S26's look does not.
+LIMITS["diverge-mode"] = "arm"
+for road, sevs in (("split", ["S1"] + ["S2"] * 6), ("ask", ["S2"] * 7)):
+    LIMITS["diverge-road"] = road
+    c = Case("s26-grown-" + road, ROUND.replace("added=10", "added=10 added_code=10 added_tests=0") % 5, "continue session=s", code=600)
+    m.save(m.where(c.wt)[0], {"branch": c.b, "session": "s", "project": "approach-repo", "rounds": [{"found": 5, "at": 1, "trailer": g(R, "rev-parse", c.tip + "^")}], "grants": 1, "since_round": 1})
+    with patched(rounds_cap=lambda *a, **k: 1):
+        got = c.ask(report=report(*sevs))
+    ck("grown past rule B across a continue, road " + road, (got["code"], got.get("after_cap"), got.get("confirmed_s1")), (0, True, True if "S1" in sevs else None))
+    LIMITS.pop("diverge-road")
+LIMITS.pop("diverge-mode")
+
+# The mark is a decision's: a round no judge may rule on is logged without it.
+c = Case("s26-unjudged", ROUND % 5, "continue session=owner")
+with patched(rounds_cap=lambda *a, **k: 1):
+    got = c.refused("a red check after a cap", "is red", check="red")
+m.log_unjudged(got)
+row = [x for x in m.jsonl(m.log_path()) if x.get("branch") == c.b][-1]
+ck("  its log line has no after_cap", (got.get("after_cap"), row["kind"], "after_cap" in row), (True, m.UNJUDGED, False))
+
+c = Case("s26-current-narrow", ROUND % 5)
+m.save(m.where(c.wt)[0], {"branch": c.b, "session": "s", "rounds": [{"found": 5, "trailer": c.tip}]})
+with patched(rounds_cap=lambda *a, **k: 1, narrow_grant=lambda *a, **k: ({"paths": ["code.py"]}, None)):
+    c.refused("the current narrow entitlement is no whole review", "only a narrow review")
 NAMED = " steps=S1 doc=docs/plan.md"
 for topic, lines, brief, code in (("fix", [ROUND % 1 + NAMED, "clean session=x" + NAMED], BRIEF, 2), ("next", [ROUND % 1 + NAMED, "clean session=x" + NAMED], "Steps: S5 of docs/plan.md\n", 0),
                                   ("nodoc", [ROUND % 1, "clean session=x steps=S1"], BRIEF, 2),
