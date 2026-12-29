@@ -7594,7 +7594,7 @@ def git_release():
     return _GIT_RELEASE[0]
 
 
-def base_wake(e, dead=None):
+def base_wake(e, dead=None, dry=False, unread=None):
     """queue-no-eat S11: the dry-merge wake of job E, parked because main did not merge into its branch at the start:
     (what proves it, the pair of tips) once origin's two tips merge with no conflict (main took the other side back, or a
     person merged it in and pushed), else None. A dry merge moves no ref and no worktree. It merges as the start will:
@@ -7605,7 +7605,8 @@ def base_wake(e, dead=None):
     at its start is never proof again. git reads a dry merge's attributes from this checkout, the start's from the
     branch, so a checkout whose .gitattributes are not the branch's proves nothing. An origin that does not answer, a branch gone, drivers that did not install and a
     git that could not tell prove nothing, and nothing here raises into the sweep. DEAD, the sweep's set of repos whose
-    origin did not answer it, spares the repo's other parks that wait."""
+    origin did not answer it, spares the repo's other parks that wait. DRY checks drivers without installing them and
+    writes no failed-pair memo; UNREAD receives the missing-driver reason for the listing."""
     repo, branch = repo_path(e.get("repo") or "/nonexistent"), e.get("branch") or ""
     if dead is not None and str(repo) in dead:
         return None
@@ -7632,16 +7633,23 @@ def base_wake(e, dead=None):
     if lm._git(str(repo), "diff", "--quiet", tip, "--", ":(top,glob)**/.gitattributes").returncode:
         return None
     tool = common.tool("list-merge")   # absent, the start's own merge has no drivers either
+    if dry and (not tool or any(lm._git(str(repo), "config", "--get", "merge.%s.driver" % name).returncode
+                               for name in ("union", "keel", "traps"))):
+        if unread is not None:
+            unread.append("the base pair is unread: its merge drivers are absent")
+        return None
     try:
-        if tool and subprocess.run([sys.executable, str(tool), "install", str(repo)], stdin=subprocess.DEVNULL,
+        if tool and subprocess.run([sys.executable, str(tool), "install", str(repo), *(["--check"] if dry else [])], stdin=subprocess.DEVNULL,
                                    capture_output=True, timeout=60).returncode:
+            if unread is not None:
+                unread.append("the base pair is unread: its merge drivers are absent or do not match the start's")
             return None
     except (OSError, subprocess.SubprocessError):
         return None
     # landed's git, whose reads never raise on a path that is not UTF-8 (git_in's would end the whole sweep)
     # exit 0 merges clean, 1 conflicts; anything else (a commit missing, a time-out) is no answer and is asked again
     rc = lm._git(str(repo), "merge-tree", "--write-tree", "--name-only", tip, main).returncode  # cq: git-floor git_release asked above
-    if rc == 1:
+    if rc == 1 and not dry:
         rows = [(k, v) for k, v in seen.items() if k != e.get("job_id")][-199:] + [(e.get("job_id"), pair)]
         tmp = seen_f.with_name(".%s.%d.tmp" % (seen_f.name, os.getpid()))
         try:
@@ -8869,7 +8877,12 @@ def redrive_on() -> bool:
 def redrive_reaches(s: Any) -> bool:
     """Whether some host's park pass reads store S: a `queue-local` one is this host's alone, and a writes-only host's
     pass and a builder user's never run (redrive.stands), so a park there keeps its card at settlement."""
-    return not isinstance(s, Local) or (claims_here() and not os.path.lexists(common.CONFIG / "wharf-runs/builder-source"))
+    return not isinstance(s, Local) or park_pass_here()
+
+
+def park_pass_here() -> bool:
+    """Whether this host's own park pass can move a park: a writes-only host's and a builder user's never do."""
+    return claims_here() and not os.path.lexists(common.CONFIG / "wharf-runs/builder-source")
 
 
 def cmd_lift(a: Any) -> int:
@@ -12951,8 +12964,8 @@ def ledger_unpark(cur, op, st, t):
         cur["base_woke"] = {"at": t, "why": str(op.get("why") or "")[:200], "tips": str(op.get("tips") or "")[:200]}
         cur["woke_n"] = int(_num(cur.get("woke_n"))) + 1
         step_fresh(cur)
-    elif redrive or not op.get("person") and op.get("wake") in hold_mod().SWEEP_WAKES:
-        went_on = ledger_woke(cur, op, t, redrive)
+    elif (redrive and op.get("wake") not in HANDBACK_WAKES.values()) or not op.get("person") and op.get("wake") in hold_mod().SWEEP_WAKES:
+        went_on = ledger_woke(cur, op, t, redrive and op.get("wake") not in hold_mod().SWEEP_WAKES)
     else:
         # a person's word starts the step afresh: no earlier wake's resume word or count (the S2 build review);
         # an answer's wake is no CI resume, so an earlier CI wake's resume word goes (its count stays the step's)
@@ -28886,6 +28899,7 @@ def _sweep(a, ctx, vendor_rescued=(), land=None):
     land_cands = land["cands"]   # park-prevention S5 (D4-C) & park-wakes-redo S16: due built work across all stores (_land_pass)
     land_wait = land["wait"]   # lander_waits(), read once a pass at its first due entry, across its stores
     pass_on = redrive_on()   # once a sweep: a flip between a card's mark and the card would lose it (S27)
+    pass_wakes = pass_on and park_pass_here()   # else this loop still takes the wakes that only this host may prove (S9)
     shared = 0   # owner cards said here before S25 whose receipts this sweep shared: SHARE_CARDS at most
     for s in sweep_stores:
         collected, early = False, None
@@ -28916,7 +28930,7 @@ def _sweep(a, ctx, vendor_rescued=(), land=None):
         room_cards = []   # a pinned landing's card for a host with no room, after its mark's own write
         no_commit_parks = {}   # no-commit-lands: a parked landing's record, its `launch` rewritten once the park lands
         died_ops = {}   # dead local run records settled `died` by this sweep, each a `run-died` event once its op lands
-        base_clean = base_wakes(entries, base_dead, base_spent)   # S11: oldest-asked first, within BASE_WAKE_BUDGET
+        base_clean = {} if pass_wakes else base_wakes(entries, base_dead, base_spent)   # on: the shared pass alone proves it
         silent_by_host = {}
         t = now()
         rttl = reserve_ttl_s()
@@ -29017,7 +29031,7 @@ def _sweep(a, ctx, vendor_rescued=(), land=None):
                         continue
                     ops.append({"op": "set", "key": k, "fields": {"seen_at": t},
                                 "cond": {"id": e.get("id"), "state": PARKED, "park": copy.deepcopy(e.get("park"))}})
-                woke = handback_woken(e, h)
+                woke = None if pass_wakes else handback_woken(e, h)
                 if woke:
                     # park-prevention S4 (R13): a hand-back park's cause is gone. Origin off its tip: the queued tip can
                     # never start (its claim would fail on origin), so the job is proved superseded, park_spent's road,
@@ -29072,7 +29086,7 @@ def _sweep(a, ctx, vendor_rescued=(), land=None):
                     # same step is queued again; unproved past WAKE_BOUND, one card asks a person, and the park says it
                     # was carded (`wake_carded`, its park's time). A park its own host has not carded by twice the bound
                     # (offline, not retired) is carded by any host, once, never woken there
-                    woke = ci_wake(e) if pk["wake"] == "ci" and own else None
+                    woke = ci_wake(e) if not pass_wakes and pk["wake"] == "ci" and own else None
                     if woke:
                         ops.append(wake_op(k, e, pk["wake"], woke[1], t, verdict=woke[0]))
                         woken[id(ops[-1])] = (qid, pk["wake"], woke)

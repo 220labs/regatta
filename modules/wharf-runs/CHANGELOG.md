@@ -166,6 +166,13 @@
 - park-wakes-redo S12 fix verification (2026-12-28): extend the lane-switch and WIP race regressions to require the
   entire parked entry to survive a refused fallback, with no ask or spent turn, then one valid pinned Claude wake
   when a later hand pass reads the host eligible again (`tests/test_redrive_policy.py`).
+- park-wakes-redo S9 (2026-12-28): with redrive on, the park pass and the hand lift share the CI, clean-base and hand-back
+  wakes: one selection after the claims, the same proof read again before the commit, and origin (or a pinned local branch)
+  read after each verdict, so a moved or unread tip or a new live run keeps the park and spends no try. The old reducers
+  stay: CI resume (parks without `park_gen` too), pair suppression, tipless holds, host skips, a moved finish superseded.
+  Off and dry keep the old sweep loop, as does a host whose own pass never runs (a builder user's, a writes-only one); a dry base listing installs no driver and writes no memo. A disabled or active remedy
+  stays its launcher's; unsupported and spent recovery is asked about once, judged against current main. The listing's text
+  helpers moved to `lib/park_words.py`.
 - park-wakes-redo S51 (2026-12-27): `bin/ci_main.py` picks the one run of main that a build's red is compared with, or that
   can end a wait on a red main. The order is main's first-parent line, then the run number, and never a result: the first
   run that owed the Linux list decides, so no pass, cancelled night, failed plan or running rerun is stepped over to reach

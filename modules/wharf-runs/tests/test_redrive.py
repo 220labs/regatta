@@ -14,10 +14,36 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import zlib
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+
+if len(sys.argv) == 1:
+    # The parent queue file also tests a loopback HTTP service. Keep this regression independently runnable in a
+    # socket-free sandbox, through check --only, using the same guarded config fixture and no live state.
+    with tempfile.TemporaryDirectory() as scratch:
+        env = {k: v for k, v in os.environ.items() if not k.startswith((
+            "CLAUDE", "DISPATCH_", "REGATTA_", "AUTOFINISH", "SKIPPER", "HELM_", "MEMO_", "ASK_", "SPACESHEEP", "PLAN_",
+            "HARNESS_", "GIT_", "WEEKLY_RUN", "SRT_", "CHECK_LOGS"))}
+        env.update(ACCOUNTS_FILE=str(Path(scratch) / "no-accounts.json"), PYTHONDONTWRITEBYTECODE="1", BUILDERCOIN_PUBLISH="off", TZ="UTC")
+        script = '''
+T="$2"
+export HOME="$T/user"
+mkdir -p "$HOME"
+. "$(dirname "$1")/config_fixture.sh"
+fixture_config "$T/config" || exit 2
+echo travelbook > "$(cfg_own regatta/laptop)"
+git init -q --bare "$T/queue.git"
+printf '%s\\n' "$T/queue.git" > "$(cfg_own wharf-runs/queue-repo)"
+printf '#!/bin/sh\\nexit 0\\n' > "$T/launchctl"
+chmod +x "$T/launchctl"
+export DISPATCH_HOST=laptop DISPATCH_LAUNCHCTL="$T/launchctl" DISPATCH_SUDO=/bin/false DISPATCH_QUEUE_START_PAUSE=0
+exec python3 "$1" "$(dirname "$1")/../bin/dispatch-queue" "$T"
+'''
+        rc = subprocess.run(["bash", "-euc", script, "redrive", str(Path(__file__).resolve()), scratch], env=env, stdin=subprocess.DEVNULL).returncode
+    sys.exit(rc)
 
 QB, T = sys.argv[1], Path(sys.argv[2])
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "regatta/tests"))
@@ -143,7 +169,7 @@ ok("overdue" in by["a"]["deadline"] and "overdue" not in by["b"]["deadline"] and
    and by["g"]["deadline"].startswith("never") and "superseded after" in by["e"]["deadline"], "  the deadline of each")
 ok(by["j"]["owner_need"] and by["k"]["owner_need"] and not by["a"]["owner_need"], "  what the owner owes, on the owner's rows alone")
 ok(by["k"]["at"] == NOW - 11 * 3600, "  a relayed ask is dated by its relay")
-ok("no handler" in by["f"]["stays"] and by["c"]["handler"] == "transient_wake" and by["d"]["handler"] == "policy_turn" and "base_wakes makes that move" in by["b"]["stays"]
+ok("no handler" in by["f"]["stays"] and by["c"]["handler"] == "transient_wake" and by["d"]["handler"] == "policy_turn" and "its branch tip did not read" in by["b"]["stays"]
    and "lander tick" in by["a"]["stays"] and "lander tick" not in by["d"]["stays"], "  why each stays, a finish's with who may still move it")
 rc, text, _ = lift("--cleared", "--dry-run")
 ok(rc == 0 and "10 parked (2 for the owner), 0 queued behind a dead branch, 1 built" in text and text.count("proof it needs: ") == 11
@@ -696,15 +722,15 @@ was = state()
 rc, text = verb(CLAUDE_UNATTENDED="1")
 ok(rc == 2 and "unattended" in text and lift("--cleared", "--dry-run", CLAUDE_UNATTENDED="1")[0] == 0 and state() == was,
    "  an unattended session: refused, though it may list (%s)" % text)
-ok(verb()[0] == 0 and "redrive is dry: 0 moved, 0 proposed, 5 stay, 0 carded" in verb()[1],
+ok(verb()[0] == 0 and "redrive is dry: 0 moved, 0 proposed, 6 stay, 0 carded" in verb()[1],
    "  with no line the switch is dry, and a host with no Talk key asks nobody, of the 60 h G4 either")
-for word, rc_want, words in (("off", 3, "redrive is off"), ("on", 0, "redrive is on: 0 moved, 0 proposed, 4 stay, 2 carded"), ("maybe", 0, "redrive is dry")):
+for word, rc_want, words in (("off", 3, "redrive is off"), ("on", 0, "redrive is on: 0 moved, 0 proposed, 5 stay, 2 carded"), ("maybe", 0, "redrive is dry")):
     setting("redrive", word)
     rc, text = verb()
     if word == "on":
         ok(rc == rc_want and words in text and "card fleet:a:" in text and "card fleet:j:" in text and state()[1] != was[1], "  on: %s" % text.splitlines()[-1])
         rc2, text2 = verb()
-        ok(rc2 == 0 and "redrive is on: 0 moved, 0 proposed, 4 stay, 0 carded" in text2, "  on again: 60 h G4 and owner cap carded once (%s)" % text2.splitlines()[-1])
+        ok(rc2 == 0 and "redrive is on: 0 moved, 0 proposed, 5 stay, 0 carded" in text2, "  on again: 60 h G4 and owner cap carded once (%s)" % text2.splitlines()[-1])
         fleet(PARKS)
         (q.qdir() / "cards.json").unlink(missing_ok=True)
         was = state()
