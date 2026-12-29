@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The reader's copy (docs/reader-page-2026-12-22.md): the head line `Reader copy: on|private`, `keel lint`'s refusals,
-# the comments, `reader-hide` tags and fences it holds to lines of their own, the decisions, notes and feedback a reader does
-# not get, a fuzz of each, and the author's form, marked, where a check fails. Scratch paths only, no network, no browser.
+# the comments, `reader-hide` tags and fences it holds to lines of their own, the decisions, notes, feedback, sections and
+# leads a reader does not get, a fuzz of each, and the author's form, marked, where a check fails. Scratch paths only, no network, no browser.
 #   bash modules/keel/tests/reader.sh
 set -u
 _SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
@@ -15,7 +15,7 @@ fails=0
 
 echo "the head line:"
 cat > "$T/cases.py" <<'PY'
-import importlib.machinery as M, importlib.util as U, html, json, random, re, sys
+import importlib.machinery as M, importlib.util as U, html, json, random, re, sys, time
 spec = U.spec_from_loader("keel_t", M.SourceFileLoader("keel_t", sys.argv[1]))
 k = U.module_from_spec(spec)
 spec.loader.exec_module(k)
@@ -1455,6 +1455,224 @@ ck((omitted(got)[0], got.count("eedback")), (["Text."], 1), "a receipt under a l
 src = "# T\n\nReader copy: on\n\nText.\n\n**Owner, 2026-12-01:** old\n> **Done.** so\n\nLast.\n".replace("Owner", k.OWNER)
 got, no = pulled(src, sent(1, {"at": 6, "quote": src.split("\n")[6], "row": "", "text": "own"}))
 ck((no, got.index("**Done.**") < got.index("kn1"), omitted(got)), ([], True, (["Text.", "Last."], [])), "a receipted note on an older note goes below that note's reply")
+print("sections, head rows, bylines and leads left out (S12):")
+BURIED, INTRO, INDENT, ENDS, UNDERFB, REPLIED, STOPPED, ROW, OPENS, TAILED, MOVED = BODIES = (
+    "nothing shows where it ends", "this introduces what stands", "starts at the margin, at", "this indented heading ends", "stands under the feedback line",
+    "may be a reply to line", "a stop's answer stands apart", "as one more head row", "stands in the text above it", "all below this line would go", "this block changes once")
+
+
+def body(text):
+    """(TEXT's lines that a reader gets, blank ones and the title aside; [(line, a word of the error)])."""
+    r, raw = k.reader_copy(text), text.split("\n")
+    ck(r and r["errors"], [], "  a clean copy to start from")
+    rows, idx, errors = k.reader_body(raw, r, r["items"])
+    if [raw[i] for i, l in zip(idx, rows) if l] != [l for l in rows if l] or idx != sorted(set(idx)) or errors and rows:
+        errors = ["reader copy: line 0: this block changes once"]   # a line is one of the doc's own, in its order, and none is left with an error
+    return ([l for l in rows if l.strip()][1:], [(int(e.split(": ")[1][5:]), next((w for w in BODIES + OMITS + WORDS if w in e), e)) for e in errors])
+
+
+def gets(src, want, what):
+    ck(body(HEAD_ON + src), (want, []), what)
+
+
+def bars(src, n, why, what, fixed=None, want=None):
+    """SRC is refused at its line N alone; FIXED, the repair, gives the reader WANT."""
+    ck(body(HEAD_ON + src), ([], [(n + 4, why)]), what)
+    if fixed is not None:
+        gets(fixed, want, "  repaired")
+
+
+PLAN = "## Action plan\n\n- **S1 — zq** · status: not started\n"
+for name in ("Action plan", "Action plan — zq steps", "3. Action plan", "2.1 Legend", "**Legend**", "4) *Decisions*", "Open decisions", "Owner decisions", "**5. Fundamental decisions**",
+             "Not verified", "13. Not yet verified", "What is not verified", "What’s not verified", "`Legend`", "II. Action plan", "IV. Decisions", "4a. Decisions", "3.Action plan", "B) Legend", "Open feedback", "Feedback from the owner", "**Action** plan", "Decisions (D1–D4)"):
+    gets("Intro.\n\n## %s\n\nzq\n\n### zq sub\n\n- zq\n\n---\n\nzq\n\n#### Summary zq\n\nzq\n## Next\n\nEnd.\n" % name, ["Intro.", "## Next", "End."], "`## %s` goes, its rule and subsections too" % name)
+for name in ("Decision", "The plan of action", "Legends of the sea", "Verified and not verified", "Decision-making", "Feedback"):
+    gets("## %s\n\nPublic.\n" % name, ["## " + name, "Public."], "`## %s` stays" % name)
+gets("## Part\n\n### Legend\n\nzq\n\n### Use\n\nPublic.\n", ["## Part", "### Use", "Public."], "a subsection ends at its peer")
+gets("### Legend\n\nzq\n## Use\n\nPublic.\n# End\n\nLast.\n", ["## Use", "Public.", "# End", "Last."], "or at a higher heading")
+gets("## Legend\n\n```\n## zq\n```\n\n- zq\n  ```\n## zq\n  ```\n## Use\n\n```\n## Action plan\nStatus: x\nLegend: x\n```\n", ["## Use", "```", "## Action plan", "Status: x", "Legend: x", "```"], "a fenced heading ends nothing and starts nothing")
+gets("- a\n<!--\n```\n-->\n## Action plan\n\nzq\n" + HIDE % "```\nzq\n```" + "\n## Next\n\nEnd.\n", ["- a", "## Next", "End."], "a hidden fence above a heading")
+gets("## Requirements\n\n- **R1 · must** — Clean.\n**Not verified.** zq\n\n- **R2 · must** — Fast.\n" + PLAN, ["## Requirements", "- **R1 · must** — Clean.", "- **R2 · must** — Fast."],
+     "a requirement ends where the form ends it, and so does a lead under one")
+bars("## Requirements\n\n- **R1 · must** — Clean.\n\n  **Not verified.** zq\n", 5, BURIED, "a lead in a requirement's own text")
+bars("# Action plan\n\nzq\n", 1, INDENT, "a second level-1 heading of that name", "## Action plan\n\nzq\n\n# End\n\nLast.\n", ["# End", "Last."])
+gets("Public.\n\n# Feedback from the owner, week 52\n\nMore.\n", ["Public.", "# Feedback from the owner, week 52", "More."], "one like feedback is a title")
+for name in ("Decisions of the board", "Action plan for Q3", "Feedback from the owner"):
+    ck(body("# %s\n\nReader copy: on\n\nText.\n" % name), (["Text."], []), "a title is no section: %s" % name)
+bars("## Legend\n\nzq\n\n  ## Next\n\nEnd.\n", 5, ENDS, "an indented heading that may end a section", "## Legend\n\nzq\n\n## Next\n\nEnd.\n", ["## Next", "End."])
+
+gets("Written by `x` on zq\nand zq more.\nStatus: zq\nwrapped zq\nApproved to build: zq\n\nIntro.\n\nVerdict: zq\n\n## Summary\n\nWritten by our team.\n", ["Intro.", "## Summary", "Written by our team."], "the byline and each head row, whole; a public `Written by` further on")
+gets("**Written by** zq.\nA — one\nB — two\n", ["A — one", "B — two"], "a byline ends above bare options")
+for byline in ("_Written by_ zq", "__Written by__ zq", "- **_Written by_** zq", "_Written by zq_"):
+    gets("One.\n\n%s\n\n## Use\n" % byline, ["One.", "## Use"], "`%s` is one" % byline)
+gets("- Written by zq\n  zq\n- Public.\n", ["- Public."], "a byline that is a list item goes with its line")
+bars("Intro.\nWritten by zq.\n", 2, BURIED, "a byline inside a paragraph", "Intro.\n\nWritten by zq.\n", ["Intro."])
+gets("A guide\nwritten by our team.\n", ["A guide", "written by our team."], "the words in running text are no byline")
+ck(body("# T\n\nStatus: zq\nReader copy: on\nPublic one.\n\nMore.\n"), (["Public one.", "More."], []), "text straight under the head line, below a Status row, is the reader's")
+ck(body("# T\n\nIntro.\nReader copy: on\nAfter.\n"), (["Intro.", "After."], []), "so is what stands on either side of it")
+ck(body("# T\n\nStatus: zq\nReader copy: on\nApproved to build: zq\n"), ([], [(5, ROW)]), "a labelled row the head line parts from the others")
+ck(body("# T\n\nStatus: zq\nReader copy: on\nVerdict: zq\nRevised after zq: zq\n\nText.\n"), (["Text."], []), "a head row there and its labelled ones go")
+gets("- One.\nStatus: zq\n" + PLAN, ["- One."], "a head row straight under a bullet")
+bars("- One.\nStatus: zq\nand zq\n", 2, BURIED, "one that runs on there", "- One.\n\nStatus: zq\nand zq\n", ["- One."])
+bars("- One.\nStatus: zq\n  - deep\n- Two.\n", 3, MOVED, "one that parts a bullet from its children", "- One.\n  - deep\n- Two.\n\nStatus: zq\n", ["- One.", "  - deep", "- Two."])
+
+for lead in ("**Legend.** zq", "Legend: zq", "**Legend** — zq", "_Legend_ zq", "**Not verified.** zq", "*Not yet verified:* zq", "Not verified: zq", "Not verified — zq", "**Unverified:** zq"):
+    gets("One.\n\n%s\n\nTwo.\n\n- a\n- %s\n- b\n  - %s\n- c\n" % (lead, lead, lead), ["One.", "Two.", "- a", "- b", "- c"], "`%s`, a paragraph and a list item of its own" % lead)
+    bars("One.\n%s\n" % lead, 2, BURIED, "  and refused inside a paragraph")
+gets("1. a\n2. **Not verified:** zq\n3. b\n", ["1. a", "3. b"], "one in a numbered list")
+gets("**Legend.** zq\n- a\n- b\n\n**Not verified.** zq\n```\nx\n\ny\n```\n", ["- a", "- b", "```", "x", "", "y", "```"][:4] + ["y", "```"], "the block straight under a lead is the reader's")
+gets("**Legend.** Terms zq:\n\nPublic.\n\n**Not verified:**\n\nMore.\n", ["Public.", "More."], "so is a paragraph apart from a lead that ends in a colon")
+gets("Unverified claims are rare.\n\nLegend has it so.\n\nAction plan: none.\n\nNot verified by us, but said.\n", ["Unverified claims are rare.", "Legend has it so.", "Action plan: none.", "Not verified by us, but said."], "the words in prose are no lead")
+gets("> Status: x\n>\n> ## Decisions\n\n| Legend: | x |\n", ["> Status: x", ">", "> ## Decisions", "| Legend: | x |"], "nor in a quote or a table")
+
+for src, n, why, what, fixed, want in (   # the eight the design's probe refused, each with a repair
+        ("Intro.\n\n**Not verified:**\n- zq 1\n" + PLAN, 3, INTRO, "a colon lead over a list", "Intro.\n\n## Not verified\n\n- zq 1\n" + PLAN, ["Intro."]),
+        ("Intro.\n\n**Not verified:**\n- zq\n  ```text\n  zq\n\n  zq\n  ```\n" + PLAN, 3, INTRO, "a colon lead over a list with a fence", "Intro.\n\n## Not verified\n\n- zq\n  ```text\n  zq\n\n  zq\n  ```\n" + PLAN, ["Intro."]),
+        ("- One.\n**Not verified.** zq\n## Decisions\n\n**D1 — zq**\n- A — zq\n", 2, BURIED, "a lead straight under a bullet", "- One.\n\n**Not verified.** zq\n## Decisions\n\n**D1 — zq**\n- A — zq\n", ["- One."]),
+        ("- One.\n**Legend.** zq\n## Not verified\n\n- zq\n", 2, BURIED, "a Legend there", "- One.\n- **Legend.** zq\n## Not verified\n\n- zq\n", ["- One."]),
+        ("- In\n  - sub\n  ```text\n  code\n  ```\n  " + PLAN, 6, INDENT, "an indented Action plan after a nested fence", "- In\n  - sub\n  ```text\n  code\n  ```\n" + PLAN, ["- In", "  - sub", "  ```text", "  code", "  ```"]),
+        ("Intro.\n\n- **Not verified:** zq\n  ```text\n  zq\n\n  zq\n  ```\n" + PLAN, 3, BURIED, "a lead item with a fence of its own", "Intro.\n\n## Not verified\n\n- zq\n  ```text\n  zq\n\n  zq\n  ```\n" + PLAN, ["Intro."]),
+        ("- One\n  - Sub A\n  **Not verified.** zq\n  - Sub B\n- Two\n", 3, BURIED, "a lead inside a sub-item", "- One\n  - Sub A\n  - **Not verified.** zq\n  - Sub B\n- Two\n", ["- One", "  - Sub A", "  - Sub B", "- Two"]),
+        ("- One\n- **Not verified:**\n  - zq 1\n  - zq 2\n- Two\n", 2, BURIED, "a colon item with children", "- One\n- **Not verified:** zq 1, zq 2\n- Two\n", ["- One", "- Two"])):
+    bars(src, n, why, what, fixed, want)
+for under in ("  - zq\n  - zq", "  zq, the same item.", "  ```\n  zq\n  ```", "\tzq"):
+    for lead in ("**Not verified:** zq.", "Written by zq"):
+        bars("- a\n- %s\n\n%s\n\nPublic.\n" % (lead, under), 2, BURIED, "a `%s` item's own `%s` past a blank line" % (lead[:9], under.split("\n")[0]))
+gets("- a\n  - **Not verified:** zq.\n\n  Public.\n\n- **Legend.** zq\n\n  %s zq\n\n- b\n" % OWNER, ["- a", "  Public.", "- b"], "a parent's text past one, and a note on one, are none of it")
+for above in ("- One", "- One\n  - deep", "- One\n  ```\n  x\n  ```"):
+    bars("## Action plan\n\n%s\n ## Results\n\nPublic.\n\n## Use\n\nMore.\n" % above, above.count("\n") + 4, ENDS, "an indented heading straight under a list in a section: %r" % above[-9:])
+gets("- Codes\n  ```\n  curl x\n  ```\n  Status: 200 is fine\n  and more\n\nPublic.\n", ["- Codes", "  ```", "  curl x", "  ```", "  Status: 200 is fine", "  and more", "Public."], "a list item's own text is no head row")
+gets("- pub a\n  - **D1 — zq**\n    ➤ Answer: A\n    > **Done.** zq\n  - %s zq\n- pub b\n- pub c\n\nEnd.\n" % OWNER, ["- pub a", "- pub b", "- pub c", "End."], "bullets below a nested note, a decision above it")
+gets("- pub a\n\n  - Written by zq\n- pub b\n\nEnd.\n", ["- pub a", "- pub b", "End."], "or below a nested byline")
+for loose in ("> **Not verified** zq", "⚠ **Not verified** zq", "- [ ] **Not verified** zq", "**5. Not verified** zq", "Not verified live (CLI 2.1.339): zq", "Not verified (S1; S2): zq", "Not verified, v1.2: zq", "Not verified (a (b) c.): zq",
+              "What is not verified: zq", "**What’s not verified.** zq", "- Claims not verified (S1): zq",
+              "> **Not verified.** zq", "  > Not verified: zq", "> - Legend: zq", "**Legend has it** so.", "**Open feedback loops** hold.", "Not verified live: zq", "- Not verified (S1–S6): zq", "Legend for the numbered items: zq", "Open feedback (anything else): zq", "- ⚠ Unverified: zq",
+              "**5. Not verified.** zq", "- [ ] **Not verified:** zq",
+              "- [ ] **Not verified (S1).** zq", "- [x] **Unverified claim.** zq", "> **Not verified live.** zq", "⚠ **Not verified live.** zq", "**5. Not verified (S1).** zq", "(a) **Not verified live.** zq", "**What is not verified (S1).** zq",
+              "***Not verified (S1).*** zq", "> * **Not verified live.** zq", "> * [ ] **Not verified (S1).** zq", "**5. _Not verified live._** zq", "**⚠ *Not verified live.*** zq", "**`Not verified` live.** zq", "(a) **5. Unverified claim.** zq",
+              "Not verified %s: zq" % ("on this host " * 20)):
+    bars("One.\n\n%s\n\n## Use\n" % loose, 3, BURIED, "`%s` may be a lead or the author's prose" % loose)
+for row in ("Verdict: fails on three counts:", "Written by zq. Reviewed by:"):
+    bars(row + "\n\n- zq\n", 1, INTRO, "`%s` over a list" % row, row + " zq\n\n- One.\n", ["- One."])
+for under in (" ## Use", "> A quote.", "| A | b |\n| - | - |", "![a](b.svg)"):
+    bars("- Written by zq\n%s\n\nPublic.\n" % under, 1, BURIED, "`%s` straight under a byline's bullet" % under, "- Written by zq\n\n%s\n\nPublic.\n" % under.strip(), under.strip().split("\n") + ["Public."])
+for prose in ("- [Legend](https://x.y)", "Unverified claims live in [the log](https://x.y/z).", "Legend at 10:30 we met.", "![Legend: colours](fig.svg)", "## Q: Decisions we want", "Unverified; the reader skips it: so.", "Still not verified by us; ask.", "Items: none, legend or not.", "**5.** Unverified users see it.", "> * Unverified users see it.", "`_legend` is a private field.", "\\* Unverified by the vendor."):
+    gets("One.\n\n%s\n\nTwo.\n" % prose, ["One.", prose, "Two."], "`%s` is the reader's" % prose)
+for lead in ("***Not verified*** zq", "- _**Unverified**_ zq"):
+    gets("One.\n\n%s\n\n## Use\n" % lead, ["One.", "## Use"], "`%s` is a lead" % lead)
+for row in ("Verdict: three claims not verified:", "Written by zq. Not verified:"):
+    bars(row + "\n\n- zq\n", 1, INTRO, "`%s` over a list" % row, row[:-1] + "\n\n- One.\n", ["- One."])
+bars("- One.\n- written by zq\n\n  - zq\n", 2, BURIED, "a byline's bullet in lower case with one of its own", "- One.\n- written by zq\n\nPublic.\n", ["- One.", "Public."])
+for block in ("Verdict: x\nfails on:\n\n- zq", "- **Not verified:** zq\n  zq\n\n  zq", "- **Not verified:** zq\n  - zq\n\n    zq"):
+    bars("**D1 — zq**\n➤ Answer: zq\n%s\n" % block, 4, INTRO, "a wrapped one that an answer takes in: `%s`" % block.split("\n")[1], "**D1 — zq**\n➤ Answer: zq\n%s\n\nPublic.\n" % block.split("\n")[0], ["Public."])
+for row, under in (("Verdict: fails on:", "- zq"), ("- **Not verified:** zq", "  zq"), ("- Written by zq", "  - zq")):
+    bars("**D1 — zq**\n➤ Answer: zq\n%s\n\n%s\n" % (row, under), 3, INTRO, "`%s` that an answer takes in" % row, "**D1 — zq**\n➤ Answer: zq\n%s\n\nPublic.\n" % row.rstrip(":"), ["Public."])
+bars("- One.\nVerdict: fails on:\n\n- zq\n", 2, INTRO, "nor a row straight under a bullet", "- One.\nVerdict: fails.\n\n- Two.\n", ["- One.", "- Two."])
+for under in ("- zq", "| S1 | zq |", "```\nzq\n```", "> zq", "1. zq"):
+    bars("**Legend:**\n\n%s\n" % under, 1, INTRO, "a lead alone over `%s`, a blank line between" % under.split("\n")[0])
+bars("- a\n- **Not verified:**\n- zq\n", 2, INTRO, "a lead item alone, its claims beside it")
+for label in ("**Not verified live.**", "**Not verified (S1-S6).**", "**Not verified — 2026-12-20**", "**Unverified claims**", "_**Not verified** yet_.", "**Not verified live** —", "**Not verified (S1)**;"):
+    bars("Intro.\n\n%s\n\n- zq\n" % label, 3, INTRO, "`%s`, one label, over a list" % label, "Intro.\n\n%s zq\n\n- One.\n" % label, ["Intro.", "- One."])
+bars("- a\n- **Not verified live.**\n- zq\n", 2, INTRO, "one that is a list item")
+bars(" **Not verified live.**\n\n- zq\n", 1, INTRO, "one set in by a space")
+bars("- a\n  - **Not verified live.**\n  - zq\n", 2, INTRO, "one in a sub-list, its claims beside it")
+for label in ("**Not verified live.**", "**Not verified.**"):
+    bars("- a\n  - %s\n\n  - zq\n" % label, 2, INTRO, "`%s` in a sub-list, its claims beside it past a blank line" % label)
+for label in ("*Not verified on a Mac.*", "**Not verified.**"):
+    gets("- a\n  - %s\n- b\n" % label, ["- a", "- b"], "a bullet of the outer list is none of `%s`" % label)
+for above, loose in (("- **Not verified:** zq", "⚠ **Unverified claim.** zq"), ("- **Not verified:** zq", "> **Unverified live.** zq"), ("- Written by zq", "(a) **Not verified live.** zq")):
+    bars("**D1 — zq**\n➤ Answer: zq\n%s\n  %s\n\n  zq\n" % (above, loose), 4, INTRO, "`%s` in an answer, over `%s`" % (loose, above))
+gets("**D1 — zq**\n➤ Answer: zq\n- **Not verified:** zq\n  **zq**\n\n- Public.\n", ["- Public."], "a last line in bold is no label")
+bars("**D1 — zq**\n➤ Answer: zq\n⚠ **Unverified claim.** these fail:\n\n- zq\n", 3, INTRO, "a loose line in an answer, no lead above it")
+padded, began = "> | 1.%s| 2.%s| zq" % (" " * 300, " " * 300), time.process_time()
+ck((k.reader_bold(padded), time.process_time() - began < 0.5), (False, True), "a line padded behind two numbers is read at once")
+bars("**Legend.** zq one;\nzq two.\n", 1, BURIED, "a lead of two lines", "**Legend.** zq one; zq two.\n\nPublic.\n", ["Public."])
+bars("- a\n  ## Decisions\n", 2, INDENT, "an indented heading straight under a bullet, which the renderer reports as none")
+bars("- a\n  ```\n  x\n  ```\n  **Not verified.** zq\n  - b\n", 6, MOVED, "a lead whose gap would take a bullet out of its parent")
+for row in ("Status: zq", "Written by zq"):
+    bars(row + "\n**Legend:**\n\n- zq\n", 2, INTRO, "a lead that wraps into `%s`" % row, row + "\n**Legend.** zq\n\nPublic.\n", ["Public."])
+    bars(row + "\n\n> **Done.** zq\n", 3, REPLIED, "a reply under `%s`" % row, row + "\n\n> **Key:** a quote.\n", ["> **Key:** a quote."])
+for block in (OWNER + " zq", "**D1 — zq**\n➤ Answer: zq"):
+    bars(block + "\n**Legend:**\n\n- zq\n", block.count("\n") + 2, INTRO, "nor into `%s`" % block[:12], block + "\n\n## Legend\n\n- zq\n\n## Use\n\nPublic.\n", ["## Use", "Public."])
+bars("**Not verified.** zq\n> **Done.** zq\n", 2, REPLIED, "a reply under a lead", "**Not verified.** zq\n\n---\n\n> **Done.** x\n", ["---", "> **Done.** x"])
+
+print("what reader_omit leaves to it:")
+gets("Open feedback: see the end.\n" + TAIL, KEPT, "an early feedback pointer goes")
+gets("## Open feedback\n\nzq at the end.\n\nzq\n" + TAIL, KEPT, "and an early feedback section, its undated text too")
+bars("**Open feedback.** zq\n\n%s zq\n\nzq two\n\n**D1 — zq**\n\n➤ Recommended: A\n\n➤ Answer: A\n" % OWNER, 5, UNDERFB, "undated text under a feedback lead", "## Open feedback\n\n%s zq\n\nzq two\n\n**D1 — zq**\n\n➤ Recommended: A\n\n➤ Answer: A\n" % OWNER + TAIL, KEPT)
+for mark in ("Open feedback — zq", "**Open feedback** — zq"):
+    gets("One.\n\n%s\n%s" % (mark, TAIL), ["One."] + KEPT, "`%s`, which no Save reads as a marker" % mark)
+bars(far + "What this misses goes under\nopen feedback.\n\nPublic.\n", 18, OPENS, "a feedback marker that ends a public sentence", far + "What this misses goes under\nthat title.\n\nPublic.\n", many8 + ["What this misses goes under", "that title.", "Public."])
+bars("Text about\nD3 — the old way\nand more.\n\nPublic.\n", 2, OPENS, "a decision's shape that ends one", "Text about D3 — the old way\nand more.\n\nPublic.\n", ["Text about D3 — the old way", "and more.", "Public."])
+bars("- item\n  D3 — zq\n", 2, OPENS, "in a list item too", "- item\n\nD3 — zq\n", ["- item"])
+bars(far + "Open feedback: see the end.\n" + TAIL, 17, TAILED, "a feedback pointer past the head, public sections below", far + TAIL + "\nOpen feedback: zq\n", many8 + KEPT)
+gets(far + "Open feedback goes below this line.\n\n%s zq\n\nzq\n" % OWNER, many8, "a marker with the notes under it")
+gets(far + "## Open feedback\n\nzq prose.\n\n### zq\n\nzq\n", many8, "a late feedback section, a deeper heading in it")
+prose = HEAD_ON.replace("Reader", "Status: proposed — zq\n\nPriority: high\n\nReader") + "One.\n\nTwo.\n\nThree\nand on.\n\n## Open feedback\n\nzq prose.\n"
+once = k.merge(prose, {"items": {}, "feedback": "zq one\n\nzq two"})[0]
+later = k.merge(once + TAIL, {"items": {}, "priority": "normal"})[0]
+ck((once.split("\n").index("## Open feedback"), later.split("\n").index("## Open feedback") < k.KEEL_HEAD, body(once), body(later)),
+   (15, True, (["One.", "Two.", "Three", "and on."], []), (["One.", "Two.", "Three", "and on."] + KEPT, [])), "a late section with prose first goes whole once a Save lifts it into the head")
+stop = "Text.\n\n> **Stop answer (2026-12-20).** zq\n"
+bars(stop, 3, STOPPED, "a stop's answer away from its decision")
+gets("Text.\n\n## Action plan\n\nzq\n\n> **Stop answer (2026-12-20).** zq\n", ["Text."], "in the Action plan it goes with that")
+SPLIT = NEW % ("", "") + "\n> you wrote\n\nzq\n"
+bars(SPLIT, 11, ANSWERED, "what reader_omit refuses stays refused")
+gets("Text.\n\n## Decisions\n\n" + SPLIT + "\n## Next\n\nEnd.\n", ["Text.", "## Next", "End."], "in a section that goes whole it matters no more")
+bars("## Decisions\n\nzq\n%s zq\n## Next\n\nEnd.\n" % OWNER, 4, INTEXT, "but for text that runs on into the next section")
+UNDONE = "## Decisions\n\n" + half[:half.index("## Next")] + "zq\n\n## Next\n\n" + half[half.index("```\n**D2"):]
+bars(UNDONE, 14, UNDER, "and a decision the form reads past the section's end")
+gets("- a\n- %s zq\n- b\n\n  %s zq\n\n- c\n" % (OWNER, OWNER), ["- a", "- b", "- c"], "a note in a list leaves its items one list")
+gets("Same.\n\n%s zq\n\nPublic.\n<!--\nc\n\nc -->\nMore.\n" % OWNER, ["Same.", "Public.", "More."], "a blank line out of a comment stays one")
+
+for only in ("Written by zq.", "**Legend.** zq", "Legend: zq", "- **Not verified:** zq", "Open feedback: zq", PLAN, "## Legend\n\nzq", "## Decisions\n\n" + NEW % ("", ""), OWNER + " zq", "## Summary\n\n**Legend.** zq", "Written by zq.\n\nVerdict: zq\n\n**Not verified.** zq\n\n" + PLAN):
+    ck(body(HEAD_ON + only + "\n"), ([], [(3, "nothing is left to read")]), "a doc of this alone has no text for a reader: %r" % only[:28])
+r = k.reader_copy("## Legend\n\nReader copy: on\n\n# T\n\nWritten by zq.\n\nText.\n")
+ck([l for l in k.reader_body("## Legend\n\nReader copy: on\n\n# T\n\nWritten by zq.\n\nText.\n".split("\n"), r, r["items"])[0] if l], ["# T", "Text."], "a title below a section that goes, and the byline under it")
+with patch.object(k, "render_md", side_effect=AssertionError("refused lines were drawn")):
+    ck(k.reader_body([], broken, []), ([], [], broken["errors"]), "an earlier refusal is handed back, nothing drawn")
+was = dict(k.LINK_SURFACE)
+gets("## Requirements\n\n- **R1 · must** — See [x](y.md).\n\n![Alt](fig.svg)\n", ["## Requirements", "- **R1 · must** — See [x](y.md).", "![Alt](fig.svg)"], "links and figures stand as they are, none read")
+ck(k.LINK_SURFACE, was, "  the link surface is as it was")
+
+
+def mixed_doc(rnd, loose):
+    """The design's generated mix: public, private, private, public, one or two newlines between (two where LOOSE); in it a word that starts
+    with own is private and one that starts with pub is public."""
+    first = ("pub1 para", "- pub1 item", "- pub1 item\n  - pub2 deep", "1. pub1 item", "> pub1 quote", "| pub1 | b |\n| --- | --- |\n| c | pub2 |", "- pub1\n  ```\n  pub2\n\n  pub3\n  ```", "A — pub1\nB — pub2")
+    second = ("**Not verified.** own1", "- **Not verified:** own1", OWNER + " own1", "**Legend.** own1", "Status: own1", "<!-- own1\n\nown2 -->", HIDE % "own1\n\n## own2", "## Decisions\n\nown1",
+              "**Legend:**\n- own1", "Open feedback: own1", "**D1 — own1**\n➤ Answer: own2", "  - **Not verified:** own1", "Written by own1\nown2")
+    third = ("## Action plan\n\nown3", "## Not verified\n\n- own3\n  - own4", "### Legend\n\nown3\n\n---\n\nown4", "## 4. **Decisions**\n\n- own3\n  - own4\n\n### own5", "**Not verified.** own3", "- **Legend:** own3", "Verdict: own3\nown4")
+    last = ("## Summary\n\nWritten by pub8.\n\npub9", "## Next\npub8\n\n- pub9", "## Use\n\n**pub8**\n\n1. pub9")
+    return HEAD_ON + "".join(rnd.choice(part) + ("\n\n" if loose else rnd.choice(("\n", "\n\n"))) for part in (first, second, third)) + rnd.choice(last) + "\n"
+
+
+rnd, leaks, losses, passed, refused = random.Random(27), [], [], [0, 0], 0
+for number in range(2000):
+    loose = number % 2
+    src = mixed_doc(rnd, loose)
+    r = k.reader_copy(src)
+    rows, _, errors = k.reader_body(src.split("\n"), r, r["items"])
+    if errors:
+        refused += 1
+        continue
+    passed[loose] += 1
+    page = k.render_md(rows, reader=True)
+    leaks += [src] if re.search(r"\bown\d", page) else []
+    losses += [src] if [w for w in re.findall(r"\bpub\d", src) if w not in page] else []
+ck((leaks[:1], losses[:1]), ([], []), "2,000 docs of the design's mix: no private word is drawn, and no public one lost")
+ck((passed[1] > 850, passed[0] > 600, refused > 100), (True, True, True), "%d of the 1,000 with blank lines between pass, %d of the others, %d are refused" % (passed[1], passed[0], refused))
+rnd, leaks, losses, passed = random.Random(12), [], [], 0
+for number in range(2000):
+    src = owned_doc(rnd, True)
+    src = src.replace("\n\n", rnd.choice(("\n\n", "\n\n%s\n\n" % rnd.choice(("**Legend.** own1", "- **Not verified:** own1", "Status: own1", "## Action plan\n\nown1\n\n## pub0")))), 3)
+    r = k.reader_copy(src)
+    if not r or r["errors"]:
+        continue
+    rows, _, errors = k.reader_body(src.split("\n"), r, r["items"])
+    passed += not errors
+    leaks += [src] if not errors and re.search(r"\bown\d", "\n".join(rows)) else []
+ck((leaks[:1], passed > 300), ([], True), "%d docs with decisions, replies and notes among them pass, no word of theirs left" % passed)
 sys.exit(1 if fails else 0)
 PY
 python3 "$T/cases.py" "$B/keel" > "$T/cases.out" 2>&1; rc=$?

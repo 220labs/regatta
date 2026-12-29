@@ -8099,7 +8099,7 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False, observe=None, rea
     `observe(event)` sees emitted blocks, in emission order: kind, zero-based start/end (exclusive), first/last own
     lines (inclusive; None for containers), nesting as (kind, start) ancestors (never a list or table: match those by extent), and heading level or physical source_row.
     These positions include `base` through recursion and are independent of note placement. `reader` changes only the
-    candidate reader's list boundaries; observing the author form alone changes neither its HTML nor its numbering."""
+    candidate reader's list boundaries (a margin heading or rule, and a shallower bullet, end an item); observing the author form alone changes neither its HTML nor its numbering."""
     out = []
     i = 0
     n = len(lines)
@@ -8469,7 +8469,7 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False, observe=None, rea
                 sub_at = None
                 while i < n and lines[i].strip():
                     sm = re.match(r"^(\s*)([-*]|\d+\.)\s+", lines[i])
-                    if (sm and len(sm.group(1)) == lind) or req_here(i):
+                    if (sm and len(sm.group(1)) == lind) or req_here(i) or (reader and sm and len(sm.group(1)) < lind):
                         break
                     if i in runs or (fence_mark(lines[i]) and ind(lines[i]) <= lind):
                         break
@@ -8800,10 +8800,11 @@ def owner_lines(raw, lines, raw_idx, fence, items):
     return own
 
 
-def reader_blocks(copy):
+def reader_blocks(copy, reqs=False):
     """(events, errors) for S9's clean reader_copy result (never its None, an ordinary doc), without allocating ids or resolving assets or links.
     Event positions address the retained lines; raw_start/raw_end, raw_first/raw_last and raw_nesting project them to
     the original source (end exclusive). A surviving blank may point into a removed span. Never draw refused lines.
+    REQS: a requirement's row ends where the author's form ends it, not where a plain list would (a private, thrown-away context).
     This candidate seam stays internal until S17; reader_copy and the author form keep their existing drawing."""
     if copy["errors"]:
         return [], list(copy["errors"])
@@ -8811,7 +8812,8 @@ def reader_blocks(copy):
     was = dict(LINK_SURFACE)
     try:
         LINK_SURFACE["source_only"] = True
-        render_md(lines, 0, observe=events.append, reader=True)
+        ctx = {"lines": lines, "anchors": {}, "req_at": {}, "reqs": req_context(lines, [])} if reqs else None   # no "ss": no id
+        render_md(lines, 0, ctx=ctx, observe=events.append, reader=True)
     finally:
         LINK_SURFACE.clear()
         LINK_SURFACE.update(was)
@@ -8961,7 +8963,7 @@ def stray_lines(lines, fence, head, tail, out, noted):
     return found
 
 
-def reader_omit(raw, copy, items):
+def reader_omit(raw, copy, items, seen=None):
     """(the indices in COPY's lines of the decisions, their replies, the saved notes and the feedback, [line errors]). COPY is
     a reader_copy of RAW, the doc's lines, and ITEMS what parse reads in COPY's lines, never in RAW: a comment there can cut
     an item short. A block's end is parse's or the renderer's (reader_blocks), and what neither gives is refused, not guessed:
@@ -8969,7 +8971,8 @@ def reader_omit(raw, copy, items):
       lines, notes and the head line, up to a heading or other text. A quote past such text is public, bar keel's own;
     - the feedback at the doc's end goes (feedback_tail). A marker above it is a lead or a section like another, and stays;
     - a note is its paragraph and the quotes straight under it, or its list item. Past its first blank line is the author's.
-    Internal until reader-page S17, as reader_blocks is."""
+    SEEN, a dict, takes what reader_body asks: the feedback's line, the notes' lines, those that are list items, and each
+    error as {line: (why, the lines it is about)}. Internal until reader-page S17, as reader_blocks is."""
     if copy["errors"]:
         return set(), list(copy["errors"])
     raw = unreceipted("\n".join(raw)).split("\n")   # as reader_copy read it: a receipt parts no marker from its note
@@ -8981,7 +8984,7 @@ def reader_omit(raw, copy, items):
     events, errors = reader_blocks(dict(copy, lines=["" if k in out or k == head else l for k, l in enumerate(lines)]))
     if errors:
         return out, errors
-    blocks, noted = {e["first"]: e for e in events if e["kind"] in ("paragraph", "item", "fence")}, set()
+    blocks, noted, leaves, about = {e["first"]: e for e in events if e["kind"] in ("paragraph", "item", "fence")}, set(), set(), {}
     for k in range(tail):
         if k in out or fence[k] or not READER_NOTE_RE.match(lines[k]) or k not in blocks:   # one in no block of its own is named below
             continue
@@ -8990,6 +8993,7 @@ def reader_omit(raw, copy, items):
         while e["kind"] == "paragraph" and end < tail and lines[end].lstrip().startswith(">"):
             end += 1
         noted.update(range(k, end))
+        leaves.update(range(k, end) if e["kind"] == "item" else ())
         out.update(range(k, end))
         if end < tail and lines[end].strip() and (e["kind"] == "paragraph" or e["end"] > end or end not in starts | set(blocks) or fence[end]):
             found.append((end, "this stands straight under a saved note, and may be the note's: quote it if it is, or put a blank line between if it is the reader's"))
@@ -9005,11 +9009,250 @@ def reader_omit(raw, copy, items):
             held = [at[r] for r in range(it["start"], it["end"]) if r in at]
             k = next((k for k in held if k not in out or k == held[0] and k not in starts), None)
             if k is not None:
+                about[k] = held
                 found.append((k, "a decision holds this line in the doc and not once the comments are out: move the comment in or above it away"))
     first = {}
     for k, why in sorted(found):
         first.setdefault(k, why)
+    if seen is not None:
+        seen.update(tail=tail, noted=noted, leaves=leaves, found={k: (why, about.get(k, [k])) for k, why in first.items()})
     return out, ["reader copy: line %d: %s" % (idx[k] + 1, why) for k, why in first.items()]
+
+
+_NUMBER = r"(?:\d+(?:\.\d+)*[a-z]?[.):]|(?:[IVXLC]+|[A-Za-z])[.)])(?!\d)"   # `Q:` numbers nothing; the space after it is its users' to take, or a padded line backtracks
+READER_NUMBER_RE = re.compile(r"^\W*(?:%s|\d+(?:\.\d+)*[a-z]?\s+)?\W*" % _NUMBER)   # what may stand before a section's name
+READER_SECTION_RE = re.compile(r"(?:action\s+plan|legend|(?:(?:open|owner(?:['’]s)?|fundamental)\s+)?decisions)\b", re.I)
+_NAMES = r"legend|open\s+feedback"
+_LEADS = r"(?:%s|not\s+(?:yet\s+)?verified|unverified)(?![A-Za-z0-9])" % _NAMES
+_MARKED = r"\s*(?:[.:—–]|-\s|$)"   # what may follow a lead's name
+READER_LEAD_RE = re.compile(r"(?:[*_]+(?:%s)(?:[*_]|%s)|[*_]{3,}%s[*_]|%s%s)" % (_NAMES, _MARKED, _LEADS, _LEADS, _MARKED), re.I)
+# one that may be a lead, or the author's prose: in a quote, behind a sign or a number, or with words before a colon that ends
+# them (a bracket whole; no `https:`, no `10:30`); the second where emphasis is open before its name or closes after it (reader_bold)
+_ASKED = r"(?:(?:what\s+(?:is|was)|what['’]s|still|claims?|assumptions?|items?|facts?)\s+)?"   # NV_HEADING_RE's, before a lead's name
+READER_LOOSE_RE = re.compile(r"%s%s(?:%s|(?:\((?:[^()]|\([^()]*\))*\)|[^.:;()]|[.:;](?=\S))*:(?=\s|$))" % (_ASKED, _LEADS, _MARKED), re.I)
+READER_LOOSE_BOLD_RE = re.compile(r"([\W_]*(?:%s[\W_]*){0,2})%s%s(`?[*_])?" % (_NUMBER, _ASKED, _LEADS), re.I)
+READER_BULLETS_RE = re.compile(r"^\s*(?:(?:[-*+]|\d+[.)])\s+)*")   # a line's list marks
+READER_BYLINE_RE = re.compile(r"[*_]*written by(?![A-Za-z0-9])", re.I)   # `_Written by_` too
+READER_STOP_REPLY_RE = re.compile(r"^\s*>\s*\*\*Stop answer\b")   # `keel stop fold`'s, the owner's words in it
+
+
+def reader_section(text):
+    """Whether a heading's TEXT names a section of the author's workflow, whatever its number and marks: Action plan, Legend,
+    Decisions, or what keel reads as Not verified and as feedback."""
+    t = READER_NUMBER_RE.sub("", re.sub(r"[*_`~\[\]]", "", text).replace("’", "'"), count=1)
+    return bool(READER_SECTION_RE.match(t) or NV_HEADING_RE.match(t) or FEEDBACK_HEAD_RE.match("## " + t))
+
+
+def reader_bold(t):
+    """Whether text T opens with a lead's name in emphasis, words after it or not: `⚠ **Not verified live.**`, not `**5.** Unverified …`.
+    A list mark, a code span, an escaped sign and a closed pair before the name are no emphasis on it."""
+    m = READER_LOOSE_BOLD_RE.match(re.sub(r"^(?:\s*(?:>|(?:[-*+]|\d+[.)]|\[[ xX]\])\s))+\s*", "", t))
+    return bool(m and (m.group(2) or re.search(r"[*_]", re.sub(r"\\[*_]|`[^`]*(?:`|$)|(?<![*_])([*_]+)[^*_]+\1(?![*_])", "", m.group(1)))))
+
+
+def reader_reserved(l, front):
+    """What line L, outside a fence, opens by its words alone: "section", "row", "lead", "feedback" (a lead too), "loose" (may
+    be one, or stands in a quote: never dropped), "byline" where FRONT says it stands above the first section, or None. Where that ends is the renderer's to say (reader_body)."""
+    h = HEADING_RE.match(l.strip())
+    if h:
+        return "section" if reader_section(h.group(2)) else None
+    t = READER_BULLETS_RE.sub("", l)
+    if HEAD_ROW_RE.match(l):
+        return "row"
+    if READER_LEAD_RE.match(t) or NV_LEAD_RE.match(t) or NV_PLAIN_RE.match(t) or FEEDBACK_LEAD_RE.match(t):
+        return "feedback" if OPENS_FEEDBACK_RE.match(t) else "lead"
+    t = re.sub(r"^\[[ xX]\]\s+", "", t)
+    if re.match(r"[*_]+(?:%s)(?![A-Za-z0-9])" % _NAMES, t, re.I) or not t.startswith(("|", "![")) and (reader_bold(t) \
+            or READER_LOOSE_RE.match(READER_NUMBER_RE.sub("", re.sub(r"[*_]", "", re.sub(r"\]\([^)]*\)", "]", t)), count=1))):
+        return "loose"
+    return "byline" if front and READER_BYLINE_RE.match(t) else None
+
+
+def reader_same(before, after, kept):
+    """The first of the KEPT lines whose block, its place in the lists and quotes or its list's other items are not in the
+    AFTER draw as they were in BEFORE, or None. Two lists may become one."""
+    def shape(events):
+        blocks, lists = {}, []
+        for e in events:
+            own = tuple(k for k in (range(e["start"], e["end"]) if e["first"] is None else range(e["first"], e["last"] + 1)) if k in kept)
+            if own and e["first"] is None:
+                lists.append((e["kind"], own))
+            elif own:
+                blocks[(e["kind"], own, e.get("level"), e.get("header"), e["nesting"])] = own[0]
+        return blocks, lists
+    (was, lists), (now, whole) = shape(before), shape(after)
+    lost = [k for key, k in was.items() if key not in now] + [k for key, k in now.items() if key not in was]
+    return min(lost or [own[0] for kind, own in lists if not any(kind == kd and set(own) <= set(o) for kd, o in whole)], default=None)
+
+
+def reader_draw(copy, head, gone, dropped):
+    """(events by COPY's lines, errors, the lines drawn, each one's index in COPY's) with HEAD and GONE's lines blank and
+    DROPPED's lines out."""
+    lines = copy["lines"]
+    at = [k for k in range(len(lines)) if k not in dropped]
+    rows = ["" if k in gone or k == head else lines[k] for k in at]
+    events, why = reader_blocks(dict(copy, lines=rows, raw_idx=[copy["raw_idx"][k] for k in at]), reqs=True)
+    for e in events:
+        e.update({f: at[e[f]] for f in ("start", "first", "last") if e[f] is not None}, end=at[e["end"] - 1] + 1,
+                 nesting=tuple((kind, at[k]) for kind, k in e["nesting"]))
+    return events, why, rows, at
+
+
+def reader_sections(lines, idx, fence, events, gone, found):
+    """Add to GONE the named sections and the head rows among EVENTS, and to FOUND, {line: why}, what may end one. Returns
+    (the title's line, the first public section's, the lines under a named section's own heading)."""
+    heads = sorted((e for e in events if e["kind"] == "heading" and not e["nesting"]), key=lambda e: e["first"])
+    title = next((e["first"] for e in heads if e["level"] == 1), None)
+    parts, was = set(), set(gone)
+    for i, e in enumerate(heads):
+        k = e["first"]
+        if e["level"] == 1 or lines[k][:1].isspace() or not reader_section(HEADING_RE.match(lines[k].strip()).group(2)):
+            continue
+        end = next((h["first"] for h in heads[i + 1:] if h["level"] <= e["level"]), len(lines))
+        for j in range(k + 1, min(end + 1, len(lines))):   # by its line: straight under a list item the renderer reports none
+            if j not in was and not fence[j] and re.match(r"\s+#{1,%d}\s" % e["level"], lines[j]):
+                found[j] = "this indented heading ends the section on line %d, or is part of it: put it at the margin, or a level deeper" % (idx[k] + 1)
+        gone.update(range(k, end))
+        parts.update(range(k + 1, end))
+    for e in events:
+        if e["kind"] == "head_row" and not lines[e["first"]][:1].isspace():   # an indented one is a list item's text
+            gone.update(range(e["first"], e["last"] + 1))
+    return title, next((e["first"] for e in heads if e["first"] != title and e["first"] not in gone), len(lines)), parts
+
+
+def reader_leads(lines, idx, fence, tail, events, reserved, live, gone, dropped, found):
+    """Add to GONE each byline and lead that is a whole block of its own, and a head row that is a list item's last line; to
+    DROPPED those that are list items; and to FOUND what stands under one and may go with it. RESERVED and LIVE are
+    reader_body's."""
+    blocks, leads = {e["first"]: e for e in events if e["first"] is not None}, []
+
+    def indent(k):
+        return len(lines[k].expandtabs(4)) - len(lines[k].expandtabs(4).lstrip())
+
+    def whole(k, e):   # a list item's children may stand past a blank line, where the renderer has ended it; and it takes in a heading, a quote or a table straight under one
+        if any(re.match(r"\s*(?:#{1,6}\s|>|\||!\[|[-*+]\s|\d+[.)]\s)", lines[j]) for j in range(k + 1, e["last"] + 1)):
+            return False
+        under = next((j for j in range(e["last"] + 1, tail) if live(j)), None)
+        return e["kind"] == "paragraph" or e["kind"] == "item" and e["end"] == e["last"] + 1 and (under is None or indent(under) <= indent(k))
+
+    def opened(last):   # what the omitted text ending on line LAST opens as: its nearest line of these, no bullet beside or below it passed
+        k, least, loose = last, 1 << 30, None   # a loose line, only where no other is above it
+        while k in gone and not fence[k] and lines[k].strip():
+            kind = reader_reserved(lines[k], True) if indent(k) < least else None
+            if kind == "loose":
+                loose = loose or (k, last, kind)
+            elif kind:
+                return k, last, kind if kind != "section" else None
+            least = min(least, indent(k)) if re.match(r"\s*(?:[-*+]|\d+[.)])\s", lines[k]) else least
+            k -= 1
+        return loose or (last, last, None)
+
+    for k in range(tail):
+        kind, e = reserved(k), blocks.get(k)
+        if kind == "row":
+            if any(b["kind"] == "item" and b["first"] < k == b["last"] for b in events):
+                gone.add(k)
+                leads.append((k, k, "row"))
+        elif kind in ("byline", "lead", "feedback") and e and whole(k, e) and (kind == "byline" or e["last"] == k):
+            gone.update(range(k, e["last"] + 1))
+            dropped.update(range(k, e["last"] + 1) if e["kind"] == "item" else ())
+            leads.append((k, e["last"], kind))
+    leads += [(e["first"], e["last"], "row") for e in events if e["kind"] == "head_row" and e["first"] < tail and e["first"] in gone]
+    # one wrapped into a row, a byline, a note or an answer introduces what follows all the same
+    leads += [(k, last, kind) for k, last, kind in (opened(j) for j in sorted(gone) if j < tail and j + 1 not in gone and not fence[j]) if kind]
+    for k, last, kind in leads:
+        under = next((j for j in range(last + 1, tail) if live(j)), None)
+        b = blocks.get(under, {"kind": None})
+        if under is None or b["kind"] in ("heading", "rule") and not lines[under][:1].isspace():
+            continue
+        said = re.sub(r"[*_]", "", READER_BULLETS_RE.sub("", lines[last])).rstrip()
+        bare = kind == "lead" and (not re.search(r"[^\W_]", re.sub("^" + _LEADS, "", said, flags=re.I)) or k == last and bool(   # the name alone, or one bold label
+            re.fullmatch(r"([*_]+)(?:(?!\1).)+\1\W*", READER_BULLETS_RE.sub("", lines[last]).rstrip())))
+        child = re.match(r"\s*(?:[-*+]|\d+[.)])\s", lines[k]) and indent(under) > indent(k)   # the list item's own, past a blank line
+        outer = k in blocks and blocks[k]["kind"] == b["kind"] == "item" and len(b["nesting"]) < len(blocks[k]["nesting"]) \
+            and indent(under) < indent(k)   # no part of a label in a sub-list; past a blank line one beside it nests less too
+        if kind == "feedback":
+            found[under] = "this stands under the feedback line %d, and may be the owner's: put a heading or `---` between if it is the reader's" % (idx[k] + 1)
+        elif child or (said.endswith(":") or bare and not outer) and (under == last + 1 or b["kind"] != "paragraph"):
+            found[last] = "this introduces what stands on line %d, which may go with it: %s" % (idx[under] + 1, "hide both, or end this line without a "
+                "colon and indent nothing under it if the rest is the reader's" if kind in ("row", "byline") else "put both under a heading of that name, or write the claim after the bold if the rest is the reader's")
+        elif under not in found and (READER_AGENT_RE.match(lines[under]) or OWNER_REPLY_RE.match(lines[under])):
+            found[under] = "this may be a reply to line %d, which the reader does not get: put a heading or `---` between if it is the reader's" % (idx[k] + 1)
+
+
+def reader_opens(lines, fence, tail, items, before, live, found):
+    """Add to FOUND each decision and the feedback, from line TAIL, that reader_omit took from inside a public block of the
+    BEFORE draw, and a TAIL that would take a section with no dated note first."""
+    n = len(lines)
+    ends = {e["last"] for e in before if e["kind"] in ("paragraph", "item", "option", "requirement", "flag")}
+    opens = [it["start"] for it in items if it["start"] < tail and not it["marker"]]
+    if tail < n and (lines[tail][:1].isspace() or not FEEDBACK_HEAD_RE.match(lines[tail])):
+        opens.append(tail)
+    for k in opens:
+        if k - 1 in ends and live(k - 1):
+            found[k] = "this opens a decision or the feedback, and stands in the text above it: put a blank line between, or reword it"
+    if tail < n and not NOTE_RE.match(next((l for l in lines[tail + 1:] if l.strip()), "")):
+        level = len(re.match(r" {0,3}(#*)", lines[tail]).group(1)) or 6
+        if any(re.match(r" {0,3}#{1,%d}\s" % level, lines[k]) and not fence[k] for k in range(tail + 1, n)):
+            found[tail] = "all below this line would go as the owner's feedback, and a section stands there: put it last, or hide this line"
+
+
+def reader_body(raw, copy, items):
+    """(lines, raw_idx, [line errors]): what a reader's copy draws, with each line's index in RAW. RAW, COPY and ITEMS are
+    reader_omit's, whose lines go first; then the named sections (reader_section) from a margin heading below level 1 to the
+    next as high or higher, a `---` in one ending nothing; the head rows; the bylines above the first section; and a Legend,
+    Not verified or feedback lead that is one line and its whole block. A list item goes with its line, anything else
+    leaves a blank one, and nothing is put in. The renderer says where each block ends (reader_blocks, in the form's
+    requirement boundaries; its step cards stand in the Action plan alone, which goes whole). A line that opens one of these
+    by its words and is no such block is an error, and so is a kept block the last draw shows elsewhere. With any error
+    there are no lines. Not seen: a dated note saved straight on an early feedback pointer makes it the feedback, to the doc's
+    end. Internal until reader-page S17."""
+    seen = {}
+    out, errors = reader_omit(raw, copy, items, seen)
+    if not seen:
+        return [], [], errors
+    lines, idx, n, found = copy["lines"], copy["raw_idx"], len(copy["lines"]), {}
+    fence, head, tail = fenced(lines), idx.index(copy["line"]), seen["tail"]
+    before, why, _, _ = reader_draw(copy, head, out - seen["noted"], set())
+    gone, dropped = set(out), set(seen["leaves"])
+    events, more, _, _ = reader_draw(copy, head, gone, dropped)
+    if why or more:
+        return [], [], why or more
+    events = [e for e in events if e["kind"] != "quote" and "quote" not in dict(e["nesting"])]   # a quote is the author's text
+    title, front, parts = reader_sections(lines, idx, fence, events, gone, found)
+
+    def live(k):
+        return k < tail and k not in gone and k != head and bool(lines[k].strip())
+
+    def reserved(k):
+        return reader_reserved(lines[k], k < front) if live(k) and not fence[k] else None
+
+    reader_leads(lines, idx, fence, tail, events, reserved, live, gone, dropped, found)
+    for k in range(tail):
+        kind = reserved(k)
+        if kind == "section" and not (lines[k].startswith("# ") and (k == title or FEEDBACK_HEAD_RE.match(lines[k]))):
+            found[k] = "a section the reader does not get starts at the margin, at `## ` or deeper: move this heading there, or reword it"
+        elif kind in ("row", "lead", "feedback", "loose") or kind == "byline" and ("Written" in lines[k] or any(
+                e["kind"] == "item" and e["first"] == k for e in events)):
+            found[k] = "this line is not for the reader, and nothing shows where it ends: make it one line, with a blank line above and " \
+                "below and nothing indented under it, put it all in a section of its own (`## Legend`, `## Not verified`), or reword it if it is the reader's"
+        elif live(k) and not fence[k] and READER_STOP_REPLY_RE.match(lines[k]):
+            found[k] = "a stop's answer stands apart from its decision, the owner's words in it: move it there, or hide it"
+    if any(e["kind"] == "head_row" and e["last"] == head - 1 for e in events) and live(head + 1) and label_row(lines[head + 1].strip()):
+        found[head + 1] = "this reads as one more head row, parted from them by the `Reader copy:` line: move it above that, or put a blank line between if it is the reader's"
+    reader_opens(lines, fence, tail, items, before, live, found)
+    for k, (why, about) in seen["found"].items():   # in a section that goes whole it matters no more, unless its text runs on
+        run = next((j for j in range(k, n) if not lines[j].strip()), n)
+        if not parts.issuperset(about) or not parts.issuperset(range(k, run)):
+            found[k] = why
+    if not found:
+        after, why, rows, at = reader_draw(copy, head, gone - dropped, dropped)
+        lost = reader_same(before, after, {k for k in range(n) if k not in gone and k != head and lines[k].strip()})
+        if why or lost is None:
+            why = why or ["reader copy: line %d: %s" % (copy["line"] + 1, w) for w in reader_drawn(rows)]
+            return ([], [], why) if why else (rows, [idx[k] for k in at], [])
+        found[lost] = "this block changes once what the reader does not get is out: put a blank line or a heading between them"
+    return [], [], ["reader copy: line %d: %s" % (idx[k] + 1, found[k]) for k in sorted(found)]
 
 
 def reader_drawn(lines, head=None):

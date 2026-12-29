@@ -119,6 +119,29 @@
   `origin_view` adds `moved_since`, so a rebased checkout ref fetched or pushed after helm's last read of origin wins
   over an older `ask_mirror` commit; a Team page's Save still looks for its commit in the mirror (keel-approve-split S4).
 
+- `reader_body` gives the lines a reader's copy draws, each with its line in the doc, or the errors that keep it the
+  author's form (reader-page S12). On top of `reader_omit` it leaves out the sections Action plan, Legend, Decisions (Open,
+  Owner and Fundamental too), Not verified and Open feedback, numbered or marked up, from a heading at the margin to the
+  next as high or higher, a `---` in one ending nothing; every head row with its labelled and wrapped lines; `Written by`
+  above the first section; and a Legend, Not verified or feedback lead that is one line and its whole paragraph or list
+  item. `render_md` says where each block ends, and a last draw must show every block that stays as it was. Refused with
+  its line: such a lead inside other text, of two lines, or, as a list item, with something indented under it, past a blank line too; one
+  that may be the author's prose (`**Legend has it** …`, `Not verified live: …`, `What is not verified: …`,
+  `⚠ Unverified: …`) or stands in a quote; a lead, a head row or a
+  byline ending in a colon over a list, a table or a fence; an indented heading of those names, in one of those sections, or
+  a second `# ` one; text under a feedback lead; a reply under a lead;
+  a labelled row the `Reader copy:` line parts from the head rows; a decision or a feedback marker that ends a line of
+  public text; a feedback marker with a section below it and no dated note; a `> **Stop answer` away from its decision.
+  Internal until S17. Limits: a section goes by its first words, so `## Decisions taken` goes, and `## The decision` and `## What
+  could not be verified` stay; a paragraph apart from a bare `**Not verified:**`, or a block under
+  such a paragraph that ends in no colon, is the reader's; `**Unverified accounts** …` in bold goes as a lead; `Legend for
+  fig. 2: …` stays, and so do `2.1 **Not verified live.** …`, its number with no full stop, and `**[x] Not verified live.** …`;
+  words after a lead's bold are its claim, so `**Not verified** (S1)` goes and the list under it stays.
+  A sub-list label four spaces in, with its claim two spaces in past a blank line, goes and the claim stays. In an omitted answer,
+  a lead that is no bullet, then an indented bullet that may be a lead, leaves that bullet's child past a blank line drawn.
+  Action plan and Decisions are read in headings only; a body paragraph that opens with `Status:`, `Verdict:`, `Gate:`,
+  `Routed:` or `Priority:` goes as a head row does, unsaid, and so does `written by` in any case above the first section;
+  a dated note saved straight on an early `Open feedback: …` line makes that the feedback, to the doc's end, unsaid.
 - In a doc's head, a `Reader copy:` line that the owner's words take (a saved note's paragraph, an answer, dated
   feedback) is theirs, whatever hide tags stand round it, so a plain doc with `<!-- toc -->` straight above its
   feedback stays plain. Put the head line above every decision and feedback title, with a blank line above it; a Save
