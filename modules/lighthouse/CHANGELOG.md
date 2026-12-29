@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `ops judge`'s Mac reader pass (`ops_judge.run_read`, `read_pass`, `ref_call`; issue-loop S42, library only until S43)
+  fetches the single offered ask, asks S41's desk preflight before any GitHub call, reconstructs the question locally
+  with a stateless `Judge`, leases the ask only after preparation, confirms the winning row afresh, and asks S41's
+  admission hook inside `turn()` right before launching Codex (`COUNCIL_SLOT_WAIT=0`) or Antigravity. Only a proven
+  pre-start refusal falls back under a fresh admission; minimal S38 answers (including `no-start` and `unanswered`) are
+  returned to the ref, with failed writes exiting 3, zero logbook writes, and no local judge state. A take that starts
+  nothing is answered `no-start` at once, so the desk drops its charge instead of waiting two hours,
+  unless the ref cannot be reached.
 - `scratch_allow` approves the measured read-only sed and utility chains over the current
   session's own saved tool output. Its separate proof binds the active login, repository and
   session, requires a readable scope registry and refuses confidential repositories, links,

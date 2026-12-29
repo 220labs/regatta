@@ -3,6 +3,7 @@ the vendors are strict stand-ins: a read nobody expects fails the case."""
 import calendar
 import contextlib
 import copy
+import fcntl
 import io
 import json
 import os
@@ -29,7 +30,8 @@ import common  # noqa: E402
 import fence  # noqa: E402
 
 ops = common.load_source("ops_for_judge", str(OPS))
-J, L, GH_WRITE, LAND_LOCK, REAL_COUNCIL = ops.ops_judge, ops.ops_land, ops.gh_write, ops.land_lock, ops.ops_judge.council
+J, L, GH_WRITE, LAND_LOCK, REAL_COUNCIL, REAL_TURN = (
+    ops.ops_judge, ops.ops_land, ops.gh_write, ops.land_lock, ops.ops_judge.council, ops.ops_judge.turn)
 PATH_PRESENT, common_read = J._path_present, common.config_read
 LOG, SLUG, BOT, OWNER = "ex/log", "ex/demo", "acct-bot", "acct-owner"
 T0 = calendar.timegm((2026, 12, 1, 0, 0, 0))   # the bugs are filed here; the repository began the day before
@@ -3193,7 +3195,7 @@ class Remote(Case):
         """One question offered under a switch file, and a channel to this very desk in ssh's place."""
         cfg, popen = self.root / "cfg", subprocess.Popen
         self.switch = cfg / "lighthouse/ops-arm.json"
-        self.switch.parent.mkdir(parents=True)
+        self.switch.parent.mkdir(parents=True, exist_ok=True)
         self.switch.write_text('{"armed": true, "at": "2026-12-01T00:00:00Z", "by": "ops arm"}\n')
         self.role, self.peers, self.cut, self.sent = (0, None), ["desk:desk-alias"], None, []
         env = {k: v for k, v in os.environ.items() if k not in J.SESSION}
@@ -3439,6 +3441,619 @@ class Remote(Case):
         verb, line, desk = log.read_text().splitlines()
         self.assertEqual((verb, desk), ("judge --check-read", "desk=none"))
         self.assertEqual(set(json.loads(line)), {"v", "challenge", "id", "issue", "github_id", "ask", "provider", "digest"})
+
+
+    # ---- S42: the Mac reader pass over the real S38 bare store, S39 reconstruction, S41 live admission and real J.turn
+
+    def mac_store(self, name="mac-a", clock=None):
+        st = self.js.open_store(self.dq, clock=clock or (lambda: self.now))
+        st.clone = self.root / ("reader-clone-" + name) / "clone.git"
+        return st
+
+    def mac_ops(self, name="mac-a"):
+        logs = self.root / ("reader-logs-" + name)
+        base_common = ops.common
+
+        class _MacCommon:
+            def __getattr__(self, item):
+                return logs if item == "LOG_DIR" else getattr(base_common, item)
+
+        class _MacOps:
+            def __getattr__(self, item):
+                if item == "common":
+                    return _MacCommon()
+                if item == "gh_write":
+                    raise AssertionError("Mac reader must never write to the logbook")
+                return getattr(ops.OPS, item)
+
+        return _MacOps(), logs
+
+    def make_council(self, handlers=None, gate_why=None, events=None):
+        """Stand-in council exercising real J.turn: checks arm_gates, box prep, COUNCIL_SLOT_WAIT=0, read_only and drop_boxes."""
+        handlers = dict(handlers or {})
+        events = events if events is not None else []
+        stop = {"sig": None}
+        calls, seen_env, dropped = [], [], []
+
+        def fresh_root(_out):
+            self._box_seq = getattr(self, "_box_seq", 0) + 1
+            top = self.root / ("mac-box-%d" % self._box_seq)
+            top.mkdir(parents=True, exist_ok=True)
+            return str(top)
+
+        def run_arm(provider):
+            def _run(rec, row, prompt, d, box, timeout, *args, **kw):
+                events.append("run_" + provider)
+                calls.append(provider)
+                seen_env.append((provider, os.environ.get("COUNCIL_SLOT_WAIT"), os.environ.get("LIGHTHOUSE_DESK"),
+                                 os.environ.get(J.READER_ENV), kw.get("read_only"), timeout))
+                fn = handlers.get(provider)
+                if callable(fn):
+                    return fn(rec, d, stop)
+                if isinstance(fn, dict):
+                    return dict(rec, **fn)
+                return dict(rec, state="ok", text=fn or ("VERDICT: fixed " + self.fix), raw={"state": "completed"})
+            return _run
+
+        def gates(row, rec, sources, approved, home, commit, cfg):
+            events.append("arm_gates:" + row["provider"])
+            why = gate_why(row["provider"]) if callable(gate_why) else gate_why
+            return why, "arm-user"
+
+        c = SimpleNamespace(
+            STOP=stop, STOP_SIGNALS=(), stop_signals=lambda: None,
+            fence=SimpleNamespace(available=lambda: True, leave_names=fence.leave_names),
+            judge_home=lambda home: (home, "demo"),
+            arm_gates=gates,
+            fence_root=fresh_root,
+            run_uuid=lambda: "u1",
+            run_codex=run_arm("codex"),
+            run_agy=run_arm("antigravity"),
+            drop_boxes=lambda run, phase: dropped.append((run, phase)),
+        )
+        return c, calls, seen_env, dropped
+
+    def clean_env(self, **extra):
+        drop = {*J.SESSION, *J.SESSION_ENV, "LIGHTHOUSE_DESK", "AUTOFINISH_CALLER_UNATTENDED",
+                *(k for _, k in getattr(ops.common, "SESSION_CALLER_IDS", ()))}
+        env = {k: v for k, v in os.environ.items() if k not in drop}
+        env[J.READER_ENV] = "1"
+        env.update(extra)
+        return env
+
+    def mac_go(self, c, store=None, name="mac-a", env_extra=None, platform="darwin", trace=None):
+        mac_o, mac_logs = self.mac_ops(name)
+        st = store or self.mac_store(name)
+        out = io.StringIO()
+        real_admit = J.admission
+
+        @contextlib.contextmanager
+        def traced_admit(o, js, ask, provider=None, digest=None):
+            if trace is not None and provider:
+                trace.append("admit:" + provider)
+            with real_admit(o, js, ask, provider, digest) as look:
+                if trace is not None and provider:
+                    orig_launch = look.launch
+
+                    def traced_launch():
+                        trace.append("launch:" + provider)
+                        return orig_launch()
+
+                    look.launch = traced_launch
+                yield look
+
+        gate_mod = SimpleNamespace(resolve=lambda site: {"provider": site.rsplit(".", 1)[1], "model": "m"})
+        with patch.dict(os.environ, self.clean_env(**(env_extra or {})), clear=True), \
+                patch.object(sys, "platform", platform), \
+                patch.object(J, "turn", REAL_TURN), \
+                patch.object(J, "council", lambda o: c if c is not None else (_ for _ in ()).throw(ops.Refused("no seatbelt"))), \
+                patch.object(J, "admission", traced_admit), \
+                patch.object(ops, "gate_module", lambda: gate_mod), \
+                patch.object(ops, "gh_write", side_effect=AssertionError("logbook write on Mac")), \
+                patch.object(L, "follow", side_effect=AssertionError("follow on Mac")), \
+                patch.object(J, "settle", side_effect=AssertionError("settle on Mac")), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = J.run_read(mac_o, self.js, st)
+        self.assertFalse((mac_logs / "ops-judge.json").exists(), "Mac must never write ops-judge.json")
+        self.assertFalse((mac_logs / "ops-judge.jsonl").exists(), "Mac must never write ops-judge.jsonl")
+        self.assertEqual(self.writes, [], "Mac must never write to logbook")
+        return code, out.getvalue(), mac_logs
+
+    def assert_given_back(self):
+        """The take was answered `no-start`, so the desk's next pass drops its charge instead of waiting for ACCEPT_S."""
+        row = self.js.get(self.store).row
+        self.assertEqual((row["state"], row["outcome"], row.get("provider")), ("answer", "no-start", None))
+
+    def test_mac_reads_offered_bug_hands_answer_to_desk_with_no_local_state_or_logbook_writes(self):
+        events = []
+        c, calls, seen_env, dropped = self.make_council(events=events)
+        with self.desk():
+            code, out, _ = self.mac_go(c, trace=events)
+            self.assertEqual((code, calls), (0, ["codex"]), out)
+            self.assertEqual(events, ["arm_gates:codex", "admit:codex", "launch:codex", "run_codex"])
+            self.assertEqual(seen_env, [("codex", "0", None, None, True, J.TURN_S)])
+            self.assertEqual(len(dropped), 1)
+            row = self.js.get(self.store).row
+            self.assertEqual((row["state"], row["outcome"], row["provider"], row["evidence"]),
+                             ("answer", "fixed", "codex", self.fix))
+            blob = json.dumps(row)
+            for forbidden in (FILE, "split_row", "parse", "demo", LOG):
+                self.assertNotIn(forbidden, blob)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(J.exchange(ops.OPS, self.js, self.store, lambda: J.desk_authority(ops.OPS)), 0)
+            self.assertEqual((len(self.followed()), len(self.state()["calls"])), (1, 1))
+        # When Codex day cap is full, preflight restricts providers to antigravity; `gone` posts path_digest only
+        self.now += J.WEEK + H
+        self.plant(self.js.encode({"v": 1, "state": "idle", "last": None}))
+        self.edit_state(lambda s: s.update(desk=J.desk_ledger(), calls=[[self.now, "codex"]] * J.CODEX_DAY, bugs={}, owed={}))
+        (self.logs / "ops-land.json").unlink(missing_ok=True)
+        with self.desk():
+            c_g, calls_g, _, _ = self.make_council(handlers={"antigravity": "VERDICT: gone " + FILE})
+            code, out, _ = self.mac_go(c_g)
+            self.assertEqual((code, calls_g), (0, ["antigravity"]), out)
+            row = self.js.get(self.store).row
+            self.assertEqual((row["state"], row["outcome"], row["provider"], row["evidence"]),
+                             ("answer", "gone", "antigravity", J.path_digest(FILE)))
+            self.assertNotIn(FILE, json.dumps(row))
+
+    def test_two_macs_race_only_one_runs_and_one_call_counts(self):
+        with self.desk():
+            barrier = threading.Barrier(2)
+            real_take = self.js.take
+
+            def racing_take(store, ask):
+                barrier.wait(timeout=10)
+                return real_take(store, ask)
+
+            c_a, calls_a, _, _ = self.make_council()
+            c_b, calls_b, _, _ = self.make_council()
+            st_a, st_b = self.mac_store("race-a"), self.mac_store("race-b")
+            mac_a, logs_a = self.mac_ops("race-a")
+            mac_b, logs_b = self.mac_ops("race-b")
+            by_logs = {logs_a: c_a, logs_b: c_b}
+            tls = threading.local()
+
+            class _ThreadStream:
+                def __init__(self, fallback):
+                    self.fallback = fallback
+
+                def write(self, s):
+                    buf = getattr(tls, "buf", None)
+                    return (buf if buf is not None else self.fallback).write(s)
+
+                def flush(self):
+                    buf = getattr(tls, "buf", None)
+                    (buf if buf is not None else self.fallback).flush()
+
+            results = []
+
+            def worker(mac_o, mac_logs, st, name):
+                tls.buf = io.StringIO()
+                code = J.run_read(mac_o, self.js, st)
+                results.append((name, code, tls.buf.getvalue(), mac_logs))
+
+            gate_mod = SimpleNamespace(resolve=lambda site: {"provider": site.rsplit(".", 1)[1], "model": "m"})
+            with patch.dict(os.environ, self.clean_env(), clear=True), \
+                    patch.object(sys, "platform", "darwin"), \
+                    patch.object(J, "turn", REAL_TURN), \
+                    patch.object(J, "council", lambda o: by_logs[o.common.LOG_DIR]), \
+                    patch.object(self.js, "take", racing_take), \
+                    patch.object(ops, "gate_module", lambda: gate_mod), \
+                    patch.object(ops, "gh_write", side_effect=AssertionError("logbook write")), \
+                    contextlib.redirect_stdout(_ThreadStream(sys.stdout)), \
+                    contextlib.redirect_stderr(_ThreadStream(sys.stderr)):
+                t1 = threading.Thread(target=worker, args=(mac_a, logs_a, st_a, "race-a"))
+                t2 = threading.Thread(target=worker, args=(mac_b, logs_b, st_b, "race-b"))
+                t1.start()
+                t2.start()
+                t1.join(30)
+                t2.join(30)
+            self.assertFalse(t1.is_alive() or t2.is_alive(), "race workers did not finish")
+            self.assertEqual([r[1] for r in results], [0, 0], results)
+            self.assertEqual(len(calls_a) + len(calls_b), 1, "exactly one Mac may run a vendor turn")
+            self.assertTrue(any("lost" in r[2] for r in results), results)
+            for _, _, _, ml in results:
+                self.assertFalse((ml / "ops-judge.json").exists())
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(J.exchange(ops.OPS, self.js, self.store, lambda: J.desk_authority(ops.OPS)), 0)
+            self.assertEqual((len(self.followed()), len(self.state()["calls"])), (1, 1))
+
+    def test_refusal_falls_back_with_fresh_admission_and_full_slot_then_off_starts_nothing(self):
+        # 1. Codex pre-start refusal (full slot under COUNCIL_SLOT_WAIT=0) falls back to antigravity with fresh admission
+        events = []
+        c, calls, seen_env, _ = self.make_council(
+            handlers={"codex": {"state": "refused", "why": "slot full (waited 0.0 s)"},
+                      "antigravity": "VERDICT: fixed " + self.fix},
+            events=events)
+        with self.desk():
+            code, out, _ = self.mac_go(c, trace=events)
+            self.assertEqual((code, calls), (0, ["codex", "antigravity"]), out)
+            self.assertEqual(events, ["arm_gates:codex", "admit:codex", "launch:codex", "run_codex",
+                                      "arm_gates:antigravity", "admit:antigravity", "launch:antigravity", "run_antigravity"])
+            self.assertEqual(seen_env[0][1], "0")
+            row = self.js.get(self.store).row
+            self.assertEqual((row["state"], row["outcome"], row["provider"], row["evidence"]),
+                             ("answer", "fixed", "antigravity", self.fix))
+
+        # 2. Full slot on codex followed by desk off starts nothing on fallback
+        self.now += J.WEEK + H
+        self.plant(self.js.encode({"v": 1, "state": "idle", "last": None}))
+        self.edit_state(lambda s: s.update(desk=J.desk_ledger(), calls=[], bugs={}, owed={}))
+        with self.desk():
+            def full_then_off(rec, d, stop):
+                self.assertEqual(self.flip(off=True), 0)
+                return dict(rec, state="refused", why="slot full (waited 0.0 s)")
+            c2, calls2, _, _ = self.make_council(handlers={"codex": full_then_off})
+            code, out, _ = self.mac_go(c2)
+            self.assertEqual((code, calls2), (0, ["codex"]), out)
+            self.assertIn("off", out)
+            self.assert_given_back()
+
+        # 3. Started failure on codex does NOT fall back to antigravity, posts unanswered and exits 3
+        self.now += J.WEEK + H
+        self.plant(self.js.encode({"v": 1, "state": "idle", "last": None}))
+        self.edit_state(lambda s: s.update(desk=J.desk_ledger(), calls=[], bugs={}, owed={}))
+        with self.desk():
+            c3, calls3, _, _ = self.make_council(
+                handlers={"codex": {"state": "failed", "why": "codex exited 1", "raw": {"state": "failed"}}})
+            code, out, _ = self.mac_go(c3)
+            self.assertEqual((code, calls3), (3, ["codex"]), out)
+            row = self.js.get(self.store).row
+            self.assertEqual((row["state"], row["outcome"], row["provider"]), ("answer", "unanswered", "codex"))
+
+    def test_caller_platform_wall_lock_and_desk_env_guards(self):
+        c, calls, _, _ = self.make_council()
+        with self.desk():
+            for bad_env in ({"CLAUDECODE": "1"}, {"CLAUDE_UNATTENDED": "1"}, {"CODEX_THREAD_ID": "t1"},
+                            {"REGATTA_UNATTENDED": "1"}, {"LIGHTHOUSE_DESK": "1"}, {J.READER_ENV: ""}):
+                with self.subTest(env=bad_env), patch.object(self.js, "get", side_effect=AssertionError("ref read")):
+                    code, _, _ = self.mac_go(c, env_extra=bad_env)
+                    self.assertEqual(code, 2, bad_env)
+            with patch.object(self.js, "get", side_effect=AssertionError("ref read")), \
+                    patch.object(ops, "gh_json", side_effect=AssertionError("GitHub")):
+                self.assertEqual(self.mac_go(c, platform="linux")[0], 3)
+                self.assertEqual(self.mac_go(None)[0], 3, "missing council wall fails closed before ref or GitHub")
+            mac_o, mac_logs = self.mac_ops("locked")
+            mac_logs.mkdir(parents=True, exist_ok=True)
+            with open(mac_logs / "judge-read.lock", "a", encoding="utf-8") as held:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with patch.object(self.js, "get", side_effect=AssertionError("ref read")):
+                    code, out, _ = self.mac_go(c, name="locked")
+            self.assertEqual((code, calls), (0, []), out)
+            self.assertIn("another pass holds", out)
+            # Idle ref exits 0 with no preflight or GitHub call
+            self.plant(self.js.encode({"v": 1, "state": "idle", "last": None}))
+            with patch.object(J, "preflight", side_effect=AssertionError("preflight on idle")), \
+                    patch.object(ops, "gh_json", side_effect=AssertionError("GitHub on idle")):
+                self.assertEqual(self.mac_go(c)[0], 0)
+
+    def test_missed_deadlines_and_desk_clock_offset(self):
+        c, calls, _, _ = self.make_council()
+        with self.desk():
+            # 1. Past START_S at preflight: stops cleanly before GitHub
+            self.now += self.js.START_S
+            with patch.object(ops, "gh_json", side_effect=AssertionError("GitHub after expiry")):
+                code, out, _ = self.mac_go(c)
+            self.assertEqual((code, calls), (0, []), out)
+            self.assertIn("expired", out)
+            # 2. Desk clock offset (+20s) applied to store.clock catches expiry even when local clock lags
+            self.now -= 15   # desk is at ask.at + START_S - 15 (still ok for preflight, 15s left)
+            mac_now = self.now - 20   # Mac clock lags desk by 20s (within SKEW_S=30)
+            st_lag = self.mac_store("lag", clock=lambda: mac_now)
+            real_take = self.js.take
+            seen_clocks = []
+
+            def check_offset_take(store, ask):
+                seen_clocks.append(store.clock())
+                return real_take(store, ask)
+
+            real_admit = J.admission
+
+            @contextlib.contextmanager
+            def skew_preflight(o, js, ask, provider=None, digest=None):
+                with real_admit(o, js, ask, provider, digest) as look:
+                    look.offset = 20
+                    yield look
+
+            with patch.object(self.js, "take", check_offset_take), patch.object(J, "admission", skew_preflight):
+                code, out, _ = self.mac_go(c, store=st_lag)
+            self.assertEqual((code, seen_clocks), (0, [self.now]), out)
+            self.assertEqual(st_lag.clock(), mac_now, "store.clock restored after pass")
+
+        # 3. Take lands late (past START_S after take) stops before vendor
+        self.now += J.WEEK + H
+        self.plant(self.js.encode({"v": 1, "state": "idle", "last": None}))
+        self.edit_state(lambda s: s.update(desk=J.desk_ledger(), calls=[], bugs={}, owed={}))
+        with self.desk():
+            c2, calls2, _, _ = self.make_council()
+            real_take = self.js.take
+
+            def late_take(store, ask):
+                res = real_take(store, ask)
+                self.now += self.js.START_S + 1
+                return res
+
+            with patch.object(self.js, "take", late_take):
+                code, out, _ = self.mac_go(c2)
+            self.assertEqual((code, calls2), (0, []), out)
+            self.assertIn("expired", out)
+            self.assert_given_back()
+
+        # 4. ADMIT_S elapsed before launch() raises Refused -> exit 3, zero vendor calls
+        self.now += J.WEEK + H
+        self.plant(self.js.encode({"v": 1, "state": "idle", "last": None}))
+        self.edit_state(lambda s: s.update(desk=J.desk_ledger(), calls=[], bugs={}, owed={}))
+        with self.desk():
+            c_late, calls_late, _, dropped_late = self.make_council()
+            real_admit = J.admission
+
+            @contextlib.contextmanager
+            def expired_grant(o, js, ask, provider=None, digest=None):
+                with real_admit(o, js, ask, provider, digest) as look:
+                    if provider:
+                        self.now += L.ADMIT_S + 1
+                    yield look
+
+            with patch.object(J, "admission", expired_grant):
+                code, out, _ = self.mac_go(c_late)
+            self.assertEqual((code, calls_late, len(dropped_late)), (3, [], 1), out)
+            self.assert_given_back()
+
+        # 5. Turn finishes past POST_S -> answer returns expired cleanly, ref stays taken
+        self.now += J.WEEK + H
+        self.plant(self.js.encode({"v": 1, "state": "idle", "last": None}))
+        self.edit_state(lambda s: s.update(desk=J.desk_ledger(), calls=[], bugs={}, owed={}))
+        with self.desk():
+            def slow_turn(rec, d, stop):
+                self.now += self.js.POST_S + 10
+                return dict(rec, state="ok", text="VERDICT: fixed " + self.fix, raw={"state": "completed"})
+            c3, calls3, _, _ = self.make_council(handlers={"codex": slow_turn})
+            code, out, _ = self.mac_go(c3)
+            self.assertEqual((code, calls3), (0, ["codex"]), out)
+            self.assertIn("expired", out)
+            self.assertEqual(self.js.get(self.store).row["state"], "taken")
+
+    def test_killed_winner_cannot_be_resumed_and_desk_retires_at_minute_120(self):
+        def killed(rec, d, stop):
+            raise KeyboardInterrupt("killed mid-turn")
+
+        with self.desk():
+            c_kill, calls_kill, _, dropped = self.make_council(handlers={"codex": killed})
+            with self.assertRaises(KeyboardInterrupt):
+                self.mac_go(c_kill)
+            self.assertEqual((calls_kill, len(dropped)), (["codex"], 1))
+            self.assertEqual(self.js.get(self.store).row["state"], "taken")
+            # Second Mac cannot resume or steal the taken row
+            c_b, calls_b, _, _ = self.make_council()
+            self.assertEqual(self.mac_go(c_b, name="mac-b")[0], 0)
+            self.assertEqual(calls_b, [])
+            # Desk waits before minute 120, then retires and keeps the possible-start charge at minute 120
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(J.exchange(ops.OPS, self.js, self.store, lambda: J.desk_authority(ops.OPS)), 0)
+            self.assertEqual(self.js.get(self.store).row["state"], "taken")
+            self.now += self.js.ACCEPT_S
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(J.exchange(ops.OPS, self.js, self.store, lambda: J.desk_authority(ops.OPS)), 0)
+            self.assertEqual((self.js.get(self.store).row["state"], len(self.state()["calls"]), self.state()["owed"]),
+                             ("idle", 1, {}), "retired take stays charged and bug keeps weekly delay")
+
+    def test_signals_before_launch_pre_start_and_after_start(self):
+        for mode, want_code, want_calls, want_outcome, want_provider in (
+            ("before_launch", 0, [], "no-start", None),
+            ("codex_refused_then_signal", 0, ["codex"], "no-start", None),
+            ("codex_failed_no_raw", 3, ["codex"], "unanswered", "codex"),
+            ("codex_with_raw", 3, ["codex"], "unanswered", "codex"),
+        ):
+            with self.subTest(mode=mode):
+                self.now += J.WEEK + H
+                self.plant(self.js.encode({"v": 1, "state": "idle", "last": None}))
+                self.edit_state(lambda s: s.update(desk=J.desk_ledger(), calls=[], bugs={}, owed={}))
+                with self.desk():
+                    def on_codex(rec, d, stop, mode=mode):
+                        stop["sig"] = 15
+                        if mode == "codex_refused_then_signal":
+                            return dict(rec, state="refused", why="slot full (waited 0.0 s)")
+                        if mode == "codex_with_raw":
+                            return dict(rec, state="failed", why="stopped by signal 15", raw={"state": "failed"})
+                        return dict(rec, state="failed", why="stopped by signal 15")
+
+                    c, calls, _, _ = self.make_council(handlers={"codex": on_codex})
+                    if mode == "before_launch":
+                        orig_gates = c.arm_gates
+
+                        def sig_gates(*a):
+                            c.STOP["sig"] = 15
+                            return orig_gates(*a)
+
+                        c.arm_gates = sig_gates
+                    code, out, _ = self.mac_go(c)
+                    self.assertEqual((code, calls), (want_code, want_calls), out)
+                    row = self.js.get(self.store).row
+                    self.assertEqual((row["state"], row["outcome"], row.get("provider")),
+                                     ("answer", want_outcome, want_provider))
+
+    def test_changed_prompt_refused_at_admission_with_no_vendor_start(self):
+        c, calls, _, dropped = self.make_council()
+        with self.desk():
+            orig_reconstruct = J.Judge.reconstruct_question
+
+            def tampered(j, ask, main_sha):
+                q, why = orig_reconstruct(j, ask, main_sha)
+                return q._replace(digest="0" * 64), why
+
+            with patch.object(J.Judge, "reconstruct_question", tampered):
+                code, out, _ = self.mac_go(c)
+            self.assertEqual((code, calls, len(dropped)), (3, [], 1), out)
+            self.assertIn("digest", out)
+            self.assert_given_back()
+
+    def test_a_take_that_starts_nothing_is_given_back_and_uncharged(self):
+        def reset():
+            self.now += J.WEEK + H
+            self.plant(self.js.encode({"v": 1, "state": "idle", "last": None}))
+            self.edit_state(lambda s: s.update(desk=J.desk_ledger(), calls=[], bugs={}, owed={}))
+
+        # Off at the first admission: exit 0, and the take is given back
+        with self.desk():
+            c, calls, _, _ = self.make_council()
+            gates = c.arm_gates
+
+            def off_at_gates(*a):
+                self.assertEqual(self.flip(off=True), 0)
+                return gates(*a)
+
+            c.arm_gates = off_at_gates
+            code, out, _ = self.mac_go(c)
+            self.assertEqual((code, calls), (0, []), out)
+            self.assertIn("off", out)
+            self.assert_given_back()
+        reset()
+        with self.desk():
+            c, calls, _, _ = self.make_council()
+            real_get, real_take, took = self.js.get, self.js.take, []
+
+            def take(store, ask):
+                took.append(real_take(store, ask))
+                return took[-1]
+
+            def get(store):
+                if took:
+                    raise self.js.JudgeError("unread", "the confirming read failed")
+                return real_get(store)
+
+            with patch.object(self.js, "take", take), patch.object(self.js, "get", get):
+                code, out, _ = self.mac_go(c)
+            self.assertEqual((code, calls), (3, []), out)
+            self.assertIn("the confirming read failed", out)
+            self.assert_given_back()
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(J.exchange(ops.OPS, self.js, self.store, lambda: J.desk_authority(ops.OPS)), 0)
+            self.assertNotEqual(self.js.get(self.store).row.get("id"), took[0].row["id"], "the desk went on at once")
+        reset()
+        # An admission's error keeps its own words when the give-back fails too; a clean stop's failed write exits 3
+        with self.desk():
+            denied = self.js.JudgeError("refused", "push denied")
+
+            @contextlib.contextmanager
+            def no_desk(o, js, ask, provider=None, digest=None):
+                if provider:
+                    raise ops.Refused("the desk did not answer")
+                with real_admit(o, js, ask, provider, digest) as look:
+                    yield look
+
+            real_admit = J.admission
+            c, calls, _, _ = self.make_council()
+            with patch.object(J, "admission", no_desk), patch.object(self.js, "answer", side_effect=denied):
+                code, out, _ = self.mac_go(c)
+            self.assertEqual((code, calls), (3, []), out)
+            self.assertIn("the desk did not answer", out)
+        reset()
+        with self.desk():
+            c, calls, _, _ = self.make_council()
+            gates = c.arm_gates
+
+            def off_again(*a):
+                self.flip(off=True)
+                return gates(*a)
+
+            c.arm_gates = off_again
+            with patch.object(self.js, "answer", side_effect=denied):
+                code, out, _ = self.mac_go(c)
+            self.assertEqual((code, calls), (3, []), out)
+            self.assertIn("push denied", out)
+
+    def test_known_skip_ineligible_work_and_answer_push_denied_defect_3(self):
+        # 1. Known skip / ineligible target leaves ask on ref for another Mac, never lists open bugs, costs no turn
+        self.bug(2)
+        c, calls, _, _ = self.make_council()
+        with self.desk():
+            with patch.object(ops, "gh_lines", side_effect=lambda p, **k: (_ for _ in ()).throw(AssertionError("scanned list")) if "?state=open" in p else self.lines(p, **k)), \
+                    patch.object(ops.common, "PROJECTS", self.root / "empty-projects"):
+                code, out, _ = self.mac_go(c)
+            self.assertEqual((code, calls), (0, []), out)
+            self.assertEqual(self.js.get(self.store).row["state"], "ask", "ineligible ask left for another Mac")
+            # Known skip via file_guard also costs no turn and leaves ask untouched
+            with patch.object(J, "file_guard", return_value="vault path"):
+                code, out, _ = self.mac_go(c)
+            self.assertEqual((code, calls), (0, []), out)
+            self.assertEqual(self.js.get(self.store).row["state"], "ask")
+            # Torn checkout fails closed with exit 3 and zero vendor turns
+            with patch.object(J, "repo_fenced_why", return_value="path does not resolve (ELOOP)"):
+                code, out, _ = self.mac_go(c)
+            self.assertEqual((code, calls), (3, []), out)
+            # Dangling Mac config link fails closed with exit 3 after preflight and with zero GitHub or vendor calls
+            mac_cfg = self.root / "mac-bad-cfg"
+            bad_link = mac_cfg / "helm/logbook-repo"
+            bad_link.parent.mkdir(parents=True, exist_ok=True)
+            bad_link.symlink_to(self.root / "missing-target")
+            orig_mac_ops = self.mac_ops
+
+            def bad_cfg_ops(name="mac-a"):
+                mo, ml = orig_mac_ops(name)
+                base_c = mo.common
+
+                class _BadCfgCommon:
+                    def __getattr__(self, item):
+                        return mac_cfg if item == "CONFIG" else getattr(base_c, item)
+
+                class _BadCfgOps:
+                    def __getattr__(self, item):
+                        return _BadCfgCommon() if item == "common" else getattr(mo, item)
+
+                return _BadCfgOps(), ml
+
+            with patch.object(self, "mac_ops", bad_cfg_ops), \
+                    patch.object(ops, "gh_json", side_effect=AssertionError("GitHub on dangling link")):
+                code, out, _ = self.mac_go(c)
+            self.assertEqual((code, calls), (3, []), out)
+            self.assertIn("helm/logbook-repo", out)
+            # Uncertain take stops with exit 3 and zero vendor turns
+            with patch.object(self.js, "take", side_effect=self.js.JudgeError("unsure", "lost push")):
+                code, out, _ = self.mac_go(c)
+            self.assertEqual((code, calls), (3, []), out)
+
+        # 2. Both arms refused pre-start -> no-start push denied MUST exit 3 (defect 3)
+        self.now += J.WEEK + H
+        self.plant(self.js.encode({"v": 1, "state": "idle", "last": None}))
+        self.edit_state(lambda s: s.update(desk=J.desk_ledger(), calls=[], bugs={}, owed={}))
+        with self.desk():
+            c_ref, calls_ref, _, _ = self.make_council(gate_why="arm fenced")
+            with patch.object(self.js, "answer", side_effect=self.js.JudgeError("refused", "push denied")):
+                code, out, _ = self.mac_go(c_ref)
+            self.assertEqual((code, calls_ref), (3, []), out)
+            # Answer push denied after an ok turn also exits 3 and never repeats the turn
+            self.plant(self.js.encode(self.ask))
+            c_ok, calls_ok, _, _ = self.make_council()
+            with patch.object(self.js, "answer", side_effect=self.js.JudgeError("refused", "push denied")):
+                code, out, _ = self.mac_go(c_ok)
+            self.assertEqual((code, calls_ok), (3, ["codex"]), out)
+            # When no-start push succeeds -> exit 0 and desk releases reservation
+            self.plant(self.js.encode(self.ask))
+            code, out, _ = self.mac_go(c_ref)
+            self.assertEqual((code, calls_ref), (0, []), out)
+            row = self.js.get(self.store).row
+            self.assertEqual((row["state"], row["outcome"], "provider" in row), ("answer", "no-start", False))
+
+    def test_bounded_ref_call_strips_desk_parses_json_and_kills_timeout(self):
+        with patch.object(J, "ref_tool", lambda o: None):
+            rc, data, err = J.ref_call(ops.OPS, "get")
+            self.assertEqual((rc, data), (7, {"no_home": True}), err)
+        stub = self.root / "dq-stub.py"
+        stub.write_text(
+            "import json, os, sys, time\n"
+            "if sys.argv[2] == 'hang':\n"
+            "    time.sleep(30)\n"
+            "print('DeprecationWarning: ignored line')\n"
+            "print(json.dumps({'verb': sys.argv[2], 'desk': os.environ.get('LIGHTHOUSE_DESK')}))\n",
+            encoding="utf-8")
+        with patch.object(J, "ref_tool", lambda o: stub), patch.dict(os.environ, {"LIGHTHOUSE_DESK": "1"}):
+            rc, data, err = J.ref_call(ops.OPS, "get")
+            self.assertEqual((rc, data), (0, {"verb": "get", "desk": None}), err)
+            with patch.object(J, "REF_TIMEOUT", 0.3):
+                began = time.monotonic()
+                rc, data, err = J.ref_call(ops.OPS, "hang")
+                self.assertEqual(rc, 6, err)
+                self.assertLess(time.monotonic() - began, 5)
 
 
 if __name__ == "__main__":

@@ -1487,7 +1487,8 @@ def desk_word(o: Any, js: Any, r: dict) -> "tuple[str, Optional[str], list]":
 
 def check_read(o: Any, js: Any, rfd: int, wfd: int) -> int:
     """The desk's end: one request read from RFD, its answer written to WFD, the exit code. A start is allowed under the switch's
-    lock, kept until the reader starts or gives it up, ADMIT_S from the request at most: `ops arm --off` returns with none to come."""
+    lock, kept until the reader starts or gives it up, ADMIT_S from the request at most: once `ops arm --off`
+    returned none is allowed, though the one allowed before it may still be on its way to its vendor."""
     end = time.monotonic() + ops_land.ADMIT_S
     r = _frame(rfd, end)
     if any(os.environ.get(k) for k in SESSION) or r is None or not _request_ok(js, r):
@@ -1627,13 +1628,16 @@ def council(o: Any) -> Any:
 
 
 @contextlib.contextmanager
-def turn_env(c: Any) -> Iterator[None]:
+def turn_env(c: Any, slot_wait: Optional[str] = None) -> Iterator[None]:
     """What council's main() sets round an arm, for one turn: its files closed to the arm's own user, its stop handler;
-    and this caller named unattended, so harness holds the turn to its bounds, with no desk marker for a child."""
+    and this caller named unattended, so harness holds the turn to its bounds, with no desk or reader marker for a child."""
     mask, env = os.umask(0o077), dict(os.environ)
     before = {s: signal.getsignal(s) for s in c.STOP_SIGNALS}
     os.environ["REGATTA_UNATTENDED"] = "ops-judge"
     os.environ.pop("LIGHTHOUSE_DESK", None)
+    os.environ.pop(READER_ENV, None)
+    if slot_wait is not None:
+        os.environ["COUNCIL_SLOT_WAIT"] = slot_wait
     c.stop_signals()
     try:
         yield
@@ -1646,9 +1650,13 @@ def turn_env(c: Any) -> Iterator[None]:
         os.umask(mask)
 
 
-def turn(o: Any, c: Any, provider: str, site: str, b: SimpleNamespace, prompt: str, logkey: str) -> dict:
+def turn(o: Any, c: Any, provider: str, site: str, b: SimpleNamespace, prompt: str, logkey: str,
+         before_run: Any = None, slot_wait: Optional[str] = None, main_sha: Optional[str] = None) -> dict:
     """One read-only turn by PROVIDER's arm in a box with an empty folder: council's record, `refused` when nothing started. The
-    gates judge both repos whose words the prompt holds: the bug's target and the logbook LOGKEY."""
+    gates judge both repos whose words the prompt holds: the bug's target and the logbook LOGKEY. BEFORE_RUN, when given,
+    runs after arm_gates and box prep as a context manager yielding an S41 Look: `launch()` is the last call before the runner,
+    and any error from it propagates rather than looking like an arm refusal. The runner still prepares (login, version, harness's
+    room), so the one turn admitted may reach its vendor after an `ops arm --off` that came meanwhile; it is counted."""
     try:
         row = o.gate_module().resolve(site)
     except Exception as e:   # cq: broad-except a table that does not read starts nothing
@@ -1657,22 +1665,37 @@ def turn(o: Any, c: Any, provider: str, site: str, b: SimpleNamespace, prompt: s
         return {"state": "refused", "why": "%s is off, or names another provider" % site}
     rec = {"arm": provider, "site": site, "provider": provider, "observed": {}, "login": None, "cost": {}, "state": None,
            "why": None, "requested": {"model": row.get("model"), "effort": row.get("effort")}}
-    top, d = None, ""
-    with turn_env(c):
+    top, d, admitting = None, "", False
+    with turn_env(c, slot_wait=slot_wait):
         try:
             home, source = c.judge_home(str(b.clone))
-            why, user = c.arm_gates(row, rec, [source, logkey, logkey.split("/")[-1]], {}, home, git(o, b.clone, "rev-parse", b.main).strip(), None)
+            rev = main_sha if main_sha is not None else git(o, b.clone, "rev-parse", b.main).strip()
+            why, user = c.arm_gates(row, rec, [source, logkey, logkey.split("/")[-1]], {}, home, rev, None)
             if why:
                 return dict(rec, state="refused", why=why)
             top = c.fence_root(None)
             d = os.path.join(top, "judge", provider)
             box = os.path.join(d, "box")
             os.makedirs(os.path.join(box, "copy"), mode=0o700)
-            if provider == "codex":
-                return c.run_codex(rec, row, {"copy": prompt}, d, box, TURN_S, home, "%s:judge" % c.run_uuid(), name="ops-judge", user=user,
-                                   read_only=True)
-            return c.run_agy(rec, row, prompt, d, box, TURN_S, False, user=user, source_repo=home, read_only=True)
+            run_id = "%s:judge" % c.run_uuid() if provider == "codex" else ""
+            if before_run is not None and getattr(c, "STOP", {}).get("sig") is not None:
+                return dict(rec, state="stopped", why="stopped by a signal")
+            admitting = before_run is not None
+            with (before_run(provider) if before_run is not None else contextlib.nullcontext(None)) as look:
+                if look is not None:
+                    if look.word != "ok":
+                        return dict(rec, state="desk_stop", why=look.word)
+                    if getattr(c, "STOP", {}).get("sig") is not None:
+                        return dict(rec, state="stopped", why="stopped by a signal")
+                    look.launch()
+                admitting = False
+                if provider == "codex":
+                    return c.run_codex(rec, row, {"copy": prompt}, d, box, TURN_S, home, run_id, name="ops-judge", user=user,
+                                       read_only=True)
+                return c.run_agy(rec, row, prompt, d, box, TURN_S, False, user=user, source_repo=home, read_only=True)
         except Exception as e:   # cq: broad-except council's and vendorbox's refusals, a CLI that would not start
+            if admitting:
+                raise
             # ran or not, by what is on disk (evolve_meta's rule): council writes Codex's whole prompt.md last before
             # harness, and agy's log holds what agy said
             left = Path(d) / ("prompt.md" if provider == "codex" else "agy.jsonl")
@@ -1806,6 +1829,220 @@ def run(o: Any, pass_fn: Any = judge) -> int:
             return 0
         summary, code = pass_fn(o, time.time())
     print("ops judge: %s" % summary, file=sys.stderr if code else sys.stdout)
+    return code
+
+
+# ---- the Mac reader pass (S42; no CLI route or job until S43) --------------------------------------------------------
+
+READER_ENV = "LIGHTHOUSE_JUDGE_READ"
+REF_TIMEOUT = 120        # s one dispatch-queue judge call may take
+SESSION_ENV = ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID",
+               "CLAUDE_UNATTENDED", "REGATTA_UNATTENDED", "CODEX_SESSION_ID", "CODEX_THREAD_ID",
+               "CODEX_CI", "AGY_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "GEMINI_CLI", "GEMINI_SESSION_ID")
+
+
+def _session_refusal(o: Any) -> bool:
+    """True inside any interactive or unattended agent session."""
+    caller_ids = tuple(k for _, k in getattr(o.common, "SESSION_CALLER_IDS", ()))
+    return bool(o.common.unattended_caller() or any(os.environ.get(k) for k in (*SESSION, *SESSION_ENV, *caller_ids)))
+
+
+def reader_refusal(o: Any) -> Optional[str]:
+    """Why this caller may not run the Mac reader (exit 2), or None."""
+    if _session_refusal(o):
+        return "refused in an interactive or unattended agent session (use --dry-run)"
+    if os.environ.get("LIGHTHOUSE_DESK"):
+        return "refused with LIGHTHOUSE_DESK set: the reader runs outside the desk's job"
+    if os.environ.get(READER_ENV) != "1":
+        return "not the reader's job (%s=1 unset)" % READER_ENV
+    return None
+
+
+def ref_tool(o: Any) -> Optional[Path]:
+    """wharf-runs' dispatch-queue beside this module, else the installed one; None without either."""
+    dq = Path(__file__).resolve().parent.parent.parent / "wharf-runs" / "bin" / "dispatch-queue"
+    if dq.is_file():
+        return dq
+    p = o.common.tool("dispatch-queue")
+    return Path(p) if p else None
+
+
+def ref_call(o: Any, verb: str, payload: Optional[dict] = None, *extra: str, as_desk: bool = False) -> "tuple[int, dict, str]":
+    """(rc, parsed_json, err): call `dispatch-queue judge VERB` bounded by REF_TIMEOUT, passing PAYLOAD on stdin."""
+    dq = ref_tool(o)
+    if not dq:
+        return 7, {"no_home": True}, "dispatch-queue is not installed"
+    env = {k: v for k, v in os.environ.items() if k != READER_ENV} if as_desk else o.child_env()
+    try:
+        pr = subprocess.Popen([sys.executable, str(dq), "judge", verb, *extra],
+                              stdin=subprocess.PIPE if payload is not None else subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                              start_new_session=True, env=env)
+    except OSError as e:
+        return 6, {}, "dispatch-queue judge %s did not start (%s)" % (verb, e.strerror or type(e).__name__)
+    try:
+        out, err = pr.communicate(json.dumps(payload) if payload is not None else None, timeout=REF_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(OSError):
+            os.killpg(pr.pid, signal.SIGKILL)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            pr.communicate(timeout=5)
+        return 6, {}, "dispatch-queue judge %s took over %d s" % (verb, REF_TIMEOUT)
+    data: dict = {}
+    for line in reversed((out or "").splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            with contextlib.suppress(ValueError, RecursionError):
+                parsed = json.loads(line)
+                if isinstance(parsed, dict):
+                    data = parsed
+                    break
+    why = data.get("why") or data.get("unreadable") or ((err or "").strip().splitlines() or [""])[-1][:200]
+    return pr.returncode, data, str(why or "")
+
+
+def _give_back(js: Any, store: Any, taken: dict) -> None:
+    """Best effort on the way out of an error: say TAKEN's read never started, so the desk need not wait it out."""
+    with contextlib.suppress(js.JudgeError, OSError, ValueError):
+        js.answer(store, taken, "no-start")
+
+
+def _read_taken(o: Any, js: Any, store: Any, c: Any, j: Judge, ask: dict, taken: dict,
+                q: Question, providers: list, offset: list) -> "tuple[str, int]":
+    """Run at most one fenced vendor turn for TAKEN and post its minimal S38 answer."""
+    said = []
+
+    @contextlib.contextmanager
+    def admit(provider: str) -> Iterator[Look]:
+        with admission(o, js, ask, provider, q.digest) as look:
+            offset[0] = look.offset
+            yield look
+
+    for provider, site in SITES:
+        if provider not in providers:
+            continue
+        if getattr(c, "STOP", {}).get("sig") is not None:
+            break
+        try:
+            rec = turn(o, c, provider, site, q.bug, q.prompt, j.logkey,
+                       before_run=admit, slot_wait="0", main_sha=q.main_sha)
+        except o.Refused:   # the admission's or launch()'s: this arm never started, and an earlier one was a proven refusal
+            _give_back(js, store, taken)
+            raise
+        if rec["state"] == "desk_stop":
+            js.answer(store, taken, "no-start")   # frees the desk's charge now, not at ACCEPT_S; a failed write exits 3
+            return str(rec.get("why") or "off"), 0
+        stopped = getattr(c, "STOP", {}).get("sig") is not None
+        # With COUNCIL_SLOT_WAIT=0, harness never waits for a slot; once launch() ran, a signal-interrupted failure
+        # without raw JSON does not prove codex never started, so only explicit refused/stopped states prove no-start.
+        started = rec["state"] not in ("refused", "stopped")
+        if started:
+            if rec["state"] == "ok":
+                text = rec.get("text") if isinstance(rec.get("text"), str) else ""
+                pv = parse_verdict(q.path, text, q.commits)
+                res = js.answer(store, taken, pv.outcome, provider, pv.evidence)
+                return "#%d %s (%s)%s" % (q.issue, pv.outcome, provider, "" if res.ok else ", " + res.word), 0
+            res = js.answer(store, taken, "unanswered", provider)
+            why = str(rec.get("why") or rec["state"])[:200]
+            return "#%d unanswered (%s): %s%s" % (q.issue, provider, why, "" if res.ok else " (%s)" % res.word), 3
+        if stopped or rec["state"] == "stopped":
+            break
+        said.append("%s: %s" % (provider, rec.get("why")))
+    res = js.answer(store, taken, "no-start")
+    tail = ": " + "; ".join(said) if said else " (stopped by a signal)"
+    return "#%d no-start%s%s" % (q.issue, tail, "" if res.ok else " (%s)" % res.word), 0
+
+
+def read_pass(o: Any, js: Any, store: Any) -> "tuple[str, int]":
+    """One Mac reader pass over refs/regatta/judge: fetch fresh, ask S41, reconstruct S39, lease, turn, answer."""
+    try:
+        c = council(o)
+        r = js.get(store)
+        row = r.row
+        if row["state"] != "ask":
+            return "no question offered (%s)" % row["state"], 0
+        ask = dict({k: row[k] for k in js.ASK_KEYS}, state="ask")
+        look = preflight(o, js, ask)
+        if look.word != "ok":
+            return look.word, 0
+        base_clock, offset = getattr(store, "clock", time.time), [look.offset]
+
+        def desk_clock() -> float:
+            return base_clock() + offset[0]
+
+        store.clock = desk_clock
+        try:
+            if store.age(ask) >= js.START_S:
+                return "expired", 0
+            for key in ("helm/logbook-repo", "helm/mention"):
+                if any(ops_land.link_gone(top / key) for top in (o.common.CONFIG, o.common.CONFIG / o.common.LIVE)):
+                    raise o.Refused("%s is behind a link whose target moved" % key)
+            j = Judge(o, desk_clock(), load_local=False)
+            if None in j.torn:
+                raise o.Refused("the logbook: %s" % j.torn[None])
+            if not j.log:
+                return "off: no logbook is configured", 0
+            if j.torn and not j.targets:
+                raise o.Refused("; ".join("%s: %s" % kv for kv in sorted(j.torn.items())))
+            if not j.targets:
+                return "skipped: no eligible target cloned here", 0
+            q, why = j.reconstruct_question(ask, look.main_sha)
+            if q is None:
+                if j.torn and why in ("its target is off the registry, fenced or not cloned here",
+                                      "no eligible target or logbook fenced here"):
+                    raise o.Refused("; ".join("%s: %s" % kv for kv in sorted(j.torn.items())))
+                return "#%d skipped: %s" % (ask["issue"], why), 0
+            if getattr(c, "STOP", {}).get("sig") is not None:
+                return "stopped by a signal", 0
+            took = js.take(store, ask)
+            if not took.ok:
+                return "#%d %s" % (ask["issue"], took.word), 0
+            taken = took.row
+            if taken.get("state") != "taken" or dict({k: taken[k] for k in js.ASK_KEYS}, state="ask") != ask \
+                    or js.row_refusal(taken) is not None:
+                raise o.Refused("take returned a malformed row")
+            try:
+                fresh = js.get(store)
+            except js.JudgeError:
+                _give_back(js, store, taken)
+                raise
+            if fresh.row != taken:
+                if fresh.row.get("state") == "idle" and fresh.row.get("last") == ask["id"]:
+                    return "#%d expired" % ask["issue"], 0
+                raise o.Refused("taken row no longer stands on the ref")
+            if store.age(taken) >= js.START_S:
+                js.answer(store, taken, "no-start")
+                return "#%d expired" % ask["issue"], 0
+            return _read_taken(o, js, store, c, j, ask, taken, q, look.providers, offset)
+        finally:
+            store.clock = base_clock
+    except (o.Refused, js.JudgeError, OSError, ValueError, TypeError, KeyError) as e:
+        return "unread: %s" % e, 3
+
+
+def run_read(o: Any, js: Any, store: Any) -> int:
+    """Library entry for the Mac reader pass (no CLI route until S43). Requires Darwin, the reader job and judge-read.lock."""
+    why = reader_refusal(o)
+    if why:
+        print("ops judge --read: %s" % why, file=sys.stderr)
+        return 2
+    if sys.platform != "darwin":
+        print("ops judge --read: requires macOS for vendor seatbelts (this is %s)" % sys.platform, file=sys.stderr)
+        return 3
+    path = o.common.LOG_DIR / "judge-read.lock"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                print("ops judge --read: another pass holds %s; this one skipped" % path)
+                return 0
+            summary, code = read_pass(o, js, store)
+    except OSError as e:
+        print("ops judge --read: unread: %s" % e, file=sys.stderr)
+        return 3
+    print("ops judge --read: %s" % summary, file=sys.stderr if code else sys.stdout)
     return code
 
 

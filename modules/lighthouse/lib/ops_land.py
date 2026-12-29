@@ -1718,7 +1718,8 @@ def arm_generation(o: Any) -> Optional[str]:
 @contextlib.contextmanager
 def arm_lock(o: Any, wait: float) -> Iterator[bool]:
     """The switch's own lock, waited for WAIT s: False where it was not had. A vendor's start is allowed and an arming written under
-    it, and `--off` waits for it after its write, so no start is to come once `--off` returned. It is never held over a vendor's turn or a ref."""
+    it, and `--off` waits for it after its write, so none is allowed once `--off` returned. One allowed before it may
+    still be on its way to its vendor (council's and harness's preparation). It is never held over a vendor's turn or a ref."""
     try:
         o.common.LOG_DIR.mkdir(parents=True, exist_ok=True)
         lock = open(o.common.LOG_DIR / "ops-arm.lock", "a", encoding="utf-8")
