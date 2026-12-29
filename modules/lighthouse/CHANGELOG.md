@@ -49,6 +49,11 @@
   refuses whatever the flags, until a person repairs it.
 - `careen`, new: the rule that will roll the cloud agent nodes one a night in the quiet hours, and `careen plan --fixture
   DIR`, which says on kept readings what a tick would do and why.
+- `ops judge`'s live check of the desk's switch, a library nothing calls yet (issue-loop S41): before a Mac reads an
+  offered bug, and again right before each vendor starts, it asks the desk itself (`ops_judge.admission`, over ssh by
+  orca-host's alias, or here on the desk). The desk answers from its own files alone: its role, `judge-max`, the
+  logbook, the standing question and last the switch. An answer allows one start within five seconds. `ops arm
+  --off` will be written at once and then wait out a start allowed before it, never a vendor. `ops arm` itself is unchanged until the last step.
 - `ops judge`'s desk half of the exchange, a library nothing calls yet (issue-loop S40): `ops_judge.exchange` keeps one
   ledger beside the judge's own state, saves a question and its place in the week's cap before it is offered, and
   settles an answer only once it is saved, retired and acknowledged. A crash or a lost reply at any of these steps is

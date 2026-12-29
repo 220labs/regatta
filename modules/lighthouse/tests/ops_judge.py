@@ -8,9 +8,11 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from types import SimpleNamespace
 import unittest
@@ -28,7 +30,7 @@ import fence  # noqa: E402
 
 ops = common.load_source("ops_for_judge", str(OPS))
 J, L, GH_WRITE, LAND_LOCK, REAL_COUNCIL = ops.ops_judge, ops.ops_land, ops.gh_write, ops.land_lock, ops.ops_judge.council
-PATH_PRESENT = J._path_present
+PATH_PRESENT, common_read = J._path_present, common.config_read
 LOG, SLUG, BOT, OWNER = "ex/log", "ex/demo", "acct-bot", "acct-owner"
 T0 = calendar.timegm((2026, 12, 1, 0, 0, 0))   # the bugs are filed here; the repository began the day before
 H = 3600
@@ -3182,6 +3184,261 @@ class Remote(Case):
         self.now += 2
         self.go()
         self.assertIsNotNone(self.pending(), "a fixed bug reopened before the next listing must be read again")
+
+
+    # ---- S41: the desk's live check. The desk's end runs here on pipes, in a thread; the last cases start a stand-in ssh
+
+    @contextlib.contextmanager
+    def desk(self, home="desk"):
+        """One question offered under a switch file, and a channel to this very desk in ssh's place."""
+        cfg, popen = self.root / "cfg", subprocess.Popen
+        self.switch = cfg / "lighthouse/ops-arm.json"
+        self.switch.parent.mkdir(parents=True)
+        self.switch.write_text('{"armed": true, "at": "2026-12-01T00:00:00Z", "by": "ops arm"}\n')
+        self.role, self.peers, self.cut, self.sent = (0, None), ["desk:desk-alias"], None, []
+        env = {k: v for k, v in os.environ.items() if k not in J.SESSION}
+
+        def channel(argv, **kw):
+            if argv[-1] not in (J.CHECK_CMD, "--check-read"):
+                return popen(argv, **kw)
+            self.sent.append((argv, kw["env"]))
+            (r1, w1), (r2, w2) = os.pipe(), os.pipe()
+
+            def end():
+                J.check_read(ops.OPS, self.js, r1, w2)
+                os.close(r1)
+                os.close(w2)
+            t = threading.Thread(target=end)
+            t.start()
+            self.addCleanup(t.join)
+            return SimpleNamespace(stdin=os.fdopen(w1, "wb", 0), stdout=os.fdopen(r2, "rb", 0), kill=lambda: None, wait=lambda timeout: 0)
+        with patch.dict(os.environ, env, clear=True), patch.object(ops.common, "CONFIG", cfg), patch.object(ops, "ops_host", lambda: self.role), \
+                patch.object(ops.common, "role_home", lambda *_: (home, "roles.desk", None if home else "the role is closed")), \
+                patch.object(ops.common, "host_name", lambda: "desk"), patch.object(L, "owner_only", lambda *_: None), \
+                patch.object(L, "ADMIT_S", 4), patch.object(subprocess, "Popen", channel):
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(J.exchange(ops.OPS, self.js, self.store, lambda: J.desk_authority(ops.OPS)), 0)
+            self.ask = self.pending()["ask"]
+            yield self.pending()["binding"]["digest"]
+
+    def flip(self, off=False, **kw):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return L.switch(ops.OPS, SimpleNamespace(off=off, check=False), "ops arm", self.switch, lambda: L.armed(ops.OPS), "", "on", "off",
+                            lock=L.arm_lock(ops.OPS, 6), **kw)
+
+    def word(self, digest=None, provider="codex", **ask):
+        """The desk's word, or `!` and why the reader was refused."""
+        try:
+            with J.admission(ops.OPS, self.js, dict(self.ask, **ask), provider if digest else None, digest) as look:
+                return look.word
+        except ops.Refused as e:
+            return "!" + str(e).replace("the desk refused: ", "")
+
+    def test_the_desk_admits_one_start_from_its_own_files_alone(self):
+        with self.desk() as digest, patch.object(ops, "gh_json", side_effect=AssertionError("GitHub")), \
+                patch.object(ops, "gh_lines", side_effect=AssertionError("GitHub")):
+            shutil.rmtree(self.bare)   # no working ref either
+            before = (self.logs / "ops-judge.json").read_bytes()
+            look = J.preflight(ops.OPS, self.js, self.ask)
+            self.assertEqual((look.word, look.main_sha, look.providers, look.offset),
+                             ("ok", self.git("rev-parse", "HEAD"), ["codex", "antigravity"], 0))
+            self.assertRaises(ops.Refused, look.launch)   # a preflight allows no start
+            with J.admission(ops.OPS, self.js, self.ask, "codex", digest) as look:
+                with L.arm_lock(ops.OPS, 0) as free:
+                    self.assertFalse(free, "the switch stands still between the desk's word and the start")
+                look.launch()
+                with L.arm_lock(ops.OPS, 1) as free:
+                    self.assertTrue(free, "the acknowledged start still held the switch")
+                self.assertRaises(ops.Refused, look.launch)
+            with J.admission(ops.OPS, self.js, self.ask, "codex", digest) as look:
+                pass
+            self.assertRaises(ops.Refused, look.launch)
+            self.assertEqual((self.logs / "ops-judge.json").read_bytes(), before)
+
+    def test_switch_and_cap_states_stop_a_read_with_no_github_call(self):
+        with self.desk() as digest, patch.object(ops, "gh_json", side_effect=AssertionError("GitHub")), \
+                patch.object(ops, "gh_lines", side_effect=AssertionError("GitHub")):
+            armed = self.switch.read_bytes()
+            for raw, want in ((None, "off"), (b'{"armed": false}', "off"), (b"\xff\xfe", "!arm"), (b'{"armed": 1}', "!arm"), (b"[]", "!arm"),
+                              (b'{"armed": true, "generation": "x"}', "!arm"), ("gone", "!arm"), (armed, "ok")):
+                with self.subTest(raw=raw):
+                    self.switch.unlink(missing_ok=True)
+                    if raw == "gone":
+                        self.switch.symlink_to(self.root / "nowhere")
+                    elif raw is not None:
+                        self.switch.write_bytes(raw)
+                    self.assertEqual((self.word(), self.word(digest)), (want, want))
+            for key, want in ((J.CAP_KEY, "!cap"), ("helm/logbook-repo", "!logbook"), ("live/" + J.CAP_KEY, "!cap")):
+                link = ops.common.CONFIG / key
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(self.root / "nowhere")
+                self.assertEqual(self.word(digest), want, "a link whose target moved is no absent key")
+                link.unlink()
+            link.write_bytes(b"\xff0")   # the live cap, the loop's last key
+            self.assertEqual((self.word(), self.word(digest)), ("!cap", "!cap"), "a pause that does not read is no base cap")
+            link.unlink()
+            for cap, want in ((["0"], "paused"), (["x"], "!cap"), (["7"], "ok"), (None, "ok")):
+                self.cap = cap
+                self.assertEqual(self.word(digest), want, cap)
+            self.edit_state(lambda s: s["calls"].append([self.now, "antigravity"]))
+            self.cap = ["7"]
+            self.assertEqual(self.word(digest), "full", "a smaller cap leaves the reserved read no room")
+            self.cap = None
+            self.edit_state(lambda s: s["calls"].extend([[self.now, "codex"]] * J.CODEX_DAY))
+            self.assertEqual((self.word(digest), self.word(digest, "antigravity"), J.preflight(ops.OPS, self.js, self.ask).providers),
+                             ("!provider", "ok", ["antigravity"]))
+
+    def test_the_weeks_cap_and_an_antigravity_reservation_bound_a_start(self):
+        with self.desk() as digest:
+            state = (self.logs / "ops-judge.json").read_text()
+            self.cap = ["7"]
+            self.edit_state(lambda s: s["calls"].extend([[self.now - 48 * H, "antigravity"]] * 7))
+            self.assertEqual(self.word(digest), "full", "the week's calls fill the cap with none of them today")
+            self.cap = None
+            (self.logs / "ops-judge.json").write_text(state)
+
+            def antigravity(s):
+                call = s["desk"]["pending"]["call"]
+                s["calls"].remove(call)
+                s["desk"]["pending"]["call"] = [call[0], "antigravity"]
+                s["calls"].append([call[0], "antigravity"])
+            self.edit_state(antigravity)
+            self.assertEqual((self.word(digest), self.word(digest, "antigravity"), J.preflight(ops.OPS, self.js, self.ask).providers),
+                             ("!provider", "ok", ["antigravity"]))
+
+    def test_a_question_that_is_not_the_desks_standing_one_starts_nothing(self):
+        with self.desk() as digest:
+            for ask, want in (({"id": "0" * 32}, "!unknown"), ({"issue": 2}, "!ask"), ({"github_id": 5}, "!ask"), ({"at": self.ask["at"] + 1}, "!ask")):
+                self.assertEqual(self.word(digest, **ask), want)
+            self.assertEqual(self.word("0" * 64), "!digest")
+            self.now += self.js.START_S - 1
+            self.assertEqual(self.word(digest), "expired", "a start allowed now could come after minute 40")
+            self.now -= self.js.START_S + self.js.SKEW_S
+            self.assertEqual(self.word(digest), "!clock")
+            self.now += self.js.SKEW_S + 1
+            state = (self.logs / "ops-judge.json").read_text()
+            self.edit_state(lambda s: s.update(log="ex/other"))
+            self.assertEqual(self.word(digest), "!logbook")
+            (self.logs / "ops-judge.json").write_text(state[:-9])
+            self.assertEqual(self.word(digest), "!ledger")
+            (self.logs / "ops-judge.json").write_text(state)
+            self.role = (3, "this host is a standby")
+            self.assertEqual((self.word(), self.word(digest)), ("!role", "!role"))
+            self.assertRaises(ops.Refused, J.desk_authority, ops.OPS)
+
+    def test_off_waits_for_a_start_in_flight_and_a_new_arming_ends_the_question(self):
+        with self.desk() as digest:
+            took = self.js.take(self.store, self.ask)
+            with J.admission(ops.OPS, self.js, self.ask, "codex", digest) as look:
+                t = threading.Thread(target=self.flip, args=(True,))
+                t.start()
+                t.join(0.3)
+                self.assertTrue(t.is_alive(), "off returned with a start still to come")
+                self.assertEqual(J.preflight(ops.OPS, self.js, self.ask).word, "off", "off waits before it is written")
+                look.launch()
+                t.join(5)
+            self.assertFalse(t.is_alive() or L.armed(ops.OPS)[0])
+            self.assertEqual(self.word(digest, "antigravity"), "off", "a fallback after off")
+            self.assertEqual(self.flip(generation="a" * 32), 0)
+            self.assertEqual((L.arm_generation(ops.OPS), self.word(), self.word(digest)), ("a" * 32, "changed", "changed"))
+            self.flip(generation="b" * 32)
+            self.assertEqual(L.arm_generation(ops.OPS), "a" * 32, "arming what is armed is no new arming")
+            self.assertTrue(self.js.answer(self.store, took.row, "fixed", "codex", self.fix).ok)
+            charged = self.pending()["call"]
+            with contextlib.redirect_stdout(io.StringIO()):
+                J.exchange(ops.OPS, self.js, self.store, lambda: J.desk_authority(ops.OPS))
+            self.assertEqual((self.state()["owed"], self.followed()), ({}, {}))
+            self.assertIn(charged, self.state()["calls"])
+
+    def test_off_never_waits_past_a_dead_start_and_arming_needs_the_lock(self):
+        with self.desk() as digest:
+            with J.admission(ops.OPS, self.js, self.ask, "codex", digest) as look:
+                look.p.stdin.close()   # the channel is cut with no word of a start
+            began = time.monotonic()
+            self.assertEqual(self.flip(off=True), 0)
+            self.assertTrue(0.5 < time.monotonic() - began < 6, "the switch is held for the start's whole time, and no longer")
+            self.flip(generation="d" * 32)
+            self.edit_state(lambda s: s["desk"]["pending"].update(generation="d" * 32))
+            with J.admission(ops.OPS, self.js, self.ask, "codex", digest) as look:
+                look.p.stdin.close()
+            t, words = threading.Thread(target=self.flip, args=(True,)), []
+            t.start()
+            t.join(0.2)
+            while t.is_alive():   # starts asked for all through the wait, which could take the lock ahead of it
+                words.append(self.word(digest))
+            self.assertEqual(set(words) - {"off", "!the desk did not answer in 4 s"}, set())
+            # the last start asked for above may still hold it on a slow host
+            with L.arm_lock(ops.OPS, 6) as held, patch.object(L, "arm_lock", lambda o, _wait, had=L.arm_lock: had(o, 0.1)):
+                self.assertTrue(held)
+                self.assertEqual((self.flip(generation="c" * 32), L.armed(ops.OPS)[0]), (2, False))
+                self.assertEqual(self.flip(off=True), 0)
+
+    def test_a_late_or_wrong_answer_is_no_grant(self):
+        with self.desk() as digest:
+            with J.admission(ops.OPS, self.js, self.ask, "codex", digest) as look:
+                self.now += 5   # the wall clock alone: this Mac slept
+                self.assertRaises(ops.Refused, look.launch)
+            with J.admission(ops.OPS, self.js, self.ask, "codex", digest) as look:
+                select.select([], [], [], 4.2)
+                self.assertRaises(ops.Refused, look.launch)
+            line = J._line
+            for change, why in (({"challenge": "0" * 32}, "does not read"), ({"extra": 1}, "does not read"), ({"word": "yes"}, "does not read"),
+                                ({"providers": []}, "does not read"), ({"desk": "other"}, "another host"), ({"at": self.now - 31}, "31 s apart")):
+                with self.subTest(change=change), patch.object(J, "_line", lambda r: line(dict(r, **change) if "word" in r else r)), \
+                        patch.object(J, "_frame", lambda fd, end: json.loads(os.read(fd, 2048) or b"null") if select.select([fd], [], [], 2)[0] else None):
+                    self.assertIn(why, self.word(digest))
+            with patch.dict(os.environ, {"CLAUDECODE": "1"}):
+                self.assertIn("session", self.word(digest))
+            for session, want in (({"CLAUDECODE": "1"}, (3, b"")), ({}, (0, b"{"))):   # the desk's end, on one good request
+                (r1, w1), (r2, w2) = os.pipe(), os.pipe()
+                os.write(w1, J._line({"v": 1, "challenge": "0" * 32, "id": self.ask["id"], "issue": 1, "github_id": self.ask["github_id"],
+                                      "ask": J.ask_digest(self.js, self.ask)}))
+                with patch.dict(os.environ, session), contextlib.redirect_stderr(io.StringIO()):
+                    code = J.check_read(ops.OPS, self.js, r1, w2)
+                os.close(w2)
+                self.assertEqual((code, os.read(r2, 1)), want)
+                for fd in (r1, w1, r2):
+                    os.close(fd)
+
+    def test_the_road_is_the_roles_host_by_a_node_or_peer_alias(self):
+        with self.desk() as digest, patch.object(ops.common, "host_name", lambda: "reader"), \
+                patch.object(ops.common, "config_read", lambda k: (self.peers, None) if k == "wharf-runs/ssh" else common_read(k) if "nodes/" in k else self.config(k)), \
+                patch.object(ops.common, "overlay_installed", lambda: False), patch.dict(os.environ, {"LIGHTHOUSE_DESK": "1"}):
+            home, argv = J.desk_road(ops.OPS)
+            self.assertEqual((home, argv[0], argv[-3:]), ("desk", "ssh", ["--", "desk-alias", J.CHECK_CMD]))
+            self.assertLessEqual({"BatchMode=yes", "StrictHostKeyChecking=yes"}, set(argv))
+            self.assertIn("another host", self.word(digest), "the alias led to a host that is not the desk")
+            self.assertNotIn("LIGHTHOUSE_DESK", self.sent[-1][1])
+            node = ops.common.CONFIG / "wharf-runs/nodes/yard"
+            node.mkdir(parents=True)
+            (node / "ssh").write_text("node-alias\n")
+            with patch.object(ops.common, "role_home", lambda *_: ("yard-agent", "roles.desk", None)):
+                self.assertEqual(J.desk_road(ops.OPS)[1][-2], "node-alias")
+            self.peers = []
+            self.assertIn("no ssh alias", self.word(digest))
+            with patch.object(ops.common, "role_home", lambda *_: (None, "roles.desk", "the role is closed")):
+                self.assertIn("the role is closed", self.word(digest))
+
+    def test_the_fixed_command_over_a_stand_in_ssh_and_a_channel_that_hangs(self):
+        root, log = self.root / "far", self.root / "ssh.log"
+        far = root / "modules/lighthouse/bin/ops"
+        far.parent.mkdir(parents=True)
+        far.write_text("#!/bin/sh\nread -r line\nprintf '%%s\\n' \"$*\" \"$line\" \"desk=${LIGHTHOUSE_DESK:-none}\" > '%s'\nexec sleep 30\n" % log)
+        far.chmod(0o755)
+        (self.root / "farcfg").mkdir()
+        (self.root / "farcfg/home").write_text("%s\n" % root)
+        ssh = self.root / "ssh"
+        ssh.write_text("#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift 2\nexport REGATTA_CONFIG='%s'\nexec sh -c \"$*\"\n" % (self.root / "farcfg"))
+        ssh.chmod(0o755)
+        popen = subprocess.Popen
+        with self.desk() as digest, patch.object(subprocess, "Popen", popen), patch.dict(os.environ, {"LIGHTHOUSE_DESK": "1"}), \
+                patch.object(J, "desk_road", lambda o: ("desk", [str(ssh), "-T", "--", "desk-alias", J.CHECK_CMD])):
+            began = time.monotonic()
+            self.assertIn("did not answer in 4 s", self.word(digest))
+            self.assertLess(time.monotonic() - began, 10)
+        verb, line, desk = log.read_text().splitlines()
+        self.assertEqual((verb, desk), ("judge --check-read", "desk=none"))
+        self.assertEqual(set(json.loads(line)), {"v", "challenge", "id", "issue", "github_id", "ask", "provider", "digest"})
 
 
 if __name__ == "__main__":

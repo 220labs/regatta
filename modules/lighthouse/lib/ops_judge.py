@@ -40,6 +40,9 @@ import keyword
 import math
 import os
 import re
+import secrets
+import select
+import shlex
 import signal
 import subprocess
 import sys
@@ -1040,19 +1043,25 @@ def desk_ledger(last: Optional[str] = None) -> dict:
     return {"v": 1, "last": last, "pending": None, "retiring": None, "seen": {}, "proofs": {}, "cursor": [None, {}]}
 
 
+def whole_ledger(o: Any, raw: dict) -> dict:
+    """RAW's desk ledger, o.Refused where it or the history beside it is missing or torn. Desk.validate reads its rows."""
+    d = raw.get("desk")
+    if not isinstance(d, dict) or d.keys() != desk_ledger().keys() or type(d.get("v")) is not int or d["v"] != 1:
+        raise o.Refused("desk ledger missing or torn; attended reset required")
+    if any(not isinstance(raw.get(k), t) for k, t in (("calls", list), ("bugs", dict), ("owed", dict))):
+        raise o.Refused("desk history does not read")
+    return d
+
+
 class Desk(Judge):
     """S38's module and store are injected. AUTHORITY freshly returns the current arm generation, or None for off.
-    Use exchange(), which holds judge.lock, never reads() beside this ledger. S41 supplies the authority reader."""
+    Use exchange(), which holds judge.lock, never reads() beside this ledger. `desk_authority` is that reader."""
 
     def __init__(self, o: Any, now: float, js: Any, store: Any, authority: Any) -> None:
         super().__init__(o, now)
         self.js, self.store, self.authority, self.offered = js, store, authority, False
         raw = self.loaded_state
-        self.d = raw.get("desk")
-        if not isinstance(self.d, dict) or self.d.keys() != desk_ledger().keys() or type(self.d.get("v")) is not int or self.d["v"] != 1:
-            raise o.Refused("desk ledger missing or torn; attended reset required")
-        if any(not isinstance(raw.get(k), t) for k, t in (("calls", list), ("bugs", dict), ("owed", dict))):
-            raise o.Refused("desk history does not read")
+        self.d = whole_ledger(o, raw)
         if self.log is not None and raw.get("log") != self.log and (self.d["pending"] or self.d["retiring"] or raw["owed"]):
             raise o.Refused("logbook changed with unfinished judge work")
         self.st["desk"] = self.d
@@ -1368,6 +1377,240 @@ def exchange(o: Any, js: Any, store: Any, authority: Any) -> int:
     except OSError as e:
         print("ops judge: unread: %s" % e, file=sys.stderr)
         return 3
+
+
+# ---- the live check of the desk's switch (S41; no caller until S43) ---------------------------------------------------
+#
+# A reader asks the desk itself, over ssh or here where it is the desk, before it looks at the issue (`preflight`) and again
+# at each start of a vendor (`admission`). The desk reads its own files alone, never the ref nor GitHub, and answers one line.
+
+LOOK_S = 20              # s a preflight may take
+FRAME_MAX = 1024         # bytes of one line either way
+CHECK_CMD = ('c="${REGATTA_CONFIG:-$HOME/.config/regatta}"; r="$(head -n 1 "$c/home" 2>/dev/null)"; [ -n "$r" ] || exit 3; '
+             'exec "$r/modules/lighthouse/bin/ops" judge --check-read')
+STOPS = ("off", "paused", "full", "expired", "changed")   # clean stops, exit 0; every other word but `ok` is an error, exit 3
+FAULTS = ("role", "cap", "logbook", "ledger", "arm", "unknown", "ask", "clock", "provider", "digest", "busy")
+SESSION = ("CLAUDE_CODE_SESSION_ID", "CLAUDE_UNATTENDED", "CLAUDECODE")   # bin/ops desk_refusal's
+
+
+def desk_authority(o: Any) -> Optional[str]:
+    """exchange()'s AUTHORITY, read afresh: the arming that stands here, None for off, o.Refused where this is not the desk
+    or either does not read."""
+    code, why = o.ops_host()
+    if code:
+        raise o.Refused(why or "this host is not the desk's")
+    return ops_land.arm_generation(o)
+
+
+def ask_digest(js: Any, ask: dict) -> str:
+    return hashlib.sha256(js.encode(ask)).hexdigest()
+
+
+def _line(row: dict) -> bytes:
+    return (json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
+
+
+def _frame(fd: int, end: float) -> Optional[dict]:
+    """The one line FD gives by END, or None: late, cut, too long, or not as _line writes it."""
+    got = b""
+    while b"\n" not in got:
+        left = end - time.monotonic()
+        if left <= 0 or len(got) > FRAME_MAX or not select.select([fd], [], [], left)[0]:
+            return None
+        more = os.read(fd, FRAME_MAX)
+        if not more:
+            return None
+        got += more
+    with contextlib.suppress(ValueError, RecursionError):
+        row = json.loads(got.decode("ascii"))
+        return row if isinstance(row, dict) and _line(row) == got else None
+    return None
+
+
+def _request_ok(js: Any, r: Optional[dict]) -> bool:
+    """R is one of the two requests, ids, a provider and digests alone."""
+    keys = {"v", "challenge", "id", "issue", "github_id", "ask"}
+    return r is not None and r.keys() in (keys, keys | {"provider", "digest"}) and type(r["v"]) is int and r["v"] == 1 \
+        and js._hex(r["challenge"], HEX32) and js._hex(r["id"], HEX32) and js._hex(r["ask"], HEX64) \
+        and all(type(r[k]) is int and r[k] > 0 for k in ("issue", "github_id")) \
+        and ("digest" not in r or js._hex(r["digest"], HEX64) and r["provider"] in js.PROVIDERS)
+
+
+def desk_word(o: Any, js: Any, r: dict) -> "tuple[str, Optional[str], list]":
+    """(word, pinned main, providers) for request R from the desk's own files, the switch read last. Nothing is written."""
+    at = "cap"   # named before each read, so the one that fails is said
+    try:
+        for at, key in (("cap", CAP_KEY), ("logbook", "helm/logbook-repo")):
+            if any(ops_land.link_gone(top / key) for top in (o.common.CONFIG, o.common.CONFIG / o.common.LIVE)):
+                return at, None, []
+        at = "cap"
+        with contextlib.suppress(FileNotFoundError):   # config_read takes a layer that does not read as none, so a pause as the base cap
+            (o.common.CONFIG / o.common.LIVE / CAP_KEY).read_text(encoding="utf-8-sig")
+        cap = ops_sweep.read_cap(o, CAP_KEY, CAP_DEFAULT)
+        at = "logbook"
+        words, why = o.common.config_read("helm/logbook-repo")
+        log = " ".join(words).strip() if words else ""
+        if why or words and not re.fullmatch(r"[\w.-]+/[\w.-]+", log):
+            return at, None, []
+        at = "ledger"
+        j = object.__new__(Desk)   # Desk's own checks of its rows, without the pass its __init__ sets up
+        j.o, j.js, j.st = o, js, ops_land.read_whole(o, state_file(o))
+        j.d = whole_ledger(o, j.st)
+        j.validate()
+        at = "arm"
+        generation = ops_land.arm_generation(o)
+    except (o.Refused, js.JudgeError, OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return at, None, []
+    now, p = time.time(), j.d["pending"]
+    if generation is None or not cap or not log:
+        return "paused" if generation and not cap else "off", None, []
+    if j.st.get("log") != log or p and p["binding"]["log"] != log:
+        return "logbook", None, []
+    if p is None or p["ask"]["id"] != r["id"]:
+        return "expired" if j.d["last"] == r["id"] else "unknown", None, []
+    others = list(j.st["calls"])
+    others.remove(p["call"])   # its own reservation
+    day = [who for t, who in others if t > now - DAY]
+    may = [x for x in js.PROVIDERS if x != "codex" or p["call"][1] == "codex" and day.count("codex") < CODEX_DAY]
+    for bad, word in (
+            ((p["ask"]["issue"], p["ask"]["github_id"], ask_digest(js, p["ask"])) != (r["issue"], r["github_id"], r["ask"]), "ask"),
+            (p["generation"] != generation, "changed"),
+            (p["ask"]["at"] > now + js.SKEW_S, "clock"),
+            (now + ops_land.ADMIT_S > p["deadlines"][0], "expired"),   # a start this allows comes that much later at most
+            (sum(t > now - WEEK for t, _who in others) >= cap or len(day) >= math.ceil(cap / 7), "full"),
+            ("digest" in r and r["provider"] not in may, "provider"),
+            ("digest" in r and r["digest"] != p["binding"]["digest"], "digest")):
+        if bad:
+            return word, None, []
+    return "ok", p["binding"]["main_sha"], may
+
+
+def check_read(o: Any, js: Any, rfd: int, wfd: int) -> int:
+    """The desk's end: one request read from RFD, its answer written to WFD, the exit code. A start is allowed under the switch's
+    lock, kept until the reader starts or gives it up, ADMIT_S from the request at most: `ops arm --off` returns with none to come."""
+    end = time.monotonic() + ops_land.ADMIT_S
+    r = _frame(rfd, end)
+    if any(os.environ.get(k) for k in SESSION) or r is None or not _request_ok(js, r):
+        print("ops judge: refused: no reader's request", file=sys.stderr)
+        return 3
+    start, away = "digest" in r, o.ops_host()[0]   # its git reads may be slow, so never under the lock
+    with ops_land.arm_lock(o, end - time.monotonic()) if start else contextlib.nullcontext(True) as held:
+        word, sha, may = ("role", None, []) if away else desk_word(o, js, r) if held else ("busy", None, [])
+        try:
+            os.write(wfd, _line({"v": 1, "challenge": r["challenge"], "at": int(time.time()), "desk": o.common.host_name(),
+                                 "word": word, "main_sha": sha, "providers": may}))
+        except OSError:
+            return 3   # no word of it left, so nothing was allowed
+        if start and word == "ok" and _frame(rfd, end) != {"challenge": r["challenge"]}:
+            select.select([], [], [], max(0.0, end - time.monotonic()))   # a cut channel does not say it will not start
+    return 0 if word in ("ok",) + STOPS else 3
+
+
+def desk_road(o: Any) -> "tuple[str, list]":
+    """(the desk's host, the command that asks it): here with no ssh, else by the alias orca-host's reach() gives."""
+    home, _by, why = o.common.role_home("desk", "lighthouse/ops-host")
+    if not home:
+        raise o.Refused("no desk to ask: %s" % why)
+    if home == o.common.host_name():
+        return home, [sys.executable, str(Path(__file__).resolve().parent.parent / "bin/ops"), "judge", "--check-read"]
+    tool = o.common.tool("orca-host")
+    if not tool:
+        raise o.Refused("no road to the desk: wharf-runs' orca-host is not installed")
+    oh = o.common.load_source("orca_host", str(tool))
+    try:
+        alias, key = oh.reach(home)
+    except oh.OrcaError as e:
+        raise o.Refused("no road to the desk: %s" % e)
+    if not alias:
+        raise o.Refused("no ssh alias for the desk in %s" % key)
+    return home, shlex.split(os.environ.get("REGATTA_SSH") or "ssh") + [
+        "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=%d" % ops_land.ADMIT_S,
+        "-o", "ForwardAgent=no", "--", alias, CHECK_CMD]
+
+
+class Look:
+    """The desk's answer to one request: `ok`, or one of STOPS. An `admission`'s allows one start, by `launch`."""
+
+    def __init__(self, o: Any, p: Any, r: dict, began: "tuple[float, float]") -> None:
+        self.o, self.p, self.began, self.challenge, self.used, self.told = o, p, began, r["challenge"], *["digest" not in r] * 2
+        self.word, self.main_sha, self.providers, self.offset = "", None, [], 0   # offset: the desk's clock less this one's
+
+    def in_time(self, most: float) -> bool:
+        """By both clocks: one of them stands still while a Mac sleeps."""
+        return time.monotonic() - self.began[0] < most and 0 <= time.time() - self.began[1] < most
+
+    def launch(self) -> None:
+        """Called right before the runner starts, once: o.Refused means it must not. The desk lets its switch go on this word."""
+        used, self.used = self.used, True
+        if used or self.word != "ok":
+            raise self.o.Refused("the desk allowed no start, or its one start is used")
+        if not self.in_time(ops_land.ADMIT_S) or select.select([self.p.stdout], [], [], 0)[0]:   # readable: closed, or a word too many
+            raise self.o.Refused("the desk's word is too old, or its channel broke")
+        self.let_go()
+        if not self.told:
+            raise self.o.Refused("the desk's channel broke")
+
+    def let_go(self) -> None:
+        """Tell the desk its switch may move: the start is made now, or never will be."""
+        with contextlib.suppress(OSError, ValueError):
+            if not self.told:
+                os.write(self.p.stdin.fileno(), _line({"challenge": self.challenge}))
+                self.told = True
+
+
+@contextlib.contextmanager
+def admission(o: Any, js: Any, ask: dict, provider: Optional[str] = None, digest: Optional[str] = None) -> Iterator[Look]:
+    """Ask the desk whether ASK may still be read and, with PROVIDER and the question's DIGEST, whether that vendor may start
+    now. o.Refused for every error (exit 3); `off` and its like are the Look's word."""
+    if any(os.environ.get(k) for k in SESSION):
+        raise o.Refused("a Claude Code session asks the desk for no read")
+    home, argv = desk_road(o)
+    r = {"v": 1, "challenge": secrets.token_hex(16), "id": ask["id"], "issue": ask["issue"], "github_id": ask["github_id"], "ask": ask_digest(js, ask)}
+    r.update({"provider": provider, "digest": digest} if provider else {})
+    most, began = ops_land.ADMIT_S if "digest" in r else LOOK_S, (time.monotonic(), time.time())
+    try:
+        p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0, env=o.child_env())
+    except OSError as e:
+        raise o.Refused("the desk could not be asked (%s)" % type(e).__name__)
+    look = Look(o, p, r, began)
+    try:
+        try:
+            os.write(p.stdin.fileno(), _line(r))
+            a = _frame(p.stdout.fileno(), began[0] + most)
+        except OSError:
+            a = None
+        if a is None or not look.in_time(most):
+            raise o.Refused("the desk did not answer in %d s" % most)
+        may = a.get("providers")
+        if a.keys() != {"v", "challenge", "at", "desk", "word", "main_sha", "providers"} or type(a["v"]) is not int or a["v"] != 1 \
+                or a["challenge"] != r["challenge"] or type(a["at"]) is not int or a["word"] not in ("ok",) + STOPS + FAULTS \
+                or not isinstance(may, list) or (a["word"] == "ok") != js._hex(a["main_sha"], HEX40) or (a["word"] == "ok") != bool(may) \
+                or any(x not in js.PROVIDERS for x in may) or "digest" in r and may and provider not in may:
+            raise o.Refused("the desk's answer does not read")
+        if a["desk"] != home:
+            raise o.Refused("another host answered for the desk")
+        look.offset = a["at"] - int(time.time())
+        if abs(look.offset) > js.SKEW_S:
+            raise o.Refused("the desk's clock and this one are %d s apart" % abs(look.offset))
+        if a["word"] in FAULTS:
+            raise o.Refused("the desk refused: %s" % a["word"])
+        look.word, look.main_sha, look.providers = a["word"], a["main_sha"], may
+        yield look
+    finally:
+        look.used = True   # no start once this returns
+        look.let_go()
+        p.stdin.close()
+        try:
+            p.wait(timeout=1)   # ssh sends that word before it ends
+        except subprocess.TimeoutExpired:
+            p.kill()
+        p.stdout.close()
+
+
+def preflight(o: Any, js: Any, ask: dict) -> Look:
+    """The check before anything of the issue is read: the main to pin and the vendors that may start."""
+    with admission(o, js, ask) as look:
+        return look
 
 
 # ---- the vendor's turn, on council's own arms ------------------------------------------------------------------------

@@ -67,6 +67,8 @@ with none is held, never failed, as nothing writes that line yet (docs/todo-park
 import contextlib
 import csv
 import datetime
+import fcntl
+import hashlib
 import json
 import os
 import re
@@ -1681,10 +1683,68 @@ def cmd_arm(o, a):
                   "their fixes, sends bugs whose file changed to a vendor to read, and closes one whose code is gone", "off: the desk labels, comments and closes nothing")
 
 
-def switch(o: Any, a: Any, verb: str, p: Any, armed_now: Any, on: str, said_on: str, said_off: str) -> int:
+ADMIT_S = 5              # s from a request to start a vendor's read to the start it allows: the most one holds the switch
+
+
+def link_gone(p: Path) -> bool:
+    """P, a config key's file, or a folder it is in, is a link whose target moved: unreadable, where a read says absent."""
+    return any(x.is_symlink() and not x.exists() for x in (p, p.parent, p.parent.parent))
+
+
+def arm_generation(o: Any) -> Optional[str]:
+    """The id of the arming that stands, or None where the desk is off: no file, or one that says so. o.Refused where the
+    file does not say which. An armed file from before the ids is named by its bytes, until the next `ops arm`."""
+    p = arm_file(o)
+    try:
+        raw = p.read_bytes()
+        d = json.loads(raw.decode("utf-8"))
+    except FileNotFoundError:
+        if link_gone(p):
+            raise o.Refused("the desk's switch is behind a link whose target moved")
+        return None
+    except (OSError, ValueError, RecursionError) as e:
+        raise o.Refused("the desk's switch does not read (%s)" % type(e).__name__)
+    if not isinstance(d, dict) or type(d.get("armed")) is not bool:
+        raise o.Refused("the desk's switch says neither armed nor off")
+    if not d["armed"]:
+        return None
+    if "generation" not in d:
+        return "file-" + hashlib.sha256(raw).hexdigest()
+    if not (isinstance(d["generation"], str) and re.fullmatch(r"[0-9a-f]{32}", d["generation"])):
+        raise o.Refused("the desk's switch names no arming")
+    return str(d["generation"])
+
+
+@contextlib.contextmanager
+def arm_lock(o: Any, wait: float) -> Iterator[bool]:
+    """The switch's own lock, waited for WAIT s: False where it was not had. A vendor's start is allowed and an arming written under
+    it, and `--off` waits for it after its write, so no start is to come once `--off` returned. It is never held over a vendor's turn or a ref."""
+    try:
+        o.common.LOG_DIR.mkdir(parents=True, exist_ok=True)
+        lock = open(o.common.LOG_DIR / "ops-arm.lock", "a", encoding="utf-8")
+    except OSError:
+        yield False
+        return
+    with lock:
+        end, held = time.monotonic() + wait, False
+        while not held:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held = True
+            except OSError:
+                if time.monotonic() >= end:
+                    break
+                time.sleep(0.05)
+        yield held
+
+
+def switch(o: Any, a: Any, verb: str, p: Any, armed_now: Any, on: str, said_on: str, said_off: str,
+           *, generation: Optional[str] = None, lock: Any = None) -> int:
     """VERB's switch, file P, on the ops host: ON is the flag that arms. The file is that host's own, so on another host
     each refuses and names where to run it (exit 2); a host rule that does not read leaves `--off` writing here. Arming
-    what is armed changes nothing: the bound's clocks start at `at`."""
+    what is armed changes nothing: the bound's clocks start at `at`. GENERATION, a new id for this arming, and LOCK (arm_lock)
+    are the judge exchange's (S41), for `ops arm` alone. A lock not had refuses an arming. `--off` writes first, so
+    no later start is allowed, then waits out one allowed before and writes again over an arming it met."""
     code, why = o.ops_host()
     if code == 3:
         print("%s: refused: %s; the switch is that host's own file, so run `%s%s` there" % (
@@ -1699,13 +1759,25 @@ def switch(o: Any, a: Any, verb: str, p: Any, armed_now: Any, on: str, said_on: 
         if why:
             print("%s: refused: %s" % (verb, why), file=sys.stderr)
             return 2
-        if ok:
-            print("%s: armed already (%s)" % (verb, p))
-            return 0
-    os.makedirs(p.parent, exist_ok=True)
-    tmp = p.with_name(p.name + ".%d.tmp" % os.getpid())
-    tmp.write_text(json.dumps({"armed": not a.off, "at": o.iso(time.time()), "by": verb + (" --off" if a.off else on)},
-                              sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(tmp, p)
+    row = {"armed": not a.off, "at": o.iso(time.time()), "by": verb + (" --off" if a.off else on)}
+    if generation and not a.off:
+        row["generation"] = generation
+
+    def put() -> None:
+        os.makedirs(p.parent, exist_ok=True)
+        tmp = p.with_name(p.name + ".%d.tmp" % os.getpid())
+        tmp.write_text(json.dumps(row, sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(tmp, p)
+    if a.off and lock is not None:
+        put()
+    with lock if lock is not None else contextlib.nullcontext(True) as held:
+        if not a.off:
+            if not held:
+                print("%s: refused: the switch is busy; run it again" % verb, file=sys.stderr)
+                return 2
+            if armed_now()[0]:
+                print("%s: armed already (%s)" % (verb, p))
+                return 0
+        put()
     print("%s: %s (%s)" % (verb, said_off if a.off else said_on, p))
     return 0
