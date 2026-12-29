@@ -585,6 +585,20 @@ class CloneDriversTests(unittest.TestCase):
         self.assertEqual(ok_n, 0)
         self.assertGreaterEqual(fail_n, 1)
 
+    def test_a_gone_gitdir_reads_the_same_in_every_git_wording(self):
+        repo = _init_repo(self.T / "worded" / "repo")
+        real, stand_in = shutil.which("git"), self.T / "worded" / "bin" / "git"
+        stand_in.parent.mkdir()
+        for words in ("not a git repository: /x/.git/worktrees/wt",   # before git 2.56
+                      "gitfile does not point to a valid repository: /x/wt/.git",   # 2.56
+                      "invalid gitfile format: /x/wt/.git"):
+            stand_in.write_text('#!/bin/sh\ncase "$2 $3" in "%s rev-parse") echo "fatal: %s" >&2; exit 128;; esac\n'
+                                'exec "%s" "$@"\n' % (repo, words, real), encoding="utf-8")
+            stand_in.chmod(0o755)
+            with self.subTest(words=words), patch.dict(
+                    os.environ, {"PATH": f"{stand_in.parent}{os.pathsep}{os.environ['PATH']}"}):
+                self.assertEqual(self.cd.check_clone(repo), "merge drivers UNREAD (not a git repository)")
+
     def test_timed_out_install_leaves_no_config_lock(self):
         root, proj, reg_path = self._fresh_case("term-first")
         clone = _init_repo(proj / "one")

@@ -3042,6 +3042,7 @@ import core_path
 core_path.add()
 import common, run_gh
 import checkpoint as cp
+common.GH_GATE_FIRST = False   # the words road is judged here, though a dispatched run's PATH has the gate first
 fails, n = [], 0
 W = os.path.join(T, "ghw")
 os.makedirs(W, exist_ok=True)
@@ -3418,6 +3419,22 @@ expect("gh pr view 12", "gh (the scope registry does not read)", "a torn registr
 expect("gh pr merge 12", "gh (no read verb on the list)", "a torn registry, a write: ", reg=TORN)
 expect("gh pr view 12", "gh (the read could not be judged: RuntimeError)", "a workdir that does not exist: ",
        root=os.path.join(W, "gone"))
+# a `.git` file whose folder is gone is no checkout, so it has no remotes: git before 2.56 and 2.56 word it differently;
+# any other error, and the new words not at its start, stay a refusal
+WORDED = os.path.join(W, "worded")
+os.makedirs(WORDED)
+real, path = shutil.which("git"), os.environ["PATH"]
+UNJUDGED = "gh (the read could not be judged: RuntimeError)"
+for words, want in (("not a git repository: /x/.git/worktrees/wt", "pass"),
+                    ("gitfile does not point to a valid repository: /x/wt/.git", "pass"),
+                    ("invalid gitfile format: /x/wt/.git", UNJUDGED),
+                    ("cannot read '/x/gitfile does not point to a valid repository: '", UNJUDGED)):
+    with open(os.path.join(WORDED, "git"), "w") as f:
+        f.write('#!/bin/sh\ncase "$3" in remote|config) echo "fatal: %s" >&2; exit 128;; esac\nexec "%s" "$@"\n' % (words, real))
+    os.chmod(os.path.join(WORDED, "git"), 0o755)
+    os.environ["PATH"] = WORDED + os.pathsep + path
+    expect("gh pr view 12", want, "git says %r: " % words)
+os.environ["PATH"] = path
 BAD = repo("repo-bad-bytes", "https://github.com/acme/open-kb.git")
 subprocess.run([b"git", b"-C", BAD.encode(), b"config", b"remote.z.url", b"https://x/\xff"], check=True, timeout=60)
 expect("gh pr view 12", "gh (the read could not be judged: UnicodeDecodeError)", "a remote of no UTF-8 (probe 17): ", root=BAD)

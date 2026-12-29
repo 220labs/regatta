@@ -1512,6 +1512,31 @@ for side in a b; do
     && ok "node, git refuses a matched plain folder: no named report for $side" || bad "node, git refuses a matched plain folder: report written for $side" "$outgf"
   rm_own "$T/worktree-box/projects/anchor-$side/reports"
 done
+# A .git file whose folder is gone names no worktrees, in the words of git before 2.56 and in 2.56's; any other error,
+# and the new words not at its start, leave the census unread.
+cat > "$T/worded.py" <<'PYW'
+import importlib.machinery, importlib.util, os, sys
+ld = importlib.machinery.SourceFileLoader("crew_report", os.environ["CR_TOOL"])
+spec = importlib.util.spec_from_loader("crew_report", ld); cr = importlib.util.module_from_spec(spec); ld.exec_module(cr)
+top = sys.argv[1]
+for read in (cr.bounded_worktrees, cr.suspect_trees):
+    try:
+        print("alone" if [str(t) for t in read(top)] == [top] else "more")
+    except OSError as ex:
+        print(ex)
+PYW
+worded() {   # what each reader makes of a git that answers `worktree list` with "fatal: $1"
+  printf '#!/bin/sh\necho "fatal: %s" >&2\nexit 128\n' "$1" > "$T/gitfail-bin/git"
+  CR_TOOL="$D/bin/crew-report" PATH="$T/gitfail-bin:$PATH" python3 "$T/worded.py" "$T/gitfail-bin" 2>&1 | tr '\n' ','
+}
+for said in "not a git repository: /x/.git/worktrees/wt" "gitfile does not point to a valid repository: /x/wt/.git"; do
+  got=$(worded "$said")
+  [ "$got" = "alone,alone," ] && ok "worktrees: no repository there, said as '${said%%:*}'" || bad "worktrees: '${said%%:*}'" "$got"
+done
+for said in "invalid gitfile format: /x/wt/.git" "cannot read '/x/gitfile does not point to a valid repository: '"; do
+  got=$(worded "$said")
+  [ "$got" = "worktree list unread,worktree list unread," ] && ok "worktrees: unread on '${said%%:*}'" || bad "worktrees: unread on '${said%%:*}'" "$got"
+done
 # Membership edges (landing review 3): a glob taking the projects folder itself (`*.*` matches its
 # relpath "."), an empty or "." entry, and a registered plain folder under a HOME that is a repo
 # (the core's unbounded discovery hands HOME to the scope) must not make an open project the scope's.

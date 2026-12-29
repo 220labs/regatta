@@ -433,8 +433,10 @@ def gh_remotes():
             r = _gh_git(args, os.path.abspath(ROOT))
             # `config --get-regexp` exits 1 with nothing to say when no key matches; outside a checkout gh reads no
             # remote either
+            # (a `.git` file naming a folder that is gone is no checkout either; git 2.56 says that one in words of its own)
             if r.returncode and not (args[0] == "config" and r.returncode == 1 and not r.stderr) \
-                    and b"not a git repository" not in r.stderr:
+                    and b"not a git repository" not in r.stderr \
+                    and not r.stderr.startswith(b"fatal: gitfile does not point to a valid repository: "):
                 raise RuntimeError("git %s exited %d" % (args[0], r.returncode))
             out.append(r.stdout.decode("utf-8"))
         _GH["remotes"] = "\n".join(out)

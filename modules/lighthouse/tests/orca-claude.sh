@@ -139,9 +139,26 @@ git -C "$WT" checkout -q --detach
 check "$(A pin "$WT"; cat "$T/aout")" "0
 $(cd "$WT" && pwd -P): acct-main" "…and with its HEAD detached (mid-rebase)"
 git -C "$WT" checkout -q claude/wt
-# a git that cannot answer (dubious ownership here) keeps the pin: only "not a git repository" reads as no repo
+# a git that cannot answer (dubious ownership here) keeps the pin: only git's words for no repository read as no repo
 check "$(GIT_TEST_ASSUME_DIFFERENT_OWNER=1 A pin "$WT"; cat "$T/aout")" "0
 $(cd "$WT" && pwd -P): acct-main" "a git that refuses the worktree (dubious ownership) keeps its pin"
+# a `.git` file whose folder is gone is no repo, in the words of git before 2.56 and in 2.56's; another error keeps the pin
+mkdir -p "$T/worded"
+worded() {   # what `account pin` says of the worktree under a git that answers its admin dir with "fatal: $1"
+  printf '#!/bin/sh\ncase "$*" in *--absolute-git-dir*) echo "fatal: %s" >&2; exit 128;; esac\nexec "%s" "$@"\n' \
+    "$1" "$(command -v git)" > "$T/worded/git"
+  chmod +x "$T/worded/git"
+  PATH="$T/worded:$PATH" A pin "$WT"; cat "$T/aout"
+}
+at="$(cd "$WT" && pwd -P)"
+check "$(worded "not a git repository: /x/.git/worktrees/wt")" "0
+$at: no pin" "a .git file whose folder is gone, as git before 2.56 says it: no repo, so no pin"
+check "$(worded "gitfile does not point to a valid repository: /x/wt/.git")" "0
+$at: no pin" "…and as git 2.56 says it"
+check "$(worded "invalid gitfile format: /x/wt/.git")" "0
+$at: acct-main" "…while a .git file that does not read keeps the pin"
+check "$(worded "cannot read '/x/gitfile does not point to a valid repository: '")" "0
+$at: acct-main" "…and so do 2.56's words anywhere but at the start of the error"
 W2="$U/projects/again"; git init -q "$W2"
 A pin "$W2" acct-spare > /dev/null
 rm_own "$W2"; git init -q "$W2"

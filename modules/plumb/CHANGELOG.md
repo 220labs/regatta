@@ -94,6 +94,9 @@
   topic. Each landing is sized by the finish that landed it, else a review that ended on that commit, else its proved files. What no
   link ties, or two do, stays apart as missing coverage with its spend, so every start, landing and dollar is counted once.
   `trim report` says both counts in one line and judges nothing (`tests/trim_families.py`, `tests/trim_family_store.py`).
+- git-256-wording (2026-12-29): `crew-report` reads git 2.56's words for a `.git` file whose folder is gone ("gitfile does not
+  point to a valid repository") as it reads the older ones: that folder has no worktrees. With that git the week's census failed
+  as unread. Any other git error still fails it.
 - `trim collect` keeps the work families' facts (work-sizing S13, `lib/families.py`): `family`, `family-fact` and `family-seal` rows in
   the same weekly files hold every start, review, finish, pull request and day of usage it read, merged by set union, so a run
   record that expires or an id that comes later loses and doubles nothing. `read_ledger(facts=True)` and `families.ledger` hand them

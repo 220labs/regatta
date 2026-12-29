@@ -115,6 +115,9 @@
   `commit == HEAD`, merges `[third-reader]` candidates into `items` and `readers` (zero-finding valid turns still set
   `ran: True`), and records `off-format`/`stale`/`unreadable` (`ran: False`) on faults while preserving the two Claude
   readers' merge (`tests/test_review_gate.sh`).
+- git-256-wording (2026-12-29): the checkpoint hook reads git 2.56's words for a `.git` file whose folder is gone as it reads the
+  older ones, so a vendor run's plain `gh` read passes there under a confidential fence, as with an older git. Any other git
+  error is still refused. The merge drivers' check never read git's wording; a case now holds that.
 - mirror-push-split S3 (2026-12-26): the new `lib/mirror_send.py` moves `tend`'s `_text_fence` into the shared library
   (`text_fence`, returning `places` too), compiles Candidate 3's folded path and longest-slug fence (`build_fence`, no
   regex globs), and adds the single-read `judge()` (`O_NOFOLLOW`, trailing partial lines skipped, only non-empty-`cwd`

@@ -1469,7 +1469,7 @@ def bounded_worktrees(top):
     """[top] and the checkout's `git worktree list`, as the core reads it, but never from a repo at or
     above the projects folder or HOME: a matched folder with no `.git` of its own would otherwise hand
     an enclosing open repo (a dotfiles repo at HOME) to the scope as its root. A checkout git cannot
-    list (a timeout, a refused repo: anything but "not a git repository") raises: its worktrees unread
+    list (a timeout, a refused repo: anything but git's word for no repository) raises: its worktrees unread
     would read a project holding one as another scope's alone. A registered checkout not on this host (no
     folder there) is [top] alone: git answers it "cannot change to", and no worktree of it could be read
     here anyway, so one scope's repo checked out elsewhere never fails every scope's census (the landing
@@ -1483,11 +1483,17 @@ def bounded_worktrees(top):
     rc, out, err = worktree_list(top)
     if rc == 0:
         return [top] + out
-    if b"not a git repository" not in err:
+    if not no_repository(err):
         # with or without a .git of its own: under the ceilings a plain folder answers "not a git
         # repository", so any other refusal (dubious ownership) is a checkout left unread (landing review 3)
         raise OSError("worktree list unread")
     return [top]
+
+
+def no_repository(err):
+    """Whether git's stderr ERR says there is no repository: a folder in none, or a `.git` file naming a folder that is
+    gone, which git 2.56 says in words of its own, read only at the start of its error."""
+    return b"not a git repository" in err or err.startswith(b"fatal: gitfile does not point to a valid repository: ")
 
 
 def worktree_list(top):
@@ -1524,7 +1530,7 @@ def suspect_trees(target):
     rc, out, err = worktree_list(target)
     if rc == 0:
         return [target] + [str(t) for t in out]
-    if b"not a git repository" in err or (b"cannot change to" in err and any(m in err for m in NO_FOLDER)):
+    if no_repository(err) or (b"cannot change to" in err and any(m in err for m in NO_FOLDER)):
         return [target]
     raise OSError("worktree list unread")
 

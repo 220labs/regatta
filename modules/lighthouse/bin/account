@@ -9382,7 +9382,10 @@ def git_admin(path):
         return pin_key(r.stdout.strip())
     # "" only where git says no repo: any other failure (dubious ownership, a torn admin dir) is a git that cannot
     # answer, which keeps the pin (pin_of; the build review of the orca-claude fix round, 2026-11-24)
-    return "" if "not a git repository" in (r.stderr or "") else None
+    # A `.git` file naming a folder that is gone is no repo either; git 2.56 says that one in words of its own
+    err = r.stderr or ""
+    return "" if ("not a git repository" in err
+                  or err.startswith("fatal: gitfile does not point to a valid repository: ")) else None
 
 
 def worktree_id(path, make=False):

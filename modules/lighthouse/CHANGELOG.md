@@ -115,6 +115,8 @@
   set by hand, writes none where the owner took one off or the run cap is 0, and names a line keyed to a name no row
   carries. A run cap set by hand and held outside the old range stays held while it is outside the new one too; inside
   it, the seed and its dry run say reef moves it from then on.
+- git-256-wording (2026-12-29): `account pin` reads git 2.56's words for a `.git` file whose folder is gone as it reads the older
+  ones: no repo there, so a pin written for the worktree that was there no longer holds. Any other git error keeps the pin.
 - The primary fast-forward pass no longer counts an untracked session worktree folder as uncommitted work, in repos
   on the workflow or off it, with wharf or without. No ignore rule is written, so git still refuses a fast-forward that
   would overwrite session work; other untracked files and tracked changes still block the pass.

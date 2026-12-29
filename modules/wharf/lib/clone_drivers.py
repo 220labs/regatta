@@ -781,6 +781,7 @@ def check_clone(
     if r.returncode == 1:
         if any("is not executable" in ln for ln in lines):
             return "merge drivers UNEXECUTABLE (chmod +x list-merge)"
+        # list-merge's own line, said for any git that names no common dir: git's wording never reaches here
         if any("not a git repository" in ln.lower() for ln in lines):
             return "merge drivers UNREAD (not a git repository)"
         if lines and all((" is unset; want " in ln or " info/attributes misses " in ln) for ln in lines):
