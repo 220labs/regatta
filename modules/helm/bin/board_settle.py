@@ -30,7 +30,7 @@ PLACE = re.compile(r"\s*(?:(?:d[\s_.#-]*)?0*(\d{1,12})|(note-[0-9a-f]{12}))\s*",
 WORDS = ("text", "feedback", "val")   # an input's own words: a number in them counts, a page's name does not
 # what else an envelope holds, by the board, keel's page and the logs: none of it names a question
 INERT = frozenset(("v", "id", "kind", "hash", "keys", "took_ms", "corrections", "at", "asked", "until", "start", "run", "session",
-                   "road", "signed", "token", "drained_at", "received_at", "viewer", "capture_proof"))
+                   "road", "signed", "token", "drained_at", "kept_at", "kept_from", "received_at", "viewer", "capture_proof"))
 PAGE = re.compile(r"[\w./-]+\.md", re.A)   # a page's path as it is plainly written: one that is not may hide a question
 EVENT = frozenset(("seq", "at", "age_ms", "name", "from", "data"))   # an event of the room, kept whole where its name did not read
 EVERY = ["", None]   # the question that asks of every idea

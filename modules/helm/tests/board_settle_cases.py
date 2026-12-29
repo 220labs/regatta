@@ -290,6 +290,14 @@ def cases(course, writer):
             for k in [k for k in named if lacks[k]]:
                 self.closed(k)
 
+        def test_a_kept_line_names_its_question_as_its_drained_copy_does(self):
+            press = self.act(self.d)
+            kept = dict(press, road="board (web)", kept_at=1800000000, kept_from="Sam")   # act_drain's marks on a waiting answer
+            drained = dict(press, road="board (web)", drained_at=1800000000)
+            for line in (kept, drained):
+                with self.subTest(line=line):
+                    self.assertEqual(settle._named(json.dumps(line)), [["", self.d]])
+
         def test_a_cut_line_is_read_where_it_stands_and_else_asks_for_every_idea(self):
             two = self.two()
             pad = "p" * board_input.RAW_CAP
