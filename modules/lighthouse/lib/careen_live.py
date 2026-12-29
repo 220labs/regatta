@@ -1,5 +1,5 @@
 """careen_live — what lighthouse's `bin/careen` reads live, and the two files it keeps (docs/node-autoscale-2026-12-26.md).
-Every call here reads: the fleet through dispatch's own verbs, each node's group through gcloud, the node over one ssh. The
+Every call `read` makes only reads (careen_hands sends its writes through `run`, `gcloud` and `ssh_try`): the fleet through dispatch's own verbs, each node's group through gcloud, the node over one ssh. The
 shapes are lib/careen.py's. A reading that did not answer is None beside its reason, never a guess. Python 3.9, stdlib only.
 
   careen-ledger.jsonl   the roll's rows, which the rule folds. `write_row` is its one writer; no dry tick writes it
@@ -10,6 +10,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -28,8 +29,8 @@ CLOUD_S = 45
 SSH_S = 60      # s: the node's own two reads below stop at 20 each
 LOG_MAX = 16 * 1024 * 1024   # bytes, some three weeks of ticks: past it the older half goes
 
-# One read of a node from its home folder (ssh_try goes there), as `<word> <value>` lines. No single quote may stand in it
-# (ssh_try wraps it in a pair). Where /proc hides other users' processes the count of CLIs would read a full node empty, so a
+# One read of a node from its home folder (ssh_try goes there), as `<word> <value>` lines. Where /proc hides other users'
+# processes the count of CLIs would read a full node empty, so a
 # `ps` that cannot name pid 1 is no answer.
 # A CLI counts by its process's name, or by its command: run through node it is named `node`, started by its versioned path
 # `2.1.358` (wharf-runs' run_leftovers.py holds the names and folders; the `rg` and `bwrap` Codex ships are no session).
@@ -62,16 +63,16 @@ def end_group(p):
         os.killpg(p.pid, signal.SIGKILL)
 
 
-def ask_json(argv, timeout):
-    """(what ARGV printed, parsed, None) or (None, why). Past TIMEOUT its whole process group goes: a git or an ssh left
-    behind would hold the pipe, and this read with it."""
+def run(argv, timeout):
+    """(exit, stdout, stderr), or (None, "", why). Bound the whole process group, a hung ssh's children included.
+    A write with no answer has an unknown outcome: its caller reads ground truth before trying again."""
     if STOP.is_set():
-        return None, "called off"
+        return None, "", "called off"
     try:
         p = subprocess.Popen([str(x) for x in argv], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              text=True, errors="replace", start_new_session=True)
     except OSError as e:
-        return None, str(e)
+        return None, "", str(e)
     LIVE.add(p)
     if STOP.is_set():
         end_group(p)
@@ -81,14 +82,29 @@ def ask_json(argv, timeout):
         end_group(p)
         with contextlib.suppress(subprocess.TimeoutExpired):
             p.communicate(timeout=5)
-        return None, "no answer in %d s" % timeout
+        return None, "", "no answer in %d s" % timeout
+    except BaseException:   # cq: broad-except interrupts must end this call's descendants before releasing the tick's lock
+        end_group(p)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            p.communicate(timeout=5)
+        raise
     finally:
         LIVE.discard(p)
-    if p.returncode != 0:   # gcloud's crash says its ERROR first and ends on advice
+    return p.returncode, out, err
+
+
+def ask_json(argv, timeout):
+    """(JSON, None) or (None, why). A provider's partial list is no reading, even beside exit 0."""
+    rc, out, err = run(argv, timeout)
+    if rc is None:
+        return None, err
+    if "Some requests did not succeed" in err:
+        return None, "a partial list: " + err.strip()[:200]
+    if rc != 0:   # gcloud's crash says its ERROR first and ends on advice
         lines = (err.strip() or out.strip()).splitlines() or ["no output"]
         why = ([x for x in lines if x.startswith("ERROR:")] or lines)[-1]
         why += " " + lines[-1].strip() if why.endswith(":") and lines[-1] != why else ""
-        return None, "exit %d: %s" % (p.returncode, why[:200])
+        return None, "exit %d: %s" % (rc, why[:200])
     try:
         return json.loads(out), None
     except (ValueError, RecursionError):
@@ -132,14 +148,14 @@ def fleet(common, cfg):
 # ---- One node ----
 
 def gcloud(cfg, node, *words):
-    """(JSON, None) or (None, why) of one gcloud read in NODE's own project and zone."""
+    """(JSON, None) or (None, why) of one gcloud call in NODE's own project and zone: a read, or one of careen_hands' three writes."""
     exe = shutil.which("gcloud")
     if not exe:
         return None, "gcloud is not installed here"
     cmd = [exe, "compute"] + list(words) + ["--project=" + node["project"], "--zone=" + node["zone"], "--format=json", "--quiet"]
     cmd += ["--%s=%s" % (flag, cfg["gcloud_" + flag]) for flag in ("configuration", "account") if cfg["gcloud_" + flag]]
     got, why = ask_json(cmd, CLOUD_S)
-    if why and "database is locked" in why:   # two gcloud calls at once share one credentials file
+    if why and "database is locked" in why:   # two gcloud calls at once share one credentials file, opened before the request goes: a write is safe to ask again too
         got, why = ask_json(cmd, CLOUD_S)
     return got, why
 
@@ -154,7 +170,11 @@ def group(cfg, node):
     state = head.get("status") if isinstance(head, dict) else None
     stable = state.get("isStable") if isinstance(state, dict) else None
     one = held[0] if isinstance(held, list) and len(held) == 1 and isinstance(held[0], dict) else {}
-    if str(one.get("instance")).rsplit("/", 1)[-1] != node["instance"]:
+    # The group's running target drops to zero on a managed stop; the kept singleton then counts as stopped.
+    sizes = [head.get("targetSize"), head.get("targetStoppedSize", 0), head.get("targetSuspendedSize", 0)] \
+        if isinstance(head, dict) else [None]
+    if str(one.get("instance")).rsplit("/", 1)[-1] != node["instance"] \
+            or not all(rule.whole(n) and n >= 0 for n in sizes) or sum(sizes) != 1:
         return None, "its group does not hold %s alone" % node["instance"]
     if not isinstance(stable, bool) or one.get("targetStatus") not in ("RUNNING", "STOPPED"):
         return None, "its group does not say whether it is stable, or what it was asked for"
@@ -177,11 +197,29 @@ def probe(node):
     for _ in range(2):
         if STOP.is_set():
             return None, "called off"
-        word, lines = burst_nodes.ssh_try(node["ssh"], PROBE, direct=True, timeout=SSH_S)
+        word, lines = ssh_try(node, PROBE, timeout=SSH_S)
         got = read_probe(node, lines) if word == "ok" else None
         if got:
             return got, None
+    if word == "other":
+        return None, "another machine answered"
     return None, "ssh did not answer" if word != "ok" else "ssh answered with no reading of this node"
+
+
+def ssh_try(node, script, timeout=SSH_S):
+    """Burst's direct ssh protocol, with the same process-group bound as cloud and queue calls. Quote the whole script
+    for the far shell; verify the node before executing it (word "other" where another machine answered), and require the sentinel after a
+    successful exit. Unlike burst's, it sets no XDG_RUNTIME_DIR."""
+    inner = "cd; " + burst_nodes.GUARD.replace("@VM@", shlex.quote(node["instance"])) + script
+    remote = "sh -c %s && echo %s" % (shlex.quote(inner), burst_nodes.SENTINEL)
+    rc, out, _ = run(["ssh", "-o", "ConnectTimeout=15", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+                      node["ssh"], remote], timeout)
+    lines = out.splitlines()
+    if rc == 0 and lines and lines[-1] == burst_nodes.SENTINEL:
+        return "ok", lines[:-1]
+    if rc == 3 and lines and lines[-1].startswith("host "):
+        return "other", []
+    return "timeout" if rc is None else "fail", []
 
 
 def one_node(cfg, node):
@@ -215,8 +253,8 @@ def read(common, cfg):
 
 # ---- What is kept ----
 
-def write_row(path, row):
-    """Append ROW whole, or raise. A last line an earlier write tore is cut first (a row cut so was never acted on, or its
+def heal(path):
+    """Mend the last line, or raise. A last line an earlier write tore is cut first (a row cut so was never acted on, or its
     move is planned again: lib/careen.py's order of writes); one that cannot be mended refuses the row, for glued to it
     neither would read, and an unread row stops every plan."""
     with contextlib.redirect_stderr(io.StringIO()):   # burst's healer speaks of burst's own state
@@ -227,6 +265,11 @@ def write_row(path, row):
                 fh.seek(-1, os.SEEK_END)
                 if fh.read(1) != b"\n":
                     raise OSError("%s: its last line is torn and was not mended" % path)
+
+
+def write_row(path, row):
+    """Append ROW whole, or raise; the caller holds careen.lock over this and the reads that decided it."""
+    heal(path)
     burst_live.append(path, row)
 
 

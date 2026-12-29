@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The beacon redirect fixture publishes its bound port like the page and status fixtures; status readiness watches
+  its own process. Careen's managed-stop regression now drives the cloud stand-in through stop and start writes,
+  checking the provider's changing running/stopped counts without replacing the fixture between calls.
 - The overlay's installer links the owner's account skills from the vault's `account-skills/`, one link a folder that
   holds a `SKILL.md`, once `account work-skills` says no employer login loads the shared folder; `--check` fails while such a
   link stands and one may. None on a yard node, whose logins share one folder, nor where the tenancy or the
@@ -10,6 +13,8 @@
   a quiet login on a Mac whose console another user holds reads `ok`, not `owed`. Where neither launchd domain gives a
   list it says `not verified` and exits 4. `--fleet` runs in this login itself, with no ssh, for the alias the fleet's
   keys give this host (a bare one ssh's config does not know is `not verified`: list it as `<user>@<host>`), and `health` posts an alias out of reach, or not verified, once a week, as it does an owed one.
+- `careen` counts running, stopped and suspended targets when checking singleton group membership, so a managed
+  stop's `0` running and `1` stopped permits starting the retained node. Invalid counts and partial lists still refuse.
 - Lighthouse's CI fixtures publish HTTP stub ports after binding and create the submodule Git directory's parent
   before initializing it, avoiding the beacon port collision and account fixture error reported by the suite.
 - `account` stops new work before the three-day sign-in end window: every reader uses
@@ -18,6 +23,13 @@
   refuses the login, including with larger budgets; setup-token end dates stay at mint + 365 days.
 - The overlay's installer, run from a login still on the shared `skills/`, links into that folder by its own path, so a
   login that `account work-skills` re-points in mid-run gets no link in its new folder.
+- `careen` renews an intact parent lease when its builder lanes inherit `off:NODE`; builder exclusions apply only to
+  the first lease. Renewal still checks both marked, unexpired parent lanes, and reads back the queue's switch write.
+- `careen` has its writing adapters on stand-ins (node-autoscale S5): the group's three verbs, bounded ssh, and
+  marker-matched lane writes with fresh reads before renewal and after a lift. Desk dry ticks hold `careen.lock`
+  across their ledger/fleet reads, plan and log. Live callers heal ledger tails before reading; dry ticks mend only
+  their log. Alarms have a durable outbox
+  and adopt a filing whose receipt was lost. The live tick stays refused until the roll is connected.
 - `careen` reads live (node-autoscale S11): `plan`, `tick --dry-run`, `status` and `log`, from dispatch's own verbs, gcloud
   describes and one ssh a node. A dry tick puts what a node's rows say waits beside the queue's entries it could start,
   and keeps that in the desk's own log, `careen-ticks.jsonl`, on the desk alone and never from a session. The live tick is

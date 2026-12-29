@@ -673,7 +673,7 @@ class Tool(Rule):
                 self.assertEqual(0, tool.main(["tick", "--dry-run", "--config", os.path.join(d, "home", tool.KEY)]))
                 self.assertFalse(Path(d, "state").exists())
                 self.assertEqual(0, tool.main(["tick", "--dry-run"]))
-                self.assertEqual(["careen-ticks.jsonl"], os.listdir(Path(d, "state")))   # and never the ledger
+                self.assertEqual(["careen-ticks.jsonl", "careen.lock"], sorted(os.listdir(Path(d, "state"))))   # never the ledger
 
     def test_status_names_a_node_down_and_since_when(self):
         self.groups["n3"]["status"] = "TERMINATED"
@@ -831,12 +831,30 @@ class Live(Rule):
         p.chmod(0o755)
         return p
 
-    def cloud(self, target="RUNNING", status="RUNNING", instance="n1-agent", stable="true"):
+    def cloud(self, target="RUNNING", status="RUNNING", instance="n1-agent", stable="true", sizes=None):
         held = [{"instance": "https://x/zones/z/instances/" + instance, "instanceStatus": status, "targetStatus": target}]
+        if sizes is None:
+            sizes = {"targetSize": 0 if target in ("STOPPED", "SUSPENDED") else 1,
+                     "targetStoppedSize": int(target == "STOPPED"), "targetSuspendedSize": int(target == "SUSPENDED")}
+        head = dict(sizes, status={"isStable": json.loads(stable)})
         self.stub("gcloud", """printf '%%s\\n' "$*" >> "%s/calls"
+case "$*" in *--async*) echo "unrecognized arguments: --async" >&2; exit 2;; esac
 case "$*" in *--project=example-pa*--zone=us-east5-a*--format=json*) ;; *) exit 9;; esac
-case "$*" in *list-instances*) printf '%%s' '%s';; *managed*) printf '%%s' '{"status": {"isStable": %s}}';;
-*) printf '%%s' '{"lastStartTimestamp": "2026-12-26T22:22:49.259-08:00"}';; esac""" % (self.d, json.dumps(held), stable))
+case "$*" in *--instances=*) printf '%%s' '[{"instanceName": "n1-agent", "status": "SUCCESS"}]';;
+*list-instances*) printf '%%s' '%s';; *managed*) printf '%%s' '%s';;
+*) printf '%%s' '{"lastStartTimestamp": "2026-12-26T22:22:49.259-08:00"}';; esac""" % (self.d, json.dumps(held), json.dumps(head)))
+
+    def test_group_size_counts_every_target_and_refuses_incomplete_or_invalid_counts(self):
+        for sizes in ({}, {"targetSize": None}, {"targetSize": True}, {"targetSize": -1, "targetStoppedSize": 2},
+                      {"targetSize": 0}, {"targetSize": 1, "targetStoppedSize": 1},
+                      {"targetSize": 1, "targetSuspendedSize": 1},
+                      {"targetSize": 0, "targetStoppedSize": 1, "targetSuspendedSize": 1},
+                      {"targetSize": 1, "targetStoppedSize": "0"}, {"targetSize": 1, "targetSuspendedSize": None}):
+            with self.subTest(sizes):
+                self.cloud(sizes=sizes)
+                self.assertIn("alone", live.group(self.cfg, self.node)[1])
+        self.cloud(sizes={"targetSize": 1})  # optional zero counts may be omitted by the provider
+        self.assertIsNone(live.group(self.cfg, self.node)[1])
 
     def test_a_group_says_what_it_was_asked_for(self):
         self.cloud()
@@ -936,7 +954,7 @@ case "$*" in *list-instances*) printf '%%s' '%s';; *managed*) printf '%%s' '{"st
 
     def test_a_ctrl_c_asks_no_second_ssh(self):
         self.addCleanup(live.STOP.clear)
-        with mock.patch.object(live.burst_nodes, "ssh_try", side_effect=lambda *a, **kw: (live.STOP.set(), ("fail", []))[1]) as ssh:
+        with mock.patch.object(live, "ssh_try", side_effect=lambda *a, **kw: (live.STOP.set(), ("fail", []))[1]) as ssh:
             self.assertEqual((None, "called off"), live.probe(self.node))
         self.assertEqual(1, ssh.call_count)
 

@@ -11,7 +11,7 @@ the readings' shapes are lib/careen.py's).
                      one, its age, what waits for it by its rows' `waits` and by the queue, and how often the two agreed
     careen log [-n N] [--days D] [--json]    the last N ticks and ledger rows (20), and the two signals over D days (all kept)
 
-No verb here writes a node, the cloud, a lane or the ledger: the live tick is not built yet (S5, S12) and is refused. The live
+No verb here writes a node, the cloud, a lane or the ledger: the live tick is not built yet (S12) and is refused. The live
 reads are lib/careen_live.py's: `dispatch host`, `dispatch-queue hosts get` and `list --all`, gcloud describes, one ssh a node.
 plan, tick and status take [--config FILE] and, for kept readings in place of the live ones, --fixture DIR [--now EPOCH],
 which keeps nothing. DIR holds switches.json (`dispatch host --json`), hosts.json (`dispatch-queue hosts get`), queue.json
@@ -29,6 +29,7 @@ Exit 0 judged, moves or none, or no config at all (nothing to do); 2 a bad call,
 cannot be opened; 3 judged with a live reading that did not answer, which the output names.
 """
 import argparse
+import contextlib
 import json
 import sys
 import time
@@ -37,6 +38,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))  # cq: path-load lighthouse's lib holds the rule, as in every lighthouse tool
 import careen as rule  # noqa: E402
 import careen_live as live  # noqa: E402
+import careen_hands as hands  # noqa: E402
 import find_core  # noqa: E402
 
 sys.path.insert(0, find_core.hooks())  # cq: path-load the core's hooks dir holds common, as in every lighthouse tool
@@ -101,7 +103,7 @@ def ticks_of(a):
     return [t for t in read_ledger(kept(a, "ticks")) if isinstance(t, dict) and rule.number(t.get("at"))]
 
 
-def load(a):
+def load(a, read_rows=True):
     """(cfg, ledger, None), or (None, None, the exit code) once the reason is said."""
     if a.now is not None and not a.fixture:
         return None, None, refuse("--now goes with --fixture: live readings are judged at their own time")
@@ -113,7 +115,7 @@ def load(a):
             print("careen: no config (%s): nothing to do" % path)
             return None, None, 0
         cfg, why = rule.config(json.loads(path.read_text(encoding="utf-8")))
-        ledger = read_ledger(kept(a, "ledger"))
+        ledger = read_ledger(kept(a, "ledger")) if read_rows else []
     except (OSError, ValueError, RecursionError) as e:
         return None, None, refuse("unreadable: %s" % e)
     if why:
@@ -169,9 +171,19 @@ def cmd_tick(a):
     if not a.dry_run:
         return refuse("a session never runs the live tick; it runs tick --dry-run" if live.burst_live.session(common)
                       else "the live tick is not built yet: tick --dry-run")
-    cfg, ledger, rc = load(a)
+    cfg, _, rc = load(a, read_rows=False)
     if cfg is None:
         return rc
+    why = "a fixture" if a.fixture else "a config of its own" if a.config else live.not_desk(common, cfg)
+    try:
+        with contextlib.nullcontext() if why else hands.locked(heal_ledger=False):
+            cfg, ledger, rc = load(a)   # the desk's definitive reads, plan and log all stand under careen.lock
+            return rc if cfg is None else dry_tick(a, cfg, ledger)
+    except (OSError, hands.Busy) as e:
+        return refuse(str(e))
+
+
+def dry_tick(a, cfg, ledger):
     p, demand, whys = judge(a, cfg, ledger)
     row = live.tick_row(p, demand, whys, dry=True)
     why = "a fixture" if a.fixture else "a config of its own" if a.config else live.not_desk(common, cfg)

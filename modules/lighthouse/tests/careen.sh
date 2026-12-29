@@ -8,4 +8,5 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/careen.XXXXXX") || exit 1
 trap 'rm -rf "$T"' EXIT
 mkdir "$T/user" "$T/config" || exit 1
 export PYTHONDONTWRITEBYTECODE=1 HOME="$T/user" REGATTA_CONFIG="$T/config"
-python3 "$C/tests/careen_test.py"
+python3 "$C/tests/careen_test.py" || exit $?
+python3 "$C/tests/careen_hands_test.py"
