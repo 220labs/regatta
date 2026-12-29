@@ -39,13 +39,15 @@ says `mode: live`, turns them into exit 1):
   - a chart named in a row exists, and its `Records:` line names exactly the row's records
     (structurally: file names parsed from both, compared as sets);
   - a record's banner, when it has one, points at its row's chart (or says "no chart yet");
-  - no live file names a moved record by the path it left (`relink` fixes one).
+  - no live file names a moved record by the path it left (`relink` fixes one); both leave out the
+    folders the repo's workflow.json lists `in_place` (evolve/'s findings, evidence as written).
 Notes, never errors: a mapped record still in docs/ or without a banner — the next charts run
 moves and banners it, unless an unmerged branch edits it (the skip set); a chart over 120 lines
 — the four undated docs predate the shape, and the run that picks their topic rewrites them.
 
 What `move` rewrites, and what it never touches (D2's reply): in every live file of the repo —
-tracked text that is not a record, not log.md and not sextant/ — `docs/<name>` becomes
+tracked text that is not a record nor in the skip lists below (log.md, sextant/, a dated
+evidence folder, the stamped privacy-grant hosts) — `docs/<name>` becomes
 `docs/record/<name>`, and a relative Markdown link that resolved to the record is re-pointed;
 in the moved record itself, its own relative links are re-based from docs/ to docs/record/.
 Another record's text is never edited: a record left in docs/ that links to a moved one heals
@@ -73,19 +75,40 @@ LINK_RE = re.compile(r"\]\(<?([^)>\s#]+)(#[^)>\s]*)?>?\)")
 MODE_RE = re.compile(r"^mode:\s*(\S+)\s*$", re.M)
 BANNER_HEAD = "> **Record.**"
 CHART_MAX = 120
-NOT_LIVE = ("log.md",)
+# claude-host.c, sextant-host.c: the privacy-grant hosts, stamped whole-file (wharf-runs'
+# rc-hosts: "a comment counts"), so a rewrite of one comment puts every Mac's grants due again;
+# matched by file name wherever they sit (bin/ in the layer, modules/ in regatta), so S7's move
+# and prefix rewrite never touch their bytes (#691's review, 2026-12-02; coding-scope S2).
+NOT_LIVE = ("log.md", "claude-host.c", "sextant-host.c")
+NOT_LIVE_NAMES = ("claude-host.c", "sextant-host.c")
 # sextant/: dated entries, records of their week. templates/: copies installed elsewhere and
 # byte-compared there (bootstrap.sh --check cmp's the pre-push hooks) — a rewrite would fail the
 # check on both Macs until every copy is reinstalled (review 2026-10-04). bench/design-2026-10-04/:
-# captured evidence, kept as the models wrote it (docs/xhigh-design-test-2026-10-04.md).
+# captured evidence, kept as the models wrote it (docs/record/xhigh-design-test-2026-10-04.md).
 NOT_LIVE_DIRS = ("sextant/", "templates/", "bench/design-2026-10-04/")
+# docs/<topic>-<date>/ at any depth under docs/: a dated evidence folder (probes, their output,
+# a review as written), a record of its day as much as the doc beside it (#691's review).
+NOT_LIVE_DIR_RE = re.compile(r"^docs/(?:[^/]+/)*[^/]+-\d{4}-\d{2}-\d{2}/")
+# In regatta's layout (the records moved in, coding-scope S7) a module's templates/ is the same
+# byte-compared copy (wharf's pre-push-knowledge), docs/sextant/ holds the dated records that
+# moved in with the module, kept as written, and a module's tests/ names records as fixture text
+# (a fixture's own folder, `"$T/docs/<name>"`, which a rewrite to docs/record/ points at no folder
+# the case made): the layer's two prefixes above never match them.
+NOT_LIVE_MOD_RE = re.compile(r"^(?:modules/[^/]+/(?:templates|tests)/|docs/sextant/)")
 
 
-def git(repo, *args, check=False):
-    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+class GitFailed(SystemExit):
+    """A checked git call failed: ends the run with its message where nothing catches it."""
+
+
+def git(repo, *args, check=False, input=None):
+    """git's output, decoded here: text mode would refuse a file name that is not UTF-8 (any one in
+    main's history, now that the skip set reads it whole) and turn a carriage return into a newline."""
+    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True,
+                       input=None if input is None else input.encode("utf-8", "surrogateescape"))
     if check and r.returncode:
-        sys.exit(f"docs-index: git {' '.join(args)}: {r.stderr.strip()}")
-    return r.stdout
+        raise GitFailed(f"docs-index: git {' '.join(args)}: {r.stderr.decode('utf-8', 'replace').strip()}")
+    return r.stdout.decode("utf-8", "surrogateescape")
 
 
 def is_record_path(rel):
@@ -193,9 +216,8 @@ def keel_module():
     the core, no set is known and every record needs a row of its own, as before sets existed."""
     if not _KEEL:
         try:
-            from importlib.machinery import SourceFileLoader
             path = atlaslib.tool("keel")
-            _KEEL.append(SourceFileLoader("keel_mod", str(path)).load_module() if path else None)
+            _KEEL.append(atlaslib.core().load_source("keel_mod", str(path)) if path else None)
         except Exception:
             _KEEL.append(None)
     return _KEEL[0]
@@ -229,11 +251,13 @@ def banner_text(record_rel, chart_rel):
 
 def banner_of(lines):
     """Index of the banner line, or None. It sits on line 3 (after the title and a blank line);
-    any line in the first five that starts with the banner's head counts, so a hand edit above
-    it does not make the next run add a second."""
-    for i, l in enumerate(lines[:5]):
+    any line above the first section, or in the first five, that starts with the banner's head counts,
+    so a hand edit or a page's note above it does not make the next run add a second."""
+    for i, l in enumerate(lines):
         if l.startswith(BANNER_HEAD):
             return i
+        if i >= 4 and l.startswith("## "):
+            return None
     return None
 
 
@@ -452,31 +476,114 @@ def check(repo):
 
 # ---- skips --------------------------------------------------------------------------------
 
-def skip_set(repo):
+def raw_changes(out):
+    """(commit, path, old blob, new blob) for each entry of a `--raw -z --no-abbrev` listing;
+    `commit` is the header `diff-tree --stdin` prints above its entries, "" where there is none."""
+    commit, words = "", iter(out.split("\0"))
+    for w in words:
+        if w.startswith(":"):
+            _, _, old, new, _ = w.split()
+            yield commit, next(words), old, new
+        elif w:
+            commit = w
+
+
+def fork_points(repo, main, straight, tips):
+    """{tip: its merge base with main}, from one listing of the commits only the branches have.
+    `main` is main's commits, newest first. A tip whose history enters main at one commit forked
+    there; of several entries the newest is the base where main is a line (`straight`), and only
+    where it holds merges is git asked, for that tip alone. A tip that shares nothing with main,
+    or whose commit is not here, has no entry."""
+    age = {c: i for i, c in enumerate(main)}
+    enters = {}
+
+    def entries(c):
+        return {c} if c in age else enters.get(c, set())
+
+    for l in git(repo, "rev-list", "--parents", "--topo-order", "--reverse", "--ignore-missing", "--stdin",
+                 check=True, input="".join(f"{t}\n" for t in tips) + f"^{main[0]}\n").splitlines():
+        c, *parents = l.split()
+        found = set().union(*map(entries, parents))
+        enters[c] = {min(found, key=age.__getitem__)} if straight and found else found
+    bases = {}
+    for t in tips:
+        found = entries(t)
+        base = git(repo, "merge-base", main[0], t).strip() if len(found) > 1 else "".join(found)
+        if base:
+            bases[t] = base
+    return bases
+
+
+def branch_edits(repo, main, straight, tips):
+    """[(tip, path, main's blob at the fork, the tip's blob)] for every tip at once. Git gives up a
+    whole listing over one branch whose history does not read, so a failed one is asked again in
+    halves until that branch is alone: it is left out, named on stderr, and the others answer."""
+    try:
+        pairs = "".join(f"{t} {b}\n" for t, b in fork_points(repo, main, straight, tips).items() if t != b)
+        # --no-renames, here and in main's log: a renamed file is its new path added, its old one deleted
+        return list(raw_changes(git(repo, "diff-tree", "--stdin", "-r", "--raw", "--no-abbrev", "--no-renames", "-z",
+                                    check=True, input=pairs))) if pairs else []
+    except GitFailed as e:
+        if len(tips) == 1:
+            print(f"docs-index: {', '.join(tips[next(iter(tips))])} left out, its history does not read: {e}",
+                  file=sys.stderr)
+            return []
+        items, half = list(tips.items()), len(tips) // 2
+        return [x for part in (items[:half], items[half:]) for x in branch_edits(repo, main, straight, dict(part))]
+
+
+def skip_set(repo, paths=None):
     """{path: [branch, …]}: files an unmerged claude/* branch (local or origin) changes, where
     the branch's copy was never main's. A branch GitHub rebase-merged keeps its own shas, and
     one that launched before main edited the file again holds an older copy of main's — neither
-    is a conflict, so both are judged by the blob, not by ancestry."""
+    is a conflict, so both are judged by the blob, not by ancestry. With repo-relative `paths`,
+    only those entries.
+
+    git is asked about every branch at once: a git process per branch and one more per changed
+    file made the whole set take over eight minutes at 2,270 branches, so no caller could afford
+    it. The number of git calls does not grow with the branches; on a main with merges it grows
+    with the paths where a branch's copy is one main's history shows, and with branches that took
+    main in more than once."""
+    if paths is not None:
+        paths = set(paths)
     base_ref = "origin/main" if git(repo, "rev-parse", "-q", "--verify", "origin/main").strip() else "main"
-    refs = git(repo, "for-each-ref", "--format=%(refname)", "refs/heads/claude/", "refs/remotes/origin/claude/").split()
+    refs = git(repo, "for-each-ref", "--format=%(refname) %(objectname)",
+               "refs/heads/claude/", "refs/remotes/origin/claude/").splitlines()
     own = git(repo, "symbolic-ref", "-q", "--short", "HEAD").strip()  # the run's own branch edits freely
     names = {}
-    for ref in refs:
+    for ref, tip in (l.split() for l in refs):
         short = re.sub(r"^refs/(heads|remotes/origin)/", "", ref)
         if short != own and not short.endswith("-raw"):  # -raw: /finish's pre-curation backup, as hooks/branches.py skips it
-            names.setdefault(short, ref)
-    hist, out = {}, {}
-    for short, ref in sorted(names.items()):
-        base = git(repo, "merge-base", base_ref, ref).strip()
-        if not base:
-            continue
-        for f in git(repo, "-c", "core.quotePath=false", "diff", "--name-only", base, ref).splitlines():
-            if f not in hist:
-                hist[f] = {""} | set(git(repo, "log", "--format=", "--raw", "--no-abbrev", base_ref, "--", f).split())
-            if git(repo, "rev-parse", "-q", "--verify", f"{ref}:{f}").strip() in hist[f]:
-                continue
-            out.setdefault(f, []).append(short)
-    return out
+            names.setdefault(short, tip)
+    tips = {}
+    for short, tip in sorted(names.items()):
+        tips.setdefault(tip, []).append(short)
+    commits = [l.split() for l in git(repo, "rev-list", "--parents", base_ref).splitlines()]
+    if not commits or not tips:
+        return {}
+    main, straight = [c[0] for c in commits], all(len(c) < 3 for c in commits)
+    log = ("log", "--no-show-signature", "--format=", "--raw", "--no-abbrev", "--no-renames")
+    mains = {}  # every copy of each file main's history shows
+    for _, f, old, new in raw_changes(git(repo, *log, "-z", main[0], check=True)):
+        mains.setdefault(f, set()).update((old, new))
+    by_path = {}
+
+    def main_had(f, blob):
+        if blob not in mains.get(f, ()):
+            return False
+        if straight:
+            return True
+        # With merges, git's log of one path leaves out a side whose copy the merge did not take,
+        # and such a copy never was main's; the listing above shows it, so the path decides.
+        if f not in by_path:
+            by_path[f] = set(git(repo, "--literal-pathspecs", *log, main[0], "--", f, check=True).split())
+        return blob in by_path[f]
+
+    out = {}
+    for tip, f, _, blob in branch_edits(repo, main, straight, tips):
+        if (paths is None or f in paths) and blob.strip("0") and not main_had(f, blob):  # all zeros: deleted there
+            out.setdefault(f, []).extend(tips[tip])
+    return {f: sorted(shorts) for f, shorts in out.items()}
 
 
 # ---- move ---------------------------------------------------------------------------------
@@ -495,7 +602,8 @@ def tracked_text(repo):
 
 
 def live(f):
-    return not (is_record_path(f) or f in NOT_LIVE or f.startswith(NOT_LIVE_DIRS))
+    return not (is_record_path(f) or f in NOT_LIVE or os.path.basename(f) in NOT_LIVE_NAMES
+                or f.startswith(NOT_LIVE_DIRS) or NOT_LIVE_DIR_RE.match(f) or NOT_LIVE_MOD_RE.match(f))
 
 
 def rebase_links(text, old_dir, new_dir, repo, moved):
@@ -526,12 +634,12 @@ def ref_re(src):
     return re.compile(r"(?<![\w-])" + re.escape(src) + r"(?![\w-])")
 
 
-def rewrite_live(repo, plan, texts, write=True):
+def rewrite_live(repo, plan, texts, write=True, kept=()):
     """Every live file: `docs/<name>` → `docs/record/<name>`, and relative links re-pointed.
-    The files that changed (or, with write=False, would)."""
+    The files that changed (or, with write=False, would); none under a `kept` folder."""
     changed = set()
     for f, t in texts.items():
-        if not live(f) or f in plan.values():
+        if not live(f) or f.startswith(kept) or f in plan.values():
             continue
         n = t
         for src, dst in plan.items():
@@ -551,11 +659,12 @@ def moved_plan(repo):
     return {f"docs/{n}": p for n, p in records_on_disk(repo).items() if p.startswith("docs/record/")}
 
 
-def stale_refs(repo):
+def stale_refs(repo, write=False):
     """Live files still naming a moved record by the path it left, as a path or a relative link —
     written on a branch that launched after the move (the first build raced 37 branches).
-    `relink` fixes them; `check` reports them."""
-    return sorted(rewrite_live(repo, moved_plan(repo), dict(tracked_text(repo)), write=False))
+    `relink` fixes them (write=True); `check` reports them. The repo's own in_place folders are
+    left out: `move` rewrites the files there at its time, and an old path written later is not reported."""
+    return sorted(rewrite_live(repo, moved_plan(repo), dict(tracked_text(repo)), write, in_place_dirs(repo)))
 
 
 def repo_name(repo):
@@ -573,15 +682,31 @@ def also_ref(src, name):
     return re.compile(r"((?<![\w-])" + re.escape(name) + r"`?(?:/|\s+)`?)" + re.escape(src) + r"(?![\w-])")
 
 
-def records_of(repo):
-    """The paths a repo keeps as records — `in_place` and `records` of its .claude/workflow.json
-    (a vault's memory/, dreams/, log.md, index.md …) — as a tuple for str.startswith."""
+def workflow(repo):
+    """The repo's .claude/workflow.json, {} when it is absent or does not read."""
     import json
     try:
         w = json.loads((Path(repo) / ".claude" / "workflow.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return ()
+        return {}
+    return w if isinstance(w, dict) else {}
+
+
+def records_of(repo):
+    """The paths a repo keeps as records — `in_place` and `records` of its .claude/workflow.json
+    (a vault's memory/, dreams/, log.md, index.md …) — as a tuple for str.startswith."""
+    w = workflow(repo)
     return tuple(str(p) for p in (w.get("in_place") or []) + (w.get("records") or []))
+
+
+def in_place_dirs(repo):
+    """The folders of the repo's own `in_place` list, as a tuple for str.startswith: evidence as
+    written (evolve/'s findings quote a path as it was that day), so an old path there is no
+    error. Never docs/ itself, on either list (its map, charts and briefs are live), nor a file
+    on `in_place` (an index.md is a live page)."""
+    entries = workflow(repo).get("in_place")
+    names = [e.strip("/") for e in entries if isinstance(e, str)] if isinstance(entries, list) else []
+    return tuple(f"{n}/" for n in names if n and n != "docs" and (Path(repo) / n).is_dir())
 
 
 def move(repo, names, section=False, also=()):
@@ -605,7 +730,7 @@ def move(repo, names, section=False, also=()):
     for a in also:
         kept = records_of(Path(a))
         for f, t in tracked_text(Path(a)):
-            if is_record_path(f) or f.startswith(kept):  # its records are never rewritten, so never in the way
+            if is_record_path(f) or f.startswith(kept) or os.path.basename(f) in NOT_LIVE_NAMES:  # its records and stamped hosts are never rewritten, so never in the way
                 continue
             for src in plan:
                 if also_ref(src, me).search(t):
@@ -651,7 +776,7 @@ def move(repo, names, section=False, also=()):
         ar = Path(a)
         kept = records_of(ar)
         for f, t in tracked_text(ar):
-            if is_record_path(f) or f.startswith(kept):  # that repo's records stay as written (D2)
+            if is_record_path(f) or f.startswith(kept) or os.path.basename(f) in NOT_LIVE_NAMES:  # that repo's records and stamped hosts stay as written (D2)
                 continue
             n = t
             for src, dst in plan.items():
@@ -824,7 +949,7 @@ def main(argv):
         chart = None if args[2] == "none" else norm(".", args[2] if "/" in args[2] else f"docs/{args[2]}")
         if chart and not (repo / chart).is_file():
             sys.exit(f"docs-index: no chart {chart}")
-        held = skip_set(repo).get(rec)
+        held = skip_set(repo, paths=(rec,)).get(rec)
         if held and not opts.get("force"):  # R2: a banner at the top conflicts with that branch's edit
             print(f"refused {rec}: skipped — {', '.join(held[:3])} edits it (--force to banner anyway)")
             return 1
@@ -845,7 +970,7 @@ def main(argv):
             print(f"refused {r}")
         return 0 if done or not refused else 1
     if cmd == "relink":
-        for f in sorted(rewrite_live(repo, moved_plan(repo), dict(tracked_text(repo)))):
+        for f in stale_refs(repo, write=True):
             print(f"rewrote {f}")
         return 0
     if cmd == "skips":
@@ -877,4 +1002,5 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="surrogateescape")  # a file name that is not UTF-8 goes out as git gave it
     sys.exit(main(sys.argv[1:]))

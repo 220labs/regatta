@@ -1,0 +1,28 @@
+# Generic Lima VM template for shared GitHub Actions rootless-Podman runners.
+# A runner is a container in one shared Linux VM or host, never a VM per runner.
+# Provisioning scripts alongside this template: guest-provision.sh, cifence.nft.
+# @lima-tag: v2.3.0
+# @lima-url-template: https://github.com/lima-vm/lima/releases/download/@TAG@/lima-@VERSION@-Darwin-@ARCH@.tar.gz
+# @lima-sha256sums-url: https://github.com/lima-vm/lima/releases/download/@TAG@/SHA256SUMS
+# @lima-sha256-darwin-arm64: b7af444bd8f91d3c307477e562f2cf3bd7595d62b9429185e4fa841563578cfc
+# @lima-sha256-darwin-x86_64: d58bc7d6b8158d638720d8c8fdb17eb58527dfead6a29a5b60f48a35ee4a65a6
+# @lima-base: template://ubuntu-26.04
+# @lima-set: .mounts = [] | .containerd.system = false | .containerd.user = false | .ssh.localPort = @SSH_PORT@ | .ssh.loadDotSSHPubKeys = false | .portForwards = [{"guestIP":"0.0.0.0","guestPortRange":[1,65535],"ignore":true},{"guestIP":"127.0.0.1","guestPortRange":[1,65535],"ignore":true}]
+vmType: vz
+cpus: @CPUS@
+memory: "@MEMORY@GiB"
+disk: "@DISK@GiB"
+mounts: []
+containerd:
+  system: false
+  user: false
+ssh:
+  localPort: @SSH_PORT@
+  loadDotSSHPubKeys: false
+portForwards:
+  - guestIP: "0.0.0.0"
+    guestPortRange: [1, 65535]
+    ignore: true
+  - guestIP: "127.0.0.1"
+    guestPortRange: [1, 65535]
+    ignore: true

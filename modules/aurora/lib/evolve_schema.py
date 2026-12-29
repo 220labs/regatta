@@ -122,8 +122,13 @@ FINDING = {
     "target_scope": S("str", min=1),
     "action_id": S("str", re=HEX16),
 }
+# A pass proposes at most its scope's findings cap: FINDINGS_DEFAULT unless the scope's profile sets
+# `findings_max` (1..FINDINGS_CEILING; the owner, 2026-12-19: a huge repo earns a wider budget, the bar unchanged).
+# The schema holds the ceiling alone, so a recorded file of a wider scope still reads back (reconcilelib); the
+# scope's own cap is judged in evolve (`validate`, and the record gate's checks: critic, record, shadow).
+FINDINGS_DEFAULT, FINDINGS_CEILING = 5, 20
 FINDINGS_FILE = {"version": S("int", min=1), "scope": S("str"), "cycle": S("str", re=CYCLE),
-                 "cutoff": S("time"), "findings": S("list", of=S("dict", of=FINDING), max=5)}
+                 "cutoff": S("time"), "findings": S("list", of=S("dict", of=FINDING), max=FINDINGS_CEILING)}
 
 CELL = {"lens": S("str"), "source": S("str"), "state": S("str", enum=CELL_STATES),
         "outcome": S("str", null=True), "stakeholder": S("str", null=True), "activity": S("str", null=True),
@@ -136,9 +141,12 @@ MANIFEST = {"scope": S("str"), "cutoff": S("time"), "since": S("time", null=True
             "collectors": S("list", of=S("dict", of=COLLECTOR)),
             "hashes": S("dict", of={"lenses": S("str"), "profile": S("str", null=True, opt=True),
                                     "north_star": S("str", null=True), "registry": S("str", opt=True)}),
-            "refs": S("dict", opt=True), "pass_session": S("str", opt=True),
+            "refs": S("dict", opt=True), "source_hashes": S("dict", opt=True), "pass_session": S("str", opt=True),
             "changed": S("list", of=S("str")), "changed_sources": S("list", of=S("str")),
-            "overdue": S("list", of=S("str")), "quiet_ok": S("bool"), "why": S("list", of=S("str")),
+            "overdue": S("list", of=S("str")), "quiet_ok": S("bool"),
+            "why": S("list", of=S("str"), opt=True),   # a run's record holds it; a manifest file never does
+            "findings_cap": S("dict", opt=True, of={"max": S("int", min=1, max=FINDINGS_CEILING),
+                                                    "source": S("str", enum=("profile", "default"))}),
             "not_judged": S("list", of=S("str"))}
 COVERAGE = {"version": S("int", min=1), "time": S("time"), "lenses_sha": S("str"),
             "scopes": S("list", of=S("dict", of={"scope": S("str"), "confidential": S("bool"),
@@ -288,12 +296,20 @@ def validate(kind, rec, outcome_classes=None):
 
 def id_holds_cycle(fid, cycle, day):
     """Does the id carry the finding's own cycle (`2026-W45`, `w45`) or its own day (`2026-11-08`,
-    `20261108`)? Only its own: `w64` or an 8-digit build number elsewhere is no cycle (round 4)."""
+    `20261108`)? Only its own: `w64` or an 8-digit build number elsewhere is no cycle (round 4). The day's own
+    ISO week counts too: with no `aurora/pass-slot` a Sunday pass carries the next week's cycle, and an id naming
+    the Sunday's calendar week would key next week's retry as a new action (S6's third landing, round 2)."""
     low, marks = fid.lower(), []
     if isinstance(cycle, str) and re.fullmatch(CYCLE, cycle):
         marks += [cycle.lower(), "w" + cycle[-2:]]
     if isinstance(day, str) and re.fullmatch(DAY, day):
         marks += [day, day.replace("-", "")]
+        try:
+            own = dt.date.fromisoformat(day).strftime("%G-w%V")
+        except ValueError:
+            own = None
+        if own and own not in marks:
+            marks += [own, own[-3:]]
     return any(re.search(r"(?<![a-z0-9])%s(?![0-9])" % re.escape(m), low) for m in marks)
 
 

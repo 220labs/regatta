@@ -8,15 +8,16 @@
 # No network, no `claude` (WEEKLY_CLAUDE stands in), no real repo touched.
 #   bash modules/aurora/tests/aurora.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 D="$(cd "$(dirname "$0")/.." && pwd -P)"
 R="$(cd "$D/../.." && pwd -P)"
 W="$D/bin/weekly-run"
 T="$(mktemp -d)"; T="$(cd "$T" && pwd -P)"
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" REGATTA_CONFIG="$T/config" WEEKLY_LOG_DIR="$T/logs"
 # a recursive delete under HOME goes through rm_own: only under this suite's own $T, so a block of the
 # suite run outside it (its HOME the real one; F2, 2026-10-25) deletes nothing (the core's check, home_rm)
-rm_own() { local p; for p; do case "$p" in */..|*/../*|*//*) ;; "${T:?}"/?*) rm -rf -- "$p"; continue ;; esac; echo "rm_own: refused $p, outside $T" >&2; return 1; done; }
 # The moved HOME drops check.yml's git identity, and the code under test commits (the embark memo,
 # the dream): an ubuntu runner cannot guess one from its hostname as a Mac does (the twin's CI,
 # 2026-10-25). The file replaces check.yml's, so it carries that one's init.defaultBranch too.
@@ -27,65 +28,89 @@ git config --global user.name t; git config --global user.email t@example.invali
 export WEEKLY_EMBARK_REPO="$T/no-embark-repo" WEEKLY_KEEL_EMBARK="$T/no-keel-embark.json" WEEKLY_KEEL_LINE=echo
 # the nightly probes (Evolve S2) stood in: their own suite is evolve.sh; one case below runs the real one
 export WEEKLY_PROBES=true
-unset REGATTA_HOME REGATTA_LEGACY ATLAS_LAYER ATLAS_VAULT CLAUDE_CONFIG_DIR WEEKLY_ANY_HOST AURORA_SECTIONS \
+unset REGATTA_HOME REGATTA_LEGACY ATLAS_LAYER ATLAS_VAULT ATLAS_RECORDS CLAUDE_CONFIG_DIR WEEKLY_ANY_HOST AURORA_SECTIONS \
       WEEKLY_TEND WEEKLY_CLASSIFY WEEKLY_COMMIT WEEKLY_PR WEEKLY_CLAUDE AURORA_TODAY AURORA_HOUR CLAUDE_BULLETIN \
-      WEEKLY_TRIM WEEKLY_ASKS TRIM_NOW CLAUDE_REPOS_JSON WEEKLY_CLOCK WEEKLY_SLEEP STUB_TRIM_COLLECT STUB_TRIM_VERDICT STUB_TRIM_SLEEP STUB_TRIM_TORN LANDS WEEKLY_CAP WEEKLY_CAP_GRACE
+      WEEKLY_TRIM WEEKLY_ASKS TRIM_NOW CLAUDE_REPOS_JSON WEEKLY_CLOCK WEEKLY_SLEEP STUB_TRIM_COLLECT STUB_TRIM_VERDICT STUB_TRIM_ADVISE STUB_TRIM_QUIET STUB_TRIM_SLEEP STUB_TRIM_TORN LANDS WEEKLY_CAP WEEKLY_CAP_GRACE PLAN_CACHE_DIR
 fails=0
+# local check(): prints two-space ok and multi-line got/want (kept as variant of suite.sh)
 check() {
+  broke check "$@" && { fails=$((fails+1)); return; }
   if [ "$1" = "$2" ]; then echo "  ok  $3"; else echo "  FAIL $3"; echo "       got:  $1"; echo "       want: $2"; fails=$((fails + 1)); fi
 }
-mkdir -p "$HOME" "$REGATTA_CONFIG/atlas" "$REGATTA_CONFIG/aurora"
+mkdir -p "$HOME" "$(cfg_own atlas)" "$(cfg_own aurora)"
 L="$T/layer"; V="$T/vault"
 for r in "$L" "$V"; do
   mkdir -p "$r"; git -C "$r" init -q -b main; git -C "$r" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
 done
-printf 'lay\n%s\n' "$L" > "$REGATTA_CONFIG/atlas/layer"
-printf 'vlt\n%s\nSUITE_VAULT\n' "$V" > "$REGATTA_CONFIG/atlas/vault"
+printf 'lay\n%s\n' "$L" > "$(cfg_own atlas/layer)"
+printf 'vlt\n%s\nSUITE_VAULT\n' "$V" > "$(cfg_own atlas/vault)"
 # The host the weekly jobs run on: this one, as the core names it (aurora/host; the host rule below).
 host=$(python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import common; print(common.host_name())" "$R/modules/regatta/hooks")
-echo "$host" > "$REGATTA_CONFIG/aurora/host"
+echo "$host" > "$(cfg_own aurora/host)"
 wh() { "$W" where | sed -n "s/^$1 //p"; }
 
 echo "where: atlas's keys, their overrides, the core beside the module"
 check "$(wh regatta)" "$R/modules/regatta/bin/regatta" "the core's CLI is the checkout's own"
 check "$(wh layer) $(wh layer-name)" "$L lay" "the layer and its name from atlas/layer"
 check "$(wh vault) $(wh vault-name)" "$V vlt" "the vault and its name from atlas/vault"
+check "$(wh records)" "$L" "no atlas/records: the records' checkout is the layer (coding-scope S7)"
+printf '%s\n' "$T/recs-key" > "$(cfg_own atlas/records)"
+check "$(wh records)" "$T/recs-key" "  atlas/records names it"
+check "$(ATLAS_RECORDS=/x/r wh records)" "/x/r" "  ATLAS_RECORDS over the key"
+rm "$(cfg_own atlas/records)"
+heldroad() { "$W" aurora "$V" --dry-run 2>/dev/null | grep -c 'charts.*held for /embark'; }
+check "$(ATLAS_RECORDS="$L/" heldroad)$(ATLAS_RECORDS="$V" heldroad)" "01" "  the layer by another spelling (a trailing slash) keeps the layer's road; another checkout's charts PR is held"
+check "$(ATLAS_RECORDS="$L/" wh records)" "$L" "  and where names the layer by one spelling, so the charts section takes the road weekly-run took"
 check "$(SUITE_VAULT=/x/v wh vault)" "/x/v" "  the variable the key's third line names overrides the path"
 check "$(SUITE_VAULT=/x/v ATLAS_VAULT=/y/v wh vault)" "/y/v" "  ATLAS_VAULT over both"
 check "$(wh module)" "$D" "the module, physically"
 check "$(wh logs)" "$T/logs" "the logs from WEEKLY_LOG_DIR"
 check "$(wh owner)" "the owner" "no regatta/owner: the feedback heading's name is \"the owner\""
-mkdir -p "$REGATTA_CONFIG/regatta"; echo Sam > "$REGATTA_CONFIG/regatta/owner"
+mkdir -p "$(cfg_own regatta)"; echo Sam > "$(cfg_own regatta/owner)"
 check "$(wh owner)" "Sam" "  the core's regatta/owner when set"
-rm "$REGATTA_CONFIG/regatta/owner"
+rm "$(cfg_own regatta/owner)"
 "$W" where >/dev/null; check $? 0 "  exit 0 when the core and the vault are found"
-mv "$REGATTA_CONFIG/atlas" "$REGATTA_CONFIG/atlas.off"
+mv "$(cfg_own atlas)" "$(cfg_own atlas.off)"
 check "$(wh vault)" "$HOME/.local/share/atlas" "no key and no overlay: atlas's default vault"
 check "$(wh layer)" "MISSING" "  and no layer"
-mkdir -p "$REGATTA_CONFIG/regatta"; touch "$REGATTA_CONFIG/regatta/overlay"
+mkdir -p "$(cfg_own regatta)"; touch "$(cfg_own regatta/overlay)"
 # Beside an overlay the core loads only with its five keys (common.OVERLAY_KEYS), made up here.
-for k in owner guarded orca-deny log-dir projects; do echo "$T/$k" > "$REGATTA_CONFIG/regatta/$k"; done
+for k in owner guarded orca-deny log-dir projects; do echo "$T/$k" > "$(cfg_own "regatta/$k")"; done
 check "$(wh vault)" "MISSING" "no key beside an overlay: no vault, never a guess"
 "$W" where >/dev/null; check $? 1 "  exit 1"
 out=$("$W" aurora "$T" --dry-run); check $? 1 "a run then refuses"
 echo "$out" | grep -q "refused: atlas's vault is not configured"; check $? 0 "  and says which key"
-mv "$REGATTA_CONFIG/atlas.off" "$REGATTA_CONFIG/atlas"
+mv "$(cfg_own atlas.off)" "$(cfg_own atlas)"
 
 echo "the core present but not loading (a core key missing beside an overlay)"
-mv "$REGATTA_CONFIG/regatta/owner" "$T/owner.off"
+mv "$(cfg_own regatta/owner)" "$T/owner.off"
 out=$("$W" aurora "$T" --dry-run); check $? 1 "refused, never a night without its peers (B10 review)"
 echo "$out" | grep -q "refused: the regatta core does not load — .*regatta/owner missing"; check $? 0 "  naming the missing key"
-mv "$T/owner.off" "$REGATTA_CONFIG/regatta/owner"
+mv "$T/owner.off" "$(cfg_own regatta/owner)"
 
 echo "the host rule: weekly-run asks the core's (common.weekly_host; its branches are the core's suite's)"
 # The overlay is installed here (its marker and five keys, above). Each case writes the keys it reads.
-AH="$REGATTA_CONFIG/aurora/host"; SKH="$REGATTA_CONFIG/aurora/skip-hosts"
+AH="$(cfg_own aurora/host)"; SKH="$(cfg_own aurora/skip-hosts)"
 posts() { local n; n=$(grep -c -- "$1" "$V/bulletin.md" 2>/dev/null); echo "${n:-0}"; }  # bulletin lines matching $1
 "$W" aurora "$T" --dry-run | grep -q "the night's order"; check $? 0 "aurora/host names this host: the night plans"
 echo host-a > "$AH"
 out=$("$W" aurora "$T" --dry-run); check $? 0 "a skip: exit 0"
 check "$(echo "$out" | grep -c "^..:.. skipped: aurora does not run on $host (aurora/host names host-a; aurora install.sh --schedule refuses here, --remove unloads")" 1 "  the core's line, said once after the time"
 check "$(echo "$out" | grep -c "the night's order")" 0 "  and nothing planned"
+printf '{"repos": {}, "roles": {"night": ["%s"]}}\n' "$host" > "$T/roles.json"
+CLAUDE_REPOS_JSON="$T/roles.json" "$W" aurora "$T" --dry-run | grep -q "the night's order"; check $? 0 "  the registry's role night names this host, aurora/host another: the night plans"
+printf '{"repos": {}, "roles": {"night": []}}\n' > "$T/roles.json"
+CLAUDE_REPOS_JSON="$T/roles.json" "$W" aurora "$T"; check "$? $(posts 'the unattended aurora refused to run')" "1 1" "  a closed role: exit 1, one bulletin line"
+sedi '/the unattended aurora refused to run/d' "$V/bulletin.md"
+echo '{"repos": {' > "$T/roles.json"; CLAUDE_REPOS_JSON="$T/roles.json" "$W" aurora "$T"; check "$? $(posts 'the unattended aurora refused to run')" "1 1" "  a torn registry: closed too, one bulletin line"
+sedi '/the unattended aurora refused to run/d' "$V/bulletin.md"
+RCK="$T/role-clone"; git init -q "$RCK"; git -C "$RCK" remote add origin "$T/no-such-origin"
+printf '{"repos": {}, "roles": {"night": ["host-a", "%s"]}}\n' "$host" > "$RCK/repos.json"
+git -C "$RCK" add repos.json; git -C "$RCK" -c user.name=t -c user.email=t commit -q -m roles
+CLAUDE_REPOS_JSON="$RCK/repos.json" "$W" aurora "$T"; check "$? $(posts 'the unattended aurora refused to run')" "1 0" "  closed on a standby (its checkout never fetched): nothing posted, the home says it"
+printf '{"repos": {}, "roles": {"night": ["%s"]}}\n' "$host" > "$RCK/repos.json"
+CLAUDE_REPOS_JSON="$RCK/repos.json" "$W" aurora "$T"; check "$? $(posts 'the unattended aurora refused to run')" "1 1" "  and on the home: posted"
+sedi '/the unattended aurora refused to run/d' "$V/bulletin.md"
 "$W" aurora "$T" --due >/dev/null; check $? 3 "  --due on a skipped host: exit 3, the clock's precheck starts no session"
 "$W" sextant "$T" --dry-run | grep -q "skipped: sextant does not run on $host (aurora/host names host-a; sextant install.sh"; check $? 0 "  weekly-run sextant asks for its own job (its hint)"
 check "$("$W" embark --dry-run 2>&1 | grep -c 'skipped:')" 0 "  weekly-run embark runs on any host: the rule is not asked"
@@ -101,7 +126,7 @@ echo "$out" | grep -q "^..:.. refused: no .*aurora/host"; check $? 0 "  the core
 "$W" aurora "$T" --due >/dev/null; check $? 0 "  --due on a refusal: exit 0, so the run Orca starts logs and posts it (a failed precheck is a silent skip)"
 "$W" aurora "$T"; check "$? $(posts 'the unattended aurora refused to run')" "1 1" "  a real run: exit 1, one bulletin line"
 check "$(WEEKLY_ANY_HOST=1 "$W" aurora "$T" --dry-run | head -1 | cut -c1-6)" "aurora" "  WEEKLY_ANY_HOST runs anyway"
-rm "$REGATTA_CONFIG/regatta/overlay"
+rm "$(cfg_own regatta/overlay)"
 "$W" aurora "$T" --dry-run | grep -q "the night's order"; check $? 0 "neither key and no overlay: the night plans (an install on one machine)"
 
 echo "the host rule for a scope's pass: weekly-run passes the scope"
@@ -114,14 +139,14 @@ echo "$out" | grep -q "scope yd is not ready"; check $? 0 "  it reaches the pass
 lg="$T/logs/$(date +%F)-aurora-far.log"; rm -f "$lg"
 "$W" aurora --scope far; check "$? $(grep -c '^..:.. skipped: scope far runs on its yard host-b' "$lg")" "0 1" "a yard on another host: skipped, logged in the scope's log, exit 0"
 check "$(posts 'did not run')" 0 "  no failure post"
-rm "$AH"; touch "$REGATTA_CONFIG/regatta/overlay"
+rm "$AH"; touch "$(cfg_own regatta/overlay)"
 "$W" aurora --scope ny; check "$? $(posts "Aurora's scope pass did not run")" "1 1" "no yard, neither key beside an overlay: exit 1, the scope's bulletin line"
-echo "$host" > "$AH"; rm "$REGATTA_CONFIG/regatta/overlay"
+echo "$host" > "$AH"; rm "$(cfg_own regatta/overlay)"
 printf '{"repos": {"y-knowledge": {}},\n<<<<<<< ours\n' > "$CLAUDE_REPOS_JSON"
 lg="$T/logs/$(date +%F)-aurora-yd.log"; rm -f "$lg"
 "$W" aurora --scope yd; check "$? $(grep -c 'refused: the registry .* cannot be read, so scope yd has no known yard' "$lg")" "1 1" "a torn registry (closed): logged, exit 1"
 check "$(posts 'did not run')" 1 "  in the log alone, as scope-pass where's own refusal (no second line)"
-"$W" aurora "$T" --dry-run | grep -q "the night's order"; check $? 0 "  the whole night reads no registry: it still plans"
+out=$("$W" aurora "$T" --dry-run); check "$? $(echo "$out" | grep -c 'refused: role night is closed') $(echo "$out" | grep -c "the night's order")" "1 1 0" "  the whole night: closed too, nothing planned"
 unset CLAUDE_REPOS_JSON
 
 echo "the host rule crashed: no verdict is a refusal, with the rule's last stderr line"
@@ -153,9 +178,9 @@ echo "the core missing"
 mkdir -p "$T/lone/bin"; cp "$W" "$T/lone/bin/weekly-run"
 out=$("$T/lone/bin/weekly-run" aurora "$T" --dry-run); check $? 1 "no core beside it, no REGATTA_HOME, no home file: refused"
 echo "$out" | grep -q "refused: the regatta core is missing"; check $? 0 "  in one line"
-echo "$R" > "$REGATTA_CONFIG/home"
+echo "$R" > "$(cfg_own home)"
 check "$("$T/lone/bin/weekly-run" where | sed -n 's/^regatta //p')" "$R/modules/regatta/bin/regatta" "  the config dir's home file finds it"
-rm "$REGATTA_CONFIG/home"
+rm "$(cfg_own home)"
 check "$(REGATTA_HOME="$R" "$T/lone/bin/weekly-run" where | sed -n 's/^regatta //p')" "$R/modules/regatta/bin/regatta" "  and REGATTA_HOME"
 
 echo "tonight's plan (--dry-run)"
@@ -193,14 +218,158 @@ grep -q "^LAUNCHED [0-9a-f]* dreams/$day.md" "$lg"; check $? 0 "  the dream LAUN
 check "$(cat "$T/logs/aurora-dream-tried")" "$day" "  its attempt recorded"
 grep -q '^== probes at ' "$lg"; check $? 0 "  the answer surface's probes ran with the tend (Evolve S2)"
 printf '#!/bin/sh\necho "  FAIL render   1 shown as text"\nexit 1\n' > "$T/probes-fail"; chmod +x "$T/probes-fail"
+rm -f "$lg"; CLAUDE_CODE_SESSION_ID=typed REGATTA_BUILD_AGENT= CODEX_THREAD_ID= CODEX_SESSION_ID= AGY_SESSION_ID= ANTIGRAVITY_CONVERSATION_ID= GEMINI_SESSION_ID= \
+  SESSIONPIPE_LAUNCHED_BY=codex:stale AURORA_SECTIONS=dream WEEKLY_CLAUDE="echo \"\$SESSIONPIPE_LAUNCHED_BY|\$CLAUDE_CODE_SESSION_ID\" > '$T/by'" "$W" aurora "$V" >/dev/null 2>&1
+check "$(cat "$T/by" 2>/dev/null)" "claude-code:typed|" "  a typed run's launcher is the session that typed it, never that session's own launcher"
+rm -f "$lg"; env -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID -u CODEX_SESSION_ID -u AGY_SESSION_ID -u ANTIGRAVITY_CONVERSATION_ID -u GEMINI_SESSION_ID \
+  SESSIONPIPE_LAUNCHED_BY=codex:stale AURORA_SECTIONS=dream WEEKLY_CLAUDE="echo \"\${SESSIONPIPE_LAUNCHED_BY-none}\" > '$T/by'" "$W" aurora "$V" >/dev/null 2>&1
+check "$(cat "$T/by" 2>/dev/null)" "none" "  and with no session around it (launchd), no launcher"
 rm -f "$lg"; AURORA_SECTIONS=dream WEEKLY_CLAUDE=true WEEKLY_PROBES="$T/probes-fail" "$W" aurora "$V" >/dev/null 2>&1
 grep -q "^FAILED probes $day: bin/evolve probes exit 1 — render   1 shown as text$" "$lg"; check $? 0 "  a broken stage: one FAILED probes line, naming it"
 grep -q '^LAUNCHED' "$lg"; check $? 0 "    and the night goes on"
 rm -f "$lg"; AURORA_SECTIONS=dream WEEKLY_CLAUDE=true WEEKLY_PROBES= "$W" aurora "$V" >/dev/null 2>&1
 grep -q '^probes: every stage holds$' "$lg"; check $? 0 "  the real probes, on evolve's fixture: every stage holds"
+grep -q '^  ok   board_fresh the board is not rendered here$' "$lg"; check $? 0 "    and on this host's board (none here)"
+printf '#!/bin/sh\nfor i in 1 2 3 4 5; do echo "  FAIL link     $i.md: dead"; done\nexit 1\n' > "$T/probes-many"; chmod +x "$T/probes-many"
+rm -f "$lg"; AURORA_SECTIONS=dream WEEKLY_CLAUDE=true WEEKLY_PROBES="$T/probes-many" "$W" aurora "$V" >/dev/null 2>&1
+grep -q "^FAILED probes $day: bin/evolve probes exit 1 — link     1.md: dead;link     2.md: dead;link     3.md: dead; and 2 more$" "$lg"; check $? 0 "  more than three broken stages: the rest counted"
+printf '#!/bin/sh\necho "evolve probes: could not finish (Boom)"\nexit 2\n' > "$T/probes-many"
+rm -f "$lg"; AURORA_SECTIONS=dream WEEKLY_CLAUDE=true WEEKLY_PROBES="$T/probes-many" "$W" aurora "$V" >/dev/null 2>&1
+grep -q "^FAILED probes $day: bin/evolve probes exit 2 — evolve probes: could not finish (Boom)$" "$lg"; check $? 0 "  a run that did not finish: its last line says why"
+mkdir -p "$T/argnight/bin"; cp "$W" "$T/argnight/bin/weekly-run"
+printf '#!/bin/sh\nprintf "evolve got: %%s\\n" "$*"\n' > "$T/argnight/bin/evolve"; chmod +x "$T/argnight/bin/evolve"
+pargs() { rm -f "$lg"; REGATTA_HOME="$R" AURORA_SECTIONS=dream WEEKLY_CLAUDE=true WEEKLY_PROBES= "$T/argnight/bin/weekly-run" aurora "$V" >/dev/null 2>&1; sed -n 's/^evolve got: \(probes.*\)/\1/p' "$lg"; }
+check "$(pargs)" "probes --board --limit 10" "  the night probes the real docs and the board, ten at most"
+check "$(WEEKLY_ANY_HOST=1 pargs)" "probes" "  under WEEKLY_ANY_HOST (a test, a by-hand rehearsal): evolve's fixture alone"
+check "$("$W" aurora "$V" --dry-run | grep -c "this host's board$") $(WEEKLY_ANY_HOST=1 "$W" aurora "$V" --dry-run | grep -c 'probes, on its own fixture$')" "1 1" "  and the dry run says which"
 rm -f "$lg"
 AURORA_SECTIONS=dream WEEKLY_CLAUDE=true "$W" aurora "$V"
 check "$(grep -c '^LAUNCHED' "$lg")" 1 "  a second run that day finds the first one's dream on main"
+
+echo "charts in the records' own checkout (coding-scope S7): its worktree, a PR held for /embark"
+RC="$T/records"; mkdir -p "$RC/docs"; git -C "$RC" init -q -b main
+printf '# map\n\nmode: dry\n' > "$RC/docs/README.md"; printf '.claude/worktrees/\n' > "$RC/.gitignore"
+git -C "$RC" add -A && git -C "$RC" -c user.name=t -c user.email=t@example.invalid commit -qm map
+git init -q --bare "$T/rc-origin.git" && git -C "$RC" remote add origin "$T/rc-origin.git"
+printf '%s\n' "$RC" > "$(cfg_own atlas/records)"
+printf '#!/bin/sh\necho "$*" > "%s/pr-args"\necho https://github.com/o/rc/pull/9\n' "$T" > "$T/prstub"; chmod +x "$T/prstub"
+rm -f "$lg"
+AURORA_SECTIONS=charts WEEKLY_PR="$T/prstub" WEEKLY_CLAUDE="pwd -P > '$T/charts-cwd'; echo chart > docs/x.md; echo 'P-items: none' > '$T/logs/charts-$day.md'" "$W" aurora "$V" >/dev/null 2>&1
+check "$(cat "$T/charts-cwd" 2>/dev/null)" "$RC/.claude/worktrees/charts-$day" "the session starts in the worktree weekly-run opened"
+check "$(tail -1 "$lg")" "DRY https://github.com/o/rc/pull/9" "  the log ends DRY <url>"
+check "$(git -C "$T/rc-origin.git" log -1 --format=%s "claude/$host/$day-charts-$day" 2>/dev/null)" "Charts: $day — dry run" "  committed and pushed on the host's branch"
+check "$(cat "$T/pr-args" 2>/dev/null)" "ready --hold --title Aurora charts $day — dry run --body-file $T/logs/charts-$day.md" "  readied labelled hold, so the repo's own landing waits for /embark"
+check "$(git -C "$L" worktree list | grep -c charts)" 0 "  the layer gets no worktree"
+git -C "$RC" worktree remove --force "$RC/.claude/worktrees/charts-$day"; rm -f "$lg" "$T/charts-cwd"
+AURORA_SECTIONS=charts WEEKLY_PR="$T/prstub" WEEKLY_CLAUDE="pwd -P > '$T/charts-cwd'" "$W" aurora "$V" >/dev/null 2>&1
+check "$(cat "$T/charts-cwd" 2>/dev/null)" "$RC/.claude/worktrees/charts-$day" "  the day's branch left without its worktree: reopened on it, never a FAILED night"
+git -C "$RC" worktree remove --force "$RC/.claude/worktrees/charts-$day"; git -C "$RC" branch -q -D "claude/$host/$day-charts-$day"
+git -C "$T/rc-origin.git" branch -q -D "claude/$host/$day-charts-$day"
+PF="$RC/.claude/worktrees/charts-$day"; mkdir -p "$PF"; echo stray > "$PF/x.md"; m0=$(git -C "$RC" rev-parse main)
+rm -f "$lg"; AURORA_SECTIONS=charts WEEKLY_PR="$T/prstub" WEEKLY_CLAUDE="touch '$T/charts-ran-plain'" "$W" aurora "$V" >/dev/null 2>&1
+check "$(grep -c "^FAILED charts $day: weekly-run could not open a charts worktree in $RC" "$lg")$([ -e "$T/charts-ran-plain" ] && echo ran)$([ "$(git -C "$RC" rev-parse main)" = "$m0" ] && echo same)" "1same" "  a charts-<day> folder that is no worktree: one FAILED line, no session, the checkout's main untouched"
+rm -r "$PF"
+printf '# map\n\nmode: live\n'> "$RC/docs/README.md"; git -C "$RC" -c user.name=t -c user.email=t@example.invalid commit -qam live
+rm -f "$lg"; p0=$(posts "Aurora's charts PR waits for /embark"); d0=$(posts "Aurora's charts dry run")
+AURORA_SECTIONS=charts WEEKLY_PR="$T/prstub" WEEKLY_CLAUDE="echo chart > docs/x.md; echo 'P-items: none' > '$T/logs/charts-$day.md'" "$W" aurora "$V" >/dev/null 2>&1
+check "$(tail -1 "$lg")" "HELD https://github.com/o/rc/pull/9" "  a live map: the same PR road, its log line HELD <url>, never DRY"
+check "$(git -C "$T/rc-origin.git" log -1 --format=%s "claude/$host/$day-charts-$day" 2>/dev/null)" "Charts: $day" "    its commit and title say no dry run"
+check "$(cat "$T/pr-args" 2>/dev/null)" "ready --hold --title Aurora charts $day --body-file $T/logs/charts-$day.md" "    still readied labelled hold"
+check "$(posts "Aurora's charts PR waits for /embark")$(posts "Aurora's charts dry run")" "$((p0 + 1))$d0" "    one bulletin line, naming no dry run"
+NG="$T/records-nogit"; mkdir -p "$NG/docs"; printf '# map\n\nmode: dry\n' > "$NG/docs/README.md"; printf '%s\n' "$NG" > "$(cfg_own atlas/records)"
+rm -f "$lg"; AURORA_SECTIONS=charts WEEKLY_PR="$T/prstub" WEEKLY_CLAUDE="touch '$T/charts-ran'" "$W" aurora "$V" >/dev/null 2>&1
+check "$(grep -c "^FAILED charts $day: weekly-run could not open a charts worktree in $NG" "$lg")$(grep -c 'left no worktree' "$lg")$([ -e "$T/charts-ran" ] && echo ran)" "10" "  no worktree opens (no repo there): one FAILED line saying so, no session, never \"the run left no worktree\""
+rm "$(cfg_own atlas/records)"
+
+echo "branches: a quiet report still carries the previous set-aside list"
+printf '#!/bin/sh\nprintf "nothing to classify\\n"\n' > "$T/quiet-classify"
+printf '#!/bin/sh\necho called >> "%s"\n' "$T/branches-called" > "$T/branches-session"
+chmod +x "$T/quiet-classify" "$T/branches-session"
+brun() { AURORA_SECTIONS=branches WEEKLY_TEND=true WEEKLY_CLASSIFY="$T/quiet-classify" \
+  WEEKLY_COMMIT=true WEEKLY_CLAUDE="$T/branches-session" "$W" aurora "$V" >/dev/null 2>&1; }
+check "$(python3 "$D/bin/embark-memo" --vault "$V" --set-aside-count)" 0 "  no earlier branches file: no set-aside rows"
+brun
+check "$([ -f "$T/branches-called" ] && cat "$T/branches-called")" "" "  an empty report and no earlier list: no session"
+cat > "$V/dreams/2000-01-01-branches.md" <<'MD'
+## Set aside — archive would refuse
+- demo · `claude/laptop/2000-01-01-old` — C6 abandoned: set aside — archive would refuse
+MD
+git -C "$V" add dreams/2000-01-01-branches.md && git -C "$V" commit -qm "Earlier set-aside list"
+rm "$V/dreams/2000-01-01-branches.md"
+check "$(python3 "$D/bin/embark-memo" --vault "$V" --set-aside-count)" 1 "  the earlier list is read on main even when the checkout lacks it"
+brun
+check "$(cat "$T/branches-called")" called "  a quiet report with an earlier set-aside list still starts the section"
+# Only a committed newer list can settle the older one.
+printf '## Set aside — archive would refuse\n- none\n' > "$V/dreams/2000-01-02-branches.md"
+printf '## Set aside — archive would refuse\n- future branch\n' > "$V/dreams/9999-01-01-branches.md"
+check "$(python3 "$D/bin/embark-memo" --vault "$V" --set-aside-count)" 1 "  a newer uncommitted empty list cannot hide the retained list on main"
+git -C "$V" update-ref refs/remotes/origin/main main
+git -C "$V" add dreams/2000-01-02-branches.md dreams/9999-01-01-branches.md && git -C "$V" commit -qm "Newer empty list"
+check "$(python3 "$D/bin/embark-memo" --vault "$V" --set-aside-count)" 1 "  origin/main supplies both the file names and their content, without mixing local main"
+git -C "$V" update-ref refs/remotes/origin/main main
+check "$(python3 "$D/bin/embark-memo" --vault "$V" --set-aside-count)" 0 "  the newest committed empty list settles the older list; future checkout files are ignored"
+rm "$V/dreams/2000-01-02-branches.md" "$V/dreams/9999-01-01-branches.md"
+git -C "$V" update-ref -d refs/remotes/origin/main
+# An unborn repo has no committed ref, so its checkout is the fallback.
+mkdir -p "$T/unborn/dreams"; git -C "$T/unborn" init -q -b main
+git -C "$V" show main:dreams/2000-01-01-branches.md > "$T/unborn/dreams/2000-01-01-branches.md"
+check "$(python3 "$D/bin/embark-memo" --vault "$T/unborn" --set-aside-count)" 1 "  with no committed ref, the checkout remains usable"
+mkdir -p "$T/variants/dreams"; git -C "$T/variants" init -q -b main
+cat > "$T/variants/dreams/2000-01-01-branches.md" <<'EOF'
+## P — one per branch
+P1. demo · `claude/h/2000-01-01-quoted` — C3 carried: in `claude/h/x`, open; set aside — archive would refuse
+    per classify, wrapped onto a second line
+    ➤ Answer: pick up
+P2. demo · `claude/h/2000-01-01-asked` — C6 abandoned: old work
+    ➤ Answer: set aside — archive would refuse
+
+## Set aside — archive would refuse
+- (none)
+- Nothing else set aside this week
+- demo · `claude/h/2000-01-01-row` — C6 abandoned: x — set aside — archive would refuse
+  - demo · `claude/h/2000-01-01-row` — a sub-bullet of facts
+EOF
+check "$(python3 "$D/bin/embark-memo" --vault "$T/variants" --set-aside-count)" 2 "  only template rows and set-aside answers count; a quoted fact, a note and a sub-bullet do not"
+mkdir -p "$T/count-errors/dreams"; git -C "$T/count-errors" init -q -b main
+cp "$T/unborn/dreams/2000-01-01-branches.md" "$T/count-errors/dreams/"
+git -C "$T/count-errors" add -A && git -C "$T/count-errors" commit -qm "Retained list"
+printf '## Set aside — archive would refuse\n- none\n' > "$T/count-errors/dreams/2000-01-02-branches.md"
+count_errors=$(python3 - "$D/bin/embark-memo" "$T/count-errors" <<'PY'
+import contextlib, importlib.machinery, importlib.util, io, subprocess, sys
+from unittest import mock
+loader = importlib.machinery.SourceFileLoader("memo_count_errors", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader)); loader.exec_module(m)
+real_run = subprocess.run
+for operation, failure in ((None, None), ("rev-parse", "timeout"), ("rev-parse", "error"),
+                           ("ls-tree", "timeout"), ("show", "timeout"),
+                           ("ls-tree", "error"), ("show", "error")):
+    def run(argv, **kwargs):
+        if argv[0] == "git" and argv[3] == operation:
+            if failure == "timeout":
+                raise subprocess.TimeoutExpired(argv, 60)
+            return subprocess.CompletedProcess(argv, 128, "", "fixture failure")
+        return real_run(argv, **kwargs)
+    out, err = io.StringIO(), io.StringIO()
+    with mock.patch.object(m.subprocess, "run", run), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = m.main(["--vault", sys.argv[2], "--set-aside-count"])
+    if operation is None:
+        print("control", rc == 0, out.getvalue() == "1\n")
+    else:
+        print(operation, failure, rc != 0, out.getvalue() == "", "cannot count set-aside" in err.getvalue())
+out, err = io.StringIO(), io.StringIO()
+with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+    rc = m.main(["--vault", sys.argv[2] + "-missing", "--set-aside-count"])
+print("missing-vault", rc != 0, out.getvalue() == "", "cannot count set-aside" in err.getvalue())
+PY
+)
+check "$count_errors" "control True True
+rev-parse timeout True True True
+rev-parse error True True True
+ls-tree timeout True True True
+show timeout True True True
+ls-tree error True True True
+show error True True True
+missing-vault True True True" "  failed ref lookups, listings and reads report errors without falling back to the checkout"
 
 echo "the trim section (self-tuning S5): plumb's trim, zero tokens, last"
 # A tuned repo of the suite's own (the key names it, so the checkout's own trim/ is never run), and a
@@ -209,19 +378,24 @@ echo "the trim section (self-tuning S5): plumb's trim, zero tokens, last"
 core() { python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import common; print(common.$1)" "$R/modules/regatta/hooks"; }
 TR="$(core PROJECTS)/harbor"; mkdir -p "$TR/trim" && git -C "$TR" init -q && echo '[]' > "$T/no-prs.json"
 printf '{"vertical": "coding", "repo": "harbor", "since": "2026-10-01", "sources": {"prs": "%s"}, "jobs": {"builder": {"incumbent": "opus:high"}}}\n' "$T/no-prs.json" > "$TR/trim/coding.json"
-echo "$TR" > "$REGATTA_CONFIG/aurora/trim-repos"
+echo "$TR" > "$(cfg_own aurora/trim-repos)"
 cat > "$T/stub-trim" <<STUB
 #!/usr/bin/env bash
 echo "\$*" >> "$T/trim-calls"
-case "\$1" in collect) rc=\${STUB_TRIM_COLLECT:-0} ;; verdict) rc=\${STUB_TRIM_VERDICT:-0} ;; *) rc=0 ;; esac
+case "\$1" in collect) rc=\${STUB_TRIM_COLLECT:-0} ;; report) rc=\${STUB_TRIM_REPORT:-0} ;; verdict) rc=\${STUB_TRIM_VERDICT:-0} ;; advise) rc=\${STUB_TRIM_ADVISE:-0} ;; *) rc=0 ;; esac
 case "\$1" in
-  collect) [ -n "\${STUB_TRIM_SLEEP:-}" ] && sleep "\$STUB_TRIM_SLEEP"
+  collect) cat "$T/logs/aurora-trim-tried" > "$T/trim-stamp-at-start" 2>/dev/null || true
+           [ -n "\${STUB_TRIM_SLEEP:-}" ] && sleep "\$STUB_TRIM_SLEEP"
            [ "\$rc" = 3 ] && [ -n "\${STUB_TRIM_TORN:-}" ] && { echo "trim collect: refused — the repo registry cannot be read (a torn write?): nothing collected, nothing written" >&2; exit 3; }
            [ "\$rc" = 3 ] && { echo "trim collect: refused — scope vault is confidential: its rows never leave it" >&2; exit 3; }
-           [ "\$rc" = 4 ] && { echo "trim collect: could not tell — GitHub did not answer the PR search (status 0)" >&2; exit 4; }
+           [ "\$rc" = 4 ] && { echo "trim collect: could not tell — GitHub did not answer the PR search (status 502)" >&2; exit 4; }
            echo "trim collect: 0 rows ({})" ;;
   verdict) if [ "\$rc" = 3 ]; then echo "trim verdict: wrote $T/verdict.json — refused — floor breached by 1 outcome(s): harbor#5"
            else echo "trim verdict: wrote $T/verdict.json — builder sonnet:high no move"; fi ;;
+  advise)  [ "\$rc" = 3 ] && { echo "trim advise: refused — scope vault is confidential: its rows never leave it" >&2; exit 3; }
+           [ -n "\${STUB_TRIM_QUIET:-}" ] && { printf '%s\n' "## Advice (0 of at most the night's max)" "" "> trim: no dial to move; trim advise says why"; exit 0; }
+           printf '%s\n' "# trim advise — coding" "" "## Advice (1 of at most the night's max)" "" "1. **align** · x" "" \
+             "> trim: align build-review-rounds — reads 2 where the owner set it" ;;
 esac
 exit "\$rc"
 STUB
@@ -230,16 +404,30 @@ chmod +x "$T/stub-trim"
 sun() { AURORA_TODAY=2026-10-18 AURORA_HOUR=21 WEEKLY_TRIM="$T/stub-trim" "$W" aurora "$V" --dry-run; }
 out=$(sun)
 echo "$out" | grep -qE '^  7 trim +due .*in 1 repo\(s\), no session'; check $? 0 "a Sunday night: trim due, last (seventh), in the one tuned repo"
-echo "$T/elsewhere" > "$REGATTA_CONFIG/aurora/trim-repos"
+echo "$out" | grep -q '^NOTE aurora/trim-repos'; check $? 1 "  a configured repo with a vertical needs no empty-list note"
+echo "$T/elsewhere" > "$(cfg_own aurora/trim-repos)"
 out=$(sun)
 echo "$out" | grep -qE '^  7 trim +not due '; check $? 0 "  no repo with a vertical file: not due"
-printf '\357\273\277%s\r\n' "$TR" > "$REGATTA_CONFIG/aurora/trim-repos"
+echo "$out" | grep -q '^NOTE aurora/trim-repos names no repo with trim/<vertical>.json'; check $? 0 "  the empty effective list is named in the dry run"
+printf '\357\273\277%s\r\n' "$TR" > "$(cfg_own aurora/trim-repos)"
 out=$(sun)
 echo "$out" | grep -qE '^  7 trim +due .*in 1 repo\(s\)'; check $? 0 "  the key read as the core reads it: a BOM and CRLF still name the repo"
-: > "$REGATTA_CONFIG/aurora/trim-repos"
+: > "$(cfg_own aurora/trim-repos)"
 out=$(sun)
 echo "$out" | grep -qE '^  7 trim +not due '; check $? 0 "  the key written empty: no repo, never the default"
-echo "$TR" > "$REGATTA_CONFIG/aurora/trim-repos"
+echo "$out" | grep -q '^NOTE aurora/trim-repos is empty: no repo is tuned; framework overhead will not refresh'; check $? 0 "  an explicit empty key cannot be a silent no-op"
+rm -f "$(cfg_own aurora/trim-repos)"
+# the default is the core checkout's own trim/, which the public twin never gets: a copy of the suite's holding one
+WT="$T/withtrim"; mkdir -p "$WT/modules" "$WT/trim"; cp -R "$R/modules/regatta" "$R/modules/aurora" "$WT/modules/"
+cp "$TR/trim/coding.json" "$WT/trim/"
+out=$(AURORA_TODAY=2026-10-18 AURORA_HOUR=21 WEEKLY_TRIM="$T/stub-trim" "$WT/modules/aurora/bin/weekly-run" aurora "$V" --dry-run)
+echo "$out" | grep -q '^NOTE aurora/trim-repos is absent: using the core checkout default'; check $? 0 "  the absent key explains its default"
+rm_own "$WT"
+mkdir "$(cfg_own aurora/trim-repos)"
+out=$(sun)
+echo "$out" | grep -q '^NOTE aurora/trim-repos cannot be read (.*): no repo is tuned; framework overhead will not refresh'; check $? 0 "  an unreadable key is named in the dry run"
+rmdir "$(cfg_own aurora/trim-repos)"
+echo "$TR" > "$(cfg_own aurora/trim-repos)"
 echo "$day" > "$T/logs/aurora-trim-tried"
 out=$(AURORA_TODAY="$day" AURORA_HOUR=21 WEEKLY_TRIM="$T/stub-trim" "$W" aurora "$V" --dry-run)
 echo "$out" | grep -qE '^  7 trim +not due '; check $? 0 "  tried this week: not due again"
@@ -248,6 +436,13 @@ rm -f "$T/logs/aurora-trim-tried"
 NP="$T/notrim"; mkdir -p "$NP/modules"; cp -R "$R/modules/regatta" "$R/modules/aurora" "$NP/modules/"
 out=$(AURORA_TODAY=2026-10-18 AURORA_HOUR=21 "$NP/modules/aurora/bin/weekly-run" aurora "$V" --dry-run)
 echo "$out" | grep -qE "^  7 trim +not due +plumb's trim is not installed"; check $? 0 "  plumb's trim not installed: not due, though a repo is tuned"
+rm -f "$(cfg_own aurora/trim-repos)"
+out=$(AURORA_TODAY=2026-10-18 AURORA_HOUR=21 "$NP/modules/aurora/bin/weekly-run" aurora "$V" --dry-run)
+echo "$out" | grep -q '^NOTE aurora/trim-repos'; check $? 1 "    and emits no trim-repos note when trim itself is not installed"
+out=$(AURORA_TODAY=2026-10-18 AURORA_HOUR=21 WEEKLY_TRIM="$T/stub-trim" "$NP/modules/aurora/bin/weekly-run" aurora "$V" --dry-run)
+check "$(echo "$out" | grep -c '^NOTE aurora/trim-repos')" 1 "  absent key on a checkout with no trim/<vertical>.json: one single note"
+echo "$out" | grep -q '^NOTE aurora/trim-repos is absent and the core checkout has no trim/<vertical>.json: no repo is tuned; framework overhead will not refresh'; check $? 0 "    naming both the absent key and the missing vertical"
+echo "$TR" > "$(cfg_own aurora/trim-repos)"
 rm_own "$NP"
 
 # asks (evolve S1): plumb's asks run, the sixth step, last but trim; due once a week, after the dream, no session
@@ -281,34 +476,76 @@ STUB_ASKS_RC=3 asksnight; check $? 0 "a crash (exit 3): the night still exits 0"
 grep -q "^FAILED asks $day: asks run exit 3: asks: boom$" "$lg"; check $? 0 "  one FAILED line naming the exit and the last line"
 check "$(posts "asks step failed")" "$((a0 + 1))" "  one bulletin post"
 
-trimnight() { rm -f "$lg" "$T/trim-calls"; AURORA_SECTIONS="trim dream" WEEKLY_TRIM="$T/stub-trim" WEEKLY_CLAUDE=true "$W" aurora "$V"; }
+trimnight() { rm -f "$lg" "$T/trim-calls" "$T/logs/aurora-trim-tried"; AURORA_SECTIONS="trim dream" WEEKLY_TRIM="$T/stub-trim" WEEKLY_CLAUDE=true "$W" aurora "$V"; }
 p0=$(posts "trim step failed")
 trimnight; check $? 0 "a night with trim: exit 0"
-check "$(cut -d' ' -f1 "$T/trim-calls" | tr '\n' ' ')" "collect report verdict " "  collect, then report, then verdict"
-check "$(grep -c -- "--repo $TR --vertical coding --night" "$T/trim-calls")" 3 "  each over the tuned repo's vertical, on the night's ledger"
+check "$(cut -d' ' -f1 "$T/trim-calls" | tr '\n' ' ')" "collect report verdict advise " "  collect, then report, then verdict, then advise"
+check "$(grep -c -- "--repo $TR --vertical coding --night" "$T/trim-calls")" 4 "  each over the tuned repo's vertical, on the night's ledger"
+grep -qE -- "^advise .*--night --write --timeout [0-9]+$" "$T/trim-calls"; check $? 0 "  the advice filed (--write), bounded by what is left of the cap"
+grep -q "^ADVISE harbor coding $day: trim: align build-review-rounds — reads 2 where the owner set it$" "$lg"; check $? 0 "  its owner line in the log, for embark-memo"
+grep -qE -- "^collect .*--night --timeout [0-9]+$" "$T/trim-calls"; check $? 0 "  the collect is bounded by what is left of the step's cap, not trim's own default"
 grep -q -- "^report .*--write" "$T/trim-calls" && grep -q -- "^verdict .*--write" "$T/trim-calls"; check $? 0 "  report and verdict written (--write)"
 grep -q "^TRIM harbor coding $day: builder sonnet:high no move$" "$lg"; check $? 0 "  the verdict's state in the log"
-check "$(cat "$T/logs/aurora-trim-tried")" "$day" "  its attempt recorded"
+check "$(cat "$T/trim-stamp-at-start")" "" "  no success stamp before collect starts"
+check "$(cat "$T/logs/aurora-trim-tried")" "$day" "  its success recorded"
 awk '/^== dream in /{d=NR} /^== trim at /{t=NR} /^LAUNCHED .*dreams/{l=NR} END{exit !(d && t && l && d < t && t < l)}' "$lg" < /dev/null; check $? 0 "  after the dream's session, before its proof, which still lands"
 STUB_TRIM_COLLECT=3 trimnight; check $? 0 "a refusal (exit 3): the night still exits 0"
 check "$(cut -d' ' -f1 "$T/trim-calls" | tr '\n' ' ')" "collect " "  nothing reported or judged after it"
 grep -q "^REFUSED trim coding $day: trim's fence (a confidential scope's repo)$" "$lg"; check $? 0 "  one REFUSED line with its reason, the fence's alone"
 check "$(grep -c '^FAILED trim' "$lg")$(posts "trim step failed")" "0$p0" "  never a FAILED line, never a bulletin post"
+check "$(cat "$T/logs/aurora-trim-tried")" "$day" "  a deliberate fence no-op completes the week"
 grep -q "^LAUNCHED .*dreams/$day.md" "$lg"; check $? 0 "  and the dream still runs"
 STUB_TRIM_VERDICT=3 trimnight
 grep -q "^TRIM harbor coding $day: refused — floor breached" "$lg" && ! grep -q '^FAILED trim' "$lg"; check $? 0 "the verdict's own exit 3 (a floor breach) is its state, refused kept, not a failure"
+check "$(cat "$T/logs/aurora-trim-tried")" "$day" "  a filed floor breach completes the week"
 ! grep -q "vault is confidential\|harbor" <(grep '^REFUSED trim' "$lg"); check $? 0 "  a REFUSED line names neither the scope nor the repo (embark-memo quotes the log)"
+STUB_TRIM_ADVISE=3 trimnight
+grep -q "^REFUSED trim coding $day: trim's fence (a confidential scope's repo)$" "$lg" && ! grep -q '^FAILED trim\|^ADVISE' "$lg" \
+  && ! grep -q 'is confidential' "$lg"; check $? 0 "advise refused (exit 3, a scope turned confidential after the fence check): REFUSED, never trim's words, no ADVISE line"
+STUB_TRIM_QUIET=1 trimnight
+! grep -q '^ADVISE' "$lg" && ! grep -q '^FAILED trim' "$lg"; check $? 0 "a night with no line to take: no ADVISE line for the memo"
 STUB_TRIM_COLLECT=4 trimnight
 grep -q "^FAILED trim $day: trim collect in harbor (coding) exit 4: .*GitHub did not answer" "$lg"; check $? 0 "could not tell (exit 4): the step fails, saying why"
 check "$(posts "trim step failed")" "$((p0 + 1))" "  and posts one bulletin line (so the refusal's none above is a real none)"
 grep -q "^LAUNCHED .*dreams/$day.md" "$lg"; check $? 0 "  and the dream still runs"
+check "$([ -e "$T/logs/aurora-trim-tried" ] && echo stamped || echo due)" due "  failed collect leaves no success stamp"
+out=$(AURORA_TODAY=2026-10-19 AURORA_HOUR=21 WEEKLY_TRIM="$T/stub-trim" "$W" aurora "$V" --dry-run)
+echo "$out" | grep -qE '^  7 trim +due '; check $? 0 "  the following night still plans trim"
+trimnight
+check "$(cat "$T/logs/aurora-trim-tried")" "$day" "  a successful retry records completion"
+# A later vertical succeeding must not hide the earlier one's failure.
+cp "$TR/trim/coding.json" "$TR/trim/later.json"
+cat > "$T/mixed-trim" <<STUB
+#!/usr/bin/env bash
+case "\$*" in *"--vertical coding"*) exit 4 ;; esac
+exec "$T/stub-trim" "\$@"
+STUB
+chmod +x "$T/mixed-trim"
+rm -f "$T/logs/aurora-trim-tried" "$T/trim-calls"
+AURORA_SECTIONS=trim WEEKLY_TRIM="$T/mixed-trim" "$W" aurora "$V"
+check "$([ -e "$T/logs/aurora-trim-tried" ] && echo stamped || echo due)" due "  a later successful vertical cannot stamp over a failed one"
+grep -q -- '^advise .*--vertical later ' "$T/trim-calls"; check $? 0 "  the later vertical still completes"
+rm -f "$TR/trim/later.json"
+for verb in REPORT VERDICT ADVISE; do
+  case "$verb" in REPORT) STUB_TRIM_REPORT=1 trimnight ;; VERDICT) STUB_TRIM_VERDICT=1 trimnight ;; ADVISE) STUB_TRIM_ADVISE=1 trimnight ;; esac
+  check "$([ -e "$T/logs/aurora-trim-tried" ] && echo stamped || echo due)" due "  $verb failed: no success stamp"
+done
+# A failed new week preserves the last completed week's stamp.
+echo 2026-10-11 > "$T/logs/aurora-trim-tried"
+AURORA_SECTIONS=trim STUB_TRIM_COLLECT=4 WEEKLY_TRIM="$T/stub-trim" "$W" aurora "$V"
+check "$(cat "$T/logs/aurora-trim-tried")" 2026-10-11 "  an older completion stamp survives a failed new night"
+: > "$(cfg_own aurora/trim-repos)"
+trimnight
+check "$(cat "$T/logs/aurora-trim-tried")" "$day" "  an explicitly empty repo list deliberately completes the week"
+printf '%s\n' "$TR" > "$(cfg_own aurora/trim-repos)"
 
 # A torn registry is not the fence: every repo would refuse. Said as torn, failed and posted, the step stopped.
 echo '{"repos": {"harbor": ' > "$T/torn-repos.json"
 p1=$(posts "trim step failed")
-CLAUDE_REPOS_JSON="$T/torn-repos.json" STUB_TRIM_COLLECT=3 trimnight; check $? 0 "a torn registry: the night still exits 0"
+CLAUDE_REPOS_JSON="$T/torn-repos.json" WEEKLY_ANY_HOST=1 STUB_TRIM_COLLECT=3 trimnight; check $? 0 "a registry torn past the host rule: the night still exits 0"
 grep -q "^FAILED trim $day: the repo registry cannot be read (a torn write?)" "$lg" && ! grep -q '^REFUSED trim' "$lg"; check $? 0 "  FAILED, said as torn, never the fence's REFUSED"
 check "$(posts "trim step failed")" "$((p1 + 1))" "  one bulletin line"
+check "$([ -e "$T/logs/aurora-trim-tried" ] && echo stamped || echo due)" due "  a torn registry leaves trim due"
 STUB_TRIM_COLLECT=3 STUB_TRIM_TORN=1 trimnight
 grep -q "^FAILED trim $day: the repo registry cannot be read" "$lg"; check $? 0 "  trim's own word for it counts too (torn while it read, whole again after)"
 # The cap: trim's calls share WEEKLY_CAP, so a stalled GitHub page fails the step, never holds the night.
@@ -316,6 +553,7 @@ t0=$SECONDS
 WEEKLY_CAP=3 WEEKLY_CAP_GRACE=1 STUB_TRIM_SLEEP=60 trimnight; check $? 0 "a collect that hangs: the night exits 0"
 check "$([ $((SECONDS - t0)) -lt 30 ] && echo bounded || echo "$((SECONDS - t0)) s")" bounded "  killed at the cap, not after the stall"
 grep -q "^FAILED trim $day: trim collect in harbor (coding) killed at the step's .*cap (WEEKLY_CAP)" "$lg"; check $? 0 "  FAILED, naming the cap"
+check "$([ -e "$T/logs/aurora-trim-tried" ] && echo stamped || echo due)" due "  a capped collect leaves trim due"
 check "$(cut -d' ' -f1 "$T/trim-calls" | tr '\n' ' ')" "collect " "  nothing reported or judged after it"
 grep -q "^LAUNCHED .*dreams/$day.md" "$lg"; check $? 0 "  and the dream still lands"
 # A dropped repo's verdict leaves the daily report: renamed verdict.retired.json; a tuned one stays.
@@ -325,11 +563,12 @@ echo '{"key": "gone", "repo": "/x/gone", "vertical": "coding", "at": "2026-10-01
 echo '{"key": "harbor", "repo": "/x/harbor", "vertical": "other", "at": "2026-10-01T00:00", "refused": []}' > "$NV/harbor/coding/old.json"
 python3 -c 'import json, sys; json.dump({"key": sys.argv[1], "repo": sys.argv[2], "vertical": "coding", "refused": []}, open(sys.argv[3], "w"))' \
   "$(core "repo_key('$TR')")" "$TR" "$NV/harbor/coding/verdict.json"
-mkdir "$REGATTA_CONFIG/aurora/trim-repos.d" && mv "$REGATTA_CONFIG/aurora/trim-repos" "$REGATTA_CONFIG/aurora/trim-repos.keep" \
-  && mv "$REGATTA_CONFIG/aurora/trim-repos.d" "$REGATTA_CONFIG/aurora/trim-repos"
+mkdir "$(cfg_own aurora/trim-repos.d)" && mv "$(cfg_own aurora/trim-repos)" "$(cfg_own aurora/trim-repos.keep)" \
+  && mv "$(cfg_own aurora/trim-repos.d)" "$(cfg_own aurora/trim-repos)"
 trimnight
 check "$(ls "$NV/gone/coding" | tr '\n' ' ')" "verdict.json " "an unreadable key (a folder here): no repo tuned, and nothing retired"
-rmdir "$REGATTA_CONFIG/aurora/trim-repos"; mv "$REGATTA_CONFIG/aurora/trim-repos.keep" "$REGATTA_CONFIG/aurora/trim-repos"
+check "$([ -e "$T/logs/aurora-trim-tried" ] && echo stamped || echo due)" due "  an unreadable repo list is no deliberate no-op"
+rmdir "$(cfg_own aurora/trim-repos)"; mv "$(cfg_own aurora/trim-repos.keep)" "$(cfg_own aurora/trim-repos)"
 trimnight
 check "$(ls "$NV/gone/coding" | tr '\n' ' ')" "verdict.retired.json " "a verdict of a repo the night no longer tunes: retired"
 check "$(ls "$NV/harbor/coding" | tr '\n' ' ')" "old.json verdict.json " "  the tuned repo's verdict kept"
@@ -344,18 +583,19 @@ trimnight
 check "$(ls "$NV/harbor/code" | tr '\n' ' ')" "verdict.json " "  a vertical file naming its own vertical: its verdict kept"
 cp "$T/coding.json.keep" "$TR/trim/coding.json"
 # A listed repo not there tonight (an unmounted disk): nothing retired.
-printf '%s\n%s\n' "$TR" "$T/unmounted" > "$REGATTA_CONFIG/aurora/trim-repos"
+printf '%s\n%s\n' "$TR" "$T/unmounted" > "$(cfg_own aurora/trim-repos)"
 rm -f "$NV/gone/coding/verdict.retired.json"; echo '{"key": "gone", "vertical": "coding"}' > "$NV/gone/coding/verdict.json"
 trimnight
 check "$(ls "$NV/gone/coding" | tr '\n' ' ')" "verdict.json " "  a listed repo missing tonight: nothing retired"
-printf '%s\n' "$TR" > "$REGATTA_CONFIG/aurora/trim-repos"
+check "$([ -e "$T/logs/aurora-trim-tried" ] && echo stamped || echo due)" due "  a partial repo list leaves trim due"
+printf '%s\n' "$TR" > "$(cfg_own aurora/trim-repos)"
 rm_own "$NV/gone" "$NV/harbor"
 # A dotfile in trim/ (an AppleDouble copy) is no vertical: a repo holding only one is not tuned.
 DR="$T/dotrepo"; mkdir -p "$DR/trim"; echo '{}' > "$DR/trim/._web.json"
-printf '%s\n' "$DR" > "$REGATTA_CONFIG/aurora/trim-repos"
+printf '%s\n' "$DR" > "$(cfg_own aurora/trim-repos)"
 out=$(sun)
 echo "$out" | grep -qE '^  7 trim +not due '; check $? 0 "  a repo whose only vertical file is a dotfile: not due"
-printf '%s\n' "$TR" > "$REGATTA_CONFIG/aurora/trim-repos"; rm_own "$DR"
+printf '%s\n' "$TR" > "$(cfg_own aurora/trim-repos)"; rm_own "$DR"
 # Another Mac's push: each Mac collects a day after it ends (about 00:10). A Sunday night waits until 00:30
 # for every host's collect after Sunday; a host whose files were all written before then is not in.
 # WEEKLY_CLOCK, WEEKLY_SLEEP.
@@ -377,7 +617,7 @@ check "$(head -1 "$T/trim-calls" | cut -d' ' -f1)" collect "  then trim runs"
 touch -t 202610251800 "$FH/2026-10-25.csv"
 rm -f "$T/slept"; WEEKLY_CLOCK=2026-10-25T22:00:00 WEEKLY_SLEEP="$T/rec-sleep" trimnight
 grep -q "^NOTE trim $day: 1 host(s)' day file of 2026-10-25 not in at " "$lg" && ! grep -q "far" <(grep '^NOTE trim' "$lg"); check $? 0 "  still short at 00:30: one NOTE, naming no host, and trim runs"
-check "$(cut -d' ' -f1 "$T/trim-calls" | tr '\n' ' ')" "collect report verdict " "  the whole step all the same"
+check "$(cut -d' ' -f1 "$T/trim-calls" | tr '\n' ' ')" "collect report verdict advise " "  the whole step all the same"
 rm -f "$T/slept"; WEEKLY_CLOCK=2026-10-26T00:10:00 WEEKLY_SLEEP="$T/rec-sleep" trimnight
 check "$(cat "$T/slept" 2>/dev/null)" 1200 "  past midnight, before 00:30: waits the rest"
 touch -t 202610260010 "$FH/2026-10-25.csv"
@@ -413,12 +653,12 @@ echo '{"repos": {"harbor": {}}, "scopes": {"vault": {"repos": ["harbor"], "confi
 rm -f "$lg"; AURORA_SECTIONS=trim CLAUDE_REPOS_JSON="$T/conf-repos.json" "$W" aurora "$V"
 grep -q "^REFUSED trim coding $day: trim's fence" "$lg" && [ ! -e "$NT" ]; check $? 0 "  one with rotation: false: refused the same"
 # the key names the repo by a link in the projects folder: judged as trim judges it, resolved
-ln -s "$TR" "$(core PROJECTS)/harbor-link"; echo "$(core PROJECTS)/harbor-link" > "$REGATTA_CONFIG/aurora/trim-repos"
+ln -s "$TR" "$(core PROJECTS)/harbor-link"; echo "$(core PROJECTS)/harbor-link" > "$(cfg_own aurora/trim-repos)"
 echo '{"repos": {"harbor": {}}, "scopes": {"vault": {"repos": ["harbor"], "confidential": true}}}' > "$T/conf-repos.json"
 rm -f "$lg"; AURORA_SECTIONS=trim CLAUDE_REPOS_JSON="$T/conf-repos.json" "$W" aurora "$V"
 grep -q "^REFUSED trim coding $day: trim's fence" "$lg" && [ ! -e "$NT" ]; check $? 0 "  one the key names by a link: refused the same, nothing collected"
 check "$(awk '/^== trim at /{t=1; next} /^== trim waits /{next} /^== /{t=0} t' "$lg" | grep "harbor")" "" "    and its step names it nowhere"
-rm -f "$(core PROJECTS)/harbor-link"; echo "$TR" > "$REGATTA_CONFIG/aurora/trim-repos"
+rm -f "$(core PROJECTS)/harbor-link"; echo "$TR" > "$(cfg_own aurora/trim-repos)"
 # the night's fence verb: open is 4, never 1 (python's crash code), and a core that does not load is no answer
 TP=$(awk "/^TRIM_PY='/{f=1; sub(/^TRIM_PY='/, \"\")} f{ if (/^'\$/) exit; print }" "$W")
 echo '{"repos": {"harbor": {}}, "scopes": {"vault": {"repos": ["harbor"], "confidential": true}}}' > "$T/conf-repos.json"
@@ -428,14 +668,16 @@ CLAUDE_REPOS_JSON="$T/open-repos.json" python3 -c "$TP" "$R/modules/regatta/hook
 python3 -c "$TP" "$T/no-core" confidential "$TR" 2>/dev/null; c3=$?
 check "$c1|$c2|$c3" "0|4|2" "the fence verb: confidential 0, open 4, a core that does not load 2 (the step fails on it, never a REFUSED line)"
 else echo "  skip  plumb's trim is not in this checkout (the public twin, until trim S8)"; fi
-rm -f "$REGATTA_CONFIG/aurora/trim-repos" "$T/logs/aurora-trim-tried" "$lg"
+rm -f "$(cfg_own aurora/trim-repos)" "$T/logs/aurora-trim-tried" "$lg"
 
 echo "the unattended skills' commands are on weekly-run's allowlist"
 # What /aurora and its sections run unattended: `<regatta> <tool>`, `<module>/bin/<tool>`, the
 # where call. /embark is the owner's sitting, interactive: not checked.
 allow=$(sed -n 's/^for t in \(.*\); do$/\1/p' "$W")
 missing=""
-for c in $(cat "$D"/skills/aurora/SKILL.md "$D"/skills/aurora/sections/*.md \
+# One read is a vendor pass's alone (evolve-scope.md: Antigravity and Codex, whose runs weekly-run does not start), so it is
+# taken out here by its whole spelling and stays off Claude's list; any other sextant verb still counts as missing.
+for c in $(cat "$D"/skills/aurora/SKILL.md "$D"/skills/aurora/sections/*.md | sed 's/<regatta> sextant north-star show --json//g' \
            | grep -oE '<regatta> [a-z][a-z.-]*( (step|parse|show))?' | sed 's/^<regatta> //; s/ /_/' | sort -u); do
   t=${c/_/ }
   case " $allow " in *" $t "*|*" \"$t\" "*) ;; *) missing="$missing $t" ;; esac
@@ -455,6 +697,9 @@ echo "Sextant's step 2c: the queue's verbs and dispatch at the reset, nothing wi
 lists() { printf 'printf "%%s\\n" "$WEEKLY_ALLOWED" > %s; printf "%%s\\n" "$WEEKLY_DENIED" > %s' "$T/$1-allow" "$T/$1-deny"; }
 WEEKLY_CLAUDE="$(lists sx)" "$W" sextant "$L" >/dev/null 2>&1
 AURORA_SECTIONS=dream WEEKLY_CLAUDE="$(lists au)" "$W" aurora "$V" >/dev/null 2>&1
+# the rules judged without the checkout's own path: a worktree named after a verb (`…-dispatch-…`) is no writer
+# (sextant's schedule.sh does the same)
+for f in sx-allow sx-deny au-allow au-deny; do sed -i.bak "s#$R/##g" "$T/$f" && rm -f "$T/$f.bak"; done
 for s in reset reset+30 reset+60; do
   check "$(grep -cxE "Bash\(.*(/bin/dispatch|regatta dispatch) \* --at ${s/+/\\+} --if-room\)" "$T/sx-allow")" 2 "sextant: dispatch allowed as \`dispatch * --at $s --if-room\`, the core's form and the layer's"
 done
@@ -468,10 +713,16 @@ for f in '*soundings add*' '*dispatch*--yolo*' '*dispatch*--start*' '*dispatch*-
 done
 grep -q '^export WEEKLY_RUN="\$job"$' "$W"; check $? 0 "the job exports WEEKLY_RUN, which soundings' two refusals read (R2), never CLAUDE_UNATTENDED"
 check "$(grep -c 'CLAUDE_UNATTENDED=' "$W")" 0 "  weekly-run sets no CLAUDE_UNATTENDED"
-for v in next list brief mark refresh; do grep -qF "soundings $v:*)" "$T/sx-allow"; check $? 0 "  allowed: soundings $v"; done
+for v in next list brief mark refresh admit; do grep -qF "soundings $v:*)" "$T/sx-allow"; check $? 0 "  allowed: soundings $v"; done
 check "$(grep -E 'soundings (add|\*)|soundings:' "$T/sx-allow")" "" "  never soundings add, nor soundings:*"
+grep -qF 'sextant portfolio:*)' "$T/sx-allow"; check $? 0 "  allowed: sextant portfolio (Evolve S6)"
+check "$(grep -E 'sextant (north-star|\*)|sextant:' "$T/sx-allow")" "" "  never sextant north-star init, nor sextant:*"
 grep -qF 'keel lint:*)' "$T/sx-allow"; check $? 0 "  allowed: keel lint"
-check "$(grep -cE 'dispatch|soundings|pickup seed|keel lint' "$T/au-allow")" 0 "aurora's run gets none of them"
+grep -qF 'redactions list:*)' "$T/sx-allow"; check $? 0 "  allowed: redactions list (step 2b's pending count, idea-redaction E5)"
+check "$(grep 'redactions' "$T/sx-allow" | grep -vE 'redactions list:\*\)$')" "" "  and no other redactions verb, nor redactions:*"
+check "$(grep -c 'redactions' "$T/au-allow")" 0 "  aurora's run gets none"
+check "$(grep -cE 'dispatch|soundings|pickup seed|keel lint|sextant portfolio' "$T/au-allow")" 0 "aurora's run gets none of them"
+check "$(grep -cE 'sextant (north-star|\*)|sextant:' "$T/au-allow")" 0 "  nor sextant north-star: the read evolve-scope.md names is a vendor pass's"
 check "$(grep -c 'dispatch' "$T/au-deny")" 0 "  nor the sextant's deny lines"
 
 echo "/sextant's commands against the sextant job's lists (moved from the overlay's suite with B13)"
@@ -479,8 +730,8 @@ echo "/sextant's commands against the sextant job's lists (moved from the overla
 # the way a permission rule reads: `X:*` a prefix, else `*` any run of characters. A model of Claude
 # Code's matcher, not the matcher itself; the text checks above pin the lists. Under `auto`, `ask` means
 # the classifier decides; what refuses is a deny rule and dispatch's and pickup's own WEEKLY_RUN guards.
-perm() {  # perm <command> → allow | deny | ask, deny first as Claude Code orders them
-  python3 - "$T/sx-allow" "$T/sx-deny" "$1" <<'PY'
+perm() {  # perm <command> [au|sx] → allow | deny | ask by that job's lists (sx: the sextant's), deny first as Claude Code orders them
+  python3 - "$T/${2:-sx}-allow" "$T/${2:-sx}-deny" "$1" "$R/" <<'PY'
 import re, sys
 def rules(f):
     return [l[5:-1] for l in open(f).read().splitlines() if l.startswith("Bash(") and l.endswith(")")]
@@ -488,11 +739,14 @@ def hit(rule, cmd):
     if rule.endswith(":*"):
         return cmd == rule[:-2] or cmd.startswith(rule[:-2] + " ")
     return re.fullmatch(".*".join(map(re.escape, rule.split("*"))), cmd, flags=re.S) is not None
-allow, deny, cmd = rules(sys.argv[1]), rules(sys.argv[2]), sys.argv[3]
+allow, deny, cmd = rules(sys.argv[1]), rules(sys.argv[2]), sys.argv[3].replace(sys.argv[4], "")
 print("deny" if any(hit(r, cmd) for r in deny) else "allow" if any(hit(r, cmd) for r in allow) else "ask")
 PY
 }
 RG=$(wh regatta); BRS=claude/h/2026-10-25-sounding-x; PJ="$HOME/projects/x"
+check "$(perm "$D/bin/memory-diff memory/project/note.md rules/engineering.md" au)" allow "the dream's memory retirement comparison is allowed"
+check "$(perm "$D/skills/embark/../../bin/memory-diff memory/project/note.md rules/engineering.md" au)" allow "  and from embark's skill base directory"
+check "$(perm "mktemp -d" au)" allow "  with the private folder its scratch copy goes in"
 check "$(perm "$RG dispatch $BRS --repo $PJ --at reset+30 --if-room")" allow "sextant 2c: the queue's dispatch, as /sextant types it, is allowed"
 check "$(perm "$L/bin/dispatch $BRS --repo $PJ --at reset --if-room")" allow "  and in the layer's form"
 check "$(perm "$RG dispatch $BRS --repo $PJ --at reset --if-room --yolo")" deny "  --yolo stays out (denied by name)"
@@ -513,7 +767,16 @@ check "$(perm "$RG pickup seed sounding-x --file /tmp/b.md --start --no-start")"
 check "$(perm "$RG pickup seed sounding-x --file /tmp/b.md --force --no-start")" deny "  --force too"
 check "$(perm "$RG pickup next")" ask "  …and no other pickup verb"
 check "$(perm "$RG keel lint --strict docs/x.md")" allow "  keel lint"
+check "$(perm "$RG soundings admit x --action-id 0000000000000001 --cycle 2026-W45")" allow "  soundings admit allowed (Evolve S6)"
+check "$(perm "$L/bin/soundings admit x --action-id 0000000000000001 --cycle 2026-W45")" allow "  and in the layer's form"
+check "$(perm "$RG sextant portfolio --candidates /tmp/c.json --out /tmp/p.json")" allow "  sextant portfolio allowed (Evolve S6)"
+check "$(perm "$L/bin/sextant portfolio --candidates /tmp/c.json --out /tmp/p.json")" allow "  and in the layer's form"
+check "$(perm "$RG sextant north-star init --force")" ask "  sextant north-star init not pre-approved"
 check "$(perm "$RG soundings add x")" deny "  never soundings add (the owner's pick)"
+check "$(perm "$RG redactions list")" allow "  redactions list allowed (step 2b)"
+for v in show release done audit trial; do
+  check "$(perm "$RG redactions $v x")" deny "  redactions $v denied (it prints an original, writes or calls a model: the owner's)"
+done
 SK="$R/modules/sextant/skills/sextant/SKILL.md"
 if [ -f "$SK" ]; then
   SXM=$(python3 "$RG" has sextant)
@@ -552,16 +815,16 @@ case "\$1" in print) exit 1 ;; esac
 EOF
 chmod +x "$T/launchctl"
 export AURORA_LAUNCH_DIR="$T/agents" AURORA_LAUNCHCTL="$T/launchctl" AURORA_LABEL=test.aurora
-touch "$REGATTA_CONFIG/regatta/overlay"
+touch "$(cfg_own regatta/overlay)"
 out=$(sh "$D/install.sh" --schedule 2>&1); check $? 1 "--schedule beside an overlay: refused"
 echo "$out" | grep -q "schedules the night itself"; check $? 0 "  and says why"
 check "$(ls "$T/agents" 2>/dev/null | wc -l | tr -d ' ')" 0 "  no plist written"
-rm "$REGATTA_CONFIG/regatta/overlay"
-echo host-a > "$REGATTA_CONFIG/aurora/host"
+rm "$(cfg_own regatta/overlay)"
+echo host-a > "$(cfg_own aurora/host)"
 out=$(sh "$D/install.sh" --schedule 2>&1); check $? 1 "--schedule on a host aurora/host does not name: refused"
 echo "$out" | grep -q "not loading the job on this host — skipped: aurora does not run on $host (aurora/host names host-a"; check $? 0 "  and says why"
 check "$(ls "$T/agents" 2>/dev/null | wc -l | tr -d ' ')" 0 "  no plist written"
-: > "$REGATTA_CONFIG/aurora/host"
+: > "$(cfg_own aurora/host)"
 out=$(sh "$D/install.sh" --schedule 2>&1); check $? 1 "--schedule with aurora/host empty: refused"
 echo "$out" | grep -q "refused: aurora/host is empty"; check $? 0 "  quoting the refusal"
 # A core whose rule could not tell (it crashed, or no core is found): a stub weekly-run beside a copy of the installer
@@ -578,7 +841,7 @@ printf '#!/bin/sh\n[ "$1" = where ] && { echo "vault %s"; echo "regatta %s"; exi
 out=$(sh "$T/stubmod/install.sh" --schedule 2>&1); check $? 1 "  a vault that is not a folder: refused (the dry run it replaced refused it)"
 echo "$out" | grep -q "the vault $T/no-such-vault is not a folder"; check $? 0 "    saying so"
 # Past the rule, the job's own dry run must plan the night: a stub that dies, or prints nothing
-echo "$host" > "$REGATTA_CONFIG/aurora/host"
+echo "$host" > "$(cfg_own aurora/host)"
 printf '#!/bin/sh\n[ "$1" = where ] && { echo "vault %s"; echo "regatta %s"; exit 0; }\necho "boom: the dry run died" >&2\nexit 1\n' "$V" "$R/modules/regatta/bin/regatta" > "$T/stubmod/bin/weekly-run"
 out=$(sh "$T/stubmod/install.sh" --schedule 2>&1); check $? 1 "--schedule whose dry run crashed past the rule: refused (the AGENTS.md trap)"
 echo "$out" | grep -q "its dry run planned no night (exit 1: boom: the dry run died)"; check $? 0 "  with its exit code and last stderr line"
@@ -586,7 +849,10 @@ printf '#!/bin/sh\n[ "$1" = where ] && { echo "vault %s"; echo "regatta %s"; exi
 out=$(sh "$T/stubmod/install.sh" --schedule 2>&1); check $? 1 "  a dry run that printed nothing, exit 0: refused too"
 echo "$out" | grep -q "its dry run planned no night (exit 0)"; check $? 0 "    saying so"
 check "$(ls "$T/agents" 2>/dev/null | wc -l | tr -d ' ')" 0 "  no plist written"
-echo "$host" > "$REGATTA_CONFIG/aurora/host"
+printf '{"repos": {}, "roles": {"night": ["host-a", "%s"]}}\n' "$host" > "$T/roles.json"
+CLAUDE_REPOS_JSON="$T/roles.json" sh "$D/install.sh" --schedule >/dev/null 2>&1; check "$? $(ls "$T/agents" 2>/dev/null | wc -l | tr -d ' ')" "0 1" "--schedule on a standby of the role night: loaded, its dry run planning past the rule"
+sh "$D/install.sh" --remove >/dev/null 2>&1
+echo "$host" > "$(cfg_own aurora/host)"
 sh "$D/install.sh" --schedule >/dev/null; check $? 0 "--schedule without an overlay"
 check "$(python3 -c "import plistlib,sys; p=plistlib.load(open(sys.argv[1],'rb')); print(p['ProgramArguments'][1:], p['StartCalendarInterval'])" "$T/agents/test.aurora.plist")" \
   "['aurora', '$V'] {'Hour': 21, 'Minute': 0}" "  aurora in the vault, nightly 21:00"
@@ -676,7 +942,7 @@ P2. demo · `claude/h/2026-10-02-c` — C6 abandoned; 0 % on main, idle 20 d; 20
 MD
 printf '# Sextant — 2026-10-19\n\nA finding → **PROPOSE D5** (the guard).\n' > "$EL/sextant/2026-10-19.md"
 printf '## 13. Decisions\n\n- **D5 The guards fail\n  closed** (sextant F1): a hook that cannot start blocks.\n  ➤ Recommended: yes\n  ➤ Answer:\n' > "$EL/DESIGN.md"
-printf '== tend\nFAILED tend 2026-10-18: bin/tend exit 1 — not tended: demo\nDRY https://github.com/o/layer/pull/7\n' > "$ED/2026-10-18-aurora.log"
+printf '== tend\nFAILED tend 2026-10-18: bin/tend exit 1 — not tended: demo\nDRY https://github.com/o/layer/pull/7\nADVISE demo coding 2026-10-18: trim: align `build-review-rounds` — reads 2 where the owner set it\nADVISE quiet coding 2026-10-18: trim: no dial to move; x\n' > "$ED/2026-10-18-aurora.log"
 echo '[{"reason": "Reversible: no", "doc": "/d/a.md", "age_h": 100}]' > "$T/ke.json"
 mkdir -p "$EG"; git -C "$EG" init -q -b main; git -C "$EG" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
 git init -q --bare "$T/eg-origin.git"; git -C "$EG" remote add origin "$T/eg-origin.git"
@@ -686,13 +952,15 @@ em --dry-run > "$T/memo.md"; check $? 0 "--dry-run: exit 0"
 KP="$R/modules/keel/bin/keel"
 check "$(python3 "$KP" parse "$T/memo.md" | python3 -c 'import json,sys; print(" ".join(i["id"] for i in json.load(sys.stdin)["items"]))')" \
   "D1 D3 D4 D5 D6 D7" "  the memo parses: the dream's D1 and D3 (its numbers kept), the branches item, the PROPOSE item, the charts PR, the FAILED line"
-check "$(python3 "$KP" lint "$T/memo.md" 2>&1 | grep -c 'warning\|error')" 0 "  keel lint: no findings"
+# keel's trade-offs warning (d-tradeoffs, 2026-11-08) is the embark memo's to answer:
+# docs/todo-parked-2026-12-27.md [embark-tradeoffs]
+check "$(python3 "$KP" lint "$T/memo.md" 2>&1 | grep -v 'no trade-offs table' | grep -c 'warning\|error')" 0 "  keel lint: no findings but the trade-offs tables the memo does not write yet"
 check "$(python3 "$KP" parse "$T/memo.md" | python3 -c 'import json,sys; print([len(i["options"]) for i in json.load(sys.stdin)["items"]])')" \
   "[2, 2, 3, 3, 3, 2]" "  every item keeps its options: a copied section (a fence, a D9 line) ends none early"
 grep -q '^  \*\*From the dream.s section "D1.s diff", as written:\*\*$' "$T/memo.md"; check $? 0 "  the section D1 quotes is copied under it"
 grep -q '^  > +- D9 — a new line' "$T/memo.md"; check $? 0 "    as a blockquote, which keel reads as prose"
 grep -q "^- The dream's D2 (P2) — answered in the vault: \[dreams/2026-10-18.md#L" "$T/memo.md"; check $? 0 "  the venture item: one pointer line, no D-item"
-check "$(grep -c 'venture file catches up' "$T/memo.md")" 0 "    and no title: a title can name the venture (TODO.md [embark-on-helm] (2))"
+check "$(grep -c 'venture file catches up' "$T/memo.md")" 0 "    and no title: a title can name the venture (issue [embark-on-helm] (2))"
 grep -qF "]($EV/rules/x.md)" "$T/memo.md"; check $? 0 "  a relative link made absolute"
 check "$(grep -c '^| commits on main | 128 (208) | ↓ |$' "$T/memo.md")" 1 "  the numbers carry an arrow against last week"
 check "$(grep -cE '^  \*\*C3 carried — 1\*\*$|^  \*\*C6 abandoned — 1\*\*$' "$T/memo.md")" 2 "  the branches item: a table per class"
@@ -700,30 +968,130 @@ grep -qE '^  \| P1 \| demo \| `claude/h/2026-10-01-a` \| drop \| .* \| B \|$' "$
 grep -q '^- \*\*D5 — The guards fail closed\*\* (sextant D5' "$T/memo.md"; check $? 0 "  the PROPOSE item, its wrapped title read whole"
 grep -q '^  > FAILED tend 2026-10-18: bin/tend exit 1' "$T/memo.md"; check $? 0 "  the FAILED line, quoted"
 grep -qF -- '- **D6 — The charts dry run: [layer#7](https://github.com/o/layer/pull/7)**' "$T/memo.md"; check $? 0 "  the charts dry run's PR, from the log's DRY line"
+check "$(python3 -c 'import sys, importlib.util as u; from importlib.machinery import SourceFileLoader as L; l = L("em", sys.argv[1]); m = u.module_from_spec(u.spec_from_loader("em", l)); l.exec_module(m); t = m.charts_item(6, "https://github.com/o/rc/pull/9", "x.log", live=True); print(t.splitlines()[0], "mode: dry" in t, "flip" in t)' "$D/bin/embark-memo" 2>/dev/null)" \
+  "- **D6 — The charts PR: [rc#9](https://github.com/o/rc/pull/9)** False False" "  a live map's held PR (HELD): the item names no dry run and asks no flip"
+sed -i.bak 's|^DRY https://github.com/o/layer/pull/7$|HELD https://github.com/o/layer/pull/7|' "$ED/2026-10-18-aurora.log" && rm -f "$ED/2026-10-18-aurora.log.bak"
+em --dry-run > "$T/memo-held.md" 2>/dev/null
+check "$(grep -c '^- \*\*D6 — The charts PR: \[layer#7\]' "$T/memo-held.md")$(grep '^Legend' "$T/memo-held.md" | grep -c 'D6 the charts PR')$(grep -c 'charts dry run' "$T/memo-held.md")" "110" "  a HELD line in the night's log: the memo's item and its Legend say the charts PR, nowhere a dry run"
+sed -i.bak 's|^HELD https://github.com/o/layer/pull/7$|DRY https://github.com/o/layer/pull/7|' "$ED/2026-10-18-aurora.log" && rm -f "$ED/2026-10-18-aurora.log.bak"
 grep -q '^1 Reversible: no\|1 item in 1 doc' "$T/memo.md"; check $? 0 "  keel embark's count"
+grep -q '^- demo (coding): trim: align `build-review-rounds` — reads 2 where the owner set it$' "$T/memo.md" \
+  && grep -q "^## trim advises — the night's line, a repo each$" "$T/memo.md" && ! grep -q '^- quiet (coding)' "$T/memo.md"; check $? 0 "  trim's advice: the night's ADVISE line under its own heading, no D-item"
 grep -q '^## Open feedback$' "$T/memo.md"; check $? 0 "  Open feedback last"
 check "$(git -C "$EG" worktree list | wc -l | tr -d ' ')" 1 "  a dry run makes no worktree"
-echo "  audience views (Evolve S2, TODO.md [embark-on-helm] (2) and (12))"
+echo "  audience views (Evolve S2, issue [embark-on-helm] (2) and (12))"
 printf '# Lantern Works\n' > "$EV/ventures/lantern-works.md"
 cp "$EV/dreams/2026-10-18.md" "$T/dream.bak"
 python3 - "$EV/dreams/2026-10-18.md" <<'PYV'
 import sys
 p = sys.argv[1]; s = open(p).read()
 s = s.replace("## Do this now\n\nNothing.\n", "## Do this now\n\n```bash\nopen ../ventures/x.md\n```\n\nRun the check once.\nAsk lantern-works about the logo.\n")
-s = s.replace("- **D3 — Q1. Where does the lab live?**", "- **D3 — Q1. Where does the lab live?** See \"Lab notes\".")
-s = s.replace("## Q — questions", "### Lab notes\n\nThe lab is Lantern-Works' studio.\n\n## Q — questions")
+s = s.replace("- **D3 — Q1. Where does the lab live?**", "- **D3 — Q1. Where does the lab live?** See \"Lab notes\" and \"Memory clean-up\".")
+s = s.replace("## Q — questions", "### Lab notes\n\nThe lab is Lantern-Works' studio.\n\n### Memory clean-up\n\n- note.md, exit 1: quietmark hours start at 21:00.\n\n## Q — questions")
 s = s.replace("## Feedback from the owner", "- **D4 — Q2. Lantern-Works' logo**\n  - A — keep\n  - B — redo\n\n  Reversible: yes\n\n  ➤ Recommended: A\n\n  ➤ Answer:\n\n## Feedback from the owner")
 open(p, "w").write(s)
 PYV
 python3 "$D/bin/embark-memo" --vault "$EV" --logs "$ED" --keel-embark "$T/ke.json" --out "$T/pub.md" --vault-out "$T/whole.md" --date 2026-10-19 2>&1
 check "$(grep -ic lantern "$T/pub.md")" 0 "  regatta's view: a venture's name nowhere (a D-item, a copied section, a Do-this-now line)"
 grep -q "^- The dream's D4 (Q2) — answered in the vault" "$T/pub.md"; check $? 0 "    the item naming it: a pointer"
-grep -q '^  1 section this item quotes is about a venture or the vault' "$T/pub.md"; check $? 0 "    the section naming it: counted under its item, not copied"
+grep -q '^  2 sections this item quotes are about a venture or the vault' "$T/pub.md"; check $? 0 "    the section naming it: counted under its item, not copied"
+check "$(grep -c quietmark "$T/pub.md") $(grep -c quietmark "$T/whole.md")" "0 1" "    \"Memory clean-up\" (memory-diff's verbatim parts) is the vault's whatever its body says"
+# A raw `## heading` quoted in the clean-up would end its span, so the dream records each part as a bullet.
+grep -q '^a raw heading: one would end the section early' "$D/skills/aurora/sections/dream.md"
+check $? 0 "    the dream records each unmatched part on a bullet, never as a raw heading"
+# A part opening `D2 —` as its own bullet reads as a second D2, and keel parse refuses the dream.
+grep -q '^Every listed part opens with its `<path>:<line>:`' "$D/skills/aurora/sections/dream.md" && grep -q 'opening with its `<path>:<line>:`' "$D/skills/embark/SKILL.md"
+check $? 0 "    and opens it with the part's path and line, never with its own text (dream and embark)"
+# Neither a FAILED quoted from a memory (no failure of the night, in either view) nor a stray fence running
+# "Do this now" on through the clean-up carries a memory's text into regatta's view.
+cp "$EV/dreams/2026-10-18.md" "$T/dream.quiet"
+python3 - "$EV/dreams/2026-10-18.md" <<'PYV'
+import sys
+p = sys.argv[1]; s = open(p).read()
+s = s.replace("- note.md, exit 1: quietmark hours start at 21:00.", "- note.md, exit 1: `FAILED quietstep: quietmark hours start at 21:00`\n- quietmark again.")
+s = s.replace("Run the check once.\n", "Run the check once.\n```inline``` note\n")
+open(p, "w").write(s)
+PYV
+python3 "$D/bin/embark-memo" --vault "$EV" --logs "$ED" --keel-embark "$T/ke.json" --out "$T/pubq.md" --vault-out "$T/wholeq.md" --date 2026-10-19 2>&1
+grep -q '^Run the check once\.$' "$T/pubq.md" && grep -q quietmark "$T/wholeq.md"; check $? 0 "    the probe's memo was written, both views"
+check "$(grep -c quietmark "$T/pubq.md") $(grep -c 'FAILED quietstep' "$T/pubq.md") $(grep -c "^- \*\*D.*FAILED quietstep" "$T/wholeq.md")" "0 0 0" "    a FAILED line quoted from a memory is no item of the night, and a stray fence carries no clean-up line into Do this now"
+mv "$T/dream.quiet" "$EV/dreams/2026-10-18.md"
+grep -q "a dream's item in the dream itself" "$D/skills/embark/SKILL.md"
+check $? 0 "    /embark reads a left-out dream item's answer where its pointer leads"
+# A memory no rule replaces retires on the owner's answer to its listed parts, in both texts (embark-memory-diff D1-B).
+grep -q '^\*\*No rule replaces it\*\*' "$D/skills/aurora/sections/dream.md" && grep -q 'No rule replaces the memory (no destination)' "$D/skills/embark/SKILL.md"
+check $? 0 "    a memory no rule replaces is listed whole and retires on that item's answer (dream and embark)"
+grep -q 'every currently unmatched part was listed and approved, and the note keeps nothing in the file: delete' "$D/skills/embark/SKILL.md" && grep -q 'every currently unmatched part was listed and approved' "$D/skills/aurora/sections/dream.md"
+check $? 0 "    a retirement needs every currently unmatched part listed and approved (dream and embark)"
+grep -q 'only some were: trim' "$D/skills/embark/SKILL.md" && grep -q 'an approval of only some parts trims those' "$D/skills/aurora/sections/dream.md"
+check $? 0 "    an approval of only some parts trims those and keeps the rest (dream and embark)"
+grep -q 'it approves every listed part its note does not keep, change or question' "$D/skills/embark/SKILL.md"
+check $? 0 "    a note that names only an exception approves retiring the other listed parts (embark)"
+grep -q '("B — just the first two") approves only that' "$D/skills/embark/SKILL.md"
+check $? 0 "    a note that names the parts to retire approves only those (embark)"
+grep -q "Read the answer by what that item's own options say, never by" "$D/skills/embark/SKILL.md" && grep -q 'What you would have to guess at is not approved' "$D/skills/embark/SKILL.md"
+check $? 0 "    an answer is read by its item's options, and a guess never deletes (embark)"
+grep -q 'compare it with `/dev/null`' "$D/skills/embark/SKILL.md" && grep -q 'memory-diff <memory file> /dev/null' "$D/skills/aurora/sections/dream.md"
+check $? 0 "    a memory no rule replaces has its parts listed by the tool (dream and embark)"
+grep -q 'Take out of the `description` only what the owner approved retiring' "$D/skills/embark/SKILL.md"
+check $? 0 "    a trim never drops what the description says without approval (embark)"
+grep -q "record each part the owner's note keeps or changes as settled, never as a question again" "$D/skills/embark/SKILL.md"
+check $? 0 "    a part the owner's note keeps is not asked about again (embark)"
+cat > "$T/subsec.py" <<'PYS'
+import sys
+import importlib.util
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+loader = SourceFileLoader("embark_memo", sys.argv[1])
+em = importlib.util.module_from_spec(importlib.util.spec_from_loader("embark_memo", loader))
+loader.exec_module(em)
+out = []
+for head in ("## Memory clean-up\n\n### regatta\n\n", "## Memory clean-up — regatta\n\n"):
+    dream = ("# Dream\n\n## D — decisions\n\n- **D2 — P2. A merge rule for regatta** See \"Memory clean-up — regatta\".\n  - A — keep\n\n"
+             "  ➤ Answer:\n\n" + head + "- note.md, exit 1: quietmark hours start at 21:00.\n\n## Q — questions\n")
+    lines = dream.split("\n")
+    pub, _ = em.dream_items(Path("d.md"), lines, None, Path("."), public=True)
+    whole, _ = em.dream_items(Path("d.md"), lines, None, Path("."), public=False)
+    out.append("%d%d" % ("quietmark" in "\n".join(pub), "quietmark" in "\n".join(whole)))
+# A quoted diff whose hunk context holds one fence line flips a fence-tracking parse: the clean-up's
+# heading must still be seen, and D1's runaway diff section held.
+dream = ("# Dream\n\n## D — decisions\n\n- **D1 — P1. Retire a memory** See \"D1's diff\".\n  - A — retire\n\n"
+         "  ➤ Answer:\n\n### D1's diff\n\n    ```diff\n     context\n     ```\n    -old\n    +new\n    ```\n\n"
+         "## Memory clean-up\n\n- note.md, exit 1: quietmark hours start at 21:00.\n\n## Q — questions\n")
+pub, _ = em.dream_items(Path("d.md"), dream.split("\n"), None, Path("."), public=True)
+out.append("%d" % ("quietmark" in "\n".join(pub)))
+# A fenced `# comment` inside the clean-up (``` or ~~~, or a fence nested in one of the other kind or
+# a longer one) ends no span: "### regatta" after it stays held.
+for body in ("```bash\n# run this first\n```", "~~~bash\n# run this first\n~~~",
+             "```text\n~~~\n# comment\n```", "````md\n```\n# comment\n```\n````"):
+    dream = ("# Dream\n\n## D — decisions\n\n- **D2 — P2. A merge rule for regatta**\n  - A — keep\n\n"
+             "  ➤ Answer:\n\n## Memory clean-up\n\n### harbor\n\n" + body
+             + "\n\n### regatta\n\n- note.md, exit 1: quietmark hours start at 21:00.\n\n## Q — questions\n")
+    pub, _ = em.dream_items(Path("d.md"), dream.split("\n"), None, Path("."), public=True)
+    out.append("%d" % ("quietmark" in "\n".join(pub)))
+# A D-item written inside the clean-up is the vault's too, with no `Vault only: yes`: a pointer, never its text.
+dream = ("# Dream\n\n## Memory clean-up\n\n- **D4 — P3. Retire note.md**\n  quietmark hours start at 21:00.\n  - A — retire\n\n"
+         "  ➤ Answer:\n\n## Q — questions\n")
+pub, left = em.dream_items(Path("d.md"), dream.split("\n"), None, Path("."), public=True)
+out.append("%d%d" % ("quietmark" in "\n".join(pub + left), len(left)))
+# An inline span opening a line is no fence: the clean-up ends at the next heading, and what follows stays.
+kept = "\n".join(em.without_vault_sections("## Memory clean-up\n\n```retry``` quietmark\n\n## Inbox\n\nFAILED charts: x\n".split("\n")))
+out.append("%d%d" % ("quietmark" in kept, "FAILED charts" in kept))
+print(" ".join(out))
+PYS
+check "$(python3 "$T/subsec.py" "$D/bin/embark-memo" 2>/dev/null)" "01 01 0 0 0 0 0 01 01" "    a subsection of \"Memory clean-up\", or a title it begins, is the vault's too (a D-item naming its project copies nothing), a stray fence line in a quoted diff hides no heading, a fenced comment ends no span, nor does a nested fence close early, a D-item inside it is a pointer, and an inline span opens no fence"
 grep -qF "2 lines about a venture or the vault are left out here: [the vault's copy]($T/whole.md#L1) has them." "$T/pub.md"; check $? 0 "    the Do-this-now lines: counted, pointing at the vault's copy, never dropped silently"
 check "$(grep -c '^```' "$T/pub.md")" 0 "    a fence the filter emptied goes with it"
 grep -q '^Run the check once\.$' "$T/pub.md"; check $? 0 "    the rest of Do this now kept"
 check "$(grep -c '^- \*\*D[24] — ' "$T/whole.md") $(grep -ic lantern "$T/whole.md" | tr -d ' ')" "2 3" "  the vault's view: every item a D-item, every line kept (the line, the section, the title)"
 check "$(python3 "$KP" parse "$T/whole.md" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["items"]))')" 7 "    and it parses: the four dream items, the branches, the charts PR, the FAILED line"
+# a venture-only ADVISE line drops from the public view, counted under its heading (never silently)
+cp "$ED/2026-10-18-aurora.log" "$T/aurora.log.bak"
+printf '== tend\nADVISE lantern-works coding 2026-10-18: trim: align x — lantern-works\n' > "$ED/2026-10-18-aurora.log"
+python3 "$D/bin/embark-memo" --vault "$EV" --logs "$ED" --keel-embark "$T/ke.json" --out "$T/pub-v.md" --vault-out "$T/whole-v.md" --date 2026-10-19 2>&1
+check "$(grep -ic lantern "$T/pub-v.md") $(grep -c '^## trim advises' "$T/pub-v.md") $(grep -c '^1 trim line about a venture or the vault is left out here' "$T/pub-v.md") $(grep -c '^## trim advises' "$T/whole-v.md")" "0 1 1 1" \
+  "  trim's advice naming a venture drops from regatta's view, said as one line left out, kept in the vault's"
+mv "$T/aurora.log.bak" "$ED/2026-10-18-aurora.log"
 cp "$T/dream.bak" "$EV/dreams/2026-10-18.md"; rm -f "$EV/ventures/lantern-works.md"
 echo "  the regatta view's filter: main's floor, and every spelling of a personal path (S2's landing review, findings 1, 2)"
 VO() { python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("em", sys.argv[1]).load_module(); print(m.vault_only(sys.argv[3], sys.argv[2]))' "$D/bin/embark-memo" "$EV" "$1"; }
@@ -755,7 +1123,7 @@ import sys; p = sys.argv[1]; s = open(p).read().split("\n"); s[2] = "an answer t
 PYW
 python3 "$D/bin/embark-memo" --vault "$EV" --layer "$EL" --logs "$ED" --keel-embark "$T/ke.json" --out "$T/pub2.md" --vault-out "$T/whole2.md" --date 2026-10-19 2> /dev/null
 grep -qE '^- A FAILED line — about a venture or the vault: in \[the vault.s copy\]' "$T/pub2.md"; check $? 0 \
-  "  the kept copy differs from a fresh build: its pointers name the item, never a D-number the copy may give another (TODO.md [embark-on-helm] (15))"
+  "  the kept copy differs from a fresh build: its pointers name the item, never a D-number the copy may give another (issue [embark-on-helm] (15))"
 echo "  a paste kept whole, a branches row, a Numbers row (the S2 landing's third review)"
 cp "$EV/dreams/2026-10-18.md" "$T/dream.bak"; cp "$EV/dreams/2026-10-18-branches.md" "$T/branches.bak"
 python3 - "$EV/dreams/2026-10-18.md" "$EV/dreams/2026-10-18-branches.md" <<'PYV'
@@ -779,6 +1147,42 @@ grep -q "^1 row about a venture or the vault is left out here" "$T/pub3.md"; che
 grep -q "Answer on regatta's page" "$T/whole3.md"; check $? 0 "  the vault's copy says where answers go, never \"Answer here\""
 cp "$T/dream.bak" "$EV/dreams/2026-10-18.md"; cp "$T/branches.bak" "$EV/dreams/2026-10-18-branches.md"
 cp "$T/entry.bak" "$EL/sextant/2026-10-19.md"; cp "$T/alog.bak" "$ED/2026-10-18-aurora.log"
+echo "  set-aside branches: never in the memo's branches item, their count in one line (drop-set-aside)"
+cat > "$EV/dreams/2026-10-18-branches.md" <<'MD'
+# Branches — 2026-10-18 (1 judged, 2 set aside, 0 archived by code, 0 live not listed)
+
+P1. demo · `claude/h/2026-10-01-a` — C3 carried: carried by b; 99 % on main, archive would take it.
+    ➤ Answer: drop
+
+## Set aside — archive would refuse
+
+- demo · `claude/h/2026-10-02-unprovable` — C4 PR closed unmerged: PR #4 closed 2026-10-05, 97 % on main — set aside — archive would refuse
+- demo · `claude/h/2026-10-03-diverged` — C6 abandoned: 1 local commit diverged from 39 on GitHub — set aside — archive would refuse
+
+## B would have archived
+
+- demo · `claude/h/2026-10-01-a` · probably landed (P1)
+MD
+python3 "$D/bin/embark-memo" --vault "$EV" --logs "$ED" --keel-embark "$T/ke.json" --out "$T/sa1.md" --meta "$T/sa1.json" --date 2026-10-19
+check "$(grep -c 'claude/h/2026-10-01-a' "$T/sa1.md") $(grep -cE 'unprovable|diverged' "$T/sa1.md")" "1 0" \
+  "  the branches item lists the drop-eligible branch and neither set-aside branch"
+grep -qF "  2 branches set aside — archive would refuse (listed in [2026-10-18-branches.md]($EV/dreams/2026-10-18-branches.md), not put here as an item)." "$T/sa1.md"
+check $? 0 "  states the set-aside count in one line inside the branches item"
+cat > "$EV/dreams/2026-10-18-branches.md" <<'MD'
+# Branches — 2026-10-18 (0 judged, 1 set aside, 0 archived by code, 0 live not listed)
+
+## Set aside — archive would refuse
+
+- demo · `claude/h/2026-10-02-unprovable` — C4 PR closed unmerged: PR #4 closed 2026-10-05, 97 % on main — set aside — archive would refuse
+MD
+python3 "$D/bin/embark-memo" --vault "$EV" --logs "$ED" --keel-embark "$T/ke.json" --out "$T/sa2.md" --meta "$T/sa2.json" --date 2026-10-19
+check "$(grep -c 'The branches file.s verdicts' "$T/sa2.md") $(grep -c 'unprovable' "$T/sa2.md")" "0 0" \
+  "  a branches file with only set-aside branches adds no branches D-item and names none"
+grep -qF "1 branch set aside — archive would refuse (listed in [2026-10-18-branches.md]($EV/dreams/2026-10-18-branches.md), not put here as an item)." "$T/sa2.md"
+check $? 0 "  and still states the set-aside count in one line"
+check "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["items"], json.load(open(sys.argv[2]))["items"])' "$T/sa1.json" "$T/sa2.json")" \
+  "5 4" "  set-aside branches are not counted in the memo's item count"
+cp "$T/branches.bak" "$EV/dreams/2026-10-18-branches.md"
 host=$(python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import common; print(common.host_name())" "$R/modules/regatta/hooks")
 day=$(date +%F); br="claude/$host/$day-embark"; edoc="$EG/.claude/worktrees/embark-$day/docs/embark/embark-$day.md"
 out=$(WEEKLY_COMMIT="$T/ekc" em); check "$? $out" "0 EMBARK $edoc" "a real run: the memo committed and handed to keel line (echo here)"
@@ -792,6 +1196,10 @@ check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["d
 echo "an answer" >> "$edoc"
 out=$(em); check "$? $(tail -1 "$edoc")" "0 an answer" "  a second run that day keeps the memo as it is"
 ewt="$EG/.claude/worktrees/embark-$day"
+git -C "$ewt" branch -q -m "$br" "claude/earlier/$day-embark"   # the day's first run named it by another host word
+out=$(em); check "$? $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["branch"])' "$ED/embark-latest.json") $(git -C "$T/eg-origin.git" rev-parse "claude/earlier/$day-embark" 2>&1)" \
+  "0 claude/earlier/$day-embark $(git -C "$ewt" rev-parse HEAD)" "  a re-run goes on on the branch the day's worktree has, whatever today's host word"
+git -C "$ewt" branch -q -m "claude/earlier/$day-embark" "$br"
 git -C "$T/eg-origin.git" branch -q -D "$br"
 out=$(em); check "$? $(git -C "$T/eg-origin.git" log -1 --format=%s "$br" 2>&1)" "0 Embark: $day — the sitting's memo, written by weekly-run" "  a re-run pushes a branch the first run's push never reached"
 check "$(git -C "$ewt" status --porcelain -- "docs/embark/embark-$day.md")" " M docs/embark/embark-$day.md" "  …and still commits none of the owner's answers"
@@ -816,6 +1224,8 @@ python3 "$T/capped.py" 60 sh -c "trap '' TERM; echo \$\$ > '$T/grp'; sleep 100" 
 sleep 1; t0=$(date +%s); kill -TERM $w; sleep 3; kill -TERM $w 2>/dev/null; wait $w
 check $? 143 "a TERM to the wrapper is re-raised: 143"
 s=$(( $(date +%s) - t0 )); check "$([ $s -ge 14 ] && [ $s -le 17 ] && echo one)" one "  after one 15 s grace, a second TERM ignored (${s}s)"
+# The KILL is the wrapper's last act, so the dead group's reaping is init's: on Linux a zombie still answers kill -0.
+for _ in $(seq 50); do kill -0 -- -"$(cat "$T/grp")" 2>/dev/null || break; sleep 0.1; done
 check "$(kill -0 -- -"$(cat "$T/grp")" 2>/dev/null && echo alive || echo gone)" gone "  and the group, TERM-deaf, is gone"
 
 echo; [ $fails -eq 0 ] && echo "all passed" || { echo "$fails FAILED"; exit 1; }

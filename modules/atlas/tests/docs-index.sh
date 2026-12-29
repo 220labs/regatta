@@ -5,14 +5,13 @@
 # the case with keel absent.
 #   bash modules/atlas/tests/docs-index.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fails=0
 # BSD and GNU sed disagree on `-i ''` (GNU takes '' as the script and the real script as a file name); `-i.bak` and a rm work on both.
-sedi() { local f="${!#}"; sed -i.bak "$@" && rm -f "$f.bak"; }
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
-has()   { if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; sed 's/^/         | /' "$1" | head -20; fails=$((fails+1)); fi; }
-hasnt() { if grep -qF -- "$2" "$1"; then echo "  FAIL $3: has [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
+has()   { broke has "$@" && { fails=$((fails+1)); return; }; if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; sed 's/^/         | /' "$1" | head -20; fails=$((fails+1)); fi; }
+hasnt() { broke hasnt "$@" && { fails=$((fails+1)); return; }; if grep -qF -- "$2" "$1"; then echo "  FAIL $3: has [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
 DI() { python3 "$B/docs-index" "$@" --repo "$R"; }
 
 R="$T/layer"; O="$T/other"
@@ -76,6 +75,9 @@ git -C "$R" add -A; git -C "$R" commit -qm banners
 printf '# Odd\ntext right under the title\n' > "$R/docs/odd-2026-09-21.md"
 DI banner odd-2026-09-21.md none > /dev/null
 check "$(sed -n 1p "$R/docs/odd-2026-09-21.md")|$(sed -n 3p "$R/docs/odd-2026-09-21.md" | cut -c1-13)|$(sed -n 5p "$R/docs/odd-2026-09-21.md")" "# Odd|> **Record.**|text right under the title" "a title with text under it: the banner goes below the title, never above"
+printf '# Odd\n\n<!-- kn1 a b -->\n\n**Owner, 2026-09-22:** a note on the title\n\n> **Record.** Old words.\n\ntext\n\n## One\n' > "$R/docs/odd-2026-09-21.md"
+DI banner odd-2026-09-21.md none > /dev/null
+check "$(grep -c '^> \*\*Record' "$R/docs/odd-2026-09-21.md")|$(sed -n 7p "$R/docs/odd-2026-09-21.md" | cut -c1-28)" "1|> **Record.** No chart yet —" "a banner under a note on the title is rewritten, never doubled"
 rm "$R/docs/odd-2026-09-21.md"
 
 echo "move"
@@ -114,6 +116,45 @@ has "$T/c6" "ERROR bin/late names a record by the path it left" "  names the fil
 check "$(DI relink)" "rewrote bin/late" "relink fixes it"
 has "$R/bin/late" "docs/record/pickup-b-2026-09-25.md and [B](../docs/record/pickup-b-2026-09-25.md)" "  the path and the link"
 rm "$R/bin/late"
+mkdir -p "$R/docs/probe-2026-10-02/out" "$R/modules/wharf-runs/bin" "$R/modules/sextant/libexec"
+printf '// grants: docs/pickup-b-2026-09-25.md\n' > "$R/bin/claude-host.c"
+printf '// grants: docs/pickup-b-2026-09-25.md\n' > "$R/bin/sextant-host.c"
+printf '// grants: docs/pickup-b-2026-09-25.md\n' > "$R/modules/wharf-runs/bin/claude-host.c"
+printf '// grants: docs/pickup-b-2026-09-25.md\n' > "$R/modules/sextant/libexec/sextant-host.c"
+printf 'evidence: docs/pickup-b-2026-09-25.md and [B](../../pickup-b-2026-09-25.md)\n' > "$R/docs/probe-2026-10-02/out/deps.txt"
+cp "$R/bin/claude-host.c" "$T/host.before"; cp "$R/docs/probe-2026-10-02/out/deps.txt" "$T/deps.before"
+DI check --strict > "$T/c7"; check $? 0 "the stamped hosts and a dated evidence folder naming a moved record: no ERROR"
+check "$(DI relink)" "" "  relink rewrites none of them"
+cmp -s "$R/bin/claude-host.c" "$T/host.before" && cmp -s "$R/bin/sextant-host.c" "$T/host.before"; check $? 0 "  bin/claude-host.c and bin/sextant-host.c: byte for byte as written"
+cmp -s "$R/modules/wharf-runs/bin/claude-host.c" "$T/host.before" && cmp -s "$R/modules/sextant/libexec/sextant-host.c" "$T/host.before"; check $? 0 "  modules/ copies of claude-host.c and sextant-host.c: byte for byte as written (coding-scope S2)"
+mkdir -p "$R/modules/wharf/templates/code" "$R/docs/sextant" "$R/modules/sextant/bin" "$R/modules/keel/tests"
+printf '# from docs/pickup-b-2026-09-25.md\n' > "$R/modules/wharf/templates/code/pre-push"
+printf ': > "$GN/docs/pickup-b-2026-09-25.md"\n' > "$R/modules/keel/tests/keel.sh"
+printf 'memo: docs/pickup-b-2026-09-25.md\n' > "$R/docs/sextant/memos.md"
+printf '# docs/pickup-b-2026-09-25.md\n' > "$R/modules/sextant/bin/tool"
+check "$(DI relink)" "rewrote modules/sextant/bin/tool" "regatta's layout: a module's bin/ is relinked (coding-scope S7)"
+has "$R/modules/wharf/templates/code/pre-push" "# from docs/pickup-b-2026-09-25.md" "  a module's templates/ (byte-compared where installed) stays as written"
+has "$R/docs/sextant/memos.md" "memo: docs/pickup-b-2026-09-25.md" "  docs/sextant/'s moved-in records stay as written"
+has "$R/modules/keel/tests/keel.sh" ': > "$GN/docs/pickup-b-2026-09-25.md"' "  a module's tests/ (a fixture's own docs/ folder) stays as written"
+rm -rf "$R/modules/wharf/templates" "$R/docs/sextant" "$R/modules/sextant/bin" "$R/modules/keel"
+cmp -s "$R/docs/probe-2026-10-02/out/deps.txt" "$T/deps.before"; check $? 0 "  docs/<topic>-<date>/: byte for byte as written"
+printf 'undated: docs/pickup-b-2026-09-25.md\n' > "$R/docs/handoff/plain.txt"
+check "$(DI relink)" "rewrote docs/handoff/plain.txt" "  an undated docs/ folder is still live"
+rm -r "$R/bin/claude-host.c" "$R/bin/sextant-host.c" "$R/modules" "$R/docs/probe-2026-10-02" "$R/docs/handoff/plain.txt"
+mkdir -p "$R/.claude" "$R/evolve" "$R/notes"
+printf '{"in_place": ["evolve/", "notes", "page.md", "gone/", "docs/"], "records": ["docs/", "TODO.md"]}\n' > "$R/.claude/workflow.json"
+printf '{"goal_ref": "docs/pickup-b-2026-09-25.md, docs/memo-2026-09-20.md"}\n' > "$R/evolve/f.json"
+printf 'then: docs/pickup-b-2026-09-25.md\n' > "$R/notes/n.md"
+DI check --strict > "$T/c8"; check $? 0 "the repo's own in_place folders naming a moved record: no ERROR, the entry with or without its slash (S14 D7)"
+check "$(DI relink)" "" "  relink rewrites none of them"
+printf 'page: docs/pickup-b-2026-09-25.md\n' > "$R/page.md"; printf 'x: docs/pickup-b-2026-09-25.md\n' > "$R/evolve.txt"
+printf 'brief: docs/pickup-b-2026-09-25.md\n' > "$R/docs/handoff/plain.txt"
+check "$(DI relink | tr '\n' ' ')" "rewrote docs/handoff/plain.txt rewrote evolve.txt rewrote page.md " \
+      "  a file on in_place, a file beside the folder and docs/ on either list are still live"
+printf '["evolve/"]\n' > "$R/.claude/workflow.json"
+DI check --strict > "$T/c9" 2>&1; check $? 1 "a workflow.json that is no object: every folder is live, no crash"
+has "$T/c9" "ERROR evolve/f.json names a record by the path it left" "  names the file"
+printf '{"in_place": ["evolve/"]}\n' > "$R/.claude/workflow.json"; rm -r "$R/notes" "$R/page.md" "$R/evolve.txt" "$R/docs/handoff/plain.txt"
 check "$(DI move pickup-a-2026-09-29.md; echo "rc=$?")" "refused pickup-a-2026-09-29.md: already in docs/record/
 rc=1" "moving one already moved: refused, exit 1"
 
@@ -122,18 +163,23 @@ git -C "$R" branch -q -D claude/laptop/2026-10-01-busy
 git init -q -b main "$O"; git -C "$O" config user.email t@t; git -C "$O" config user.name t
 printf 'see projects/layer/docs/memo-2026-09-20.md\nand (`layer` docs/memo-2026-09-20.md), (layer docs/memo-2026-09-20.md), layer `docs/memo-2026-09-20.md`\n' > "$O/index.md"
 printf 'only prose: (`layer` docs/memo-2026-09-20.md)\n' > "$O/prose.md"
-mkdir -p "$O/memory" "$O/.claude"; printf 'then: projects/layer/docs/memo-2026-09-20.md\n' > "$O/memory/n.md"
+mkdir -p "$O/memory" "$O/.claude" "$O/modules/wharf-runs/bin"; printf 'then: projects/layer/docs/memo-2026-09-20.md\n' > "$O/memory/n.md"
+printf '// projects/layer/docs/memo-2026-09-20.md\n' > "$O/modules/wharf-runs/bin/claude-host.c"
+cp "$O/modules/wharf-runs/bin/claude-host.c" "$T/also-host.before"
 printf '{"in_place": ["memory/"]}\n' > "$O/.claude/workflow.json"; git -C "$O" add -A; git -C "$O" commit -qm o
 DI move memo-2026-09-20.md --section --also "$O" > "$T/m2"
-has "$T/m2" "refused memo-2026-09-20.md: named in AGENTS.md, other/index.md, other/prose.md — moves at /embark" "--section: a record a live file outside docs/ or another repo names is refused — a prose-only form included"
+has "$T/m2" "refused memo-2026-09-20.md: named in AGENTS.md, evolve/f.json, other/index.md, other/prose.md — moves at /embark" "--section: a record a live file outside docs/ or another repo names is refused — a prose-only form and an in_place folder included"
 [ -f "$R/docs/memo-2026-09-20.md" ]; check $? 0 "  and stays where it is"
 printf 'an earlier batch re-based: [m](../memo-2026-09-20.md)\n' >> "$R/docs/record/pickup-b-2026-09-25.md"
 DI move memo-2026-09-20.md --also "$O" > /dev/null
 has "$R/docs/record/pickup-b-2026-09-25.md" "[m](memo-2026-09-20.md)" "a moved record's ../ link to the record now beside it: set back"
 has "$R/AGENTS.md" "docs/record/memo-2026-09-20.md" "the build's form: AGENTS.md rewritten"
+has "$R/evolve/f.json" "docs/record/memo-2026-09-20.md" "  and a file already in its own in_place folder"
+rm -r "$R/evolve" "$R/.claude"
 has "$O/index.md" "layer/docs/record/memo-2026-09-20.md" "  and --also's repo"
 has "$O/index.md" 'and (`layer` docs/record/memo-2026-09-20.md), (layer docs/record/memo-2026-09-20.md), layer `docs/record/memo-2026-09-20.md`' "  in its prose forms too"
 has "$O/memory/n.md" "then: projects/layer/docs/memo-2026-09-20.md" "  but never that repo's records (in_place)"
+cmp -s "$O/modules/wharf-runs/bin/claude-host.c" "$T/also-host.before"; check $? 0 "  nor a stamped launcher source in --also's repo"
 
 echo "due"
 git -C "$R" add -A; git -C "$R" commit -qm memo
@@ -192,5 +238,8 @@ DI reads --since 2026-09-27 --dir "$TD" > "$T/r1"
 has "$T/r1" "record      2 reads        5 lines    2 sessions" "reads: records in the window, lines from the tool result"
 has "$T/r1" "chart       1 reads        1 lines    1 sessions" "  a chart read"
 has "$T/r1" "sessions reading a record but no map or chart: 1" "  the session that read only a record (R3's count)"
+
+echo "the skip set against the original walk; its callers and a keel stamp at 2,000 refs"
+python3 "$B/../tests/test_skip_set.py" "$T" || fails=$((fails+1))
 
 [ "$fails" = 0 ] && echo "all ok" || { echo "$fails FAILED"; exit 1; }

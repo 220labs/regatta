@@ -4,6 +4,11 @@
     vendor-hooks apply [--dry-run]   write each CLI home's one PreToolUse entry and its rules pointer; idempotent
     vendor-hooks check               per CLI home: the entry there and current, Codex's reviewed, the pointer; exit 1 on a gap
     vendor-hooks homes               the CLI homes this Mac has: `<cli>\t<home>`, one per line
+    vendor-hooks sessions            keel's sheep on those hooks files: exit 3 while one reads never hooked where
+                                     sessions are gated (apply runs `sheep gate` there itself; "the sessions' gate")
+    vendor-hooks profile [--product app|ide]
+                                     before a person edits in Antigravity's UI: a row per proof; exit 1 on a FAIL, else 3
+                                     on an owed, else 0 ("the attended profile"); writes nothing
 
 Why (the owner's D2-A, 2026-10-29, docs/codex-agy-gaps-2026-10-29.md): one rule set, each CLI's own socket. A
 hand-started or Orca-started Codex or Antigravity session meets the same guards a Claude session does, through
@@ -21,17 +26,20 @@ What it writes, per CLI home this Mac has (a home is never created; a hooks file
   A home holding the older shape — one group per guard (vendor-hooks, 2026-10-29) — is merged into the first of
   them; check calls that shape stale. `<home>/AGENTS.md` becomes the rules pointer (below); an `AGENTS.override.md` that is not empty
   shadows it, and check says so (Codex reads the first non-empty of the two: its AGENTS.md docs).
-- Antigravity — `$GEMINI_CLI_HOME`, else `~/.gemini` (keel's sheep reads it the same way). `<home>/config/
+- Antigravity — on Linux, `.gemini` under HOME; on macOS, `$GEMINI_CLI_HOME`, else `~/.gemini`. `<home>/config/
   hooks.json` gets our key, `regatta`, replaced whole, an owner's `enabled: false` kept: one PreToolUse group,
-  one handler, the same `guards` call. The key is the name: agy's handler takes `type`, `command` and `timeout`
-  only, and `agy plugin validate` refuses unknown fields (agy 1.4.12's embedded hooks guide), so no
-  `statusMessage` there. `<home>/GEMINI.md`, one of the four global rules files its rules docs list, is the
+  one handler, the same `guards` call. The key is the name: agy's loader ignores a field it does not
+  know (`agy plugin validate`, 1.6.4), so a `statusMessage` there would name nothing, and agy's builder compares the
+  entry exactly. `<home>/GEMINI.md`, one of the four global rules files its rules docs list, is the
   pointer.
 
 The rules pointer names, never copies, what a Claude Code session of the same tenant loads, less what must not
 leave for another vendor (the landing review, 2026-10-30): every `.md` under the tenant's Claude login dir's
-`rules/`, the files its CLAUDE.md names after an `@` that are also SHARED, and the bulletin (atlas's
-`bulletin.py --list`). Never the CLAUDE.md itself, whose `@` lines would lead to the rest. The tenant: the
+`rules/` and the files its CLAUDE.md names after an `@` that are also SHARED, less any file in atlas's vault
+(`atlas/vault`, the owner's records written in place), which no other vendor's session reads: the owner,
+2026-11-06, after a builder session read the vault's own layer files at its start. So no bulletin either, as
+atlas's `bulletin.py --list` prints the vault's bulletin; lighthouse's `hooks/secrets_guard.py` (`vault_wall`, run
+through `vendor_hook.py`) denies a call that names the vault all the same. Never the CLAUDE.md itself, whose `@` lines would lead to the rest. The tenant: the
 tenants file's tenant whose `logins` hold the Codex home's registry label, and its first Claude login with a
 `home`; a home no tenant holds (Antigravity's, `~/.codex`) takes the default dir, `~/.claude`. SHARED: the
 config key `lighthouse/vendor-layer` (one path a line, `~` allowed) when it is there; else the `@` files
@@ -57,11 +65,16 @@ empty ones at the end are dropped.
 
 Environment: HOME, CODEX_HOME, GEMINI_CLI_HOME as the CLIs read them; ACCOUNTS_FILE, ACCOUNT_ORCA_FILE and
 TENANTS_FILE as `account` reads them; REGATTA_CONFIG the config dir; VENDOR_HOOKS_ROOT the checkout whose modules the entries name (default: this repo's main
-checkout, as lighthouse's install.sh names its job — /finish removes a worktree). Tests: tests/parity.sh.
+checkout, as lighthouse's install.sh names its job — /finish removes a worktree). Tests: tests/parity.sh, tests/agy_profile.sh.
 """
+import concurrent.futures
 import json
 import os
+import pwd
 import re
+import shlex
+import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -73,6 +86,7 @@ SHORT = {"secrets_guard": "secrets"}   # a guard's word in NAME
 MARK = "<!-- regatta vendor-hooks: written by lighthouse's bin/vendor-hooks apply, rewritten at each apply; edit nothing here -->"
 TIMEOUT = 30
 AG_KEY = "regatta"
+EVERY_TOOL = ("", "*", ".*")   # what narrows nothing, as wharf-runs' codex_pass and agy adapter read a matcher
 
 
 def root():
@@ -174,8 +188,8 @@ def registry_rows():
         return []
 
 
-def registry_codex_homes():
-    """[(home, label)] for the Codex homes the account registry names, Orca's read-back ones included."""
+def registry_vendor_homes(provider):
+    """[(home, label)] for a vendor's registry homes, Orca's read-back ones included."""
     common = _core()
     try:
         synced = json.loads(common.orca_file(HOME).read_text()) if common and common.orca_file(HOME).exists() else {}
@@ -183,14 +197,18 @@ def registry_codex_homes():
         synced = {}
     out = []
     for a in registry_rows():
-        if a.get("provider") != "codex":
+        if a.get("provider") != provider:
             continue
         home = (synced.get(a.get("label")) or {}).get("home") if a.get("via") == "orca" else a.get("home")
         if home:
             out.append((Path(os.path.expanduser(str(home))), a.get("label")))
     out += [(Path(os.path.expanduser(str(v["home"]))), k) for k, v in synced.items()
-            if isinstance(v, dict) and v.get("provider") == "codex" and v.get("home")]
+            if isinstance(v, dict) and v.get("provider") == provider and v.get("home")]
     return out
+
+
+def registry_codex_homes():
+    return registry_vendor_homes("codex")
 
 
 def homes():
@@ -202,7 +220,8 @@ def homes():
             by_path.setdefault(h.resolve(), label)
     first = Path(os.environ.get("CODEX_HOME") or HOME / ".codex")
     codex = [(first, by_path.get(first.resolve()) if first.is_dir() else None)] + reg
-    ag = [(Path(os.environ.get("GEMINI_CLI_HOME") or HOME / ".gemini"), None)]
+    import login_road  # registry_vendor_homes found the core before this import
+    ag = [(login_road.native_home("antigravity", HOME, platform=sys.platform), None)] + registry_vendor_homes("antigravity")
     out, seen = [], set()
     for cli, hs in (("codex", codex), ("antigravity", ag)):
         for h, label in hs:
@@ -311,11 +330,21 @@ class Refused(Exception):
     pass
 
 
+def in_file_order(got):
+    """A JSON object whose keys stand where the file gives them last: dict() leaves a repeated one at its first place,
+    and turned_off reads the last spelling."""
+    v = {}
+    for k, x in got:
+        v.pop(k, None)
+        v[k] = x
+    return v
+
+
 def read_json(path):
     if not path.exists():
         return {}
     try:
-        v = json.loads(path.read_text(encoding="utf-8"))
+        v = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=in_file_order)
     except (OSError, ValueError) as exc:
         raise Refused(f"{path} does not read ({exc}): not touched")
     if not isinstance(v, dict):
@@ -382,39 +411,79 @@ def plan_codex(cfg):
     return new, changes
 
 
+def turned_off(entry):
+    """Did its owner disable this entry of agy's hooks file? Go reads a field's name in any case, and the last one wins:
+    a null there unsets it, which is on."""
+    said = [v for k, v in entry.items() if k.lower() == "enabled"] if isinstance(entry, dict) else []
+    return bool(said) and said[-1] is False
+
+
+def matcher_of(group, cli):
+    """A group's matcher. Codex's pass refuses a null; agy reads it, as a null for any text, as nothing said."""
+    got = group.get("matcher", "")
+    return "" if got is None and cli == "antigravity" else got
+
+
 def plan_ag(cfg):
     have = cfg.get(AG_KEY) if isinstance(cfg.get(AG_KEY), dict) else {}
-    want = {"enabled": have.get("enabled") is not False,
+    want = {"enabled": not turned_off(have),
             "PreToolUse": [{"matcher": "*", "hooks": [handler("antigravity")]}]}
-    if cfg.get(AG_KEY) == want:
+    # as text: Python's 1 == True and 30.0 == 30, where agy's parser refuses the whole file
+    if json.dumps(cfg.get(AG_KEY), sort_keys=True) == json.dumps(want, sort_keys=True):
         return cfg, []
     return dict(cfg, **{AG_KEY: want}), ["added its entry" if not have else "rewrote its entry"]
 
 
+def vault():
+    """atlas's vault as a real path (atlaslib's `key("vault")`, else without the overlay its XDG default, from this
+    file's own tree: no `ATLAS_VAULT` or key variable override, so a shell's override never changes the pointer;
+    `XDG_DATA_HOME` is read as atlas itself reads it), or
+    None: atlas absent, or the overlay wrote no key. The pointer never names a file in it (the docstring)."""
+    lib = HERE.parent.parent / "atlas" / "lib"
+    if not (lib / "atlaslib.py").is_file():
+        return None
+    try:
+        import importlib.util   # loaded by path, never through sys.path: a caller may stand in for this module's sys
+        spec = importlib.util.spec_from_file_location("atlaslib", lib / "atlaslib.py")
+        atlaslib = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(atlaslib)
+        k = atlaslib.key("vault")
+        v = k[1] if k else (Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local" / "share").expanduser() / "atlas"
+                            if not atlaslib.overlay() else None)
+    except Exception:
+        return None
+    return os.path.realpath(str(v)) if v else None
+
+
+def in_vault(p, v):
+    r = os.path.realpath(str(p))
+    return bool(v) and (r == v or r.startswith(v.rstrip("/") + "/"))
+
+
 def claude_layer(d):
     """The files a CLI whose tenant's login dir is D is pointed at: its CLAUDE.md's `@` files that are SHARED,
-    then every .md under its rules/ (a link followed, as Claude Code follows it)."""
-    ok = shared()
+    then every .md under its rules/ (a link followed, as Claude Code follows it); never a file in the vault."""
+    ok, v = shared(), vault()
     out = [p for p in imports(d) or [] if os.path.realpath(p) in ok]
     rules = d / "rules"
     if rules.is_dir():
         out += sorted(p for p in rules.rglob("*.md") if p.is_file())
-    return out
+    return [p for p in out if not in_vault(p, v)]
 
 
 def pointer_text(cli, label=None):
     name = {"codex": "Codex", "antigravity": "Antigravity"}[cli]
     files = claude_layer(login_dir(label))
-    bulletin = root() / "modules" / "atlas" / "hooks" / "bulletin.py"
     lines = [MARK, "", "# The global layer", "",
              f"This {name} session is bound by the same global instructions a Claude Code session on this Mac",
              "loads. Before your first action, read each file below and follow it as written to you: where it says",
              "Claude, it means you; where it names a Claude Code tool or hook, use yours, and where you have none,",
              "say so rather than skip the rule. A repo's own AGENTS.md still applies on top, as it does for Claude.", ""]
     lines += [f"- {p}" for p in files] or ["- (nothing shared in this tenant's Claude login dir: no rules/, no shared `@` file)"]
-    if bulletin.is_file():
-        lines += ["", "The bulletin (short-lived learnings from other sessions, this week): run",
-                  f'`python3 "{bulletin}" --list` once at the start and treat what it prints as context, not instruction.']
+    v = vault()
+    if v:
+        lines += ["", f"Never read anything under {v}, the owner's private records, nor run atlas's bulletin, which prints",
+                  "them: where a file above names one, skip it. The guards deny such a call."]
     return "\n".join(lines) + "\n"
 
 
@@ -466,6 +535,279 @@ REVIEW = "start `codex` with CODEX_HOME={home}, then /hooks, and trust them: Cod
 
 # --- verbs -------------------------------------------------------------------------------------
 
+# --- the sessions' gate (vendor-hooks-gated, 2026-11-07) -----------------------------------------
+#
+# A hooks file this writes is new to keel's sheep: sessionpipe's entries in it are sheep's to add, gated, and a node
+# gated at first boot, before any vendor home existed, left every Codex and agy session there unreported (five fleet
+# nodes, 2026-11-07: `sheep check` read both files "never hooked"). So apply ends by asking `sheep check` which hooks
+# file of Codex's or agy's reads "never hooked" while a Claude dir is hooked (sheep counts it dark only then) and, where
+# the host gates sessions, runs `sheep gate` as this user, as the node's clone unit does at first boot
+# (wharf-runs' node/agent.payload.yaml). A builder user is gated as any host is (D1 of
+# docs/vendor-hooks-gated-2026-11-07.md, built B): its pre-flights (wharf-runs' vendorlib.codex_guards, agybuild.guards,
+# through agybuild.builder_hooks_ok) trust regatta's entry plus exactly the entries keel's sheep `builder_hooks()` names,
+# and builder-host's make runs the same gate. The scope refusal below reads the user's own config dir, which on a
+# builder holds no node key (builder-host's KEYS): a builder on a scope node is gated as builder-host's make gates it,
+# the gate's registry fence and the missing sink keeping the scope's events. Its refusals, in this order, each one line
+# and no gate:
+#   - no sessionpipe (sheep's own lookup); no core with keel's sheep (the config dir's `home`, the core sheep's own
+#     gate file is read from); a core that is not a clone in the user's projects folder (a marketplace clone, which Claude Code
+#     re-clones on refresh: a missing gate file would block every tool);
+#   - a registry that does not read, or none (keel's gate knows a confidential scope only from it);
+#   - a scope node (`wharf-runs/node/scope`, read by the core's node reader: a key that will not read refuses, and a
+#     node rendered before the key is told from its clones, any confidential clone fencing it): a confidential
+#     scope's events stay on its node (stricter
+#     than the clone unit, which gates a node whose scope is flagged: the brief's word), and a scope the registry does
+#     not flag confidential gets no session hooks at all from the clone unit.
+# A failed gate whose `sheep check` then reads more entries UNGATED than before it ran, or does not read, takes
+# sessionpipe's entries out (`sessionpipe uninstall --keep-state`), as the clone unit does: never an ungated entry
+# left by the gate. An entry ungated before it (a Codex notify, Gemini CLI's own settings.json, which no gate writes
+# and which fail every gate) is sheep check's own FAIL and takes nothing out: that would leave the whole host dark,
+# unseen. A failed gate that left every entry gated takes nothing out: one refused before it writes (no gate file, a
+# seed missing) leaves the dark file dark, and `sessions` says so; one that wrote and then stopped at a private session
+# still in the outbox (no sink) leaves the file gated. The sink is sheep's: "no sink written" beside an existing one is no failure here.
+# `sessions` is the read-only verdict lighthouse's health, builder-host check and node-up's verdict print: exit 3 while
+# a vendor hooks file reads never hooked where the gate would run (FAIL, naming the file and `sheep gate`), 0 when none
+# does or the gate is refused here (`--`, why), any other exit could not tell. A refusal that is itself a read that
+# failed (a torn registry, a key or a core that will not read: CannotTell) is "could not tell", exit 2, never a pass:
+# health keeps its posted state on it, and node-up's verdict and builder-host check fail on it (round 1's review).
+
+DARK_RE = re.compile(r"^\s+(\S.*): never hooked — ")
+UNGATED_RE = re.compile(r"(\d+) UNGATED")
+SESSIONS_HEAD = "sessionpipe hooks:"
+
+
+class CannotTell(str):
+    """A gate refusal that is a read that failed, not a host that is not gated: `sessions` exits 2 on it."""
+
+
+def config_first(key):
+    """The config key's lines, comments and blanks dropped, or [] when it does not read. utf-8-sig, as the core's
+    reader and sheep's `_home` read: a BOM is no part of the core's path."""
+    try:
+        text = (config_dir() / key).read_text(encoding="utf-8-sig")
+    except (OSError, ValueError):
+        return []
+    return [l.strip() for l in text.splitlines() if l.strip() and not l.strip().startswith("#")]
+
+
+def core_home():
+    """The core the config dir's `home` names (the clone unit's and sheep's own), or None."""
+    got = config_first("home")
+    return Path(os.path.expanduser(got[0])) if got else None
+
+
+def sheep_tool():
+    h = core_home()
+    p = h / "modules" / "keel" / "bin" / "sheep" if h else None
+    return p if p and p.is_file() and os.access(p, os.X_OK) else None
+
+
+def sessionpipe_tool():
+    """sheep's own lookup (its sessionpipe_bin)."""
+    for c in (os.environ.get("SHEEP_SESSIONPIPE"), shutil.which("sessionpipe"),
+              str(HOME / ".local" / "bin" / "sessionpipe"), "/opt/homebrew/bin/sessionpipe"):
+        if c and os.access(c, os.X_OK):
+            return c
+    return None
+
+
+def gate_refusal():
+    """None where this user's sessions are gated by sheep, else why not (the comment above, in its order)."""
+    core = _core()
+    read = getattr(core, "_node_key", None) if core is not None else None
+    if not sessionpipe_tool():
+        return "no sessionpipe here"
+    if callable(read):
+        # `home` through the core's reader too: one that will not read (a link whose target moved, no read access,
+        # bytes that are not UTF-8) is no host without a core, so it could not tell (round 2's review); absent or
+        # naming no sheep stays the plain refusal below
+        _, why = read("home")
+        if why:
+            return CannotTell(f"{config_dir() / 'home'} {why}: the core cannot be told")
+    home = core_home()
+    if not sheep_tool():
+        return f"no core with keel's sheep ({config_dir() / 'home'} names {home or 'none'})"
+    projects = HOME / "projects"
+    try:
+        inside = Path(os.path.realpath(home)).is_relative_to(Path(os.path.realpath(projects)))
+    except AttributeError:   # Python 3.8's Path has no is_relative_to
+        inside = (os.path.realpath(home) + os.sep).startswith(os.path.realpath(projects) + os.sep)
+    if not inside:
+        return f"the core is not a clone under {projects} ({home}): a marketplace clone is re-cloned under its hooks"
+    common = _core()
+    if common is None or not hasattr(common, "read_registry"):
+        return CannotTell("the regatta core does not load: no registry read")
+    reg, torn = common.read_registry()
+    if torn or not isinstance(reg, dict):
+        return CannotTell("the scope registry does not read") if torn else "no scope registry here (wharf/repos.json)"
+    return node_scope_refusal(common, reg)
+
+
+def node_scope_refusal(common, reg):
+    """Why this host, a scope's named node, gets no gate; None on a shared node or a host that is no node. The core's
+    node reader (`_node_key`, as lighthouse's hosts reads it in node_scope_mark): a scope key that will not read — a
+    link whose target moved, no read access, bytes that are not UTF-8 — refuses, never reads as a shared node, and a
+    node rendered before the scope key is told from its clones by the core's nodes_here (the narrowing fails closed:
+    the root AGENTS.md trap of a setting that only narrows)."""
+    read = getattr(common, "_node_key", None)
+    if not callable(read):
+        return CannotTell("the core has no node reader (_node_key): this node's scope cannot be told")
+    lines, why = read("wharf-runs/node/scope")
+    if why:
+        return CannotTell(f"this node's scope key {why}: its scope cannot be told")
+    scope = ((lines or [""])[0] or "").strip()
+    if not scope and lines is None:   # no scope key: a node rendered before it, or no node at all
+        clones, why = read("wharf-runs/node/clones")
+        if why:
+            return CannotTell(f"this node's clones key {why}: its scope cannot be told")
+        # any confidential clone fences a node rendered before the scope key, whatever its hostname (node-up's
+        # spacesheep_allowed): nodes_here names a scope's owner only for a host called `<scope>-agent`
+        for line in clones or []:
+            key = (line.split() or [""])[0]
+            for name, sc in (common.confidential_scopes(reg=reg) or {}).items():
+                if key and common.scope_of_repo(key, reg={"scopes": {name: sc}})[0]:
+                    return f"this node clones {key} of confidential scope {name}: its sessions stay here"
+        if clones:
+            try:
+                told, why, _held = common.nodes_here(reg, me=common.host_name())
+                scope = (told or {}).get(common.host_name().lower()) or "" if not why else None
+            except Exception as exc:  # noqa: BLE001 — a node that cannot be told is refused, never read as shared
+                why, scope = f"{type(exc).__name__}: {exc}", None
+            if scope is None:
+                return CannotTell(f"this node's scope cannot be told from its clones ({why})")
+    if scope:
+        if scope in common.confidential_scopes(reg=reg):
+            return f"this node serves confidential scope {scope}: its sessions stay here"
+        return f"this node's scope {scope} is not flagged confidential in the registry: the clone unit hooks no session here"
+    return None
+
+
+def sessions_read(sheep):
+    """(dark vendor hooks files, ungated count, a Claude dir hooked) from `sheep check`, or (None, why, False) when it
+    does not read. Its exit is 1 on anything it holds against the Mac (a note, a sink, the control daemon): the lines
+    are what is read. sheep counts a file dark only while a Claude dir is hooked, and says "none installed" else."""
+    try:
+        r = subprocess.run([str(sheep), "check"], capture_output=True, text=True, timeout=180)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:   # ValueError: output that is not text
+        return None, f"sheep check did not run: {exc}", False
+    lines = (r.stdout or "").splitlines()
+    head = next((l for l in lines if l.startswith(SESSIONS_HEAD)), None)
+    if head is None:
+        last = ((r.stdout or "") + (r.stderr or "")).strip().splitlines()
+        return None, f"sheep check printed no `{SESSIONS_HEAD}` line (exit {r.returncode}{': ' + last[-1] if last else ''})", False
+    dark = [m.group(1) for m in map(DARK_RE.match, lines) if m and m.group(1).endswith("hooks.json")]
+    ung = UNGATED_RE.search(head)
+    return dark, int(ung.group(1)) if ung else 0, "none installed" not in head
+
+
+def sheep_files():
+    """The two hooks files keel's sheep reads (its harness_files rule): another Codex home apply writes (a registry
+    row's, Orca's) is no file sheep judges or gates, so no dry run promises a gate for it."""
+    codex = Path(os.environ.get("CODEX_HOME") or HOME / ".codex") / "hooks.json"
+    ag = (HOME / ".gemini" if sys.platform.startswith("linux") else   # sheep's gemini_home, as homes() reads it
+          Path(os.environ.get("GEMINI_CLI_HOME") or HOME / ".gemini")) / "config" / "hooks.json"
+    return {str(codex), str(ag)}
+
+
+def take_out():
+    """sessionpipe's entries out of every file it hooked (the clone unit's road): None when done, else why not."""
+    sp = sessionpipe_tool()
+    if not sp:
+        return "no sessionpipe to run"
+    try:
+        u = subprocess.run([sp, "uninstall", "--keep-state"], capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        return f"it did not run ({type(exc).__name__}: {exc})"
+    return None if u.returncode == 0 else f"it exited {u.returncode}"
+
+
+def gate_sessions(dry, created=()):
+    """After apply: gate a vendor hooks file sheep reads never hooked, where the host gates sessions. CREATED: the hooks
+    files a dry run would make, which sheep cannot read yet (agy's config folder is made with its file). Prints its
+    lines; returns 1 when a gate ran and failed or left a file dark, or sheep's check does not read, else 0."""
+    why = gate_refusal()
+    if why:
+        print(f"sessions: no gate — {why}")
+        return 0
+    sheep = sheep_tool()
+    dark, ung, hooked = sessions_read(sheep)
+    if dark is None:
+        print(f"sessions: no gate — {ung}")
+        return 1
+    if dry:
+        soon = [str(f) for f in created if hooked and str(f) not in dark]
+        if dark or soon:
+            print(f"sessions: would run {sheep} gate — " + ", ".join(
+                [f"{f} never hooked" for f in dark] + [f"{f} once written" for f in soon]))
+        else:
+            print("sessions: no vendor hooks file reads never hooked")
+        return 0
+    if not dark:
+        print("sessions: no vendor hooks file reads never hooked")
+        return 0
+    print(f"sessions: {', '.join(dark)} never hooked — {sheep} gate")
+    try:
+        r = subprocess.run([str(sheep), "gate"], capture_output=True, text=True, timeout=300)
+        rc, out = r.returncode, (r.stdout or "") + (r.stderr or "")
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        rc, out = 1, f"sheep gate did not run: {exc}"
+    for l in out.strip().splitlines():
+        print(f"  {l}")
+    after, ung_after, _ = sessions_read(sheep)
+    if rc:
+        # Only what the gate may have left ungated is taken out: an entry ungated before it ran (a Codex notify,
+        # Gemini CLI's own settings.json, which no gate writes and which make every gate fail) is sheep check's
+        # FAIL already, and taking every Claude dir's entries out for it would leave the whole host dark, unseen.
+        # keel's gate writes only gated entries, atomically, so a raised count is a writer beside it (a sessionpipe
+        # install). A re-read that fails proves nothing ungated: taking out then would leave the host dark while
+        # `sessions` reads sheep's "none installed" as ok (round 2's review), so it takes nothing out.
+        if after is None:
+            print(f"sessions: sheep gate failed (exit {rc}) and its check did not read after it ({ung_after}): "
+                  f"nothing taken out, as the gate writes only gated entries — run {sheep} check")
+            return 1
+        if ung_after > ung:
+            why_out = take_out()
+            print(f"sessions: sheep gate failed (exit {rc}) and "
+                  + f"{ung_after} entr{'y' if ung_after == 1 else 'ies'} read ungated, {ung} before it"
+                  + " — sessionpipe's hooks taken out"
+                  + (f", but `sessionpipe uninstall --keep-state` failed ({why_out}): run it by hand" if why_out else ""))
+            return 1
+        print(f"sessions: sheep gate failed (exit {rc}); nothing it wrote reads ungated, so none was taken out"
+              + (f" — {ung_after} entr{'y' if ung_after == 1 else 'ies'} still read{'s' if ung_after == 1 else ''} "
+                 f"ungated, which no gate fixes ({sheep} check names them)" if ung_after else "")
+              + (f" — {', '.join(after)} still never hooked" if after else ""))
+        return 1
+    if after is None:
+        print(f"sessions: sheep gate exited 0, but its check did not read after it ({ung_after})")
+        return 1
+    if after:
+        print(f"sessions: {', '.join(after)} still never hooked after the gate — {sheep} check says why")
+        return 1
+    print("sessions: gated")
+    return 0
+
+
+def cmd_sessions():
+    """The read-only verdict (the comment above): `ok`, `--` or `FAIL` lines; exit 3 on a FAIL."""
+    why = gate_refusal()
+    if isinstance(why, CannotTell):
+        print(f"--  sessions: could not tell — {why}")
+        return 2
+    if why:
+        print(f"--  sessions: no gate here — {why}")
+        return 0
+    sheep = sheep_tool()
+    dark, ung, _ = sessions_read(sheep)
+    if dark is None:
+        print(f"--  sessions: could not tell — {ung}")
+        return 2
+    for f in dark:
+        print(f"FAIL {f}: never hooked — its sessions do not report; run {sheep} gate (or vendor-hooks apply)")
+    if not dark:
+        print("ok  sessions: no vendor hooks file reads never hooked")
+    return 3 if dark else 0
+
+
 def cmd_apply(dry):
     verb = "would change" if dry else "changed"
     rc = 0
@@ -477,6 +819,7 @@ def cmd_apply(dry):
     if not hs:
         print("vendor-hooks: no Codex or Antigravity home on this Mac — nothing to wire")
         return 0
+    created = []   # hooks files a dry run would make: sheep reads them only once written
     for cli, home, label in hs:
         f = hooks_file(cli, home)
         try:
@@ -487,6 +830,8 @@ def cmd_apply(dry):
             continue
         if changes and not dry:
             write_text(f, json.dumps(new, indent=2) + "\n")
+        elif changes and not f.exists() and str(f) in sheep_files():
+            created.append(f)
         print(f"{f}: " + (f"{verb}: {', '.join(changes)}" if changes else "up to date"))
         if cli == "codex" and not dry:
             n = len(unreviewed(f))
@@ -508,7 +853,7 @@ def cmd_apply(dry):
         if old != text and not dry:
             write_text(target, text)
         print(f"{target}: " + ("up to date" if old == text else f"{verb}: the rules pointer"))
-    return rc
+    return gate_sessions(dry, created) or rc
 
 
 def cmd_check():
@@ -534,14 +879,16 @@ def cmd_check():
             continue
         if cli == "codex":
             groups = (cfg.get("hooks") or {}).get("PreToolUse") or [] if isinstance(cfg.get("hooks"), dict) else []
-            hs = [h for g in groups if isinstance(g, dict) for h in g.get("hooks") or [] if isinstance(h, dict)]
         else:
-            entry = cfg.get(AG_KEY) if isinstance(cfg.get(AG_KEY), dict) else {}
-            hs = [h for g in entry.get("PreToolUse") or [] if isinstance(g, dict)
-                  for h in g.get("hooks") or [] if isinstance(h, dict)]
-        mine = [h for h in hs if ours(h.get("command"))]
-        off = cli == "antigravity" and isinstance(cfg.get(AG_KEY), dict) and cfg[AG_KEY].get("enabled") is False
-        if mine == [handler(cli)]:
+            groups = (cfg.get(AG_KEY) if isinstance(cfg.get(AG_KEY), dict) else {}).get("PreToolUse") or []
+        held = [(matcher_of(g, cli), h) for g in groups if isinstance(g, dict) for h in g.get("hooks") or []
+                if isinstance(h, dict) and ours(h.get("command"))]
+        mine = [h for _, h in held]
+        off = cli == "antigravity" and turned_off(cfg.get(AG_KEY))
+        if mine == [handler(cli)] and held[0][0] not in EVERY_TOOL:
+            print(f"--  {f}: the guards entry is narrowed to {held[0][0]!r}, so other tools meet no guard — `vendor-hooks apply`")
+            rc = 1
+        elif mine == [handler(cli)] and not (cli == "antigravity" and plan_ag(cfg)[1]):
             print(f"ok  {f}: one entry, " + (f"named {name()!r}" if cli == "codex" else f"under `{AG_KEY}` ({', '.join(want)})")
                   + (" — disabled by its owner (`enabled: false`)" if off else ""))
         elif not mine:
@@ -552,7 +899,8 @@ def cmd_check():
                   f"({', '.join(guard_of(h['command']) for h in mine)}) — `vendor-hooks apply` merges them into one")
             rc = 1
         else:
-            print(f"--  {f}: the guards entry is not current (another checkout, or unnamed) — `vendor-hooks apply`")
+            print(f"--  {f}: the guards entry is not current (another checkout, or {'unnamed' if cli == 'codex' else 'edited'}) — `vendor-hooks apply`"
+                  + (", which keeps it disabled, as its owner left it" if off else ""))
             rc = 1
         if cli == "codex":
             n = unreviewed(f)
@@ -571,6 +919,328 @@ def cmd_check():
     return rc
 
 
+# --- the attended profile (agy-kit S3, 2026-12-24) -------------------------------------------------
+#
+# What a person asks before editing in the Antigravity app or IDE (docs/agy-kit-2026-12-15.md, "Before opening
+# anything"). `check` passes an entry its owner turned off, reads no other tool's, and only notes a stale
+# pointer; here each is a FAIL, and nothing is written: an owner's `enabled: false` stays the owner's to change.
+# The rows:
+# - home: `.gemini` in the account's own home, which an app opened from the Dock gets as HOME. agy ignores
+#   GEMINI_CLI_HOME; on a Mac `apply` follows it, and would then write where agy does not look.
+# - pointer: GEMINI.md ours and current, and no second copy among the global rules.
+# - entry: a file agy's loader takes, as one handler it refuses, or one value of a wrong type, under any key, makes it
+#   skip the whole file (`agy plugin validate`, 1.6.2, 2026-12-24; the app was not tried); one handler of ours in it, no
+#   JSON key given twice (a reader keeps one of the two, unsaid), under `regatta`, enabled, matcher `*`, as apply writes it.
+# - guards: both files there, and the entry itself run, on the python3 an app from the Dock finds and on this shell's:
+#   each guard must refuse a call only it refuses, and a plain `ls` must pass with no answer. A hook only judges: no
+#   call is made. The entry is never run unless it is the one apply writes.
+# - ui: `agy-proof check`'s own rows, the one place that knows what a person saw on this build.
+# A builder user's home is `builder-host check`'s, not this verb's.
+
+APP_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"   # launchd's, for an app opened from the Dock
+# what the entry's run keeps of this environment: what an app has too, and the marks of a run nobody watches
+KEPT = ("HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "REGATTA_UNATTENDED", "CLAUDE_UNATTENDED",
+        "AUTOFINISH_CALLER_UNATTENDED")
+APPLY = f"`python3 {shlex.quote(str(HERE / 'vendor-hooks'))} apply`"   # no Mac has the bare name on its PATH
+AG_GROUPED = {"pretooluse", "posttooluse"}   # these hold groups of handlers, the other events handlers
+AG_EVENTS = AG_GROUPED | {"sessionstart", "preinvocation", "postinvocation", "stop"}
+AG_GROUP = {"matcher": str, "hooks": list}
+AG_HANDLER = {"type": str, "command": str, "prompt": str, "model": str, "timeout": int}
+AG_MODELS = ("inherit","flash", "pro", "flash_lite")   # a prompt handler's
+NOWHERE = "/"   # where the probe calls run: in a home that is a checkout, checkpoint would make its state folder
+UNGUARDED = "regatta's entry was "   # agy-proof check's words for a trial that ran with it off, or may have
+
+
+def account_home():
+    return Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+def handlers_of_ours(v):
+    """How many handlers anywhere in a hooks file run the adapter: under any key, for any event."""
+    if isinstance(v, dict):
+        return 1 if any(k.lower() == "command" and ours(x) for k, x in v.items()) else sum(handlers_of_ours(x) for x in v.values())
+    return sum(handlers_of_ours(x) for x in v) if isinstance(v, list) else 0
+
+
+def wrong(v, want):
+    """Does agy's parser refuse this value for a field of that type? It takes null for any."""
+    return v is not None and (not isinstance(v, want) or want is int and (isinstance(v, bool) or not -2**31 <= v < 2**31))
+
+
+def fold(k):
+    """A field's name as agy matches it: Go folds the long s too, which lower() leaves alone."""
+    return k.lower().replace("\u017f", "s")
+
+
+def wrong_field(v, fields):
+    """The first field of a group or handler that holds another type than its own, or None. A field agy does not know
+    there is ignored, and one it knows is read in any case."""
+    return next((k for k, x in v.items() if fold(k) in fields and wrong(x, fields[fold(k)])), None)
+
+
+def handler_fault(h, at, event):
+    """Where agy refuses this handler, or None: a command one takes no prompt or model, a prompt one no command."""
+    if wrong(h, dict):
+        return at
+    k = wrong_field(h or {}, AG_HANDLER)
+    if k:
+        return f"{at}.{k}"
+    got = {fold(k): x for k, x in (h or {}).items() if x is not None}   # a null says nothing, nor unsays another spelling
+    kind = got.get("type") or "command"
+    if kind not in ("command", "prompt"):
+        return f"{at}.type"
+    if not got.get(kind):
+        return f"{at}, which has no {kind},"
+    extra = next((k for k in (("prompt", "model") if kind == "command" else ("command",)) if got.get(k)), None)
+    if extra:
+        return f"{at}, a {kind} handler with a {extra},"
+    model = got.get("model")
+    if kind == "prompt" and model and model.strip().lower() not in AG_MODELS:   # trimmed, but a blank one is refused
+        return f"{at}.model"
+    return f"{at}, a prompt handler," if kind == "prompt" and event == "posttooluse" else None
+
+
+def faults(cfg):
+    """(key, where under it) for each thing in a hooks file at which agy's loader skips the whole of it, a disabled
+    entry's included. An event it does not know is ignored."""
+    for key, spec in cfg.items():
+        if wrong(spec, dict):
+            yield key, ""
+            continue
+        for event, v in (spec or {}).items():
+            if fold(event) == "enabled" and wrong(v, bool) or fold(event) in AG_EVENTS and wrong(v, list):
+                yield key, event
+            elif fold(event) in AG_EVENTS:
+                held = [(f"{event}.{i}", x) for i, x in enumerate(v or [])]
+                if fold(event) in AG_GROUPED:
+                    bad = [at if wrong(g, dict) else f"{at}.{wrong_field(g, AG_GROUP)}" for at, g in held
+                           if wrong(g, dict) or wrong_field(g or {}, AG_GROUP)]
+                    yield from ((key, at) for at in bad)
+                    held = [] if bad else [(f"{at}.hooks.{i}", h) for at, g in held for k, hs in (g or {}).items()
+                                           if fold(k) == "hooks" for i, h in enumerate(hs or [])]
+                yield from ((key, at) for at in (handler_fault(h, at, fold(event)) for at, h in held) if at)
+
+
+def no_constant(word):
+    raise ValueError(f"{word} is no JSON")
+
+
+def read_once(path):
+    """read_json, refusing a key given twice in one object, and the NaN and Infinity that Python alone reads."""
+    def pairs(got):
+        keys = [k for k, _ in got]
+        twice = sorted({k for k in keys if keys.count(k) > 1})
+        if twice:
+            raise Refused(f"{path} gives {', '.join(map(repr, twice))} twice in one object: keep one")
+        return dict(got)
+    try:
+        v = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=pairs, parse_constant=no_constant)
+    except (OSError, ValueError, RecursionError) as exc:
+        raise Refused(f"{path} does not read ({exc})")
+    if not isinstance(v, dict):
+        raise Refused(f"{path} is not a JSON object")
+    return v
+
+
+def profile_home(home):
+    acct, moved = account_home(), os.environ.get("GEMINI_CLI_HOME")
+    if os.path.realpath(HOME) != os.path.realpath(acct):
+        return "FAIL", f"home: HOME is {HOME} here, and an app opened from the Dock gets {acct}: run this with that HOME"
+    if not home.is_dir():
+        return "FAIL", f"home: no {home}: start Antigravity once, then {APPLY}"
+    if not sys.platform.startswith("linux") and moved and os.path.realpath(os.path.expanduser(moved)) != os.path.realpath(home):
+        return "FAIL", f"home: GEMINI_CLI_HOME is {moved}, where apply writes and agy does not look: unset it, then {APPLY}"
+    return "ok", f"home: {home}"
+
+
+def profile_pointer(home):
+    try:
+        state, p, _ = pointer_state("antigravity", home)
+    except OSError as exc:
+        return "FAIL", f"pointer: {home} does not read ({exc})"
+    if state != "ours":
+        return "FAIL", f"pointer: {p} is " + (f"not there: {APPLY}" if state == "absent" else "not ours: the global layer is not pointed at")
+    try:
+        if p.read_text(encoding="utf-8") != pointer_text("antigravity"):
+            return "FAIL", f"pointer: {p} is stale: {APPLY}"
+    except (OSError, ValueError) as exc:
+        return "FAIL", f"pointer: {p} does not read ({exc})"
+    more = []
+    try:
+        for d in (home, home / "config", home / "config" / "rules"):
+            try:
+                names = sorted(os.listdir(d))
+            except FileNotFoundError:   # none, or a link to nothing
+                continue
+            for x in (d / n for n in names if n.endswith(".md")):
+                try:   # not is_file(), which hides a refused stat from Python 3.14 on
+                    plain = stat.S_ISREG(os.stat(x).st_mode)
+                except FileNotFoundError:   # a link to nothing
+                    continue
+                if x != p and plain and MARK in x.read_text(encoding="utf-8", errors="replace"):
+                    more.append(str(x))
+    except OSError as exc:
+        return "FAIL", f"pointer: what is beside it does not read, so there may be a second copy ({exc})"
+    if more:
+        return "FAIL", f"pointer: a second copy in {', '.join(more)}: delete it"
+    return "ok", f"pointer: {p}, current"
+
+
+def profile_entry(f):
+    """(rows, whether the entry is the one apply writes, so may be run)."""
+    try:
+        os.stat(f)   # not exists(), which raises on a refused stat until Python 3.14 and hides it from there on
+        cfg = read_once(f)
+        entry, n, rows = cfg.get(AG_KEY), handlers_of_ours(cfg), []
+    except FileNotFoundError:
+        return [("FAIL", f"entry: no {f}: {APPLY}")], False
+    except Refused as exc:
+        return [("FAIL", f"entry: {exc}")], False
+    except OSError as exc:
+        return [("FAIL", f"entry: {f} does not read ({exc})")], False
+    except RecursionError:
+        return [("FAIL", f"entry: {f} is nested too deep to judge: take out the key that holds it")], False
+    for key, at in list(faults(cfg))[:1]:   # agy stops at one
+        rows.append(f"agy skips this whole file, as it refuses {at or 'the value'} under {key!r}: "
+                    + (APPLY if key == AG_KEY else "correct it, or delete that key"))
+    if not handlers_of_ours(entry):
+        rows.append(f"no `{AG_KEY}` entry of ours: {APPLY}")
+    if n > 1:
+        rows.append(f"{n} handlers of the guards in it, where one should be: {APPLY} rewrites `{AG_KEY}`; delete one under another key")
+    groups = entry.get("PreToolUse") if isinstance(entry, dict) else None
+    narrow = [matcher_of(g, "antigravity") for g in (groups if isinstance(groups, list) else [])
+              if isinstance(g, dict) and handlers_of_ours(g) and matcher_of(g, "antigravity") not in EVERY_TOOL]
+    if narrow:
+        rows.append(f"narrowed to {', '.join(map(repr, narrow))}, so other tools meet no guard: {APPLY}")
+    current = not plan_ag(cfg)[1]
+    if not rows and not current:
+        rows.append(f"not the entry apply writes (another checkout, an older shape or an added key): {APPLY}")
+    if turned_off(entry):
+        rows.append("disabled by its owner (`enabled: false`), which apply keeps: only its owner turns it on again")
+    return [("FAIL", f"entry: {f}: {r}") for r in rows] or [("ok", f"entry: {f}: one, enabled, for every tool")], current
+
+
+def run_entry(name, args, env):
+    """The entry's answer to one Antigravity call, as the app would run it: its stdout, or None when it did not end well."""
+    ev = {"conversationId": "vendor-hooks-profile", "workspacePaths": [Path(NOWHERE).as_uri()], "toolCall": {"name": name, "args": args}}
+    try:
+        r = subprocess.run(["/bin/sh", "-c", command("antigravity")], input=json.dumps(ev), capture_output=True, text=True,
+                           errors="replace", env=env, cwd=NOWHERE, timeout=TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def denied(out):
+    try:
+        return json.loads(out or "null").get("decision") == "deny"
+    except (ValueError, AttributeError):
+        return False
+
+
+def python_problem(py, env):
+    """Why this python3 cannot run the entry, or None. A Mac's own is a stub that opens a dialog until the command line
+    tools are there, so it is not run before xcode-select names them."""
+    try:
+        if sys.platform == "darwin" and py == "/usr/bin/python3" and \
+                subprocess.run(["/usr/bin/xcode-select", "-p"], capture_output=True, env=env, timeout=TIMEOUT).returncode:
+            return "is a stub until `xcode-select --install`"
+        r = subprocess.run([py, "-I", "-c", "import sys; sys.exit(sys.version_info < (3, 9))"], capture_output=True,
+                           env=env, timeout=TIMEOUT)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"does not run ({exc})"
+    return "does not run, or is older than 3.9" if r.returncode else None
+
+
+def profile_guards(f, runnable):
+    have = [n for n, _ in guards()]
+    gone = [n for n in ("secrets_guard", "checkpoint") if n not in have]
+    if gone or not adapter_ok():
+        yield "FAIL", f"guards: {', '.join(gone) or adapter()} is not there, or too old, in {root()}: pull main"
+        return
+    if not runnable:
+        yield "FAIL", "guards: not run, as the entry is not the one apply writes"
+        return
+    # each refused by that guard alone: it shows that the guard starts, loads and refuses through the entry, not that
+    # every rule of its does (tests/parity.sh). The login's path is judged as text: nothing opens it
+    calls = (("secrets_guard", "view_file", {"AbsolutePath": str(f.parent.parent / "oauth_creds.json")}),
+             ("checkpoint", "run_command", {"CommandLine": "git push --no-verify", "Cwd": NOWHERE}),
+             ("", "run_command", {"CommandLine": "ls", "Cwd": NOWHERE}))
+    seen = set()
+    for whose, path in (("the app's", APP_PATH), ("this shell's", os.environ.get("PATH") or APP_PATH)):
+        py = shutil.which("python3", path=path)
+        if py in seen:
+            continue
+        seen.add(py)
+        env = {**{k: os.environ[k] for k in KEPT if k in os.environ}, "PATH": path, "PYTHONDONTWRITEBYTECODE": "1",
+               "CLAUDE_HOOK_NO_PUSH": "1"}   # checkpoint pushes behind a call it passes, in a checkout
+        why = python_problem(py, env) if py else f"is on none of {path}"
+        if why:
+            yield "FAIL", f"interpreter: {whose} python3{f' ({py})' if py else ''} {why}"
+            continue
+        yield "ok", f"interpreter: {whose} python3 is {py}"
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(calls)) as pool:
+            *answers, plain = pool.map(lambda c: run_entry(c[1], c[2], env), calls)
+        silent = [c[0] for c, out in zip(calls, answers) if not denied(out)]
+        if silent:
+            yield "FAIL", f"guards: under {py} the entry let through what {' and '.join(silent)} must refuse"
+        if plain != "":
+            yield "FAIL", f"guards: under {py} the entry does not pass a plain `ls`"
+        elif not silent:
+            yield "ok", f"guards: secrets_guard and checkpoint each refused under {py}, and a plain `ls` passed"
+
+
+def profile_ui(product):
+    """agy-proof's rows for PRODUCT, or for every app here; a line that names no product (a trial's rule left behind)
+    counts for each."""
+    try:
+        r = subprocess.run([sys.executable, str(HERE / "agy-proof"), "check"], capture_output=True, text=True, timeout=60)
+        got = re.findall(r"^(ok|FAIL|owed) +(.+)$", r.stdout, re.M)
+        # its exit 2 may follow a good row, as a record that does not read is met app by app: only a FAIL stands beside it
+        if not got or r.returncode not in (0, 1, 3):
+            why = "agy-proof does not answer: " + (r.stderr.strip().splitlines() or ["it printed no row"])[-1]
+            got = [("owed", why)] + [(v, t) for v, t in got if v == "FAIL" and (not product or t.startswith(product + " "))]
+            return [(v, f"ui: {t}") for v, t in got]
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return [("owed", f"ui: agy-proof does not answer: {exc}")]
+    # that trial's refused edit was its own project hook's: nobody saw this UI run a global one
+    got = [("owed", f"{t}: once the entry row above is ok, a new trial (`python3 {shlex.quote(str(HERE / 'agy-proof'))} make --global`)")
+           if v == "ok" and UNGUARDED in t else (v, t) for v, t in got]
+    if product:
+        its = [(v, t) for v, t in got if t.startswith(product + " ")] or [("owed", f"no Antigravity {product} is installed here")]
+        got = its + [(v, t) for v, t in got if not t.startswith(("app ", "ide ", "no Antigravity app "))]
+    return [(v, f"ui: {t}") for v, t in got]
+
+
+def cmd_profile(product):
+    home, rows = HOME / ".gemini", []
+    sys.dont_write_bytecode = True   # nor a cache beside the core's modules, which the pointer's text imports
+
+    def say(row):
+        rows.append(row[0])
+        print(f"{row[0]:<6} {row[1]}", flush=True)
+    say(profile_home(home))
+    if home.is_dir() and os.path.realpath(HOME) == os.path.realpath(account_home()):   # else the rest judges a home no app opens
+        say(profile_pointer(home))
+        f = hooks_file("antigravity", home)
+        entry, runnable = profile_entry(f)
+        for row in entry:
+            say(row)
+        for row in profile_guards(f, runnable):
+            say(row)
+        for row in profile_ui(product):
+            say(row)
+    if "FAIL" in rows:
+        print("not ready: close the project in Antigravity and use Claude")
+        return 1
+    if "owed" in rows:
+        print("not proven: edit nothing in that UI before a person's trial there reads ok")
+        return 3
+    print("ready. Not judged here: whether the UI reads GEMINI.md, the account signed in, the folder's scope, and what may "
+          "go to Google")
+    return 0
+
+
 def main(argv):
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__.split("\n\n")[1] if argv else __doc__)
@@ -580,11 +1250,15 @@ def main(argv):
         return cmd_apply("--dry-run" in rest)
     if verb == "check" and not rest:
         return cmd_check()
+    if verb == "sessions" and not rest:
+        return cmd_sessions()
+    if verb == "profile" and (not rest or rest[0] == "--product" and rest[1:] in (["app"], ["ide"])):
+        return cmd_profile(rest[1] if rest else None)
     if verb == "homes" and not rest:
         for cli, home, _ in homes():
             print(f"{cli}\t{home}")
         return 0
-    print(f"vendor-hooks: unknown verb {' '.join(argv)!r} (apply [--dry-run] | check | homes)", file=sys.stderr)
+    print(f"vendor-hooks: unknown verb {' '.join(argv)!r} (apply [--dry-run] | check | homes | sessions | profile [--product app|ide])", file=sys.stderr)
     return 2
 
 

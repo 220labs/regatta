@@ -1,0 +1,9 @@
+{
+  "_": "comms' one call site: the reply call. Read through the core's gate as module_table(\"comms\"); your own values go in the config dir's comms/models.json, which wins over this file, whole.",
+  "defaults": {
+    "claude": {"model": "sonnet"}
+  },
+  "sites": {
+    "comms.reply": {"kind": "generate", "provider": "claude", "model": "sonnet", "when_off": "skip", "note": "lib/comms_reply.py: one call with no tools per new mail thread, on an account that has a playbook; claude only (a stranger's mail, on the account's scope's login); off or failing, the mail waits in the spool for the next session"}
+  }
+}

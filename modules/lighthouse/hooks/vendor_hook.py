@@ -9,17 +9,20 @@
 bin/vendor-hooks writes one `guards` entry into each (vendor-hooks-names, 2026-10-31: three entries with one
 command prefix read as one hook three times in Codex's /hooks, and cost three approvals and three Python starts
 per tool call). `guards` runs GUARDS at once — secrets_guard and wharf's checkpoint, each with the whole budget —
-and answers the first deny in that order; with no deny, the trailer. The one-guard and `trailer` forms are what a home not yet re-applied still runs,
+and answers the first deny in that order; with no deny, the trailer. atlas's vault is secrets_guard's wall for a vendor's call (`vault_wall`). The one-guard and `trailer` forms are what a home not yet re-applied still runs,
 and what a suite judges one rule by. Why (the owner's D2-A, 2026-10-29,
 docs/codex-agy-gaps-2026-10-29.md): one rule set, each CLI's own socket — so the decision code stays the
 guard's alone, never a copy, and this file only translates. One adapter per payload shape:
 
 - In: the CLI's PreToolUse stdin becomes one Claude-shaped payload per thing the call touches
   (`hook_event_name`, `tool_name`, `tool_input`, `cwd`, `session_id`, and `regatta_cli`, which the
-  checkpoint hook reads to judge a vendor's call by its gates alone, without the worktree lock).
+  checkpoint hook reads to judge a vendor's call by its gates alone, without the worktree lock; and
+  `regatta_start`, the session's starts from the CLI's own record (session_starts), by which secrets_guard's
+  fence judges the call: `cwd` is the call's workdir, which the model names); and `regatta_workspace`, the
+  session's own workspace (Antigravity's workspacePaths, Codex's start), which exempts a vault from the vault wall.
   - Codex (its hook schema, codex-cli 0.162's embedded `pre-tool-use.command.input`; the hooks docs):
     `tool_name` `Bash` (or its unified-exec names) with `tool_input.command` (or `cmd`) and an optional
-    `workdir`. A command is a string, or an argv list: `["bash", "-lc", "<script>"]` (any of SHELLS, any
+    `workdir` (codex-cli 0.166+ sends `Bash` with `command` alone and the workdir as the event's `cwd`). A command is a string, or an argv list: `["bash", "-lc", "<script>"]` (any of SHELLS, any
     flag cluster ending in `c`) is judged as the script itself, since the guards read shell text and a
     joined argv hides it in quotes; any other list is joined as the shell would read it. `write_stdin`'s
     `chars` (text typed into a running shell) is judged as a command too. `apply_patch` with the patch in `tool_input.command`, one Write per `*** Add File:` or
@@ -61,6 +64,7 @@ mid-judgement); past it the rest is not judged, said on stderr. A call this cann
 tests/parity.sh is what shows such a gap, as a red row. Tests: tests/parity.sh.
 """
 import concurrent.futures
+import functools
 import json
 import os
 import re
@@ -92,8 +96,9 @@ CODEX_SHELL = {"Bash", "exec_command", "shell", "local_shell", "unified_exec"}
 CODEX_STDIN = {"write_stdin"}   # unified exec: text typed into a running shell (`chars`)
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 CLAUDE_TOOLS = {"Bash", "Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Grep", "Glob"}
+WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 AG_TOOLS = {   # Antigravity's tool → Claude's
-    "run_command": "Bash",
+    "run_command": "Bash", "manage_task": "Task",
     "send_command_input": "Stdin", "write_stdin": "Stdin",
     "view_file": "Read", "read_file": "Read", "view_code_item": "Read", "view_file_outline": "Read",
     "view_content_chunk": "Read", "read_url_content": "Read", "read_terminal": "Read",
@@ -108,10 +113,10 @@ AG_PATH_KEYS = {"AbsolutePath", "TargetFile", "Path", "FilePath", "File", "Direc
                 # the snake_case tools' own (`write_file`, `edit_file`, `read_file`; the finish review, 2026-10-31)
                 "file_path", "path", "absolute_path", "target_file", "directory", "dir_path", "paths"}
 # keys that hold text, never a path, however it starts (a file's new content may begin with `/`)
-AG_TEXT_KEYS = {"CodeContent", "ReplacementContent", "TargetContent", "Instruction", "Query", "Pattern",
-                "Description", "explanation", "ReplacementChunks", "CodeMarkdownLanguage", "Includes", "Excludes",
-                "content", "new_string", "old_string", "new_content", "old_content", "text", "query", "pattern",
-                "instruction", "description", "CodeEdit"}
+AG_TEXT_KEYS = {"CodeContent", "ReplacementContent", "TargetContent", "Content", "Target", "Replacement",
+                "Instruction", "Query", "Pattern", "Description", "explanation", "ReplacementChunks",
+                "CodeMarkdownLanguage", "Includes", "Excludes", "content", "new_string", "old_string",
+                "new_content", "old_content", "text", "query", "pattern", "instruction", "description", "CodeEdit"}
 AG_STDIN_SKIP = {"CommandId", "ProcessID", "ProcessId", "Name", "WaitMs", "WaitMsBeforeAsync", "SafeToAutoRun",
                  "explanation", "Terminate", "SessionId", "session_id", "yield_time_ms", "max_output_tokens"}
 PATCH_FILE = re.compile(r"^\*\*\* (Add File|Update File|Delete File|Move to): (.+?)\s*$", re.M)
@@ -149,7 +154,11 @@ def _text(v):
 
 
 def _abs(p, cwd):
-    p = os.path.expanduser(p)
+    if "\x00" not in p:
+        try:
+            p = os.path.expanduser(p)
+        except ValueError:
+            return p
     return p if os.path.isabs(p) else os.path.join(cwd, p)
 
 
@@ -177,10 +186,17 @@ def patch_calls(text, cwd):
     return out
 
 
+def codex_cwd(ev):
+    """The call's cwd from Codex's event, absolute, or None: the session's cwd before codex-cli 0.166, the call's
+    workdir since (so never the session's start: session_starts)."""
+    cwd = ev.get("cwd")
+    return os.path.abspath(os.path.expanduser(cwd)) if isinstance(cwd, str) and cwd else None
+
+
 def codex_calls(ev):
     """Codex's PreToolUse payload → [(Claude tool, tool_input, cwd)]."""
     name, ti = ev.get("tool_name"), ev.get("tool_input")
-    cwd = ev.get("cwd") if isinstance(ev.get("cwd"), str) and ev.get("cwd") else os.getcwd()
+    cwd = codex_cwd(ev) or os.getcwd()
     ti = ti if isinstance(ti, dict) else {"command": ti}
     if name in CODEX_SHELL or name in CODEX_STDIN:
         wd = ti.get("workdir") if isinstance(ti.get("workdir"), str) and ti.get("workdir") else None
@@ -215,18 +231,111 @@ def ag_paths(args, cwd):
     return out
 
 
+def ag_call(ev):
+    call = ev.get("toolCall") if isinstance(ev.get("toolCall"), dict) else {}
+    name = call.get("name") if isinstance(call.get("name"), str) else (ev.get("toolName") or ev.get("tool_name"))
+    args = call.get("args") if isinstance(call.get("args"), dict) else (ev.get("tool_input") if isinstance(ev.get("tool_input"), dict) else {})
+    return (name if isinstance(name, str) else None), args
+
+
+def ag_cwd(ev):
+    wp = next(iter(workspace_paths(ev.get("workspacePaths"))), None)
+    if wp:
+        return wp
+    if os.environ.get("REGATTA_UNATTENDED") and os.environ.get("REGATTA_WORKTREE"):
+        return os.path.abspath(os.path.expanduser(os.environ["REGATTA_WORKTREE"]))
+    return os.getcwd()
+
+
+# agy's own tools that touch no path and run nothing (polling a started command, waiting): allowed unattended beside
+# AG_TOOLS, as main allowed them and the council's agy_hook.py ALLOW records them; sed_file edits a file and stays out
+AG_UNATTENDED_PASS = {"command_status", "wait", "wait_5_seconds"}
+
+
+def ag_unattended_deny(ev):
+    """Why an unattended Antigravity call is denied before the guards run, or None."""
+    if not os.environ.get("REGATTA_UNATTENDED"):
+        return None
+    name, args = ag_call(ev)
+    if name in AG_UNATTENDED_PASS:
+        return None
+    if not name or name not in AG_TOOLS or name == "read_url_content":
+        return f"regatta vendor-hooks: tool {name or '<unnamed>'!r} is not allowed in an unattended Antigravity run"
+    if name == "run_command" and (args.get("BypassSandbox") or args.get("bypass_sandbox")):
+        return "regatta vendor-hooks: run_command BypassSandbox is not allowed in an unattended Antigravity run"
+    return None
+
+
+@functools.lru_cache(maxsize=None)   # once a process: a patch may name many files
+def _nolookup():
+    """The core's hooks/nolookup.py (the NAS root, the config dir's `lighthouse/nas`), or None without a core that
+    has it: every path is then looked up, as before it."""
+    try:
+        sys.path.insert(1, os.path.join(os.path.dirname(HERE), "lib"))   # cq: path-load lighthouse's own lib, where find_core sits
+        import find_core
+        find_core.add()
+        import nolookup
+        return nolookup
+    except Exception:   # cq: broad-except a missing or broken core never stops the adapter
+        return None
+
+
+def in_git_dir(path, cwd="."):
+    """True when `path` is `.git` or lies inside a `.git` directory, before or after symlink resolution; under the
+    NAS root by its text alone, since a lookup into a wedged share never returns and no budget bounds the adapter."""
+    if not isinstance(path, str) or not path:
+        return False
+    try:
+        if "\x00" in path:
+            return True
+        os.fsencode(path)   # raises on a lone surrogate, never on a real name's non-UTF-8 byte (\udc80-\udcff)
+        raw = os.path.expanduser(path)
+        norm = os.path.abspath(raw if os.path.isabs(raw) else os.path.join(cwd or ".", raw))
+        if "\x00" in norm:
+            return True
+        os.fsencode(norm)
+        if ".git" in os.path.normpath(norm).split(os.sep):
+            return True
+        nas = _nolookup()
+        if hasattr(nas, "land"):   # every spelling that leads to the root ends in one text, nothing under it looked up
+            real = nas.land(norm)[0]
+        elif nas is not None and nas.under(norm):   # an older core: the name check above is the verdict
+            return False
+        else:
+            real = os.path.realpath(norm)
+    except (OSError, ValueError):   # a NUL or a lone surrogate: fail closed, as an unreadable path does (Apple's 3.9.6 realpath swallows both)
+        return True
+    return ".git" in os.path.normpath(real).split(os.sep)
+
+
+def git_write_deny(cli, ev):
+    """Why a file-write call of `cli` into `.git` is denied before the guards run, or None."""
+    calls = codex_calls(ev) if cli == "codex" else ag_calls(ev)
+    for tool, inp, cwd in calls:
+        if tool not in WRITE_TOOLS or not isinstance(inp, dict):
+            continue
+        for k in ("file_path", "notebook_path", "path"):
+            p = inp.get(k)
+            if isinstance(p, str) and in_git_dir(p, cwd):
+                return f"regatta vendor-hooks: refusing to {tool.lower()} {p!r} inside a .git directory"
+    return None
+
+
 def ag_calls(ev):
     """Antigravity's PreToolUse payload → [(Claude tool, tool_input, cwd)]."""
-    call = ev.get("toolCall") if isinstance(ev.get("toolCall"), dict) else {}
-    name = call.get("name") if isinstance(call.get("name"), str) else ev.get("toolName")
-    args = call.get("args") if isinstance(call.get("args"), dict) else {}
+    name, args = ag_call(ev)
     tool = AG_TOOLS.get(name)
     if not tool:
         return []
-    cwd = next(iter(workspace_paths(ev.get("workspacePaths"))), None) or os.getcwd()
+    cwd = ag_cwd(ev)
     wd = args.get("Cwd") if isinstance(args.get("Cwd"), str) and args.get("Cwd") else None
     if tool == "Bash":
         return [("Bash", {"command": _text(args.get("CommandLine"))}, _abs(wd, cwd) if wd else cwd)]
+    if tool == "Task":
+        raw = args.get("Input") if args.get("Input") is not None else args.get("Stdin")
+        if str(args.get("Action") or args.get("action") or "").lower() == "send_input" or raw is not None:
+            return [("Bash", {"command": _text(raw)}, _abs(wd, cwd) if wd else cwd)]
+        return []
     if tool == "Stdin":   # each text argument is shell input; an id, a wait or a flag is not
         return [("Bash", {"command": v}, _abs(wd, cwd) if wd else cwd)
                 for k, v in args.items() if k not in AG_STDIN_SKIP and isinstance(v, str) and v]
@@ -237,13 +346,36 @@ def ag_calls(ev):
     return [(tool, {"file_path": p}, cwd) for p in paths]
 
 
+def session_starts(cli, ev):
+    """Where the CLI's session started, from the CLI's own record, never a call's workdir. Codex: this hook's own
+    cwd, the turn's cwd Codex launches every hook in (bin/vendor-hooks' launcher never changes it); its event `cwd`
+    is the call's workdir since codex-cli 0.166 (hooks/src/events/pre_tool_use.rs at rust-v0.170.0: "The hook
+    process still runs in `cwd`", and stdin's `cwd` is `tool_cwd` when the tool names one). Antigravity: every
+    local workspace path, else an unattended run's REGATTA_WORKTREE, never this process's cwd (not probed for
+    agy; failing closed costs nothing). [] when there is no record: secrets_guard's fence, which judges a vendor call by these
+    (`regatta_start`), then counts the session inside no confidential scope."""
+    if cli == "codex":
+        return [os.getcwd()]
+    wp = workspace_paths(ev.get("workspacePaths"))
+    if wp:
+        return wp
+    if os.environ.get("REGATTA_UNATTENDED") and os.environ.get("REGATTA_WORKTREE"):
+        return [os.path.abspath(os.path.expanduser(os.environ["REGATTA_WORKTREE"]))]
+    return []
+
+
 def claude_payloads(cli, ev):
     """The Claude-shaped PreToolUse payloads one call of `cli` stands for."""
     calls = codex_calls(ev) if cli == "codex" else ag_calls(ev)
     session = ev.get("session_id") or ev.get("conversationId") or ev.get("sessionId")
+    start = session_starts(cli, ev)
+    # the session's own workspace, as the CLI gave it (never a call's workdir, which a Codex event's `cwd` is since
+    # 0.166: session_starts): secrets_guard's vault wall passes a session whose workspace is in atlas's vault (the
+    # owner's choice)
+    own = workspace_paths(ev.get("workspacePaths")) if cli == "antigravity" else start
     return [{"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": inp, "cwd": cwd,
              "session_id": f"{cli}:{session}" if session else cli, "transcript_path": None,
-             "regatta_cli": cli} for tool, inp, cwd in calls]
+             "regatta_cli": cli, "regatta_start": start, "regatta_workspace": own} for tool, inp, cwd in calls]
 
 
 # A guard that gave no answer: not there, crashed, out of time. The guards' own entries pass it (they fail
@@ -255,19 +387,21 @@ UNKNOWN = "\0unknown"
 def run_guard(guard, payload, timeout=BUDGET):
     """The guard's deny reason for one Claude payload, None for a clean allow (exit 0, no deny), or UNKNOWN for
     anything that is no answer. A guard that is not there is no answer: python's own exit 2 for a missing script
-    would read as a deny."""
+    would read as a deny. Both ends speak UTF-8 whatever the locale: a guard that cannot encode its refusal
+    (checkpoint's opens with a sign) crashes, and a crash is an allow."""
     if not os.path.isfile(guard):
         return UNKNOWN
     try:
-        p = subprocess.run([sys.executable, guard], input=json.dumps(payload), capture_output=True,
-                           text=True, errors="replace", timeout=timeout)   # bytes that are no UTF-8 raised ValueError: a crash, so an allow
+        p = subprocess.run([sys.executable, guard], input=json.dumps(payload), capture_output=True, encoding="utf-8",
+                           errors="replace", timeout=timeout,   # bytes that are no UTF-8 raised ValueError: a crash, so an allow
+                           env=dict(os.environ, PYTHONIOENCODING="utf-8:replace"))
     except (OSError, subprocess.SubprocessError):
         return UNKNOWN
     if p.returncode not in (0, 2):
         return UNKNOWN
     if p.returncode == 2:
         return (p.stderr or "").strip() or f"refused by {os.path.basename(guard)}"
-    for line in reversed((p.stdout or "").strip().splitlines()):
+    for line in reversed((p.stdout or "").strip().split("\n")):   # splitlines() also cuts at a U+2028 or U+0085 in a refusal
         try:
             out = json.loads(line)
         except ValueError:
@@ -402,13 +536,21 @@ def decide(cli, guard, ev, deadline=None):
     """('deny', reason) | ('rewrite', new command — a string, or the argv list with its script replaced) |
     ('allow', None) for one call of `cli`."""
     deadline = time.monotonic() + BUDGET if deadline is None else deadline
+    if cli == "antigravity":
+        why = ag_unattended_deny(ev)
+        if why:
+            return ("allow", None) if guard == "trailer" else ("deny", why)
+    if guard in ENTRIES or os.path.isfile(guard):
+        why = git_write_deny(cli, ev)
+        if why:
+            return ("allow", None) if guard == "trailer" else ("deny", why)
     if guard == "guards":
         return chain(cli, ev, deadline)
     if guard == "trailer":
         ti = ev.get("tool_input") if cli == "codex" and isinstance(ev.get("tool_input"), dict) else {}
         calls = codex_calls(ev) if cli == "codex" else ag_calls(ev)
         typed = ev.get("tool_name") in CODEX_STDIN if cli == "codex" else \
-            AG_TOOLS.get((ev.get("toolCall") or {}).get("name") or ev.get("toolName")) != "Bash"   # text typed into a shell is no command line; the name read as ag_calls reads it
+            AG_TOOLS.get(ag_call(ev)[0]) != "Bash"   # text typed into a shell is no command line; the name read as ag_calls reads it
         if typed or not (len(calls) == 1 and calls[0][0] == "Bash"):
             return "allow", None
         new = with_trailer(calls[0][1]["command"], trailer_for(cli, ev))
@@ -459,12 +601,21 @@ def main(argv, data):
     if not isinstance(ev, dict):
         return answer(cli, {}, "allow", None)
     verdict, value = decide(cli, guard, ev)
-    return answer(cli, ev, verdict, value)
+    out = answer(cli, ev, verdict, value)
+    if verdict == "rewrite":   # runs as it is printed: its own bytes as UTF-8, or no rewrite (stdout replaces, for a refusal)
+        try:
+            return os.fsencode(out).decode("utf-8")
+        except ValueError:
+            return ""
+    return out
 
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    try:
+    try:   # in a locale that is not UTF-8, a path's bytes failed the read, or a refusal the write: an allow
+        # the file system's own encoding, so a guard looks up the very bytes the tool will open
+        sys.stdin.reconfigure(encoding=sys.getfilesystemencoding(), errors="surrogateescape")
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
         out = main(args, sys.stdin.read())
     except BaseException:   # fail open: the CLI's own "carry on", an empty stdout for both
         out = ""
