@@ -516,6 +516,8 @@ def cases(course):
             run, waits = subprocess.run, []
 
             def late(cmd, timeout, **kw):
+                if cmd[0] != str(self.ssh):
+                    return run(cmd, timeout=timeout, **kw)   # Git's discovery probes have their own bound
                 run(cmd, **kw)
                 waits.append(timeout)
                 raise subprocess.TimeoutExpired(cmd, timeout)

@@ -14,6 +14,16 @@
   login walk routes elsewhere is never sent, and with no model the summary is counted (`tests/test_day_report.py`). The
   day's total and a finished ship's spend count every machine and vendor once read, where they were one Mac's rows.
   A fence set while the numbers are read holds before a model reads the day.
+- Backlog Course reads (2026-12-28): failed Git reads stop publication and keep page Saves pending for retry,
+  preserving holds, answer authors and Open feedback. Missing documents and root parents remain empty; pruned
+  dropped commits hold no pass. Releases dated beyond the clock allowance cover no later hold, including stored
+  release times (issue [idea-release-ahead]). `tests/backlog_read_cases.py` covers the failures and retries.
+  Legacy Go migration uses the branch history fallback when ancestry does not read, preserving its ledger word until proof succeeds.
+  The existing transport-timeout fixture now measures its SSH call without counting Git's discovery probes.
+  Failed-version regressions also check that the branch tip and page deployment stay untouched before retry.
+  A plain `helm backlog` still lists an old Go whose proof does not read; only a pass waits for it. A dropped Save's commit
+  git could not open holds the pass, a push that never started rewinds the branch, a Save waits where the state does not
+  save, and the card of a hold no idea reads is kept while its Save waits.
 - idea-entry S19 (2026-12-28): the composer reads the configured start word and time back while typing, distinguishes
   a trailing word that only asks from an unparsed time, and leaves the start decision to capture. Its parser preview
   is checked against sextant on both templates with a seeded parity corpus; the single draft and send lifecycle stay intact.

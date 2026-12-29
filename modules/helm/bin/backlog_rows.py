@@ -264,9 +264,13 @@ def covered(r, kind, at):
 
 
 def cut(state, now):
-    """No release is later than NOW: one read under a clock since put back would cover a stop given today."""
+    """Drop release times beyond the clock allowance; only a smaller lead can be clamped to NOW."""
     for r in state.get("ideas", {}).values():
-        r.update({k: min(r[k], now) for k in RELEASES & set(r)})
+        for k in RELEASES & set(r):
+            if r[k] > now + CLOCKS:
+                del r[k]
+            else:
+                r[k] = min(r[k], now)
     return state
 
 

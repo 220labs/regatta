@@ -136,15 +136,25 @@ def repository_env():
         os.environ.update(old)
 
 
-def git(repo, *args, data=None, env=None, optional=False):  # cq: git-wrapper a fixed Refused, never git's stderr; a timeout counts as refused
+class Unread(Refused):
+    """Git did not answer; the caller must retry rather than refuse an answer for good."""
+
+
+class Held(BaseException):
+    """Carry Unread through Keel's Save handler, which permanently refuses any Exception."""
+
+
+def git(repo, *args, data=None, env=None, optional=False):  # cq: git-wrapper a fixed Refused, never git's stderr; an unstarted git is Unread even to an optional caller
     try:
         r = subprocess.run(["git", "-C", str(repo), *args], input=data, env=env, text=True,
                            capture_output=True, timeout=60)
+    except OSError as e:
+        raise Unread("helm backlog: Course git operation did not start") from e
     except subprocess.TimeoutExpired:
         # A stalled push or fetch is a failed one: its caller's rewind must still run.
         r = subprocess.CompletedProcess(args, 124, "", "")
     if r.returncode and not optional:
-        raise Refused("helm backlog: Course git operation refused; no build started")
+        raise Unread("helm backlog: Course git operation refused; no build started")
     return None if r.returncode else r.stdout.strip()
 
 
@@ -173,9 +183,32 @@ def commit(repo, branch, base, text, message):
     return sha
 
 
-def snapshot(keel, repo, ref):
+def version(repo, ref):
+    """The doc at REF, empty only where that commit has no doc or a root has no parent."""
     text = git(repo, "show", ref + ":" + DOC, optional=True)
-    return {it["id"]: it for it in read_boxes(keel, text or "")[1]}
+    if text is not None:
+        return text
+    if ref.endswith("^") and not git(repo, "show", "-s", "--format=%P", ref[:-1]):
+        return ""
+    if git(repo, "ls-tree", "--name-only", ref, "--", DOC):
+        raise Unread("helm backlog: a version of the Course doc did not read; nothing judged by it")
+    return ""
+
+
+def pruned(repo, sha):
+    """Whether git holds no object SHA. It says ` missing` of one it could not open too, and then names the error."""
+    try:
+        r = subprocess.run(["git", "-C", str(repo), "cat-file", "--batch-check"], input=sha, text=True, capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise Unread("helm backlog: a Save's own commit did not read; Course publication held") from e
+    gone = r.stdout.strip().endswith(" missing")
+    if r.returncode or gone and re.search(r"^(error|fatal):", r.stderr, re.M):
+        raise Unread("helm backlog: a Save's own commit did not read; Course publication held")
+    return gone
+
+
+def snapshot(keel, repo, ref):
+    return {it["id"]: it for it in read_boxes(keel, version(repo, ref))[1]}
 
 
 def yolo(keel, answer):
@@ -240,7 +273,7 @@ def salvage(keel, repo, sha, state, before, at, gap=None, floor=0):
     (keel's gap_answers: a title two items share reads as no answer). Only narrowing words: they
     need no owner commit, and a letter means the fixed option render writes for that action. `gap`
     holds the unparseable commits before this one; an idea's stop is no older than FLOOR (answers.take)."""
-    text = git(repo, "show", sha + ":" + DOC, optional=True) or ""
+    text = version(repo, sha)
     by_lease = {key: row for key, row in state["numbers"].items()}
     # an idea's box is known by its number, so that a reworded title makes no old answer a new one: its newest answer counts
     was = {ident: folded(it) for ident, it in before.items()}
@@ -283,7 +316,7 @@ def gap_boxes(keel, repo, sha, before, gap, gap_shared, at):
     """Record who wrote each box of an unparseable commit `sha`, and when (`at`): a box whose words
     equal its last version (the doc before the gap, or an earlier gap commit) keeps that version's
     author and time. The box's number comes last."""
-    text = git(repo, "show", sha + ":" + DOC, optional=True) or ""
+    text = version(repo, sha)
     body = git(repo, "show", "-s", "--format=%B", sha)
     parents = len(git(repo, "show", "-s", "--format=%P", sha).split())
     lines = text.split("\n")
@@ -309,9 +342,9 @@ def newest(repo, sha):
     return max(map(int, git(repo, "log", "--first-parent", "-n", "200", "--format=%ct", sha).split()))
 
 
-def idea_answer(keel, state, ident, it, author, when, floor):
+def idea_answer(keel, state, ident, it, author, when, floor, ahead=False):
     """Take one changed answer on an idea's question; AUTHOR is (sha, body, parents), its body None where
-    no one commit can be named."""
+    no one commit can be named. AHEAD means its commit clock cannot date the answer."""
     said = it.get("answer") or ""
     if yolo(keel, said):
         why = "no explicit backlog word picked; refused"
@@ -320,7 +353,7 @@ def idea_answer(keel, state, ident, it, author, when, floor):
         why = answers.take(state, ident, it["title"], said, it["options"], when, "save:%s:%s" % (author[0], ident),
                            author[1] is not None and keel.owners_commit(author[1], author[2]),
                            bool(lease) and lease["seen"] >= when - LEASE, author[0], floor,
-                           any(t in (author[1] or "") for t in (keel.TAKEN_BY, keel.SAVED_BY)))
+                           ahead or any(t in (author[1] or "") for t in (keel.TAKEN_BY, keel.SAVED_BY)))
         if why == answers.ROOM and author[1] is None:
             why = "answer written in an unparseable commit; retype it; refused"
     if why:
@@ -330,7 +363,7 @@ def idea_answer(keel, state, ident, it, author, when, floor):
 def read_answers(keel, repo, branch, state, now):
     tip = git(repo, "rev-parse", "refs/heads/" + branch)
     cursor = state.get("cursor")
-    if not cursor or git(repo, "merge-base", "--is-ancestor", cursor, tip, optional=True) is None:
+    if not cursor or not on_branch(repo, branch, cursor):
         raise Refused("helm backlog: Course history changed; no words taken")
     # The answers as of the newest commit at or before the cursor whose doc parses: a cursor left
     # on an unparseable tip (its push refused) must not credit the commit fixing it with every
@@ -386,7 +419,7 @@ def read_answers(keel, repo, branch, state, now):
                         author, when = gap[it["title"]][1:4], gap[it["title"]][4]
                     elif ident not in confirmed and it["title"] in gap_shared:
                         author = (sha, None, 0)
-                    idea_answer(keel, state, ident, it, author, min(when, now) + tick, min(floor, now) + tick)
+                    idea_answer(keel, state, ident, it, author, min(when, now) + tick, min(floor, now) + tick, when > now + CLOCKS)
                 continue
             expected = by_id.get(ident)
             title = TITLE.fullmatch(it["title"])
@@ -436,7 +469,7 @@ def stopped(taken):
 
 def proved(state, key, taken):
     """Whether the Course branch still shows the owner giving TAKEN, a Go or a way recorded before the rows, whole, on the
-    question leased then. Anything unread or changed since is asked again."""
+    question leased then. An unread proof aborts migration, keeping the ledger word for retry; a changed proof asks again."""
     keel, row, sha = b.load_peer("keel"), state["numbers"].get(key) or {}, str(taken.get("sha"))
     if not keel or not state.get("repo") or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha) \
             or row.get("action") != "go" or row["proposal"] != taken.get("proposal"):
@@ -444,10 +477,12 @@ def proved(state, key, taken):
     repo, ident = state["repo"], row["id"]
     with repository_env():
         try:
-            if git(repo, "merge-base", "--is-ancestor", sha, "refs/heads/" + state["branch"], optional=True) is None:
+            if not on_branch(repo, state["branch"], sha):
                 return False
             body, parents = (git(repo, "show", "-s", "--format=" + f, sha) for f in ("%B", "%P"))
             it, old = snapshot(keel, repo, sha).get(ident), snapshot(keel, repo, sha + "^").get(ident, {})
+        except Unread:
+            raise
         except (Refused, keel.Stop):
             return False
     said = " ".join((it.get("answer") or "").split()) if it else ""
@@ -467,7 +502,14 @@ def weekly_asks(state, now):
 def constrain(items, state, now, whole=True, preview=False):
     """Narrow raw candidates before rank spends sailing slots; eligibility is still available here. Each idea is brought
     to its row first (answers.settle, whose word on the ideas that left ITEMS this returns)."""
-    why = answers.settle(items, state, now, whole, lambda key, taken: proved(state, key, taken), preview)
+    def shown(key, taken):
+        try:
+            return proved(state, key, taken)
+        except Unread:
+            if not preview:
+                raise
+            return False   # a read that saves nothing asks the idea again; only a pass waits for the proof
+    why = answers.settle(items, state, now, whole, shown, preview)
     for i in items:
         if i.get("kind") == "idea":
             answers.show(i, answers.row_of(state, i["key"])[1], now)
@@ -1085,6 +1127,8 @@ def origin_lacks(repo, head):
     try:
         return subprocess.run(["git", "-C", str(repo), "ls-remote", "--exit-code", "--heads", "origin", head],
                               capture_output=True, text=True, timeout=60).returncode == 2
+    except OSError as e:
+        raise Unread("helm backlog: Course git operation did not start") from e
     except subprocess.TimeoutExpired:
         return False
 
@@ -1185,10 +1229,14 @@ def confirmed(state, sha):
 
 
 def pushed(repo, branch, sha):
-    """Push the Course branch; a push git gave up on (its timeout) may still have landed: origin's tip says."""
-    if git(repo, "push", "origin", "refs/heads/%s:refs/heads/%s" % (branch, branch), optional=True) is not None:
-        return True
-    remote = git(repo, "ls-remote", "origin", "refs/heads/" + branch, optional=True) or ""
+    """Push the Course branch; a push git gave up on (its timeout) may still have landed: origin's tip says.
+    A git that never started is no push either, so that the caller's rewind still runs."""
+    try:
+        if git(repo, "push", "origin", "refs/heads/%s:refs/heads/%s" % (branch, branch), optional=True) is not None:
+            return True
+        remote = git(repo, "ls-remote", "origin", "refs/heads/" + branch, optional=True) or ""
+    except Unread:
+        return False
     return remote.split()[:1] == [sha]
 
 
@@ -1307,6 +1355,8 @@ def stop_ideas(keel, state, historical, data, text="", kept=(), at=None, before=
                 continue
             answers.record(state, key, w, time.time(), event=event)
             heard[ident] = w, answers.KEPT if "ideas" in state else "new"
+            if "ideas" in state:   # saved with the word: a Save that waits reads it as standing next time
+                save_card(state, ident, answers.KEPT)
     if any(standing for _, standing in heard.values()):
         save(state)
     return heard
@@ -1351,7 +1401,7 @@ def wrote(keel, repo, branch, sha, ident, words):
 
 def not_owners(keel, repo, branch, sha, ident, words):
     """Whether the commit that put WORDS in IDENT's box, since the page at SHA, is an agent's or a guest's. One whose
-    author no version tells reads as the owner's, for two choices of the owner's only hold."""
+    author no version tells reads as the owner's, for two choices of the owner's only hold. An unread version raises Unread."""
     one = wrote(keel, repo, branch, sha, ident, words)
     if not one:
         return False
@@ -1363,10 +1413,14 @@ def older_save(keel, repo, branch, sv, ident, words, last=None):
     """The instant of Save SV where it is surely older than the commit that put WORDS in IDENT's box, else None: within
     CLOCKS of each other, or with either unread, no order is known, and the caller takes the stop as the later. Words on no
     commit yet are a comment's of this pull, whose commit comes after LAST, the pull's instant for SV, and before SV's own."""
-    if words != folded(on_page(keel, git(repo, "show", "refs/heads/%s:%s" % (branch, DOC), optional=True) or "").get(ident)):
-        return last
-    at, one = keel.epoch(str(sv.get("at") or "")), wrote(keel, repo, branch, sv["data"]["sha"], ident, words)
-    return at if at and one and at + CLOCKS < int(git(repo, "show", "-s", "--format=%ct", one)) else None
+    at = keel.epoch(str(sv.get("at") or ""))
+    try:
+        if words != folded(on_page(keel, version(repo, "refs/heads/" + branch)).get(ident)):
+            return last
+        one = wrote(keel, repo, branch, sv["data"]["sha"], ident, words)
+        return at if at and one and at + CLOCKS < int(git(repo, "show", "-s", "--format=%ct", one)) else None
+    except Unread:
+        return None   # no known order: the stop stands
 
 
 def stopped_since(keel, repo, branch, sv, it, lease):
@@ -1466,6 +1520,13 @@ def second_choice(state, ident, answer, key, owner):
     save(state)
 
 
+def on_branch(repo, branch, sha):
+    """Prove ancestry from the branch's commit list if merge-base gives no answer."""
+    ref = "refs/heads/" + branch
+    return isinstance(sha, str) and bool(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha)) and (
+        git(repo, "merge-base", "--is-ancestor", sha, ref, optional=True) is not None or sha in git(repo, "rev-list", ref).split())
+
+
 def prepare_save(keel, repo, branch, state, text, sv, pulled=None):
     """Validate each answer against its offered version; restore only retained narrowing items. PULLED is one pull's own
     memory: the idea answers keel folds for it by number (`kept`), the words its Saves carry, by event (`sent`), and `at`, the last of its Saves' instants."""
@@ -1474,11 +1535,10 @@ def prepare_save(keel, repo, branch, state, text, sv, pulled=None):
     if data.get("items"):   # as keel's merge writes them: a `reader-hide` tag typed in one stands in its box as plain text
         data = dict(data, items={n: getattr(keel, "tags_apart", lambda w: w)(w) for n, w in data["items"].items()})
     sha = data.get("sha")
-    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha) or git(
-            repo, "merge-base", "--is-ancestor", sha, "refs/heads/" + branch, optional=True) is None:
+    if not on_branch(repo, branch, sha):
         stop_ideas(keel, state, None, data, text)
         raise Refused("helm backlog: Save's offered page version unreadable; refused")
-    then = git(repo, "show", sha + ":" + DOC, optional=True) or ""
+    then = version(repo, sha)
     try:
         lines, historical, _ = read_boxes(keel, then)
     except keel.Stop:
@@ -1565,19 +1625,33 @@ def prepare_save(keel, repo, branch, state, text, sv, pulled=None):
 
 
 def pull(keel, key, repo, branch, state, since=None):
-    """Fold the page's Saves, one commit each. SINCE: the pass's clock, which read_answers takes no commit to be later than."""
+    """Fold the page's Saves, one commit each; unread history leaves every Save pending.
+    SINCE is the pass's clock, which read_answers takes no commit to be later than."""
     if not callable(getattr(keel, "recover_save_progress", None)):
         raise Refused("helm backlog: keel cannot preserve individual Saves; Course rewrite held")
     pulled = {"kept": {}, "sent": {}, "at": int(time.time() if since is None else since) - 1}
+
+    def prepare(text, sv):
+        try:
+            return prepare_save(keel, repo, branch, state, text, sv, pulled)
+        except Unread as e:
+            raise Held(str(e)) from e
+        except OSError as e:   # the state did not save (a full disk): the Save waits as for an unread git
+            raise Held("helm backlog: the Course state did not save; Saves wait one pass") from e
+
     with contextlib.redirect_stdout(io.StringIO()):
         try:
-            keel.sheep_pull(key, write=True, plumb=True, separate_saves=True,
-                save_prepare=lambda text, sv: prepare_save(keel, repo, branch, state, text, sv, pulled))
+            keel.sheep_pull(key, write=True, plumb=True, separate_saves=True, save_prepare=prepare)
+        except Held as e:
+            raise Unread(str(e)) from e
         finally:   # a pull that fails has committed the Saves before
-            now = git(repo, "show", "refs/heads/%s:%s" % (branch, DOC), optional=True) or ""
-            told(state, [e for e, words in pulled["sent"].items() if keel.in_doc(words, now, feedback=True)])
-            # keel has taken the Saves off the pin: a refusal card lives nowhere else, so keep it now
-            save(state)
+            try:
+                if pulled["sent"]:
+                    now = version(repo, "refs/heads/" + branch)
+                    told(state, [e for e, words in pulled["sent"].items() if keel.in_doc(words, now, feedback=True)])
+            finally:
+                # Keel may have consumed Saves already: keep their cards even if the receipt read failed.
+                save(state)
 
 
 def scrub_page(text, fence, keel, public_doc, state):
@@ -1669,7 +1743,7 @@ def publish(args):
         deployable(keel, repo)
         ask_mode(repo, branch)
         key = "%s@%s:%s" % (keel.repo_name(repo), branch, DOC)
-        exists = git(repo, "show", "refs/heads/%s:%s" % (branch, DOC), optional=True)
+        exists = version(repo, "refs/heads/" + branch)
         if page_identity(keel, key, state, exists, now):
             save(state)
             if parses(keel, exists):
@@ -1681,12 +1755,14 @@ def publish(args):
                 save_card(state, "branch tip", "Course doc unparseable; Saves wait one pass")
         tip = read_answers(keel, repo, branch, state, now)
         save(state)   # a stop outlives a build or a deploy that fails after it
-        previous = git(repo, "show", tip + ":" + DOC, optional=True) or ""
+        previous = version(repo, tip)
         doc, cache = built(args, state, fence, only, bar, now)
         leases = json.loads(json.dumps({"numbers": state["numbers"], "asked": state["asked"],
                                         "urgent": state.get("urgent", []), "idea_details": state.get("idea_details", {})}))
         selected = choose(doc, state, now, only=only)
-        dropped = [git(repo, "show", sha + ":" + DOC, optional=True) or "" for sha in state.get("dropped", [])]
+        # A pruned commit holds no pass; an existing commit whose doc did not read holds it.
+        dropped = [version(repo, sha) for sha in state.get("dropped", [])
+                   if not pruned(repo, sha)]
         outgoing = []
         text = scrub_page(render(doc, state, selected, previous, keel, dropped, leases["numbers"], outgoing), fence, keel, doc, state)
         same = bool(previous) and text.rstrip("\n") == previous.rstrip("\n") and b.course_url(state.get("url")) \

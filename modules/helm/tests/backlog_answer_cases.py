@@ -2017,7 +2017,7 @@ def cases(course):
                     self.freed_at(i, -3600)
                     self.next_page()   # saves the state
                     self.state = c.load()
-                    self.assertLessEqual(self.idea_row(i)["released"], c.time.time())
+                    self.assertNotIn("released", self.idea_row(i), "a release far ahead supplies no clock")
                     ident = self.idea_row(i)["offer"]
                     if road == "session":
                         self.assertEqual(answers.session_stop(self.state, i["key"], "hold", c.time.time()), "row")

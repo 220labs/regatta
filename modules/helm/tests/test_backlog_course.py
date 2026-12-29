@@ -19,6 +19,7 @@ import backlog_start as st
 import backlog_answer_cases as answer_cases
 import backlog_board_cases as board_cases
 import backlog_row_cases as row_cases
+import backlog_read_cases as read_cases
 
 b = fixtures.b
 Rows = row_cases.Rows   # its cases run here
@@ -2859,6 +2860,7 @@ class TornState(unittest.TestCase):
 
 Answers = answer_cases.cases(Course)   # what an answer says to an idea's row
 Board = board_cases.cases(Course)   # one board event at the writer
+Reads = read_cases.cases(Course)   # failed history reads and future releases
 
 
 if __name__ == "__main__":
