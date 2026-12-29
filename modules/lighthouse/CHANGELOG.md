@@ -32,6 +32,11 @@
   `loginExpiresAt − 3 days`, with `login_min_left` still added before that cutoff. Refusals name
   the window's dates for each login. Health posts the shared renewal warning before the walk
   refuses the login, including with larger budgets; setup-token end dates stay at mint + 365 days.
+- `vendor_hook.py` lets an unattended Antigravity turn's `run_command` leave its sandbox for one thing: one plain gh command
+  started by the gh gate's own path, which the gate's policy passes in remote-only mode, from a turn whose run record says
+  remote-only. Anything else with `BypassSandbox` is refused, a bare `gh` with that path as the hint, and so is a call a
+  guard did not judge, or any on a login whose SHELL is not sh, dash, bash or zsh (vendor-github-parity-redo S6).
+- `vendor_hook.py` refuses a vendor's file tool a write into `.git` in any case of its letters: a Mac's disk opens `.GIT` too.
 - The overlay's installer, run from a login still on the shared `skills/`, links into that folder by its own path, so a
   login that `account work-skills` re-points in mid-run gets no link in its new folder.
 - `careen` renews an intact parent lease when its builder lanes inherit `off:NODE`; builder exclusions apply only to

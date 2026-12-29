@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `run_context`: a record holds `remote_only`, which a sandboxed vendor turn's launcher stamps and no later stamp takes
+  back; the read gives `roots`, the folders such a call may read files under (vendor-github-parity-redo S6).
 - `common.shared_builders_refusal` (builders-by-scope, first slice, 2026-12-29): one placement rule for every builder on a
   confidential scope's work. `shared_builders: none`, and any value it does not know, refuses shared nodes; the scope's own
   yard and dedicated node stay open, and a missing key keeps the placement there was. Sharing counts another scope's local

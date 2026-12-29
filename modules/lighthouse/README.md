@@ -35,7 +35,7 @@ from the secrets folders, the live settings file and the repos a login may not o
 | `hooks/secrets_guard.py` | closes the secrets folders, the coding CLIs' own logins, telegram-rig's credentials (`bot.json`, `api.json`, `user.session`), the mail rigs' clients and tokens, comms' books, proposed contacts and hash key, and the live settings file to agents, a confidential scope's paths to a session outside it (the fence), each login's prompt history, file history, pastes and todos where a scope is confidential, and atlas's vault to a Codex or Antigravity call |
 | `hooks/scratch_allow.py` | approves simple Bash file operations within the current worktree and this session's scratch folder, plus read-only chains over its own saved tool output; anything outside either proof's small grammar gets no answer |
 | `hooks/connector_guard.py` | refuses MCP calls outside their server row's confidential scope; Slack server keys, including `claude_ai_Slack`, require a row; `--explain SERVER` prints the same numbered verdict |
-| `hooks/vendor_hook.py` | runs the Claude PreToolUse guards unchanged, at once, inside Codex's or Antigravity's own hooks (`<cli> guards`): their payload in, one answer out; and adds the CLI's `Co-Authored-By` to its commits |
+| `hooks/vendor_hook.py` | runs the Claude PreToolUse guards unchanged, at once, inside Codex's or Antigravity's own hooks (`<cli> guards`): their payload in, one answer out; and adds the CLI's `Co-Authored-By` to its commits; lets an unattended Antigravity command out of its sandbox only as one plain gh command started by the gh gate's own path |
 | `bin/vendor-hooks` | `apply`, `check`, `homes`, `sessions`, `profile`: that one named entry and a rules pointer in every Codex and Antigravity home this Mac has (`install.sh --vendor`), then keel's `sheep gate` where a hooks file reads never hooked; `sessions` is sheep's verdict on those files; `profile` is what a person asks before editing in Antigravity's UI |
 | `bin/agy-proof` | does the Antigravity app or IDE on this Mac load rules and obey hooks? `make [--global]` a scratch project and three prompts to paste, `read` one row per proof (`ok`, `owed`, `FAIL`) into a record, `check` whether the installed build is the one proven, `clean` |
 | `hooks/design_route.py` | a new design artifact is made on the primary login, and shared as it is made |
@@ -620,8 +620,12 @@ GitHub parity (docs/vendor-github-parity-redo-2026-12-21.md S4): Claude sessions
 `gate/git-credential`), with wharf's `hooks/run_gh.py` keeping Claude deny rules for every verb `gh_policy` refuses
 unattended plus the confidential fence. When `common.GH_GATE_FIRST` is true, checkpoint passes bare `gh` through to the
 gate from one plain command or simple lines (still refusing path-qualified `gh`, `pr merge|ready`, and a gh beside a
-heredoc, a substitution or `bash -c`); without the gate first on PATH (vendor roads until S6
-and S7), checkpoint keeps the words road (`run_gh.read_denied`).
+heredoc, a substitution or `bash -c`); without the gate first on PATH (Codex and Orca until
+S7), checkpoint keeps the words road (`run_gh.read_denied`).
+Antigravity's sandbox has no network, so its turn asks to leave it (`BypassSandbox`) for a gh call, and `vendor_hook.py`
+grants that to one plain command alone whose first word is `gate/gh`'s own path, judged by the gate's policy in
+remote-only mode, from a turn wharf-runs stamped remote-only (`lib/ghgate.py`). A bare `gh`, a pipe, a redirect, a second
+command and a verb or flag that touches this host's files are refused there, the first with the path to use.
 Antigravity keeps its login in the macOS keychain first, which no file guard reaches; its fallback files are walled. `tests/parity.sh` runs each rule on each CLI.
 On Linux, `vendor-hooks apply` writes agy's hooks and `GEMINI.md` under `.gemini`
 in HOME even when `GEMINI_CLI_HOME` is set: the native Linux CLI ignores that

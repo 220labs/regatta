@@ -57,7 +57,14 @@ guard's alone, never a copy, and this file only translates. One adapter per payl
   allow: given only to that one simple commit, and only once both guards pass the rewritten command
   (decide), so the allow never carries a command a guard would refuse.
 
-Fails open, as the guards do: a crash, a guard that times out or prints no JSON lets the call through
+- `BypassSandbox` (D2 A, docs/vendor-github-parity-redo-2026-12-21.md S6): Antigravity's sandbox has no network, so an
+  unattended turn's `run_command` may ask to leave it for one thing, a gh call: one plain command (run_gh's `plain()`)
+  whose first word is wharf's gh gate by its own path (GATE), which the gate's policy passes in remote-only mode
+  (bypass_why). A bare `gh` is refused with that path as the hint, since a PATH would decide what runs. The guards then
+  judge the same call as the bare `gh` the gate stands for. This one call fails closed: a guard with no answer, no guard
+  there, or a crash of this file refuses it.
+
+Fails open, as the guards do, but for that call: a crash, a guard that times out or prints no JSON lets the call through
 (Codex itself continues past a failed hook: its docs). Every guard run of one call — all of GUARDS and the
 trailer's second pass, in the `guards` form — shares BUDGET seconds, under the entry's 30 s timeout (an apply_patch of many files would otherwise outlive it and be killed
 mid-judgement); past it the rest is not judged, said on stderr. A call this cannot translate is not judged —
@@ -65,6 +72,7 @@ tests/parity.sh is what shows such a gap, as a red row. Tests: tests/parity.sh.
 """
 import concurrent.futures
 import functools
+import importlib.util
 import json
 import os
 import re
@@ -84,6 +92,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # same two from the same checkout: this file sits at <root>/modules/lighthouse/hooks)
 GUARDS = (os.path.join(HERE, "secrets_guard.py"),
           os.path.join(os.path.dirname(os.path.dirname(HERE)), "wharf", "hooks", "checkpoint.py"))
+GATE = os.path.join(os.path.dirname(os.path.dirname(HERE)), "wharf", "gate", "gh")   # never gh-owner beside it
 CLIS = ("codex", "antigravity")
 # the entry forms this adapter answers; bin/vendor-hooks reads this line and refuses to write a `guards` entry
 # for an adapter without it: an older one read `guards` as a guard path that is not there, and allowed every call
@@ -261,9 +270,77 @@ def ag_unattended_deny(ev):
         return None
     if not name or name not in AG_TOOLS or name == "read_url_content":
         return f"regatta vendor-hooks: tool {name or '<unnamed>'!r} is not allowed in an unattended Antigravity run"
-    if name == "run_command" and (args.get("BypassSandbox") or args.get("bypass_sandbox")):
-        return "regatta vendor-hooks: run_command BypassSandbox is not allowed in an unattended Antigravity run"
-    return None
+    return bypass_why(ev) if ag_is_bypass("antigravity", ev) else None
+
+
+def ag_is_bypass(cli, ev):
+    """True for an unattended Antigravity command that asks to run outside its sandbox."""
+    name, args = ag_call(ev)
+    return bool(cli == "antigravity" and os.environ.get("REGATTA_UNATTENDED") and name == "run_command"
+                and (args.get("BypassSandbox") or args.get("bypass_sandbox")))
+
+
+def _peer(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)   # cq: path-load wharf's gate, by the path the grant is for
+    return mod
+
+
+def bypass_why(ev):
+    """Why a call that leaves the sandbox is refused, or None: the docstring's one form, from a turn whose record says
+    remote-only (an adapter's stamp: without it the gate would run gh in the turn's own folder) and whose gh is the
+    gate's. The repository, the fence and the run's own pull request are the gate's to judge, which reads them itself."""
+    no = "regatta vendor-hooks: run_command BypassSandbox refused: "
+    try:
+        hooks = os.path.join(os.path.dirname(os.path.dirname(GATE)), "hooks")
+        sys.path[:0] = [hooks, os.path.join(os.path.dirname(HERE), "lib")]   # cq: path-load wharf's policy, and the lib that finds the core
+        import find_core
+        find_core.add()
+        import gh_policy
+        import run_context
+        import run_gh
+        gate, line = _peer("_vendor_hook_gate", os.path.join(os.path.dirname(GATE), "gh.py")), ag_call(ev)[1].get("CommandLine")
+        words = run_gh.plain(line, GATE) if isinstance(line, str) else None
+        if words is None:
+            return no + ("it passes one plain gh command alone (no pipe, redirect, variable or second command), started by "
+                         "the gate's own path: %s pr view 7" % GATE)
+        record, cwd = run_context.read(), ag_calls(ev)[0][2]
+        roots = record.get("roots") or {}
+        real = gate.landed(GATE)
+        if not record.get("remote_only") or os.environ.get("GH_TOKEN") != "gh-gate" \
+                or any(real.startswith(gate.landed(r).rstrip("/") + "/") for r in roots):
+            return no + "this turn has no gh gate of its own (its record, its environment, or a gate inside its own folder)"
+        # agy runs the text in `$SHELL -c`, which first reads a file these name: the turn's own .zshenv where none does
+        if gate.landed(os.environ.get("ZDOTDIR") or "/") != gate.landed(gate.NO_GIT) or os.environ.get("BASH_ENV") or os.environ.get("ENV"):
+            return no + "its shell would read a startup file first (ZDOTDIR, BASH_ENV or ENV is not the launcher's)"
+        if os.path.basename(os.environ.get("SHELL") or "sh") not in ("sh", "dash", "bash", "zsh"):
+            return no + "its shell would read a startup file first (SHELL is not sh, dash, bash or zsh)"
+        words = words[1:]
+        names = {words[i][a:b] for i, a, b in gh_policy.file_words(words)}
+
+        def load(name):
+            if name == "-":   # nothing is piped into a plain command
+                raise OSError("no stdin")
+            return gate.take(name, cwd, roots)
+        for name in names:   # looked at, not read: a release's asset may be large
+            os.close(gate.opened(name, cwd, roots, gate.cap(words)))
+        # as if nothing of the run's were in reach: what this refuses, the gate refuses too
+        ctx = gh_policy.Context(unattended=True, fenced=False, remote_only=True, own_repo=gate.NOWHERE, own_pr=0,
+                                repo=gate.FOLDER, files=frozenset(names))
+        verdict = gh_policy.judge(words, ctx, load)
+        return None if verdict.words is not None else no + verdict.why
+    except Exception as e:  # cq: broad-except a call that cannot be judged stays in the sandbox
+        said = str(e) if type(e).__name__ == "Refused" else "it could not be judged (%s)" % type(e).__name__
+        return no + said
+
+
+def as_bare_gh(ev):
+    """EV, a bypass call bypass_why() passed, with the gate's path written `gh`, as the guards know the gate's call."""
+    call = ev["toolCall"] if isinstance(ev.get("toolCall"), dict) else None
+    args = dict(ag_call(ev)[1])
+    args["CommandLine"] = "gh" + args["CommandLine"].lstrip()[len(GATE):]
+    return dict(ev, toolCall=dict(call, args=args)) if call and isinstance(call.get("args"), dict) else dict(ev, tool_input=args)
 
 
 @functools.lru_cache(maxsize=None)   # once a process: a patch may name many files
@@ -294,7 +371,7 @@ def in_git_dir(path, cwd="."):
         if "\x00" in norm:
             return True
         os.fsencode(norm)
-        if ".git" in os.path.normpath(norm).split(os.sep):
+        if ".git" in os.path.normpath(norm).casefold().split(os.sep):   # a Mac's disk opens `.GIT` too
             return True
         nas = _nolookup()
         if hasattr(nas, "land"):   # every spelling that leads to the root ends in one text, nothing under it looked up
@@ -305,7 +382,7 @@ def in_git_dir(path, cwd="."):
             real = os.path.realpath(norm)
     except (OSError, ValueError):   # a NUL or a lone surrogate: fail closed, as an unreadable path does (Apple's 3.9.6 realpath swallows both)
         return True
-    return ".git" in os.path.normpath(real).split(os.sep)
+    return ".git" in os.path.normpath(real).casefold().split(os.sep)
 
 
 def git_write_deny(cli, ev):
@@ -382,6 +459,7 @@ def claude_payloads(cli, ev):
 # open, as every hook here does); the trailer, whose rewrite is an allow, rewrites only on a clean pass from
 # each guard (the finish review, 2026-10-31: a slow checkpoint read as a pass and carried Codex's allow).
 UNKNOWN = "\0unknown"
+UNJUDGED = "regatta vendor-hooks: run_command BypassSandbox refused: a guard did not judge it; try again"
 
 
 def run_guard(guard, payload, timeout=BUDGET):
@@ -522,13 +600,15 @@ def judge_all(cli, ev, deadline):
 def chain(cli, ev, deadline):
     """The `guards` entry: every guard of GUARDS (judge_all), the first deny in their order the answer; with none,
     the trailer, which rewrites only when every guard gave a clean pass (a guard with no answer leaves the call
-    allowed as it is)."""
+    allowed as it is, but for one that leaves the sandbox)."""
     unknown = False
     for why in judge_all(cli, ev, deadline):
         if why == UNKNOWN:
             unknown = True
         elif why:
             return "deny", why
+    if ag_is_bypass(cli, ev):
+        return ("deny", UNJUDGED) if unknown else ("allow", None)
     return ("allow", None) if unknown else decide(cli, "trailer", ev, deadline)
 
 
@@ -540,6 +620,10 @@ def decide(cli, guard, ev, deadline=None):
         why = ag_unattended_deny(ev)
         if why:
             return ("allow", None) if guard == "trailer" else ("deny", why)
+        if ag_is_bypass(cli, ev):
+            if guard == "trailer":
+                return "allow", None
+            ev = as_bare_gh(ev)
     if guard in ENTRIES or os.path.isfile(guard):
         why = git_write_deny(cli, ev)
         if why:
@@ -566,6 +650,8 @@ def decide(cli, guard, ev, deadline=None):
             return "rewrite", raw[:i] + [new] + raw[i + 1:]
         return ("rewrite", new) if isinstance(raw, str) else ("allow", None)
     why = judge(cli, ev, guard, deadline)
+    if why == UNKNOWN and ag_is_bypass(cli, ev):
+        return "deny", UNJUDGED
     return ("deny", why) if why and why != UNKNOWN else ("allow", None)
 
 
@@ -599,7 +685,7 @@ def main(argv, data):
     except ValueError:
         ev = None
     if not isinstance(ev, dict):
-        return answer(cli, {}, "allow", None)
+        return crashed(argv, data)
     verdict, value = decide(cli, guard, ev)
     out = answer(cli, ev, verdict, value)
     if verdict == "rewrite":   # runs as it is printed: its own bytes as UTF-8, or no rewrite (stdout replaces, for a refusal)
@@ -610,15 +696,26 @@ def main(argv, data):
     return out
 
 
+def crashed(args, data):
+    """What a crash, or an event that does not read, answers: nothing, the CLI's own "carry on", but a deny to a call that
+    leaves the sandbox, or that may be one."""
+    try:
+        out = ag_is_bypass(args[0] if args else "", dict(json.loads(data)))
+    except BaseException:  # cq: broad-except unread, so it may be one
+        out = args[:1] == ["antigravity"] and bool(os.environ.get("REGATTA_UNATTENDED")) and "ypass" in str(data)
+    return json.dumps({"decision": "deny", "reason": UNJUDGED}) if out else ""
+
+
 if __name__ == "__main__":
-    args = sys.argv[1:]
+    args, data = sys.argv[1:], ""
     try:   # in a locale that is not UTF-8, a path's bytes failed the read, or a refusal the write: an allow
         # the file system's own encoding, so a guard looks up the very bytes the tool will open
         sys.stdin.reconfigure(encoding=sys.getfilesystemencoding(), errors="surrogateescape")
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-        out = main(args, sys.stdin.read())
-    except BaseException:   # fail open: the CLI's own "carry on", an empty stdout for both
-        out = ""
+        data = sys.stdin.read()
+        out = main(args, data)
+    except BaseException:   # fail open: the CLI's own "carry on", an empty stdout for both; crashed() has the one exception
+        out = crashed(args, data)
     if out:
         sys.stdout.write(out + "\n")
     sys.exit(0)

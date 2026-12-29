@@ -131,7 +131,8 @@ def detached(label, text):
 
 def ctx(unattended, folders=("/work/repo",), fence_all=False, recorded=True):
     return {"recorded": recorded, "unattended": unattended, "folders": list(folders), "fence_all": fence_all,
-            "keys": [f[1:] for f in folders], "own": [], "own_unknown": True}   # no stamp here gives a pair
+            "keys": [f[1:] for f in folders], "own": [], "own_unknown": True,   # no stamp here gives a pair
+            "remote_only": False, "roots": {}, "turn_own": []}
 
 
 UN = ctx("dispatch")
@@ -290,6 +291,41 @@ for bad in ({"own": "o/r"}, {"own": [["o/r"]]}, {"own": [A, None]}, {"own": {"o/
     owned(A)
     check(reowned(**bad), ([], True), "malformed, a damaged record: %r" % (bad,))
     check((owned(A), rc.read(root=RO)["unattended"]), (([A], True), rc.UNREADABLE), "and a stamp over it only narrows")
+
+
+# ---- a sandboxed vendor turn's record (vendor-github-parity-redo S6): once remote-only, always; what it may read ------
+RM = os.path.join(T, "rm")
+os.makedirs(RM)
+
+
+def remote(**more):
+    """(remote_only, roots) read after a stamp over the record standing in RM."""
+    rc.stamp(me, {"unattended": None, "folder": "/a", "key": "a", "session": True, **more}, root=RM)
+    got = rc.read(root=RM)
+    return got["remote_only"], got["roots"]
+
+
+def both(*recs):
+    return rc._roots([{"remote_only": on, "folders": list(f), "keys": {x: x[1:] for x in f}} for on, f in recs])
+
+
+check((remote(), remote(remote_only=1)), ((False, {}), (False, {})), "no stamp says so, and only True does")
+check((remote(remote_only=True), remote(), remote(remote_only=False)), ((True, {"/a": "a"}),) * 3, "a later stamp takes it not back")
+with open(os.path.join(RM, "%d.json" % me)) as f:
+    kept = json.load(f)
+for value, want in ((None, False), ("yes", False)):   # as written before the field; damaged
+    with open(os.path.join(RM, "%d.json" % me), "w") as f:
+        json.dump({k: v for k, v in {**kept, "remote_only": value}.items() if v is not None}, f)
+    got = rc.read(root=RM)
+    check((got["remote_only"], got["roots"], got["unattended"]), (want, {}, rc.NO_RECORD if value else None), "remote_only %r" % value)
+PAIRS = rc.strictest([{"session": True, "unattended": None, "folders": [f], "keys": {f: "k"}, "fence_all": False, "own": own,
+                       "own_unknown": not own, "remote_only": on} for f, own, on in
+                      (("/c", [["o/child", "b"]], False), ("/a", [], True), ("/a", [["o/outer", "b"]], True))])
+check((PAIRS["turn_own"], PAIRS["own"]), ([], [["o/child", "b"], ["o/outer", "b"]]), "a turn with no pair borrows none")
+check(both((False, ["/x"]), (True, ["/a"])), {"/a": "a"}, "only a remote-only record's folder is read")
+check(both((True, ["/a/b"]), (True, ["/a"])), {"/a/b": "a/b"}, "a turn inside another's reads its own part of it")
+check(both((True, ["/z"]), (True, ["/a"])), {}, "and one elsewhere reads nothing")
+check(both((True, ["/ab"]), (True, ["/a"])), {}, "a name that only starts alike is elsewhere")
 
 
 class Table:   # a stand-in process table: pid -> parent, each start its pid

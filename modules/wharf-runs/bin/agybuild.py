@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
 from harness_adapters import agy, codex
 import buildend
 import common
+import ghgate
 import session_lineage
 import login_road
 import renderrelay
@@ -31,6 +32,7 @@ import vendorbox   # the core's launcher (its hooks/ folder, beside common): one
 
 MODEL = "gemini-4-neon-high"   # the shipped default where no role row answers (vendorlib.preflight_model): Neon, where Claude's is Opus or Fable
 MESSAGE_CAP = 64 * 1024
+GH_START: Dict[str, Any] = {}   # {worktree: ghgate.start()'s facts}, one reading for all of this launcher's turns there
 RESULT_GRACE = 10   # s: after the result event, how long the turn waits for agy's stdout to close
 MODELS_TIMEOUT = 30   # s: how long pre-flight waits on `agy models`
 
@@ -1325,12 +1327,15 @@ def turn(wt, prompt, *, model, effort, conversation, home, on_pid, on_thread, on
         home["_hooks_json"] = hooks_text
     else:
         home.setdefault("_hooks_json", json.dumps(cfg))
+    if str(wt) not in GH_START:   # before this launcher's first turn there; none for a conversation another began
+        GH_START[str(wt)] = {} if conversation else ghgate.start(str(wt))
     _, domain, email = _identity if _identity is not None else identity(wt)
     env = child_env(home, child_id=conversation)
     if launcher is not None:
         env = session_lineage.launch_env(common, env, launcher=launcher, child_harness="antigravity", child_id=conversation)
     env["REGATTA_WORKTREE"] = str(wt)
     env.update(session_env(prompt, conversation))
+    env = ghgate.enter(env, str(wt))
     if review:
         for k in ("BUILD_RESULT", "BUILD_RESULT_TOOL", "BUILD_RESULT_WORKTREE"):
             env.pop(k, None)
@@ -1380,6 +1385,7 @@ def turn(wt, prompt, *, model, effort, conversation, home, on_pid, on_thread, on
             p = box.run(argv, env=env, group=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
                         text=True, encoding="utf-8", errors="replace")
             try:
+                ghgate.stamp(p.pid, str(wt), GH_START[str(wt)], env)
                 if on_pid:
                     on_pid(p.pid)
                 # Read init before sending bytes: authenticate the native login

@@ -24,6 +24,9 @@ And it holds the run's own repository and branches (docs/vendor-github-parity-re
 `[OWNER/NAME, branch]` pair a stamp gave (`start_own()` reads one), which no later stamp removes. `own_unknown` stays once
 a session's stamp gave none: the run may have a pull request no pair names.
 
+A vendor's turn whose shell is sandboxed is stamped `remote_only` (S6, R15): the gate then runs gh in an empty folder with
+no git, and reads files only under `roots`, the folders of such a record.
+
 Ancestors are read in the formats Claude Code's session registry writes: `/proc/<pid>/stat`'s start in clock ticks on
 Linux, and one `ps -A` (by its path, in a fixed environment) on macOS, its `lstart` in UTC.
 
@@ -250,12 +253,15 @@ def _valid(rec, pid, start):
     own, unknown = rec.get("own", []), rec.get("own_unknown", True)   # a record older than the fields: unknown
     if not isinstance(own, list) or not all(_pair(o) for o in own) or not isinstance(unknown, bool):
         return None
+    remote = rec.get("remote_only", False)   # a record older than the field: a road with no sandbox
+    if not isinstance(remote, bool):
+        return None
     return {"unattended": u, "folders": folders, "keys": {f: keys.get(f) for f in folders}, "fence_all": fence_all,
-            "own": own, "own_unknown": unknown or "own" not in rec, "session": rec["session"]}
+            "remote_only": remote, "own": own, "own_unknown": unknown or "own" not in rec, "session": rec["session"]}
 
 
 DAMAGED = {"unattended": UNREADABLE, "folders": [], "keys": {}, "fence_all": True, "own": [], "own_unknown": True,
-           "session": False}   # it only narrows
+           "remote_only": False, "session": False}   # it only narrows, bar remote_only: the gate then refuses by the turn's own mark
 ABSENT = object()   # _parse's answer where no file stands for the pid
 
 
@@ -308,15 +314,25 @@ def _found(root, pid, start):
     return judged if closed or judged is None else dict(DAMAGED)
 
 
+def _roots(records):
+    """{folder: its key} of the remote-only RECORDS, nearest first: a folder that lies in one of every such record's, so
+    one started inside another's turn reads no more than that turn."""
+    remote = [r for r in records if r.get("remote_only")]
+    return {f: r["keys"].get(f) for r in remote for f in r["folders"] if all(any(
+        f == g or f.startswith(g.rstrip("/") + "/") for g in o["folders"]) for o in remote)}
+
+
 def strictest(records):
     """The context of RECORDS (each as _valid gives it), the strictest of them all; with none that is a session's, the
     strictest there is: unattended (NO_RECORD names why) and every confidential scope fenced. `folders`: each folder a
     record names; `keys`: the repository each was in at its first stamp, every one of which a scope must hold to be open;
     `fence_all`: True when a record names no folder or one with no key, or no record matched; `own`: each repository and
-    branch pair a record holds; `own_unknown`: True when one says so, or no record matched."""
+    branch pair a record holds; `own_unknown`: True when one says so, or no record matched; `remote_only`: True when one
+    says so; `roots`: what such a call may read (_roots); `turn_own`: the pairs of the nearest such record alone, whose turn
+    the call is. RECORDS come nearest first, and so do the lists."""
     if not any(r.get("session") for r in records):
         return {"recorded": False, "unattended": NO_RECORD, "folders": [], "keys": [], "fence_all": True, "own": [],
-                "own_unknown": True}
+                "own_unknown": True, "remote_only": False, "roots": {}, "turn_own": []}
     labels = [r["unattended"] for r in records if r["unattended"]]
     folders, keys, own = [], [], []
     for r in records:
@@ -325,6 +341,8 @@ def strictest(records):
         own += [o for o in r["own"] if o not in own]
     return {"recorded": True, "unattended": labels[0] if labels else None, "folders": folders, "keys": keys,
             "own": own, "own_unknown": any(r["own_unknown"] for r in records),
+            "remote_only": any(r.get("remote_only") for r in records), "roots": _roots(records),
+            "turn_own": next((list(r["own"]) for r in records if r.get("remote_only")), []),
             "fence_all": any(r["fence_all"] or not r["folders"] or None in r["keys"].values() for r in records)}
 
 
@@ -357,7 +375,8 @@ def stamp(pid, fields, root=None, procs=None, now=None):
     its real path where that is absolute; None or a missing one fences as no folder does), `own` (the folder's
     [OWNER/NAME, branch], from start_own(); None or a missing one of a session's stamp leaves the run's own unknown for
     good), `late` (True where the session may have run something already: where no stamp of it stands, the branch it
-    started on is not known, so its own is not either) and `session` (True from a launcher's stamp of the session process; a record without it only narrows). A record
+    started on is not known, so its own is not either), `remote_only` (True for a vendor's turn whose shell is sandboxed; no
+    later stamp takes it back) and `session` (True from a launcher's stamp of the session process; a record without it only narrows). A record
     already standing for the same process keeps the stricter of the two and every pair, and a folder it names keeps its
     first key, none included.
     Returns True when written; False when PID cannot be read or the folder cannot hold a record."""
@@ -385,6 +404,7 @@ def stamp(pid, fields, root=None, procs=None, now=None):
            "folders": list((old or {}).get("folders") or []), "keys": dict((old or {}).get("keys") or {}),
            "fence_all": bool(old and old["fence_all"]) or where is None,
            "own": list((old or {}).get("own") or []), "own_unknown": bool(old and old["own_unknown"]),
+           "remote_only": bool(old and old["remote_only"]) or fields.get("remote_only") is True,
            "session": bool(old and old["session"]) or fields.get("session") is True}
     own = fields.get("own")
     if fields.get("session") is True and (not _pair(own) or fields.get("late") and not (old and old["session"])):

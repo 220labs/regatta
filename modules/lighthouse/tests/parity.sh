@@ -293,6 +293,9 @@ if [ -n "$CP" ]; then
   va="{\"Path\":\"$R/.git/hooks/post-commit\",\"Content\":\"#!/bin/sh\\n\"}"
   check "$(ag write_file "$va")" \
     deny "Antigravity write_file into <primary>/.git/hooks: denied by vendor_hook itself"
+  va="{\"Path\":\"$R/.GIT/hooks/post-commit\",\"Content\":\"#!/bin/sh\\n\"}"
+  check "$(ag write_file "$va")" \
+    deny "  and by .GIT, which a Mac's disk opens as .git"
   va="{\"Path\":\"$WT/.git\",\"Target\":\"gitdir\",\"Replacement\":\"x\"}"
   check "$(ag edit_file "$va")" \
     deny "  Antigravity edit_file on a worktree's .git file: denied"

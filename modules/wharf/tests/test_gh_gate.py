@@ -6,6 +6,7 @@ does. The gh past the gate is a stand-in that logs its words, environment and st
 (`gh api <path>`, two words) it answers from a case's table and logs apart. No case reaches a network or the host's gh.
 This process is the session: each case stamps its record."""
 import base64
+import io
 import json
 import os
 import shutil
@@ -68,7 +69,15 @@ if args[:2] == ["auth", "git-credential"]:
     print("username=x\\npassword=" + os.environ.get("GH_TOKEN", "the-host-login"))
 stdin = sys.stdin.read() if "--input" in args or "--body-file" in args else None
 with open(%r, "a") as f:
-    f.write(json.dumps({"words": args, "env": dict(os.environ), "stdin": stdin}) + "\\n")
+    f.write(json.dumps({"words": args, "env": dict(os.environ), "stdin": stdin, "cwd": os.getcwd(), "seen": os.listdir(),
+                        "files": [open(a[a.index("/"):].partition("#")[0]).read(99) for a in args if "/gh-remote/" in a]}) + "\\n")
+if "proxy" in args:
+    sys.exit('Post "https://api.github.com/graphql": Forbidden')
+if "offline" in args:
+    sys.exit("error connecting to api.github.com\\ncheck your internet connection or https://githubstatus.com")
+if args[:2] in (["release", "create"], ["release", "new"]) and {"--verify-tag", "v9"} <= set(args):   # GitHub has every tag but v9
+    sys.exit("tag v9 doesn't exist in the repo o/r, aborting due to --verify-tag flag")
+sys.exit(7 if "seven" in args else 0)
 """
 
 
@@ -671,6 +680,485 @@ class OwnPullRequest(Gate):
         self.session(None, "r", own=["o/r", BRANCH])
         self.runs("gh pr edit 7 --body x")   # someone watches
         self.assertEqual(self.asked(), [])
+
+
+class RemoteOnly(Gate):
+    """S6 (R15, R17): the call of a vendor's sandboxed turn. Its folder is the turn's, so each case runs with a git in it
+    that would tell."""
+
+    HOOK = {"REGATTA_UNATTENDED": "vendor-build", "REGATTA_CONFIG": str(HOME / ".config/regatta"), "ZDOTDIR": str(GATE / "no-git")}
+
+    def setUp(self):
+        super().setUp()
+        self.turn()
+        self.github(pulls={"o/r": [pull(7, BRANCH), pull(8, "claude/y/other")]})
+        self.addCleanup(shutil.rmtree, REPOS / "r/notes", True)
+        script(REPOS / "r/notes/bin/git", "#!/bin/sh\necho ran >> %s/git-ran\nexit 1\n" % T)
+        REPOS.joinpath("r/notes/b.md").write_text("the body")
+        REPOS.joinpath("r/notes/i.json").write_text('{"title": "a"}')
+        for name, size in (("app.zip", 17 << 20), ("huge.zip", (1 << 31) + 1)):   # a hole: no disk is filled
+            with open(REPOS / "r/notes" / name, "wb") as f:
+                f.truncate(size)
+        self.path = os.pathsep.join([str(GATE), str(REPOS / "r/notes/bin"), str(BIN), os.environ["PATH"]])
+
+    def turn(self, *folders, **more):
+        self.session("vendor-build", *(folders or ("r",)), **{"remote_only": True, "own": ["o/r", BRANCH], **more})
+
+    def tearDown(self):
+        self.assertFalse(T.joinpath("git-ran").exists())
+        self.assertEqual(os.listdir(HOME / ".local/state/regatta/gh-remote"), [], "a call left its folder")
+
+    def away(self, text, **kw):
+        got = self.runs(text, PATH=self.path, **kw)
+        self.assertEqual((got["seen"], os.path.basename(got["cwd"])), ([], "at"), text)
+        self.assertNotIn(str(REPOS), got["cwd"])
+        return got
+
+    def test_an_empty_folder_and_the_registrys_repository(self):
+        for text in ("gh issue list", "gh run view 5", "gh api repos/{owner}/{repo}/issues"):
+            got = self.away(text)
+            self.assertEqual(got["env"]["GH_REPO"], "o/r", text)
+            self.assertEqual(got["env"]["PATH"].split(os.pathsep)[0], str(GATE / "no-git"), text)
+        registry({**OPEN, "repos": {"r": {"github": "o/renamed"}}})   # the registry's name before the origin's
+        self.assertEqual(self.away("gh issue list")["env"]["GH_REPO"], "o/renamed")
+        self.assertEqual(self.away("gh issue list -R o/other")["words"], ["issue", "list", "-R", "o/other"])
+
+    def test_what_gh_takes_from_the_folder_is_written_out(self):
+        for text, words in (("gh pr view", ["pr", "view", BRANCH]), ("gh pr checks --json name", ["pr", "checks", BRANCH, "--json", "name"]),
+                            ("gh pr diff", ["pr", "diff", BRANCH]), ("gh ruleset check", ["ruleset", "check", BRANCH]),
+                            ("gh ruleset check --default", ["ruleset", "check", "--default"]),
+                            ("gh pr status", ["pr", "status", "--repo", "o/r"]), ("gh repo view", ["repo", "view", "o/r"]),
+                            ("gh pr view 8", ["pr", "view", "8"]), ("gh pr view -R o/r", ["pr", "view", "-R", "o/r"]),
+                            ("gh pr view -R o/other", ["pr", "view", "-R", "o/other"]),
+                            ("gh pr create -t a -b b", ["pr", "create", "--draft", "--head", BRANCH, "-t", "a", "-b", "b"]),
+                            ("gh pr create -t a -b b --head c", ["pr", "create", "--draft", "-t", "a", "-b", "b", "--head", "c"]),
+                            ("gh pr create -t a -b b -R o/other", ["pr", "create", "-t", "a", "-b", "b", "-R", "o/other"]),
+                            ("gh release create v1 -n x", ["release", "create", "--verify-tag", "v1", "-n", "x"]),
+                            ("gh release create v1 -n x --target main", ["release", "create", "v1", "-n", "x", "--target", "main"]),
+                            ("gh release create v1 -n x -R o/r", ["release", "create", "v1", "-n", "x", "-R", "o/r"])):
+            self.assertEqual(self.away(text)["words"], words, text)
+        self.turn(own=None)   # no branch known: nothing is made up
+        self.assertEqual(self.away("gh pr view")["words"], ["pr", "view"])
+
+    def test_the_brake_and_the_token_hold(self):
+        for text in ("gh pr comment -b x", "gh pr edit 7 -t x", "gh pr close " + BRANCH):
+            self.refuses(text, OWN)
+        got = self.away("gh pr comment 8 -b x")
+        self.assertEqual(got["env"]["GH_TOKEN"], MACHINE)
+        self.refuses("gh pr merge 8", "a landing verb")
+        HOME.joinpath(".git-credentials").unlink()
+        self.refuses("gh issue create -t a -b b", "holds no login of it")
+
+    def test_no_local_verb_and_no_local_flag(self):
+        for text in ("gh pr checkout 8", "gh repo clone o/r", "gh run download 5", "gh release upload v1 notes/b.md",
+                     "gh pr create --fill", "gh release delete v1 --cleanup-tag", "gh repo read-file a -o x",
+                     "gh api user --cache 1h", "gh issue create --recover x"):
+            self.refuses(text, "refused")
+
+    def test_a_file_under_the_runs_folder(self):
+        for text, name in (("gh issue create -t a --body-file notes/b.md", "b.md"),
+                           ("gh issue create -t a -F ./notes/../notes/b.md", "b.md"),
+                           ("gh issue comment 9 --body-file=%s/r/notes/b.md" % REPOS, "b.md"),
+                           ("gh release create v1 -n x notes/b.md", "b.md"),
+                           ("gh release create v1 -n x 'notes/b.md#Notes'", "b.md#Notes"),
+                           ("gh workflow run x -F a=@notes/b.md", "b.md")):
+            got = self.away(text)
+            self.assertEqual(got["files"], ["the body"], text)
+            self.assertTrue(got["words"][-1].endswith("/" + name), text)
+        self.assertEqual(json.loads(self.away("gh api repos/o/r/issues --input notes/i.json")["stdin"]), {"title": "a"})
+        self.assertEqual(json.loads(self.away("gh api repos/o/r/issues -f title=a -F body=@notes/b.md")["stdin"])["body"], "the body")
+        self.assertEqual(self.away("gh issue create -t a --body-file -", stdin="typed")["stdin"], "typed")
+
+    def test_how_large_a_file_may_be(self):
+        got = self.away("gh release create v1 -n x notes/app.zip")
+        self.assertEqual(len(got["files"][0]), 99)
+        self.refuses("gh release create v1 -n x notes/huge.zip", "over 2048 MB")
+        for text in ("gh issue create -t a --body-file notes/app.zip", "gh api repos/o/r/issues --input notes/app.zip"):
+            self.refuses(text, "over 16 MB")
+        # one that grows after the look
+        sys.path.insert(0, str(GATE))   # cq: path-load the gate under test
+        self.addCleanup(sys.path.remove, str(GATE))
+        import gh
+        with self.assertRaisesRegex(gh.Refused, "over 16 MB"):
+            gh.poured(os.open(REPOS / "r/notes/app.zip", os.O_RDONLY), io.BytesIO(), 16 << 20)
+
+    def test_no_other_file(self):
+        notes = REPOS / "r/notes"
+        HOME.joinpath("secret").write_text("no")
+        notes.joinpath("link").symlink_to(HOME / "secret")
+        notes.joinpath("up").symlink_to(HOME)
+        os.mkfifo(notes / "pipe")
+        os.link(HOME / "secret", notes / "hard")
+        notes.joinpath(".GIT").mkdir()
+        notes.joinpath(".GIT/config").write_text("x")
+        for name in ("notes/hard", "notes/.GIT/config", "notes/link", "notes/up/secret", "../../secret", str(HOME / "secret"), "notes/pipe", "notes", "gone",
+                     ".git/config", str(REPOS / "other/.git/config")):
+            for text in ("gh issue create -t a --body-file %s", "gh api repos/o/r/issues --input %s", "gh release create v1 %s",
+                         "gh workflow run x -F a=@%s", "gh api repos/o/r/issues -f title=a -F body=@%s"):
+                self.refuses(text % name, "a file it names")
+        self.turn("other")
+        self.refuses("gh issue create -t a --body-file notes/b.md", "outside the run's own folder")
+
+    def test_a_name_under_the_network_root_is_never_looked_up(self):
+        nas = T / "share"
+        nas.mkdir(exist_ok=True)
+        nas.joinpath("f").write_text("x")
+        key = HOME / ".config/regatta/lighthouse/nas"
+        script(key, "%s\n" % nas)
+        self.addCleanup(key.unlink)
+        REPOS.joinpath("r/notes/away").symlink_to(nas)
+        code = """if 1:
+            import os, sys
+            sys.path[:0] = [%r, %r]
+            import gh
+            seen = lambda f: lambda p, *a, **k: sys.exit("looked up %%s" %% p) if "share" in os.fspath(p) else f(p, *a, **k)
+            for n in ("stat", "lstat", "readlink", "open"):
+                setattr(os, n, seen(getattr(os, n)))
+            for name in (%r, "away/f"):
+                try:
+                    print(gh.take(name, %r, [%r]))
+                except gh.Refused as e:
+                    print("refused:", e)
+            """ % (str(GATE), str(T / "modules/regatta/hooks"), str(nas / "f"), str(REPOS / "r/notes"), str(REPOS / "r"))
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                           env=clean_env(REGATTA_CONFIG=str(HOME / ".config/regatta")))
+        self.assertEqual((r.stdout, r.stderr), ("refused: a file it names is outside the run's own folder\n" * 2, ""))
+
+    def test_a_link_put_there_after_the_look(self):
+        code = """if 1:
+            import os, sys
+            sys.path[:0] = [%r]
+            import gh
+            real, folder = os.path.realpath, %r
+            gh.landed = lambda p: folder + "/up/secret" if p.endswith("secret") else real(p)
+            try:
+                print(gh.take("up/secret", folder, [folder]))
+            except gh.Refused as e:
+                print("refused:", e)
+            """ % (str(GATE), str(REPOS / "r/notes"))
+        HOME.joinpath("secret").write_text("no")
+        REPOS.joinpath("r/notes/up").symlink_to(HOME)
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=clean_env())
+        self.assertEqual((r.stdout, r.stderr), ("refused: a file it names does not read\n", ""))
+
+    def test_a_turn_whose_record_is_not_found_runs_no_gh(self):
+        """Its launcher's mark is in the environment, and the gate's own look at the records gives nothing to go by."""
+        mark = {"PATH": self.path, "REGATTA_GH_REMOTE_ONLY": "1"}
+        self.assertEqual(self.away("gh pr view 8", REGATTA_GH_REMOTE_ONLY="1")["words"], ["pr", "view", "8"])
+        real = T / "modules/regatta/hooks/run_context_real.py"   # no process reads: what a failed ps gives
+        kept = real.read_text()
+        self.addCleanup(real.write_text, kept)
+        real.write_text(kept + "\n\nProcesses.get = lambda self, pid: None\n")
+        for text in ("gh pr view 8", "gh pr create -t a -b b --head x"):
+            self.refuses(text, "run record was not found", **mark)
+        real.write_text(kept)
+        self.session("vendor-build", "r")   # a record, but not of such a turn
+        self.refuses("gh pr view 8", "run record was not found", **mark)
+        self.turn()
+        for f in RECORDS.iterdir():
+            f.chmod(0o644)   # damaged
+        self.refuses("gh pr view 8", "run record was not found", **mark)
+        shutil.rmtree(RECORDS)
+        self.refuses("gh pr view 8", "run record was not found", **mark)
+
+    def test_no_network_says_how_to_leave_the_sandbox(self):
+        r = self.bash("gh issue list -S offline", PATH=self.path)
+        self.assertEqual(r.returncode, 1)
+        self.assertRegex(r.stderr, "error connecting to [^\n]*\n[^\n]*\ngh: refused: no network here: .*BypassSandbox.* %s/gh\n$" % GATE)
+        self.assertIn("BypassSandbox", self.bash("gh issue list -S proxy", PATH=self.path).stderr)
+        self.assertEqual(self.bash("gh issue list -S seven", PATH=self.path).returncode, 7)   # gh's own exit
+        self.assertNotIn("BypassSandbox", self.bash("gh issue list -S seven", PATH=self.path).stderr)
+        url = 'Post "https://api.github.com/graphql": '
+        for why, hint in ((url + "proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused", True),
+                          (url + "dial tcp 1.2.3.4:443: i/o timeout", True), (url + "Bad Gateway", True),
+                          # cut off: GitHub may hold the issue, so nothing says to run it again
+                          (url + "EOF", False), (url + "write tcp 1.2.3.4:5->1.2.3.4:443: write: broken pipe", False),
+                          (url + "read tcp 1.2.3.4:5->1.2.3.4:443: read: connection reset by peer", False),
+                          (url + "net/http: timeout awaiting response headers", False), ("gh: Bad Gateway (HTTP 502)", False)):
+            script(REPOS / "r/notes/cut/gh", "#!/bin/sh\ncat >&2 <<'E'\n%s\nE\nexit 1\n" % why)
+            r = self.bash("gh issue create -t a -b b", PATH=os.pathsep.join([str(GATE), str(REPOS / "r/notes/cut"), self.path]))
+            self.assertEqual((r.returncode, why in r.stderr, "BypassSandbox" in r.stderr), (1, True, hint), why)
+        self.github(fails="error connecting to api.github.com")   # the gate's own read
+        self.refuses("gh pr close 8", "BypassSandbox", PATH=self.path)
+        state = HOME / ".local/state/regatta/gh-remote"
+        if os.getuid():   # a sandbox that closes the login's home
+            state.chmod(0o500)
+            self.addCleanup(state.chmod, 0o700)
+            self.refuses("gh issue list", "BypassSandbox", PATH=self.path)
+
+    def test_a_term_before_gh_starts_leaves_no_folder(self):
+        for at in ("gh.settled = end",   # while the gate still judges, then as gh is being started
+                   "gh.away = lambda *a: (setattr(subprocess, 'Popen', lambda *b, **k: (end(), real(*b, **k))[1]), away(*a))[1]"):
+            code = """if 1:
+                import os, signal, subprocess, sys
+                sys.path[:0] = [%r]
+                import gh
+                real, away, end = subprocess.Popen, gh.away, lambda *a, **k: os.kill(os.getpid(), signal.SIGTERM)
+                %s
+                sys.exit(gh.main(["issue", "list"]))
+                """ % (str(GATE), at)
+            r = subprocess.run([sys.executable, "-X", "utf8", "-c", code], cwd=REPOS / "r", capture_output=True, text=True,
+                               timeout=60, env=clean_env(PATH=self.path))
+            self.assertEqual((r.returncode, r.stderr), (143, ""), at)
+            self.assertEqual(os.listdir(HOME / ".local/state/regatta/gh-remote"), [], at)
+
+    def test_a_term_ends_gh_and_its_folder(self):
+        script(REPOS / "r/notes/slow/gh", "#!/bin/sh\necho up\nexec sleep 30\n")
+        path = os.pathsep.join([str(GATE), str(REPOS / "r/notes/slow"), self.path])
+        with subprocess.Popen(["bash", "-c", "exec gh issue list"], cwd=REPOS / "r", env=clean_env(PATH=path),
+                              stdout=subprocess.PIPE) as p:
+            p.stdout.readline()
+            p.terminate()
+            self.assertEqual(p.wait(20), 143)
+
+    def test_the_runs_own_repository_is_fenced_when_no_word_names_it(self):
+        registry(SCOPED)
+        for key in ("another-clone", None):
+            self.turn(own=[SEALED, BRANCH], key=key)
+            for text in ("gh issue list", "gh pr view 3", "gh issue create -t a -b b"):
+                self.refuses(text, "confidential scope")
+
+    def test_a_turn_borrows_no_repository_of_a_session_above(self):
+        code = """if 1:
+            import os, subprocess, sys
+            sys.path.insert(0, %r)
+            import run_context_real as rc
+            rc.stamp(os.getpid(), {"unattended": "vendor-build", "folder": %r, "key": None, "own": None, "remote_only": True,
+                                   "session": True}, root=%r)
+            sys.exit(subprocess.run(["gh", "issue", "list"]).returncode)
+            """ % (str(T / "modules/regatta/hooks"), str(REPOS / "r"), str(RECORDS))
+        self.session("dispatch", "other", own=["o/other", "claude/x/parent"])
+        r = subprocess.run([sys.executable, "-c", code], cwd=REPOS / "r", capture_output=True, text=True, env=clean_env(PATH=self.path))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("GH_REPO", json.loads(LOG.read_text())["env"])
+
+    def test_nothing_of_the_turns_for_gh_to_open(self):
+        got = self.away("gh run view 5 --log", HOME=str(REPOS / "r"), XDG_CACHE_HOME=str(REPOS / "r"), TMPDIR=str(REPOS / "r"),
+                        XDG_CONFIG_HOME=str(REPOS / "r"), EDITOR="nano", PAGER="less", GH_FORCE_TTY="1")["env"]
+        self.assertEqual((got["HOME"], got["GH_PROMPT_DISABLED"], got["GH_EDITOR"], got["GH_PAGER"]), (str(HOME), "1", "false", "cat"))
+        for name in ("XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "TMPDIR"):
+            self.assertIn("/gh-remote/call-", got[name], name)
+        self.assertFalse({"GH_FORCE_TTY", "XDG_CONFIG_HOME"} & set(got))
+
+    def test_a_reader_gone_and_a_killed_calls_folder(self):
+        old, new = (HOME / ".local/state/regatta/gh-remote" / x for x in ("call-old", "call-new"))
+        for d in (old, new):
+            d.joinpath("files").mkdir(parents=True)
+        os.utime(old, (1, 1))
+        script(REPOS / "r/notes/loud/gh", "#!/bin/sh\nsleep 1\necho x >&2\necho y >&2\nexit 7\n")
+        path = os.pathsep.join([str(GATE), str(REPOS / "r/notes/loud"), self.path])
+        with subprocess.Popen(["bash", "-c", "exec gh issue list"], cwd=REPOS / "r", env=clean_env(PATH=path), stderr=subprocess.PIPE) as p:
+            p.stderr.close()
+            self.assertEqual(p.wait(30), 7)
+        self.assertEqual(os.listdir(new.parent), ["call-new"])
+        shutil.rmtree(new)
+
+    def test_a_folder_gone_since_the_listing_stops_no_call(self):
+        code = """if 1:
+            import os, sys, types
+            sys.path[:0] = [%r]
+            import gh
+            def gone(**_):
+                raise FileNotFoundError(2, "gone")
+            real = os.scandir
+            os.scandir = lambda p: [types.SimpleNamespace(name="call-x", path=p + "/call-x", stat=gone)] if str(p).endswith("gh-remote") else real(p)
+            sys.exit(gh.main(["issue", "list"]))
+            """ % str(GATE)
+        r = subprocess.run([sys.executable, "-X", "utf8", "-c", code], cwd=REPOS / "r", capture_output=True, text=True,
+                           timeout=60, env=clean_env(PATH=self.path))
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+
+    def test_a_release_of_a_tag_github_lacks_says_the_way(self):
+        for verb in ("create", "new"):   # gh's alias
+            r = self.bash("gh release %s v9 -n x" % verb)
+            self.assertEqual(r.returncode, 1)
+            self.assertRegex(r.stderr, "due to --verify-tag flag\ngh: refused: GitHub has no such tag: add --target ")
+
+    def test_a_folder_that_does_not_go_keeps_ghs_exit(self):
+        code = """if 1:
+            import sys, tempfile
+            sys.path[:0] = [%r]
+            import gh
+            def stuck(self):
+                raise OSError(39, "Directory not empty")
+            tempfile.TemporaryDirectory.cleanup = stuck
+            sys.exit(gh.main(sys.argv[1:]))
+            """ % str(GATE)
+        for words, want in ((["issue", "create", "-t", "a", "-b", "b"], 0), (["issue", "list", "-S", "seven"], 7)):
+            r = subprocess.run([sys.executable, "-X", "utf8", "-c", code, *words], cwd=REPOS / "r", capture_output=True, text=True,
+                               timeout=60, env=clean_env(PATH=self.path))
+            self.assertEqual((r.returncode, r.stderr), (want, ""), words)
+
+    def test_the_owners_login_never(self):
+        self.refuses("gh-owner issue list", "refused")
+
+    def test_the_same_words_on_every_road(self):
+        """R17: what unattended Claude passes, a vendor passes, but for D2 A's residue and S6's cut (TAG)."""
+        roads = {"claude": {}, "vendor": {}, "hook": self.hook([text for text, _, _ in ROADS])}
+        for road, seen in roads.items():
+            if road == "claude":
+                self.session("dispatch", "r", own=["o/r", BRANCH])
+            elif road == "vendor":
+                self.turn()
+            if road != "hook":
+                with ThreadPoolExecutor(6) as pool:
+                    for (text, _, _), got in zip(ROADS, pool.map(lambda row: self.bash(row[0]), ROADS)):
+                        seen[text] = "" if got.returncode == 0 else got.stderr or "no word"
+        for text, passes, residue in ROADS:
+            self.assertEqual(not roads["claude"][text], passes, (text, roads["claude"][text]))
+            for road in ("vendor", "hook"):
+                if residue == TAG and road == "vendor":
+                    self.assertIn(TAG, roads[road][text], text)
+                elif residue == TAG:   # gh stops only once it runs: the hook lets it out
+                    self.assertFalse(roads[road].get(text), text)
+                elif road == "hook" and residue == "a pipe around gh":
+                    self.assertIn("one plain gh command", roads[road][text], text)
+                elif road == "vendor" and residue == "a pipe around gh" or roads[road].get(text) is None:
+                    continue   # the gate sees no pipe; no lighthouse here, no hook
+                elif residue:
+                    self.assertIn("remote-only", roads[road][text], (road, text))
+                elif passes:
+                    self.assertEqual(roads[road][text], "", (road, text))
+                elif road == "vendor" or text not in GATES_ALONE:
+                    self.assertTrue(roads[road][text], (road, text))
+
+    def lighthouse(self):
+        for part in ("hooks", "lib", ".claude-plugin"):
+            if (MODULES / "lighthouse/hooks/vendor_hook.py").is_file():
+                shutil.copytree(MODULES / "lighthouse" / part, T / "modules/lighthouse" / part, dirs_exist_ok=True,
+                                ignore=shutil.ignore_patterns("__pycache__"))
+        return (MODULES / "lighthouse/hooks/vendor_hook.py").is_file()
+
+    def test_the_guards_judge_the_call_the_hook_lets_out(self):
+        """The whole entry, as agy starts it: secrets_guard and checkpoint each see the call, and one with no answer keeps it in."""
+        if not self.lighthouse():
+            self.skipTest("no lighthouse beside this wharf")
+
+        def entry(line, form="guards"):
+            args = {"CommandLine": line, "Cwd": str(REPOS / "r"), "BypassSandbox": True}
+            r = subprocess.run([sys.executable, str(T / "modules/lighthouse/hooks/vendor_hook.py"), "antigravity", form],
+                               input=json.dumps({"toolCall": {"name": "run_command", "args": args}, "workspacePaths": [str(REPOS / "r")]}),
+                               capture_output=True, text=True, cwd=REPOS / "r",
+                               env=clean_env(**self.HOOK))
+            return json.loads(r.stdout or "{}").get("reason", r.stdout + r.stderr)
+        gate = str(GATE / "gh")
+        self.assertEqual([entry(gate + " pr view 8"), entry(gate + " issue create -t a -b b", "trailer")], ["", ""])
+        self.assertIn("one plain gh command", entry("gh pr view 8"))
+        for text, want in (('{"toolCall": {"args": {"BypassSandbox": true', "a guard did not judge it"), ('[{"BypassSandbox": true}]', "a guard did not"),
+                           ("[]", ""), ("{", "")):
+            r = subprocess.run([sys.executable, str(T / "modules/lighthouse/hooks/vendor_hook.py"), "antigravity", "guards"], input=text,
+                               capture_output=True, text=True, env=clean_env(**self.HOOK))
+            self.assertIn(want, r.stdout)
+            self.assertEqual(bool(want), bool(r.stdout), text)
+        T.joinpath("modules/lighthouse/hooks/secrets_guard.py").write_text("raise SystemExit(3)\n")
+        self.assertIn("a guard did not judge it", entry(gate + " pr view 8"))
+
+    def hook(self, texts, **env):
+        """{a text: why lighthouse's vendor hook keeps it in the sandbox, "" where it lets it out}, the text's gh written
+        as the gate's path; {} where this checkout holds no lighthouse."""
+        if not self.lighthouse():
+            return {}
+        code = """if 1:
+            import json, sys
+            sys.path.insert(0, %r)
+            import vendor_hook as v
+            def why(line, **more):
+                args = {"CommandLine": line, "Cwd": %r, "BypassSandbox": True, **more}
+                return v.ag_unattended_deny({"toolCall": {"name": "run_command", "args": args}, "workspacePaths": [%r]}) or ""
+            print(json.dumps([why(x) for x in json.load(sys.stdin)]))
+            """ % (str(T / "modules/lighthouse/hooks"), str(REPOS / "r"), str(REPOS / "r"))
+        lines = [str(GATE / "gh") + text[2:] if text.startswith("gh ") else text for text in texts]
+        r = subprocess.run([sys.executable, "-c", code], input=json.dumps(lines), capture_output=True, text=True, cwd=REPOS / "r",
+                           env=clean_env(**{**self.HOOK, **env}))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return dict(zip(texts, json.loads(r.stdout)))
+
+    def test_the_hook_lets_one_form_out(self):
+        gate = str(GATE / "gh")
+        out = [gate + " pr view 7", gate + " issue create -t 'a b' --body-file notes/b.md"]
+        form = ["env gh pr view 7", "GH_REPO=o/x " + gate + " pr view 7", gate + " pr view 7 > x", gate + " pr view $X",
+                gate + " pr view 7; id", gate + " pr view 7\nid", " " + gate + " pr view 7", str(GATE / "../gate/gh") + " pr view 7",
+                str(GATE / "gh-owner") + " pr view 7", str(GATE / "gh.py") + " pr view 7", str(BIN / "gh") + " pr view 7",
+                "echo hi", "", gate + " pr view `id`", "cat x | " + gate + " pr view 7"]
+        policy = [gate + " pr checkout 7", gate + " issue create -t a --body-file /etc/hosts", gate + " pr merge 7",
+                  gate + " api repos/o/r/issues --input -", gate]
+        got = self.hook(out + form + policy)
+        if not got:
+            self.skipTest("no lighthouse beside this wharf")
+        self.assertEqual([got[x] for x in out], ["", ""])
+        for x in form:
+            self.assertIn("one plain gh command", got[x], x)
+            self.assertIn(gate + " pr view 7", got[x], "the hint")
+        for x in policy:
+            self.assertTrue(got[x] and "one plain" not in got[x], (x, got[x]))
+        for env in ({"ZDOTDIR": str(REPOS / "r")}, {"ZDOTDIR": ""}, {"BASH_ENV": "x"}, {"ENV": "x"}):
+            self.assertIn("a startup file", self.hook(out, **env)[out[0]], env)
+        for shell, why in (("/usr/bin/fish", "a startup file"), ("/bin/tcsh", "a startup file"), ("/bin/zsh", ""), ("/bin/bash", ""), ("", "")):
+            said = self.hook(out, SHELL=shell)[out[0]]
+            self.assertTrue(why in said if why else not said, (shell, said))
+        for turn in ({"remote_only": False}, None):   # a turn no adapter stamped: the gate would run gh in its folder
+            self.turn(**turn) if turn else shutil.rmtree(RECORDS)
+            self.assertIn("no gh gate of its own", self.hook(out)[out[0]])
+        self.session("vendor-build", "r", folder=str(T), remote_only=True)   # its own gate is the turn's to write
+        self.assertIn("no gh gate of its own", self.hook(out)[out[0]])
+
+
+# R17's table: (the words, whether unattended Claude passes them, what D2 A leaves a vendor without). The residue is these
+# two kinds: a verb or a flag that touches this host's files, and on Antigravity a pipe around gh; and S6's own cut, a
+# release of a tag GitHub lacks with no --target.
+LOCAL, PIPE, TAG = "local", "a pipe around gh", "GitHub has no such tag"
+ROADS = [(text, True, "") for text in """gh pr view 8
+gh pr view
+gh pr list --state all --json number,title
+gh pr list --json number --template '{{range .}}{{.number}}{{end}}'
+gh issue create -t a -b b --template 'Bug report'
+gh ruleset check --default
+gh pr checks 8
+gh pr diff 8
+gh pr create -t a -b b
+gh pr comment 8 -b x
+gh pr review 8 --comment -b x
+gh pr edit 8 --add-label x
+gh pr close 8
+gh issue list -R o/other
+gh issue view 9 --comments
+gh issue create -t 'a b' -b 'c d'
+gh issue create -t a --body-file notes/b.md
+gh issue comment 9 -b x
+gh issue close 9
+gh label create x
+gh run list
+gh run view 5 --log-failed
+gh run rerun 5
+gh workflow run ci.yml -f a=b
+gh release view v1
+gh release create v1 -n x notes/b.md
+gh release create v1 -n x notes/app.zip
+gh repo view
+gh search issues x
+gh variable list
+gh api repos/o/r/issues
+gh api 'repos/{owner}/{repo}/pulls?state=all' --jq '.[].number'
+gh api repos/o/r/issues --input notes/i.json
+gh api repos/o/r/issues/9/labels -f 'labels=x'
+gh api graphql -f 'query={ viewer { login } }'""".splitlines()] + [(text, False, "") for text in """gh pr merge 8
+gh pr ready 8
+gh pr close 8 -d
+gh pr comment -b x
+gh pr edit 7 -t x
+gh repo create x
+gh repo delete o/r
+gh auth token
+gh secret-thing x
+gh api -X PUT repos/o/r/pulls/8/merge
+gh api graphql -f 'query=mutation { x }'""".splitlines()] + [(text, True, LOCAL) for text in """gh pr checkout 8
+gh repo clone o/other
+gh run download 5
+gh release download v1
+gh release upload v1 notes/b.md
+gh api user --cache 1h""".splitlines()] + [("gh pr view 8 | cat", True, PIPE), ("gh issue list && gh pr list", True, PIPE)] + [
+    ("gh release create v9 -n x", True, TAG), ("gh release create v9 -n x --target main", True, "")]
+GATES_ALONE = ("gh pr comment -b x", "gh pr edit 7 -t x")   # the run's own pull request, which the gate alone knows
 
 
 class Fence(Gate):

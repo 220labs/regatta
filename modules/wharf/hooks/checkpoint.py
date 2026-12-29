@@ -3776,21 +3776,22 @@ def gated_dirt(workflow):
 
 
 def in_git_dir(path, cwd="."):
-    """True when `path` is `.git` or lies inside a `.git` directory, before or after symlink resolution."""
+    """True when `path` is `.git` or lies inside a `.git` directory, before or after symlink resolution;
+    in any case of its letters, as a Mac's disk opens `.GIT` too."""
     if not isinstance(path, str) or not path:
         return False
     raw = os.path.expanduser(path)
     norm = os.path.abspath(raw if os.path.isabs(raw) else os.path.join(cwd or ".", raw))
-    if ".git" in os.path.normpath(norm).split(os.sep):
+    if ".git" in os.path.normpath(norm).casefold().split(os.sep):
         return True
     look = nas_form(norm)
     if look is None:   # under the NAS root the text decides: a link elsewhere that leads to a .git there, by its name
-        return ".git" in real_text(norm).split(os.sep)
+        return ".git" in real_text(norm).casefold().split(os.sep)
     try:
         real = os.path.realpath(look)
     except (OSError, ValueError):   # a NUL or a lone surrogate: fail closed, as an unreadable path does
         return True
-    return ".git" in os.path.normpath(real).split(os.sep)
+    return ".git" in os.path.normpath(real).casefold().split(os.sep)
 
 
 def git_dir_reason(path):
@@ -3805,7 +3806,7 @@ def handle_file_write(tool_input, cwd, session):
         return deny(git_dir_reason(path))
     typed = str(Path(cwd) / os.path.expanduser(path))   # no `/` or `/.` at the end, `..` kept
     if path and nas_form(typed) is None:   # a lookup would meet the NAS root, and can freeze there (no_lookup)
-        if ".git" in real_text(typed).split(os.sep):   # a link and a `..` may land in one
+        if ".git" in real_text(typed).casefold().split(os.sep):   # a link and a `..` may land in one
             return deny(git_dir_reason(path))
         # the name alone may link into the root, or a `..` a tool folds first may leave it: that folder's checkout
         # decides, as for any link; with neither, the file is outside every checkout

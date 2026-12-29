@@ -3796,6 +3796,8 @@ ok "a Codex write into another checkout remembers no claim (remember_claim, VEND
 echo ".git directory writes: refused for Claude and vendor file tools alike"
 ok "Write into <primary>/.git/config: denied" \
   '[ "$(tool A Write "{\"file_path\":\"$R/.git/config\"}" "$VW")" = deny ]'
+ok "  and by .GIT, which a Mac's disk opens as .git: denied" \
+  '[ "$(tool A Write "{\"file_path\":\"$R/.GIT/config\"}" "$VW")" = deny ]'
 ok "  and <primary>/.git/hooks/post-commit by an Antigravity payload: denied" \
   '[ "$(vtool antigravity Write "{\"file_path\":\"$R/.git/hooks/post-commit\"}" "$VW")" = deny ]'
 ok "  Edit of the worktree .git file itself: denied" \

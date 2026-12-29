@@ -3954,6 +3954,7 @@ print(json.dumps(dict({"work": side, "branch": "kept"} if sandbox else {"main": 
 '''
 (T / "merge-judge").write_text(MERGE_JUDGE); (T / "merge-judge").chmod(0o755)
 os.environ["VENDOR_MERGE_JUDGE"] = str(T / "merge-judge")
+os.environ["REGATTA_RUN_RECORDS"] = str(T / "run-records")   # a turn's run record: never the login's own folder
 os.environ["BUILDERCOIN_PUBLISH"] = "off"   # a vendor end row's detached put onto the hosts ref (buildercoin's publish): none in a suite
 
 
@@ -18803,6 +18804,8 @@ with open(os.environ['AUDIT'],'a') as audit: audit.write(json.dumps({'mode':mode
     'model':flags['--model'],'effort':flags.get('--effort'),
     'relay':os.environ.get('KEEL_CHROME',''),'chrome':os.environ.get('CHROME',''),'render_dir':os.environ.get('REGATTA_RENDER_DIR',''),
     'tmpdir':os.environ.get('TMPDIR',''),'userbase':os.environ.get('PYTHONUSERBASE',''),
+    'gh':[os.environ.get('GH_TOKEN'),os.environ['PATH'].split(':')[0],json.loads(next(iter(
+        [p.read_text() for p in [pathlib.Path(os.environ.get('REGATTA_RUN_RECORDS','/'))/('%d.json'%os.getpid())] if p.is_file()]),'null'))],
     'result_tool':os.environ.get('BUILD_RESULT_TOOL','')})+'\n')
 if mode=='build' and os.environ.get('RENDER_IN_TURN'):
     # the Done means of builder-render-env: one headless-Chrome screenshot of a local file, through the relay
@@ -22990,6 +22993,20 @@ class AntigravityTests(unittest.TestCase):
                 (gd/'owner.json').unlink(missing_ok=True)
         self.assertFalse(Path(os.environ['CLAUDE_AUDIT']).exists())
 
+    def test_every_turns_gh_is_the_gates(self):
+        # vendor-github-parity-redo S6: build, review and fix turns alike, each process stamped before its prompt
+        r=self.launch()
+        self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+        calls=self.calls()
+        self.assertGreater(len({c['mode'] for c in calls}),1)
+        first=calls[0]['gh'][2]
+        for c in calls:
+            token, gate, rec = c['gh']
+            self.assertEqual((token,Path(gate).parts[-2:]),('gh-gate',('wharf','gate')),c['mode'])
+            self.assertEqual((rec['remote_only'],rec['session'],bool(rec['unattended'])),(True,True,True),c['mode'])
+            if rec['folders']==first['folders']:
+                self.assertEqual((rec['keys'],rec['own']),(first['keys'],first['own']),'the first turn\'s facts')
+
     def test_run_vendor_uses_arm_model_over_carbon_default_per_arm(self):
         # run-vendor's default with no model passed and the cross-vendor Antigravity review: Neon High
         self.assertEqual(v.agybuild.MODEL,'gemini-4-neon-high')
@@ -26528,7 +26545,7 @@ class RenderRelayTests(unittest.TestCase):
         fake_chrome.write_text("#!/bin/sh\nfor a; do case \"$a\" in --screenshot=*) printf '\\211PNG\\r\\n\\032\\n' > \"${a#--screenshot=}\";; esac; done\n")
         fake_chrome.chmod(0o755)
         bh_home = self.root / "bh-home"; bh_home.mkdir()
-        h = SimpleNamespace(vendor="codex", home=bh_home, ocfg=self.root / "ocfg", cfg=self.root / "cfg",
+        h = SimpleNamespace(vendor="codex", home=bh_home, ocfg=self.root / "ocfg", cfg=self.root / "cfg", clone=self.root / "clone",
                             again=lambda: "again")
         def fake_walled(binary, args, work, reads):
             seen["args"] = (binary, list(args), work, list(reads))

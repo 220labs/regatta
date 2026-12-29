@@ -57,6 +57,13 @@
   refs), and a split no decision or reservation reaches is in the coverage count alone. `--repo` takes a relative path or a
   subfolder, a registered checkout deeper than the projects folder is found, and a ref written during the read is read again.
   A rest's own draw is no retry, and one loop that reserved at two heads is not ambiguous.
+- An Antigravity turn (`harness`, a build, a review) reaches GitHub through wharf's gh gate (vendor-github-parity-redo S6):
+  `lib/ghgate.py` puts the gate first on its PATH with the no-token value, and stamps the CLI's process with a remote-only
+  run record. Whose repository and branch the folder is gets read once, before the CLI first starts; a resumed conversation
+  keeps its first turn's answer. The turn's shells read no startup file (`ZDOTDIR`, `BASH_ENV`, `ENV`), since one a turn wrote
+  would run outside the sandbox; `REGATTA_GH_REMOTE_ONLY` tells the gate to refuse where it finds no record. A `harness --mode pass` run has no sandbox and is left as it was.
+- `builder-host check` says whether the machine account's login answers for each builder: without it a builder's writes to
+  GitHub are refused.
 - third-reader-redo S2 (2026-12-28, docs/third-reader-redo-2026-12-26.md): the limit `wharf-runs/third-reader` (0 to 1000,
   default 30; 0 or a value that does not read is off) and the fleet's count of the rounds a third blind reader ran on,
   `trial-third-reader.json` at the root of `refs/regatta/hosts`. `dispatch-queue trial record --key K` counts a round once

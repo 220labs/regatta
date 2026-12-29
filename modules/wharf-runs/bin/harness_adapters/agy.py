@@ -917,6 +917,19 @@ def _pass_mark(env=None):
     return next((env[n] for n in ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED") if env.get(n)), None) or "weekly-pass"
 
 
+def _gh_gate():
+    """lib/ghgate.py, or None standalone, with no core to hold a run record. bin/harness loads this file under its bare name
+    and has that lib on the path: a folder worked out from the bare name would be one near the caller's."""
+    lib = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "lib")
+    if os.sep in __file__ and lib not in sys.path:
+        sys.path.insert(1, lib)   # cq: path-load wharf-runs' own lib helper
+    try:
+        import ghgate
+        return ghgate
+    except ImportError:
+        return None
+
+
 def _stream_run(path, argv, prompt, cwd, box):
     """agy as the wrapper's child; the prompt goes in once agy's init came (and, when the pick named an e-mail, once
     agy's log names it); the record kept from the stream. An agy that prints no `init` within _init_wait() is
@@ -924,14 +937,20 @@ def _stream_run(path, argv, prompt, cwd, box):
     rec = _load(path) or {}
     events = open(rec["events"], "a")
     err = open(rec["log"], "a")
+    env = box.environ(_child_env(rec.get("login_home"), keep=PASS_KEEP if rec.get("mode") == "pass" else (),
+                                 owner_shell=rec.get("mode") == "pass", child_id=rec.get("resumed_from")),
+                      mark=_pass_mark() if rec.get("mode") == "pass" else None, keep_dispatch=True)
+    gated = _gh_gate() if rec.get("mode") != "pass" else None   # a pass has no sandbox to leave
+    if gated:
+        env = gated.enter(env, cwd)
     try:
         p = box.run(argv, group=rec.get("mode") == "pass", stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, text=True,
-                    encoding="utf-8", errors="replace", env=box.environ(_child_env(rec.get("login_home"), keep=PASS_KEEP if rec.get("mode") == "pass" else (),
-                                               owner_shell=rec.get("mode") == "pass", child_id=rec.get("resumed_from")),
-                                    mark=_pass_mark() if rec.get("mode") == "pass" else None, keep_dispatch=True))
+                    encoding="utf-8", errors="replace", env=env)
     except OSError as e:
         _update(path, ended=time.time(), exit=127, end_reason="could not start %s: %s" % (argv[0], e))
         return
+    if gated:
+        gated.stamp(p.pid, cwd, rec.get("gh_start"), env)
     if rec.get("mode") == "pass":
         _pass_reaper(p, box)
     # the wrapper's start beside its pid: dispatch's poll judges it as agy's, so a reused pid never keeps it alive
@@ -1150,6 +1169,9 @@ def _start(ctx, req, cwd, name, account, email, run_mode, conversation=None):
     why = None if use else sandbox_probe(env, cwd=cwd)
     if why:
         ctx.fail("agy sandbox: %s — nothing started" % why, 2)
+    # read before agy first runs here; a resumed conversation keeps its first turn's, and none where that kept none
+    gated = _gh_gate() if not use else None
+    gh_start = req.get("_gh_start") if conversation else gated.start(cwd) if gated else None
     os.makedirs(_runs_dir(), exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     base, rid = _claim(os.path.join(_runs_dir(), "%s-%s-%s" % (HARNESS, stamp, re.sub(r"[^A-Za-z0-9.-]+", "-", name))))
@@ -1160,7 +1182,7 @@ def _start(ctx, req, cwd, name, account, email, run_mode, conversation=None):
                  "effort_run": effort_for(req.get("model"), req.get("effort")), "started": time.time(),
                  "events": base + ".jsonl", "log": base + ".log", "agy_log": base + ".agy.log",
                  "resumed_from": conversation, "account": account, "email": email, "sandbox": not use,
-                 "mode": use or run_mode,
+                 "mode": use or run_mode, "gh_start": gh_start,
                  "login_home": req.get("_login_home"), "timeout": _deadline_s(req),
                  "dispatched": os.environ.get("HARNESS_DISPATCHED") or None})
     getattr(ctx, "registered", lambda: None)()   # this record counts the run now: harness's own-cap reservation goes
@@ -1255,7 +1277,8 @@ def resume(ctx, rec, req):
         ctx.fail("a conversation stays in its original login home", 2)
     name = req.get("name") or native.get("topic") or rec.get("title") or str(tid)[:8]
     name = re.sub(r"[^A-Za-z0-9-]+", "-", name).strip("-")[:60] or str(tid)[:8]
-    req = dict(req, repo=req.get("repo") or native.get("repo"), model=req.get("model") or rec.get("model"),
+    req = dict(req, _gh_start=(_load(native.get("run") or "") or {}).get("gh_start"),
+               repo=req.get("repo") or native.get("repo"), model=req.get("model") or rec.get("model"),
                # the effort first asked (native's requested_effort): the record's `effort` is the one run, which the
                # old model's name capped, and a resume on another model is capped again by its own name
                effort=req.get("effort") or native.get("requested_effort") or rec.get("effort"))

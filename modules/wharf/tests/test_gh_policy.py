@@ -108,6 +108,19 @@ class Snapshot(unittest.TestCase):
                 self.assertIn("does not read", v.why)
 
 
+class FileWords(unittest.TestCase):
+    def test_the_names_of_files_only_read(self):
+        for text, want in (("pr create -F b.md -t x", ["b.md"]), ("pr create --body-file=b.md", ["b.md"]),
+                           ("pr create -dFb.md", []), ("pr create -F -", []), ("pr create -b b.md", []),
+                           ("release create v1 a.zip#A b.zip", ["a.zip", "b.zip"]), ("release create v1", []),
+                           ("api x -F a=@f -f b=@g -F c=d", ["f"]), ("api x --input in.json", ["in.json"]),
+                           ("workflow run x -F a=@f", ["f"]), ("run download 5 -D out", []), ("release upload v1 a", []),
+                           ("pr create -T t.md", ["t.md"]), ("pr list --json number -t {{.}}", []),
+                           ("issue create --template Bug", []), ("no-such-verb x", [])):
+            words = text.split()
+            self.assertEqual([words[i][a:b] for i, a, b in g.file_words(words)], want, text)
+
+
 class EveryVerbAndFlag(unittest.TestCase):
     def test_every_verb_has_a_verdict_attended(self):
         refused = {p("api"), p("repo create"), p("repo fork")}
@@ -278,6 +291,15 @@ class Unattended(unittest.TestCase):
                       ["release", "create", "v1", "-n", "x"],
                       ["release", "list", "-R", "o/r"], ["repo", "read-dir", "docs", "-R", "o/r"]):
             self.assertEqual(g.judge(words, remote).words, words)
+        near = remote._replace(files=frozenset(("b.md", "c.md")))   # the names the gate read under the run's folder
+        for words in (["pr", "create", "-F", "b.md"], ["issue", "comment", "3", "--body-file=b.md"],
+                      ["release", "create", "v1", "b.md#x", "c.md"], ["release", "create", "v1", "-F", "b.md"],
+                      ["workflow", "run", "x", "-F", "a=@b.md"], ["issue", "create", "-F", "-"]):
+            self.assertEqual(g.judge(words, near).words, words)
+        for words in (["pr", "create", "-F", "d.md"], ["release", "create", "v1", "b.md", "d.md"],
+                      ["workflow", "run", "x", "-F", "a=@d.md"], ["release", "upload", "v1", "b.md"],
+                      ["issue", "create", "--recover", "b.md"], ["run", "download", "5", "-D", "b.md"]):
+            self.assertIsNone(g.judge(words, near).words, words)
         for words in (["repo", "rename", "-R", "o/r", "x"], ["codespace", "ports", "-c", "x"]):
             self.assertEqual(g.judge(words, ATTENDED).words, words)
 
@@ -548,6 +570,9 @@ class Api(unittest.TestCase):
         for text in (post + "--input issue.json", post + "-F a=@body.md"):
             self.refused(api(text, remote), "remote-only", text)
         self.assertIsNotNone(api(post + "--input -", remote).words)
+        near = remote._replace(files=frozenset(("issue.json", "body.md")))
+        for text in (post + "--input issue.json", post + "-F a=@body.md"):
+            self.assertIsNotNone(api(text, near).words, text)
         self.refused(api("user --cache 1h", remote), "--cache", "gh's cache folder is this host's")
 
     def test_unattended_write_families(self):

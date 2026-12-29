@@ -26,6 +26,16 @@
   it was. A command past a size the hook reads in time (200,000 characters, 20,000 outside here-documents, 1,000 separators:
   `shell_reader.BOUND`) is refused unread in both modes, by the size it is over. A word too long to be a path is judged by its
   text instead of failing the whole check (hook-guard-gaps-redo S2; `tests/test_live_offers.py`).
+- The gh gate has a remote-only mode, for a turn whose run record says so (vendor-github-parity-redo S6): the real gh runs
+  in an empty folder under the login's state, with the registry's repository in `GH_REPO` and `gate/no-git/git`, which
+  answers nothing, first on its PATH. A selector-free `gh pr view` gets the run's branch, `gh pr create` its `--head`,
+  `gh release create` `--verify-tag` where no `--target` is given (a tag GitHub lacks then needs one, and the refusal says
+  so). A file gh only reads (`--body-file`, `--input`, `-F key=@file`, a release's asset) is read by the gate, under the
+  run's folder alone, through no link, and handed over as a copy (up to 16 MB, an asset 2 GiB); no verb or flag that touches this host's checkout or files
+  passes otherwise. Where the request never left for want of a network the refusal names the way out of the sandbox; a
+  request cut off on its way (EOF, a reset, a timeout) keeps gh's words alone, since GitHub may have done it.
+  A call whose turn carries `REGATTA_GH_REMOTE_ONLY` and whose run record is not found is refused, never run in the turn's folder.
+- The checkpoint hook refuses a file tool's write into `.git` in any case of its letters: a Mac's disk opens `.GIT` too.
 - `pr stuck --json` adds `main_red` to completed red rows: main's newest judged `check.yml` red, a verified
   green on its tip or before a tip landed by a merged PR into the base, or `null` for unread or unverified
   evidence. Branch and scheduled runs share one verdict per repository/base per pass; pending rows stay pending.

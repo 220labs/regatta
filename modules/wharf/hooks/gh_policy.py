@@ -27,7 +27,9 @@ UNATTENDED_FLAGS a verb given one of its flags (a repository made public, a tag 
 remote repository or with `--force`; ALWAYS refuses on every road (R13: `repo create`, and `repo fork`), ALWAYS_FLAGS a
 verb given one of its flags (`pr close` and `pr merge` with `--delete-branch`); WIDE reads
 every repository the token reaches and refuses under a confidential fence; LOCAL touches this host's files or runs git
-(with LOCAL_FLAGS, every file-typed flag and `workflow run`'s `@file` field), refused in remote-only mode (S6).
+(with LOCAL_FLAGS and every file-typed flag), refused in remote-only mode (S6, R15). A file a call only reads passes there
+where the caller read it itself under the run's roots (`file_words()` says which words name one, `Context.files` holds
+those it read); TAKES_BRANCH and TAKES_REPO are the verbs gh completes from the folder, whose words the gate then writes.
 
 `gh api` (R7, R8) is judged as a request and sent as words written here, never the caller's: `route()` decodes the
 endpoint into segments and refuses one a server could read another way (a dot segment, `//`, `;`, `#`, a second
@@ -133,6 +135,12 @@ ruleset; variable list; variable get; variable set; variable delete; repo read-d
 LOCAL_FLAGS = frozenset(("output", "dir", "clobber", "clone", "web", "source", "push", "remote", "delete-branch",
                          "editor", "worktree", "recurse-submodules", "env-file", "body-file", "notes-file",
                          "recover", "fill", "fill-first", "fill-verbose", "notes-from-tag", "cleanup-tag"))
+FILE_READS = ("attach", "body-file", "env-file", "notes-file", "template")   # file flags gh only reads; `-` is stdin
+# the REMOTE_SAFE verbs whose selector gh takes from the checked-out branch where none is given (the reference's
+# `[… | <branch>]`), and those whose repository it takes from the folder whatever GH_REPO says
+TAKES_BRANCH = _paths("""pr view; pr checks; pr diff; pr comment; pr edit; pr review; pr update-branch;
+ruleset check""")
+TAKES_REPO = _paths("repo view; repo edit; repo archive; repo unarchive; repo delete")
 BRAKE = _paths("""pr edit; pr comment; pr close; pr reopen; pr review; pr lock; pr unlock; issue comment; issue edit;
 issue close; issue reopen; issue lock; issue unlock; issue pin; issue unpin; issue transfer; issue delete""")
 
@@ -167,6 +175,7 @@ class Context(NamedTuple):
     repo: str = ""               # the repository a call naming none reaches (GH_REPO, else the folder's remote)
     branch: str = ""             # the run's branch
     own_pr: "int | None" = None  # the run's own pull request's number; 0 none; None unknown
+    files: frozenset = frozenset()   # remote-only: the file names the caller read itself, under the run's roots
     slugs: "frozenset | None" = None   # the fenced repositories (gh_fence's), read where fenced; None unknown
 
 
@@ -328,16 +337,19 @@ def _shown(word: str) -> str:
     return re.sub(r"[^ -~]", "?", word)[:40]
 
 
-def read(rest: list, flags: dict, many: tuple = ()) -> "tuple | str":
+def read(rest: list, flags: dict, many: tuple = (), spots: "dict | None" = None) -> "tuple | str":
     """({long: value, or True for a bool or a bare optional}, positionals) as gh reads REST, or why it refuses. A flag
-    of MANY may be given again, and gives the list of its values."""
+    of MANY may be given again, and gives the list of its values. SPOTS gains where each value stands, {long: [(the word's
+    index in REST, where in it the value starts)]}, the positionals under ""."""
     shorts = {s: long for long, (s, _) in flags.items() if s}
     given, pos, i = {}, [], 0
+    spots = {} if spots is None else spots
     while i < len(rest):
         w = rest[i]
         i += 1
         if w == "--":
             pos += rest[i:]
+            spots.setdefault("", []).extend((k, 0) for k in range(i, len(rest)))
             break
         if w.startswith("--"):
             long, eq, val = w[2:].partition("=")
@@ -348,6 +360,7 @@ def read(rest: list, flags: dict, many: tuple = ()) -> "tuple | str":
             long, eq, val = shorts.get(w[1], w), "", ""
         else:
             pos.append(w)
+            spots.setdefault("", []).append((i - 1, 0))
             continue
         if long not in flags:
             # never the word itself: a value may be glued to it (`--body"$X"`) or quoted into it
@@ -365,8 +378,31 @@ def read(rest: list, flags: dict, many: tuple = ()) -> "tuple | str":
             val, i = rest[i], i + 1
         elif not eq:
             return f"--{long}: no value"
+        if val is not True:
+            spots.setdefault(long, []).append((i - 1, len(w) - len(val) if eq else 0))
         given[long] = given.get(long, []) + [val] if long in many else val
     return given, pos
+
+
+def file_words(words: list) -> list:
+    """[(the word's index, where the name starts in it, where it ends)] of each file of this host the call WORDS only
+    reads: a FILE_READS flag's, a `-F key=@file`'s, `gh api --input`'s, and those `release create` uploads (these and
+    an --attach less their `#label`). Stdin is none; [] where the words do not read, which judge() says."""
+    verbs, aliases = table()
+    path, n = verb(words, verbs, aliases) or ((), 0)
+    spots, api = {}, path == ("api",)
+    if not path or isinstance(read(words[n:], verbs[path], ("raw-field", "field", "header") if api else (), spots), str):
+        return []
+    found = [(i, at, len(words[n + i]) if f != "attach" else at + len(words[n + i][at:].partition("#")[0]))
+             for f in (("input",) if api else FILE_READS) for i, at in spots.get(f, ())
+             if f != "template" or verbs[path][f][1] == "f"]   # mostly an output format; the others name a file under any kind
+    if api or path == ("workflow", "run"):
+        for i, at in spots.get("field", ()):
+            key, eq, val = words[n + i][at:].partition("=")
+            found += [(i, at + len(key) + 2, len(words[n + i]))] if eq and val.startswith("@") else []
+    if path == ("release", "create"):
+        found += [(i, 0, len(words[n + i].partition("#")[0])) for i, _ in spots.get("", ())[1:]]
+    return [(n + i, at, end) for i, at, end in found if words[n + i][at:end] != "-"]
 
 
 def _slug(text: str) -> str:
@@ -487,8 +523,8 @@ def _path(segs: list) -> str:
 
 def _text(name: str, ctx: Context, load: "Callable | None") -> str:
     """The text of the file a flag names (`-` stdin), read by the caller's LOAD."""
-    if ctx.remote_only and name != "-":
-        raise Refusal("a file of this host (remote-only): send it on stdin, as -")
+    if ctx.remote_only and name != "-" and name not in ctx.files:
+        raise Refusal("a file outside the run's own folder (remote-only)")
     if load is None:
         raise Refusal("a file or stdin, which this caller does not read for it")
     try:
@@ -774,13 +810,11 @@ def judge(words: list, ctx: "Context | None" = None, load: "Callable | None" = N
     if ctx.remote_only:
         if not _row(path, REMOTE_SAFE, verbs):
             return Verdict(None, f"{name}: refused: it touches this host's files or runs git (remote-only)")
-        local = sorted(f for f in given if f in LOCAL_FLAGS or verbs[path][f][1] == "f")
+        local = sorted(f for f in given if f not in FILE_READS and (f in LOCAL_FLAGS or verbs[path][f][1] == "f"))
         if local:
             return Verdict(None, f"{name}: refused: --{local[0]} touches this host's files (remote-only)")
-        if path == ("workflow", "run") and str(given.get("field", "")).partition("=")[2].startswith("@"):
-            return Verdict(None, f"{name}: refused: --field's @file reads this host's files (remote-only)")
-        if path == ("release", "create") and len(pos) > 1:
-            return Verdict(None, f"{name}: refused: its files are read from this host (remote-only)")
+        if any(words[i][at:end] not in ctx.files for i, at, end in file_words(words)):
+            return Verdict(None, f"{name}: refused: it reads a file outside the run's own folder (remote-only)")
     if write and _reads_env(given):
         return Verdict(None, f"{name}: refused: {JQ_ENV}")
     out = list(words)

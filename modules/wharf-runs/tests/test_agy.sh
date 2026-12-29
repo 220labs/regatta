@@ -29,7 +29,7 @@ export GIT_CONFIG_GLOBAL="$T/gitconfig"
 # gemini-4-hydrogen-xhigh starts" exited 1 while its stand-in had been called; ci-solid's fix round)
 export HARNESS_AGY="$T/bin/agy" STUB_AGY_CALLS="$T/agy.calls" STUB_AGY_PIDS="$T/agy.pids" HARNESS_RUNS_DIR="$T/hruns" \
        HARNESS_DISPATCH="$T/dispatch" HARNESS_ACCOUNT="$T/account" STUB_ACCOUNT_CALLS="$T/account.calls" \
-       HARNESS_START_WAIT=30 HARNESS_AGY_INIT_WAIT=30 HARNESS_AGY_WHO_WAIT=10 DISPATCH_RC_VENDORS=1
+       REGATTA_RUN_RECORDS="$T/run-records" HARNESS_START_WAIT=30 HARNESS_AGY_INIT_WAIT=30 HARNESS_AGY_WHO_WAIT=10 DISPATCH_RC_VENDORS=1
 mkdir -p "$T/bin"
 # Linux: an agy run starts only as a builder user walled off from its owner (D1-B; the adapter's builder_wall, the
 # harness road's since agy-linux-host). This uid stands as one: its receipt names `nobody`, another uid whose home it
@@ -45,7 +45,8 @@ a = sys.argv[1:]
 open(os.environ["STUB_AGY_CALLS"], "a").write(json.dumps({"argv": a, "cwd": os.getcwd(),
     "env": {k: os.environ.get(k) for k in ("CLAUDECODE", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_SESSION_ID", "PLAN_HARNESS",
                                            "REGATTA_UNATTENDED", "HARNESS_DISPATCHED", "KEEL_CHROME", "CHROME",
-                                           "REGATTA_RENDER_DIR", "TMPDIR")}}) + "\n")
+                                           "REGATTA_RENDER_DIR", "TMPDIR")},
+    "gh": [os.environ.get("GH_TOKEN"), os.environ["PATH"].split(":")[0]], "pid": os.getpid()}) + "\n")
 if a == ["--help"]:
     print("Usage: agy [options]\n  --input-format\n  --output-format\n  --mode\n  --log-file\n  --add-dir\n  --model\n  --effort\n  --conversation"
           + ("" if os.environ.get("STUB_AGY_NOSANDBOX") else "\n  --sandbox") + "\n  -p, --print")
@@ -220,6 +221,20 @@ has "$T/argv" "--input-format stream-json --output-format stream-json --mode acc
 has "$T/argv" '"CLAUDECODE": null, "CLAUDE_CODE_SESSION_ID": null, "CLAUDE_CONFIG_DIR": null' "  no Claude Code variable reaches agy"
 has "$T/argv" '"PLAN_HARNESS": "agy"' "  PLAN_HARNESS says agy"
 has "$STUB_ACCOUNT_CALLS" "pick --provider antigravity --repo $T/projects/site --json" "  the login is account pick's, provider antigravity, for the checkout the fence judged"
+# vendor-github-parity-redo S6: the gate first on the turn's PATH, the no-token value, a remote-only record of its process
+python3 - "$STUB_AGY_CALLS" "$T/run-records" "$WT" "$B/../../wharf/gate" "$R" > "$T/gh" 2>&1 <<'PY'
+import json, os, sys
+run = [c for c in map(json.loads, open(sys.argv[1])) if "--mode" in c["argv"]][-1]
+rec = json.load(open("%s/%d.json" % (sys.argv[2], run["pid"])))
+facts = json.load(open(sys.argv[5]))["gh_start"]
+print(run["gh"][0], os.path.realpath(run["gh"][1]) == os.path.realpath(sys.argv[4]))
+print(rec["remote_only"], rec["session"], rec["folders"] == [sys.argv[3]], list(rec["keys"].values()) == [facts["key"]],
+      rec["own"] == [facts["own"]] if facts["own"] else rec["own_unknown"])
+PY
+check "$(cat "$T/gh")" "gh-gate True
+True True True True True" "  its gh is the gate's: first on PATH, the no-token value, its process stamped remote-only with the start's facts"
+python3 "$(dirname "$0")/test_ghgate.py" > "$T/ghgate" 2>&1; check "$?" 0 "  lib/ghgate.py (test_ghgate.py)"
+[ "$(tail -1 "$T/ghgate")" = OK ] || cat "$T/ghgate"
 H list --harness agy --json > "$T/list" 2>/dev/null; check "$(python3 -c 'import json, sys; print(len(json.load(open(sys.argv[1]))))' "$T/list")" "0" "  an ended run is in no list"
 
 echo "stop: a live run is listed, then ended by harness stop"
@@ -260,6 +275,7 @@ except subprocess.TimeoutExpired:
 check "$?" 0 "  a resume of it with no --effort starts"
 for _ in $(seq 1 100); do [ "$(ls "$T/hruns"/agy-*-t4e-*.json 2>/dev/null | wc -l)" -ge 2 ] && break; sleep 0.1; done
 R4=$(ls "$T/hruns"/agy-*-t4e-*.json | grep -vxF "$R4a" | head -1)
+check "$(jget "$R4" gh_start)" "$(jget "$R4a" gh_start)" "  its gh facts are the first turn's, never read again"
 for _ in $(seq 1 100); do [ "$(jget "$R4" ended)" != None ] && break; sleep 0.1; done
 check "$(jget "$R4" effort)/$(jget "$R4" effort_run)" "xhigh/high" "  the resumed run keeps the asked xhigh, run high (never the run effort read as asked)"
 
