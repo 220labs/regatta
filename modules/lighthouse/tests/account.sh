@@ -591,7 +591,8 @@ mkdir -p "$HOME/projects/grp/odr"; git -C "$HOME/projects/grp/odr" init -q
 git -C "$HOME/projects/grp/odr" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m one
 git -C "$HOME/projects/grp/odr" worktree add -q .claude/worktrees/od-topic -b od-topic
 git -C "$HOME/projects/grp/odr" worktree add -q "$T/od-wts/od-topic3" -b od-topic3
-git init -q --separate-git-dir "$HOME/projects/grp/odr/.git/modules/od-sub" "$HOME/projects/grp/odr/od-sub"
+mkdir -p "$HOME/projects/grp/odr/.git/modules"
+git init -q --separate-git-dir "$HOME/projects/grp/odr/.git/modules/od-sub" "$HOME/projects/grp/odr/od-sub" || exit 1
 mkdir -p "$HOME/projects/grp/odb"; git clone -q --bare "$HOME/projects/grp/odr" "$HOME/projects/grp/odb/.bare"
 git -C "$HOME/projects/grp/odb/.bare" worktree add -q "$HOME/projects/grp/odb/od-topic4" -b od-topic4
 git clone -q "$HOME/projects/grp/odr" "$HOME/projects/grp/odr/.claude/worktrees/od-topic/vendor/od-lib"

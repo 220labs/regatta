@@ -10,6 +10,8 @@
   a quiet login on a Mac whose console another user holds reads `ok`, not `owed`. Where neither launchd domain gives a
   list it says `not verified` and exits 4. `--fleet` runs in this login itself, with no ssh, for the alias the fleet's
   keys give this host (a bare one ssh's config does not know is `not verified`: list it as `<user>@<host>`), and `health` posts an alias out of reach, or not verified, once a week, as it does an owed one.
+- Lighthouse's CI fixtures publish HTTP stub ports after binding and create the submodule Git directory's parent
+  before initializing it, avoiding the beacon port collision and account fixture error reported by the suite.
 - `account` stops new work before the three-day sign-in end window: every reader uses
   `loginExpiresAt − 3 days`, with `login_min_left` still added before that cutoff. Refusals name
   the window's dates for each login. Health posts the shared renewal warning before the walk
