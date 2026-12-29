@@ -358,8 +358,18 @@ A hold or failed end coded `merge`, or `sandbox` with a pushed snapshot, takes o
 such end on that tip, or a remedy run that held, parks for a person.
 A step parked because its `--after` merge of main conflicted at its start is queued again by any host's sweep once git's dry merge of
 origin's two tips is clean, at most twice a step (queue-no-eat S11).
-Redesign? questions, a Cap park answered B, and open or unread Cap park items require the Claude build prompt.
-The owner's stored answers do not: every build's fire, Claude's, Codex's and Antigravity's alike, applies, commits and pushes them through
+Redesign? questions answered A or C or still open, a Cap park answered B, and open or unread Cap park items require the Claude build prompt.
+A `Redesign?` answered B, continue, does not: once main is merged the vendor run takes it with `build-review answer --vendor`, which judges
+it again and goes on only where origin was read to hold the `continue`, bound to the hit, the item, the answer's commit and the branch's tip;
+the review loop then has one more cap, once. A question nobody wrote yet (a run that died after its round's exit 5) is written, relayed and
+held by the vendor run before any turn, and so is one whose item was committed here and never reached origin (a refused push). Both are only for a hit whose round ref says `road=ask`, on the newest copies of the branch by ancestry.
+A B taken by a run cut before its first round is the next start's too, while the newest brief asks for the same work: a later step's brief, or a section added since (a fix round), is built as any.
+A B whose hit was on other work than the newest brief's is a Claude run's, and `stands --vendor` says so too: each round a vendor run records holds the
+digest of the brief that run was started on (`work=`), and the newest brief must have the same. A round without one, a Claude build's, never passes.
+An unwritten question whose doc does not read, whose worktree has uncommitted changes, or whose builder's own pre-flight fails (a spent login too), stays a Claude run's.
+A round ref, an origin or a copy of the branch that does not read is never "no question": the pre-flight waits (exit 4), and dispatch
+draws and keeps no arm (`stands --vendor`'s exit 2), so a step not yet drawn goes to a Claude run.
+The owner's stored answers do not require the Claude build prompt: every build's fire, Claude's, Codex's and Antigravity's alike, applies, commits and pushes them through
 `bin/answerapply.py` before the run starts and before it merges main, and names them in the prompt.
 A Cap park answered C ends the vendor run held before any turn, the branch unchanged (bar an `--after` merge dispatch made). The newest copy of the branch by
 commit ancestry (here, `origin/<branch>`, origin now) holds the answer; copies that diverged must carry the same one.
@@ -1379,7 +1389,7 @@ A branch whose newest brief names another step than the one this run built asks 
 
 A vendor run that starts on a branch where such a split stands takes it up before anything else (early-redesign S19): no
 build turn, no round again, whatever road its brief asks for. `build-review hit --item` prints `road: split` for the hit,
-and `stands --vendor` and the pre-flight let it draw a vendor; a Cap park item or a hit on the owner's road still stops
+and `stands --vendor` and the pre-flight let it draw a vendor; a Cap park item, or a hit on the owner's road neither answered B on the newest brief's own work nor still unwritten, stops
 them, as does one of a `/finish` or attended loop, and one whose round names steps and not what its run was started on (a
 Claude build's). One whose `Redesign?` item is written, in any Markdown file at HEAD, stops the pre-flight alone
 (`stands` reads no doc), which hands the build to a Claude run. A snapshot of unfinished work goes to its recovery ref,
@@ -1495,7 +1505,7 @@ the queue entry at its first claim and carried by the lander's fix round with th
 review loop below; a free build meets the machine's end alone: the check, one fix turn with its red log, then `red`
 (a parked stall for a person), or on green the brief's Course steps stamped by the launcher, the next brief and the
 record. A brief's `Review: finish only` runs free outside the hash's population, and a completed diff on a gated path
-(review-gate's classes 1 and 2) runs the loop whatever its hash, as does a resumed split (`population: split`); the record's `shape`, `population` and
+(review-gate's classes 1 and 2) runs the loop whatever its hash, as does a resumed split (`population: split`) or a build the owner's B continues (`answered`); the record's `shape`, `population` and
 `road` say which. A failed vendor build, a zero-commit one included, is never re-run as Claude. Landing stays
 with `/finish`. A failed, held or capped build reports its reason, last round,
 tip, host, log path and next move on its existing PR through the landing's

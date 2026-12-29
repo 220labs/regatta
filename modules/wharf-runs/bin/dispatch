@@ -54,7 +54,7 @@
 # docs/self-tuning-2026-10-26.md). One arm per step: a draw for a branch whose step already started on an arm keeps
 # that arm, the step's word (DISPATCH_ARM_STEP) riding beside the word; a --next opens a new step, its own coin
 # (coin-fixes). No key, or any other tier, and nothing changes, but that a coin brief asks `build-review stands` first:
-# a Redesign? question or Cap park item on the branch draws no arm and keeps no Claude or unqueued one, drops typed
+# a Redesign? question or Cap park item on the branch that no vendor run acts on draws no arm and keeps no Claude or unqueued one, drops typed
 # codex/agy needs and refuses a hard pin to a builder row (arm_question); a claimed vendor word is left to run_vendor's
 # pre-flight, which parks a confirmed open owner ask (`vendor-fallback --park-ask`).
 #
@@ -3094,13 +3094,16 @@ arm_repo_missing() {
 
 # Only a confirmed branch question retires a carried Claude or unqueued draw (a claimed vendor word is run_vendor's
 # pre-flight's to judge): `stands --vendor`, so a Cap park answered A (the fix round
-# run-vendor's pre-flight lets a vendor build) or C (a stop it ends held) is none and keeps its draw. An unread judge keeps the arm's existing fault road, and an
+# run-vendor's pre-flight lets a vendor build) or C (a stop it ends held) is none and keeps its draw, and so is a
+# Redesign? answered B or not written yet, which run-vendor acts on. A ref or a copy that does not read (exit 2) is never
+# "no question": it draws and keeps no arm (answer-road-redo S5). A judge that crashed keeps the arm's existing fault road, and an
 # answer with no words is none. Never under --dry-run: stands syncs the round ref with origin's (a fetch, a ref write,
 # a push when this copy is ahead), so a dry run says it would ask, as ask's own dry run does
 arm_question() {
-  local why
+  local why rc=0
   if [ "${dry:-0}" = 1 ]; then echo "== builder coin: would ask build-review stands $repo $branch first" >&2; return 1; fi
-  why=$(python3 "$p_review" stands --vendor "$repo" "$branch" 2>/dev/null) || return 1
+  why=$(python3 "$p_review" stands --vendor "$repo" "$branch" 2>/dev/null) || rc=$?
+  case "$rc" in 0) ;; 2) why="whether a question for the owner stands on the branch does not read";; *) return 1;; esac
   [ -n "$why" ] || return 1
   printf '%s\n' "$why"
 }
@@ -7164,6 +7167,10 @@ if [ "$start$probe$cancel$fired" = 0000 ] && [ -z "$fromq$harness" ] && [ "$mode
     # does not load refuses no less than before. A pin by ssh meets this same test on the peer.
     pinned_row=$(builder_pin_row)
     if [ -n "$pinned_row" ]; then
+      case "$arm_why" in "whether a question "*)   # no answer yet, so no refusal for good
+        echo "FAILED: $arm_why, and its dispatch is pinned to the builder row $pinned_row; the next step waits for a run to end" >&2
+        exit 1;;
+      esac
       echo "FAILED: refused for good, its dispatch is pinned to $pinned_row, a builder row no Claude run starts on: $arm_why" >&2
       exit 2
     fi
@@ -8587,12 +8594,12 @@ run_vendor() {
   # These are branch-state reads, not broken vendor arms: an unanswered Redesign? question or Cap park item waits for
   # the owner's answer, so no vendor run can take it and a Claude run has nothing to act on until then. Match
   # run-vendor's words for a real answer only (hit exit 0, parked exit 2 with its stands line), on its pre-flight
-  # fallback exit; a judge that could not judge (a crash, a ref that does not read) keeps the arm class so a broken
+  # fallback exit; a judge that crashed keeps the arm class (a ref that does not read waits, exit 4), so a broken
   # build-review trips a breaker rather than parking every draw. Drawn or typed (--harness, --model, --effort): only a
   # positively confirmed open owner ask (`open for the owner: <doc> <D>`) parks on `ask` (`vendor-fallback --park-ask`,
   # code ask, wake answer, carded) so no builder row claims it again until the answer's resume re-queues it
   # (redesign-vendor-loop, 2026-12-19). Already-answered items (`answered by the owner:`) and hits with no confirmed
-  # open owner item (a split-road hit whose item stands, unwritten Redesign? hits, non-default `--doc` items, unreadable briefs)
+  # open owner item (a split-road hit whose item stands, an unwritten Redesign? hit whose doc does not read, non-default `--doc` items, unreadable briefs)
   # never park on `ask` (no owner answer exists or will ever wake them): hand claimed entries and coin one-shots to the
   # Claude fallback. A typed one-shot, with no entry to park, waits on a Cap park item an A answer may let it take and
   # is refused for good on the rest; under draw-override `claude` it keeps main's local Opus fallback.
@@ -8618,7 +8625,7 @@ run_vendor() {
         else
           # a typed one-shot has no entry to park: a Cap park item an A answer may yet let this vendor's fix round take
           # (parked --vendor) waits, its open ask or a state a commit or an answer fixes alike (a dirty brief, an answer
-          # that does not read); a B answer and every Redesign? answer are the Claude build prompt's, refused for good
+          # that does not read); a Cap park B and a Redesign? A or C are the Claude build prompt's, refused for good
           [ -z "${bm_tip:-}" ] || base_unmerge
           local pcls=vendor-preflight; [ "$ask_park" != 1 ] || pcls=ask
           case "$why" in
@@ -11135,6 +11142,11 @@ print("qeid=%s qpin=%s qheld=%s" % (shlex.quote(i if len(i) <= 80 and re.fullmat
     if [ "$lclaude_ok" = 0 ] && [ "$lbrief_rc" != 0 ]; then
       lbrief_why=""; [ "$lbrief_rc" != 4 ] || lbrief_why=": the brief is not valid UTF-8"
       host_fail "could not tell whether $rel is a vendor landing review round (its reader exited $lbrief_rc$lbrief_why), so no Claude run takes it: refused for now, the next step waits for a run to end; not running" landing-unread
+      exit 1
+    fi
+    # a question only a Claude run may act on that did not read is no "no question" (answer-road-redo S5): a wait
+    if [ "$lclaude_ok" = 0 ] && [ "$lunsure" = 1 ]; then
+      host_fail "could not tell whether a question for a Claude run stands on the vendor landing review round of $rel, so no Claude run takes it: refused for now, the next step waits for a run to end; not running" landing-unread
       exit 1
     fi
     if [ "$lclaude_ok" = 0 ]; then

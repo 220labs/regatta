@@ -409,6 +409,11 @@ PARK_UNJUDGED = "no Cap park answer is judged"
 # how parked_stands opens for a state the next fire's fetch settles: run-vendor's pre-flight waits (exit 4), and neither
 # the builder's arm nor a Claude run in its place answers for it
 PARK_WAITS = "the branch's Cap park answer waits: "
+# the same wait for a Redesign? hit, its answer or a copy of the branch that did not read (run-vendor's redesign_stands,
+# answer-road-redo S5)
+HIT_WAITS = "the branch's redesign question waits: "   # never `Redesign?`, holdcode's word for an owner's ask
+# build-review's HIT_UNJUDGED: how the line of `hit --vendor`'s exit 2 ends where a ref or a copy did not read
+HIT_UNJUDGED = "no redesign answer is judged"
 
 
 def parked_stands(wt):

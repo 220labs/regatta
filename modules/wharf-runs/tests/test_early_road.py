@@ -473,7 +473,7 @@ class EarlyRoadCases(SplitResumeCases):
         s = self.early(counts=(8,), verdict="SPLIT_AND_REDO")
         self.assertEqual((self.did("split", "redesign"), len(self.passes)), (["split"], 1), s["end_reason"] + self.said)
         self.assertEqual((s["outcome"], s["split"]["step"], self.fixes), ("clean", "S2", []))
-        self.assertTrue([t for t in self.trailers() if "armed=J" in t and "road=split" in t], self.trailers())
+        self.assertTrue([t for t in self.trailers() if "armed=J" in t and "road=split" in t and " work=" in t], self.trailers())
 
     def test_early_a_split_at_round_2_is_the_last_round_the_run_names(self):
         s = self.early(counts=(5, 4), verdict="SPLIT_AND_REDO")

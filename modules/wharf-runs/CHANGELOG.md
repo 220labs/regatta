@@ -62,6 +62,14 @@
   figure, named once with the reasons. It counts apart the decisions no draw made, the signals no judge ruled on and the damaged
   lines, and names what later steps still have to read. A read only, behind the scope fence; exit 3 where a log, the registry or
   a damaged early-redesign line does not read (`tests/test_arm_score.py`).
+- answer-road-redo S5 (2026-12-28): a vendor run acts on the owner's B, continue, to a branch's `Redesign?` question, so
+  the branch no longer needs a Claude run for it. `build-review answer --vendor` judges the answer on the newest copies of the
+  branch, publishes one `continue` bound to the hit, the item, the answer's commit, the branch's tip and the brief's work, and grants the cap only
+  once origin was read to hold it. Each round a vendor run records now says the brief that run was started on (`work=`), and a B
+  counts only while the branch's newest brief is the same. A question nobody wrote is written and relayed once, with no vendor turn. A and C stay
+  Claude's, and a split-road hit is read as before. A round ref, an origin or a copy that does not read is never "no
+  question": `hit --vendor` and `stands --vendor` exit 2, run-vendor's pre-flight waits, and dispatch draws and keeps no arm.
+  An answer that resumes its branch through `ask answer` still starts a Claude run, as before.
 - remedy-wall S5 (2026-12-28): a remedy's private candidate is proved, checked, committed and judged with no live ref moved.
   `merge_run`'s proof, its check and its judge are now `merge_proof`, `merge_check` and `judge_merge`, asked of a tree they are
   given; the worktree's road keeps its answers. `remedy.check_copy` runs the installed `check` in a walled copy of the candidate,

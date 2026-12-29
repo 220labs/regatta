@@ -835,6 +835,7 @@ class Admission(unittest.TestCase):
         self.assertEqual(claims(t + 60, 0, "a Cap park item stands"), (False, 0), "once an hour")
         self.assertEqual(claims(t + 50 + q.SKIP, 2), (False, 1), "one that could not judge")
         self.assertEqual(claims(t + 50 + 2 * q.SKIP, 0, "a Cap park item stands"), (True, 1))
+        self.assertEqual(claims(t + 50 + 3 * q.SKIP, 3, "a Redesign? question on x is not written yet"), (True, 1), "one nobody wrote")
         rows = []
         with patch.object(q, "home", return_value="u"), patch.object(q, "answers_store") as store:
             store.return_value.rows.side_effect = lambda word, b: rows

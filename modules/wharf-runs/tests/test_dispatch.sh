@@ -3463,6 +3463,14 @@ check "$rc" "2" "  Claude fire on a landing review brief exits 2"
 check "$([ -e "$T/lrev-plant/handover.py.ran" ] && echo ran || echo never)" "never" "  the cwd's handover.py never runs"
 has "$T/lrev-claude.log" "FAILED: refused for good, docs/handoff/2026-12-18-lrev-claude.md is a vendor landing review round" "  prints FAILED: refused for good"
 check "$(wc -c < "$T/claude.calls" | tr -d ' ')" "0" "  and never starts Claude"
+# its round ref holds no commit: whether a Redesign? question stands does not read, so the refusal is for now (answer-road-redo S5)
+LRREF="$T/repo/.git/refs/build-review/$LRCB"; mkdir -p "$(dirname "$LRREF")"
+git -C "$T/repo" mktree </dev/null > "$LRREF"; rc=0
+DISPATCH_LOG="$T/lrev-unread.log" DISPATCH_LABEL=org.example.claude.dispatch.repo.lrevclaude.209901010410 \
+  "$B/dispatch" "$LRCB" --repo "$T/repo" --headless >/dev/null 2>&1 || rc=$?
+check "$rc $(wc -c < "$T/claude.calls" | tr -d ' ')" "1 0" "  an unread round ref: exit 1, Claude never started"
+has "$T/lrev-unread.log" "could not tell whether a question for a Claude run stands on the vendor landing review round" "  refused for now, never for good"
+rm -f "$LRREF"
 
 echo "landing-review-edges: a Claude fire on a brief that is not valid UTF-8 is refused, and the refusal names that cause"
 LRLB=claude/laptop/2026-10-02-lrev-latin
@@ -3637,6 +3645,14 @@ check "$?" 0 "  answered A: dispatch succeeds"
 # any branch with no question (test_build_review.sh holds stands --vendor's verdicts)
 hasnt "$T/cap-arm.out" "no arm: a Cap park item stands" "  answered A: no question drops the arm, its fix round may run on a vendor"
 CAPPL=$(ls "$HOME"/.local/state/wharf-runs/jobs/*cap-arm.*.plist | head -1); rm -f "$CAPPL"
+# a round ref that holds no commit: whether a question stands does not read, which is never "no question" (S5)
+CAPREF="$T/repo/.git/refs/build-review/$CAPBR"; mkdir -p "$(dirname "$CAPREF")"
+git -C "$T/repo" mktree </dev/null > "$CAPREF"
+env -u DISPATCH_LABEL DISPATCH_COIN=3 "DISPATCH_ARM=gpt-big:3:$FUT:0" DISPATCH_ARM_STEP=kept:s-cap \
+  "$B/dispatch" "$CAPBR" --repo "$T/repo" --on here --at "@$EP" > "$T/cap-arm.out" 2>&1
+check "$?" 0 "  the branch's round ref does not read: dispatch succeeds"
+has "$T/cap-arm.out" "no arm: whether a question for the owner stands on the branch does not read" "  and keeps no arm on an unread answer"
+CAPPL=$(ls "$HOME"/.local/state/wharf-runs/jobs/*cap-arm.*.plist | head -1); rm -f "$CAPPL" "$CAPREF"
 rm -f "$(cfg_own wharf-runs/builder-rotation)"
 echo "next: a finished step starts the next one itself"
 fi

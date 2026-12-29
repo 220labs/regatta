@@ -12,7 +12,8 @@ claim), dispatch hands it to the run as DISPATCH_SHAPE, and the lander's fix rou
 record (autofinish-run's round_cmd), so a share changed meanwhile never re-draws a branch. The population is the
 hash-assigned builds alone: a brief that chose `Review: finish only` runs free on its own word, and a completed diff on
 a gated path (review-gate's classes 1 and 2: the lane's `judge`) runs the loop whatever its hash, as does a landing
-review round (`Review: landing`) or a resumed split (`split`), which build nothing; each is reported apart (the record's `population`). Principal tiers never reach a vendor build (run-vendor refuses them).
+review round (`Review: landing`) or a resumed split (`split`), which build nothing, and a build whose diverged loop the owner
+answered B, continue (`answered`); each is reported apart (the record's `population`). Principal tiers never reach a vendor build (run-vendor refuses them).
 
     buildend.py share            # stdout: the share as the starters read it; exit 2 (and 0 on stdout) for a value
                                  # that does not read (the limit's trial read)

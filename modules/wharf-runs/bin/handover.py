@@ -837,6 +837,33 @@ def unfenced(text):
     return (line for line, code in fenced(text) if not code)
 
 
+# a D-item's own line, in keel's bold forms (`- **D4 — …`, `1. **D4 — …`, `**D4 — …`) or as a heading: a task that cites
+# a decision (`- **D9-A** keep it`) is none
+WORK_ITEM = re.compile(r"\s*(?:(?:(?:[-*]|\d+\.)\s+)?\*\*|#{3,6}\s+\**)D\d+\**\s*[—–:.-]\**(?:\s|$)")
+
+# the hand-back dispatch-queue writes: a section a person heads `## Continue from here` is work
+HANDED_BACK = re.compile(r"^## Continue from here \(requeued ")
+
+
+def work_of(text):
+    """A digest of what a brief's TEXT asks for, less what tools append to it (a cut run's hand-back, D-items and their
+    answers with the heading `build-review redesign` writes over one, feedback), so an answered or restored brief is the
+    same work, and a next step's is not, nor one a section was added to since, a fix round's among them: whatever stands
+    under any other heading counts, wherever it stands, and its fenced code. Plain text under a D-item reads as the
+    item's. "" for no text."""
+    asks, own = [], True
+    for line, code in fenced(text):
+        if not code:
+            if line.startswith("### Redesign? — ") or any(
+                    h.match(line) for h in (WORK_ITEM, HANDED_BACK, D_SECTION, FEEDBACK_SECTION)):
+                own = False
+            elif re.match(r"#{1,6} ", line):
+                own = True
+        if own:
+            asks += line.split()
+    return hashlib.sha256(" ".join(asks).encode("utf-8", "replace")).hexdigest()[:16] if asks else ""
+
+
 def names_fix_round(text):
     """True when a `## Fix round …` heading stands anywhere in TEXT, whatever follows it; a fenced one is a quote."""
     return any(FIX_ROUND_HEAD.match(line) for line in unfenced(text))

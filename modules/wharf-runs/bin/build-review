@@ -8,7 +8,7 @@
     build-review cap-action <worktree> --phase finish [--check green|red]
     build-review continue <worktree> [--answer DOC Dn] [--phase build|finish]
     build-review redesign <worktree> [--doc DOC] [--phase build|finish]
-    build-review answer <worktree> [DOC Dn]
+    build-review answer <worktree> [DOC Dn | --vendor]
     build-review split <worktree> [--phase build|finish]
     build-review design-pass <worktree> [--reply FILE]
     build-review rebuild <worktree> (--prepare | --finish [--verdicts FILE --items N | --found 0])
@@ -506,7 +506,8 @@ moves no branch or remote-tracking ref (origin's tip is read through a ref of it
 syncs with origin's as `hit`'s read does, so ask calls it on a real resume only, never on its dry run. `--vendor`
 (dispatch's arm question) reads a Cap park item answered A or C, as `parked --vendor` accepts it, as none: the fix round
 A asks for may run on a vendor (run-vendor's pre-flight builds it) and C ends there held, so the draw is kept. It judges
-the newest copies by commit ancestry, as `parked --vendor` does; a copy that does not read clears nothing (2).
+the newest copies by commit ancestry, as `parked --vendor` does; a copy that does not read clears nothing (2). A
+Redesign? hit it reads as `hit --vendor` does: the two a vendor run acts on stand not.
 
 On a gated path (framework-overhead S5, D4-C), the same key at `fix-and-land` instead prints `fix-and-review`
 (exit 0). The landing fixes only the printed items, commits and checks green, then calls `cap-action --phase finish
@@ -526,7 +527,8 @@ in three sessions before a cap). So each `round` also writes a commit on the bra
 `refs/build-review/<branch>`: an empty tree, its parent the ref's last round, the subject `Review round N — found F,
 fixed X, left L, check C` and a `Build-review: round N found=F … added=A source=S session=ID tip=T [armed=A,B] own=O` trailer
 (S the round's `--phase`). A vendor run's round says in `built=<doc>:S<n>,…` the steps its launcher was started on, `-`
-for none (`--built`; `steps=` is the newest brief's).
+for none (`--built`; `steps=` is the newest brief's), and in `work=` the digest of that brief (`--work`), a landing
+review's round too: an owner's B is a vendor run's only while the newest brief has the same (answer-road-redo S5).
 The work branch is never touched: its tip, index, working tree and history are what the builder made, so an amend, a
 `reset HEAD~`, a rebase, /finish's curation, a seed and every reader of a branch's tip see no round (the landing
 review's altitude finding, which replaced the first build's empty commits on the branch: each new reader of HEAD
@@ -692,7 +694,17 @@ S7, D9-A; `continue --answer` is held to it too); so is a letter whose option no
 (A split, B continue, C land). Exit 3 when no hit stands, 4 when it stands with no item
 written (a run that died before `redesign`: write it, as on a round's exit 5), 2 while it stands unanswered or the
 answer picks no option. `hit` prints the open hit (exit 0), or exits 3 for none: run-vendor's pre-flight leaves a
-branch with a standing question to a Claude run (falls back, exit 3), as only dispatch's build prompt reads answers.
+branch with a standing question to a Claude run (falls back, exit 3), as only dispatch's build prompt reads answers, but
+for the two a vendor run acts on (answer-road-redo S5). `hit --vendor` names them on its second line, for a hit whose
+round ref says `road=ask` alone: `vendor: continue <doc> <D<n>>`, the owner's validated B on the newest copies of the
+branch by commit ancestry, their newest brief the one the hit's run was started on (`work=`), and `vendor: unwritten`, a question no copy holds an item of, or this host's alone holds one unanswered that never reached origin, in a doc `redesign` can write,
+which the run writes and relays once, as on a round's exit 5. A and C stay a Claude run's. There an origin, or a copy of the branch, that does not read
+is exit 2, a hit or none, never "no question"; so is a B this worktree is behind of. `answer --vendor` takes that B: it
+judges it again, then writes `Build-review: continue session= hit= doc= item= pick=B answer= tip= brief=` over the round-ref tip
+it judged, by its sha, and moves this host's ref only once origin was read to hold it (exit 2 where it was not, nothing
+taken; 3 when no question stands, so a second call takes nothing). Until a round follows it, and while the newest brief
+asks for the same work (`brief=`, what tools append to a brief left out), `hit --vendor` prints
+`vendor: taken <doc> <D<n>>` beside its exit 3, so a run cut before its first round leaves the next one the answer.
 `split-standing` prints, as JSON, the interrupted split a vendor run takes up itself (split_to_resume), or null;
 with --stuck HIT it marks that hit as one for a Claude run instead (split_stuck), or exits 3 where it is not the open one.
 `continue` (the answer "continue" to a `Redesign?` item) is refused unless the worktree's record ended `diverging`, and
@@ -8855,12 +8867,12 @@ def diverged_records(wt, branch, hit=None):
     return out
 
 
-def answer_road(wt, branch, session, kind, hit, ts, recs, note=""):
+def answer_road(wt, branch, session, kind, hit, ts, recs, note="", wrote=False):
     """`continue` or `land` on the round ref for the open hit `hit`, and each diverged record in recs stamped. Exit 0
-    written, 2 refused with nothing recorded (the ref is the stop's only store: D8-D)."""
+    written, 2 refused with nothing recorded (the ref is the stop's only store: D8-D). WROTE: the caller just wrote it."""
     done = answered_at(ts, hit)
     if done:
-        print("build-review: the hit at %s was answered already at %s: no second commit" % (hit[:9], done[:9]),
+        wrote or print("build-review: the hit at %s was answered already at %s: no second commit" % (hit[:9], done[:9]),
               file=sys.stderr)
         sha = done
     else:
@@ -8979,6 +8991,212 @@ def answer(wt, branch, session, doc=None, item=None, want=None):
               "never a hand-over of this branch" % (rel, it["id"], rel, redo_seed(wt, topic, branch)))
         return 0
     return answer_road(wt, branch, session, kind, hit, ts, recs, " (%s %s)" % (rel, it["id"]))
+
+
+# how the line of `hit --vendor`'s exit 2 ends where a ref or a copy did not read, which run-vendor
+# reads (vendorlib's HIT_UNJUDGED) as a wait (holdcode takes `Redesign?` in a line for an owner's ask: none of these says it); every other exit 2 (no git checkout) is a judge that could not judge
+HIT_UNJUDGED = "no redesign answer is judged"
+
+
+def vendor_hit(wt, branch):
+    """open_hit for a vendor's read (answer-road-redo S5): an origin whose round ref did not read is a WHY here, never
+    this host's count, which may lack the hit, its road or its answer."""
+    hit, ts, why = open_hit(wt, branch)
+    if not why and _SYNCED.get((str(wt), branch)) == "failed":
+        why = "origin's round ref did not read: this host's count may be older"
+    return hit, ts, why
+
+
+def redesign_copy(repo, branch, hit, tip):
+    """(word, doc, D<n>, answer) of HIT's Redesign? item as the commit TIP holds it: `continue` for the owner's validated
+    B, `unwritten` where no doc holds an item, "" for every other item (open, unjudged, A, C, not the owner's, two of
+    one hit, a doc keel cannot read), a Claude run's as on main. None where git did not answer."""
+    title = hit_title(branch, hit) + ":"
+    docs = head_docs(repo, title, tip)
+    if docs is None:
+        return None
+    found = []
+    for rel in docs:
+        try:
+            text = git(repo, "show", "%s:%s" % (tip, rel))
+        except UnicodeDecodeError:   # a doc keel cannot read either: it may hold the item, so no word on it
+            found.append((rel, {}))
+            continue
+        if text is None:
+            return None
+        try:
+            found += [(rel, i) for i in keel().parse(text)[1] if (i.get("title") or "").startswith(title)]
+        except Exception:  # noqa: BLE001  # cq: broad-except a doc keel cannot read may hold the item: no word on it
+            found.append((rel, {}))
+    if not found:
+        return "unwritten", "", "", ""
+    rel, it = found[0]
+    word = ""
+    try:
+        if len(found) == 1 and pick_kind(it)[0] == "continue" and not answer_source(repo, rel, branch, hit, it, ref=tip):
+            word = "continue"
+    except Exception:  # noqa: BLE001  # cq: broad-except an answer that does not read authorizes nothing
+        word = ""
+    return word, rel, it.get("id") or "", fold(it.get("answer"))
+
+
+def vendor_redesign(repo, branch, hit, ts, refs, unread, head=None):
+    """redesign_copy's words for the open HIT as the newest copies of BRANCH (REFS, by commit ancestry) agree on them;
+    word "" where they differ, for a hit whose road the round ref does not say is the owner's (`ask`), and for a B on
+    other work than a copy's newest brief asks for (hit_on_brief). UNREAD
+    receives what did not read. HEAD: the caller's worktree must hold the same words, or it is behind them."""
+    none = ("", "", "", "")
+    t = armed_round(ts)
+    if hit_road(t, ts) != "ask":
+        return none
+    tips = [ref_tip(repo, r) for r in refs]
+    if None in tips:
+        unread.append("a copy of %s does not read" % branch)
+        return none
+    newest = [c[0] for c in newest_copies(repo, [(x,) for x in dict.fromkeys(tips) if x])]
+    said = {x: redesign_copy(repo, branch, hit, x) for x in dict.fromkeys(newest + ([head] if head else []))}
+    if None in said.values():
+        unread.append("the docs of a copy of %s do not read" % branch)
+        return none
+    words = {said[x] for x in newest}
+    if len(words) != 1:
+        return none
+    got = words.pop()
+    if head and said[head] != got:
+        unread.append("the open hit's item reads otherwise on a newer copy of the branch than this worktree")
+        return none
+    # an open item only this host's copy holds: the run that wrote it died, or was refused, before its push, so nobody was
+    # asked. `redesign` names that item again, and the run pushes and relays it
+    there = [x for r, x in zip(refs, tips) if x and r != "HEAD" and not r.startswith("refs/heads/")]
+    if got[1] and not got[0] and not got[3] and there:
+        copies = [redesign_copy(repo, branch, hit, x) for x in dict.fromkeys(there)]
+        if None in copies:
+            unread.append("the docs of origin's copy of %s do not read" % branch)
+            return none
+        if all(c[0] == "unwritten" for c in copies):
+            got = copies[0]
+    if got[0] == "continue" and not all(hit_on_brief(repo, branch, ts, x) for x in said):
+        return none
+    # an attended loop's hit is its user's to answer (users_hit): no vendor run writes it as a question
+    return none if got[0] == "unwritten" and t.get("source") == ATTENDED else got
+
+
+def vendor_judged(wt, branch, hit, ts, unread):
+    """vendor_redesign for the worktree WT over every copy of its branch."""
+    with branch_copies(wt, branch, unread) as refs:
+        return vendor_redesign(wt, branch, hit, ts, ["HEAD", *refs], unread, head=git(wt, "rev-parse", "HEAD"))
+
+
+def brief_at(repo, branch, tip):
+    """The text of BRANCH's newest brief as the commit TIP holds it, no worktree needed; "" for none or an unread one."""
+    topic = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", branch.rsplit("/", 1)[-1])
+    names = git(repo, "ls-tree", "--full-tree", "--name-only", tip, "docs/handoff/") if topic else None
+    mine = [n for n in (names or "").splitlines() if re.match(r"docs/handoff/\d{4}-\d{2}-\d{2}-%s\.md$" % re.escape(topic), n)]
+    return git(repo, "show", "%s:%s" % (tip, max(mine))) or "" if mine else ""
+
+
+def hit_on_brief(repo, branch, ts, tip):
+    """Whether the open hit's round was on the very work BRANCH's newest brief at the commit TIP asks for: a build may commit
+    the next step's brief before its loop ends, and the owner's B is the reviewed work's, never that one's. The round says
+    it itself: `work=`, the digest (handover.work_of) of the brief its launcher was started on. A round without it (a
+    Claude build's, or an older run's) and a brief that does not read are no yes: a Claude run takes the branch, as on main."""
+    work = (armed_round(ts) or {}).get("work")
+    try:
+        return bool(work) and work == work_of(brief_at(repo, branch, tip))
+    except Exception:  # noqa: BLE001  # cq: broad-except whatever does not read is no yes: a Claude run's
+        return False
+
+
+def work_of(text):
+    """handover.work_of, this tool's own folder put on sys.path first."""
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))  # cq: path-load peer module beside build-review
+    import handover  # noqa: PLC0415
+    return handover.work_of(text)
+
+
+def brief_work(wt, branch):
+    """work_of the branch's newest brief as HEAD holds it (a cut turn may leave the next step's uncommitted), else as
+    brief_text finds it, one a preparation took off; "" where none reads (a taken B is then no start's)."""
+    try:
+        return work_of(brief_at(wt, branch, "HEAD") or brief_text(wt, branch)[1])
+    except Exception:  # noqa: BLE001  # cq: broad-except landingready's Refused is a fresh class per load
+        return ""
+
+
+def taken_answer(wt, branch, ts):
+    """The `continue` a vendor run took for the owner's B (vendor_continue) that no round has followed, else None: a run
+    cut before its first round leaves the next start an answered question with no hit to read it from. Only while the
+    newest brief asks for the work the B was taken on (brief_work): a later step's build is not that answer's."""
+    last = next((t for t in reversed(ts or []) if t["kind"] == "round" or t["kind"] in RESTARTS), {})
+    if last.get("kind") != "continue" or last.get("pick") != "B" or not last.get("hit"):
+        return None
+    return last if last.get("brief") and last["brief"] == brief_work(wt, branch) else None
+
+
+def question_doc_reads(wt, branch):
+    """Whether `redesign` can write its item in this worktree and the run then relay it: its doc is found and reads through
+    keel, and nothing is uncommitted (run-vendor's push refuses a dirty tree, after the item is written and before it is
+    relayed). Where it cannot, only a Claude run can mend that, so an unwritten question is no vendor's."""
+    try:
+        if git(wt, "-c", "core.fsmonitor=false", "status", "--porcelain") != "":
+            return False
+        p = doc_of(wt, branch)
+        if p is None:
+            return False
+        if not p.is_file():   # a curated brief `redesign` brings back
+            back, text = prepared_brief(wt, branch)
+            keel().parse(text if back == p else None)
+            return True
+        rel, items, _ = doc_items(wt, p)
+        return items is not None and not rel.startswith("..")
+    except Exception:  # noqa: BLE001  # cq: broad-except whatever does not read here is what `redesign` would refuse
+        return False
+
+
+def vendor_continue(wt, branch, session):
+    """`answer --vendor` (answer-road-redo S5): the owner's validated B taken once, judged again here. The `continue`
+    names the full hit, the doc, the item, the answer's commit, the branch tip it was judged at and the brief's work (brief_work); it goes to origin
+    over the round-ref tip judged, by its sha, and this host's ref moves only once origin was read to hold it, so no
+    cap is granted on one host's word. Exit 0 taken, 3 no question stands, 2 anything else, nothing recorded here."""
+    def refuse(why):
+        print("build-review: the owner's answer is not taken: %s" % why, file=sys.stderr)
+        return 2
+    hit, ts, why = vendor_hit(wt, branch)
+    if why:
+        return refuse(why)
+    if not hit:
+        return 3
+    ref, unread = round_ref(branch), []
+    head, tip = git(wt, "rev-parse", "HEAD"), ref_tip(wt, ref)
+    word, rel, iid, said = vendor_judged(wt, branch, hit, ts, unread)
+    if unread:
+        return refuse("; ".join(unread))
+    if word != "continue":
+        return refuse("the open hit at %s has no validated B (continue) a vendor run may take" % hit[:9])
+    wrote = answer_writer(wt, rel, branch, hit, said)[0]
+    if not wrote or armed_round_sha(trailers(wt, tip)) != hit or git(wt, "rev-parse", "HEAD") != head:
+        return refuse("the branch or its round ref moved while the answer was judged")
+    sha, why = trailer_commit(
+        wt, tip, "Review loop: continue after the hit at %s (%s %s)" % (hit[:9], rel, iid),
+        "continue session=%s hit=%s doc=%s item=%s pick=B answer=%s tip=%s brief=%s" % (
+            session or "-", hit, quote(rel, safe="/._-"), iid, wrote, head, brief_work(wt, branch) or "-"))
+    if not sha:
+        return refuse(why)
+    has, err = _has_origin(wt)
+    if err:
+        return refuse("its remotes do not read: %s" % err)
+    if has and branch.startswith("claude/") and not kept_here(wt, branch):
+        held, why, _ = push_commit(wt, branch, sha, tip)
+        if not held or not ancestor(wt, sha, held):
+            return refuse("origin was not read to hold the continue (%s)" % why)
+        read_origin(wt, branch)
+    else:
+        git(wt, "update-ref", "-m", "build-review: continue", ref, sha, tip)
+    ts = local_trailers(wt, branch)
+    if not answered_at(ts, hit):
+        return refuse("this host's round ref does not hold the continue yet")
+    return answer_road(wt, branch, session, "continue", hit, ts, diverged_records(wt, branch, hit), wrote=True)
 
 
 def cont(wt, branch, session, proof=None):
@@ -10517,11 +10735,11 @@ def head_text(wt, rel, rev="HEAD"):
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
-def head_docs(wt: "str | Path", words: str) -> "list[str] | None":
-    """The Markdown files at HEAD that hold WORDS, or None where git did not answer."""
+def head_docs(wt: "str | Path", words: str, rev: str = "HEAD") -> "list[str] | None":
+    """The Markdown files at REV that hold WORDS, or None where git did not answer."""
     try:   # bytes: text mode rewrites names
         r = subprocess.run(["git", "-C", str(wt), "grep", "--no-color", "-l", "-z", "-F", "--full-name", "-e", words,
-                            "HEAD", "--", ":(top)*.md"], capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+                            rev, "--", ":(top)*.md"], capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if r.returncode > 1:   # 1 is git grep's "no match"
@@ -12350,7 +12568,8 @@ def approach_split(wt, st, why):
         return no
     with contextlib.redirect_stdout(sys.stderr):
         rc = main(["round", str(wt), "--verdicts", st["report"], "--fixed", "0", "--check", st["check"],
-                   "--built", ",".join(sorted(x.replace("#", ":") for x in approach_units(st["reservation"]["step"])))], ruled=why)
+                   "--built", ",".join(sorted(x.replace("#", ":") for x in approach_units(st["reservation"]["step"]))),
+                   "--work", st.get("work") or ""], ruled=why)
     return "" if rc == 6 else "its round was not recorded on the split road (exit %s)" % rc
 
 
@@ -12549,7 +12768,7 @@ def approach_locked(a, session, at, mode, notes, say):
     seat = {}
     st = {"branch": branch, "session": session, "wt": wt, "reviewed": reviewed, "base": base, "builder": builder, "ruled": None,
           "held": held, "report": str(keep["report"]), "brief": str(keep["brief"]), "reservation": None, "at": int(time.time()),
-          "action": "reserving", "pilot": pilot, "check": a.check}
+          "action": "reserving", "pilot": pilot, "check": a.check, "work": a.work}
 
     def ready():
         try:
@@ -13479,20 +13698,30 @@ def stands(repo, branch, vendor=False, stop=True):
     stands not, so the fix round it asks for may draw a vendor arm, as run-vendor's pre-flight lets it build
     (vendor-preflight-loop's landing review: the plain read undid an answered A's vendor road at dispatch), and a stop
     ends there held with no turn. Nor does a hit on the split road that run-vendor takes up by itself (vendor_split,
-    early-redesign S19; its Redesign? item, where one is written, is the pre-flight's to find); the Cap park item is judged beside it as ever."""
+    early-redesign S19; its Redesign? item, where one is written, is the pre-flight's to find), nor an owner's question
+    the newest copies answer B on their newest brief's own work, or that no copy holds an item of yet, which exit 3 names on stdout for the queue's spent-plan hold (branch_asks)
+    (vendor_redesign: answer-road-redo S5); the Cap park
+    item is judged beside it as ever. An origin or a copy that did not read leaves the hit unjudged there: exit 2."""
     if not git(repo, "rev-parse", "--git-dir") or not branch or branch == "HEAD" \
             or git(repo, "check-ref-format", "--branch", branch) is None:
         print("build-review: stands takes a checkout of the repo and a branch name", file=sys.stderr)
         return 2
     unread = []
-    hit, ts, why = open_hit(repo, branch)
-    if hit and not (vendor and vendor_split(repo, ts)):
-        print("a Redesign? question stands on %s (its armed round %s)" % (branch, hit[:9]))
-        return 0
+    hit, ts, why = (vendor_hit if vendor else open_hit)(repo, branch)
     if why:
         unread.append(why)
-    with branch_copies(repo, branch, unread) as refs:
-        return stands_park(repo, branch, refs + ["refs/heads/" + branch], unread, vendor, stop)
+    asks = hit and not (vendor and vendor_split(repo, ts))
+    if not asks or vendor:
+        with branch_copies(repo, branch, unread) as refs:
+            refs = refs + ["refs/heads/" + branch]
+            word = vendor_redesign(repo, branch, hit, ts, refs, unread)[0] if asks else ""
+            if not asks or word or unread:
+                rc = stands_park(repo, branch, refs, unread, vendor, stop)
+                if rc == 3 and word == "unwritten":
+                    print("a Redesign? question on %s is not written yet (its armed round %s)" % (branch, hit[:9]))
+                return rc
+    print("a Redesign? question stands on %s (its armed round %s)" % (branch, hit[:9]))
+    return 0
 
 
 @contextlib.contextmanager
@@ -13527,7 +13756,8 @@ def park_copies(repo, branch, refs, unread):
         tip = ref_tip(repo, ref)
         names = git(repo, "ls-tree", "--full-tree", "--name-only", tip, "docs/handoff/") if tip else tip
         if names is None:
-            unread.append("%s does not read" % ref)
+            # branch_copies' own ref names this process: the same fault must read the same at the next fire
+            unread.append("%s does not read" % ("origin's copy" if ref.startswith("refs/build-review-stands/") else ref))
             continue
         names = sorted(n for n in names.splitlines() if mine.match(n))
         if not names:
@@ -13756,25 +13986,40 @@ def hit_item(wt: "str | Path", branch: str, hit: str) -> "str | None":
         return None
 
 
-def hit_verb(wt, branch, item=False):
+def hit_verb(wt, branch, item=False, vendor=False):
     """`hit`: the open armed hit's identity (exit 0), none (exit 3), or a ref that does not read (exit 2): run-vendor's
     pre-flight, which leaves a branch with a Redesign? question to a Claude run (round 1's review). With ITEM, prints a
     second line: `road: split` where the hit is a split's to take up (split_resumes: a vendor run resumes it, no owner
     answer is owed), else `open for the owner: <doc> <D<n>>` or `answered by the owner: <doc> <D<n>>` when the hit's item
-    reads and the hit is not on the split road."""
-    hit, ts, why = open_hit(wt, branch)
+    reads and the hit is not on the split road. VENDOR (answer-road-redo S5): the second line is `vendor: continue <doc>
+    <D<n>>` for the owner's validated B, or `vendor: unwritten` for an owner's question no copy of the branch holds an
+    item of, each a vendor run's to act on, and beside exit 3 `vendor: taken <doc> <D<n>>` for a B whose loop has had no
+    round yet, under the brief it was taken on (taken_answer); and what does not read, origin's round ref and the branch's copies
+    included, is exit 2, a hit or none."""
+    hit, ts, why = (vendor_hit if vendor else open_hit)(wt, branch)
+    says, unread = ("", "", "", ""), []
+    if vendor and hit and not why and round_ref(branch):
+        says = vendor_judged(wt, branch, hit, ts, unread)
+        why = "; ".join(unread)
+        if says[0] == "unwritten" and not question_doc_reads(wt, branch):
+            says = ("", "", "", "")
     if why and round_ref(branch):
-        print("build-review: %s" % why, file=sys.stderr)
+        print("build-review: %s%s" % (why, ": " + HIT_UNJUDGED if vendor else ""), file=sys.stderr)
         return 2
     if hit:
         print(hit)
         if item and split_resumes(wt, branch, hit, ts):
             print("road: split")
+        elif says[0]:
+            print(" ".join(x for x in ("vendor:", *says[:3]) if x))
         elif item and not split_armed_round(ts):
             ask = hit_item(wt, branch, hit)
             if ask:
                 print(ask)
         return 0
+    taken = taken_answer(wt, branch, ts) if vendor else None
+    if taken:
+        print("vendor: taken %s %s" % (unquote(str(taken.get("doc") or "")), taken.get("item")))
     return 3   # never 1, which an uncaught error also exits with (AGENTS.md: a probe's refuse exit)
 
 
@@ -13801,6 +14046,7 @@ def main(argv, ruled=""):
     r.add_argument("--note", default="")
     # the steps the run was started on, <doc>:<step>,… or -: `steps=` reads the newest brief, the next step's perhaps (S19)
     r.add_argument("--built", type=lambda s: "".join(s.split()), default="", help="run-vendor's: the steps its own brief names")
+    r.add_argument("--work", type=lambda s: "".join(s.split()), default="", help="run-vendor's: its own brief's digest")
     r.add_argument("--turns", default=None, help="JSON list of per-turn vendor review receipts (review-quality S1)")
     r.add_argument("--third-reader", default=None, help="optional build round 1 third-reader receipt JSON")
     r.add_argument("--phase", choices=LOOP_PHASES, default="build", action=Once)
@@ -13812,6 +14058,7 @@ def main(argv, ruled=""):
     da.add_argument("--proposal", default=None, help="the fixer's final answer, where it may hold a PROPOSE_REDESIGN block")
     da.add_argument("--reply", default=None, help="the whole answer of the reader a `judge` action asked for")
     da.add_argument("--brief", default=None, help="the brief the run was started on, where the branch may hold another")
+    da.add_argument("--work", default="", help="run-vendor's: that brief's digest, for the round a split records")
     da.add_argument("--session", default=None)
     da.add_argument("--json", action="store_true", help="the answer is JSON either way")
     su = sub.add_parser("suspect")
@@ -13901,6 +14148,7 @@ def main(argv, ruled=""):
     an.add_argument("worktree")
     an.add_argument("doc", nargs="?", default=None)
     an.add_argument("item", nargs="?", default=None)
+    an.add_argument("--vendor", action="store_true", help="a vendor run's take: a validated B alone, its continue proved on origin; anything else exits 2, recording nothing")
     sp = sub.add_parser("split")
     sp.add_argument("worktree")
     sp.add_argument("--phase", choices=PHASES, default="build", action=Once)
@@ -13930,13 +14178,14 @@ def main(argv, ruled=""):
     ht = sub.add_parser("hit")
     ht.add_argument("worktree")
     ht.add_argument("--item", action="store_true", help="also print `road: split` for a split's hit, else `open for the owner: <doc> <D<n>>` or `answered by the owner: <doc> <D<n>>` when the hit's item reads")
+    ht.add_argument("--vendor", action="store_true", help="a vendor run's read: `vendor: continue <doc> <D<n>>` or `vendor: unwritten` for what it acts on; an unread origin or copy exits 2")
     ss = sub.add_parser("split-standing")
     ss.add_argument("worktree")
     ss.add_argument("--stuck", metavar="HIT", help="run-vendor's: leave the split of HIT, the open hit, to a Claude run")
     sd = sub.add_parser("stands")
     sd.add_argument("repo")
     sd.add_argument("branch")
-    sd.add_argument("--vendor", action="store_true", help="a Cap park item answered A or C (parked --vendor's accept) stands not, nor a build's hit on the split road")
+    sd.add_argument("--vendor", action="store_true", help="a Cap park item answered A or C (parked --vendor's accept) stands not, nor a build's hit on the split road, nor an owner's hit answered B or with no item yet")
     an.add_argument("--phase", choices=PHASES, default="build", action=Once)
     lm = sub.add_parser("limit")
     lm.add_argument("key")
@@ -14469,7 +14718,7 @@ def main(argv, ruled=""):
             return 1
         return 0
     if a.verb == "hit":
-        return hit_verb(a.worktree, branch, item=a.item)
+        return hit_verb(a.worktree, branch, item=a.item, vendor=a.vendor)
     if a.verb == "split-standing":
         return split_standing_verb(a.worktree, branch, a.stuck)
     if a.verb == "carried":
@@ -14678,7 +14927,10 @@ def main(argv, ruled=""):
                 return redesign(a.worktree, d if d and d.get("branch") == branch else None, branch, a.doc)
             if a.verb == "split":
                 return split(a.worktree, branch, phase)
-            return answer(a.worktree, branch, session, a.doc, a.item)
+            if a.vendor and (a.doc or a.item):
+                print("build-review: answer --vendor judges the open hit's own item: name no doc or item", file=sys.stderr)
+                return 2
+            return vendor_continue(a.worktree, branch, session) if a.vendor else answer(a.worktree, branch, session, a.doc, a.item)
         except (ValueError, OSError, subprocess.TimeoutExpired) as ex:
             print("build-review: %s refused: the preparation does not read (%s)" % (a.verb, ex), file=sys.stderr)
             return 2
@@ -15046,6 +15298,8 @@ def main(argv, ruled=""):
             commit = (commit[0], commit[1] + " own=%d" % own)
         if a.built and (d or {}).get("review") != LANDING:
             commit = (commit[0], commit[1] + " built=" + a.built)
+        if a.work:
+            commit = (commit[0], commit[1] + " work=" + a.work)
         sha, why = append(a.worktree, branch, *commit)
         if sha is None:
             print("build-review: the round's commit was not written on the round ref (%s): the round is not recorded; "

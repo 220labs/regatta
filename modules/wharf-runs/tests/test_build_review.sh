@@ -5784,6 +5784,174 @@ j.put(j.at(judged, RESTORE, base=j.seed), j.seed)
 j.expect(3, 0, "  judged and taken, its restore with the grant reads A", says=FIX)
 j.put(j.at(plain, RESTORE, base=j.seed), j.seed)
 j.expect(0, 2, "  and its restore without the grant does not", item="open for the owner: %s D1" % j.rel)
+# answer-road-redo S5: what a vendor run acts on where a Redesign? hit stands, by the same rule: `hit --vendor` and
+# `answer --vendor` in the worktree, `stands --vendor` from the refs
+PLAN, FILES = "docs/plan.md", "Steps: S2 of docs/plan.md\n"
+
+
+class Hits(Copies):
+    """A branch whose round ref holds an armed hit on ROAD; text() is its plan with the hit's item."""
+    def __init__(self, name, road=" road=ask"):
+        super().__init__(name)
+        self.brief, self.rel, self.ref = self.rel, PLAN, br.round_ref(self.branch)
+        self.at("# plan\n", "the brief")
+        self.armed(road)
+
+    def armed(self, road):
+        self.hit = br.append(self.wt, self.branch, "Review round 3", "round 3 found=7 fixed=7 left=0 check=green added=0 "
+                             "source=build session=x tip=- work=%s armed=A%s" % (br.work_of(FILES), road))[0]
+
+    def text(self, answer, n=2):
+        return ("# plan\n\n- **D%d — %s: the build's review loop is not converging** (rule A)\n  - A — split and redo: this branch stops\n"
+                "  - B — continue one more cap: counted afresh\n  - C — land as is: handed over\n\n  Reversible: no\n\n"
+                "  ➤ Answer: %s\n" % (n, br.hit_title(self.branch, self.hit), answer))
+
+    def at(self, body, message="Owner answers", base=None):
+        path = os.path.join(self.wt, self.brief)
+        if not os.path.exists(path):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write(FILES)
+        return super().at(body, message, base)
+
+    def run(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        br._SYNCED.clear()   # each verb is a process of its own
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = br.main(list(argv))
+        return rc, out.getvalue(), err.getvalue()
+
+    def expect(self, hit, line, stands, what):
+        global bad
+        rc, out, err = self.run("hit", "--item", "--vendor", self.wt)
+        said, st = (out.splitlines()[1:] or [""])[0], self.run("stands", "--vendor", self.wt, self.branch)
+        ok = (rc, said, st[0]) == (hit, line, stands) and (rc == 2) == bool(err) and not self.git("for-each-ref", "refs/build-review-stands")
+        print("  %s   %s" % ("ok  " if ok else "FAIL", what) + ("" if ok else ": %s" % [rc, out, err, st]))
+        bad += not ok
+
+    def take(self, rc, what, says=""):
+        """`answer --vendor`: only a taken one (0) moves the round ref, on origin and here alike."""
+        global bad
+        here, there = self.git("rev-parse", self.ref), self.git("ls-remote", "origin", self.ref).split("\t")[0]
+        got = self.run("answer", "--vendor", self.wt)
+        now = self.git("rev-parse", self.ref), self.git("ls-remote", "origin", self.ref).split("\t")[0]
+        ok = got[0] == rc and says in got[1] + got[2] and (now[0] == now[1] != here if rc == 0 else now[0] == here)
+        print("  %s   %s" % ("ok  " if ok else "FAIL", what) + ("" if ok else ": %s %s" % (got, [here, there, now])))
+        bad += not ok
+
+
+GO, NOT = "vendor: continue docs/plan.md D2", "no validated B"
+h = Hits("hits")
+none = h.at("# plan\n", "no item yet")
+ask = h.at(h.text(""), "asked")
+b, a, land = h.at(h.text("B")), h.at(h.text("A"), base=ask), h.at(h.text("C"), base=ask)
+agents = h.at(h.text("B"), "Builder answers" + AGENT, base=ask)
+edited = h.at(h.text("B").replace("continue one more cap", "land as is"), base=ask)
+cond = h.at(h.text("B - once the notes are out"), base=ask)
+twice = h.at(h.text("B") + h.text("A", 3).split("\n", 2)[2], base=ask)
+other = h.at(h.text("B").replace(h.hit[:9], "123456789"), base=none)
+open_line, done = "open for the owner: docs/plan.md D2", "answered by the owner: docs/plan.md D2"
+h.put(none, none); h.expect(0, "vendor: unwritten", 3, "an owner's hit nobody wrote an item of: a vendor run writes it")
+out = h.run("stands", "--vendor", h.wt, h.branch)[1]
+print("  %s   its exit 3 names it, for the queue" % ("ok  " if "is not written yet" in out else "FAIL %s" % out)); bad += "is not written yet" not in out
+h.take(2, "  which is no answer to take", NOT)
+h.put(ask, none); h.expect(0, "vendor: unwritten", 3, "an open item origin never held was asked of nobody: the run relays it"); h.take(2, "  and nothing is taken", NOT)
+h.put(ask, ask); h.expect(0, open_line, 0, "an open item origin holds is the owner's"); h.take(2, "  and nothing is taken", NOT)
+h.put(b, ask); h.expect(0, GO, 3, "the owner's B: a vendor run goes on")
+for tip, line, what in ((a, done, "A is a Claude run's"), (land, done, "so is C, until S6"), (agents, "", "a builder's own B is no answer"),
+                        (edited, "", "nor a B whose option was rewritten"), (cond, open_line, "nor a condition nobody judged"),
+                        (twice, done, "nor one of two items of the hit")):
+    h.put(tip, tip); h.expect(0, line, 0, "  " + what); h.take(2, "    and is not taken", NOT)
+h.put(other, other); h.expect(0, "vendor: unwritten", 3, "  another hit's B answers nothing here")
+h.put(ask, b); h.expect(2, "", 3, "a B on origin alone waits for this worktree's fast-forward"); h.take(2, "  not taken from here")
+h.put(b, h.at(h.text("C"), base=b)); h.expect(2, "", 0, "a B here that origin's newer copy takes back is no B"); h.take(2, "  nor taken")
+h.put(b, a); h.expect(0, done, 0, "diverged copies that answer apart settle nothing")
+h.put(b, agents); h.expect(0, done, 0, "  nor where one of them is a builder's")
+h.put(b, b); h.git("update-ref", "refs/remotes/origin/" + h.branch, h.git("rev-parse", b + "^{tree}"))
+h.expect(2, "", 2, "a copy that does not read clears nothing"); h.take(2, "  and takes nothing", "does not read")
+h.git("update-ref", "-d", "refs/remotes/origin/" + h.branch); h.git("remote", "set-url", "origin", h.wt + ".gone")
+h.expect(2, "", 2, "nor does an origin out of reach")
+h.git("remote", "set-url", "origin", h.wt + ".git")
+hook = os.path.join(h.wt + ".git", "hooks", "pre-receive")
+with open(hook, "w") as f:
+    f.write("#!/bin/sh\nexit 1\n")
+os.chmod(hook, 0o755)
+h.take(2, "a continue origin refuses is taken nowhere", "not read to hold")
+os.unlink(hook)
+real = br.trailer_commit
+
+
+def raced(*a):   # another host's round lands on origin between the judgement and the push
+    br.trailer_commit = real
+    late = real(h.wt, h.git("rev-parse", h.ref), "Review round 4", "round 4 found=1 fixed=1 left=0 session=y")[0]
+    h.git("push", "-q", "origin", late + ":" + h.ref)
+    return real(*a)
+
+
+br.trailer_commit = raced
+h.take(2, "nor one over a round ref that moved", "not read to hold")
+h.git("push", "-q", "-f", "origin", h.git("rev-parse", h.ref) + ":" + h.ref)
+os.environ["CLAUDE_CODE_SESSION_ID"] = "vend"
+rc, _, err = h.run("answer", h.wt, PLAN, "D5", "--vendor")
+print("  %s   it takes no doc or item from its caller" % ("ok  " if rc == 2 and "name no doc" in err else "FAIL %s" % err)); bad += rc != 2
+h.take(0, "the B is taken: origin holds the continue before this host's ref moves", "continue recorded")
+last = br.trailers(h.wt, h.git("rev-parse", h.ref))[-1]
+want = dict(kind="continue", session="vend", hit=h.hit, doc=PLAN, item="D2", pick="B", answer=b, tip=b)
+print("  %s   bound to the full hit, the doc, the item, the answer's commit and the tip judged" % ("ok  " if {k: last.get(k) for k in want} == want else "FAIL %s" % last))
+bad += {k: last.get(k) for k in want} != want
+h.take(3, "  and once: no question stands after it")
+h.expect(3, "", 3, "  nor does the hit")
+says = lambda: h.run("hit", "--vendor", h.wt)[1].strip()
+TAKEN, own = "vendor: taken docs/plan.md D2", os.path.join(h.wt, h.brief)
+for what, name, text, want in (   # the answer is the work's it was given on, whatever tools append to that work's brief
+        ("a hand-back and an answered item in the brief", own, FILES + "\n- **D4 — x?** (y)\n  ➤ Answer: A\n\n## Continue from here (requeued from h, 1 May)\n\nCut.\n", TAKEN),
+        ("a section a person headed so", own, FILES + "\n## Continue from here (the skipper)\n\nBuild more.\n", ""),
+        ("an item in keel's other bold forms", own, FILES + "\n1. **D4 — x?** (y)\n  ➤ Answer: A\n\n**D5 — z?**\n➤ Answer: B\n", TAKEN),
+        ("a fix round under an answered item", own, FILES + "\n- **D4 — x?** (y)\n  ➤ Answer: A\n\n## Fix round 1\n\nFix it.\n", ""),
+        ("a section of new work under an answered item", own, FILES + "\n- **D4 — x?** (y)\n  ➤ Answer: A\n\n## Owner's change\n\nMore.\n", ""),
+        ("a smaller heading of new work there", own, FILES + "\n- **D4 — x?** (y)\n  ➤ Answer: A\n\n### And this\n\nMore.\n", ""),
+        ("work changed under a task that cites a decision", own, FILES + "\n- **D9-A** keep it\n- and more\n", ""),
+        ("other fenced code", own, FILES + "\n```\nexport as csv\n```\n", ""),
+        ("a command in an answer", own, FILES + "\n- **D4 — x?** (y)\n  ➤ Answer: A, run `keel step docs/plan.md S3 done`\n", TAKEN),
+        ("a build's fix round", own, FILES + "\n## Build fix round 1\n\nFix it.\n", ""),
+        ("a next step's text in the same file", own, "Steps: S3 of docs/plan.md\n", ""),
+        ("a next step's brief written under it", own, FILES + "\n## Build fix round 1\n\nFix it.\n\n# S3\n\nSteps: S3 of docs/plan.md\n", ""),
+        ("a later brief of the next step", own.replace("2026-", "2027-"), "Steps: S3 of docs/plan.md\n", ""),
+        ("the same work in a later brief", own.replace("2026-", "2027-"), FILES, TAKEN)):
+    with open(name, "w") as f:
+        f.write(text)
+    h.git("add", "-A"); h.git("commit", "-qm", "a brief")   # what HEAD holds counts, no uncommitted brief
+    got = says()
+    print("  %s   taken, then %s: %s" % ("ok  " if got == want else "FAIL %s" % got, what, "the same work" if want else "not that work's"))
+    bad += got != want
+    h.git("reset", "-q", "--hard", "HEAD^")
+first = says(); br.append(h.wt, h.branch, "Review round 1", "round 1 found=0 fixed=0 left=0 check=green source=build session=z")
+print("  %s   it reads as taken until a round follows it" % ("ok  " if (first, says()) == ("vendor: taken docs/plan.md D2", "") else "FAIL %s" % first))
+bad += (first, says()) != ("vendor: taken docs/plan.md D2", "")
+h.git("remote", "set-url", "origin", h.wt + ".gone"); h.expect(2, "", 2, "no hit here says nothing while origin does not read")
+rc = h.run("hit", h.wt)[0]
+print("  %s   the plain read keeps this host's count" % ("ok  " if rc == 3 else "FAIL %s" % rc)); bad += rc != 3
+
+l = Hits("hit-latin")
+l.put(l.at(l.text("")), l.seed)
+with open(os.path.join(l.wt, PLAN), "ab") as f:
+    f.write(b"\xef\n")
+l.git("commit", "-qam", "a byte that is no UTF-8"); tip = l.git("rev-parse", "HEAD"); l.put(tip, tip)
+rcs = [l.run("hit", "--item", "--vendor", l.wt)[0], l.run("stands", "--vendor", l.wt, l.branch)[0]]
+print("  %s   a doc with a byte that is no UTF-8 leaves the question standing, no crash" % ("ok  " if rcs == [0, 0] else "FAIL %s" % rcs))
+bad += rcs != [0, 0]
+s = Hits("hit-split", " road=split")
+s.put(s.at("# plan\n")); s.expect(0, "road: split", 3, "a hit on the split road is read as before")
+s.put(s.at(s.text("B"))); s.expect(0, "", 3, "  its answered item too: no vendor run acts on it"); s.take(2, "  nor takes it", NOT)
+br.append(s.wt, s.branch, *br.road_trailer(s.hit)); s.expect(0, GO, 3, "  until the round ref moves it to the owner's road")
+g = Hits("hit-legacy", "")
+g.put(g.at(g.text("B"))); g.expect(0, done, 0, "a hit whose round names no road is a Claude run's")
+first = g.hit   # a replay onto origin's tip keeps the hit's first identity, which its item names
+g.git("update-ref", "-d", g.ref); g.git("push", "-q", "origin", ":" + g.ref)
+g.armed(" road=ask\nReplayed-From: " + first); g.hit = first
+g.expect(0, GO, 3, "a replayed hit is bound by its first id"); g.take(0, "  and answered by it")
+print("  %s   the continue names that id" % ("ok  " if br.trailers(g.wt, g.git("rev-parse", g.ref))[-1]["hit"] == first else "FAIL"))
+bad += br.trailers(g.wt, g.git("rev-parse", g.ref))[-1]["hit"] != first
 sys.exit(bool(bad))
 PY
 mkdir -p "$T/park-copies"; python3 "$T/park-copies.py" "$B/build-review" "$T/park-copies" || fails=$((fails+1))

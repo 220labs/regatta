@@ -1111,16 +1111,25 @@ def run_stoppable(argv, env, wait=STOP_WAIT_S):
     return p.returncode, out, err
 
 
-def redesign_stands(wt):
+# `hit --vendor`'s line for what a vendor run acts on: `continue <doc> <D<n>>`, `unwritten`, or beside exit 3 `taken <doc> <D<n>>`
+VENDOR_ACTS = "vendor: "
+
+
+def redesign_stands(wt, unwritten=None):
     """Why a vendor build may not take this branch now, or None: a Redesign? question stands on its round ref
     (build-review hit), whose answer only dispatch's build prompt reads, so a Claude run takes it (the pre-flight's
     fallback). Until S2's review a vendor fire on an answered branch asked the question again (round 1's review). A hit
-    on the split road is no question: `run` takes its split up itself (early-redesign S19)."""
-    r = subprocess.run([sys.executable, str(v.HERE / "build-review"), "hit", "--item", str(wt)],
+    on the split road is no question: `run` takes its split up itself (early-redesign S19); nor is an owner's question
+    answered B, on the newest brief's own work, or not written yet: `run` acts on both (standing_question, answer-road-redo S5). A ref or a copy that
+    does not read waits (HIT_WAITS): it is never "no question", nor this builder's arm at fault. UNWRITTEN (a list)
+    receives the hit of a question not written yet."""
+    r = subprocess.run([sys.executable, str(v.HERE / "build-review"), "hit", "--item", "--vendor", str(wt)],
                        capture_output=True, text=True)
     if r.returncode == 0:
         lines = [l.strip() for l in r.stdout.splitlines() if l.strip()]
-        if "road: split" in lines[1:]:
+        if unwritten is not None and VENDOR_ACTS + "unwritten" in lines[1:]:
+            unwritten.append(lines[0][:9])
+        if "road: split" in lines[1:] or any(l.startswith(VENDOR_ACTS) for l in lines[1:]):
             return None
         hit = (lines[0] if lines else "")[:9]
         ask = next((l for l in lines[1:] if l.startswith(("open for the owner: ", "answered by the owner: "))), "")
@@ -1130,8 +1139,21 @@ def redesign_stands(wt):
         return None
     # stderr's last line alone, as parked_stands: the refusal is printed as one line and the queue history keeps its
     # first 300 characters, so a traceback's frames would push its exception past the cut
-    return "build-review hit could not judge the branch (exit %d: %s): a Claude run judges it" % (
-        r.returncode, (r.stderr.strip().splitlines() or [""])[-1][-200:])
+    last = (r.stderr.strip().splitlines() or [""])[-1][-200:]
+    if r.returncode == 2 and last.endswith(v.HIT_UNJUDGED):
+        return v.HIT_WAITS + last
+    return "build-review hit could not judge the branch (exit %d: %s): a Claude run judges it" % (r.returncode, last)
+
+
+def login_preflight(a: argparse.Namespace, wt: Path, unwritten: "list[str]") -> "str | None":
+    """v.preflight's word. UNWRITTEN names the hit of a question nobody wrote yet: writing it needs no vendor turn, so no
+    fault of this row (a spent login, an owner's fence that could not say) keeps the owner from being asked: a Claude run
+    writes it then, as it did before answer-road-redo S5."""
+    why = v.preflight(a.cli, a.model, a.effort, wt)
+    if not (why and unwritten):
+        return why
+    return "a Redesign? question stands on the branch (its armed hit %s, not written yet): a Claude run writes it, as " \
+        "this row's own pre-flight failed: %s" % (unwritten[0], why)
 
 
 PARKED_STANDS = v.PARKED_STANDS
@@ -3535,11 +3557,12 @@ def run(a):
     # judge that could not judge is this host's fault and keeps its old place, after the host's own pre-flight
     why = branch_fence(wt)
     if not why:
-        asked = redesign_stands(wt) or parked_stands(wt)
-        if asked and asked.startswith(v.PARK_WAITS):
+        unwritten: "list[str]" = []
+        asked = redesign_stands(wt, unwritten) or parked_stands(wt)
+        if asked and asked.startswith((v.PARK_WAITS, v.HIT_WAITS)):
             raise ForNow(asked)
         why = (asked if asked and not asked.startswith(UNJUDGED) else None) \
-            or ("" if asked else ship_note_fence(a, wt)) or v.preflight(a.cli, a.model, a.effort, wt) or asked
+            or ("" if asked else ship_note_fence(a, wt)) or login_preflight(a, wt, unwritten) or asked
     if why:
         if not a.preflight:
             raise ForNow("the vendor pre-flight changed since it passed: " + why)
@@ -3578,7 +3601,9 @@ def run(a):
     import handover
     import shipqueue
     landing = handover.landing_review(brief_text)
+    work = handover.work_of(brief.read_text(encoding="utf-8"))   # each round says it: the builder may write the next step's brief
     answers_note = os.environ.get("DISPATCH_ANSWERS_APPLIED", "").strip()
+    go_on = ""   # what a taken Redesign? B tells the run, its reviews too where no builder turn reads the task
     if landing and a.cli != landing[0]:
         raise v.Refused("landing review brief asks for %s, not %s" % (landing[0], a.cli))
     # dispatch's own test on the Claude road: the check alone, the review left to /finish
@@ -3734,7 +3759,7 @@ def run(a):
             # author/committer environment (a round ref's identity is build-review's own).
             call_env = dict(env)
             if args[0] == "round":
-                args += built_steps()
+                args += ("--work", work, *built_steps())
             name, addr = vendor_identity(a.cli)
             for key, value, fields in (("user.name", name, ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME")),
                                        ("user.email", addr, ("GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"))):
@@ -3766,6 +3791,13 @@ def run(a):
                 stop = Diverging(out.strip())
                 stop.split = rc == 6
                 raise stop
+            if args[0] in ("hit", "answer") and "--vendor" in args:
+                if rc == 3 and args[0] == "hit":   # no hit stands: the original build task, or a B taken before its first round
+                    return out
+                if rc == 3:   # another run answered it since the start's read: nothing was taken
+                    raise ForNow(v.HIT_WAITS + "it was answered elsewhere while this run started")
+                if rc == 2:   # unread, or no longer what the pre-flight read: the next fire judges it again
+                    raise ForNow(v.HIT_WAITS + (err.strip().splitlines() or [out.strip()])[-1][-300:])
             if args[0] == "parked":
                 if rc == 3:   # no Cap park item: the original build task
                     return ""
@@ -3885,6 +3917,21 @@ def run(a):
                 state["closing"] = "relayed"
             save_state()
             return "held", "%s redesign in %s: %s" % (item, out[1], last or "the relay printed nothing (exit %d)" % rc)
+
+        def standing_question():
+            """The open hit read again under the build's lock, as redesign_stands read it: ["continue", doc, D<n>] of the
+            owner's validated B, ["taken", doc, D<n>] of one an earlier start took and ran no round on, else []. A question nobody wrote (a run that died after its exit 5) takes that road here,
+            once: the item written, the record ended diverging, the item relayed, and the run held with no turn."""
+            nonlocal review_ended
+            said = br_call("hit", "--item", "--vendor", str(wt)).splitlines()
+            acts = next((x[len(VENDOR_ACTS):].split() for x in said if x.startswith(VENDOR_ACTS)), [])
+            if said and not acts and "road: split" not in said[1:]:
+                raise ForNow(v.HIT_WAITS + "the hit at %s is no longer a vendor run's to act on" % said[0][:9])
+            if acts != ["unwritten"]:
+                return acts
+            why = redesign_road()[1]
+            review_ended = True   # its record ended diverging, where nothing refused above
+            raise v.Held(why)
 
         def diverging_road(ex):
             """(outcome, why, exit) of the road the stopped round names: exit 6's split, or exit 5's question."""
@@ -4568,10 +4615,13 @@ def run(a):
         def told_intent():
             """The brief as a review or a split's design pass reads it: where no build turn named the answers a fire just
             applied (a landing review round, a split taken up), they stand in front, past any cut at the brief's end."""
-            if not answers_note or not (landing or standing):
+            if not (answers_note or go_on) or not (landing or standing):
                 return brief_text
+            if not answers_note:
+                return "%s\n\n%s" % (go_on, brief_text)
             return ("%s No builder has read them on this branch yet: an answered item that the code does not follow is a "
-                    "finding here, and a split's new step takes it up.\n\n%s" % (answers_note, brief_text))
+                    "finding here, and a split's new step takes it up.%s\n\n%s" % (
+                        answers_note, (" " + go_on).rstrip(), brief_text))
 
         def build_turn(prompt):
             """One builder turn, continued once where it ended on its own work, and its typed result (pipeline S2):
@@ -4915,7 +4965,7 @@ def run(a):
             vr = vendorredesign()
             told, answer = (record.parent / (record.stem + ".early-" + x) for x in ("brief.md", "proposal.md"))
             told.write_text(brief_text, encoding="utf-8")   # the dispatched text: HEAD's may be gone, or the next step's
-            ask = ["approach", str(wt), "--verdicts", review["verdicts"], "--check", "green" if green else "red", "--brief", str(told)]
+            ask = ["approach", str(wt), "--verdicts", review["verdicts"], "--check", "green" if green else "red", "--brief", str(told), "--work", work]
 
             def ruled(*more: str) -> "tuple[str, str]":
                 nonlocal cost_phase
@@ -5531,8 +5581,14 @@ def run(a):
             # run: an answered C changes nothing here. A read alone: an A is recorded as taken once main is merged (below).
             if br_call("parked", "--read", "--vendor", str(wt)).startswith(v.CAP_STOP):
                 owner_order()
+            answered = standing_question()
             # before main is merged or a snapshot restored; a stop in a call above still ends the record held
-            standing = split_standing()
+            standing = None if answered[:1] == ["continue"] else split_standing()   # an answered hit is on the owner's road, never a split's
+            if answered:   # the owner's B grants a review loop, whatever this start's road
+                free, finish_only = False, None
+                state.update(population="landing" if landing else "answered", road="loop",
+                             review_mode="landing" if landing else "build")
+                save_state()
             if standing:
                 free, finish_only = False, None   # its loop ran: only the split is owed, whatever this start's road
                 state.update(population="split", road="loop", review_mode="landing" if landing else "build")
@@ -5570,6 +5626,11 @@ def run(a):
                     raise MergeJudgeLost(str(ex)) from ex
             # only now: a merge that held, or a fetch that failed, starts no fix round, and a take says one started
             park_order = owner_order()
+            if answered:
+                if answered[0] == "continue":   # taken here, as the park's: judged again at this tip, proved on origin
+                    br_call("answer", "--vendor", str(wt))
+                go_on = ("The owner answered this branch's Redesign? question B, continue (%s in %s): its review loop goes on "
+                         "with one more cap, counted afresh." % (answered[-1], " ".join(answered[1:-1])))
             # the typed result's file (bin/build-result): cleared before/after each turn and excluded from snapshots
             # (never info/exclude, which taints concurrent sibling Antigravity turns on the same clone)
             os.environ["BUILD_RESULT"] = str(buildend.result_path(wt))
@@ -5585,7 +5646,7 @@ def run(a):
                     + park_order + "\n\nRead the brief at %s." % brief.relative_to(wt) if park_order else
                     "Build the task in the brief at %s." % brief.relative_to(wt))
             # the owner's answers dispatch applied to the branch before this run, in the words a Claude run gets
-            task += (" " + answers_note).rstrip()
+            task += (" " + answers_note).rstrip() + (" " + go_on).rstrip()
             prompt = ("%s\n\n"
                       "%s Read it, AGENTS.md and the trap files its Traps index names (`.claude/rules/traps-*.md`) for the paths you touch, "
                       "with your own tools before editing. Work only here on %s. You are unattended; "
@@ -5645,12 +5706,17 @@ def run(a):
             # the branch, and the loop goes on from its check, which now reads CI's verdict (green: its review; red: its
             # fix round)
             wake_resume = bool(state.get("vendor_wake"))
-            resuming = (retry_resume or limit_resume or pending_resume or wake_resume) and vendorhandover.built_past_fork(wt, "origin/" + main)
+            # the owner's B is given over a build whose loop diverged, so that build is on the branch too (S5's review)
+            resuming = (retry_resume or limit_resume or pending_resume or wake_resume or bool(answered)) and vendorhandover.built_past_fork(wt, "origin/" + main)
             if resuming and retry_resume:
                 prompt += ("\n\nThe build is already on this branch: the run before committed it and failed later, in "
                            "its check and review loop. Read what the branch holds, finish what the brief still asks and "
                            "fix what the failure below names; commit nothing when nothing is left, and the launcher's "
                            "check and review rounds go on from this tip.")
+            elif resuming and answered:
+                prompt += ("\n\nThe build is already on this branch: its review loop stopped for the owner's answer above. "
+                           "Read what the branch holds and finish what the brief still asks; commit nothing when nothing "
+                           "is left, and the launcher's check and review rounds go on from this tip.")
             elif resuming and wake_resume:
                 # park-prevention S3: a remedy's return is a wake too, its hold settled by a Claude remedy run
                 # and so is the queue's own redrive of a stop whose cause has gone (park-wakes-redo S4)

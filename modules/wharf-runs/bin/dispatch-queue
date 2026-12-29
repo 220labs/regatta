@@ -20305,7 +20305,8 @@ def branch_asks(e, end):
     the login's limits, dispatch's stored_fire before that): an answer in the
     store (one another entry took too, which the fire applies where none has yet; never one E's own fire took, which it applied
     before it was refused and the store keeps until its run's end), a Redesign? or Cap park question only the owner or a
-    Claude run acts on. The fire then applies the answer, and parks the entry on its ask
+    Claude run acts on, or a Redesign? one nobody wrote yet (one answered B is a vendor build's work, and waits for the
+    plan as a Cap park A does). The fire then applies the answer, and parks the entry on its ask
     or turns it to Claude where a question is left. What does not read is no question (False): the hold stands; None where END (time.monotonic()) came first. What reads
     no origin is fire_first's. Not asked at all: a step of another clone's doc
     whose ship note no vendor turn may read, as only the fire writes that note: it waits for the plan's reset."""
@@ -20325,7 +20326,8 @@ def branch_asks(e, end):
         return None
     except (OSError, ValueError):
         return False
-    return p.returncode == 0 and bool(p.stdout.strip())
+    # exit 3 names a question nobody wrote yet: a vendor run writes it with no turn, or a Claude run where the plan is spent
+    return p.returncode in (0, 3) and bool(p.stdout.strip())
 
 
 def admission_branches():
