@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Worktree owner writes share a stable lock with checkpoint claims and interrupted merge cleanup.
+
 - `common.AGENT_MARKS` and `agent_mark()` (2026-12-29): what an agent's shell carries, whichever agent, in one list; it was
   helm's `idea_capture.py`'s, and plumb's readers of a confidential scope now refuse on it too.
 - `run_context`: a record holds `remote_only`, which a sandboxed vendor turn's launcher stamps and no later stamp takes

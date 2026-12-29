@@ -153,7 +153,7 @@ try:
     import knowledge  # noqa: E402 — the knowledge repos' names, from atlas's keys (stdlib only)
     core_path.add()
     import common  # noqa: E402 — host name and the GitHub client, shared with sync.py and bin/pr
-    common.OWNER_TTL, common.landed_pr  # an out-of-step core fails here, before a judgement, not halfway through one
+    common.OWNER_TTL, common.landed_pr, common.owner_locked  # fail before a judgement on an out-of-step core
     try:   # the NAS root (no_lookup, below); a core from before it has none, and every path is looked up as before
         import nolookup  # noqa: E402
     except ImportError:
@@ -2063,16 +2063,17 @@ def claim(state, session, branch, withdraw=False):
     and is withdrawn only by `withdraw`: a new prompt here means the owner came back to this one."""
     if VENDOR:
         return True  # another CLI's call takes no lock (VENDOR)
-    old = read_owner(state)
     # Re-read, never trust the read at hook start: since a hand-over lets another session in,
     # it may have taken the lock while this hook committed — writing over it would lock that
     # tab out and hand this one back a checkout it gave away (review 2026-10-05).
-    if held_by_other(old, session):
-        return False
-    keep = not withdraw and old and old.get("session") == session and old.get("handover")
-    common.write_owner(state, session, branch, handover=old["handover"] if keep else None,
-                       handover_by=old.get("handover_by") if keep else None)
-    return True
+    with common.owner_locked(state):
+        old = read_owner(state)
+        if held_by_other(old, session):
+            return False
+        keep = not withdraw and old and old.get("session") == session and old.get("handover")
+        common.write_owner(state, session, branch, handover=old["handover"] if keep else None,
+                           handover_by=old.get("handover_by") if keep else None, locked=True)
+        return True
 
 
 def held_by_other(owner, session):

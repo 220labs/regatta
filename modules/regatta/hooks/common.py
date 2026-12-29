@@ -7009,7 +7009,16 @@ def read_owner(state):
     return lock if isinstance(lock, dict) else None
 
 
-def write_owner(state, session, branch, handover=None, seen=None, handover_by=None):
+@contextlib.contextmanager
+def owner_locked(state):
+    """Serialize claims, replacements and conditional removal on a file that survives changes of owner."""
+    Path(state).mkdir(parents=True, exist_ok=True)
+    with (Path(state) / "owner.lock").open("a") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        yield
+
+
+def write_owner(state, session, branch, handover=None, seen=None, handover_by=None, *, locked=False):
     """Take the lock for `session`, seen now (or at `seen`); `handover` keeps or sets the hand-over mark, and
     `handover_by` who made it (`dispatch`: a typed dispatch handed the worktree to its run, which no prompt there
     takes back for OWNER_TTL from the hand-over: checkpoint).
@@ -7022,10 +7031,10 @@ def write_owner(state, session, branch, handover=None, seen=None, handover_by=No
         lock["handover"] = handover
         if handover_by:
             lock["handover_by"] = handover_by
-    Path(state).mkdir(parents=True, exist_ok=True)
-    tmp = Path(state) / f".{OWNER_FILE}.{os.getpid()}"
-    tmp.write_text(json.dumps(lock))
-    os.replace(tmp, Path(state) / OWNER_FILE)
+    with contextlib.nullcontext() if locked else owner_locked(state):
+        tmp = Path(state) / f".{OWNER_FILE}.{os.getpid()}"
+        tmp.write_text(json.dumps(lock))
+        os.replace(tmp, Path(state) / OWNER_FILE)
     return lock
 
 

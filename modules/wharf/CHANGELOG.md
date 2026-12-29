@@ -36,6 +36,8 @@
   request cut off on its way (EOF, a reset, a timeout) keeps gh's words alone, since GitHub may have done it.
   A call whose turn carries `REGATTA_GH_REMOTE_ONLY` and whose run record is not found is refused, never run in the turn's folder.
 - The checkpoint hook refuses a file tool's write into `.git` in any case of its letters: a Mac's disk opens `.GIT` too.
+- Checkpoint now checks and claims worktree ownership under the same lock as restart recovery.
+
 - `pr stuck --json` adds `main_red` to completed red rows: main's newest judged `check.yml` red, a verified
   green on its tip or before a tip landed by a merged PR into the base, or `null` for unread or unverified
   evidence. Branch and scheduled runs share one verdict per repository/base per pass; pending rows stay pending.
