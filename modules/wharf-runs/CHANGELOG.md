@@ -32,6 +32,18 @@
   (`check-linux: round`) in place of `LINUX_CTX` for a parked build when the required Linux context is absent on the held
   tip, keeping the required context in charge whenever present and keeping finishes on required contexts alone
   (`tests/test_queue_keeps.py`).
+- node-scratch-tidy-redo S6 (2026-12-29, `docs/node-scratch-tidy-redo-2026-12-25.md`): `libexec/scratch-tidy` now also clears
+  listed loose entries straight under `<tmp>` on two closed lists (`OURS`, our suites' own names, and `AGENTS`, our tools'
+  working names fenced as nameless where a confidential scope runs or ran; D2 A leaves agents' own `review-*`/`verify-*`/`reviewer-*`
+  unlisted; a listed prefix takes a random end alone, never a plain word) and counts this login's unlisted entries by `lstat` alone. A listed name anywhere in a command line keeps it (finding 19),
+  any process of this login standing in `<tmp>` keeps all listed loose entries, listed regular files (`backlog-brief-*.md`,
+  `board-land-*.json`, `screen-name.*`) go by one unlink (`clear` opens folders alone, omitting `O_NOATIME` on root's `<tmp>` and the
+  climb back), and an unread queue alone still lets `OURS` go first on a full disk while preserving explicit path holds. Adds per-host
+  live limit `wharf-runs/scratch-root-age` (default `0`: off; `0`–`720` h) to remove a session folder's git roots together once all roots
+  in it pass the age (trimming never resets the roots' clock; loose folders' roots stand and stay out of session root counts), reported
+  as `roots aged` in the pass line, `scratch-tidy.json`, and `node-up --check`; `tests/node.sh`'s scratch folder is renamed
+  `node-test.XXXXXX` (`tests/test_scratch_tidy.sh`, `tests/node.sh`).
+
 - `message_peers.READ_S` (2026-12-28): how long the fleet ref's cached read may take, 5 s as before for `hail` and the Stop
   hook; a caller that is no hook sets its own copy longer (`tests/test_hail.sh`).
 - early-redesign S26 landing review (2026-12-29): a narrow round no longer counts as the step's second whole one, so the

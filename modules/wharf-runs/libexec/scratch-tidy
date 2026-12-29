@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""scratch-tidy — clears the temp folders a Linux node's ended sessions left (node-scratch-tidy-redo S4 and S5, 2026-12-28).
+"""scratch-tidy — clears the temp folders a Linux node's ended sessions and tools left (node-scratch-tidy-redo S4 to S6, 2026-12-29).
 
     regatta scratch-tidy                  what would go, nothing removed: the open pass, then the own pass of each confidential scope that runs here
     regatta scratch-tidy --scope NAME     that scope's own pass alone, on a host the registry gives it
@@ -26,41 +26,51 @@ sessions' that does not list, or a git root around all of them does not.
 
 What it looks at, each login its own files only: Claude Code's session folders under `<tmp>/claude-<uid>/`, in both layouts,
 `<project slug>/<session id>` and `s/<n>`, n being the first 16 hex digits of sha256(session id) mod 10**12, 12 digits
-(scratch_allow's formula). Nothing else in <tmp>.
+(scratch_allow's formula), and loose entries straight under `<tmp>` on two closed lists with random ends — `OURS` (names our
+suites make) and `AGENTS` (names our tools make, which may hold any repository's text, so fenced as nameless where a
+confidential scope runs or ran). Nothing else in `<tmp>` is opened: this login's unlisted entries straight under `<tmp>` are
+counted by one `lstat` alone.
 
-The rule: in a session's folder that nothing below keeps, everything outside a git root goes and every git root stands whole. A
+The rule: in a session's or loose folder that nothing below keeps, everything outside a git root goes and every git root stands whole. A
 git root is a folder with an entry named `.git`, or with HEAD, objects and refs in it, and all below it. Whether one holds work
-is never judged: no git runs in, and no git file is read of, anything under <tmp>.
-
-A removal: each folder is walked, then asked about again right before it goes: the held work where its reading is old, the folder
-by a second walk, git roots included, then every process and session record anew. What did not read then keeps that folder and the rest. Inside, a folder is cleared from one
-listing of it, and a listing that shows a git root ends there; each entry is looked at once more as it goes. One changed since the
-walk ends that folder's removal, and the rest of it stands, as where the folder is moved away; one that is another user's or will not go stands, and the pass goes
-on. No link is followed.
+is never judged: no git runs in, and no git file is read of, anything under `<tmp>`. A listed loose plain file (`backlog-brief-*.md`,
+`board-land-*.json`, `screen-name.*`) of this login's own goes by one unlink (`clear` opens folders alone); a link by that name stays.
 
 Age: `wharf-runs/scratch-age`, whole hours, 12 where the key is absent or blank. A value that does not read ends the run. An entry's age is the later
 of its mtime and ctime, since a copy may carry old mtimes; a hard-linked file's is its mtime alone, since another name made or
 removed moves its ctime; and a time later than now says nothing, so the ctime stands in for it.
+Roots' age: `wharf-runs/scratch-root-age`, a line per host (`<host>:<hours>`, 0 to 720; 0 where absent, blank or unreadable: takes no root).
+When positive, a session folder's git roots go together once nothing inside any root of that folder changed within the roots' age
+(and nothing in the folder changed within `scratch-age`); a loose folder's git roots stand to systemd's 30 days or a boot.
+
+A removal: each folder is walked, then asked about again right before it goes: the held work where its reading is old, the folder
+by a second walk, git roots included, then every process and session record anew. What did not read then keeps that folder and the rest. Inside, a folder is cleared from one
+listing of it, and a listing that shows a git root ends there (unless the folder's roots all aged out); each entry is looked at once more as it goes. One changed since the
+walk ends that folder's removal, and the rest of it stands, as where the folder is moved away; one that is another user's or will not go stands, and the pass goes
+on. No link is followed.
 
 One line a pass, counts alone, never a folder's or a scope's name:
-  open      session folders of an open repo, the open pass's to judge; in a scope's own pass `own`, that scope's
+  open      session folders of an open repo and listed loose entries, the open pass's to judge; in a scope's own pass `own`, that scope's
   fenced    a confidential scope's, never opened, sized or named. The scope's own pass takes them, on a host the registry
             gives the scope (its yard, its own node or its berths)
   unplaced  on a host a confidential scope uses, or left a trace on, those the open pass cannot place: a project slug that is
             no open repo's of the registry, a session started in another temp folder, an `s/<n>` no open repo's transcript
-            places. On the scope's own host these are the scope's, so fenced, unless another scope may be there too; where no
+            places, or a tool's loose working name (`AGENTS`). On the scope's own host these are the scope's, so fenced, unless another scope may be there too; where no
             scope was, each is open. A checkout here that leads into <tmp>, or whose repository does, is a trace too, where the
             registry has a scope. A slug two scopes claim is unplaced everywhere. A scope's own pass counts again, as `own`,
             the `s/<n>` its transcripts place
-  clear     folders with no git root in them, which would go whole, and their GB; with --apply `cleared`, those that went
-  trim      folders with one, and the GB beside it that would go; with --apply `trimmed`
+  unlisted  this login's entries straight under `<tmp>` on neither closed list (counted by lstat, never opened)
+  clear     folders (and listed plain files) with no standing git root in them, which would go whole, and their GB; with --apply `cleared`, those that went
+  trim      folders with a standing git root, and the GB beside it that would go; with --apply `trimmed`
   freed     with --apply alone: every GB that went, of a folder counted as failed or fresh too
-  stand     the git roots in every folder walked, a kept one's too, and their GB, bar one the time ran out in
+  stand     the git roots in every session folder walked that stay, a kept one's too, and their GB, bar one the time ran out in
+  roots aged  session folders whose git roots all passed `scratch-root-age` and went (or would go), and those roots' GB
   kept      folders that would stay as they are, by reason: `live`, its session is in a login's or Orca profile's
             registry with a live pid, or a process has its cwd, root, program, an open or mapped file, a socket, a mount,
-            an argument or an environment value in it, or names its session ID or 12-digit number; `held`, a session
-            or queued work may return to it, or an input did not read (every remaining session not live is kept and the pass
-            is not whole). Live registries read before the first walk, and before each removal; held work refreshes at most every 120 seconds;
+            an argument or an environment value in it, or names its session ID, 12-digit number or listed loose name anywhere
+            in its command line (and any process of this login standing in `<tmp>` keeps every listed loose entry); `held`, a session
+            or queued work may return to it, or an input did not read (every remaining session and tool's loose folder not live is kept and the pass
+            is not whole; an unread queue alone still lets `OURS`, our suites' own names, go first to free a full disk). Live registries read before the first walk, and before each removal; held work refreshes at most every 120 seconds;
             `fresh`, something in it changed within the age or went as it was read, or a git root was made around it as it went; `failed`, an entry did not go, or something else took it first, or the walk broke;
             `roots`, nothing but git roots in it, or one of the three folders above it is one; `link`, `foreign` (another user's, or it holds something that is), `mount` (it
             holds another filesystem), `unreadable` (a folder in it does not list), `file` (no folder at all), `time` (the
@@ -151,6 +161,8 @@ import common  # noqa: E402
 
 AGE_KEY = "wharf-runs/scratch-age"
 AGE_DEFAULT, AGE_MIN, AGE_MAX = 12, 2, 720   # hours
+ROOT_AGE_KEY = "wharf-runs/scratch-root-age"
+ROOT_AGE_DEFAULT, ROOT_AGE_MIN, ROOT_AGE_MAX = 0, 0, 720   # hours; 0 means no age (roots stand)
 PASS_S = 45 * 60   # one run's time
 DAILY_S = 20 * 3600   # under a day, so a pass never slips past one
 RETRY_S = 3600   # a pass near the floor, or after one that was not whole, at most this often
@@ -158,6 +170,7 @@ NEAR = 1.5   # near the floor: 30 GB free at headroom's 20
 DAYS = 14   # rows the record keeps, one a day
 RUNNING = "it runs still, or it ended without a word"   # the record's from a pass's start on: a kill leaves it standing
 UNLISTED = "unlisted"
+UNLISTED_ENTRY = "_unlisted_entry"
 SUBMODULE = "submodule"   # astray()'s third answer: never open, and yet no sign of a scope that would hide what names nothing
 # what an agent session's environment carries, attended or not: as dispatch-queue's primary_ff_in_session
 SESSION_MARKS = ("CLAUDE_CODE_SESSION_ATTENDED", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "CODEX_SESSION_ID",
@@ -172,7 +185,50 @@ UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 NUMBER = re.compile(r"[0-9]{12}")
 NUM_PATH = re.compile(r"claude-[0-9]+/s/([0-9]{12})")   # a numbered session's folder, under the temp root
 NUM_WORD = re.compile(r"(?<![0-9])[0-9]{12}(?![0-9])")
-OPEN = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_NOATIME", 0)
+# A random end no plain word has, so a name a person or an agent chose after a listed prefix stays (R4, D2 A): mktemp's six hold a
+# digit, or both cases with a capital past the first (never `README` or `Review`); tempfile's eight hold a digit. About 2% of
+# mktemp's names and 8% of tempfile's have neither, and wait for systemd's 30 days.
+RAND6 = r"(?=[A-Za-z]*[0-9]|(?=[A-Z]*[a-z])[A-Za-z][a-z]*[A-Z]|[A-Z]{2,}[a-z])[A-Za-z0-9]{6}"
+RAND = r"(?:(?=[a-z_]*[0-9])[a-z0-9_]{8}|%s)" % RAND6
+# Names our own suites make straight under the temp folder (their mktemp and tempfile calls), and a few probes and checks of our
+# tools that hold no repository's text: a closed list. A suite that leaves a new name adds it here.
+OURS = re.compile(r"(?:%s)" % "|".join((
+    r"(?:test-vendor|test-harness|node-test|dq-stand-in|queue-live|wharf-runs-lanes|shakedown-test|health-check|"
+    r"lighthouse-check|helm-board|discord-rig-test|comms-test|gmail-rig-check|outlook-rig|"
+    r"vendorbox-test|vendorbox-proc|vendorbox-listing|vendorbox-exec|writes-wall|walk-move|shared-node|shared-builders|scope-hosts|"
+    r"agy-signin-test|agy-sandbox|agy-models|agy-quota|builder-probe|login-road|login-road-race|"
+    r"answerapply-test|queue-trial|test-claude-road|test-remedy-compact|test-vendor-promote|third-reader|"
+    r"wr-af|wr-aft|wr-coin|wr-disp|wr-pri|wr-ship|wr-ts)\." + RAND,
+    r"node\." + RAND6,   # node.sh's before it was node-test; never a `node.config`
+    r"(?:agy-proof|agy-build\.relaycase|linked-notes|scratch-tidy-case|test-remedy|voidgate)\." + RAND,
+    r"(?:council-test|fence-test|principal-test|comms-test|helm-issues-test|check-ci|idle-wait|"
+    r"landing-case|core-finder|load-source|clone-drivers|ci-line|backlog-(?:bug-start|case|course|else|env|import|pass|plist|"
+    r"road|size|snap|start|torn)|bug-writer|builder-star|comms-board|comms-board-import|comms-switch|doc-pages|doc-watch|gh-etag|ghgate|"
+    r"imessage-(?:keys|rig|view)|issues-import|issues-writer|launched-by|machine-voice|memory-diff|pass-keep|pass-reads|"
+    r"render-stages|repo-name-guard|rl-test|run-context|runner-add|shakedown-py|skipper-token|skipper-wake|telegram-book|telegram-rig|token-children|"
+    r"topic-notes)-" + RAND)))
+# Working files our tools make straight under the temp folder that may hold any repository's text: fenced as nameless
+# where a confidential scope runs or ran (D2 A: agents' own `review-*`/`verify-*`/`reviewer-*` names stay off the list).
+# finish-stuck-rebase's folder is on neither list: it is a backup its user is sent back to. Nor is check-main's: its own sweep
+# (check_compare) reads the `pid` file a trim would take, and clears the worktree beside it.
+AGENTS = re.compile(r"(?:%s)" % "|".join((
+    r"(?:merge-files|merge-run|base-merge|check-index|run-vendor|vendor-turn|agy-turn|agy-build|agy-tmp|codex-arm|oc-vendor|"
+    r"merge-judge|remedy|remedy-judge|remedy-judge-git|remedy-turn|regatta-render|builder-chrome|"
+    r"dispatch-tier|dispatch-raise|dispatch-peer|seed-index|restore-index|remedy-size|intent-bundle|intent-import|"
+    r"queue-write|landing-bundle|landing-import|answerapply|dry-merge|judged-tree|screen-name)\." + RAND,
+    r"(?:landing-replay|quality-sc|quality-ruff)-" + RAND,
+    r"(?:harness-research|vendor-links|vendor-index|sync-wt|sync-idx|pr-round|pr-restack|stalecopy|codex-worker|"
+    r"tidy-apply|tidy-sort|boardsign|held-base|held-main|held-park|redesign-index)-" + RAND,
+    r"(?:backlog-index|ci-seed|crew-report|crew-report-drain|decisions-bench|evolve-(?:meta|meta-dry|probes|rec)|fence-probe|"
+    r"gate-claude|keel-(?:conflict|merge|mermaid|projection|render)|pr-carry|pr-scope|pr-settle|regatta-limit|reply-lint|"
+    r"scope-pass|sd-qread|sessions-bench|todo-sort|usage-(?:export|pull|push)|whatsapp-rig)-" + RAND,
+    r"vscode-claude\." + RAND, r"(?:backlog-brief|helm-send|pr-fix)-" + RAND + r"\.md", r"board-land-" + RAND + r"\.json",
+    r"codex-run-[A-Za-z0-9]+-" + RAND,
+    r"council-[0-9]{8}-[0-9]{6}-[0-9]{4}")))
+# anywhere in a command line, glued to an option letter too (`-Cmerge-run.…`): a longer name that ends in a listed one only keeps more
+LOOSE_WORD = re.compile(r"(?:%s|%s)(?![A-Za-z0-9_-])" % (OURS.pattern, AGENTS.pattern))
+OPEN_PLAIN = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+OPEN = OPEN_PLAIN | getattr(os, "O_NOATIME", 0)
 UP = 61   # the open folder and those above it that are asked before each removal whether a git root was made there
 STEP = 1000   # characters of a path one open takes: four bytes each at most, and Linux stops at 4096
 PID_READS = 5   # listings of the process table one reading takes at most: a busy node always has a new process
@@ -183,6 +239,14 @@ FIRST_PIDS = "pid:[4026531836]"   # the kernel's own number for the first proces
 
 class Unread(Exception):
     """Something a verdict rests on did not read: the run stops."""
+
+
+class QueueUnread(Unread):
+    """Only the queue read failed: our suites' own loose names may still go first to free a full disk."""
+
+    def __init__(self, why, paths=frozenset()):
+        super().__init__(why)
+        self.why, self.paths = why, paths
 
 
 class Stopped(Exception):
@@ -266,6 +330,37 @@ def read_age():
     return None, "%s %s" % (AGE_KEY, why or "is no whole number from %d to %d" % (AGE_MIN, AGE_MAX))
 
 
+def read_root_age(host):
+    """(hours, why) of HOST's `wharf-runs/scratch-root-age`: 0 (no age) where absent, blank, no line for HOST or unreadable;
+    a positive whole number up to 720 only for a `<host>:<hours>` line of HOST's own. A `*:` line with a positive age, a bare
+    line, an out-of-range value or conflicting lines for HOST return (0, why)."""
+    h = (host or "").strip().lower()
+    try:
+        lines, bad = common.config_read(ROOT_AGE_KEY)
+    except Exception as x:  # noqa: BLE001  # cq: broad-except a core that will not read the key: takes no root, said
+        return ROOT_AGE_DEFAULT, "%s does not read (%s)" % (ROOT_AGE_KEY, type(x).__name__)
+    if bad:
+        return ROOT_AGE_DEFAULT, "%s does not read (%s)" % (ROOT_AGE_KEY, bad)
+    if not lines:
+        return ROOT_AGE_DEFAULT, None
+    got, why = set(), None
+    for word, value in common.config_entries(lines):
+        if word is None:
+            return ROOT_AGE_DEFAULT, "%s holds a line with no <host>:" % ROOT_AGE_KEY
+        if word == "*":
+            if re.split("[#(]", value, maxsplit=1)[0].split() != ["0"]:
+                why = "%s's `*:` line is no host's own age: only a `<host>:<hours>` line ages git roots" % ROOT_AGE_KEY
+            continue
+        if word == h:
+            parts = re.split("[#(]", value, maxsplit=1)[0].split()
+            if len(parts) != 1 or not (parts[0].isascii() and parts[0].isdecimal() and len(parts[0]) < 5) or not (ROOT_AGE_MIN <= int(parts[0]) <= ROOT_AGE_MAX):
+                return ROOT_AGE_DEFAULT, "%s is no whole number from %d to %d" % (ROOT_AGE_KEY, ROOT_AGE_MIN, ROOT_AGE_MAX)
+            got.add(int(parts[0]))
+    if len(got) > 1:
+        return ROOT_AGE_DEFAULT, "%s holds conflicting lines for this host" % ROOT_AGE_KEY
+    return (got.pop(), None) if got else (ROOT_AGE_DEFAULT, why)
+
+
 def number_of(sid):
     return "%012d" % (int(hashlib.sha256(sid.encode()).hexdigest()[:16], 16) % 10 ** 12)
 
@@ -341,12 +436,12 @@ def keep_state(began, free, out=(), took=None, stop=None):
     st = {k: v for k, v in st.items() if k not in ("at", "whole_at", "first_at") or isinstance(v, (int, float)) and v <= began}   # nor a clock's that ran ahead
     for res in out:
         kept.update(res["kept"])
-        sums.update({k: res[k] for k in ("cleared", "trimmed", "freed_bytes", "failed_entries", "roots", "roots_bytes")})
+        sums.update({k: res[k] for k in ("cleared", "trimmed", "freed_bytes", "failed_entries", "roots", "roots_bytes", "roots_aged", "roots_aged_bytes")})
     whole = bool(out) and stop is None and all(res["whole"] for res in out)
     why = list(dict.fromkeys([w for res in out for w in shorts(res)] + [stop] * (stop is not None)))
-    write_state(dict({k: sums[k] for k in ("cleared", "trimmed", "freed_bytes", "failed_entries", "roots", "roots_bytes")}, **{
+    write_state(dict({k: sums[k] for k in ("cleared", "trimmed", "freed_bytes", "failed_entries", "roots", "roots_bytes", "roots_aged", "roots_aged_bytes")}, **{
         "at": began, "whole_at": began if whole else st.get("whole_at"), "first_at": st.get("first_at") or st.get("at") or began,
-        "age_h": read_age()[0], "took_s": took, "free_gb": free, "kept": dict(sorted(kept.items())), "why": "; ".join(why) or None,
+        "age_h": read_age()[0], "root_age_h": read_root_age(common.host_name())[0], "took_s": took, "free_gb": free, "kept": dict(sorted(kept.items())), "why": "; ".join(why) or None,
         "days": day_rows(st, began, free, round(sums["roots_bytes"] / 1024 ** 3, 2) if whole else None)}))
 
 
@@ -401,13 +496,14 @@ def close_once(fd):
         pass
 
 
-def open_folder(path):
+def open_folder(path, noatime=True):
     """A descriptor of the folder PATH, in steps where the path is longer than the kernel takes at once."""
-    fd = None
+    fd, flags = None, OPEN if noatime else OPEN_PLAIN
     while path:
         cut = len(path) if len(path) <= STEP else path.rindex("/", 0, STEP)
+        step = flags if len(path) <= STEP else OPEN_PLAIN
         try:
-            at = os.open(path[:cut], OPEN, dir_fd=fd)
+            at = os.open(path[:cut], step, dir_fd=fd)
         finally:
             if fd is not None:
                 os.close(fd)
@@ -1126,9 +1222,9 @@ class Scopes:
         return got.group(1) if got and self.of_slug(slug) is None and not self.lent.search(slug) else None
 
     def nameless(self):
-        """Whose a folder is here that says nothing of its session's project (an `s/<n>` with no transcript, as a headless
-        call leaves): open where the registry runs no confidential scope and none has left a slug in the temp folder or a
-        login, the scope's on its own host, else nobody can say (False), as where a path here leads to a repository not to be read."""
+        """Whose a folder is here that says nothing of its session's project (a tool's loose working name, or an `s/<n>` with no
+        transcript, as a headless call leaves): open where the registry runs no confidential scope and none has left a slug in the
+        temp folder or a login, the scope's on its own host, else nobody can say (False), as where a path here leads to a repository not to be read."""
         if self._nameless is None:
             here = set(self.may)
             for names, d in [(ours, os.path.join(self.root, "claude-%d" % os.getuid()))] + [(listing, os.path.join(str(d), "projects")) for d in self.logins]:
@@ -1216,12 +1312,15 @@ def _vanished(d, was):
 
 
 class Uses:
-    """One reading of every process: the temp paths they hold, to three parts under the root, the sessions named, and
-    the 12-digit numbers standing anywhere in what was read (a bind mount may show `s/<n>` under another path)."""
+    """One reading of every process: the temp paths they hold, to three parts under the root, the sessions named,
+    the 12-digit numbers and listed loose names standing anywhere in what was read, and whether a process of this login
+    stands in the temp root itself."""
 
     def __init__(self, root):
-        self.paths, self.sids, self.nums, self._seen, self.socks = set(), set(), set(), set(), set()   # socks: the last names of the sockets bound
+        self.paths, self.sids, self.nums, self.loose, self._seen, self.socks = set(), set(), set(), set(), set(), set()   # socks: the last names of the sockets bound
+        self.in_root = False
         roots = {root, "/tmp"} if root == os.path.realpath("/tmp") else {root}
+        self._roots = roots
         part = r"/+([A-Za-z0-9._-]+)"
         self.find = re.compile("(?:%s)%s(?:%s(?:%s)?)?" % ("|".join(re.escape(r) for r in sorted(roots)), part, part, part))
         self.root, uid, proc = root, os.getuid(), proc_root()
@@ -1380,7 +1479,10 @@ class Uses:
                 cwd = None if link == "cwd" and x.errno == errno.ENOENT else cwd
                 continue
             at_root = at_root or link == "root" and to == "/"
-            cwd = to if link == "cwd" else cwd
+            if link == "cwd":
+                cwd = to
+                if mine and os.path.normpath(to) in self._roots:
+                    self.in_root = True
             self.take(to)
         return cwd, at_root
 
@@ -1428,6 +1530,7 @@ class Uses:
         self.paths |= named_paths(self.find, text)
         self.sids |= set(UUID.findall(text))
         self.nums |= set(NUM_WORD.findall(text))
+        self.loose |= set(LOOSE_WORD.findall(text))
 
     def mounted(self, path):
         return any(within(mp, path) for mp in self.mount_points)
@@ -1627,8 +1730,8 @@ def queue_entries(root, registry):
         raise Unread("the queue does not read (%s)" % type(x).__name__)
 
 
-def held_work(find, scopes):
-    """(words, paths) of resumable work, including nested history, raw outboxes, strict run records and job text."""
+def _local_held():
+    """(job/service texts, parsed run records) from this login's own files, read before the queue."""
     usr = str(Path.home())
     # The job files, then the run records, then the queue: a job that fires puts its step on the queue, then drops its file, and a
     # requeue puts a run's work there, then ends the run, so work that moves in between is read twice, never missed. The way back,
@@ -1637,16 +1740,8 @@ def held_work(find, scopes):
     texts += read_texts(os.path.join(usr, ".config", "systemd", "user"), ".service", "a user unit (one that is masked?)", utf8=False)
     # dispatch writes a landing's finish spec beside its record, empty while it is judged: no record
     runs = list(read_texts(str(logdir() / "run-seed-runs"), ".json", "a run record", but=".json.spec.json"))
-    entries, pending = queue_entries(scopes.root, scopes.reg)
-    texts += [json.dumps(e, ensure_ascii=False) for e in entries]
-    branches = {e["branch"] for e in entries}
-    for text in pending:
-        try:
-            text = json.dumps(json.loads(text), ensure_ascii=False)
-        except (ValueError, RecursionError):   # kept files are deliberately allowed to be torn text
-            pass
-        texts.append(text)
-    for text in runs:   # an ended one counts where its branch has unfinished work
+    parsed = []
+    for text in runs:
         try:
             rec = json.loads(text)
         except (ValueError, RecursionError):
@@ -1656,7 +1751,33 @@ def held_work(find, scopes):
         ended = rec.get("ended")
         if ended is not None and (type(ended) is not int or ended < 0):
             raise Unread("a run record has no valid end")
-        if not ended or rec["branch"] in branches:
+        parsed.append(rec)
+    return texts, parsed
+
+
+def _local_paths(find, texts, parsed):
+    """Temp paths named by local jobs, user units and unfinished run records."""
+    local = texts + [json.dumps(rec, ensure_ascii=False) for rec in parsed if not rec.get("ended")]
+    return frozenset(p for t in local for p in named_paths(find, t))
+
+
+def held_work(find, scopes):
+    """(words, paths) of resumable work, including nested history, raw outboxes, strict run records and job text."""
+    texts, parsed = _local_held()
+    try:
+        entries, pending = queue_entries(scopes.root, scopes.reg)
+    except Unread as x:
+        raise QueueUnread(str(x), _local_paths(find, texts, parsed)) from x
+    texts += [json.dumps(e, ensure_ascii=False) for e in entries]
+    branches = {e["branch"] for e in entries}
+    for text in pending:
+        try:
+            text = json.dumps(json.loads(text), ensure_ascii=False)
+        except (ValueError, RecursionError):   # kept files are deliberately allowed to be torn text
+            pass
+        texts.append(text)
+    for rec in parsed:   # an ended one counts where its branch has unfinished work
+        if not rec.get("ended") or rec["branch"] in branches:
             texts.append(json.dumps(rec, ensure_ascii=False))
     paths = {p for t in texts for p in named_paths(find, t)}
     nums = {m.group(1) for m in map(NUM_PATH.fullmatch, paths) if m}   # the session's other folder has the same number
@@ -1665,13 +1786,19 @@ def held_work(find, scopes):
 
 # ---- what is in a folder ----------------------------------------------------------------------------------------
 
-# why it stays, or None and the bytes that would go; its git roots and theirs; the names of the sockets in it
-Verdict = collections.namedtuple("Verdict", "why bytes roots inside socks", defaults=(frozenset(),))
+# why it stays, or None and the bytes that would go; its git roots and theirs; the names of the sockets in it;
+# newest change inside a root (0 with none); whether PATH itself is a listed loose regular file; bytes of dirs leading to a root
+Verdict = collections.namedtuple("Verdict", "why bytes roots inside socks root_newest is_file lead_bytes",
+                                 defaults=(frozenset(), 0, False, 0))
 
 
-def barred(st):
-    """Why what an lstat says is no folder of ours to look into, or None."""
-    return "link" if stat.S_ISLNK(st.st_mode) else "foreign" if st.st_uid != os.getuid() else None if stat.S_ISDIR(st.st_mode) else "file"
+def barred(st, file_ok=False):
+    """Why what an lstat says is nothing of ours to look into, or None."""
+    if stat.S_ISLNK(st.st_mode):
+        return "link"
+    if st.st_uid != os.getuid():
+        return "foreign"
+    return None if stat.S_ISDIR(st.st_mode) or file_ok and stat.S_ISREG(st.st_mode) else "file"
 
 
 def is_root(names):
@@ -1684,18 +1811,22 @@ def stamp(st, now):
     return m if st.st_nlink > 1 and not stat.S_ISDIR(st.st_mode) else max(m, st.st_ctime)
 
 
+def _is_root_dir(path):
+    return is_root({n for n in (".git", "HEAD", "objects", "refs") if os.path.lexists(os.path.join(path, n))})
+
+
 def rooted_above(path):
     """Whether a git root stands in one of the three folders above the session's folder PATH: all below it is the root's."""
     for _ in range(3):
         path = os.path.dirname(path)
-        if is_root({n for n in (".git", "HEAD", "objects", "refs") if os.path.lexists(os.path.join(path, n))}):
+        if _is_root_dir(path):
             return True
     return False
 
 
-def _rooted(fd, up=1):
-    """Whether the open folder FD, or one of the UP - 1 above it, is a git root by now."""
-    return any(is_root({n for n in (".git", "HEAD", "objects", "refs") if _there("../" * k + n, fd)}) for k in range(min(up, UP)))
+def _rooted(fd, up=1, start=0):
+    """Whether one of the folders from START to UP - 1 above the open folder FD is a git root by now."""
+    return any(is_root({n for n in (".git", "HEAD", "objects", "refs") if _there("../" * k + n, fd)}) for k in range(start, min(up, UP)))
 
 
 def stats(fd):
@@ -1715,16 +1846,19 @@ def unread(x):
     return "fresh" if x.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP) else "unreadable"
 
 
-def walk(path, cutoff, now, deadline):
-    """The Verdict on a session's folder, from one stat an entry. A reason to keep it does not end the walk, so its git roots
-    count all the same: a trim makes its own folder fresh."""
+def walk(path, cutoff, now, deadline, file_ok=False):
+    """The Verdict on a session's folder (or a listed loose entry when FILE_OK), from one stat an entry. A reason to keep it
+    does not end the walk, so its git roots count all the same: a trim makes its own folder fresh."""
     try:
         top = os.lstat(path)
     except OSError as x:
         return Verdict(unread(x), 0, 0, 0)
-    if barred(top):
-        return Verdict(barred(top), 0, 0, 0)
-    whys, goes, size, roots, inside = {}, 0, 0, 0, 0   # whys: a dict for its order
+    if barred(top, file_ok):
+        return Verdict(barred(top, file_ok), 0, 0, 0)
+    if not stat.S_ISDIR(top.st_mode):
+        why = "fresh" if stamp(top, now) > cutoff else None
+        return Verdict(why, top.st_blocks * 512 // max(1, top.st_nlink), 0, 0, frozenset(), 0, True, 0)
+    whys, goes, size, roots, inside, root_newest = {}, 0, 0, 0, 0, 0   # whys: a dict for its order
     todo, dirs, leads, socks = [(path, top, False)], {}, set(), set()   # dirs: each outside a root; leads: those that stand with one
     while todo:
         if time.monotonic() > deadline:
@@ -1736,7 +1870,8 @@ def walk(path, cutoff, now, deadline):
         if st.st_dev != top.st_dev or st.st_uid != top.st_uid:
             whys["mount" if st.st_dev != top.st_dev else "foreign"] = True
             continue
-        if stamp(st, now) > cutoff:
+        at = stamp(st, now)
+        if at > cutoff:
             whys["fresh"] = True
         folder = stat.S_ISDIR(st.st_mode)
         held = st.st_blocks * 512 // (1 if folder else max(1, st.st_nlink))
@@ -1756,13 +1891,21 @@ def walk(path, cutoff, now, deadline):
             socks.add(os.path.basename(p))
         if rooted:
             inside += held
+            if at > root_newest:
+                root_newest = at
         elif folder:
             dirs[p] = held
         else:
             goes, size = goes + 1, size + held
     gone = [held for d, held in dirs.items() if d not in leads]
+    lead_bytes = sum(held for d, held in dirs.items() if d in leads)
     why = next((w for w in whys if w != "fresh"), "fresh" if whys else None if goes or gone else "roots")   # `fresh` passes by itself
-    return Verdict(why, size + sum(gone), roots, inside, frozenset(socks))
+    return Verdict(why, size + sum(gone), roots, inside, frozenset(socks), root_newest, False, lead_bytes)
+
+
+def roots_aged(got, word, root_cutoff):
+    """Whether GOT's git roots in a session folder (WORD truthy) have all passed ROOT_CUTOFF and go with the folder."""
+    return bool(word) and root_cutoff is not None and got.roots > 0 and got.why in (None, "roots") and got.root_newest <= root_cutoff
 
 
 def _take(fn, name, fd):
@@ -1770,7 +1913,10 @@ def _take(fn, name, fd):
     try:
         fn(name, dir_fd=fd)
     except PermissionError:
-        mode = stat.S_IMODE(os.fstat(fd).st_mode)
+        st = os.fstat(fd)
+        if st.st_uid != os.getuid():
+            raise
+        mode = stat.S_IMODE(st.st_mode)
         os.fchmod(fd, 0o700)
         try:
             fn(name, dir_fd=fd)
@@ -1778,18 +1924,44 @@ def _take(fn, name, fd):
             os.fchmod(fd, mode)
 
 
-def clear(path, cutoff, now, done, deadline):
-    """Remove what stands outside a git root in the session's folder PATH, and PATH itself where nothing is left in it: `gone`; `stands`, where
-    something is; `fresh`, where an entry changed since the walk or a git root was made around it, and `time`, past DEADLINE: the removal ends there, and the rest stands. DONE counts the `bytes`
-    freed, and as `failed` each entry that had to go and did not. A root is known by the listing its folder is cleared from.
-    One descriptor at a time, each name looked at and removed by the folder it is in, no link followed: a tree may be deeper than a path
-    or Python's stack is long."""
+def unlink_file(path, cutoff, now, done, above_n=1):
+    """Remove a listed loose regular file PATH of this login's own by one unlink: `gone`, `fresh`, or `stands` (failed)."""
     at, name = os.path.split(path)
-    uid, links, above = os.getuid(), {}, []   # links: each file as it was first met, since each of its names taken moves its ctime
-    fd = open_folder(at)
+    uid = os.getuid()
+    fd = open_folder(at, False)
     try:
-        dev = os.lstat(name, dir_fd=fd).st_dev
-        me, st, names, empty = None, os.fstat(fd), [name], True   # the open folder's name and its own lstat, the names left in it, whether all went
+        now_st = os.lstat(name, dir_fd=fd)
+        if not stat.S_ISREG(now_st.st_mode) or now_st.st_uid != uid:
+            raise OSError(errno.EPERM, "not a regular file of ours")
+        if stamp(now_st, now) > cutoff:
+            return "fresh"
+        if _rooted(fd, above_n):
+            return "fresh"
+        os.unlink(name, dir_fd=fd)
+        done["bytes"] += now_st.st_blocks * 512 // max(1, now_st.st_nlink)
+        return "gone"
+    except OSError:
+        done["failed"] += 1
+        return "stands"
+    finally:
+        close_once(fd)
+
+
+def clear(path, cutoff, now, done, deadline, take_roots=False, root_cutoff=None, loose=False):
+    """Remove what stands outside a git root in the folder PATH (and its git roots too when TAKE_ROOTS), and PATH itself
+    where nothing is left in it: `gone`; `stands`, where something is; `fresh`, where an entry changed since the walk or a
+    git root was made around it, and `time`, past DEADLINE. Opens folders alone: a non-directory PATH fails. DONE counts
+    the `bytes` freed, and as `failed` each entry that had to go and did not. One descriptor at a time, no link followed."""
+    at, name = os.path.split(path)
+    uid, links, above, above_n = os.getuid(), {}, [], 1 if loose else 3
+    root_limit = min(cutoff, root_cutoff) if root_cutoff is not None else cutoff
+    fd = open_folder(at, not loose)
+    try:
+        top_st = os.lstat(name, dir_fd=fd)
+        if not stat.S_ISDIR(top_st.st_mode):
+            raise OSError(errno.ENOTDIR, "clear opens folders alone")
+        dev = top_st.st_dev
+        me, st, names, empty, root_at = None, os.fstat(fd), [name], True, None
         while True:
             if names and time.monotonic() > deadline:   # with none left, only the folders already empty go
                 return "time"
@@ -1805,26 +1977,30 @@ def clear(path, cutoff, now, done, deadline):
                     if not stat.S_ISDIR(now_st.st_mode):   # a folder's number may be a new file's once it is gone
                         many, mtime, was = links.setdefault((now_st.st_dev, now_st.st_ino), (now_st.st_nlink, now_st.st_mtime_ns, age))
                         age = was if now_st.st_nlink < many and now_st.st_mtime_ns == mtime else age
-                    if age > cutoff:
+                    if age > (root_limit if root_at is not None else cutoff):
                         return "fresh"
                     if stat.S_ISDIR(now_st.st_mode):
                         sub = os.open(n, OPEN, dir_fd=fd)   # refused where a link took the folder's place
-                        inside = None
+                        inside, is_git = None, False
                         try:
                             if not os.path.samestat(os.fstat(sub), now_st):
                                 raise OSError(errno.ENOENT, "another took its place")
                             inside = os.listdir(sub)
+                            is_git = is_root(set(inside))
                         finally:
-                            if inside is None or is_root(set(inside)):
+                            if inside is None or is_git and (not take_roots or age > root_limit):
                                 os.close(sub)
-                        if is_root(set(inside)):
+                        if is_git and not take_roots:
                             empty = False
                             continue
-                        above.append((me, st, names, empty))
+                        if is_git and age > root_limit:
+                            return "fresh"
+                        above.append((me, st, names, empty, root_at))
                         os.close(fd)
                         fd, me, st, names, empty = sub, n, now_st, inside, True
+                        root_at = root_at if root_at is not None else (len(above) if is_git else None)
                         continue
-                    if _rooted(fd, len(above) + 3):   # made since the listing, in a folder above the session's too
+                    if _rooted(fd, len(above) + above_n, len(above) - root_at + 1 if root_at is not None else 0):
                         return "fresh"
                     _take(os.unlink, n, fd)
                     done["bytes"] += now_st.st_blocks * 512 // max(1, many)
@@ -1834,18 +2010,19 @@ def clear(path, cutoff, now, done, deadline):
                     done["failed"] += 1
                     empty = False
             elif above:
+                up_flags = OPEN_PLAIN if loose and len(above) == 1 else OPEN
                 try:
-                    up = os.open("..", OPEN, dir_fd=fd)
+                    up = os.open("..", up_flags, dir_fd=fd)
                 except PermissionError:   # an empty folder its maker closed to searching
                     os.fchmod(fd, 0o700)
-                    up = os.open("..", OPEN, dir_fd=fd)
+                    up = os.open("..", up_flags, dir_fd=fd)
                 os.close(fd)
                 fd, gone, went, held = up, me, empty, st.st_blocks * 512
-                me, st, names, empty = above.pop()
+                me, st, names, empty, root_at = above.pop()
                 if not os.path.samestat(os.fstat(fd), st):
                     raise OSError(errno.ESTALE, "the folder was moved")
                 if went:
-                    if _rooted(fd, len(above) + 3):
+                    if _rooted(fd, len(above) + above_n, len(above) - root_at + 1 if root_at is not None else 0):
                         return "fresh"
                     try:
                         _take(os.rmdir, gone, fd)
@@ -1854,7 +2031,7 @@ def clear(path, cutoff, now, done, deadline):
                         done["failed"] += 1
                         went = False
                 empty = empty and went
-                if me is not None and _rooted(fd):   # it became one meanwhile
+                if not take_roots and me is not None and _rooted(fd):   # it became one meanwhile
                     names, empty = [], False
             else:
                 return "gone" if empty else "stands"
@@ -1897,9 +2074,21 @@ def listed(path, kept, every=False):
     return []
 
 
+def list_root(root):
+    """List the temp root ROOT without moving its access time when this login owns it (falling back for root's `/tmp`)."""
+    try:
+        fd = os.open(root, OPEN)
+    except PermissionError:
+        fd = os.open(root, OPEN_PLAIN)
+    try:
+        return sorted(os.listdir(fd))
+    finally:
+        os.close(fd)
+
+
 def candidates(scopes, scope, kept, first):
-    """[(path under the temp root, its session's id or number)] of the session folders that are this pass's (SCOPE's, or
-    None for the open one); the rest is counted in KEPT, unopened."""
+    """[(path under the temp root, its session's id or number, or None for our suites' names, or "" for a tool's working name)]
+    of the entries that are this pass's (SCOPE's, or None for the open one), our suites' own names first; the rest is counted in KEPT, unopened."""
     root, base, out, places = scopes.root, "claude-%d" % os.getuid(), [], {}
     shared = kept if first else collections.Counter()   # what stands above every pass's folders is said once, by the run's FIRST
 
@@ -1932,22 +2121,50 @@ def candidates(scopes, scope, kept, first):
             if mine(scopes.settled(of_number(n), slug) if n else scopes.of_session(slug)):
                 out += [("%s/%s/%s" % (base, slug, sid), sid) for sid in listed(os.path.join(root, base, slug), kept)
                         if UUID.fullmatch(sid)]
-    return out
+    try:
+        top_names = list_root(root)
+    except FileNotFoundError:
+        top_names = []
+    except OSError:
+        shared.update(["unreadable", UNLISTED])
+        top_names = []
+    uid = os.getuid()
+    for name in top_names:
+        if name == base:
+            continue
+        if OURS.fullmatch(name):
+            whose, word = None, None
+        elif AGENTS.fullmatch(name):
+            whose, word = scopes.nameless(), ""
+        else:
+            if scope is None:
+                with contextlib.suppress(OSError):
+                    if os.lstat(os.path.join(root, name)).st_uid == uid:
+                        kept[UNLISTED_ENTRY] += 1
+            continue
+        if mine(whose):
+            out.append((name, word))
+    return sorted(out, key=lambda c: c[1] is not None)
 
 
-def looked(path, cutoff, now, deadline):
+def looked(path, cutoff, now, deadline, file_ok=False):
     """walk()'s Verdict; a fault in it is one more reason the folder stays."""
     try:
-        return walk(path, cutoff, now, deadline)
+        return walk(path, cutoff, now, deadline, file_ok) if file_ok else walk(path, cutoff, now, deadline)
     except Exception:  # noqa: BLE001  # cq: broad-except one folder's fault ends no pass: it stays, and counts as failed
         return Verdict("failed", 0, 0, 0)
 
 
-def take_away(path, cutoff, now, deadline, res):
-    """Clear the folder PATH, RES counting what it freed and what failed: (why it stays, or None; `cleared` or `trimmed`; its bytes)."""
+def take_away(path, cutoff, now, deadline, res, is_file=False, take_roots=False, root_cutoff=None, loose=False):
+    """Clear the entry PATH, RES counting what it freed and what failed: (why it stays, or None; `cleared` or `trimmed`; its bytes)."""
     done, how = collections.Counter(), None
     try:
-        how = clear(path, cutoff, now, done, deadline)
+        if is_file:
+            how = unlink_file(path, cutoff, now, done)
+        elif take_roots or loose:
+            how = clear(path, cutoff, now, done, deadline, take_roots, root_cutoff, loose)
+        else:
+            how = clear(path, cutoff, now, done, deadline)
     except Exception:  # noqa: BLE001  # cq: broad-except one folder's fault ends no pass, and DONE says what went before it
         done["failed"] += 1
     finally:   # an interrupt's too
@@ -1968,114 +2185,181 @@ def settled(scopes, scope, kept, first):
 
 def result(root, res, scope, found, apply, kept, unread_why):
     """A pass's object, as `--json` prints it: `gaps`, what keeps it from being whole beside an input that did not read and its time."""
+    unlisted = kept.pop(UNLISTED_ENTRY, 0)
     gaps = ["a folder above the sessions' does not list"] if kept.pop(UNLISTED, 0) else []
-    if found and rooted_above(os.path.join(root, "claude-%d" % os.getuid(), "s", "0")):
+    has_sess = any(w for _, w in found)
+    if has_sess and rooted_above(os.path.join(root, "claude-%d" % os.getuid(), "s", "0")) or not has_sess and found and _is_root_dir(root):
         gaps.append("a git root stands round the sessions' folders")
-    keys = ("cleared", "cleared_bytes", "trimmed", "trimmed_bytes", "roots", "roots_bytes", "freed_bytes", "failed_entries", "walked")
-    return dict({k: res[k] for k in keys}, **{"pass": "open" if scope is None else "a scope's own", "folders": len(found), "applied": apply,
+    keys = ("cleared", "cleared_bytes", "trimmed", "trimmed_bytes", "roots", "roots_bytes",
+            "roots_aged", "roots_aged_bytes", "freed_bytes", "failed_entries", "walked")
+    return dict({k: res[k] for k in keys}, **{"pass": "open" if scope is None else "a scope's own", "folders": len(found),
+                                             "unlisted": unlisted, "applied": apply,
                                              "kept": dict(sorted(kept.items())), "whole": not kept["time"] and unread_why is None and not gaps, "gaps": gaps,
                                              "unread": unread_why})
 
 
-def one_pass(scopes, scope, age, deadline, first, apply=False):
+class _PassGate:
+    """Live and held gates for one pass: reads live sessions, latches held failures, and lets OURS (`word is None`) go first on an unread queue."""
+
+    def __init__(self, scopes, root, cutoff, root_cutoff, now, deadline):
+        self.scopes, self.root, self.cutoff, self.root_cutoff, self.now, self.deadline = scopes, root, cutoff, root_cutoff, now, deadline
+        self.uses = Uses(root)
+        self.unread_why, self.all_live = None, words_of(self.uses.sids) | self.uses.nums
+        try:
+            self.all_live = self.all_live | words_of(live_sessions(scopes))
+        except Unread as x:
+            self.unread_why = str(x)
+        self.held, self.held_at, self.queue_skip, self.local_paths, self.local_at = None, None, False, frozenset(), None
+        self.known = frozenset()   # the paths the last good held reading named: they hold OURS still once the queue stops reading
+
+    def used(self, rel, word, socks=frozenset()):
+        if not word and (self.uses.in_root or rel in self.uses.loose):
+            return True
+        return named(word, self.all_live) or rel in self.uses.paths or self.uses.mounted(os.path.join(self.root, rel)) or bool(socks & self.uses.socks)
+
+    def is_held(self, rel, word):
+        if self.unread_why is not None:
+            return True
+        if word is None and self.queue_skip:
+            if time.monotonic() - self.local_at > min(HELD_S, HELD_MAX_S):
+                began = time.monotonic()
+                try:
+                    texts, parsed = _local_held()
+                    self.local_paths = _local_paths(self.uses.find, texts, parsed)
+                    if time.monotonic() - began > HELD_MAX_S:
+                        raise Unread("the held-work reading expired")
+                    self.local_at = began
+                except Unread as x:
+                    self.unread_why = str(x)
+                    return True
+            return rel in self.local_paths or rel in self.known
+        if self.held_at is None or time.monotonic() - self.held_at > min(HELD_S, HELD_MAX_S):
+            began = time.monotonic()   # the entire read belongs to the snapshot's age
+            try:
+                got = held_work(self.uses.find, self.scopes)
+                if time.monotonic() - began > HELD_MAX_S:
+                    raise Unread("the held-work reading expired")
+                self.held, self.held_at, self.queue_skip, self.known = got, began, False, frozenset(got[1])
+            except QueueUnread as x:
+                if word is None:
+                    if time.monotonic() - began > HELD_MAX_S:
+                        self.unread_why = "the held-work reading expired"
+                        return True
+                    self.held, self.held_at, self.queue_skip, self.local_paths, self.local_at = None, None, True, x.paths, began
+                    return rel in self.local_paths or rel in self.known
+                self.held, self.held_at, self.unread_why = None, began, x.why
+                return True
+            except Unread as x:
+                self.held, self.held_at, self.unread_why = None, began, str(x)
+                return True
+        return named(word, self.held[0]) or rel in self.held[1]
+
+    def came_back(self, rel, word):
+        """(why or None, Verdict) right before removal: slow held refresh first, then second walk, then live processes and sessions."""
+        got, path = None, os.path.join(self.root, rel)
+        while True:
+            was = self.local_at if word is None and self.queue_skip else self.held_at
+            if self.is_held(rel, word):
+                return "held", got
+            at = self.local_at if word is None and self.queue_skip else self.held_at
+            stale = at == was
+            began = time.monotonic()
+            got = got or looked(path, self.cutoff, self.now, self.deadline, not word)
+            spent = time.monotonic() - began
+            aged = roots_aged(got, word, self.root_cutoff)
+            if got.why and not aged:
+                return got.why, got
+            try:
+                self.uses = Uses(self.root)
+                self.all_live = words_of(self.uses.sids | live_sessions(self.scopes)) | self.uses.nums
+            except Unread as x:
+                self.unread_why = str(x)
+                return "held", got
+            if self.used(rel, word, got.socks):
+                return "live", got
+            if time.monotonic() > self.deadline:
+                return "time", got
+            if time.monotonic() - at <= HELD_MAX_S:
+                up = _is_root_dir(self.root) if not word else rooted_above(path)
+                return ("roots", got) if up else (None, got)
+            if stale or time.monotonic() - at - spent > HELD_MAX_S:
+                got = None
+
+
+def one_pass(scopes, scope, age, deadline, first, apply=False, root_age=0):
     """One pass over the open folders, or over SCOPE's: its counts. FIRST: of its run. APPLY: what would go goes."""
     root, kept, now, res = scopes.root, collections.Counter(), time.time(), collections.Counter()
     cutoff, found = now - age * 3600, settled(scopes, scope, kept, first)
-    uses = Uses(root)
-    unread_why, all_live = None, words_of(uses.sids) | uses.nums
-    try:
-        all_live = all_live | words_of(live_sessions(scopes))
-    except Unread as x:
-        unread_why = str(x)
-    held, held_at = None, None
+    root_cutoff = now - root_age * 3600 if root_age else None
+    gate = _PassGate(scopes, root, cutoff, root_cutoff, now, deadline)
 
-    def used(rel, word, socks=frozenset()):
-        return named(word, all_live) or rel in uses.paths or uses.mounted(os.path.join(root, rel)) or bool(socks & uses.socks)
-
-    def is_held(rel, word):
-        nonlocal held, held_at, unread_why
-        if unread_why is None and (held_at is None or time.monotonic() - held_at > min(HELD_S, HELD_MAX_S)):
-            held_at = time.monotonic()   # the entire read belongs to the snapshot's age
-            try:
-                held = held_work(uses.find, scopes)
-                if time.monotonic() - held_at > HELD_MAX_S:
-                    raise Unread("the held-work reading expired")
-            except Unread as x:
-                held, unread_why = None, str(x)
-        return unread_why is not None or named(word, held[0]) or rel in held[1]
-
-    def came_back(rel, word):
-        """Why a folder may not go after all, asked right before it does: the slow held reading first where it is due, then the folder itself,
-        its git roots too, then the processes and the sessions, anew each time; again where the held one grew old
-        meanwhile. The walk then stands only where that reading was new in the round and had not grown old without the walk: one that long would never end it."""
-        nonlocal uses, all_live, unread_why
-        got = None
-        while True:
-            was = held_at
-            if is_held(rel, word):
-                return "held"
-            stale = held_at == was   # it was read for an earlier folder
-            began = time.monotonic()
-            got = got or looked(os.path.join(root, rel), cutoff, now, deadline)
-            spent = time.monotonic() - began
-            if got.why:
-                return got.why
-            try:
-                uses = Uses(root)
-                all_live = words_of(uses.sids | live_sessions(scopes)) | uses.nums
-            except Unread as x:
-                unread_why = str(x)
-                return "held"
-            if used(rel, word, got.socks):
-                return "live"
-            if time.monotonic() > deadline:
-                return "time"
-            if time.monotonic() - held_at <= HELD_MAX_S:
-                return "roots" if rooted_above(os.path.join(root, rel)) else None
-            if stale or time.monotonic() - held_at - spent > HELD_MAX_S:
-                got = None
+    def count_roots(got, word):
+        if word:   # the roots' figure is session folders' alone (S5)
+            res.update(roots=got.roots, roots_bytes=got.inside)
 
     def judge(rel, word):
         """Why the folder stays, or None: it goes, or would."""
         path = os.path.join(root, rel)
         if time.monotonic() > deadline:
             return "time"
-        if used(rel, word):
+        if gate.used(rel, word):
             return "live"
-        if is_held(rel, word):
+        if gate.is_held(rel, word):
             return "held"
         if time.monotonic() > deadline:   # a slow refresh may have spent the rest of this pass
             return "time"
         res["walked"] += 1
-        if rooted_above(path):
+        if _is_root_dir(root) if not word else rooted_above(path):
             return "roots"
-        got = looked(path, cutoff, now, deadline)
-        res.update(roots=got.roots, roots_bytes=got.inside)
-        why = got.why or ("live" if used(rel, word, got.socks) else None)
+        got = looked(path, cutoff, now, deadline, not word)
+        aged = roots_aged(got, word, root_cutoff)
+        why = (None if aged else got.why) or ("live" if gate.used(rel, word, got.socks) else None)
         if why or not apply:
-            did, size = "trimmed" if got.roots else "cleared", got.bytes
+            if not why and aged:
+                res.update(cleared=1, cleared_bytes=got.bytes + got.lead_bytes + got.inside, roots_aged=1, roots_aged_bytes=got.inside)
+            else:
+                count_roots(got, word)
+                if not why:
+                    did = "trimmed" if got.roots else "cleared"
+                    res.update({did: 1, did + "_bytes": got.bytes})
+            return why
+        why, got2 = gate.came_back(rel, word)
+        show = got2 or got
+        if why:
+            count_roots(show, word)
+            return why
+        aged2 = roots_aged(show, word, root_cutoff)
+        why, did, size = take_away(path, cutoff, now, deadline, res, show.is_file, aged2, root_cutoff, not word)
+        if why:
+            count_roots(show, word)
+            return why
+        res.update({did: 1, did + "_bytes": size})
+        if aged2:
+            res.update(roots_aged=1, roots_aged_bytes=show.inside)
         else:
-            why = came_back(rel, word)
-            if why:
-                return why
-            why, did, size = take_away(path, cutoff, now, deadline, res)
-        if not why:
-            res.update({did: 1, did + "_bytes": size})
-        return why
+            count_roots(show, word)
+        return None
 
-    is_held("", "")   # both gates must read even when every candidate is live (or there are none)
+    ours_part = [item for item in found if item[1] is None]
+    rest_part = [item for item in found if item[1] is not None]
     left = len(found)
     try:
-        for rel, word in found:
+        for rel, word in ours_part:
+            why = judge(rel, word)
+            if why:
+                kept[why] += 1
+            left -= 1
+        gate.is_held("", "")   # both gates must read even when every candidate is live (or there are none)
+        for rel, word in rest_part:
             why = judge(rel, word)
             if why:
                 kept[why] += 1
             left -= 1
     except KeyboardInterrupt:   # the line still says what went, and what it did not come to
         deaf()   # a second one would lose it, and the run ends here
-        unread_why = INTERRUPTED
+        gate.unread_why = INTERRUPTED
         kept.update([INTERRUPTED] * left)
-    return result(root, res, scope, found, apply, kept, unread_why)
+    return result(root, res, scope, found, apply, kept, gate.unread_why)
 
 
 def shorts(res):
@@ -2088,14 +2372,15 @@ def line_of(res):
     """The pass's one line: counts alone, never a folder's name or a scope's."""
     whose = {w: res["kept"].get(w, 0) for w in ("fenced", "unplaced")}
     stay = {w: n for w, n in res["kept"].items() if w not in whose}
-    said = "open pass: open %d, fenced %d, unplaced %d" % (res["folders"], whose["fenced"], whose["unplaced"]) if res["pass"] == "open" \
-        else "a scope's own pass: own %d" % res["folders"]
+    said = "open pass: open %d, fenced %d, unplaced %d, unlisted %d" % (res["folders"], whose["fenced"], whose["unplaced"], res.get("unlisted", 0)) \
+        if res["pass"] == "open" else "a scope's own pass: own %d" % res["folders"]
     gb = {k: res[k] / 1024 ** 3 for k in res if k.endswith("_bytes")}
     short = shorts(res)
     went = "%s; cleared %d, %.2f GB, and trimmed %d, %.2f GB" if res["applied"] else "%s; would clear %d, %.2f GB, and trim %d, %.2f GB"
-    return (went + "%s; git roots that stand %d, %.2f GB; kept %d%s%s") % (
+    return (went + "%s; git roots that stand %d, %.2f GB; roots aged %d, %.2f GB; kept %d%s%s") % (
         said, res["cleared"], gb["cleared_bytes"], res["trimmed"], gb["trimmed_bytes"],
-        "; freed %.2f GB in all" % gb["freed_bytes"] if res["applied"] else "", res["roots"], gb["roots_bytes"], sum(stay.values()),
+        "; freed %.2f GB in all" % gb["freed_bytes"] if res["applied"] else "", res["roots"], gb["roots_bytes"],
+        res.get("roots_aged", 0), gb.get("roots_aged_bytes", 0.0), sum(stay.values()),
         " (%s)" % ", ".join("%s %d" % kv for kv in stay.items()) if stay else "", "; not whole: " + "; ".join(short) if short else "")
 
 
@@ -2122,6 +2407,9 @@ def run(root, only, as_json, apply=False, why=None, out=None):
     if bad:
         raise Stopped(2, "%s: nothing looked at" % bad)
     deadline, host = time.monotonic() + PASS_S, common.host_name()
+    root_age, root_bad = read_root_age(host)
+    if root_bad:
+        say(2, "scratch-tidy: %s — taking no git roots" % root_bad)
     blind = reg is None and common.split_builder_row(host)[1]   # its host's scopes are in the owner's registry alone
     if apply and blind:
         raise Stopped(5, "a builder user has no scope registry: nothing looked at")
@@ -2139,7 +2427,7 @@ def run(root, only, as_json, apply=False, why=None, out=None):
         raise Stopped(3, "no such confidential scope runs here")
     try:
         for scope in [only] if only is not None else [None] + sorted(scopes.runs):
-            out.append(one_pass(scopes, scope, age, deadline, not out, apply))
+            out.append(one_pass(scopes, scope, age, deadline, not out, apply, root_age))
             if not as_json:
                 dry = " (dry: nothing is removed%s)" % ("; --apply is refused here, a builder user with no scope registry" if blind else "")
                 line = "%s %s%s" % (time.strftime("%Y-%m-%d %H:%M:%S %Z"), line_of(out[-1]), " [%s]" % why if why else "" if apply else dry)
@@ -2264,11 +2552,16 @@ def main(argv=None):
     ap.add_argument("--scheduled", action="store_true", help="the queue sweep's call: --apply where a pass is due")
     ap.add_argument("--scope", help="one confidential scope's folders alone, on a host the registry gives it")
     ap.add_argument("--json", action="store_true", help="the counts as JSON, bytes for GB")
-    ap.add_argument("--limit", metavar="KEY", help="print the value of %s as the pass reads it" % AGE_KEY)
+    ap.add_argument("--limit", metavar="KEY", help="print the value of %s or %s as the pass reads it" % (AGE_KEY, ROOT_AGE_KEY))
     a = ap.parse_args(argv)
     if a.limit is not None:
-        age, why = read_age() if a.limit in (AGE_KEY, AGE_KEY.split("/")[1]) else (None, "--limit takes %s" % AGE_KEY)
-        print("scratch-tidy: %s" % why if why else age, file=sys.stderr if why else sys.stdout)
+        if a.limit in (AGE_KEY, AGE_KEY.split("/")[1]):
+            val, why = read_age()
+        elif a.limit in (ROOT_AGE_KEY, ROOT_AGE_KEY.split("/")[1]):
+            val, why = read_root_age(os.environ.get("SCRATCH_TIDY_HOST") or common.host_name())
+        else:
+            val, why = None, "--limit takes %s or %s" % (AGE_KEY, ROOT_AGE_KEY)
+        print("scratch-tidy: %s" % why if why else val, file=sys.stderr if why else sys.stdout)
         return 2 if why else 0
     if (os.environ.get("SCRATCH_TIDY_OS") or platform.system()) != "Linux":
         print("scratch-tidy: Linux nodes only (a Mac's temp folders are not its to clear)", file=sys.stderr if a.json else sys.stdout)

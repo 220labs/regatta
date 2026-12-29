@@ -260,6 +260,12 @@ wharf-runs/tidy-worktrees    host   off  TIDY_HOST={host} libexec/tidy --limit w
 # bounds: 2-720
 # builders: same
 wharf-runs/scratch-age       plain  12   libexec/scratch-tidy --limit wharf-runs/scratch-age
+# scratch-root-age: the hours an ended session folder's git roots on a Linux node stand with nothing inside any root of that
+# folder changed before scratch-tidy removes its roots together (docs/node-scratch-tidy-redo-2026-12-25.md D1, R3, S6).
+# Per host (`<host>:<hours>`); 0 (default, or a value that does not read) takes no root. Loose folders' roots never age out.
+# bounds: 0-720
+# builders: same
+wharf-runs/scratch-root-age  host   0    SCRATCH_TIDY_HOST={host} libexec/scratch-tidy --limit wharf-runs/scratch-root-age
 # landing-road: who lands a done build's hand-over on this host (docs/framework-overhead-2026-11-12.md D3-C, S8). finish:
 # today's /finish run. yard: autofinish-run --by yard lands a tip `build-review covers --road yard` vouches for with no
 # session (ready, restack, automerge), and anything else goes on to /finish. Banded since overhead-roi S8: a word per trim

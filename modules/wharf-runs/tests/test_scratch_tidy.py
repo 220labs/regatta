@@ -5,6 +5,8 @@ anything of the machine's, bar InUse's cases of a real process, which read the r
 so ages are made the other way: the tool's `time.time` is hours ahead. Every name is synthetic."""
 import fcntl
 import hashlib
+import importlib.machinery
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -85,6 +87,13 @@ def entry_as(name, **kw):
             "    def __exit__(s, *a): s.i.close()\nm.os.scandir, as_if = It, %r" % (name, kw))
 
 
+def tool_module():
+    ld = importlib.machinery.SourceFileLoader("scratch_tidy_names", str(TOOL))
+    m = importlib.util.module_from_spec(importlib.util.spec_from_loader("scratch_tidy_names", ld))
+    ld.exec_module(m)
+    return m
+
+
 class Case(unittest.TestCase):
     def setUp(self):
         # a slug holds the whole path, some twice over: the longest one judged is twice the temp folder's length and about
@@ -153,6 +162,19 @@ class Case(unittest.TestCase):
             (t / (s + ".jsonl")).write_text("{}\n")
         return d
 
+    def loose(self, name):
+        """A listed loose folder straight under the temp root, one file inside: the folder."""
+        d = self.tmp / name
+        (d / "notes").mkdir(parents=True)
+        (d / "notes" / "a.txt").write_text("x" * 9000)
+        return d
+
+    def loose_file(self, name):
+        """A listed loose plain file straight under the temp root: its path."""
+        p = self.tmp / name
+        p.write_text("x" * 5000)
+        return p
+
     def process(self, pid, cmdline=(), cwd="/", root="/", exe="/usr/bin/true", fds=(), environ=(), maps="", mountinfo=None, ns="mnt:[1]", net_ns=None, sockets=""):
         d = self.proc / str(pid)
         if d.exists():
@@ -218,8 +240,8 @@ class Case(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         out = []
         for line in r.stdout.splitlines():
-            got = re.fullmatch(r"\S+ \S+ \S+ (?:open pass: open (\d+), fenced (\d+), unplaced (\d+)|a scope's own pass: own (\d+))"
-                               r"; would clear \d+, [\d.]+ GB, and trim \d+, [\d.]+ GB; git roots that stand \d+, [\d.]+ GB; kept \d+"
+            got = re.fullmatch(r"\S+ \S+ \S+ (?:open pass: open (\d+), fenced (\d+), unplaced (\d+), unlisted \d+|a scope's own pass: own (\d+))"
+                               r"; would clear \d+, [\d.]+ GB, and trim \d+, [\d.]+ GB; git roots that stand \d+, [\d.]+ GB; roots aged \d+, [\d.]+ GB; kept \d+"
                                r"(?: \([a-z0-9, ]+\))?(?:; not whole: .+?)? \(dry: nothing is removed\)", line)
             self.assertTrue(got, line)
             out.append(tuple(int(g) for g in got.groups() if g is not None))
@@ -340,8 +362,8 @@ class Judged(Case):
         d = self.session(1)
         r = self.run_tool()
         self.assertEqual((r.returncode, r.stderr), (0, ""))
-        self.assertRegex(r.stdout, r"^\S+ \S+ \S+ open pass: open 1, fenced 0, unplaced 0; would clear 1, 0\.00 GB, and trim 0, 0\.00 GB; "
-                                   r"git roots that stand 0, 0\.00 GB; kept 0 \(dry: nothing is removed\)\n$")
+        self.assertRegex(r.stdout, r"^\S+ \S+ \S+ open pass: open 1, fenced 0, unplaced 0, unlisted 0; would clear 1, 0\.00 GB, and trim 0, 0\.00 GB; "
+                                   r"git roots that stand 0, 0\.00 GB; roots aged 0, 0\.00 GB; kept 0 \(dry: nothing is removed\)\n$")
         self.assertEqual((d.exists(), sorted(p.name for p in self.usr.iterdir())), (True, [".claude"]))
 
     def test_the_line_names_no_folder(self):
@@ -350,8 +372,8 @@ class Judged(Case):
         self.session(2)
         r = self.run_tool()
         self.assertEqual((r.returncode, r.stderr), (0, ""))
-        self.assertRegex(r.stdout, r"^\S+ \S+ \S+ open pass: open 2, fenced 0, unplaced 0; would clear 1, 0\.00 GB, and trim 0, 0\.00 GB; "
-                                   r"git roots that stand 0, 0\.00 GB; kept 1 \(live 1\) \(dry: nothing is removed\)\n$")
+        self.assertRegex(r.stdout, r"^\S+ \S+ \S+ open pass: open 2, fenced 0, unplaced 0, unlisted 0; would clear 1, 0\.00 GB, and trim 0, 0\.00 GB; "
+                                   r"git roots that stand 0, 0\.00 GB; roots aged 0, 0\.00 GB; kept 1 \(live 1\) \(dry: nothing is removed\)\n$")
         for word in ("shop", sid(1), sid(2), str(self.t)):
             self.assertNotIn(word, r.stdout)
 
@@ -461,7 +483,7 @@ class Judged(Case):
         key.write_text("24\n")
         for name in ("wharf-runs/scratch-age", "scratch-age"):
             self.assertEqual(self.run_tool("--limit", name, SCRATCH_TIDY_OS="Darwin").stdout, "24\n")
-        self.assertEqual(self.run_tool("--limit", "scratch-root-age").returncode, 2)
+        self.assertEqual(self.run_tool("--limit", "wharf-runs/nosuch").returncode, 2)
         self.takes()
         live = self.cfg / "live" / "wharf-runs" / "scratch-age"   # what `regatta limit set` writes wins
         live.parent.mkdir(parents=True)
@@ -493,6 +515,10 @@ class Judged(Case):
         os.rename(d, real)
         os.symlink(real, d)
         self.keeps("link", hook=shut("p.startswith(%r) or how == 'list' and p == %r" % (str(real), str(d))))
+        os.symlink(real, self.tmp / "merge-run.Ab12Cd")
+        res = self.judged(hook=shut("p.startswith(%r)" % str(real)))
+        self.assertEqual((res["kept"], res["cleared"]), ({"link": 2}, 0), res)
+        (self.tmp / "merge-run.Ab12Cd").unlink()
         d.unlink()
         d.write_text("x")
         self.keeps("file")
@@ -646,8 +672,8 @@ class Removal(Case):
         self.session(1)
         r = self.run_tool("--apply")
         self.assertEqual((r.returncode, r.stderr), (0, ""))
-        self.assertRegex(r.stdout, r"^\S+ \S+ \S+ open pass: open 1, fenced 0, unplaced 0; cleared 1, 0\.00 GB, and trimmed 0, 0\.00 GB; "
-                                   r"freed 0\.00 GB in all; git roots that stand 0, 0\.00 GB; kept 0\n$")
+        self.assertRegex(r.stdout, r"^\S+ \S+ \S+ open pass: open 1, fenced 0, unplaced 0, unlisted 0; cleared 1, 0\.00 GB, and trimmed 0, 0\.00 GB; "
+                                   r"freed 0\.00 GB in all; git roots that stand 0, 0\.00 GB; roots aged 0, 0\.00 GB; kept 0\n$")
         for word in ("shop", sid(1), str(self.t)):
             self.assertNotIn(word, r.stdout)
 
@@ -2767,16 +2793,17 @@ class InUse(Case):
         }
         self.process("self", mountinfo=BASE_MOUNT)
         for n, (way, make) in enumerate(ways.items(), 1):
-            with self.subTest(way=way):
-                d = self.session(n)
-                self.process(200, **make(d))
-                try:
-                    self.keeps("live", hook=shut("p.startswith(%r)" % str(d)))
-                    self.keeps("live", hook="real = m.Uses.__init__\ndef init(s, r):\n    real(s, r)\n    s.sids, s.nums = set(), set()\n"
-                                            "m.Uses.__init__ = init")   # by its path alone, no id read
-                finally:
-                    shutil.rmtree(self.proc / "200")
-                    shutil.rmtree(d, ignore_errors=True)
+            for kind in ("session", "loose"):
+                with self.subTest(way=way, kind=kind):
+                    d = self.session(n) if kind == "session" else self.loose("merge-run.Ab%04d" % n)
+                    self.process(200, **make(d))
+                    try:
+                        self.keeps("live", hook=shut("p.startswith(%r)" % str(d)))
+                        self.keeps("live", hook="real = m.Uses.__init__\ndef init(s, r):\n    real(s, r)\n    s.sids, s.nums, s.loose = set(), set(), set()\n"
+                                                "m.Uses.__init__ = init")   # by its path alone, no id or loose word read
+                    finally:
+                        shutil.rmtree(self.proc / "200")
+                        shutil.rmtree(d, ignore_errors=True)
 
     def test_a_tree_deeper_than_a_path_may_be_long(self):
         # here, never beside the cases of the real table: a link this deep does not read, which stops the tool
@@ -2800,17 +2827,21 @@ class InUse(Case):
         # ids of their own: the classes run side by side, and another's process that names sid(1) is in this table too
         d = self.session(int.from_bytes(os.urandom(4), "big"))
         self.session(int.from_bytes(os.urandom(4), "big"))
+        loose_live = self.loose("merge-run.%s" % hashlib.sha256(os.urandom(8)).hexdigest()[:8])
+        self.loose("merge-run.%s" % hashlib.sha256(os.urandom(8)).hexdigest()[:8])
         p = subprocess.Popen(["sleep", "600"], cwd=d / "notes", env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")})
+        q = subprocess.Popen(["sleep", "600"], cwd=loose_live / "notes", env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")})
         z = subprocess.Popen(["true"])
         try:
             res = self.judged(SCRATCH_TIDY_PROC=None)
         finally:
-            p.kill()
-            p.wait()
+            for proc in (p, q):
+                proc.kill()
+                proc.wait()
             z.wait()
-        self.assertEqual((res["cleared"], res["kept"]), (1, {"live": 1}), res)
+        self.assertEqual((res["cleared"], res["kept"]), (2, {"live": 2}), res)
         res = self.judged(SCRATCH_TIDY_PROC=None)
-        self.assertEqual((res["cleared"], res["kept"]), (2, {}), res)
+        self.assertEqual((res["cleared"], res["kept"]), (4, {}), res)
 
     def test_a_process_that_names_the_session_alone(self):
         self.session(1, numbered=True)
@@ -4767,18 +4798,37 @@ class Fenced(_Scoped):
             self.assertEqual((r.returncode, r.stdout), (3, ""))
             self.assertNotIn(name, r.stderr)
 
+    def nameless_entries(self):
+        """A listed tool's loose folder, a numbered session no transcript places, and one of our suites'."""
+        return self.loose("merge-run.Ab12Cd"), self.session(9, numbered=True, transcript=False), self.loose("test-vendor.Ab12Cd")
+
     def test_a_nameless_folder_is_open_where_no_scope_runs(self):
         self.scope()
-        self.session(9, numbered=True, transcript=False)
-        self.assertEqual(self.passes(), [(1, 0, 0)])
+        self.nameless_entries()
+        self.assertEqual(self.passes(), [(3, 0, 0)])
 
     def test_a_nameless_folder_is_nobodys_where_a_scope_runs_or_ran(self):
         self.scope(berths=["node-a"])
-        self.session(9, numbered=True, transcript=False)
-        self.assertEqual(self.passes(), [(0, 0, 1), (0,)])
+        ds = self.nameless_entries()
+        self.assertEqual(self.passes(), [(1, 0, 2), (0,)])
+        self.assertEqual([d.exists() for d in ds], [True, True, True])
         self.scope()   # its berth moved, its transcripts did not
         (self.usr / ".claude" / "projects" / self.slug("hush")).mkdir()
-        self.assertEqual(self.passes(), [(0, 0, 1)])
+        self.assertEqual(self.passes(), [(1, 0, 2)])
+
+    def test_a_tools_folder_that_may_hold_any_repos_files_is_nameless(self):
+        self.scope(berths=["node-a"])
+        ds = [self.loose(n + "-ab12cd_9") for n in ("held-base", "landing-replay", "quality-sc", "quality-ruff")]
+        self.assertEqual(self.passes(), [(0, 0, 4), (0,)])
+        self.scope()
+        self.assertEqual(self.passes(), [(4, 0, 0)])
+        self.assertEqual(self.applied()["cleared"], 4)
+        self.assertEqual([d.exists() for d in ds], [False] * 4)
+
+    def test_a_backup_its_user_is_sent_back_to_is_not_on_the_list(self):
+        d = self.loose("finish-stuck-rebase.Ab12Cd")
+        res = self.applied()
+        self.assertEqual((res["cleared"], res["unlisted"], d.exists()), (0, 1, True))
 
     def test_a_slug_that_names_no_open_repo_is_nameless(self):
         base = "claude-%d" % UID
@@ -5276,9 +5326,13 @@ class Fenced(_Scoped):
 
     def test_a_nameless_folder_on_the_scopes_own_host_is_the_scopes(self):
         self.scope(yard="node-a", berths=["node-a"])
-        self.session(9, numbered=True, transcript=False)
-        self.session(1, numbered=True)
-        self.assertEqual(self.passes(), [(1, 1, 0), (1,)])
+        ds = self.nameless_entries()
+        placed = self.session(1, numbered=True)
+        self.assertEqual(self.passes(), [(2, 2, 0), (2,)])
+        r = self.run_tool("--apply", "--json")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertEqual([d.exists() for d in ds + (placed,)], [False] * 4)
+        self.assertEqual([(p["cleared"], p["kept"]) for p in json.loads(r.stdout)], [(2, {"fenced": 2}), (2, {})])
 
     def test_an_interrupt_ends_the_run_before_a_scopes_pass(self):
         """Among the open pass's folders, and as the scope's own pass sets up, where the list of what went is still printed."""
@@ -5298,16 +5352,18 @@ class Fenced(_Scoped):
         self.registry({"vault": {"confidential": True, "repos": ["hush"], "yard": "node-b"}}, ["hush"])
         self.session(1, self.slug("hush"))
         self.session(9, numbered=True, transcript=False)
-        self.assertEqual(self.passes(), [(0, 1, 1)])
+        self.loose("merge-run.Ab12Cd")
+        self.assertEqual(self.passes(), [(0, 1, 2)])
         self.assertEqual(self.run_tool("--scope", "vault").returncode, 3)
 
     @unittest.skipIf(UID == 0, "root reads every folder")
     def test_what_says_whose_a_nameless_folder_is_does_not_read(self):
         self.scope()
         self.session(9, numbered=True, transcript=False)
+        self.loose("merge-run.Ab12Cd")
         projects = self.usr / ".claude" / "projects"
         os.chmod(projects, 0o300)
-        self.assertEqual(self.passes(), [(0, 0, 1)])
+        self.assertEqual(self.passes(), [(0, 0, 2)])
         os.chmod(projects, 0o700)
         self.node("vault")
         os.chmod(self.cfg / "wharf-runs" / "node" / "scope", 0)
@@ -5334,16 +5390,17 @@ class Fenced(_Scoped):
         self.assertEqual(self.passes(), [(0, 0, 1), (0,), (0,)])
 
     def test_a_torn_registry_stops_the_pass(self):
-        self.session(1)
+        d, ours = self.session(1), self.loose("test-vendor.Ab12Cd")
         torn = [{"confidential": True, "repos": "hush"}, {"confidential": "true", "repos": ["hush"]}, ["hush"]]
         for text in ["{"] + [json.dumps({"repos": {}, "scopes": {"vault": sc}}) for sc in torn]:
             (self.cfg / "wharf" / "repos.json").write_text(text)
             self.refused(5)
+        self.assertTrue(d.exists() and ours.exists())
         deep = "\ndef deep(*a, **k):\n    raise RecursionError\nm.common.json = type('J', (), {'loads': deep})"
         r = self.run_tool(hook=self.no_temp() + deep)
         self.assertEqual((r.returncode, r.stdout, len(r.stderr.splitlines())), (5, "", 1), r.stderr)
         (self.cfg / "wharf" / "repos.json").unlink()
-        self.assertEqual(self.passes(), [(1, 0, 0)])   # no registry, no scope
+        self.assertEqual(self.passes(), [(2, 0, 0)])   # no registry, no scope
         for key, text in (("overlay", "x"), ("owner", "T"), ("guarded", "none"), ("log-dir", str(self.t / "log"))):
             (self.cfg / "regatta" / key).write_text(text + "\n")
         self.refused(5)
@@ -5490,6 +5547,360 @@ class Hosts(_Scoped):
         os.chmod(folder, 0)
         self.assertEqual(self.passes(), [(0, 0, 1), (0,)])
         os.chmod(folder, 0o700)
+
+
+class Loose(Case):
+    """S6: the closed list of loose names our suites and tools make straight under the temp root."""
+
+    # names a module makes that stay off the lists: too plain to be ours alone, a copy its user is sent back to, a Mac's
+    LEFT_OUT = {"automerge-", "border-", "due.", "floors-", "garm-", "iw-", "judged-", "landed-", "orphans-", "pitch-", "round-", "sw-",
+                "check-main-", "t.", "s10.", "s11.", "finish-stuck-rebase.", "regatta-flare-", "sparks-vm-", "whatsapp-rig-shortcuts-"}
+
+    def test_the_closed_list_holds_every_name_a_module_makes(self):
+        """Each literal prefix a tool or suite gives a temp entry straight under the temp root. One of this module's that is
+        missing fails; another module's is a note, since its change is judged without this suite and main would go red."""
+        m = tool_module()
+        call = re.compile(r"""(?:mkdtemp|mkstemp|TemporaryDirectory|NamedTemporaryFile)\((?![^)]*dir=)[^)]*prefix=["']([A-Za-z][^"'%]*)["']|"""
+                          r"""\btemp="([a-z][^"]*)"|mktemp (?:-d )?"\$\{TMPDIR:-/tmp\}/([^"X$]+)X|mktemp (?:-d )?"?/tmp/([^"X$]+)X""")
+        names, own = set(), set()
+        for top, dirs, files in os.walk(MOD.parent):
+            dirs[:] = [d for d in dirs if d not in ("node_modules", "__pycache__", "ui", "vscode", "docs")]
+            for f in files:
+                p = Path(top) / f
+                if p.suffix in ("", ".py", ".sh") and p.is_file():
+                    got = {next(filter(None, g)) for g in call.findall(p.read_text(encoding="utf-8", errors="replace"))}
+                    names |= got
+                    own |= got if MOD in p.parents else set()
+        self.assertGreater(len(own), 20)
+
+        def listed(n):
+            return any(r.fullmatch(n + "Ab12Cd" + end) for r in (m.OURS, m.AGENTS) for end in ("", ".md", ".json"))
+        missing = [n for n in sorted(names - self.LEFT_OUT) if not listed(n)]
+        if missing:
+            print("  note temp names other modules make that scratch-tidy does not clear: %s" % " ".join(sorted(set(missing) - own)))
+        self.assertEqual([n for n in missing if n in own], [],
+                         "add it to scratch-tidy's OURS (a suite's) or AGENTS (a tool's)")
+        self.assertEqual([n for n in sorted(self.LEFT_OUT) if listed(n)], [])
+        # finding 11's seven vendor/tool names are listed, and agents' own names (D2 A) are not
+        for good in ("agy-build.x1y2z3a4", "codex-run-0123456789ab-x1y2z3a4", "merge-run.Ab12Cd", "vendor-turn.x1y2z3a4",
+                     "remedy-judge.x1y2z3a4", "builder-chrome.x1y2z3a4", "node-test.Ab12Cd"):
+            self.assertTrue(m.OURS.fullmatch(good) or m.AGENTS.fullmatch(good), good)
+        for agent_own in ("review-shop", "verify-round-2", "reviewer-x"):
+            self.assertFalse(m.OURS.fullmatch(agent_own) or m.AGENTS.fullmatch(agent_own), agent_own)
+
+    def test_both_layouts_and_the_loose_names_go_and_nothing_else(self):
+        gone = [self.session(1), self.session(2, numbered=True)] + [self.loose(n) for n in (
+            "test-vendor.Ab12Cd", "node.Ab12Cd", "node-test.Ab12Cd", "agy-build.x1y2z3a4",
+            "codex-run-0123456789ab-x1y2z3a4", "dq-stand-in.x1y2z3a4", "merge-files.Ab12Cd", "merge-run.Ab12Cd")]
+        stay = [self.loose(n) for n in (
+            "merge-files", "merge-files.Ab12Cd.keep", "notes", "review-shop", "verify-round-2", "reviewer-x",
+            "my-review-x", "systemd-private-1", "testXvendor.Ab12Cd", "tmpab12cd", "node.config", "node.socket", "node.modules",
+            # plain words after a listed prefix are a person's or an agent's, never a random end
+            "check-ci-patience", "held-park-unread", "keel-render-output", "crew-report-public", "run-vendor.config",
+            "landing-replay-review", "landing-replay-Review", "run-vendor.README", "pr-fix-review.md", "check-main-ab12cd34")]
+        other = self.tmp / ("claude-%d" % UID) / "bundled-skills"
+        other.mkdir()
+        # unlisted entries are counted by lstat alone and never opened
+        unlisted_closed = shut("how == 'list' and (p == %r or p.startswith(%r))" % (str(stay[0]), str(stay[0]) + "/"))
+        res = self.applied(hook=unlisted_closed)
+        self.assertEqual([d for d in gone if d.exists()], [])
+        self.assertEqual([d for d in stay + [other] if not d.exists()], [])
+        self.assertEqual((res["cleared"], res["kept"], res["unlisted"]), (10, {}, len(stay)), res)
+        self.assertGreaterEqual(res["freed_bytes"], 10 * 9000)
+        # another user's unlisted entry is ignored by lstat
+        foreign = ("real = m.os.lstat\nclass St:\n    def __init__(s, st): s.st = st\n    def __getattr__(s, k): return s.st.st_uid + 1 if k == 'st_uid' else getattr(s.st, k)\n"
+                   "m.os.lstat = lambda p, *a, **k: St(real(p, *a, **k)) if str(p) == %r else real(p, *a, **k)" % str(stay[0]))
+        self.assertEqual(self.judged(hook=foreign)["unlisted"], len(stay) - 1)
+
+    def test_a_loose_folder_that_work_names(self):
+        """word is None (OURS) vs word == '' (AGENTS): neither matches live IDs, and explicit path holds keep both."""
+        a, b, free = self.loose("merge-run.Ab12Cd"), self.loose("merge-run.Ef34Gh"), self.loose("merge-run.Ij56Kl")
+        ours_held, ours_free = self.loose("test-vendor.Ab12Cd"), self.loose("test-vendor.Ef34Gh")
+        self.live(1)   # live session ID must not match word is None or word == ""
+        self.process(200, environ=["CLAUDE_CODE_SESSION_ID=" + sid(2)])
+        self.queue["entries"] = [
+            {"state": "parked", "branch": "claude/a/x", "note": "read %s/notes.md and %s/out first" % (a, ours_held)},
+        ]
+        self.record("w", session=sid(3), branch="claude/a/w", log=str(b / "log"))
+        res = self.applied()
+        self.assertEqual((res["cleared"], res["kept"]), (2, {"held": 3}), res)
+        self.assertEqual([d.exists() for d in (a, b, ours_held, free, ours_free)], [True, True, True, False, False])
+
+    def test_a_process_that_names_a_loose_folder_from_the_temp_root(self):
+        """Both new rules keep all three: a process standing in the temp root keeps all loose names, and any cmdline naming one keeps it."""
+        a, b, c = self.loose("merge-run.Ab12Cd"), self.loose("merge-run.Ef34Gh"), self.loose("merge-run.Ij56Kl")
+        self.process(200, cmdline=["python3", "merge-run.Ab12Cd/serve.py", "--at=./merge-run.Ef34Gh"], cwd=self.tmp)
+        self.process(201, cmdline=["python3", "merge-run.Ij56Kl/serve.py"], cwd="/")
+        res = self.applied()
+        self.assertEqual((res["kept"], res["cleared"]), ({"live": 3}, 0), res)
+        self.assertEqual([d.exists() for d in (a, b, c)], [True, True, True])
+        # drop the process standing in the temp root and add an unnamed folder: unnamed + unreferenced go, cmdline-named stays
+        shutil.rmtree(self.proc / "200")
+        unused = self.loose("merge-run.Mn78Op")
+        res = self.applied()
+        self.assertEqual((res["kept"], res["cleared"]), ({"live": 1}, 3), res)
+        self.assertEqual([d.exists() for d in (a, b, unused, c)], [False, False, False, True])
+
+    def test_finding_19_shell_loop_and_process_in_temp_root(self):
+        """Finding 19: a listed name anywhere in a shell loop's script keeps it; a login process in temp root keeps every loose entry alone."""
+        looped, free = self.loose("merge-run.Ab12Cd"), self.loose("merge-run.Ef34Gh")
+        glued = self.loose("merge-run.Gh78Ij")
+        self.process(202, cmdline=["sh", "-c", "sleep 60; cd /tmp && make -Cmerge-run.Gh78Ij"], cwd="/")
+        self.assertEqual(self.judged()["kept"], {"live": 1})
+        shutil.rmtree(self.proc / "202")
+        shutil.rmtree(glued)
+        ours = self.loose("test-vendor.Ab12Cd")
+        sess = self.session(1)
+        self.process(200, cmdline=["sh", "-c", "while :; do python3 merge-run.Ab12Cd/poll.py; sleep 20; done"], cwd="/")
+        res = self.applied()
+        self.assertEqual((res["cleared"], res["kept"]), (3, {"live": 1}), res)
+        self.assertEqual([d.exists() for d in (looped, free, ours, sess)], [True, False, False, False])
+        shutil.rmtree(self.proc / "200")
+        # a process of this login standing in the temp root keeps every loose entry (OURS and AGENTS), never an unrelated session
+        ours2, sess2 = self.loose("test-vendor.Xy12Zw"), self.session(2)
+        p = self.process(201, cmdline=["sleep", "9"], cwd=self.tmp)
+        res = self.applied()
+        self.assertEqual((res["cleared"], res["kept"]), (1, {"live": 2}), res)
+        self.assertEqual([d.exists() for d in (looped, ours2, sess2)], [True, True, False])
+        # another user's process standing in the temp root does not keep ours
+        other = (
+            "real_st = m.os.stat\nclass St:\n    def __init__(s, st): s.st = st\n"
+            "    def __getattr__(s, k): return s.st.st_uid + 1 if k == 'st_uid' else getattr(s.st, k)\n"
+            "m.os.stat = lambda q, *a, **k: St(real_st(q, *a, **k)) if q == %r else real_st(q, *a, **k)" % str(p)
+        )
+        res = self.applied(hook=other)
+        self.assertEqual((res["cleared"], res["kept"], looped.exists(), ours2.exists()), (2, {}, False, False), res)
+
+    def test_a_queue_that_does_not_read_keeps_every_session_but_not_our_loose_names(self):
+        d, agent, ours = self.session(1), self.loose("merge-run.Ab12Cd"), self.loose("test-vendor.Ab12Cd")
+        ours_local = self.loose("test-vendor.Ef34Gh")
+        self.record("w", session=sid(9), branch="claude/a/w", log=str(ours_local / "log"))
+        self.queue["bad"] = [["fleet", "unreachable"]]
+        res = self.applied()
+        self.assertEqual((d.exists(), agent.exists(), ours.exists(), ours_local.exists()), (True, True, False, True), res)
+        self.assertEqual((res["cleared"], res["kept"], res["whole"]), (1, {"held": 3}, False), res)
+        st = json.loads((self.logs / "scratch-tidy.json").read_text())
+        self.assertIsNone(st["whole_at"])
+        # forced local-hold refresh during queue_skip (HELD_S = -1) catches a new local run record before removal
+        ours_go, ours_late = self.loose("test-vendor.Mn78Op"), self.loose("test-vendor.Qr90St")
+        late_rec = self.logs / "run-seed-runs" / "late.json"
+        refresh = (
+            "m.HELD_S = -1\nreal, wrote = m.walk, [False]\n"
+            "def w(p, *a, **k):\n"
+            "    if not wrote[0] and p == %r:\n"
+            "        wrote[0] = True\n"
+            "        open(%r, 'w').write(%r)\n"
+            "    return real(p, *a, **k)\nm.walk = w"
+            % (str(ours_late), str(late_rec), json.dumps({"session": sid(8), "branch": "claude/a/late", "log": str(ours_late / "log")}))
+        )
+        res = self.applied(hook=refresh)
+        self.assertEqual((ours_go.exists(), ours_late.exists(), res["cleared"], res["whole"]), (False, True, 1, False), res)
+        late_rec.unlink()
+        # a non-queue unread (torn session record or torn run record) holds OURS too
+        self.queue["bad"] = []
+        ours2 = self.loose("test-vendor.Ij56Kl")
+        (self.usr / ".claude" / "sessions" / "1.json").write_text("{")
+        res = self.applied()
+        self.assertEqual((ours2.exists(), res["whole"]), (True, False), res)
+        (self.usr / ".claude" / "sessions" / "1.json").unlink()
+        (self.logs / "run-seed-runs" / "w.json").write_text("{")
+        res = self.applied()
+        self.assertEqual((ours2.exists(), res["whole"]), (True, False), res)
+
+    def test_a_queue_that_stops_reading_keeps_the_paths_it_named(self):
+        """A good read, then an unread queue: what the queue named by path holds OURS on, past a later local refresh too."""
+        free, named, late = (self.loose("test-vendor." + n) for n in ("Ab12Cd", "Ef34Gh", "Zz90Yx"))
+        self.queue["entries"] = [{"state": "parked", "branch": "claude/a/x", "note": "read %s/a and %s/b" % (named, late)}]
+        self.assertEqual(self.judged()["kept"], {"held": 2})
+        hook = ("m.HELD_S = -1\nrows, seen = m.queue_entries, [0]\ndef fetch(*a):\n    seen[0] += 1\n    if seen[0] > 1:\n"
+                "        raise m.Unread('unreachable')\n    return rows(*a)\nm.queue_entries = fetch")
+        res = self.applied(hook=hook)
+        self.assertEqual((free.exists(), named.exists(), late.exists()), (False, True, True), res)
+        self.assertEqual((res["cleared"], res["kept"]), (1, {"held": 2}), res)
+
+    def test_a_full_disk_that_refuses_the_queue_gives_our_own_names_first(self):
+        d, ours = self.session(1), self.loose("test-vendor.Ab12Cd")
+        hook = ("rows = m.queue_entries\ndef fetch(*a):\n    if os.path.lexists(%r):\n        raise m.Unread('no space')\n"
+                "    return rows(*a)\nm.queue_entries = fetch" % str(ours))
+        res = self.applied(hook=hook)
+        self.assertEqual((d.exists(), ours.exists(), res["cleared"], res["whole"]), (False, False, 2, True), res)
+
+    def test_a_listed_plain_file_goes_and_a_link_or_fifo_stays(self):
+        files = [self.loose_file("backlog-brief-Ab12Cd.md"), self.loose_file("board-land-Ab12Cd.json"), self.loose_file("screen-name.Ab12Cd")]
+        target = self.t / "keep.md"
+        target.write_text("keep")
+        link = self.tmp / "backlog-brief-Ef34Gh.md"
+        os.symlink(target, link)
+        fifo = self.tmp / "board-land-Ef34Gh.json"
+        os.mkfifo(fifo)
+        # clear() is never called for plain files; calling clear() directly on one refuses it
+        no_clear = "m.clear = lambda *a: (_ for _ in ()).throw(AssertionError('clear called on plain file'))"
+        res = self.applied(hook=no_clear)
+        self.assertEqual((res["cleared"], res["kept"]), (3, {"link": 1, "file": 1}), res)
+        self.assertEqual([p.exists() for p in files], [False, False, False])
+        self.assertTrue(os.path.lexists(link) and target.exists() and os.path.lexists(fifo))
+        link.unlink()
+        fifo.unlink()
+        # fresh plain file stays; clear() itself refuses a regular file
+        fresh = self.loose_file("backlog-brief-Ij56Kl.md")
+        self.assertEqual(self.applied(ahead=0)["kept"], {"fresh": 1})
+        self.assertTrue(fresh.exists())
+        m = tool_module()
+        with self.assertRaises(OSError):
+            m.clear(str(fresh), time.time() + 48 * HOUR, time.time() + 48 * HOUR, {"bytes": 0, "failed": 0}, time.monotonic() + 60, False, None, True)
+        self.assertTrue(fresh.exists())
+        # plain file replaced by a link right before unlink_file fails safely
+        swap = before("unlink_file", "os.unlink(%r)\nos.symlink(%r, %r)" % (str(fresh), str(target), str(fresh)))
+        res = self.applied(hook=swap)
+        self.assertEqual((res["kept"], os.path.islink(fresh), target.exists()), ({"failed": 1}, True, True), res)
+
+    def test_a_git_root_inside_a_loose_folder_stands(self):
+        """A root inside a loose folder stands even when scratch-root-age is set, and never enters session roots' GB."""
+        (self.cfg / "wharf-runs" / "scratch-root-age").write_text("node-a:24\n")
+        d = self.loose("merge-run.Ab12Cd")
+        (d / "c" / ".git").mkdir(parents=True)
+        (d / "c" / "f").write_text("x" * 5000)
+        res = self.applied(ahead=96 * HOUR)
+        self.assertEqual((res["trimmed"], res["cleared"], res["roots"], res["roots_bytes"], res["roots_aged"], res["kept"]),
+                         (1, 0, 0, 0, 0, {}), res)
+        self.assertTrue((d / "c" / "f").exists())
+        self.assertFalse((d / "notes").exists())
+        again = self.applied(ahead=200 * HOUR)
+        self.assertEqual((again["kept"], again["roots"], again["roots_aged"], (d / "c" / "f").exists()), ({"roots": 1}, 0, 0, True), again)
+
+    @unittest.skipUnless(getattr(os, "O_NOATIME", 0), "no O_NOATIME here")
+    def test_loose_removal_opens_temp_root_without_noatime(self):
+        """On real Linux /tmp (root-owned), O_NOATIME returns EPERM: opening temp root and climbing back must omit it."""
+        d = self.loose("merge-run.Ab12Cd")
+        f = self.loose_file("backlog-brief-Ab12Cd.md")
+        hook = (
+            "real, tmp, noa = os.open, %r, getattr(os, 'O_NOATIME', 0)\n"
+            "def guarded(p, flags, *a, dir_fd=None, **k):\n"
+            "    if flags & noa:\n"
+            "        if p == tmp or p == '..' and dir_fd is not None and os.path.samestat(os.stat('..', dir_fd=dir_fd), os.stat(tmp)):\n"
+            "            raise PermissionError(m.errno.EPERM, 'not owner of /tmp')\n"
+            "    return real(p, flags, *a, dir_fd=dir_fd, **k)\n"
+            "m.os.open = guarded" % str(self.tmp)
+        )
+        res = self.applied(hook=hook)
+        self.assertEqual((res["cleared"], res["kept"], d.exists(), f.exists()), (2, {}, False, False), res)
+
+
+class RootAge(Case):
+    """S6: wharf-runs/scratch-root-age — per-host age for session folders' git roots, starting off (0)."""
+
+    def rooted_session(self, n, *names):
+        d = self.session(n)
+        for name in names or ("c",):
+            (d / name / ".git").mkdir(parents=True)
+            (d / name / "f").write_text("x" * 5000)
+        return d
+
+    def test_zero_absent_and_unreadable_root_age_take_no_root(self):
+        d = self.rooted_session(1)
+        shutil.rmtree(d / "notes")
+        # absent key -> 0, takes no root
+        self.assertEqual(self.run_tool("--limit", "wharf-runs/scratch-root-age").stdout, "0\n")
+        self.assertEqual(self.run_tool("--limit", "scratch-root-age", SCRATCH_TIDY_OS="Darwin").stdout, "0\n")
+        self.assertEqual(self.applied(ahead=200 * HOUR)["kept"], {"roots": 1})
+        self.assertTrue((d / "c" / "f").exists())
+        key = self.cfg / "wharf-runs" / "scratch-root-age"
+        for text, limit_rc in (("node-a:0\n", 0), ("node-b:24\n", 0), ("*:0\n", 0), ("*:0 # off\n", 0), ("*:24\n", 2), ("24\n", 2),
+                               ("node-a:soon\n", 2), ("node-a:-1\n", 2), ("node-a:721\n", 2), ("node-a:12 24\n", 2),
+                               ("node-a:24\nnode-a:48\n", 2)):
+            with self.subTest(text=text.strip()):
+                key.write_text(text)
+                lim = self.run_tool("--limit", "wharf-runs/scratch-root-age")
+                self.assertEqual(lim.returncode, limit_rc, (text, lim.stdout, lim.stderr))
+                r = self.run_tool("--apply", "--json", ahead=200 * HOUR)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                res = json.loads(r.stdout)[0]
+                self.assertEqual((res["kept"], res["roots_aged"], (d / "c" / "f").exists()), ({"roots": 1}, 0, True), res)
+        if UID:
+            key.write_text("node-a:24\n")
+            os.chmod(key, 0)
+            try:
+                self.assertEqual(self.run_tool("--limit", "wharf-runs/scratch-root-age").returncode, 2)
+                r = self.run_tool("--apply", "--json", ahead=200 * HOUR)
+                self.assertEqual((r.returncode, json.loads(r.stdout)[0]["kept"], (d / "c" / "f").exists()), (0, {"roots": 1}, True))
+            finally:
+                os.chmod(key, 0o600)
+
+    def test_root_age_limit_host_line_and_live_layer(self):
+        d = self.rooted_session(1)
+        shutil.rmtree(d / "notes")
+        key = self.cfg / "wharf-runs" / "scratch-root-age"
+        key.write_text("node-a:168\nnode-b:72\n")
+        self.assertEqual(self.run_tool("--limit", "wharf-runs/scratch-root-age").stdout, "168\n")
+        self.assertEqual(self.run_tool("--limit", "wharf-runs/scratch-root-age", SCRATCH_TIDY_HOST="node-b").stdout, "72\n")
+        # SCRATCH_TIDY_HOST is for --limit alone, never a pass
+        self.assertEqual(self.judged(ahead=100 * HOUR, SCRATCH_TIDY_HOST="node-b")["kept"], {"roots": 1})
+        live = self.cfg / "live" / "wharf-runs" / "scratch-root-age"
+        live.parent.mkdir(parents=True)
+        live.write_text("node-a:72\n")
+        self.assertEqual(self.run_tool("--limit", "wharf-runs/scratch-root-age").stdout, "72\n")
+        self.assertEqual(self.judged(ahead=100 * HOUR)["roots_aged"], 1)
+
+    def test_a_folders_roots_go_together_and_a_fresh_root_keeps_its_siblings(self):
+        (self.cfg / "wharf-runs" / "scratch-root-age").write_text("node-a:72\n")
+        d = self.rooted_session(1, "c1", "c2")
+        (d / "c2" / "f").rename(d / "c2" / "f2")
+        inside = disk(d / "c1", d / "c1" / ".git", d / "c1" / "f", d / "c2", d / "c2" / ".git", d / "c2" / "f2")
+        # one root touched 20 h ago (older than scratch-age 12 h, newer than scratch-root-age 72 h): both roots stand, plain files go
+        one_fresh = entry_as("f2", st_mtime="m.time.time() - 20 * 3600", st_ctime="m.time.time() - 20 * 3600")
+        res = self.judged(ahead=100 * HOUR, hook=one_fresh)
+        self.assertEqual((res["trimmed"], res["cleared"], res["roots"], res["roots_aged"]), (1, 0, 2, 0), res)
+        # once both roots pass 72 h, dry matches apply and both roots go together with the folder
+        dry = self.judged(ahead=100 * HOUR)
+        self.assertEqual((dry["cleared"], dry["trimmed"], dry["roots"], dry["roots_bytes"], dry["roots_aged"], dry["roots_aged_bytes"]),
+                         (1, 0, 0, 0, 1, inside), dry)
+        line = self.run_tool(ahead=100 * HOUR).stdout
+        self.assertIn("; git roots that stand 0, 0.00 GB; roots aged 1, 0.00 GB;", line)
+        res = self.applied(ahead=100 * HOUR)
+        self.assertEqual({k: v for k, v in dry.items() if k not in ("applied", "freed_bytes")},
+                         {k: v for k, v in res.items() if k not in ("applied", "freed_bytes")})
+        self.assertEqual((res["freed_bytes"], d.exists()), (res["cleared_bytes"], False))
+        st = json.loads((self.logs / "scratch-tidy.json").read_text())
+        self.assertEqual((st["roots"], st["roots_bytes"], st["roots_aged"], st["roots_aged_bytes"], st["root_age_h"]), (0, 0, 1, inside, 72))
+        self.assertEqual(st["days"][-1]["roots_gb"], 0.0)
+
+    def test_a_trims_own_directory_times_do_not_reset_the_roots_clock(self):
+        """Pass 1 trims plain files (moving the folder's own times to now -> fresh for one scratch-age);
+        once scratch-age passes after the trim, the roots still age from their own unchanged clock."""
+        (self.cfg / "wharf-runs" / "scratch-root-age").write_text("node-a:72\n")
+        d = self.rooted_session(1)
+        # Pass 1 at 48 h: trims plain files; root stands; d's own mtime/ctime is updated to real now (0 h)
+        # Wait: in our clock model, real files are stamped at T=0, so trimming at ahead=48h stamps d at T=0 (real wall clock),
+        # which is identical to c; to simulate a trim happening at T=48h while c stayed at T=0, advance the trim's dir stamp!
+        res = self.applied(ahead=48 * HOUR)
+        self.assertEqual((res["trimmed"], res["roots"], res["roots_aged"], (d / "notes").exists(), (d / "c" / "f").exists()),
+                         (1, 1, 0, False, True), res)
+        # simulate the folder d's own directory time having been moved to 48 h by that trim (while c's stayed at 0 h)
+        trim_at = "real = m.os.lstat\nclass St:\n    def __init__(s, st): s.st = st\n    def __getattr__(s, k): return s.st.st_mtime + 48 * 3600 if k in ('st_mtime', 'st_ctime') else getattr(s.st, k)\n" \
+                  "m.os.lstat = lambda p, *a, **k: St(real(p, *a, **k)) if str(p) == %r else real(p, *a, **k)" % str(d)
+        # 6 h after the trim (54 h total): d is fresh for one scratch-age (12 h)
+        self.assertEqual(self.judged(ahead=54 * HOUR, hook=trim_at)["kept"], {"fresh": 1})
+        # 27 h after the trim (75 h total: > 12 h scratch-age since trim, > 72 h scratch-root-age since c, < 72 h since trim): root goes!
+        res = self.applied(ahead=75 * HOUR, hook=trim_at)
+        self.assertEqual((res["cleared"], res["roots_aged"], res["roots"], d.exists()), (1, 1, 0, False), res)
+
+    def test_a_root_changed_before_removal_or_rooted_above_stays(self):
+        (self.cfg / "wharf-runs" / "scratch-root-age").write_text("node-a:72\n")
+        d = self.rooted_session(1)
+        shutil.rmtree(d / "notes")
+        # root modified between came_back and clear (to 20 h ago: > scratch-age 12 h, < scratch-root-age 72 h) aborts as fresh
+        at = str(d / "c" / "f")
+        hook = before("clear", "open(%r, 'a').write('x')\nos.utime(%r, (m.time.time() - 20 * 3600,) * 2)" % (at, at))
+        res = self.applied(ahead=100 * HOUR, hook=hook)
+        self.assertEqual((res["kept"], res["roots_aged"], (d / "c" / "f").exists()), ({"fresh": 1}, 0, True), res)
+        # a git root standing above the session folder still protects it even with scratch-root-age set
+        (d.parent / ".git").mkdir()
+        res = self.applied(ahead=200 * HOUR)
+        self.assertEqual((res["kept"], res["roots_aged"], res["whole"], d.exists()), ({"roots": 1}, 0, True, True), res)
+        (d.parent / ".git").rmdir()
+        (d.parent.parent / ".git").mkdir()
+        res = self.applied(ahead=200 * HOUR)
+        self.assertEqual((res["kept"], res["roots_aged"], res["whole"], d.exists()), ({"roots": 1}, 0, False, True), res)
 
 
 if __name__ == "__main__":
