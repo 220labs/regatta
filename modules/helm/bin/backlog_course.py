@@ -406,7 +406,7 @@ def read_answers(keel, repo, branch, state, now):
             continue
         parents = git(repo, "show", "-s", "--format=%P", sha).split()
         body = git(repo, "show", "-s", "--format=%B", sha)
-        confirmed = (keel.saved_items(body) or set()) if keel.saved_event(body) else set()
+        confirmed = {n for n in after if road.signed(body, n) or keel.saved_event(body) and n in (keel.saved_items(body) or ())}
         for ident, it in after.items():
             old = before.get(ident, {})
             if not it.get("answer") or (ident not in confirmed and
@@ -489,7 +489,7 @@ def proved(state, key, taken):
     said = " ".join((it.get("answer") or "").split()) if it else ""
     match = TITLE.fullmatch(it["title"]) if it else None
     fresh = said != " ".join((old.get("answer") or "").split()) or (
-        keel.saved_event(body) and ident in (keel.saved_items(body) or set()))
+        keel.saved_event(body) and ident in (keel.saved_items(body) or set())) or road.signed(body, ident)
     return bool(match and match.groups() == ("go", key) and fresh and road.owners(keel, body, len(parents.split()), ident)
                 and answers.read(said, it["options"], row["options"]) == taken["word"])
 
@@ -1388,11 +1388,60 @@ def off_page(keel, state, it, answer, heard, text):
     return words if w == "ambiguous" else ""
 
 
+def message(repo, sha):
+    """(commit SHA's body, how many parents it has)."""
+    return git(repo, "show", "-s", "--format=%B", sha), len(git(repo, "show", "-s", "--format=%P", sha).split())
+
+
+def stops(keel, it, words):
+    """The stop that WORDS in question IT's box are to read_answers, an idea's or a sail's unlisted words among them, else
+    None. A box is read as an idea's by its go or its key, and where its title was edited to no form of one."""
+    title, words = TITLE.fullmatch(it["title"]), str(words or "").strip()
+    if not words or yolo(keel, words):
+        return None
+    if not title or title.group(1) == "go" or answers.key_of(it["title"]):
+        said = answers.read(words, it["options"], tuple(w for _, w in it["options"]))
+        return said if said in answers.STOPS else None
+    said = word(keel, dict(it, answer=words, typed=None, judged=None), title.group(1))
+    return said if said in ("hold", "kill") else "ambiguous" if not said and title.group(1) == "sail" else None
+
+
+def rooms(keel, repo, ref, it):
+    """Whether the words in question IT's box, as the doc at REF holds them, are proved a room's (road.room) by the commit
+    that put them there, the owner having given them no second time since. Any doubt of whose they are says no."""
+    said, ident = folded(it), it["id"]
+    if not said:
+        return False
+    shas = git(repo, "rev-list", "--first-parent", "-n", "200", ref).splitlines()
+    with contextlib.suppress(keel.Stop):   # a version that does not parse names no author
+        if folded(snapshot(keel, repo, shas[0]).get(ident)) != said:
+            return False   # another answer of this pull, on no commit yet
+        for one, older in zip(shas, shas[1:]):
+            by, was = message(repo, one), snapshot(keel, repo, older)
+            if road.gave_again(keel, *by, ident):
+                return False
+            if folded(was.get(ident)) != said:
+                return bool(was) and road.room(keel, *by, ident)   # no boxes before: the doc came in with its answers
+    return False
+
+
+def gives_way(keel, repo, ref, it, words, own):
+    """Whether WORDS, the owner's where OWN, replace what stands in question IT's box at REF: a room's yes grants nothing, so
+    any answer of the owner's does, and a stop of anyone's. A room's stop stands, bar its hold on a release question,
+    which the owner's own answer there lifts or takes over."""
+    held = stops(keel, it, it.get("answer"))
+    if held and not (own and held == "hold" and tuple(w for _, w in it["options"]) == answers.RELEASE):
+        return False
+    return bool(own or stops(keel, it, words)) and rooms(keel, repo, ref, it)
+
+
 def wrote(keel, repo, branch, sha, ident, words):
-    """The newest commit since the page at SHA that put WORDS in IDENT's box, or None where no version tells."""
+    """The newest commit since the page at SHA that put WORDS in IDENT's box, or by which the owner gave them there again,
+    or None where no version tells."""
     for one in git(repo, "rev-list", "--first-parent", sha + "..refs/heads/" + branch).splitlines():
         try:
-            if words != folded(snapshot(keel, repo, one).get(ident)) or words == folded(snapshot(keel, repo, one + "^").get(ident)):
+            if words != folded(snapshot(keel, repo, one).get(ident)) or words == folded(snapshot(keel, repo, one + "^").get(ident)) \
+                    and not road.gave_again(keel, *message(repo, one), ident):
                 continue
         except keel.Stop:
             continue
@@ -1406,8 +1455,7 @@ def not_owners(keel, repo, branch, sha, ident, words):
     one = wrote(keel, repo, branch, sha, ident, words)
     if not one:
         return False
-    body, parents = (git(repo, "show", "-s", "--format=" + f, one) for f in ("%B", "%P"))
-    return not road.owners(keel, body, len(parents.split()), ident)
+    return not road.owners(keel, *message(repo, one), ident)
 
 
 def older_save(keel, repo, branch, sv, ident, words, last=None):
@@ -1426,7 +1474,7 @@ def older_save(keel, repo, branch, sv, ident, words, last=None):
 
 def stopped_since(keel, repo, branch, sv, it, lease):
     """Whether a commit since the page of Save SV put a stop in IT's box that is not surely older than the Save, though other
-    words stand over it now. A commit that only leaves the stop there is not the one that gave it. A doc that does
+    words stand over it now. A commit that only leaves the stop there is not the one that gave it, bar the owner's own in its words. A doc that does
     not parse counts as such a stop, its next version's box as a new one: which of its boxes salvage() took for the idea
     turns on the numbers leased then, so none is read a second time here, and the release is only asked again."""
     at = keel.epoch(str(sv.get("at") or "")) or 0
@@ -1440,8 +1488,34 @@ def stopped_since(keel, repo, branch, sv, it, lease):
         said, was = folded(box), ""
         with contextlib.suppress(keel.Stop):
             was = folded(snapshot(keel, repo, one + "^").get(it["id"]))
-        if said and said != was and not yolo(keel, said) and answers.read(
+        if said and (said != was or road.gave_again(keel, *message(repo, one), it["id"])) and not yolo(keel, said) and answers.read(
                 said, box["options"], answers.asked(lease and lease[1], box["title"], box["options"])) in answers.STOPS:
+            return True
+    return False
+
+
+def signed_since(keel, repo, branch, sv, it, current, answer, owner, guests):
+    """Whether Save SV's ANSWER to question IT, a pick that is no stop, meets a stop the owner signed on the board after its page.
+    Where that stop came in words the box held already no text moved, so keel would fold the older word over it. The Save's own time
+    tells nothing, since an open tab sends its boxes again with each Save; a release counts from a page that shows the signed stop.
+    GUESTS: the words this pull's guests left in a box, by number, on no commit yet."""
+    if not current or stops(keel, it, answer) or " ".join(answer.split()) == folded(it):
+        return False
+    said = folded(current)
+    if said and not stops(keel, current, current["answer"]) and said != guests.get(it["id"]) \
+            and not not_owners(keel, repo, branch, sv["data"]["sha"], it["id"], said):
+        return False   # the owner gave another answer since
+    title = TITLE.fullmatch(it["title"])
+    if owner and title and not answers.key_of(it["title"]) and not word(keel, dict(it, answer=answer), title.group(1)):
+        return False   # the owner's words that pick nothing go into a step's box, which stays held
+    for one in git(repo, "rev-list", "--first-parent", sv["data"]["sha"] + "..refs/heads/" + branch).splitlines():
+        by = message(repo, one)
+        if not road.gave_again(keel, *by, it["id"]):
+            continue
+        with contextlib.suppress(keel.Stop):   # a version that does not parse counts as the stop
+            if not stops(keel, current, folded(snapshot(keel, repo, one).get(it["id"]))):
+                return False   # the owner's later answer took the stop's place
+        if road.signed(by[0], it["id"]):
             return True
     return False
 
@@ -1452,7 +1526,7 @@ def as_shown(keel, text, it):
     now = next(i for i in items if i["id"] == it["id"])
     head = lines[now["answer_line"]]
     lines[now["answer_line"]:now["answer_end"]] = [head[:len(head) - len(head.lstrip())] + keel.ANSWER, ""]
-    return keel.merge("\n".join(lines), {"items": {it["id"]: folded(it)} if folded(it) else {}, "comments": [], "feedback": ""})[0]
+    return keel.merge("\n".join(lines), {"items": {it["id"]: it["answer"]} if folded(it) else {}, "comments": [], "feedback": ""})[0]
 
 
 def idea_save(keel, state, it, current, answer, lease, moved, others):
@@ -1480,6 +1554,12 @@ def idea_save(keel, state, it, current, answer, lease, moved, others):
     stands = row["grant"]["choice"] if row.get("state") == "go" and row["offer"] == it["id"] else w
     typed = answers.read(folded(current), current["options"], offered) if moved and not others and folded(current) else w
     return "changed" if moved and (stands != w or typed not in answers.STOPS + (w,)) else "keep"
+
+
+def boxed(keel, text, ident, answer):
+    """The words IDENT's box holds once keel has folded ANSWER into TEXT: a line that starts with a Markdown mark is no answer."""
+    after = keel.merge(text, {"items": {ident: answer}, "comments": [], "feedback": ""})[0]
+    return folded(on_page(keel, after).get(ident))
 
 
 def folds(keel, text, ident, answer):
@@ -1528,9 +1608,37 @@ def on_branch(repo, branch, sha):
         git(repo, "merge-base", "--is-ancestor", sha, ref, optional=True) is not None or sha in git(repo, "rev-list", ref).split())
 
 
+def given(keel, repo, branch, sha, ident, words):
+    """Whether the owner gave WORDS on question IDENT since the page at SHA already: an open tab sends its boxes again."""
+    for one in git(repo, "rev-list", "--first-parent", sha + "..refs/heads/" + branch).splitlines():
+        with contextlib.suppress(keel.Stop):
+            if folded(snapshot(keel, repo, one).get(ident)) == words and road.gave_again(keel, *message(repo, one), ident):
+                return True
+    return False
+
+
+def over_room(keel, repo, branch, text, sha, it, current, answer, owner):
+    """TEXT, with question IT's box as a Save's page showed it where the Save's ANSWER takes the place of a room's yes that came
+    after the page and fills the box now (CURRENT): keel would keep that yes. Only new words do: a tab sends every box again."""
+    if not current or current["answer_line"] is None or " ".join(answer.split()) == folded(it) or folded(it) == folded(current) \
+            or stops(keel, current, current["answer"]) or not gives_way(keel, repo, "refs/heads/" + branch, current, answer, owner) \
+            or owner and not stops(keel, it, answer) and given(keel, repo, branch, sha, it["id"], " ".join(answer.split())):
+        return text
+    return as_shown(keel, text, it)
+
+
+def note_guests(guests, present, allowed, owner):
+    """Keep in GUESTS the words a guest's Save of this pull puts in a box, by number, until a Save of the owner's takes the box."""
+    for ident, answer in allowed.items():
+        if owner:
+            guests.pop(ident, None)
+        elif folded(present.get(ident)) != " ".join(answer.split()):   # the owner's words, said again, stay the owner's
+            guests[ident] = " ".join(answer.split())
+
+
 def prepare_save(keel, repo, branch, state, text, sv, pulled=None):
     """Validate each answer against its offered version; restore only retained narrowing items. PULLED is one pull's own
-    memory: the idea answers keel folds for it by number (`kept`), the words its Saves carry, by event (`sent`), and `at`, the last of its Saves' instants."""
+    memory: the idea answers keel folds for it by number (`kept`), the words its Saves carry, by event (`sent`), those a guest's put in a box (`guests`), and `at`, the last of its Saves' instants."""
     pulled = {"kept": {}, "sent": {}} if pulled is None else pulled
     data = sv.get("data") or {}
     if data.get("items"):   # as keel's merge writes them: a `reader-hide` tag typed in one stands in its box as plain text
@@ -1550,10 +1658,9 @@ def prepare_save(keel, repo, branch, state, text, sv, pulled=None):
     heard = stop_ideas(keel, state, historical, data, text, pulled["kept"], pulled.get("at"),
                        lambda ident, words: older_save(keel, repo, branch, sv, ident, words, pulled.get("at")))
     settled = {n for n, (_, standing) in heard.items() if not standing}   # boxes with nothing left to fold or refuse
-    owed, owner = [], keel.owner_viewer(keel.save_viewer(sv))
+    owed, owner, guests = [], keel.owner_viewer(keel.save_viewer(sv)), pulled.setdefault("guests", {})
     present = {it["id"]: it for it in read_boxes(keel, text)[1]}
-    by_id = {row["id"]: (key, row) for key, row in state["numbers"].items()
-             if row["seen"] >= time.time() - LEASE}
+    by_id = {row["id"]: (key, row) for key, row in state["numbers"].items() if row["seen"] >= time.time() - LEASE}
     allowed, rejected = {}, []
     for it in historical:
         lease = by_id.get(it["id"])
@@ -1563,6 +1670,10 @@ def prepare_save(keel, repo, branch, state, text, sv, pulled=None):
             continue
         old_action = title.group(1) if title else None
         current = present.get(it["id"])
+        if signed_since(keel, repo, branch, sv, it, current, answer, owner, guests):
+            settled.add(it["id"])
+            save_card(state, it["id"], answers.SIGNED if owner else answers.ROOM)
+            continue
         if answers.is_idea(state, it["id"], it["title"]):
             moved = folded(current) not in (folded(it), pulled["kept"].get(it["id"]))
             others = moved and bool(folded(current)) and not_owners(keel, repo, branch, sha, it["id"], folded(current))
@@ -1612,9 +1723,11 @@ def prepare_save(keel, repo, branch, state, text, sv, pulled=None):
                 rejected.append(it["id"])
                 continue
             text = above_feedback(keel, text, "## Retained narrowing Save", lines[it["start"]:it["end"]])
+        text = over_room(keel, repo, branch, text, sha, it, current, answer, owner)
         allowed[it["id"]] = answer
     if rejected and not allowed and not settled and not keeps_words(state, data, historical, rejected):
         raise Refused("helm backlog: Save's offered action or options changed; widening refused")
+    note_guests(guests, present, allowed, owner)
     for ident in rejected:
         save_card(state, ident, "Save's offered action or options changed; refused")
     if owed:
@@ -1722,6 +1835,12 @@ def built(args, state, fence, only, bar, now):
     return doc, bar is not None and not args.repo
 
 
+def shows(keel, key, tip):
+    """Whether the live page names TIP, or no commit. keel's own redraw, after a Save it refused whole, names the last commit that
+    moved a line, and an owner's hold in the box's words may be past it: a release from that page would read as older."""
+    return (keel.pins().get(key) or {}).get("sha") in (None, tip)
+
+
 def publish(args):
     if args.scope:
         raise Refused("helm backlog: scoped reads stay local; the shared Course pass takes no --scope")
@@ -1768,7 +1887,7 @@ def publish(args):
         text = scrub_page(render(doc, state, selected, previous, keel, dropped, leases["numbers"], outgoing), fence, keel, doc, state)
         same = bool(previous) and text.rstrip("\n") == previous.rstrip("\n") and b.course_url(state.get("url")) \
             and not state.get("publication_pending") and not state.get("dropped")
-        if same and state.get("deployed") == tip and state.get("origin_tip") == tip:
+        if same and shows(keel, key, tip) and state.get("deployed") == tip and state.get("origin_tip") == tip:
             # An hourly pass over an unchanged backlog commits, pushes and deploys nothing (S4 runs it each hour).
             # A Save the pull committed since the last deploy moved the tip: the page is redeployed, uncommitted.
             save(state)

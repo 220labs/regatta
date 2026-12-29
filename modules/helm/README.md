@@ -395,7 +395,7 @@ after other words on the same question they are a change of mind, and the last o
 release holds the idea until the next page asks afresh, also where an open tab only sent it again. A hold Saved on the page and a
 release typed on GitHub within five minutes of each other have no known order, so the hold stands. A release Saved before a commit whose doc does not parse, where an agent has written its own release since, lifts nothing either: it is asked again. Words Saved from an older page, on a question that has
 left the page or whose box shows another answer by the time the Save is read, hold the idea too, and go to Open feedback under that question's number, once. A second
-choice of the owner's beside a first holds as well, whether or not a pass has read the first (not where it was typed in a doc that does not parse: only a stop is taken there, so answer again once the page is rewritten; until the first pass makes the rows, the last choice stands instead, bar a Save over a commit no pass has read, which holds); a choice of an agent's or a guest's gives way to the owner's. The box shows a standing Go by its letter, and a release question answered with a plain hold keeps its number (bar a hold the board committed), and its box the hold as the doc has it: empty where a release stood there or the doc did not parse (answered with other words, it is asked again under a new number). A stop from a page Save is on disk before keel takes the Save. A hold
+choice of the owner's beside a first holds as well, whether or not a pass has read the first (not where it was typed in a doc that does not parse: only a stop is taken there, so answer again once the page is rewritten; until the first pass makes the rows, the last choice stands instead, bar a Save over a commit no pass has read, which holds); a choice of an agent's or a guest's gives way to the owner's. The box shows a standing Go by its letter, and a release question answered with a plain hold keeps its number (the board's hold too), and its box the hold as the doc has it: empty where a release stood there or the doc did not parse (answered with other words, it is asked again under a new number). A stop from a page Save is on disk before keel takes the Save. A hold
 typed on the branch and read late holds the idea unless it is more than five minutes older than the owner's last release there; one Saved on
 the page counts from when it is pulled, and a release Saved on the page covers no late hold. A kill read late holds the idea however old,
 unless a release typed on the branch, or the recorded end of an earlier kill, came ninety days or more after it was given. A stop committed after a release is never older than it, whatever its clock says. Each new question,
@@ -437,8 +437,8 @@ standing Go or one that waits for its note. The writer's own lease says what a l
 and is no longer offered, a letter past A stops, and so does one on a number leased before the rows, which may answer
 its release card, as an unclear answer. The stop, the event's id and the refusal card are saved together, or the stop
 waits in the ledger for a note not yet read. A replay, the same id on the same idea, changes nothing, after a release
-too. A plain hold given there on a release question is asked again under a new number at the next pass, unlike one Saved
-on the page. The reply names the event, the item and the digest of what was read, with one outcome:
+too. A plain hold given there on a release question is kept as its answer once its commit is read; a pass before that asks
+again under a new number. The reply names the event, the item and the digest of what was read, with one outcome:
 
 | Outcome | What it means |
 | --- | --- |
@@ -469,13 +469,23 @@ A yes on this doc, a step's sail or approve too, is the owner's from the board o
 that question to one event of its own. A board commit without the whole set, from an older helm too, grants nothing and is
 asked again. An answer `ask apply` took from a pending row that an older helm left has none of these lines and reads as a
 hand edit. A stop needs none of this. One whose event the idea took already, at the writer or by another commit, is not
-taken again after its release. Any other event is a stop of its own, in the same words too, and a plain hold committed
-on a release question is asked again under a new number. A room's yes fills its box until the next pass empties it, and its
-card stays owed on the board. While a session holds a worktree on the branch, or left work unfinished in it, the answers wait
-undrained (`retry` on the card), since the commit `ask apply` makes of a pending row names neither road nor event. Behind
-unfinished work they are refused seven days after they were sent, and behind a worktree whose git does not read once that
-has lasted seven days. An unfinished rebase counts as unfinished work, under a session too, and a landing guard that
-does not answer may start the count again.
+taken again after its release. Any other event is a stop of its own, in the same words too. A plain hold on a release
+question answers it, from the board as typed: the question keeps its number, and its box the hold.
+
+A room's yes fills its box until the next pass empties it, and its card stays owed on the board. It gives way
+(idea-start S32), on an idea and on a step, to the owner's signed answer or page Save and to a stop on either road; the
+owner's yes in the same words makes the answer the owner's, though its commit changes no line. A Save of the same words from a page that already
+shows them changes nothing and counts for nothing: the next pass asks again. A room's stop that picks
+an option stands, bar its hold on a release question, which a later pass lifts by the owner's signed answer there. The
+board lists a question answered with a hold no more, so its release is given on the page, by a Save from a page that
+shows the hold: one from a page older than the owner's signed hold leaves it and gets a card. No board answer replaces an owner's answer, nor one whose commit does not prove it a room's. Of several
+answers to one question in a pass a signed stop stands first, then a room's stop, a signed yes and a room's yes, and of
+two alike the newer; the others are refused as superseded. Where the history does not read, the answers wait for the
+next pass. While a session holds a worktree on the branch, or left work unfinished in it, the answers wait undrained
+(`retry` on the card), since the commit `ask apply` makes of a pending row names neither road nor event. Behind
+unfinished work they are refused seven days after they were sent, and behind a worktree whose git does not read once
+that has lasted seven days. An unfinished rebase counts as unfinished work, under a session too, and a landing guard
+that does not answer may start the count again.
 
 The local Course state holds D-number leases for fourteen days after their last offer; numbers
 are never reused. Every D-item title carries its key. A key mismatch produces a refusal card.

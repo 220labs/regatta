@@ -7342,6 +7342,11 @@ def _at(env):
     return v if v == v and abs(v) != float("inf") else 0.0   # NaN and ±inf read as 0 (int() of inf raises)
 
 
+def _said(env):
+    """The words of answer ENV, as they go into the box."""
+    return str(env.get("text") or "").strip() or ("= recommended" if env.get("kind") == "take" else "")
+
+
 def _newest(accepted, eid, env, item_id, bstate, doc_key, now):
     """Two answers to one item in one drain (the room's and the local page's): the newest is taken, the other refused as
     superseded. True when `env` is the one kept; `accepted` holds (eid, env, item_id, ...) rows."""
@@ -7357,6 +7362,27 @@ def _newest(accepted, eid, env, item_id, bstate, doc_key, now):
     accepted.remove(prior)
     _refuse(bstate, prior[0], prior[1].get("kind"), prior[1].get("key"), doc_key, now, why_sup)
     return True
+
+
+def _one_answer(k, accepted, items, bstate, doc_key, now, text):
+    """ACCEPTED on the backlog's Course doc with one answer to each question of ITEMS (idea-start S32). A room's time is its
+    viewer's word, so the kind comes first: a signed stop, a room's stop, a signed yes, a room's yes; then the newer."""
+    import backlog_course
+    def rank(n):
+        _, env, item_id, val, _, signed = accepted[n]
+        with contextlib.suppress(k.Stop):   # what the box would hold: keel drops a line that starts with a Markdown mark
+            val = backlog_course.boxed(k, text, item_id, val)
+        return bool(val), bool(backlog_course.stops(k, items[item_id], val)), bool(signed), _at(env), n
+    best = {}
+    for n, a in enumerate(accepted):
+        if a[1].get("kind") != "feedback" and (a[2] not in best or rank(n) > rank(best[a[2]])):
+            best[a[2]] = n
+    kept = [a for n, a in enumerate(accepted) if a[1].get("kind") == "feedback" or best[a[2]] == n]
+    for eid, env, item_id, *_ in (a for a in accepted if a not in kept):
+        _, stop, signed, *_ = rank(best[item_id])
+        _refuse(bstate, eid, env.get("kind"), env.get("key"), doc_key, now,   # a first word board.js's FINAL_RE takes: its draft goes
+                "superseded by %s %s to %s" % ("a signed" if signed else "a room's", "stop" if stop else "answer", item_id))
+    return kept
 
 
 def _is_backlog(rel, branch):
@@ -7974,7 +8000,7 @@ def _drain_held_worktree(wt, hinfo, doc_key, items, bstate, now):
         held.append((eid, env, item_id, signed, viewer))
     woken = []
     for eid, env, item_id, signed, viewer in held:
-        val = str(env.get("text") or "").strip() or ("= recommended" if env.get("kind") == "take" else "")
+        val = _said(env)
         # the viewer as keel's trailers write it (one line, no backtick), as the commit road names it (round 2's review)
         try:
             vname = _keel().viewer_name(viewer)
@@ -8160,7 +8186,7 @@ def _drain_doc_road(doc_key, items, bstate, now, deadline=None):
         waiting = []
         for row in items:   # another host took these words in and they landed: this answer is delivered, as a page Save's is
             env = row[0]
-            words = str(env.get("text") or "").strip() or ("= recommended" if env.get("kind") == "take" else "")
+            words = _said(env)
             data = {"feedback": words} if env.get("kind") == "feedback" else {"items": {row[6]: words}}
             if not words or k._is_temp_answer_why(refusal[0]) or not k.saves_on_main(
                     top, branch, rel, [{"data": data}], asked={row[6]: str(env.get("hash") or "")}, deadline=deadline):
@@ -8311,6 +8337,16 @@ def _drain_doc_road(doc_key, items, bstate, now, deadline=None):
     _, parsed, _ = k.parse(loc["text"])
     _, dec_fields = helmlib.doc_decisions(k, loc["text"], {r[6] for r in remaining})
     accepted, accepted_map, accepted_viewers, others = [], {}, [], set()
+    backlog, yields = _is_backlog(rel, branch), set()   # YIELDS: the (event, question) pairs that replace a room's answer on the backlog
+    if backlog:
+        import backlog_course
+        boxes = {i["id"]: i for i in parsed}
+        try:
+            yields = {(str(r[0]["id"]), r[6]) for r in remaining if str(r[0]["id"]) not in on_origin and backlog_course.folded(boxes.get(r[6]))
+                      and backlog_course.gives_way(k, top, loc["base"], boxes[r[6]], _said(r[0]), r[1])}
+        except backlog_course.Unread:
+            _write_retry(remaining, "the answer history could not be read; saved words wait for retry", False)
+            return
     for env, signed, viewer, _, _, _, item_id in remaining:
         eid = str(env["id"])
         if eid in on_origin:
@@ -8323,14 +8359,14 @@ def _drain_doc_road(doc_key, items, bstate, now, deadline=None):
             bstate["drained"][eid] = now
             continue
         it = next((i for i in parsed if i["id"] == item_id), None)
-        val = str(env.get("text") or "").strip() or ("= recommended" if env.get("kind") == "take" else "")
+        val = _said(env)
         tier = ((dec_fields.get(item_id) or {}).get("tier") or [None])
         feedback = env.get("kind") == "feedback"
         if feedback:
             why = None if val else "empty feedback"
         elif not it:
             why = "%s is not in %s" % (item_id, rel)
-        elif not helmlib.doc_item_open(k, top, rel, loc["text"], it, ref=loc["base"], strict=True):
+        elif not helmlib.doc_item_open(k, top, rel, loc["text"], it, ref=loc["base"], strict=True) and (eid, item_id) not in yields:
             why = _answered_why(top, loc["base"], rel, it)
         elif not env.get("hash") or re.fullmatch(r"k[0-9a-f]{15}", str(env.get("hash"))):
             why = "no item hash: open the doc and save again"
@@ -8340,7 +8376,7 @@ def _drain_doc_road(doc_key, items, bstate, now, deadline=None):
             why = "empty answer"
         elif val == "= recommended" and tier[0] == "yours" and not _cond_takes(tier):   # a conditional is taken as written
             why = "changed to %s — choose it yourself" % _yours_why(tier)
-        elif helmlib.signed_only(it) and not signed:
+        elif helmlib.signed_only(it) and not signed and (eid, item_id) not in yields:
             why = "reopened on a no-pick answer — only %s's signed road releases it" % asklib.owner()
         else:
             why = None
@@ -8350,15 +8386,17 @@ def _drain_doc_road(doc_key, items, bstate, now, deadline=None):
                                        "steps": ["sent", "drained", "refused"], "at": now}
             bstate["drained"][eid] = now
             continue
-        if feedback and any(a[0] == eid for a in accepted):
+        if any(a[0] == eid and (feedback or backlog and a[2] == item_id) for a in accepted):
             continue   # a doc Save and a single envelope can expand to the same feedback event
-        if not feedback and not _newest(accepted, eid, env, item_id, bstate, doc_key, now):
+        if not feedback and not backlog and not _newest(accepted, eid, env, item_id, bstate, doc_key, now):
             continue
         accepted.append((eid, env, item_id, val, viewer, signed))
     later = []
-    if _is_backlog(rel, branch) and len({bool(a[5]) for a in accepted}) > 1:
-        rooms = {a[0] for a in accepted if not a[5]}
-        later = [r for r in remaining if not r[1] and str(r[0]["id"]) in rooms]
+    if backlog:
+        accepted = _one_answer(k, accepted, boxes, bstate, doc_key, now, loc["text"])
+    if backlog and len({bool(a[5]) for a in accepted}) > 1:
+        rooms = {(a[0], a[2]) for a in accepted if not a[5]}
+        later = [r for r in remaining if not r[1] and (str(r[0]["id"]), r[6]) in rooms]
         accepted = [a for a in accepted if a[5]]
     feedback_blocks = []
     for _, env, item_id, val, viewer, signed in accepted:   # after every supersede: a dropped answer leaves no value or viewer
@@ -8381,7 +8419,7 @@ def _drain_doc_road(doc_key, items, bstate, now, deadline=None):
     # event, so its commit names helm's tool instead and leaves Saved-Items out: the lookout then reads it as the
     # owner's answer and wakes the run waiting on it (round 1's review, item 22). `Board-Event` is the once-per-id mark.
     orig_taken, ties = k.TAKEN_BY, ""
-    if _is_backlog(rel, branch):
+    if backlog:
         import backlog_road
         ties = backlog_road.trailers(accepted[0][5], [(a[2], a[0]) for a in accepted if a[1].get("kind") != "feedback"])
     try:
@@ -8407,8 +8445,10 @@ def _drain_doc_road(doc_key, items, bstate, now, deadline=None):
             k.fetch(top, branch)
         except Exception:  # cq: broad-silent the network: origin's ref as it stands
             pass
-        on_after = _board_events_on(top, branch, rel, complete=complete)
-        history_read = on_after is not None
+        # the backlog's whole: a signed yes in the words a room's stood in changes no line. Unread, it is tried again all the
+        # same, for the next pass reads it whole before it commits
+        on_after = _board_events_on(top, branch, rel, complete=complete or backlog)
+        history_read = on_after is not None or backlog
         on_after = on_after or {}
         # a push origin keeps refusing (a protected branch, a guard) is tried RETRY_MAX passes, then kept as the commit
         # it is, "not pushed", as before the retry road (round 3)

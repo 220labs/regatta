@@ -4,6 +4,11 @@
 
 - A question's card leaves out the receipt keel writes over a saved page note (keel-save-notes S1).
 
+- idea-start S32 (2026-12-29): on the backlog's Course doc a room's yes gives way, on an idea and on a step, to a signed
+  answer, a stop on either road, the owner's page Save and a guest's stop there. The owner's yes in the same words makes the
+  answer the owner's. In one pass a signed stop stands over a room's stop, and that over a signed yes, whichever came last;
+  an owner's answer is never replaced. A board hold on a release question answers it, so its number and box stay and the
+  owner's later release on the page lifts it. A history that does not read leaves the answers for the next pass. Other docs' answers are judged as before. Cases: `tests/backlog_road_cases.py`
 - idea-start S23 (2026-12-28): a board answer on the backlog's Course doc keeps its road and its event in the commit
   (`backlog_road.py`; `Board-Road:`, `Board-Item:`). Signed and room answers go in separate commits, only a signed one tied
   to its question grants, and the commit of a stop the idea took already holds nothing again after its release. Answers

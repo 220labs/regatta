@@ -21,10 +21,11 @@ CHANGED = "another choice already stood on this idea; held until released"
 ROOM = "a Go, a way or a release needs an owner commit; refused"
 STALE = "this idea's question is no longer open; answer its current one"
 LATER = "a hold no older than this release stands on the question; release it again"
+SIGNED = "a stop signed after this page stands on the question; answer again from its current page"
 KEPT = "no idea reads under this key now; its stop waits until one does; if the note was edited, stop it under its current key"
 UNKNOWN = "answer names no idea this Course holds; refused"
 LOST = "an earlier answer matches no idea as its note reads now; answer it again under its current key"
-WHYS = (UNPICKED, CHANGED, ROOM, STALE, LATER, KEPT, UNKNOWN, LOST)
+WHYS = (UNPICKED, CHANGED, ROOM, STALE, LATER, KEPT, UNKNOWN, LOST, SIGNED)
 
 
 def key_of(title):
@@ -137,10 +138,8 @@ def typed(state, ident, targets, answer, word, at, over=False):
             heard = heard or "stands"
         elif not before or over or again or minded or stands.startswith("said:%s:" % ident) \
                 and not any(r.get("stop") == stands for r in state["numbers"].values()):
-            stop(state, [n], word, at, "%s:%d" % (base, len(before)) if before else base)
+            stop_on(state, ident, [n], word, at, "%s:%d" % (base, len(before)) if before else base)
             heard = "new"
-            if word == "hold" and asks.get("idea") == n and (again or stands and asks.get("stop") == stands):
-                asks.update(stop=state["ideas"][n]["stop"]["event"], kept=True)
     return heard
 
 
@@ -176,6 +175,22 @@ def stop(state, targets, word, at, event):
                 and not rows.covered(state["ideas"][n], word, at) for n in targets])
 
 
+def stop_on(state, ident, targets, word, at, event):
+    """stop() by an answer to question IDENT, typed or the board's. A plain hold on the release question of the standing
+    stop answers it: the question keeps its number, and its box the hold."""
+    asks, took = lease_of(state, ident) or {}, False
+    for n in targets:
+        row = state["ideas"][n]
+        stands = (row.get("stop") or {}).get("event")
+        answers_it = word == "hold" and asks.get("idea") == n and (
+            asks.get("stop") == stands if stands else row["state"] == "waiting" and asks.get("action") == "release")
+        if stop(state, [n], word, at, event):
+            took = True
+            if answers_it:
+                asks.update(stop=state["ideas"][n]["stop"]["event"], kept=True)
+    return took
+
+
 def asked_now(lease, row, ident):
     """What the question on number IDENT asks of ROW now: (the row's offer it answers, the stop it would release). A lease
     from before the rows, whose page a refused push or a session's word left live, still asks what the row does while the
@@ -199,6 +214,9 @@ def take(state, ident, title, answer, options, at, event, owner, live, sha=None,
     if board:
         both, note = named(state, ident, key), note_of(state, ident, title)
         if all(board in state["ideas"][n]["seen"] for n in both) if both else note and known(state, board, [], note):
+            stands = (state.get("ideas", {}).get((lease or {}).get("idea")) or {}).get("stop") or {}
+            if word == "hold" and stands.get("event") == board and lease["action"] == "release":
+                lease.update(stop=board, kept=True)   # the writer took it and left the question open: its commit answers it (stop_on)
             return None
         event = board
     said_here, stopped = said(ident, answer) if ident and not board else event, max(at, floor)
@@ -211,7 +229,7 @@ def take(state, ident, title, answer, options, at, event, owner, live, sha=None,
             return KEPT
         return UNKNOWN
     if word in STOPS:
-        heard = typed(state, ident, targets, answer, word, stopped) if ident and not board else stop(state, targets, word, stopped, event)
+        heard = typed(state, ident, targets, answer, word, stopped) if ident and not board else stop_on(state, ident, targets, word, stopped, event)
         return UNPICKED if word == "ambiguous" and heard else None
     if any(event in state["ideas"][n]["seen"] for n in targets):
         return None

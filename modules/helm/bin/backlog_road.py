@@ -38,3 +38,19 @@ def owners(keel, body, parents, ident):
     if not keel.owners_commit(body, parents):
         return False
     return not MARK.search(body) or signed(body, ident)
+
+
+def gave_again(keel, body, parents, ident):
+    """Whether commit BODY makes IDENT's answer the owner's though its words may have stood there: the signed road, or a page
+    Save of the owner's that names it."""
+    return (signed(body, ident) or bool(keel.saved_event(body)) and ident in (keel.saved_items(body) or ())) and owners(keel, body, parents, ident)
+
+
+def room(keel, body, parents, ident):
+    """Whether commit BODY proves IDENT's answer a room's: the board's room, or another viewer's page Save. An agent's, a
+    merge's or an older helm's says nothing of whose words it carried."""
+    if parents > 1:
+        return False
+    if MARK.search(body):
+        return (event(body, ident) or (None, None))[1] == ROOM
+    return bool(keel.saved_event(body)) and not keel.owners_commit(body, parents)

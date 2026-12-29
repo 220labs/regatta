@@ -1255,7 +1255,7 @@ class Course(unittest.TestCase):
         args = argparse.Namespace(scope=None, course_repo=str(self.repo), repo=[], json=False)
         def sheep(memo, plain, src):
             self.keel.update_pin(src["key"], lambda _: {"space": "page", "branch": self.branch,
-                "repo_path": str(self.repo), "url": "https://spacesheep.dev/@sam/backlog"})
+                "repo_path": str(self.repo), "url": "https://spacesheep.dev/@sam/backlog", "sha": src["sha"]})
             return "https://spacesheep.dev/@sam/backlog", src["sha"], True
         with patch.object(b, "build", return_value=copy.deepcopy(self.doc)), \
                 patch.object(self.keel, "sheep", side_effect=sheep), patch.object(self.keel, "sheep_pull"), \
@@ -1271,6 +1271,14 @@ class Course(unittest.TestCase):
         self.assertEqual(before, (self.git("rev-parse", "refs/heads/" + self.branch),
                                   self.git("rev-parse", "refs/remotes/origin/" + self.branch)))
         self.assertIn("unchanged", out.getvalue())
+        # keel redrew the page after a Save it refused, at the last commit that moved a line, before the owner's signed hold
+        page = next(k for k, pin in self.keel.pins().items() if pin.get("space") == "page")
+        self.keel.update_pin(page, lambda pin: dict(pin, sha="1" * 40))
+        with patch.object(b, "build", return_value=copy.deepcopy(self.doc)), \
+                patch.object(self.keel, "sheep", side_effect=sheep) as deploy, patch.object(self.keel, "sheep_pull"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.publish(args)
+        deploy.assert_called_once()
         # a Save the pull committed after the last deploy: the same text, a tip the page does not show
         st = c.load()
         st["deployed"] = "0" * 40
