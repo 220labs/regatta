@@ -5563,6 +5563,11 @@ python3 "$(dirname "$0")/test_queue_drain.py" "$QB" "$T" > "$T/drain.out" 2>&1
 check "$?" "0" "S4's cases (tests/test_queue_drain.py)"
 cat "$T/drain.out"
 qreset
+echo "evolve-any-node-build S7: dispatch-queue records put (refs/regatta/records/<host>, day-first root, two hosts)"
+python3 "$(dirname "$0")/test_records_ref.py" "$QB" "$T" > "$T/records-ref.out" 2>&1
+check "$?" "0" "S7's cases (tests/test_records_ref.py)"
+cat "$T/records-ref.out"
+qreset
 echo "ship-at S3: the ships scheduled ahead, scheduled-ships.json at the hosts ref's root: put, drop, get and list --all"
 python3 "$(dirname "$0")/test_queue_ships.py" "$QB" "$T" > "$T/ships.out" 2>&1
 check "$?" "0" "S3's cases (tests/test_queue_ships.py)"

@@ -236,6 +236,9 @@ holds the one home of (this host, the cap, the job's script, the label prefix); 
   answer naming the landing and the rebuild (built_park_road; built-park-landing, 2026-12-10): only its landing (a finish
   put, or the lander's `land` op), a person's --replace (park-prevention S5), or a cancel and a new put, moves it.
     dispatch-queue unreserve QID [--label L]   a stale job's reservation given back at its exit
+    dispatch-queue records put --dir DIR [--dry-run] [--root] [--day D]
+                                           this host's records copy (plumb's `usage-report publish`) onto its own ref,
+                                           refs/regatta/records/<host mark>; the UTC day's first push is a root commit
     dispatch-queue hosts put [--file F] [--refresh] | get [--cached]
                                            the Engine room's rows (S2 of docs/fleet-page-2026-11-01.md): `put` writes
                                            this host's row (lighthouse's `hosts sample`, stdin) to hosts/<host>.json on
@@ -1878,7 +1881,22 @@ class Fleet:
         and a fetch of either met the other's. One `cat-file --batch-check` asks both; only a ref it calls
         missing costs a second call, and a ref that is merely absent (no rev-parse sha) is left alone. Each call
         is bounded by the fetch's own timeout, as the lock's waiters are (the landing review)."""
-        refs = list(dict.fromkeys((self.ref, REF, HOSTS_REF, ANSWERS_REF, cycles.REF)))   # every ref the one clone holds: a fetch of any meets the others
+        rec_refs = []
+        rdir = self.clone / "refs/regatta/records"
+        if rdir.is_dir():
+            for p in sorted(rdir.rglob("*")):
+                if p.is_file() and not p.name.endswith(".lock"):
+                    rec_refs.append(p.relative_to(self.clone).as_posix())
+        packed = self.clone / "packed-refs"
+        if packed.is_file():
+            try:
+                for ln in packed.read_text(encoding="utf-8", errors="replace").splitlines():
+                    parts = ln.split()
+                    if len(parts) == 2 and parts[1].startswith("refs/regatta/records/"):
+                        rec_refs.append(parts[1])
+            except OSError:
+                pass
+        refs = list(dict.fromkeys((self.ref, REF, HOSTS_REF, ANSWERS_REF, cycles.REF, *rec_refs)))   # every ref the one clone holds: a fetch of any meets the others
         r = self.git("cat-file", "--batch-check=%(objectname)", input="".join(x + "\n" for x in refs), timeout=timeout)
         if r.returncode != 0:
             return []
@@ -1897,7 +1915,8 @@ class Fleet:
                 lk.unlink(missing_ok=True)
             self.note(ref, sha)   # first: a reader without the lock, or one after this process dies, reads it Torn (cached)
             self.git("update-ref", "--no-deref", "-d", ref, sha, timeout=timeout)
-            store = "hosts" if ref == HOSTS_REF else "answers" if ref == ANSWERS_REF else "cycles" if ref == cycles.REF else "fleet"   # the store whose ref it is, whichever fetch met it
+            store = ("hosts" if ref == HOSTS_REF else "answers" if ref == ANSWERS_REF else "cycles" if ref == cycles.REF
+                     else "records" if ref.startswith("refs/regatta/records/") else "fleet")   # the store whose ref it is, whichever fetch met it
             if self.git("rev-parse", "-q", "--verify", ref, timeout=timeout).stdout.strip() == sha:
                 event("clone-ref-stuck", store=store, ref=ref, sha=sha, why="the clone lacks its object; the delete failed")
                 continue
@@ -4565,6 +4584,28 @@ def cmd_hosts(a, ctx):
         out["torn"] = sorted(h for h, r in out["rows"].items() if r is None)
     print(json.dumps(out, sort_keys=True))
     return 0
+
+
+def cmd_records(a: Any, ctx: Any) -> int:
+    """`records put --dir DIR [--dry-run] [--root] [--day YYYY-MM-DD]`: publish this host's fenced, key-filtered
+    records copy onto refs/regatta/records/<host> on the queue home (evolve-any-node-build S7). Refuses --host:
+    each host writes only its own ref (DISPATCH_HOST stands in for tests)."""
+    if a.host:
+        raise Refused("dispatch-queue records put: no --host; a host puts its own records (DISPATCH_HOST stands in for the tests)")
+    import records_ref
+    h = host_name()
+    out, rc = records_ref.put(
+        sys.modules[__name__],
+        h,
+        Path(a.dir),
+        day=a.day or None,
+        root=True if a.root else None,
+        dry_run=bool(a.dry_run),
+    )
+    print(json.dumps(out, sort_keys=True))
+    if rc != 0:
+        event("records-put-failed", host=h, result=out.get("result"), why=(out.get("why") or "")[:200])
+    return rc
 
 
 
@@ -37995,6 +38036,13 @@ def main(argv=None):
     hs.add_argument("--cached", action="store_true")
     hs.add_argument("--file")
     hs.add_argument("--refresh", action="store_true")
+    rcp = sub.add_parser("records")
+    ctxargs(rcp)
+    rcp.add_argument("records_verb", choices=("put",))
+    rcp.add_argument("--dir", required=True)
+    rcp.add_argument("--dry-run", action="store_true")
+    rcp.add_argument("--root", action="store_true")
+    rcp.add_argument("--day", default="")
     ro = sub.add_parser("rotation")
     ctxargs(ro)
     ro.add_argument("rot_verb", choices=("put", "get", "redraws"))
@@ -38116,6 +38164,8 @@ def main(argv=None):
             return cmd_unreserve(a, a)
         if a.verb == "hosts":
             return cmd_hosts(a, a)
+        if a.verb == "records":
+            return cmd_records(a, a)
         if a.verb == "rotation":
             return cmd_rotation(a, a)
         if a.verb in ("retire", "unretire"):

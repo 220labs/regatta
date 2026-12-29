@@ -98,7 +98,7 @@ def fake_run(argv, **kw):
 ur.subprocess.run = fake_run
 ur.record_sources = lambda c: {"build-review.jsonl": br}
 sent_to = set()
-ok = ur.push_send({"host": "testmac", "push": ["peer:usage/testmac/"]}, src3, sent_to, parsed=reg, taint_state={})
+ok = ur.push_send({"weekly": t / "weekly", "host": "testmac", "push": ["peer:usage/testmac/"]}, src3, sent_to, parsed=reg, taint_state={})
 ur.subprocess.run = real_run
 out.append((ok, len(calls), "/calls/" in (calls[0] if calls else []), sorted(sent_to)))
 

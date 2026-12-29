@@ -2285,7 +2285,7 @@ CLAIM_SEV_RE = re.compile(r"^\[\s*S[123?](?![\w?])[^\]]*\]\s*", re.I)
 
 
 def run_mark(session):
-    """The merge line's `run`: a session id's 12-hex hash (build-review's _run_mark is its copy)."""
+    """The merge line's `run`: a session id's 12-hex hash (build-review's _run_mark and plumb's records_publish.run_mark are its copies)."""
     return hashlib.sha256(session.encode("utf-8", "replace")).hexdigest()[:12]
 
 
@@ -2627,7 +2627,7 @@ def _log(repo, R, C, pairs, same, jev, cost, model_ok, byid, secs, groups=(), ba
         # per-finding ledger items (review-quality S1): local log keeps claim text for content pairing; fleet strips it
         rec["merge_id"] = secrets.token_hex(8)
         # whose review this is, so a round never takes the merge a dead run left on its branch (build-review's
-        # _pick_gate_merge). A hash under its own key: `session` is a key usage-report's fence judges a row by
+        # _pick_gate_merge). A hash under its own key: usage-report's fence finds a session's rows by it (run_mark's copy there)
         if os.environ.get("CLAUDE_CODE_SESSION_ID"):
             rec["run"] = run_mark(os.environ["CLAUDE_CODE_SESSION_ID"])
         rec["items"] = _merged_items(groups, rec["head"])

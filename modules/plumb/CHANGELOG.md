@@ -123,6 +123,81 @@
   blocks go by its own prompts. A hand-off sent again after an `unknown` one keeps its row, unless the reply before the block handed off too. knowledge-numbers' cell says when a result is partial. JSON gains
   `peers` (each host's copy age and its sessions of the last 8 days) and `coverage`, the closing line that names what
   stays this host's alone (mirror-push-split S8).
+- S7 fix round (2026-12-28): what a publish does with a file that stands and does not read. The ref keeps its last copy
+  only while what is fenced is as it was when that copy was sent (the fence print and the session-taint digest, kept in
+  `.published` over a refusal and an error); once either changed, or none is recorded, the publish goes without the
+  file, so a repo made confidential since leaves the ref, and names it in its line and the marker's `left_out` (D1).
+  It is a root commit, so no parent keeps the rows it took back. On a node that has exported, the last exported copy of
+  an unread file stands in, judged again, but never `themes.json`: its copy names no session, so an unread one refuses
+  or is left out as on the push road, while the node's own export folder keeps the copy until the file is mended.
+  An unread file may be the one that says a session is confidential, so while a log or a day file whose rows name
+  sessions is (left out or stood in for, a rotation log included, and where every readable day row is fenced too) the
+  publish adds no session the last copy lacked, nor `themes.json`, nor a dial change that names no session, and names
+  the file in its line and the marker's `unproven`. A session the last copy held may still gain rows until the file is
+  mended.
+  Unread now covers a snapshot cut short, a dangling link and a `calls/` that does not list, on both roads, and the
+  records of a host whose rows are all fenced; the ssh push and the node export keep a cut snapshot's last copy too. A
+  day file counts only where a readable one would be sent. A publish refused on the export road has saved the session
+  taint it found, and a dial row's `host` or `by` taints no session on a node named as a confidential repo;
+  such a change is published with `host` as the neutral mark, and `by` stays off the ref. The node's own export folder still leaves out a dial change that
+  names a confidential word, its own host's name included, as the ssh push does (`tests/usage-report.sh`).
+- S7 fix round: a node's exported dial changes keep every field, as a push sends them, so `trim judge` folds the copies
+  of one change; the fleet copy alone is cut to its closed keys. An overrule read from a memo, whose `session` is its
+  doc's path, is judged by its repo and text, so the push road no longer drops them all (`tests/usage-report.sh`).
+- S7 fix round, what a copy says of a confidential session: a theme only tainted sessions asked is left out on every
+  road, any other counted and dated without them, its last day taken from the asks ledger, folded slugs included; a review-gate row, which
+  names its session by `run` alone, is fenced with that session on every road, the ssh push included; a confidential
+  scope's login loses its `weeks` figures as it lost its budget row, a second label signed in to it too; a sieve's theme id and a review's `run`, both unsalted hashes, leave the fleet copy keyed by the host's
+  secret (`tests/usage-report.sh`).
+- S7 last review round: a review-gate row of a confidential session known here only from a rotation log or a run record
+  stays off the fleet copy and the ssh push. A node named as its confidential scope or repo publishes its own
+  host-shaped dial changes, `line` no longer holding them back. An exported dial row is written escaped, so `trim judge`
+  reads one whose `why` holds U+2028 or U+0085 whole (`tests/usage-report.sh`).
+- S7 landing review: the fleet copy leaves out a confidential session's branch marker. On a node, a dial change of a
+  confidential repository taints its session, as on the push road, and an `ops-verdicts` row naming only a `target` is
+  kept. A host whose usage rows are all fenced publishes its records alone, so the older copy leaves the ref. A node's
+  publish reuses the export's saved verdicts, and place-less rows past the window are left out unjudged on every road.
+  A record log or a day file in the window that stands and does not read refuses the publish, so the ref keeps its last
+  copy (until the fence changes: the fix round above). A dial change's text holding U+2028 or U+0085 no longer cuts its row in two, which stopped a node's export.
+  A typed host or login word taints no session, and a retired key's word is read as on the push road. This host's own
+  logs carry its mark under any earlier kernel name.
+  Any error in publish stays one line of the tick, an interrupted write leaves no torn session secret, the ref and the
+  host-shaped dial words carry the fleet's name for the host, and a pull excludes `.publish-secret*`
+  (`tests/usage-report.sh`).
+- S7 intake and staging fixes: intake labels keep only the six known issue kinds, preserving other row metadata.
+  Intake-state repositories expire by their newest valid `since` or `reconciled` timestamp on both publication roads.
+  Normal fleet staging replaces typed publisher-host fields before its first record check, retaining safe
+  measurements when the hostname contains a confidential word; SSH hostname handling stays unchanged
+  (`tests/usage-report.sh`).
+- S7 privacy follow-up: fleet publication uses a strict text fence and replaces its typed host fields with
+  `common.own_mark` of the normalized hostname, matching the records ref's neutral identifier. SSH exports retain
+  their existing hostname exception. Published projects resolve to their longest registered repository key,
+  preserving nested repositories and dropping unresolved projects (`tests/usage-report.sh`).
+- S7 check follow-up: snapshot publication has its own helper, keeping the tree builder below the quality gate's
+  100-line function limit while preserving privacy checks, retention windows and rejected-record counts
+  (`tests/usage-report.sh`).
+- S7 publication follow-up: node exports include dial changes through the existing typed limit fence; fleet publication applies their 14-day window. Gate caller paths are stripped while plain labels stay.
+  CI snapshots and individual themes expire by their recorded timestamps; review logs keep their separate eight-day
+  window (`tests/usage-report.sh`).
+- S7 review fixes (2026-12-28): direct `usage-report publish --export` retains taint atomically under the export lock;
+  asks and overrules both join eight-character producer ids to full session ids on push and export, including retained
+  taint. Record windows use the newest row/round timestamp. Malformed persisted HMAC secrets refuse publication,
+  and ops/CI budget accounts publish anonymous summary lists with no login keys (`tests/usage-report.sh`).
+- `records_publish.py` (evolve-any-node-build S7 fix round): unknown limit shapes drop their `word` except `*`,
+  so partial installs and retired keys cannot publish a login. Themes keep validated PR/commit ship references
+  (including `PR 7`) and explicit nulls, dropping file paths and scalar shipping text (`tests/usage-report.sh`).
+- `usage-report` (evolve-any-node-build S7 fix round): an asks ledger's eight-character session taint now fences
+  matching full session ids in every node export, including run records, manager/launch metadata and dispatch logs.
+  Upgrading digest-only `.pushed-sessions` backfills prefix taint before accepting open asks rows, retaining it after
+  the source CSV ages out (`tests/usage-report.sh`).
+- `usage-report publish` and `lib/records_publish.py` (evolve-any-node-build S7): builds this host's fenced, closed-key,
+  windowed copy of its usage day files and record logs (14-day window, 8 days for `review-gate.jsonl` and
+  `build-review.jsonl`) and pushes it onto `refs/regatta/records/<host>` through `dispatch-queue records put`
+  (`usage-report tick` publishes at most every 6 hours; day's first push is a root commit, later pushes the same UTC day
+  sit on it; prints raw and compressed sizes). Usage day CSVs drop `title` and `account`, normalize `project` to its repo
+  key, and hash `session` with a host-local HMAC secret. Ops, intake, asks, gate, fence, CI and Evolve logs join
+  `record_sources`, node export and `record_taints`, with place-less classes cut to their closed key lists and judged for
+  confidential words before keeping (`tests/usage-report.sh`).
 - `step-report` says who moved each stop on and when, and gives the window's verdict (queue-root-cause S23,
   `lib/step_verdict.py`): the stops by gate and by mover, those moved on from the very commit they stopped at, a person's
   moves by week, candidate doubles, runs by who started them, and the wait between a step's runs, a machine's and a

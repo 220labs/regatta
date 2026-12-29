@@ -14,6 +14,9 @@
                                       # "source": "backfill")
     usage-report export               # write <data>/export/<host>/: what trim reads, open repos only (a yard node's
                                       # job runs `tick --export`; the rendering host pulls the folder)
+    usage-report publish [--dry-run] [--export]
+                                      # this host's fenced, closed-key copy onto its own ref on the queue's home
+                                      # (`tick` runs it, at most every 6 hours; --export builds it as a node's export)
     usage-report render [--day D]     # the Markdown report for local day D (default: yesterday), and
                                       # each confidential scope's own in its node
     usage-report line [--day D]       # the one line that goes by iMessage and into the 07:30 digest
@@ -164,6 +167,7 @@ def _core_hooks():
 
 sys.path.insert(0, _core_hooks())
 import common  # noqa: E402
+import records_publish  # noqa: E402
 
 HOME = Path.home()
 _INIT_HOME = HOME
@@ -1614,12 +1618,14 @@ MISSING_RE = re.compile(r"No such file or directory", re.I)   # rsync's word (ex
 
 
 def record_sources(c):
-    """{name: this host's file} for each of RECORDS plus branch-sessions.jsonl; $USAGE_LIMIT_LOG stands in
-    for the dial log (the tests)."""
-    return {"build-review.jsonl": c["data"] / "build-review.jsonl",
-            "review-gate.jsonl": c["data"] / "review-gate.jsonl",
-            "limit-changes.jsonl": Path(os.environ.get("USAGE_LIMIT_LOG") or HOME / LIMIT_LOG),
-            "branch-sessions.jsonl": c["data"] / c["host"] / "branch-sessions.jsonl"}
+    """{name: this host's file} for RECORDS, branch-sessions.jsonl, and the ops, intake, asks, gate,
+    fence, CI and Evolve logs (evolve-any-node-build S7); $USAGE_LIMIT_LOG stands in for the dial log."""
+    out = {"build-review.jsonl": c["data"] / "build-review.jsonl",
+           "review-gate.jsonl": c["data"] / "review-gate.jsonl",
+           "limit-changes.jsonl": Path(os.environ.get("USAGE_LIMIT_LOG") or HOME / LIMIT_LOG),
+           "branch-sessions.jsonl": c["data"] / c["host"] / "branch-sessions.jsonl"}
+    out.update(records_publish.extra_record_sources(c.get("log") or common.LOG_DIR))
+    return out
 
 
 def pull_sources(src):
@@ -1719,7 +1725,7 @@ def cmd_pull(c):
         with tempfile.TemporaryDirectory(prefix="usage-pull-") as tmp:
             incoming = Path(tmp) / host
             incoming.mkdir()
-            flags = ["rsync", "-a", "--timeout=30", "-e", "ssh -o BatchMode=yes -o ConnectTimeout=10"]
+            flags = ["rsync", "-a", "--exclude=.publish-secret*", "--timeout=30", "-e", "ssh -o BatchMode=yes -o ConnectTimeout=10"]
             r_dir = subprocess.run([*flags, src.rstrip("/") + "/", str(incoming) + "/"], capture_output=True, text=True)
             if is_export and r_dir.returncode == 24:
                 # a file the node's export removed while this pull listed it (rsync's "vanished"): one more pass,
@@ -1812,8 +1818,25 @@ def _sid_key(s):
     return "h:" + hashlib.sha256(s.encode("utf-8", "surrogatepass")).hexdigest()[:24]
 
 
+def _pfx_key(s):
+    return _sid_key(s[:8])
+
+
 def _in_sessions(s, seen):
     return isinstance(s, str) and bool(s) and (s in seen or _sid_key(s) in seen)
+
+
+def _in_prefixes(s, seen):
+    return isinstance(s, str) and bool(s) and (s[:8] in seen or _pfx_key(s) in seen)
+
+
+def _export_session_hot(s, hot, hot_short=None):
+    """Raw export taint: an asks ledger's eight-character id also fences a full session id."""
+    if not isinstance(s, str) or not s:
+        return False
+    if hot_short is None:
+        hot_short = {x for x in hot if isinstance(x, str) and len(x) == 8}
+    return s in hot or (len(s) > 8 and s[:8] in hot_short)
 
 
 def codex_homes():
@@ -2038,7 +2061,29 @@ def snapshot_fence(parsed):
     return fence
 
 
-def push_copy(src, out, records=None, parsed=None, taint_state=None):
+def dispatch_sessions(c):
+    """The whole session ids dispatch's own records hold (the two rotation logs and the run records), which no push
+    sends: an eight-character taint finds a review-gate row's `run` by them. A file that does not read adds none."""
+    wk, texts = c["weekly"], []
+    for f in (wk / "builder-rotation.jsonl", wk / "finisher-rotation.jsonl", *sorted((wk / ("run-" + "seed-runs")).glob("*.json"))):
+        try:
+            text = f.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        texts += records_publish.record_lines(text) if f.suffix == ".jsonl" else [text]
+    out = set()
+    for text in texts:
+        try:
+            d = json.loads(text)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(d, dict) and isinstance(d.get("session"), str):
+            out.add(d["session"])
+    return out
+
+
+def push_copy(src, out, records=None, parsed=None, taint_state=None, dry_run=False, host_aliases=None, since=None,
+              full_ids=()):
     """This host's day CSVs as a push sends them, written under `out`: calls/ (limits.jsonl and
     accounts.jsonl stay here, and a row's account label is judged as its title is) and the records
     `records` names ({name: file}, record_sources; fence_records judges them), and
@@ -2063,13 +2108,19 @@ def push_copy(src, out, records=None, parsed=None, taint_state=None):
     be read (the fence fails closed: nothing is sent, the records included)."""
     reg = parsed if parsed is not None else common.read_registry()
     with peers_snapshot(reg):
-        return _push_copy(src, out, records, reg, taint_state)
+        return _push_copy(src, out, records, reg, taint_state, dry_run=dry_run, host_aliases=host_aliases,
+                          since=since, full_ids=full_ids)
 
 
 def _refuse(taint_state, why):
     if taint_state is not None:
         taint_state["why"] = why
     return None
+
+
+def taint_print(hot):
+    """A digest of the fenced sessions' digests HOT (_sid_key), or None for none."""
+    return hashlib.sha256(json.dumps(sorted(hot)).encode()).hexdigest() if hot else None
 
 
 def scope_disk_print(reg):
@@ -2086,7 +2137,7 @@ def scope_disk_print(reg):
         return None
 
 
-def _push_copy(src, out, records, reg, taint_state):
+def _push_copy(src, out, records, reg, taint_state, dry_run=False, host_aliases=None, since=None, full_ids=()):
     if push_refused(reg) or reg[1]:
         return None
     disk = scope_disk_print(reg)   # before the fence: a later worktree only misses the cache (round 3)
@@ -2099,6 +2150,7 @@ def _push_copy(src, out, records, reg, taint_state):
     # `known`), and a state file that exists but will not read refuses the push rather than reading as no taint
     # (the landing review; the trap "a setting that only narrows fails open when a reader skips what it cannot read").
     prev_known, prev_hot, prev_csv, prev_loose, line_cache = set(), set(), set(), set(), {}
+    prev_hot_pfx, prev_csv_pfx, prev_short_hot, prev_known_pfx = set(), set(), set(), set()
     if os.path.lexists(sfile):
         try:
             saved = json.loads(sfile.read_text(encoding="utf-8"))
@@ -2108,12 +2160,16 @@ def _push_copy(src, out, records, reg, taint_state):
             return _refuse(taint_state, f"{sfile.name} does not read ({type(e).__name__}), so retained session taint is unknown")
         prev_hot = {x for x in (saved.get("hot") or ()) if isinstance(x, str)}
         prev_csv = {x for x in (saved.get("csv_hot") or ()) if isinstance(x, str)} if isinstance(saved.get("csv_hot") or [], list) else set()
+        prev_hot_pfx = {x for x in (saved.get("hot_pfx") or ()) if isinstance(x, str)} if isinstance(saved.get("hot_pfx") or [], list) else set()
+        prev_csv_pfx = {x for x in (saved.get("csv_hot_pfx") or ()) if isinstance(x, str)} if isinstance(saved.get("csv_hot_pfx") or [], list) else set()
+        prev_short_hot = {x for x in (saved.get("short_hot") or ()) if isinstance(x, str)} if isinstance(saved.get("short_hot") or [], list) else set()
         # the loose-label part of that taint (LOOSE_PROJECTS), kept apart so a later push still leaves no marker for
         # it; a file from before it has none, and reads all its CSV taint as a scope's own, as then
         prev_loose = {x for x in (saved.get("csv_loose") or ()) if isinstance(x, str)} & prev_csv \
             if isinstance(saved.get("csv_loose") or [], list) else set()
         if fp and saved.get("fence") == fp:
             prev_known = {x for x in (saved.get("known") or ()) if isinstance(x, str)}
+            prev_known_pfx = {x for x in (saved.get("known_pfx") or ()) if isinstance(x, str)} if isinstance(saved.get("known_pfx") or [], list) else set()
             lc = saved.get("lines")
             line_cache = {k: v for k, v in lc.items() if isinstance(k, str) and isinstance(v, bool)} if isinstance(lc, dict) else {}
     (out / "calls").mkdir(parents=True, exist_ok=True)
@@ -2140,38 +2196,58 @@ def _push_copy(src, out, records, reg, taint_state):
     # row is refused as main refused it, on this push and on every later one (the landing review).
     verified = prev_hot | {_sid_key(s) for s in cx_hot}
     csv_taint = (prev_csv | {_sid_key(s) for s in csv_hot}) - verified
+    verified_pfx = prev_hot_pfx | {_pfx_key(s) for s in cx_hot}
+    csv_taint_pfx = (prev_csv_pfx | {_pfx_key(s) for s in csv_hot}) - verified_pfx
+    # Older state files kept only full-session digests. Backfill their prefix taint while a CSV or
+    # rollout still names the session, before that prefix can be accepted as known-open for asks.
+    verified_pfx |= {_pfx_key(s) for s in (csv_known | cx_known) if _in_sessions(s, verified)}
+    csv_taint_pfx = (csv_taint_pfx | {_pfx_key(s) for s in (csv_known | cx_known)
+                                   if _in_sessions(s, csv_taint)}) - verified_pfx
+    short_hot = set(prev_short_hot)
     # a loose-label session leaves no marker (LOOSE_PROJECTS), this push's or an earlier one's (csv_loose in the
     # state file); a scope's own CSV taint, now or kept, takes it out (the finish review: a second push sent it again)
     loose_now = {_sid_key(s) for s in loose_only(allrows, hit, fence, reg)}
     strong_csv = ({_sid_key(s) for s in csv_hot} - loose_now) | (prev_csv - prev_loose)
     nomark = (loose_now | prev_loose) - verified - strong_csv
     hot = verified | csv_taint
+    hot_pfx = verified_pfx | csv_taint_pfx | short_hot
     known = (prev_known | {_sid_key(s) for s in (csv_known | cx_known)}) - hot
+    known_pfx = (prev_known_pfx | {_pfx_key(s) for s in (csv_known | cx_known)
+                                 if not _in_sessions(s, hot)}) - hot_pfx
     # Records can reveal a confidential cwd after the day's CSV was collected. Gather that taint
     # across every record file before exporting records or deciding which CSV rows may leave.
     new_cache = {}
     pre_records = set(hot)
+    pre_records_pfx = set(hot_pfx)
     rec_hot = set()
     rdrop, runread = fence_records(records or {}, out, reg, fence, hit, hot, known,
                                    cache=(fp, line_cache, new_cache, disk) if fp else None, nomark=nomark,
-                                   rec_out=rec_hot)
+                                   rec_out=rec_hot, hot_prefixes=hot_pfx, short_hot=short_hot,
+                                   known_prefixes=known_pfx, host_aliases=host_aliases, since=since,
+                                   full_ids=csv_known | cx_known | set(full_ids))
     known -= hot
+    known_pfx -= hot_pfx
     verified |= hot - pre_records
     csv_taint -= verified
+    verified_pfx |= (hot_pfx - pre_records_pfx) | short_hot
+    csv_taint_pfx -= verified_pfx
     if taint_state is not None:
-        taint_state["taint"] = hashlib.sha256(json.dumps(sorted(hot)).encode()).hexdigest() if hot else None
-    drops = [_in_sessions(r.get("session"), hot)
+        taint_state["taint"] = taint_print(hot)
+    drops = [_in_sessions(r.get("session"), hot) or _in_prefixes(r.get("session"), short_hot)
              or (not r.get("session") and (j.get("project") == CONFIDENTIAL or hit(r.get("project"))))
              for r, j in zip(allrows, judged)]
-    if fp and (days or cx_known or cx_hot or hot or new_cache or os.path.lexists(sfile)):
+    if not dry_run and fp and (days or cx_known or cx_hot or hot or new_cache or os.path.lexists(sfile)):
         # written whole then moved into place, before any refusal below (the landing review: a refused push lost
         # the taint it found), and a write that fails refuses the push: taint that is not kept would read as none
         # once its evidence ages out
         tmpf = sfile.with_name(sfile.name + ".tmp-%d" % os.getpid())
         try:
-            tmpf.write_text(json.dumps({"fence": fp, "known": sorted(known), "hot": sorted(verified),
-                                        "csv_hot": sorted(csv_taint),
-                                        "csv_loose": sorted((nomark - verified - rec_hot) & csv_taint), "lines": new_cache}) + "\n", encoding="utf-8")
+            tmpf.write_text(json.dumps({"fence": fp, "known": sorted(known), "known_pfx": sorted(known_pfx),
+                                        "hot": sorted(verified), "hot_pfx": sorted(verified_pfx),
+                                        "short_hot": sorted(short_hot),
+                                        "csv_hot": sorted(csv_taint), "csv_hot_pfx": sorted(csv_taint_pfx),
+                                        "csv_loose": sorted((nomark - verified - rec_hot) & csv_taint),
+                                        "lines": new_cache}) + "\n", encoding="utf-8")
             os.replace(tmpf, sfile)
         except OSError as e:
             with contextlib.suppress(OSError):
@@ -2180,8 +2256,15 @@ def _push_copy(src, out, records, reg, taint_state):
     # Verified session taint (saved, a record's or a Codex transcript's) must also remove an old export when it
     # leaves no rows. Keep the historical all-row refusal wherever a row is dropped on fence_rows' verdict alone;
     # unreadable registries already refused above.
-    if allrows and all(drops) and not all(r.get("session") and _in_sessions(r["session"], verified) for r in allrows):
-        if not any(r.get("session") and _in_sessions(r["session"], verified) for r in allrows):
+    def _row_verified(r):
+        s = r.get("session")
+        return bool(s) and (_in_sessions(s, verified) or _in_prefixes(s, short_hot))
+
+    if allrows and all(drops) and not all(_row_verified(r) for r in allrows):
+        if not any(_row_verified(r) for r in allrows):
+            if taint_state is not None:
+                # the registry read: a publish replaces its old copy, records alone, and hears which did not read
+                taint_state.update(all_fenced=True, unread=runread, unread_days=unread)
             return None
         # A row dropped on the CSV fence's verdict alone holds the day files as main held them, while a verified
         # session among them still needs its earlier record lines gone: the records go out, calls/ stays as the
@@ -2233,7 +2316,7 @@ def export_copy(src, out, blank, drop, reads, prior=None, taint=()):
     holds, are judged with the local days, by today's fence, and written under `out` as they are: a day kept outward
     is re-fenced each export, never trusted as it was judged (trim-node-usage D5-B). One of them that does not read
     cannot be judged and is not written. prior gains "stood" (local names read from the last export), "old" (older
-    days judged again) and "lost" (copies that did not read). Its "held", {session: [day files]}, are the sessions an
+    days judged again), "lost" (copies that did not read) and "unread" (as returned, for a None too). Its "held", {session: [day files]}, are the sessions an
     earlier export dropped and every day it was dropped from: a copy judged in place of its day holds none of their
     rows, so `hot` alone would let the same session's open rows on another day out (the build review). Each is
     dropped again on every day while one of its days is not read from this host's own file (a copy, or gone); once all
@@ -2265,7 +2348,7 @@ def export_copy(src, out, blank, drop, reads, prior=None, taint=()):
     fresh = {f.name for f, _, _ in days}     # read from this host's own files, never from a copy
     if prior is not None:
         pdir, before = prior["dir"], prior.get("before")
-        prior.update(stood=[], old=[], lost=[])
+        prior.update(stood=[], old=[], lost=[], unread=unread)
         names = {f.name for f in local}
         for n in unread:
             if (pdir / n).is_file():
@@ -2294,7 +2377,9 @@ def export_copy(src, out, blank, drop, reads, prior=None, taint=()):
         # turns it into a marker
         prior["loose"] = ((loose_only(allrows, hit, fence, reg, drop) - set(kept))
                           | {sid for sid, ds in kept.items() if LOOSE_DAY in ds and RECORD_TAINT not in ds}) - set(taint)
-    drops = [r.get("session") in hot or (not r.get("session") and (j.get("project") == CONFIDENTIAL or hit(r.get("project")) or drop(r)))
+    hot_short = {s for s in hot if isinstance(s, str) and len(s) == 8}
+    drops = [_export_session_hot(r.get("session"), hot, hot_short)
+             or (not r.get("session") and (j.get("project") == CONFIDENTIAL or hit(r.get("project")) or drop(r)))
              for r, j in zip(allrows, judged)]
     if prior is not None:
         # every day a session's row was dropped from, not only the days of the rows that fired: a later copy of any
@@ -2513,7 +2598,58 @@ def _strip_gate_file(path):
     return True
 
 
-def fence_records(records, out, reg, fence, hit, hot, known=(), cache=None, nomark=(), rec_out=None):
+def memo_str(fn):
+    """FN's verdict on a string kept for one call's rows: the place-less logs repeat a few names thousands of times."""
+    seen = {}
+
+    def ask(v):
+        if not isinstance(v, str):
+            return fn(v)
+        if v not in seen:
+            seen[v] = fn(v)
+        return seen[v]
+    return ask
+
+
+def records_since(c):
+    """The oldest stamp a place-less record row may hold and still be sent: the published window's start. None, no
+    row left out, for a caller with no clock."""
+    return None if c.get("tz_now") is None else c["tz_now"].timestamp() - records_publish.DEFAULT_WINDOW_DAYS * 86400
+
+
+def run_in(d, runs):
+    """Whether review-gate row D's `run`, its session's one trace, is among RUNS."""
+    return isinstance(d.get("run"), str) and d["run"] in runs
+
+
+def before_window(d, since):
+    """Whether row D is stamped before SINCE; an undated row never is."""
+    at = records_publish.row_epoch(d) if since is not None else None
+    return at is not None and at < since
+
+
+def object_record(text):
+    """The JSON object a snapshot record (JSON_OBJECT_RECORDS) holds, or None for a text that is not one."""
+    try:
+        obj = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def calls_unlisted(src):
+    """Whether SRC's calls/ stands and does not list (Path.glob swallows the error and reads it as empty)."""
+    try:
+        with os.scandir(Path(src) / "calls"):
+            return False
+    except FileNotFoundError:
+        return (Path(src) / "calls").is_symlink()
+    except OSError:
+        return True
+
+
+def fence_records(records, out, reg, fence, hit, hot, known=(), cache=None, nomark=(), rec_out=None,
+                  hot_prefixes=None, short_hot=None, known_prefixes=None, host_aliases=None, since=None, full_ids=()):
     """Each record in `records` ({name: this host's file}) written to `out`/<name> without the lines a
     confidential scope may be read from, as the day CSVs' rows are judged. A line is dropped when the fence does
     not quote where it ran (path_fence: a loop or gate line's repo or worktree and project, including any path
@@ -2528,14 +2664,18 @@ def fence_records(records, out, reg, fence, hit, hot, known=(), cache=None, noma
     Dropped, never blanked, and a line that does not parse, or whose
     session or place is not a string, is dropped too: the copy leaves this host. A kept line is written as json.dumps
     writes it back, so a key given twice never leaves unjudged. A record this host lacks is not written (the push
-    mirrors, so the target's copy goes); a dangling link or a file that will not read is named, and the push keeps
-    the target's last copy only at a target already sent (a cleanup mirror removes it). Each copy keeps its source's mtime. Validated confidential record paths add
+    mirrors, so the target's copy goes); a dangling link, a file that will not read or a snapshot that is no JSON
+    object is named, and the push keeps the target's last copy only at a target already sent (a cleanup mirror removes it). Each copy keeps its source's mtime. Validated confidential record paths add
     session digests to `hot` before any file is written, so the caller can fence its CSVs and persist them too.
     `cache` is (fence print, saved verdicts, new verdicts): the embedded-path verdict of a line, the slow part
     (about a second a line on a long review log), is kept by a digest of the fence print and the line's own text
     and context, so an hourly push judges only lines it has not seen under this fence (the landing review); the
     caller saves the new verdicts beside `.pushed-sessions`, and a changed fence print starts them anew.
-    Returns (lines dropped, records not read)."""
+    Fleet-only `host_aliases` rewrites the typed host field before checking records; other fields retain
+    their strict checks. SSH calls pass no aliases. `since` (epoch seconds): a place-less row stamped before it is left
+    out unjudged, as no reader's window holds it and these logs only grow. A review-gate row names its session by `run`
+    alone (records_publish.run_mark), so it goes with a hot one's; `full_ids`, the whole ids the caller saw, find the
+    `run` of a session fenced by its eight characters. Returns (lines dropped, records not read)."""
     paths = path_fence(fence, reg)
     taints = path_fence(fence, reg, outside=False)  # what taints a whole session: the scope rule alone
     torn, hidden, _, _ = confidential_names(reg)
@@ -2588,6 +2728,31 @@ def fence_records(records, out, reg, fence, hit, hot, known=(), cache=None, noma
                     return None
                 ps.extend([project_path(v)] + [project_path(k) for k in by_base.get(v, ())])
             return [x for x in ps if x]
+        if name == "ops-verdicts.jsonl":
+            ps = []
+            for v in (d.get("repo"), d.get("target"), d.get("bound_of")):
+                if isinstance(v, str) and v and v != "?":
+                    if _bare_glob_hit(v):
+                        return None
+                    ps.append(project_path(v))
+                    if "/" not in v and not v.startswith("~"):
+                        ps.extend(project_path(k) for k in by_base.get(v, ()))
+            return [x for x in ps if x] or [None]
+        if name == "intake.jsonl":
+            ps = []
+            v = d.get("repo")
+            if isinstance(v, str) and v and v != "?":
+                if _bare_glob_hit(v):
+                    return None
+                ps.append(project_path(v))
+                if "/" not in v and not v.startswith("~"):
+                    ps.extend(project_path(k) for k in by_base.get(v, ()))
+            slug = d.get("slug")
+            if isinstance(slug, str) and slug:
+                keys = github.get(slug.casefold())
+                if keys:
+                    ps.extend(project_path(k) for k in keys)
+            return [x for x in ps if x] or [None]
         ps = [x for x in (d.get("repo"), *extra_repos, d.get("worktree")) if isinstance(x, str) and x]
         proj = d.get("project") if isinstance(d.get("project"), str) else ""
         if proj == "?" and not ps:
@@ -2605,6 +2770,10 @@ def fence_records(records, out, reg, fence, hit, hot, known=(), cache=None, noma
             fields = ("session", "repository", "project", "word", "host", "key")
         elif name == "branch-sessions.jsonl":
             fields = ("session", "repo", "worktree", "project", "agent", "branch", "ts", "branch_id", "kind")
+        elif name in ("ops-verdicts.jsonl", "intake.jsonl"):
+            fields = ("session", "repo", "target", "bound_of", "scope", "slug")
+        elif name in ("plumb/asks/asks.jsonl", "plumb/asks/overrules.jsonl"):
+            fields = ("session", "project")
         else:
             fields = ("session", "repo", "worktree", "project", "agent", "branch")
         return isinstance(d, dict) and all(d.get(k) is None or isinstance(d.get(k), str) for k in fields)
@@ -2668,18 +2837,39 @@ def fence_records(records, out, reg, fence, hit, hot, known=(), cache=None, noma
             wd = (d.get("word") or "").strip().casefold()
             if (h and (h in peers or nh in peers)) or (wd and wd in (peers | logins)):
                 return True
+        if name in ("ops-verdicts.jsonl", "intake.jsonl"):
+            sc = (d.get("scope") or "").strip().casefold()
+            if sc and sc in hidden:
+                return True
         w = where(name, d, extra_repos)
         if w is None and secret:
             return True
         return bool(w and paths(*w))
 
-    dropped, unread, prepared, rec_hot = 0, [], [], set()
+    @memo_str
+    def _clean_text(t):
+        return (isinstance(t, str) and "\x00" not in t and not hit(t)
+                and not embedded_path(t, ()))
+
+    @memo_str
+    def _open_repo_key(k):
+        if not isinstance(k, str) or not k or "\x00" in k or _bare_glob_hit(k):
+            return False
+        p = project_path(k)
+        return bool(p) and not paths(p)
+
+    dropped, unread, prepared, rec_hot, obj_files = 0, [], [], set(), []
+    hot_pfx = hot_prefixes if isinstance(hot_prefixes, set) else set(hot_prefixes or ())
+    hot_short = short_hot if isinstance(short_hot, set) else set(short_hot or ())
+    known_pfx = set(known_prefixes) if known_prefixes is not None else {
+        _pfx_key(s) for s in known if isinstance(s, str) and s and not s.startswith("h:")
+    }
     for name, f in records.items():
         p = Path(f)
         try:
             with p.open(encoding="utf-8", errors="replace") as rfh:
                 st = os.fstat(rfh.fileno())
-                lines = rfh.read().splitlines()
+                raw_text = rfh.read()
         except FileNotFoundError:
             if p.is_symlink():
                 unread.append(name)
@@ -2687,19 +2877,31 @@ def fence_records(records, out, reg, fence, hit, hot, known=(), cache=None, noma
         except OSError:
             unread.append(name)
             continue
+        if name in records_publish.JSON_OBJECT_RECORDS:
+            obj = object_record(raw_text)
+            if obj is None:            # cut short or damaged: its last copy says more than none
+                unread.append(name)
+                continue
+            obj_files.append((name, st, records_publish._remap_host(obj, host_aliases, name=name)))
+            continue
+        lines = records_publish.record_lines(raw_text)
         parsed_lines = []
         loop_repos, loop_agents = defaultdict(list), defaultdict(set)
         for line in lines:
             if not line.strip():
                 continue
-            try:
-                d = json.loads(line)
-                # Reject unencodable strings before any path resolution or divergence-context join. The
-                # serialization guard is too late for repo/worktree/project paths (Path.resolve can raise).
-                for text in record_texts(d):
-                    text.encode("utf-8")
-            except (ValueError, RecursionError):
-                d = None
+            if name == "fence.log":
+                d = records_publish.parse_fence_line(line)
+            else:
+                try:
+                    d = json.loads(line)
+                    # Reject unencodable strings before any path resolution or divergence-context join. The
+                    # serialization guard is too late for repo/worktree/project paths (Path.resolve can raise).
+                    for text in record_texts(d):
+                        text.encode("utf-8")
+                except (ValueError, RecursionError):
+                    d = None
+            d = records_publish._remap_host(d, host_aliases, shapes if name == "limit-changes.jsonl" else None, name=name)
             parsed_lines.append(d)
             if name == "build-review.jsonl" and isinstance(d, dict) and d.get("kind") not in DIVERGE_KINDS:
                 if all(d.get(k) is None or isinstance(d.get(k), str) for k in ("session", "repo", "worktree", "project", "agent", "branch")):
@@ -2712,24 +2914,90 @@ def fence_records(records, out, reg, fence, hit, hot, known=(), cache=None, noma
         prepared.append((name, st, parsed_lines, loop_ctx))
         if secret and not (torn or pwhy):
             for d in parsed_lines:
-                if not valid_fields(name, d) or not d.get("session") or any("\x00" in t for t in record_texts(d)):
+                if not isinstance(d, dict):
+                    continue
+                if name == "fence.log":
+                    sess = d.get("session")
+                    cwd = d.get("cwd")
+                    place = cwd if isinstance(cwd, str) and cwd not in ("", "-") else d.get("repo")
+                    if isinstance(sess, str) and sess and (
+                            d.get("verdict") in ("out", "out?")
+                            or cwd == "-"
+                            or (isinstance(place, str) and place and taints(place))):
+                        hot.add(_sid_key(sess))
+                        rec_hot.add(_sid_key(sess))
+                        hot_pfx.add(_pfx_key(sess))
+                    continue
+                if not valid_fields(name, d) or not d.get("session") or not records_publish.names_session(name, d) or any("\x00" in t for t in record_texts(d)):
                     continue
                 _, extra_repos = loop_context(name, d, loop_ctx)
                 w = where(name, d, extra_repos)
                 if w and any(w) and taints(*w):
                     hot.add(_sid_key(d["session"]))
                     rec_hot.add(_sid_key(d["session"]))
-    known = {s for s in known if not _in_sessions(s, hot)}
+                    hot_pfx.add(_pfx_key(d["session"]))
+                    if name in records_publish.SHORT_SESSION_RECORDS:
+                        hot_short.add(_pfx_key(d["session"]))
+    known = {s for s in known if not (_in_sessions(s, hot) or _in_prefixes(s, hot_short))}
+    known_pfx = {p for p in known_pfx if p not in hot_pfx}
     # a session a record fences is a scope's own: it keeps its marker whatever its CSV label said
     nomark = {s for s in nomark if not _in_sessions(s, rec_hot)}
     if rec_out is not None:
         rec_out |= rec_hot     # the caller keeps a record's taint out of the loose list it saves (the third round)
+    hot_runs = {s[2:14] for s in hot if isinstance(s, str) and s.startswith("h:")}   # _sid_key's digest begins with it
+    named = {d.get("session") for _, _, rows, _ in prepared for d in rows if isinstance(d, dict) and isinstance(d.get("session"), str)}
+    hot_runs |= {records_publish.run_mark(s) for s in {*full_ids, *named} if isinstance(s, str) and _in_prefixes(s, hot_short)}
+    hot_runs |= {records_publish.run_mark(s) for s in hot if isinstance(s, str) and not s.startswith("h:")}
+    newest = next((records_publish.newest_asks(rows, records[name]) for name, _, rows, _ in prepared
+                   if name == "plumb/asks/asks.jsonl"), None)
+    for name, st, obj in obj_files:
+        if torn or pwhy:
+            dropped += 1
+            continue
+        if name == "plumb/asks/themes.json":
+            obj = records_publish.untaint_themes(obj, lambda x: _in_sessions(x, hot) or _in_prefixes(x, hot_pfx), newest)
+        cut = records_publish.cut_object_file(
+            name, obj, repo_key_fn=common.repo_key, repo_ok=_open_repo_key, text_ok=_clean_text
+        )
+        if cut is None or not records_publish.clean_value(cut, _clean_text):
+            dropped += 1
+            continue
+        dst = out / name
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(json.dumps(cut, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.utime(dst, (st.st_atime, st.st_mtime))
     for name, st, parsed_lines, loop_ctx in prepared:
         dst = out / name
+        dst.parent.mkdir(parents=True, exist_ok=True)
         seen_fenced = set()
         with dst.open("wb") as fh:
             for d in parsed_lines:
-                if name == "branch-sessions.jsonl" and is_fenced_branch_marker(d):
+                if name in records_publish.PLACELESS_RECORDS:
+                    if torn or pwhy or not isinstance(d, dict):
+                        dropped += 1
+                        continue
+                    if before_window(d, since):
+                        continue
+                    if name == "fence.log":
+                        cwd = d.get("cwd")
+                        place = cwd if isinstance(cwd, str) and cwd not in ("", "-") else d.get("repo")
+                        if isinstance(place, str) and place not in ("", "-") and not _open_repo_key(place):
+                            dropped += 1
+                            continue
+                    elif name == "gate.jsonl":
+                        src_repo = d.get("source")
+                        if isinstance(src_repo, str) and src_repo not in ("", "?") and not _open_repo_key(src_repo):
+                            dropped += 1
+                            continue
+                    cut = records_publish.cut_row(
+                        name, d, repo_key_fn=common.repo_key, repo_ok=_open_repo_key,
+                        text_ok=_clean_text, conf_scopes=hidden,
+                    )
+                    if cut is None or not records_publish.clean_value(cut, _clean_text):
+                        dropped += 1
+                        continue
+                    out_d = cut
+                elif name == "branch-sessions.jsonl" and is_fenced_branch_marker(d):
                     if row_content_fenced(name, d, loop_ctx):
                         dropped += 1
                         continue
@@ -2740,13 +3008,16 @@ def fence_records(records, out, reg, fence, hit, hot, known=(), cache=None, noma
                     seen_fenced.add((open_rkey, d["branch_id"], day))
                     out_d = {"fenced": True, "repo": open_rkey, "branch_id": d["branch_id"], "ts": day}
                 else:
-                    if row_content_fenced(name, d, loop_ctx) or (
+                    if row_content_fenced(name, d, loop_ctx) or (name == "review-gate.jsonl" and run_in(d, hot_runs)) or (
                             name == "branch-sessions.jsonl" and (not d.get("session") or not d.get("repo") or not d.get("branch"))):
                         dropped += 1
                         continue
-                    sess = d.get("session")
+                    sess = d.get("session") if records_publish.names_session(name, d) else None
                     vendor_loop = name == "build-review.jsonl" and loop_context(name, d, loop_ctx)[0] in ("codex", "antigravity")
-                    if sess and _in_sessions(sess, hot):
+                    short_sess = name in records_publish.SHORT_SESSION_RECORDS
+                    is_hot = bool(sess and (_in_sessions(sess, hot)
+                                            or (_in_prefixes(sess, hot_pfx) if short_sess else _in_prefixes(sess, hot_short))))
+                    if is_hot:
                         dropped += 1
                         # a push is a visit, never a build: it leaves no marker
                         if (name == "branch-sessions.jsonl" and d.get("confidential") is not True and d.get("kind") != "push"
@@ -2760,7 +3031,8 @@ def fence_records(records, out, reg, fence, hit, hot, known=(), cache=None, noma
                             out_d = {"fenced": True, "repo": open_rkey, "branch_id": bid, "ts": day}
                         else:
                             continue
-                    elif sess and secret and not vendor_loop and not _in_sessions(sess, known):
+                    elif sess and secret and not vendor_loop and (
+                            (not _in_prefixes(sess, known_pfx)) if short_sess else (not _in_sessions(sess, known))):
                         dropped += 1
                         continue
                     else:
@@ -2883,7 +3155,8 @@ def push_send(c, src, sent=None, parsed=None, taint_state=None):
         out = Path(tmp) / c["host"]
         why = push_refused(parsed)
         try:
-            judged = None if why else push_copy(src, out, record_sources(c), parsed=parsed, taint_state=taint_state)
+            judged = None if why else push_copy(src, out, record_sources(c), parsed=parsed, taint_state=taint_state,
+                                                    since=records_since(c), full_ids=dispatch_sessions(c))
         finally:
             # Saved hot sessions may predate this attempt (or a previous process may have died).
             # Compare with the last transfer's digest, then retain only targets whose cleanup succeeds.
@@ -3064,7 +3337,7 @@ def run_why(why, hot=()):
     else:
         by = _word(*WHY_BY)(by)
     out = {"kind": why["kind"], "ref": _shaped(shape)(ref) if shape else None, "by": by}
-    return dict(out, session=sid) if isinstance(sid, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", sid) and sid not in hot else out
+    return dict(out, session=sid) if isinstance(sid, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", sid) and not _export_session_hot(sid, hot) else out
 
 
 def review_road(r):
@@ -3231,7 +3504,7 @@ def _glob_below(top, pat, budget):
     return bool(bad)
 
 
-def export_judge(host, keep=None, parsed=None, lines=None):
+def export_judge(host, keep=None, parsed=None, lines=None, allow_host=True):
     """(repo_ok, text_ok) from one registry read, or None when nothing may leave this host (the push's refusals:
     a registry that does not read, or none where the overlay is installed). A row is judged by its own repo, never
     by this host's scope: repo_ok(repo) holds where the repo reads as open to the core's gather_fence (every
@@ -3247,7 +3520,8 @@ def export_judge(host, keep=None, parsed=None, lines=None):
     confidential scope takes (embedded_judge, the push's test of a record line; `context`, the row's folders a
     relative path is joined to). `parsed`: the caller's one read_registry() parse (export_locked's, under one
     peers_snapshot), so the refusal, the words and the fence judge from the same read of the registry and the node
-    folders. `lines`: (saved, fresh) embedded-path verdicts (cached_embedded), the export's line cache."""
+    folders. `lines`: (saved, fresh) embedded-path verdicts (cached_embedded), the export's line cache.
+    Fleet publication sets `allow_host=False`: its text checker excuses no host-name matches."""
     if push_refused(parsed):
         return None
     reg = parsed if parsed is not None else common.read_registry()
@@ -3268,7 +3542,7 @@ def export_judge(host, keep=None, parsed=None, lines=None):
     # this host's own name both ways: this_host() (USAGE_HOST or the kernel's) and the core's host_name() (a node's
     # `wharf-runs/host`, which dispatch and the rotations stamp rows and branches with; a cloud guest's kernel name
     # may differ from it: the build review)
-    mine_names = sorted({x for x in (host.casefold() if host else "", (common.host_name() or "").casefold()) if x})
+    mine_names = sorted({x for x in (host.casefold() if host else "", (common.host_name() or "").casefold()) if x}) if allow_host else []
     conf = {n: sc for n, sc in ((reg[0] or {}).get("scopes") or {}).items()
             if isinstance(sc, dict) and sc.get("confidential") is True}
     conf_pats = set()
@@ -3389,6 +3663,11 @@ def export_judge(host, keep=None, parsed=None, lines=None):
     judge = Judge((repo_ok, text_ok))
     judge.embedded = embedded
     judge.bare_glob = bare_glob
+    judge.github = {}          # record_taint: a dial change names its repository by slug alone
+    for k, spec in keys.items():
+        if isinstance(spec, dict) and isinstance(spec.get("github"), str) and spec["github"]:
+            judge.github.setdefault(spec["github"].casefold(), []).append(k)
+    judge.limit_shapes = limit_shapes()
     judge.by_base = by_base    # record_taint: a bare project read as every key of that basename, as the push's where() does
     return judge
 
@@ -3403,15 +3682,15 @@ def cached_embedded(raw, fp, disk, lines):
         return raw
     saved, fresh = lines
 
-    def embedded(text, context=()):
+    def embedded(text, context=(), bare=True):
         try:
-            ck = hashlib.sha256(json.dumps([fp, disk, text, list(context)], ensure_ascii=False)
+            ck = hashlib.sha256(json.dumps([fp, disk, text, list(context), *(() if bare else (False,))], ensure_ascii=False)
                                 .encode("utf-8", "surrogatepass")).hexdigest()[:32]
         except (TypeError, ValueError, RecursionError):
-            return raw(text, context)
+            return raw(text, context, bare=bare)
         v = fresh.get(ck, saved.get(ck))
         if not isinstance(v, bool):
-            v = bool(raw(text, context))   # a raise is no verdict: nothing cached, the caller's own except judges it
+            v = bool(raw(text, context, bare=bare))   # a raise is no verdict: nothing cached, the caller's own except judges it
         fresh[ck] = v
         return v
     return embedded
@@ -3498,27 +3777,56 @@ LOOSE_DAY = "(loose)"        # the held list's mark for a session fenced by a lo
                              # even once its days are read from the exported copy only (the landing review, 2026-11-26)
 
 
-def record_taint(judge, d):
+def record_taint(judge, d, name=None):
     """A record row's session when the scope rule fences the row (its writer called it confidential, its repo is
     refused by the scope rule, never by the disk walk, or a string of it names a confidential path or repo), else None: the push's record taint (fence_records'
     `hot`), which fences the session's rows everywhere. A row refused for a fence word alone, or with no repo, taints
     nothing (its row stays here all the same)."""
-    if not isinstance(d, dict) or not isinstance(d.get("session"), str) or not d["session"]:
+    if (not isinstance(d, dict) or not isinstance(d.get("session"), str) or not d["session"]
+            or not records_publish.names_session(name, d)):
         return None
-    repo = row_repo(d)
-    ctx = tuple(dict.fromkeys(project_path(p) for p in (d.get("primary"), d.get("repo"), d.get("worktree"), d.get("project"))
+    extra = ()
+    if name == "ops-verdicts.jsonl":
+        extra = (d.get("target"), d.get("bound_of"))
+    elif name == "gate.jsonl":
+        extra = (d.get("source"),)
+    elif name == "limit-changes.jsonl":
+        extra = limit_places(judge, d)
+    repos = [r for r in (row_repo(d), *extra) if isinstance(r, str) and r.strip() and r != "?"]
+    ctx = tuple(dict.fromkeys(project_path(p) for p in (d.get("primary"), d.get("repo"), d.get("worktree"), d.get("project"), *extra)
                               if isinstance(p, str) and p and p != "?"))
+    # a dial row's host, which `by` names too, is no project, whatever its key's shape; its words are unless the key is typed
+    plain = ("host", "by") if name == "limit-changes.jsonl" else ()
+    if plain and typed_word(judge, d):
+        plain += ("word", "line", "old", "new")   # as fence_records judges such a word
     try:
         # the scope rule without the disk walk (walk=False: entry_holds' literal, `~`, `**`-head and match clauses
         # kept): a walk that fails once (a folder it cannot list, its budget) holds the row here, never its session for
         # good (the build review)
-        if (d.get("confidential") is True or (isinstance(repo, str) and repo.strip() and repo != "?" and not judge[0](repo, walk=False))
+        if (d.get("confidential") is True or any(not judge[0](r, walk=False) for r in repos)
                 or any(not judge[0](k, walk=False) for k in bare_keys(judge, d))
-                or any(judge.embedded(t, ctx) for t in record_texts(d))):
+                or any(judge.embedded(t, ctx, bare=k not in plain)
+                       for k, v in d.items() for t in record_texts({k: v}))):
             return d["session"]
     except (ValueError, UnicodeError):
         return d["session"]
     return None
+
+
+def typed_word(judge, d):
+    """Whether dial change D's key takes a host, login, provider or repository word, none a project's name."""
+    key = d.get("key")
+    return isinstance(key, str) and (getattr(judge, "limit_shapes", None) or {}).get(key) in NON_PROJECT_SHAPES
+
+
+def limit_places(judge, d):
+    """The registry keys a dial change names: every key of its `repository` slug, and its `word` with each key
+    of that basename, unless the key's shape says the word names no project, as the push's where() reads them."""
+    slug, word = d.get("repository"), d.get("word")
+    out = list((getattr(judge, "github", None) or {}).get(slug.casefold(), ())) if isinstance(slug, str) else []
+    if not typed_word(judge, d) and isinstance(word, str) and word not in ("", "*", "?", d.get("host")):
+        out += [word, *(getattr(judge, "by_base", None) or {}).get(word, ())]
+    return out
 
 
 def bare_keys(judge, d):
@@ -3532,45 +3840,82 @@ def bare_keys(judge, d):
     return [k for k in (getattr(judge, "by_base", None) or {}).get(proj, ()) if k != proj]
 
 
-def record_taints(c, judge):
-    """The sessions record_taint fences across this host's record sources (both rotations, the loop and gate logs,
-    branch-sessions, the run records), read before any row is written, so a session a record fences loses
-    its day-CSV rows too (the push's order: its records' taint is gathered before the CSV drops are
-    decided). A source that does not read adds none."""
+def record_taints(c, judge, named=None):
+    """The sessions record_taint fences across this host's record sources (rotations, loop/gate/branch-sessions logs,
+    ops/intake/asks/gate/fence/evolve logs, and run records), read before any row is written, so a session a record
+    fences loses its day-CSV rows too. A source that does not read adds none. NAMED gains every session the rows name."""
     wk, out = c["weekly"], set()
-    for f in (wk / "builder-rotation.jsonl", wk / "finisher-rotation.jsonl",
-              c["data"] / "build-review.jsonl", c["data"] / "review-gate.jsonl",
-              c["data"] / c["host"] / "branch-sessions.jsonl"):
+    extras = records_publish.extra_record_sources(c.get("log") or common.LOG_DIR)
+    jsonl_files = [
+        ("builder-rotation.jsonl", wk / "builder-rotation.jsonl"),
+        ("finisher-rotation.jsonl", wk / "finisher-rotation.jsonl"),
+        ("build-review.jsonl", c["data"] / "build-review.jsonl"),
+        ("review-gate.jsonl", c["data"] / "review-gate.jsonl"),
+        ("limit-changes.jsonl", record_sources(c)["limit-changes.jsonl"]),
+        ("branch-sessions.jsonl", c["data"] / c["host"] / "branch-sessions.jsonl"),
+    ] + [(n, p) for n, p in extras.items() if n not in records_publish.JSON_OBJECT_RECORDS and n != "fence.log"]
+    for name, f in jsonl_files:
         try:
-            lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
+            lines = records_publish.record_lines(f.read_text(encoding="utf-8", errors="replace"))
         except OSError:
             continue
         for line in lines:
             try:
-                sid = record_taint(judge, json.loads(line))
-            except ValueError:
+                d = json.loads(line)
+                sid = record_taint(judge, d, name=name)
+            except (ValueError, RecursionError):
                 continue
             if sid:
                 out.add(sid)
+            if named is not None and isinstance(d, dict) and isinstance(d.get("session"), str):
+                named.add(d["session"])
+    fence_p = extras.get("fence.log")
+    if fence_p is not None:
+        try:
+            flines = records_publish.record_lines(fence_p.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            flines = []
+        for line in flines:
+            d = records_publish.parse_fence_line(line)
+            if not isinstance(d, dict):
+                continue
+            sess = d.get("session")
+            cwd = d.get("cwd")
+            place = cwd if isinstance(cwd, str) and cwd not in ("", "-") else d.get("repo")
+            if named is not None and isinstance(sess, str):
+                named.add(sess)
+            if isinstance(sess, str) and sess and (
+                    d.get("verdict") in ("out", "out?")
+                    or cwd == "-"
+                    or (isinstance(place, str) and place and not judge[0](place, walk=False))):
+                out.add(sess)
     for f in sorted((wk / ("run-" + "seed-runs")).glob("*.json")):
         try:
-            sid = record_taint(judge, json.loads(f.read_text(encoding="utf-8")))
-        except (OSError, ValueError):
+            d = json.loads(f.read_text(encoding="utf-8"))
+            sid = record_taint(judge, d)
+        except (OSError, ValueError, RecursionError):
             continue
         if sid:
             out.add(sid)
+        if named is not None and isinstance(d, dict) and isinstance(d.get("session"), str):
+            named.add(d["session"])
     return out
 
 
-def export_jsonl(src, judge, hot=(), branch_fenced=False, secret=False, known=None, nomark=()):
+def export_jsonl(src, judge, hot=(), branch_fenced=False, secret=False, known=None, nomark=(), named=()):
     """The lines of a JSONL file whose row may leave (row_ok) and whose session is not one the export drops (`hot`),
-    re-serialised; (kept, dropped). ([], 0) for a file that is not there, None for one that does not read (its last
-    exported copy stays)."""
+    re-serialised; (kept, dropped). ([], 0) for a file that is not there, None for one that does not read, a
+    dangling link included (its last exported copy stays)."""
     out, dropped, seen_fenced = [], 0, set()
+    hot_short = {s for s in hot if isinstance(s, str) and len(s) == 8}
+    # a review-gate row names its session by `run` alone; an eight-character taint finds it by the whole ids KNOWN here
+    # and those NAMED in the other records
+    hot_runs = {records_publish.run_mark(s) for s in (*hot, *(k for k in {*(known or ()), *named} if _export_session_hot(k, hot, hot_short)))
+                if isinstance(s, str)} if src.name == "review-gate.jsonl" else set()
     try:
         lines = src.read_text(encoding="utf-8", errors="replace").splitlines()
     except FileNotFoundError:
-        return [], 0
+        return None if src.is_symlink() else ([], 0)   # a dangling link stands here and does not read
     except OSError:
         return None
     for line in lines:
@@ -3601,7 +3946,8 @@ def export_jsonl(src, judge, hot=(), branch_fenced=False, secret=False, known=No
             dropped += 1
             continue
         if (sess is None or isinstance(sess, str)) and row_ok(judge, d):
-            if sess not in hot:
+            sess_hot = _export_session_hot(sess, hot, hot_short) or run_in(d, hot_runs)
+            if not sess_hot:
                 if branch_fenced and secret and known is not None and sess not in known:
                     dropped += 1
                     continue
@@ -3665,11 +4011,12 @@ def export_dlog(src, judge, hot=()):
         return None
     out, cur, branch, screen, refused = [], False, None, None, set()
     blk, bad = [], False
+    hot_short = {s for s in hot if isinstance(s, str) and len(s) == 8}
     # a first pass: each branch whose start line names a session the export drops; its header is a refused one, so the
     # rules for a log holding a refused run (exit and coin lines, its branch's lines) cover it too
     held_br, started, scr = set(), set(), {}
     for line in lines:
-        ids = [x for x in DLOG_SID.findall(line) if x in hot]
+        ids = [x for x in DLOG_SID.findall(line) if _export_session_hot(x, hot, hot_short)]
         if ids:
             s0 = DLOG_STARTED_ANY.search(line)
             if s0:
@@ -3690,7 +4037,7 @@ def export_dlog(src, judge, hot=()):
     for line in lines:
         a = DLOG_ANY.search(line)
         if a:
-            if any(x in hot for x in DLOG_SID.findall(line)):
+            if any(_export_session_hot(x, hot, hot_short) for x in DLOG_SID.findall(line)):
                 bad = True         # a dropped session's text glued before this header (a header names no session
                                    # itself, and the glued text may start `== `, where DLOG_ANY's match begins): the
                                    # run before it is that one's
@@ -3710,7 +4057,7 @@ def export_dlog(src, judge, hot=()):
             if cur:
                 blk.append(h)
             continue
-        if any(x in hot for x in DLOG_SID.findall(line)):
+        if any(_export_session_hot(x, hot, hot_short) for x in DLOG_SID.findall(line)):
             s0, sc = DLOG_STARTED_ANY.search(line), DLOG_SCREEN.search(line)
             other = bool((s0 and s0.group(1) != branch)
                          or (sc and screen and not ("screen " + sc.group(1)).startswith(screen)))
@@ -3761,10 +4108,11 @@ def export_run(f, judge, hot=()):
     d = {k: d[k] for k in RUN_KEYS if isinstance(d, dict) and k in d}
     if "end_reason" in d:
         d["end_reason"] = run_end(d["end_reason"])
-    if not isinstance(d.get("session"), str) or not d["session"] or d["session"] in hot or not row_ok(judge, d) \
+    hot_short = {s for s in hot if isinstance(s, str) and len(s) == 8}
+    if not isinstance(d.get("session"), str) or not d["session"] or _export_session_hot(d["session"], hot, hot_short) or not row_ok(judge, d) \
             or not judge[1](f.name):
         return False
-    if isinstance(d.get("manager"), str) and d["manager"] in hot:
+    if _export_session_hot(d.get("manager"), hot, hot_short):
         d["manager"] = "skipper"        # sent by a session no export names: that one was, not which
     inputs = run_inputs(raw, hot)
     if inputs and not row_ok(judge, dict(inputs, repo=d.get("repo"))):
@@ -3772,7 +4120,7 @@ def export_run(f, judge, hot=()):
     return dict(d, **inputs)
 
 
-def export_build(c, out, dest=None, held=(), parsed=None, lines=None):
+def export_build(c, out, dest=None, held=(), parsed=None, lines=None, host_aliases=None, since=None):
     """Write the export under `out`: calls/ (push_copy's fenced day CSVs), builder-rotation.jsonl,
     finisher-rotation.jsonl, build-review.jsonl and review-gate.jsonl (judged row by row), runs/<record>.json (export_run) and
     dispatch/<log> (the lines trim reads). Returns {part: kept} with `dropped`, or None when the fence refuses
@@ -3782,14 +4130,15 @@ def export_build(c, out, dest=None, held=(), parsed=None, lines=None):
     host no longer holds) is judged again from that copy, by today's judge, and written under `out` like the rest, so
     nothing stays outward on an older fence's verdict (trim-node-usage D5-B: a glob the registry's keys miss, an
     absolute one, a checkout made later under a `*/name` entry). A copy that does not read cannot be judged and goes
-    (`lost`). `lines`: export_judge's line cache."""
+    (`lost`). `lines`: export_judge's line cache. `host_aliases`: a publish's alone, for the dial log (fence_records).
+    `since`: the place-less rows' oldest stamp, records_since's by default."""
     reads = {}
     judge = export_judge(c["host"], keep=reads, parsed=parsed, lines=lines)
     if judge is None:
         return None
     src, wk = c["data"] / c["host"], c["weekly"]
     dest = dest or Path(os.devnull)
-    n = {"days": 0, "dropped": 0, "stood": [], "lost": []}
+    n = {"days": 0, "dropped": 0, "stood": [], "lost": [], "unsent": []}
     # the day files this host still holds: an exported day older than all of them stays, judged again (the push's
     # older_days), and with none, every exported day does (a data folder moved or rebuilt never empties the export)
     local = sorted(x.stem for x in (src / "calls").glob("*.csv") if re.fullmatch(r"\d{4}-\d\d-\d\d", x.stem)) \
@@ -3798,7 +4147,8 @@ def export_build(c, out, dest=None, held=(), parsed=None, lines=None):
     # one set of sessions for every part (the push's session-wide rule): the sessions a record row fences, read first,
     # so their day-CSV rows go too; then the day CSVs' own drops and the held list, so their record rows, run records
     # and dispatch blocks go too (the build review: each part judged alone let the other part's session out)
-    taint = record_taints(c, judge)
+    named = set()
+    taint = record_taints(c, judge, named)
     # and the push's Codex-rollout taint: a thread whose cwd entered a confidential checkout fences its session,
     # whatever its rotation row's own repo says (the build review)
     reg, fence = reads["reg"], reads["fence"]
@@ -3821,11 +4171,11 @@ def export_build(c, out, dest=None, held=(), parsed=None, lines=None):
             n["fenced"] = True     # every row fenced: the exported days go too (they are a scope's now)
         else:
             n["dropped"] += got[0]
-            n["unread"] = got[1]
-            n["stood"] += ["calls/" + x for x in prior["stood"]]
             n["old"] = len(prior["old"])
             n["days"] = sum(1 for _ in (out / "calls").glob("*.csv"))
-        n["lost"] += ["calls/" + x for x in prior.get("lost") or ()]
+        n["unread"] = prior["unread"]
+        n["stood"] += ["calls/" + x for x in prior["stood"]]
+        n["lost"] += ["calls/" + x for x in prior["lost"]]
         n["hot"], n["kept"] = prior.get("hot"), prior.get("kept") or 0
     if n.get("hot") is None:       # no day file here nor exported: the held list as it was, and the records' taint
         n["hot"] = {k: sorted(v) for k, v in dict(held).items()}
@@ -3841,12 +4191,14 @@ def export_build(c, out, dest=None, held=(), parsed=None, lines=None):
                     ("review-gate.jsonl", c["data"] / "review-gate.jsonl"),
                     ("branch-sessions.jsonl", src / "branch-sessions.jsonl")):
         bf = (name == "branch-sessions.jsonl")
-        got = export_jsonl(f, judge, hot, branch_fenced=bf, secret=secret, known=known, nomark=nomark)
+        got = export_jsonl(f, judge, hot, branch_fenced=bf, secret=secret, known=known, nomark=nomark, named=named)
         if got is None:
             # its last exported copy, judged again (rows only ever leave it)
-            got = export_jsonl(dest / name, judge, hot, branch_fenced=bf, secret=secret, known=known, nomark=nomark)
+            got = export_jsonl(dest / name, judge, hot, branch_fenced=bf, secret=secret, known=known, nomark=nomark, named=named)
             if got is None or (dest / name).exists():
                 n["stood" if got is not None else "lost"].append(name)
+            else:
+                n["unsent"].append(name)   # it stands here, does not read, and no exported copy stood in
         if got is None:
             n[name] = 0
             continue
@@ -3855,6 +4207,9 @@ def export_build(c, out, dest=None, held=(), parsed=None, lines=None):
         n[name] = len(kept)
         if kept:
             (out / name).write_text("\n".join(kept) + "\n", encoding="utf-8")
+    _export_limit_changes(c, out, dest, judge, reg, fence, hot, known, n, host_aliases=host_aliases)
+    _export_extra_records(c, out, dest, judge, hot, reg, n, since=records_since(c) if since is None else since,
+                          host_aliases=host_aliases)
     n["runs"] = 0
     for f in sorted((wk / ("run-" + "seed-runs")).glob("*.json")):
         try:
@@ -3894,6 +4249,160 @@ def export_build(c, out, dest=None, held=(), parsed=None, lines=None):
     return n
 
 
+def _export_limit_changes(c, out, dest, judge, reg, fence, hot, known, n, host_aliases=None):
+    """Stage the node's dial log through the push's typed limit fence and the export's own text judge. A row leaves with
+    every field, as a push sends it: trim folds the copies of one change by them, and a publish cuts them itself."""
+    name = "limit-changes.jsonl"
+    source = record_sources(c)[name]
+    hit = fence_hit(fence_words(reg), floor_parts(reg))
+
+    def stage(path):
+        return fence_records({name: path}, out, reg, fence, hit, set(hot), known=known,
+                             hot_prefixes={s[:8] for s in hot}, short_hot={s for s in hot if len(s) == 8},
+                             host_aliases=host_aliases)
+
+    dropped, unread = stage(source)
+    if unread:
+        dropped_again, unread = stage(dest / name)
+        dropped += dropped_again
+        n["lost" if unread or not (out / name).is_file() else "stood"].append(name)
+    n["dropped"] += dropped
+    n[name] = 0
+    target = out / name
+    if not target.is_file():
+        return
+    lines = list(filter(None, records_publish.record_lines(target.read_text(encoding="utf-8"))))
+    # escaped, as `limit` writes them: trim's judge cuts its lines at a raw U+2028 or U+0085 too
+    kept = [json.dumps(d) for d in map(json.loads, lines) if records_publish.clean_value(d, judge[1], allow_paths=True)]
+    n["dropped"] += len(lines) - len(kept)
+    n[name] = len(kept)
+    if kept:
+        target.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    else:
+        target.unlink()
+
+
+def _export_extra_records(c, out, dest, judge, hot, reg, n, since=None, host_aliases=None):
+    """Export ops, intake, asks, gate, fence, CI and Evolve logs into OUT, falling back to DEST when unread."""
+    _, hidden_scopes, _, _ = confidential_names(reg)
+    hot_pfx = {s[:8] for s in hot if isinstance(s, str) and s}
+    sources = records_publish.extra_record_sources(c.get("log") or common.LOG_DIR)
+    ledger = sources["plumb/asks/asks.jsonl"]
+    newest = records_publish.newest_asks(records_publish._record_rows("plumb/asks/asks.jsonl", ledger), ledger)
+    for name, f in sources.items():
+        got = export_extra_record(name, f, judge, hot, hot_pfx, hidden_scopes, since=since, host_aliases=host_aliases, newest=newest)
+        if got is None:
+            got = export_extra_record(name, dest / name, judge, hot, hot_pfx, hidden_scopes, since=since, host_aliases=host_aliases)
+            if got is None or (dest / name).exists():
+                n["stood" if got is not None else "lost"].append(name)
+            else:
+                n["unsent"].append(name)   # it stands here, does not read, and no exported copy stood in
+        if got is None:
+            n[name] = 0
+            continue
+        payload, count, dropped = got
+        n["dropped"] += dropped
+        n[name] = count
+        if payload is not None:
+            dst_p = out / name
+            dst_p.parent.mkdir(parents=True, exist_ok=True)
+            dst_p.write_text(payload, encoding="utf-8")
+
+
+def export_extra_record(name, src, judge, hot, hot_pfx, hidden, since=None, host_aliases=None, newest=None):
+    """Export one of EXTRA_RECORD_NAMES under JUDGE: returns (text_or_None, kept_count, dropped), or None for one that
+    stands and does not read (a dangling link and a snapshot that is no JSON object included).
+    SINCE and HOST_ALIASES as fence_records takes them, NEWEST as untaint_themes does."""
+    repo_ok, text_ok = judge
+    place_text = memo_str(text_ok)
+    bare = getattr(judge, "bare_glob", None)
+    hot_short = {s for s in hot if isinstance(s, str) and len(s) == 8}
+
+    @memo_str
+    def open_repo(k):
+        return isinstance(k, str) and bool(k) and not (bare and bare(k)) and repo_ok(k)
+
+    try:
+        raw_text = src.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return None if src.is_symlink() else (None, 0, 0)   # a dangling link stands here and does not read
+    except OSError:
+        return None
+    if name in records_publish.JSON_OBJECT_RECORDS:
+        obj = object_record(raw_text)
+        if obj is None:
+            return None
+        obj = records_publish._remap_host(obj, host_aliases, name=name)
+        if name == "plumb/asks/themes.json":
+            obj = records_publish.untaint_themes(obj, lambda x: x[:8] in hot_pfx or _export_session_hot(x, hot, hot_short), newest)
+        cut = records_publish.cut_object_file(
+            name, obj, repo_key_fn=common.repo_key, repo_ok=open_repo, text_ok=text_ok
+        )
+        if cut is None or not records_publish.clean_value(cut, text_ok):
+            return None, 0, 1
+        return json.dumps(cut, sort_keys=True, ensure_ascii=False) + "\n", 1, 0
+    kept, dropped = [], 0
+    for line in records_publish.record_lines(raw_text):
+        if not line.strip():
+            continue
+        if name == "fence.log":
+            d = records_publish.parse_fence_line(line)
+        else:
+            try:
+                d = json.loads(line)
+            except (ValueError, RecursionError):
+                d = None
+        if not isinstance(d, dict):
+            dropped += 1
+            continue
+        d = records_publish._remap_host(d, host_aliases, name=name)
+        if name in records_publish.PLACELESS_RECORDS:
+            if before_window(d, since):
+                continue
+            if name == "fence.log":
+                cwd = d.get("cwd")
+                place = cwd if isinstance(cwd, str) and cwd not in ("", "-") else d.get("repo")
+                if isinstance(place, str) and place not in ("", "-") and not open_repo(place):
+                    dropped += 1
+                    continue
+            elif name == "gate.jsonl":
+                src_repo = d.get("source")
+                if isinstance(src_repo, str) and src_repo not in ("", "?") and not open_repo(src_repo):
+                    dropped += 1
+                    continue
+            cut = records_publish.cut_row(
+                name, d, repo_key_fn=common.repo_key, repo_ok=open_repo,
+                text_ok=place_text, conf_scopes=hidden,
+            )
+            if cut is None or not records_publish.clean_value(cut, place_text):
+                dropped += 1
+                continue
+            kept.append(json.dumps(cut, sort_keys=True, ensure_ascii=False))
+        else:
+            sc = (d.get("scope") or "").strip().casefold() if isinstance(d.get("scope"), str) else ""
+            sess = d.get("session")
+            if (sc and sc in hidden) or not (sess is None or isinstance(sess, str)):
+                dropped += 1
+                continue
+            rfields = (d.get("repo"), d.get("target"), d.get("bound_of")) if name == "ops-verdicts.jsonl" \
+                else (d.get("repo"),) if name == "intake.jsonl" else ()
+            if any(isinstance(v, str) and v and v != "?" and not open_repo(v) for v in rfields):
+                dropped += 1
+                continue
+            short_sess = name in records_publish.SHORT_SESSION_RECORDS
+            if records_publish.names_session(name, d) and (
+                    _export_session_hot(sess, hot, hot_short) or (short_sess and sess and sess[:8] in hot_pfx)):
+                dropped += 1
+                continue
+            named = next((v for v in (d.get("target"), d.get("bound_of")) if isinstance(v, str) and v), None)
+            d_chk = dict(d, repo=named) if name == "ops-verdicts.jsonl" and not row_repo(d) and named else d
+            if not row_ok(judge, d_chk):
+                dropped += 1
+                continue
+            kept.append(json.dumps(d))
+    return ("\n".join(kept) + "\n" if kept else None), len(kept), dropped
+
+
 def export_place(f, dst, scratch):
     """Put file F at DST, replacing it in one rename (a pull mid-export reads the old file or the new, whole), only
     when its bytes changed. The temp file is made in `scratch`, beside the pulled folder on its filesystem, never in
@@ -3906,6 +4415,42 @@ def export_place(f, dst, scratch):
     os.replace(tmp, dst)
 
 
+def _read_export_hot(hfile):
+    try:
+        held = json.loads(hfile.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    if not (isinstance(held, dict) and all(isinstance(k, str) and isinstance(v, list) and all(isinstance(x, str) for x in v)
+                                           for k, v in held.items())):
+        raise ValueError("not {session: [day files]}")
+    return held
+
+
+def _read_export_lines(lfile):
+    try:
+        saved = json.loads(lfile.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return {k: v for k, v in saved.items() if isinstance(k, str) and isinstance(v, bool)} if isinstance(saved, dict) else {}
+
+
+def _save_export_hot(hfile, hot, held):
+    """Persist held sessions before any output leaves; caller holds this host's export lock."""
+    if hot is None or hot == {k: sorted(v) for k, v in held.items()}:
+        return
+    tmpf = hfile.with_name(hfile.name + ".%d" % os.getpid())
+    try:
+        with tmpf.open("w", encoding="utf-8") as fh:
+            json.dump(hot, fh, sort_keys=True)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmpf, hfile)
+    finally:
+        with contextlib.suppress(OSError):
+            tmpf.unlink()
+
+
 def export_locked(c, dest):
     """cmd_export's work under its lock: the build, the placing, the held sessions written back. The summary dict, or
     None on a refusal (said)."""
@@ -3913,23 +4458,13 @@ def export_locked(c, dest):
     # copy lacks their fenced rows, so they are dropped again from every day by this list (push_copy's `held`)
     hfile = dest.parent / (".%s.hot" % c["host"])
     try:
-        held = json.loads(hfile.read_text(encoding="utf-8"))
-        if not (isinstance(held, dict) and all(isinstance(k, str) and isinstance(v, list) and all(isinstance(x, str) for x in v)
-                                               for k, v in held.items())):
-            raise ValueError("not {session: [day files]}")
-    except FileNotFoundError:
-        held = {}
+        held = _read_export_hot(hfile)
     except (OSError, ValueError) as e:
         print(f"export: REFUSED — {hfile} does not read ({e}), so the sessions it holds cannot be fenced; the last export stands")
         return None
     # the embedded-path verdicts of the last tick (cached_embedded): a file that does not read only misses the cache
     lfile = dest.parent / (".%s.lines" % c["host"])
-    try:
-        saved = json.loads(lfile.read_text(encoding="utf-8"))
-        saved = {k: v for k, v in saved.items() if isinstance(k, str) and isinstance(v, bool)} if isinstance(saved, dict) else {}
-    except (OSError, ValueError):
-        saved = {}
-    fresh = {}
+    saved, fresh = _read_export_lines(lfile), {}
     with tempfile.TemporaryDirectory(prefix="usage-export-") as tmp:
         out = Path(tmp) / c["host"]
         out.mkdir()
@@ -3962,10 +4497,7 @@ def export_locked(c, dest):
                   f"or a record row fenced it")
         # the held sessions first: an entry leaves only once its days are read from source, so one written before a
         # placing that then fails fences no less
-        if n.get("hot") is not None and n["hot"] != {k: sorted(v) for k, v in held.items()}:
-            tmpf = hfile.with_name(hfile.name + ".%d" % os.getpid())
-            tmpf.write_text(json.dumps(n["hot"], sort_keys=True) + "\n", encoding="utf-8")
-            os.replace(tmpf, hfile)
+        _save_export_hot(hfile, n.get("hot"), held)
         if fresh != saved:
             tmpf = lfile.with_name(lfile.name + ".%d" % os.getpid())
             try:
@@ -6226,6 +6758,29 @@ def cmd_tick(c, export=False):
             lock_fh.close()
 
 
+def _tick_outward(c, now, export):
+    """Run this host's outward record writers: node export (when --export) and 6-hourly records publish (S7)."""
+    if export:
+        try:
+            cmd_export(c)
+        except Exception as ex:  # cq: broad-except existing tick isolation; failure is logged, never stops the tick
+            print(f"export: FAILED {ex}")
+    if os.environ.get("USAGE_PUBLISH_RECORDS") == "0":
+        return
+    if not _has_queue_home():
+        return
+    pubm = c["data"] / c["host"] / ".published"
+    if not publish_due(c, pubm):
+        return
+    try:
+        cmd_publish(c, export=export)
+    except Exception as ex:  # cq: broad-except the tick's pull and render go on; the marker holds the next try 6 hours
+        print(f"publish: FAILED {ex}")
+        with contextlib.suppress(OSError):
+            pubm.parent.mkdir(parents=True, exist_ok=True)
+            pubm.write_text(json.dumps({**published_prints(pubm), "at": now.isoformat(), "ok": False, "why": str(ex)[:200]}) + "\n")
+
+
 def _cmd_tick_locked(c, export=False):
     refresh_copies()
     n = cmd_sample(c)
@@ -6281,12 +6836,9 @@ def _cmd_tick_locked(c, export=False):
         cmd_push(c)
     except Exception as ex:
         print(f"push: FAILED {ex}")
-    # a host whose records no other may read raw (a yard node, its job's `tick --export`) writes its one folder out
-    if export:
-        try:
-            cmd_export(c)
-        except Exception as ex:
-            print(f"export: FAILED {ex}")
+    # a host whose records no other may read raw (a yard node, its job's `tick --export`) writes its one folder out,
+    # and every host with a queue home publishes its closed-key records copy at most every 6 hours (S7)
+    _tick_outward(c, now, export)
     # the other hosts' folders, at most hourly, on any tick (trim-node-usage): before it the pull ran on the render
     # path alone, once a morning, so trim's 00:30 night read the nodes' and the laptop's day a day late. A failure is
     # the line it prints; the marker is written either way, so a failing pull waits its hour
@@ -6326,6 +6878,328 @@ def _cmd_tick_locked(c, export=False):
     notify_watch(c, notify(c, ln))
     done.touch()   # before day-report's slower reads: a tick stopped in them never renders or notifies the day again
     day_report()   # its failure is a line in this log, never the tick's (day_report catches its own)
+
+
+PUBLISH_EVERY = records_publish.PUBLISH_EVERY
+
+
+def publish_due(c, marker):
+    """True when no publish ran yet or PUBLISH_EVERY (6 hours) has passed since the marker's `at`."""
+    try:
+        at = dt.datetime.fromisoformat(json.loads(marker.read_text())["at"])
+        return c["tz_now"] - at >= PUBLISH_EVERY
+    except (OSError, ValueError, KeyError, TypeError):
+        return True
+
+
+def publish_secret_path(c):
+    """Local path of this host's HMAC secret for hashing usage session ids (never pushed or synced)."""
+    if os.environ.get("USAGE_PUBLISH_SECRET"):
+        return Path(os.environ["USAGE_PUBLISH_SECRET"]).expanduser()
+    base = c["data"] if os.environ.get("USAGE_DATA") else common.LOG_DIR
+    return base / (".publish-secret-" + c["host"])
+
+
+def _dispatch_queue_tool():
+    if "USAGE_DISPATCH_QUEUE" in os.environ:
+        return os.environ["USAGE_DISPATCH_QUEUE"] or None
+    p = common.tool("dispatch-queue")
+    return str(p) if p else None
+
+
+def _has_queue_home():
+    v = (common.config_line("wharf-runs/queue-repo") or "").strip()
+    return bool(v) and v.lower() != "off"
+
+
+def _last_json_line(text):
+    for line in reversed((text or "").splitlines()):
+        s = line.strip()
+        if s.startswith("{") and s.endswith("}"):
+            try:
+                v = json.loads(s)
+                if isinstance(v, dict):
+                    return v
+            except (ValueError, RecursionError):
+                continue
+    return None
+
+
+def published_prints(marker):
+    """What the last copy sent was fenced by, kept in MARKER (`.published`): {"fence": fence_print, "taint": the
+    session-taint digest, "sessions": those it held, hashed as they left}, or {} where none is recorded. A run that
+    sends nothing writes them back as they were."""
+    try:
+        m = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    if not isinstance(m, dict) or not isinstance(m.get("fence"), str):
+        return {}
+    held = m.get("sessions") if isinstance(m.get("sessions"), list) else []
+    return {"fence": m["fence"], "taint": m.get("taint"), "sessions": [x for x in held if isinstance(x, str)]}
+
+
+# A node's exported copy of it names no session, so taint found since cannot be judged on it: none stands in on the ref.
+NAMELESS_COPY = "plumb/asks/themes.json"
+# The logs whose rows name a session, so may hold the one that says it is confidential (record_taints; the rotation logs
+# are published by no road). The others name none, and one damaged for good must not hold every new session back.
+PROOF_RECORDS = frozenset({"builder-rotation.jsonl", "finisher-rotation.jsonl", "build-review.jsonl", "review-gate.jsonl",
+                           "limit-changes.jsonl", "branch-sessions.jsonl", "fence.log", "plumb/asks/asks.jsonl",
+                           "plumb/asks/overrules.jsonl"})
+
+
+def in_published_window(name, state):
+    """Whether NAME is a day file (`calls/<day>.csv`) of the published window."""
+    return (name.startswith("calls/") and name.endswith(".csv") and bool(records_publish.DAY_RE.fullmatch(name[6:-4]))
+            and name[6:-4] >= state["first_day"])
+
+
+def publish_unproven(names, src, state):
+    """Set `state["unproven"]`: the files of NAMES, unread here whether or not an exported copy stood in, that may hold
+    the one row saying a session is confidential (its calls/ where that does not list). An exported copy lacks such a
+    row, as the fence dropped it. cmd_publish then adds no session the last copy lacked. An unread run record is not
+    counted, since one damaged for good would hold every new session back."""
+    proof = {n for n in names if n in PROOF_RECORDS or in_published_window(n, state)}
+    proof |= {"calls/"} if calls_unlisted(src) else set()
+    if not proof:
+        return
+    state["unproven"] = sorted(proof)
+    print(f"publish: {len(proof)} file(s) here that may say a session is confidential do not read "
+          f"({', '.join(sorted(proof)[:5])}), so no session the last copy lacked is added, "
+          "and no theme nor any dial change that names no session goes")
+
+
+def publish_unread(names, src, state):
+    """Why a publish is refused when NAMES (`calls/<day>.csv` or a record) stand under SRC and do not read, or its
+    calls/ does not list: the put replaces the whole tree, so the ref would lose its last good copy of them. Where what
+    is fenced changed since the last copy sent, or none is recorded, that copy may hold rows confidential by now
+    (R11), so the publish goes without them and `state["left_out"]` names them (S7's D1, as the ssh push's cleanup
+    mirror). A day file counts only where a readable one would be sent: a day's name, in the window."""
+    bad = {n for n in names if n in records_publish.PUBLISH_RECORDS}
+    if not (state.get("all_fenced") or state.get("records_only")):   # those send no day file at all
+        bad |= {n for n in names if in_published_window(n, state)}
+        bad |= {"calls/"} if calls_unlisted(src) and not state.get("days_stood") else set()
+    if not bad:
+        return None
+    said = f"{len(bad)} file(s) here do not read ({', '.join(sorted(bad)[:5])})"
+    if state["sent"] and all(state["sent"][k] == state.get(k) for k in ("fence", "taint")):
+        return said + ", and the ref keeps its last copy"
+    state["left_out"] = sorted(bad)
+    print(f"publish: {said} and are left out: what is fenced changed since the last copy sent, or none is recorded")
+    return None
+
+
+def _publish_export_fenced(c, fenced_dir, parsed, dest, persist, state, since=None):
+    # the verdicts the tick's export has just saved: judging the review logs afresh took minutes under both locks
+    lines = (_read_export_lines(dest.parent / (".%s.lines" % c["host"])), {})
+    hfile = dest.parent / (".%s.hot" % c["host"])
+    try:
+        held = _read_export_hot(hfile)
+        n = export_build(c, fenced_dir, dest=dest, held=held, parsed=parsed, lines=lines,
+                         host_aliases=_publish_host_aliases(c), since=since)
+        if n is None:
+            return None, None, push_refused(parsed) or "the scope registry cannot be read, or export fence refused"
+        if persist:   # before any refusal below, as the push saves its own: the evidence may be gone by the next build
+            _save_export_hot(hfile, n.get("hot"), held)
+        state.update(taint=taint_print({_sid_key(s) for s in n["hot"]}), all_fenced=bool(n.get("fenced")),
+                     days_stood=bool(n.get("old")))   # a calls/ that does not list: its exported days were judged again
+        gone = [*n["lost"], *n["unsent"], *("calls/" + x for x in n.get("unread") or () if "calls/" + x not in n["stood"])]
+        if NAMELESS_COPY in n["stood"]:
+            (fenced_dir / NAMELESS_COPY).unlink(missing_ok=True)
+            gone.append(NAMELESS_COPY)
+        why = publish_unread(gone, c["data"] / c["host"], state)
+        if why:
+            return None, None, why
+        publish_unproven([*gone, *n["stood"]], c["data"] / c["host"], state)
+    except (OSError, ValueError) as e:
+        return None, None, f"{hfile} cannot retain session taint ({type(e).__name__}), so publication is refused"
+    judge = export_judge(c["host"], parsed=parsed, lines=lines, allow_host=False)
+    if judge is None:
+        return None, None, "export judge refused"
+    bare = getattr(judge, "bare_glob", None)
+    return (
+        lambda k: isinstance(k, str) and bool(k) and not (bare and bare(k)) and judge[0](k),
+        memo_str(judge[1]),
+        None,
+    )
+
+
+def publish_host():
+    """The name this host publishes under: the fleet's own for it (the core's host_name(), a node's configured row),
+    never the kernel's, which a network can change; local folders keep c["host"]."""
+    return os.environ.get("USAGE_HOST") or common.host_name()
+
+
+def _publish_host_aliases(c):
+    mark = common.own_mark(re.sub(r"[^a-z0-9._-]", "_", publish_host().lower()))
+    return {h.casefold(): mark for h in (c["host"], publish_host(), common.host_name()) if h}
+
+
+def _publish_fenced(c, src, fenced_dir, parsed, export, taint_state, dry_run=False, since=None):
+    """Build the fenced copy in FENCED_DIR and return (repo_ok, text_ok, err_msg)."""
+    if export:
+        dest = c["data"] / EXPORT_DIR / c["host"]
+        if dry_run:
+            return _publish_export_fenced(c, fenced_dir, parsed, dest, persist=False, state=taint_state, since=since)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with open(dest.parent / (".%s.lock" % c["host"]), "a") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            return _publish_export_fenced(c, fenced_dir, parsed, dest, persist=True, state=taint_state, since=since)
+    if not dry_run:
+        src.mkdir(parents=True, exist_ok=True)
+    got = push_copy(src, fenced_dir, record_sources(c), parsed=parsed, taint_state=taint_state, dry_run=dry_run,
+                    host_aliases=_publish_host_aliases(c), since=since, full_ids=dispatch_sessions(c))
+    if got is None:
+        if not taint_state.get("all_fenced"):
+            return None, None, taint_state.get("why") or "the scope registry cannot be read"
+        taint_state["records_only"] = True   # as a node's export: the copy sent while those rows were open is replaced
+        got = 0, taint_state["unread_days"], 0, taint_state["unread"]
+    gone = [*("calls/" + x for x in got[1]), *got[3]]
+    why = publish_unread(gone, src, taint_state)
+    if why:
+        return None, None, why
+    publish_unproven(gone, src, taint_state)
+    fence = snapshot_fence(parsed)
+    pf = path_fence(fence, parsed)
+    hit = fence_hit(fence_words(parsed), floor_parts(parsed))
+    emb = embedded_judge(parsed, fence)
+    regd = parsed[0] or {}
+    repos = regd.get("repos") or {}
+    by_base = defaultdict(list)
+    for k in repos:
+        if isinstance(k, str) and k:
+            by_base[k.rsplit("/", 1)[-1]].append(k)
+    slash_tails = [m.rsplit("/", 1)[-1] for sc in common.confidential_scopes(reg=regd).values()
+                   for m in (sc.get("repos") or ()) if isinstance(m, str) and "/" in m and common.is_glob(m)]
+    return (
+        lambda k: isinstance(k, str) and bool(k)
+        and not ("/" not in k and not k.startswith("~") and k not in repos and not by_base.get(k)
+                 and any(fnmatch.fnmatchcase(k, t) for t in slash_tails))
+        and not pf(project_path(k)),
+        memo_str(lambda t: isinstance(t, str) and not hit(t) and not emb(t, ())),
+        None,
+    )
+
+
+def _publish_send(c, pub_dir, stats, today_iso, win, rwin, dry_run, root):
+    """Hand PUB_DIR to `dispatch-queue records put` and print the size/result line. Returns (ok, result, why)."""
+    dq = _dispatch_queue_tool()
+    if not dq:
+        msg = "dispatch-queue is not installed"
+        print(f"publish {c['host']}: {('dry-run' if dry_run else 'FAILED')} — {msg} "
+              f"({stats['files']} file(s), {stats['raw_bytes']} B raw, {stats['zlib_bytes']} B zlib; window {win}d/{rwin}d)")
+        return bool(dry_run), "missing-tool", msg
+    cmd = [sys.executable, dq, "records", "put", "--dir", str(pub_dir), "--day", today_iso]
+    if dry_run:
+        cmd.append("--dry-run")
+    if root:
+        cmd.append("--root")
+    env = dict(os.environ)
+    env["DISPATCH_HOST"] = publish_host()
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env, timeout=180)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        msg = f"dispatch-queue records put failed ({type(exc).__name__})"
+        print(f"publish {c['host']}: FAILED — {msg}")
+        return False, "failed", msg
+    ans = _last_json_line(r.stdout) or {}
+    res = ans.get("result") or ("ok" if r.returncode == 0 else "failed")
+    why_out = ans.get("why") or ((r.stderr or "").strip().splitlines() or [""])[-1][:200] or None
+    kind_word = "root" if ans.get("root") else "child"
+    print(
+        f"publish {c['host']}: {res} ({kind_word}, {stats['files']} file(s), "
+        f"{stats['raw_bytes']} B raw, {stats['zlib_bytes']} B zlib; window {win}d/{rwin}d)"
+        + (f" — {why_out}" if why_out and r.returncode != 0 else "")
+    )
+    if stats["raw_bytes"] > records_publish.SIZE_WARN_BYTES or stats["zlib_bytes"] * 12 > records_publish.SIZE_WARN_BYTES:
+        print(f"publish {c['host']}: WARNING published copy approaches R14's 100 MB ceiling "
+              f"({stats['raw_bytes']} B raw, {stats['zlib_bytes']} B zlib); shorten --window or --review-window")
+    return (r.returncode == 0), res, (why_out if r.returncode != 0 else None)
+
+
+def publish_repo_key(parsed):
+    """Resolve a project to its longest owning registered key; never publish a work path as a key."""
+    keys = sorted((k for k in ((parsed[0] or {}).get("repos") or {})
+                   if isinstance(k, str) and not k.startswith(("/", "~"))
+                   and all(p not in ("", ".", "..") for p in k.split("/")) and not common.is_glob(k)),
+                  key=lambda k: len(k.split("/")), reverse=True)
+
+    def resolve(value):
+        if not isinstance(value, str) or "\x00" in value or any(p in (".", "..") for p in value.split("/")):
+            return None
+        candidates = _candidate_keys(value)
+        return next((k for k in keys if any(v == k or v.startswith(k + "/") for v in candidates)), None)
+
+    return resolve
+
+
+def cmd_publish(c, dry_run=False, export=False, root=False, window=None, review_window=None):
+    """Build this host's fenced, closed-key, windowed records copy and publish it onto
+    `refs/regatta/records/<host>` through `dispatch-queue records put` (evolve-any-node-build S7).
+    Prints raw and compressed sizes (R14). Returns True on success or dry-run, False on refusal/failure."""
+    src = c["data"] / c["host"]
+    marker = src / ".published"
+    today_iso = c["tz_now"].astimezone(dt.timezone.utc).date().isoformat()
+    win = window if window is not None else records_publish.DEFAULT_WINDOW_DAYS
+    rwin = review_window if review_window is not None else records_publish.REVIEW_WINDOW_DAYS
+    parsed = common.read_registry()
+    sent = published_prints(marker)
+    taint_state = {"sent": sent, "first_day": records_publish.first_day(today_iso, win)}
+
+    def write_marker(ok, result, stats=None, why=None):
+        if dry_run:
+            return
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(json.dumps({
+            **({"fence": taint_state.get("fence"), "taint": taint_state.get("taint"),
+                "sessions": (stats or {}).get("sessions", [])} if ok else sent),
+            **{k: taint_state[k] for k in ("left_out", "unproven") if taint_state.get(k)},
+            "at": c["tz_now"].isoformat(), "ok": bool(ok), "day": today_iso, "result": result,
+            "files": (stats or {}).get("files", 0), "raw_bytes": (stats or {}).get("raw_bytes", 0),
+            "zlib_bytes": (stats or {}).get("zlib_bytes", 0), "why": why,
+        }, sort_keys=True) + "\n", encoding="utf-8")
+
+    with peers_snapshot(parsed):
+        why = push_refused(parsed)
+        if not why and getattr(common, "own_mark", None) is None:
+            why = "the installed core is older than own_mark, so the host cannot be named neutrally"
+        if why or parsed[1]:
+            msg = why or "the scope registry cannot be read, so no row can be judged"
+            print(f"publish: REFUSED — {msg}; nothing sent")
+            write_marker(False, "refused", why=msg)
+            return False
+        _, hidden, _, _ = confidential_names(parsed)
+        taint_state["fence"] = fence_print(parsed)
+        with tempfile.TemporaryDirectory(prefix="usage-publish-") as tmp:
+            fenced_dir, pub_dir = Path(tmp) / "fenced", Path(tmp) / "published"
+            fenced_dir.mkdir()
+            repo_ok, text_ok, err = _publish_fenced(c, src, fenced_dir, parsed, export, taint_state, dry_run=dry_run,
+                                                  since=c["tz_now"].timestamp() - win * 86400)
+            if err:
+                print(f"publish: REFUSED — {err}; nothing sent")
+                write_marker(False, "refused", why=err)
+                return False
+            try:
+                sec = records_publish.load_or_create_secret(publish_secret_path(c), create=not dry_run)
+            except (OSError, ValueError) as exc:
+                msg = f"host session secret is malformed or unreadable ({type(exc).__name__})"
+                print(f"publish: REFUSED — {msg}; nothing sent")
+                write_marker(False, "refused", why=msg)
+                return False
+            stats = records_publish.build_published_tree(
+                fenced_dir, pub_dir, now_ts=c["tz_now"].timestamp(), today_iso=today_iso,
+                repo_key_fn=publish_repo_key(parsed), hash_sid=lambda s: records_publish.hash_session(sec, s),
+                repo_ok=repo_ok, text_ok=text_ok, conf_scopes=hidden, limit_shapes=limit_shapes(),
+                include_calls=not bool(taint_state.get("records_only")), window_days=win, review_days=rwin,
+                host_aliases=_publish_host_aliases(c),
+                only=set(sent.get("sessions") or ()) if taint_state.get("unproven") else None,
+            )
+            # a root where a file is left out: later publishes may be refused until it is mended, and a child's parent
+            # would keep the rows confidential by now within reach all that time
+            ok, res, why_out = _publish_send(c, pub_dir, stats, today_iso, win, rwin, dry_run,
+                                             root or bool(taint_state.get("left_out")))
+            write_marker(ok, res, stats, why=why_out)
+            return ok
 
 
 def day_report():
@@ -6368,6 +7242,12 @@ def main(argv=None):
     p.add_argument("--days", type=int, help="the last N days (default: from this host's oldest day file)")
     sub.add_parser("pull")
     sub.add_parser("push")
+    p = sub.add_parser("publish")
+    p.add_argument("--dry-run", action="store_true", help="build and measure the published copy without pushing")
+    p.add_argument("--export", action="store_true", help="build from the node export fence")
+    p.add_argument("--root", action="store_true", help="force a root commit even if today already pushed")
+    p.add_argument("--window", type=int, help="days to keep (default: 14)")
+    p.add_argument("--review-window", type=int, help="days to keep for review-gate and build-review (default: 8)")
     p = sub.add_parser("branch-sessions")
     bs = p.add_subparsers(dest="bs_cmd", required=True)
     p = bs.add_parser("backfill", help="this host's branch-sessions.jsonl rows, read back from its transcripts")
@@ -6402,6 +7282,9 @@ def main(argv=None):
         return 0 if cmd_pull(c) else 1
     elif a.cmd == "push":
         return 0 if cmd_push(c, force=True) else 1
+    elif a.cmd == "publish":
+        return 0 if cmd_publish(c, dry_run=a.dry_run, export=a.export, root=a.root,
+                                window=a.window, review_window=a.review_window) else 1
     elif a.cmd == "branch-sessions":
         return 0 if cmd_branch_sessions_backfill(c, a.since, a.dry_run)[2] else 1
     elif a.cmd == "render":

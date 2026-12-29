@@ -970,7 +970,7 @@ fc="$PR/lib/find_core.py"; [ -f "$fc" ] || fc="$core/../plumb/lib/find_core.py"
 PL="$T/peerless"; PM="$PL/modules/plumb"
 mkdir -p "$PL/.claude-plugin" "$PM/bin" "$PM/hooks" "$PM/lib" "$T/no-plugins"
 echo '{"name":"peerless","owner":{"name":"t"},"plugins":[]}' > "$PL/.claude-plugin/marketplace.json"
-cp -R "$core" "$PL/modules/regatta"; cp "$fc" "$PM/lib/"
+cp -R "$core" "$PL/modules/regatta"; cp "$fc" "$PR/lib/records_publish.py" "$PM/lib/"
 for f in usage-report knowledge-numbers statusline interruptions; do cp "$PR/bin/$f" "$PM/bin/"; done
 cp "$PR/hooks/tier_check.py" "$PR/hooks/attention.py" "$PM/hooks/"; cp -R "$PR/bench" "$PM/bench"
 peerless() { env REGATTA_HOME="$PL" CLAUDE_CONFIG_DIR="$T/no-plugins" "$@"; }
@@ -1804,7 +1804,7 @@ def run(argv, **kwargs):
     shutil.copytree(argv[-2], mirror, dirs_exist_ok=True)
     return ur.subprocess.CompletedProcess(argv, 0, "", "")
 ur.subprocess.run = run
-c = {"data": t / "data", "host": "testmac", "push": ["peer:usage/testmac/"],
+c = {"weekly": t / "weekly", "data": t / "data", "host": "testmac", "push": ["peer:usage/testmac/"],
      "tz_now": ur.dt.datetime.fromisoformat("2026-09-20T09:00:00-07:00")}
 # Keep command logging out of the shell assertion; no real transfer is made.
 with ur.contextlib.redirect_stdout(io.StringIO()):
@@ -1861,7 +1861,7 @@ for day in (old, current):
         for sid in ("session-a", "session-b"):
             w.writerow({"session": sid, "project": "harbor", "title": "open"})
 targets = {"peer-a:usage/testmac": t / "peer-a", "peer-b:usage/testmac": t / "peer-b"}
-c = {"data": t / "data", "host": "testmac", "push": list(targets),
+c = {"weekly": t / "weekly", "data": t / "data", "host": "testmac", "push": list(targets),
      "tz_now": ur.dt.datetime.fromisoformat("2026-09-20T09:00:00-07:00")}
 calls, failed, real_run = [], set(), ur.subprocess.run
 def run(argv, **kwargs):
@@ -2672,7 +2672,7 @@ rm -f "$T/pull.txt"   # the pull cases above leave theirs
 pt 2026-09-20T09:00:00-07:00
 check "$(pulls)" "1" "a tick that does not render pulls each host it names"
 has "$T/pt.out" "pull me@node:usage/export/node/: ok" "  …and says so"
-check "$(merges | sed -n 1p):$(wc -l < "$T/pull.txt" | tr -d ' ')" "-a --timeout=30 -e ssh -o BatchMode=yes -o ConnectTimeout=10 --checksum --delete <incoming>/node/ $T/pulldata/node/:2" \
+check "$(merges | sed -n 1p):$(wc -l < "$T/pull.txt" | tr -d ' ')" "-a --exclude=.publish-secret* --timeout=30 -e ssh -o BatchMode=yes -o ConnectTimeout=10 --checksum --delete <incoming>/node/ $T/pulldata/node/:2" \
   "  …staged, then into <data>/<host>/ with --checksum and, for an export source, --delete; nothing fetched beside it"
 pt 2026-09-20T09:40:00-07:00; check "$(pulls)" "1" "within the hour: no pull"
 touch "$T/pull-fail"; pt 2026-09-20T10:01:00-07:00; check "$(pulls)" "2" "an hour on: pulls again"
@@ -2687,9 +2687,9 @@ rm -f "$T/pull.txt"
 printf '{"hosts": {"testmac": {"pull": ["me@node:export/node", "me@peer:usage/peer/"]}}}' > "$T/cfg-pull-flags.json"
 USAGE_DATA="$T/pulldata" USAGE_CONFIG="$T/cfg-pull-flags.json" PATH="$T/pullbin:$PATH" "$B/usage-report" pull > "$T/pf.out" 2>&1; rc=$?
 check "$rc:$(pulls)" "0:2" "pull: export and plain sources both run"
-check "$(merges | sed -n 1p)" "-a --timeout=30 -e ssh -o BatchMode=yes -o ConnectTimeout=10 --checksum --delete <incoming>/node/ $T/pulldata/node/" \
+check "$(merges | sed -n 1p)" "-a --exclude=.publish-secret* --timeout=30 -e ssh -o BatchMode=yes -o ConnectTimeout=10 --checksum --delete <incoming>/node/ $T/pulldata/node/" \
   "  an export right after a colon without a trailing slash: --checksum --delete, trailing slash added"
-check "$(merges | sed -n 2p)" "-a --timeout=30 -e ssh -o BatchMode=yes -o ConnectTimeout=10 --checksum <incoming>/peer/ $T/pulldata/peer/" \
+check "$(merges | sed -n 2p)" "-a --exclude=.publish-secret* --timeout=30 -e ssh -o BatchMode=yes -o ConnectTimeout=10 --checksum <incoming>/peer/ $T/pulldata/peer/" \
   "  a plain host folder (not under export/): --checksum alone, no --delete"
 rm -f "$T/pull.txt"
 printf '{"hosts": {"testmac": {"pull": ["me@peer:usage/testmac/", "me@node:usage/export/"]}}}' > "$T/cfg-pull-bad.json"
@@ -4715,6 +4715,1460 @@ print("rqs1_r7_ok")
 PYR7
 check "$(python3 "$T/rqs1-r7.py" "$B/usage-report" "$T" 2>&1 | tail -1)" "rqs1_r7_ok" \
   "review-quality R7: push and export fence on items[].claim/members first, then strip finding text keeping counts and hashes"
+
+echo "evolve-any-node-build S7: usage-report publish, closed key lists, place-less fence, node export, two hosts, 6h tick"
+DQ=$(peer dispatch-queue)
+if [ -n "$DQ" ]; then
+cat > "$T/s7_publish.py" <<'PYS7'
+import csv
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest import mock
+
+UR_BIN, DQ_BIN, ROOT = sys.argv[1], sys.argv[2], Path(sys.argv[3])
+WORK = ROOT / "s7-publish"
+WORK.mkdir(parents=True, exist_ok=True)
+
+GIT_CFG = WORK / "gitconfig"
+GIT_CFG.write_text("[user]\n\tname = suite\n\temail = suite\n[init]\n\tdefaultBranch = main\n")
+
+QUEUE_REPO = WORK / "queue.git"
+subprocess.run(["git", "init", "-q", "--bare", str(QUEUE_REPO)], check=True,
+               env=dict(os.environ, GIT_CONFIG_GLOBAL=str(GIT_CFG)))
+
+PROJ = WORK / "projects"
+(PROJ / "harbor").mkdir(parents=True, exist_ok=True)
+(PROJ / "qz-sealed").mkdir(parents=True, exist_ok=True)
+
+REPOS_JSON = WORK / "repos.json"
+REPOS_JSON.write_text(json.dumps({
+    "repos": {
+        "harbor": {"github": "org-open/harbor"},
+        "qz-sealed": {"github": "org-open/qz-sealed"},
+    },
+    "scopes": {
+        "open-sc": {"repos": ["harbor"]},
+        "qz-secret-scope": {"repos": ["qz-sealed", "secorg/*", "system/qz-priv"], "confidential": True},
+    },
+}))
+
+
+def make_host_env(host, now_iso):
+    hroot = WORK / f"h-{host}"
+    cfg = hroot / "config"
+    log = hroot / "logdir"
+    data = hroot / "data"
+    wk = hroot / "weekly"
+    home = hroot / "home"
+    for d in (cfg / "regatta", cfg / "wharf-runs", cfg / "lighthouse", log, data / host / "calls", wk, home):
+        d.mkdir(parents=True, exist_ok=True)
+    (cfg / "regatta" / "projects").write_text(str(PROJ) + "\n")
+    (cfg / "regatta" / "log-dir").write_text(str(log) + "\n")
+    (cfg / "wharf-runs" / "queue-repo").write_text(str(QUEUE_REPO) + "\n")
+    (cfg / "wharf-runs" / "hosts-sample").write_text("off\n")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "DISPATCH_", "USAGE_")) and k != "REGATTA_UNATTENDED"}
+    env.update({
+        "HOME": str(home),
+        "GIT_CONFIG_GLOBAL": str(GIT_CFG),
+        "REGATTA_CONFIG": str(cfg),
+        "CLAUDE_REPOS_JSON": str(REPOS_JSON),
+        "ACCOUNTS_FILE": str(hroot / "no-accounts.json"),
+        "ACCOUNT_ORCA_DATA": str(hroot / "no-orca"),
+        "ACCOUNT_ORCA_FILE": str(hroot / "no-orca.json"),
+        "CODEX_HOME": str(hroot / "no-codex"),
+        "USAGE_HOST": host,
+        "USAGE_DATA": str(data),
+        "USAGE_WEEKLY": str(wk),
+        "USAGE_CONFIG": str(hroot / "no-usage.json"),
+        "USAGE_RENDER": "0",
+        "USAGE_DAY_REPORT": "0",
+        "USAGE_NOW": now_iso,
+        "USAGE_DISPATCH_QUEUE": DQ_BIN,
+        "USAGE_LIMIT_LOG": str(hroot / "limits.jsonl"),
+        "USAGE_ACCOUNT": str(ROOT / "acct.py"),
+        "USAGE_CC": str(hroot / "no-cc"),
+        "USAGE_ARCHIVE": str(hroot / "no-archive"),
+        "USAGE_CLAUDE_JSON": str(hroot / "no-claude.json"),
+        "USAGE_APP": str(hroot / "no-app"),
+        "USAGE_CODEX": str(hroot / "no-codex"),
+        "TZ": "UTC",
+    })
+    return hroot, cfg, log, data, wk, env
+
+
+def run_ur(env, *args):
+    return subprocess.run([sys.executable, UR_BIN, *args], capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL, env=env)
+
+
+def fleet_ref(host):
+    normalized = re.sub(r"[^a-z0-9._-]", "_", host.lower())
+    mark = "x" + hashlib.sha256(("host:" + normalized).encode()).hexdigest()[:8]
+    return "refs/regatta/records/" + mark
+
+
+def qshow(ref, path):
+    r = subprocess.run(["git", "--git-dir=" + str(QUEUE_REPO), "show", f"{ref}:{path}"],
+                       capture_output=True, text=True)
+    return r.stdout if r.returncode == 0 else None
+
+
+def qrev(ref):
+    r = subprocess.run(["git", "--git-dir=" + str(QUEUE_REPO), "rev-parse", "-q", "--verify", ref],
+                       capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def qparents(sha):
+    r = subprocess.run(["git", "--git-dir=" + str(QUEUE_REPO), "rev-list", "--parents", "-n", "1", sha],
+                       capture_output=True, text=True)
+    return r.stdout.strip().split()[1:] if r.returncode == 0 else []
+
+
+NOW_ISO = "2026-12-27T10:00:00+00:00"
+NOW_TS = int(dt.datetime.fromisoformat(NOW_ISO).timestamp())
+DAY_NOW = "2026-12-27"
+DAY_OLD_10 = "2026-12-17"   # 10 days old: outside 8d review window, inside 14d general window
+DAY_OLD_16 = "2026-12-11"   # 16 days old: outside 14d general window
+
+hroot, cfg, log, data, wk, env_a = make_host_env("hosta", NOW_ISO)
+
+# Partial and standalone installations cannot classify retired login keys from today's modules.
+sys.path.insert(0, str(Path(UR_BIN).parent.parent / "lib"))
+from records_publish import build_published_tree, cut_ci_usage, cut_gate, cut_limit_changes, cut_ops, cut_themes, hash_session, load_or_create_secret, row_epoch
+
+# A torn exclusive creation must never fall back to a different, unstored key on each publication.
+key_path = WORK / "session-key"
+key = load_or_create_secret(key_path)
+assert load_or_create_secret(key_path) == load_or_create_secret(key_path, create=False) == key
+assert hash_session(key, "same-session") == hash_session(load_or_create_secret(key_path), "same-session")
+for raw in ("", "a" * 32, "g" * 64, "\u2603" * 64):
+    key_path.write_text(raw)
+    for create in (True, False, True):
+        try:
+            load_or_create_secret(key_path, create=create)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("malformed persisted key was accepted")
+        assert key_path.read_text() == raw
+for raw in ("", "b" * 64):
+    key_path.unlink()
+    def racing_creator(*args, **kwargs):
+        key_path.write_text(raw)
+        raise FileExistsError()
+    with mock.patch("records_publish.os.link", side_effect=racing_creator):
+        try:
+            raced = load_or_create_secret(key_path)
+        except ValueError:
+            assert raw == ""
+        else:
+            assert raced == raw.encode() and len(raced) == 64
+
+# Account labels absent from confidential words must still leave no login names, on either sanitizing pass.
+for cutter, field in ((cut_ops, "budget"), (lambda d: cut_ci_usage(d, lambda _: True), "accounts")):
+    raw = {field: {f"acct-login-{n}": {"state": "ok", "used": n, "month_used": n, "why": "drop"} for n in range(12)}}
+    cut = cutter(raw)
+    assert isinstance(cut[field], list) and len(cut[field]) == 12, cut
+    assert "acct-login" not in json.dumps(cut) and "why" not in json.dumps(cut), cut
+    assert cutter(cut) == cut, (field, cut, cutter(cut))
+
+# Fresh events and round timestamps take precedence over an old loop start.
+assert row_epoch({"started": NOW_TS - 10 * 86400, "at": NOW_ISO}) == NOW_TS
+assert row_epoch({"ts": NOW_TS - 10 * 86400, "rounds": [{"at": NOW_ISO}, {"at": "bad"}, None]}) == NOW_TS
+assert row_epoch({"started": "bad", "rounds": [{}]}) is None
+
+# Gate's real benchmark caller is a relative file path, while plain caller labels remain useful.
+for caller in ("bench/redaction/run.py", "run.py", "../run", "/var/bench/run.py", "C:\\bench\\run.py"):
+    cut = cut_gate({"caller": caller, "site": "keel.check", "status": "ok"}, lambda x: x)
+    assert cut == {"site": "keel.check", "status": "ok"}, cut
+assert cut_gate({"caller": "bench", "status": "ok"}, lambda x: x)["caller"] == "bench"
+
+# Snapshot ages come from their content, never the fresh mtime of a copy or another theme's date.
+snap_src = WORK / "snapshot-source"
+(snap_src / "plumb/asks").mkdir(parents=True)
+ci_path = snap_src / "ci-usage.json"
+ci_path.write_text(json.dumps({"as_of": "2026-01-01", "accounts": {"acct-login-alpha": {"month_used": 9}}}))
+(snap_src / "intake-state.json").write_text(json.dumps({"repos": {
+    "expired": {"since": "2026-01-01T00:00:00Z", "reconciled": 1767225600},
+    "fresh-since": {"since": NOW_ISO, "reconciled": 1767225600},
+    "fresh-reconciled": {"since": "2026-01-01T00:00:00Z", "reconciled": NOW_TS},
+    "invalid-since": {"since": "not-a-date", "reconciled": 1767225600},
+    "four-days-old": {"reconciled": NOW_TS - 4 * 86400},
+    "unknown": {"since": None, "reconciled": None},
+}}))
+(snap_src / "plumb/asks/themes.json").write_text(json.dumps({
+    "old-theme": {"count": 2, "last": {"date": "2026-01-01"}},
+    "fresh-theme": {"count": 1, "first": {"date": "2026-01-01"}, "last": {"date": DAY_NOW}, "sig": ["drop"]},
+    "recent-ship": {"count": 1, "last": {"date": "2026-01-01"}, "shipped": {"ref": "PR 9", "on": DAY_NOW}},
+    "qz-sealed-theme": {"last": {"date": DAY_NOW}},
+}))
+(snap_src / "review-gate.jsonl").write_text("\n".join(json.dumps({"ts": NOW_TS - days * 86400, "branch": branch})
+    for days, branch in ((9, "claude/n/old-review"), (7, "claude/n/fresh-review"))) + "\n")
+for phase in ("old", "fresh", "short-window"):
+    if phase != "old":
+        ci_path.write_text(json.dumps({"as_of": NOW_TS - (4 * 86400 if phase == "short-window" else 0),
+                                       "accounts": {"acct-login-alpha": {"month_used": 9}}}))
+    snap_out = WORK / ("snapshot-" + phase)
+    build_published_tree(snap_src, snap_out, now_ts=NOW_TS, today_iso=DAY_NOW,
+        repo_key_fn=lambda x: x, hash_sid=lambda _: "s:fixture", repo_ok=lambda _: True,
+        text_ok=lambda text: "qz-sealed" not in text, conf_scopes={"qz-secret-scope"},
+        **({"window_days": 3, "review_days": 2} if phase == "short-window" else {}))
+    assert (snap_out / "ci-usage.json").exists() == (phase == "fresh"), phase
+    themes = json.loads((snap_out / "plumb/asks/themes.json").read_text())
+    assert set(themes) == {"fresh-theme", "recent-ship"} and "sig" not in themes["fresh-theme"], themes
+    intake_state = json.loads((snap_out / "intake-state.json").read_text())["repos"]
+    expected_state = {"fresh-since", "fresh-reconciled", "unknown"}
+    if phase != "short-window":
+        expected_state.add("four-days-old")
+    assert set(intake_state) == expected_state, (phase, intake_state)
+    if phase == "short-window":
+        assert not (snap_out / "review-gate.jsonl").exists()
+    else:
+        reviews = [json.loads(l) for l in (snap_out / "review-gate.jsonl").read_text().splitlines()]
+        assert [r["branch"] for r in reviews] == ["claude/n/fresh-review"], reviews
+for shapes in (None, {}, {"another/key": "host"}, {"retired/key": "unknown"}, {"retired/key": "login"}):
+    for word in ("acct-login-retired", "acct-alpha@example.invalid", "*"):
+        cut = cut_limit_changes({"key": "retired/key", "word": word}, lambda x: x, shapes)
+        assert (cut.get("word") == "*") if word == "*" else ("word" not in cut), (shapes, word, cut)
+for shape in ("host", "plain", "project", "provider", "repository"):
+    cut = cut_limit_changes({"key": "present/key", "word": "harbor"}, lambda x: x, {"present/key": shape})
+    assert cut["word"] == "harbor", (shape, cut)
+
+# Ship refs use the forms asks writes, never a file path or unvalidated scalar text.
+for ref in ("PR 7", "PR7", "PR#7", "#7", "org-open/harbor#7", "abc1234", "a" * 40):
+    cut = cut_themes({"release": {"shipped": {"ref": ref, "on": DAY_NOW}}}, lambda _: True)
+    assert cut["release"]["shipped"] == {"ref": ref, "on": DAY_NOW}, (ref, cut)
+for ref in ("modules/plumb/bin/asks", "docs/brief.md", "topic/name", "../notes", "/var/reports/ask.json",
+            "~/work/file", "plain free text", "PR 7\ntrailing", "a" * 41):
+    cut = cut_themes({"release": {"shipped": {"ref": ref, "on": DAY_NOW}}}, lambda _: True)
+    assert cut["release"]["shipped"] == {"on": DAY_NOW}, (ref, cut)
+for scalar in (None, True, 7, 3.5, "PR 7", "private shipping notes", ["PR 7"]):
+    cut = cut_themes({"release": {"count": 1, "shipped": scalar}}, lambda _: True)["release"]
+    assert cut == ({"count": 1, "shipped": None} if scalar is None else {"count": 1}), (scalar, cut)
+cut = cut_themes({"release": {"shipped": {"ref": "PR 7", "on": DAY_NOW}}}, lambda text: "PR 7" not in text)
+assert cut["release"]["shipped"] == {"on": DAY_NOW}, cut
+
+# With no confidential wildcard, unknown selectors reach the fleet cutter rather than the earlier repo fence.
+schema_root, _, _, _, _, schema_env = make_host_env("schema-open", NOW_ISO)
+schema_reg = schema_root / "open-repos.json"
+schema_reg.write_text(json.dumps({"repos": {"harbor": {"github": "org-open/harbor"}}}))
+(schema_root / "limits.jsonl").write_text("\n".join(json.dumps({
+    "at": NOW_ISO, "host": "schema-open", "key": "lighthouse/retired-login-cap", "verb": "set",
+    "word": word, "old": "80", "new": "90",
+}) for word in ("acct-login-retired", "acct-alpha@example.invalid")) + "\n")
+schema_pub = run_ur(dict(schema_env, CLAUDE_REPOS_JSON=str(schema_reg)), "publish")
+assert schema_pub.returncode == 0, (schema_pub.stdout, schema_pub.stderr)
+schema_rows = [json.loads(l) for l in qshow(fleet_ref("schema-open"), "limit-changes.jsonl").splitlines()]
+assert len(schema_rows) == 2 and all("word" not in row and row["verb"] == "set" for row in schema_rows), schema_rows
+
+# Seed usage day CSVs: open session, confidential session, session tainted by fence.log `out`, and an old 16d file
+csv_fields = ["day", "host", "source", "session", "title", "project", "model", "effort", "skill", "agent",
+              "entry", "calls", "input", "output", "cache_read", "cache_write_5m", "cache_write_1h",
+              "calls_over_200k", "calls_over_400k", "cost", "first", "last", "account", "branch"]
+
+
+def write_csv(path, rows):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=csv_fields)
+        w.writeheader()
+        for r in rows:
+            base = {k: "" for k in csv_fields}
+            base.update(r)
+            w.writerow(base)
+
+
+write_csv(data / "hosta" / "calls" / f"{DAY_NOW}.csv", [
+    {"day": DAY_NOW, "host": "hosta", "source": "cc", "session": "sess-open-1111", "title": "Private session title text",
+     "project": str(PROJ / "harbor"), "model": "claude-opus-5", "calls": "3", "cost": "1.2500", "account": "acct-work",
+     "branch": "claude/hosta/feat-a"},
+    {"day": DAY_NOW, "host": "hosta", "source": "cc", "session": "sess-open-1111", "title": "Second row same session",
+     "project": "harbor", "model": "claude-sonnet-5", "calls": "2", "cost": "0.5000", "account": "acct-work",
+     "branch": "claude/hosta/feat-b"},
+    {"day": DAY_NOW, "host": "hosta", "source": "cc", "session": "sess-open-2222", "title": "Another open session",
+     "project": "harbor", "model": "claude-opus-5", "calls": "1", "cost": "0.2500", "account": "acct-personal"},
+    {"day": DAY_NOW, "host": "hosta", "source": "cc", "session": "sess-conf-9999", "title": "Secret work",
+     "project": str(PROJ / "qz-sealed"), "model": "claude-opus-5", "calls": "4", "cost": "2.0000", "account": "acct-priv"},
+    # Tainted via fence.log `out` below: its open harbor row must be dropped too!
+    {"day": DAY_NOW, "host": "hosta", "source": "cc", "session": "sess-taint-7777", "title": "Open row of tainted session",
+     "project": "harbor", "model": "claude-opus-5", "calls": "2", "cost": "0.8000", "account": "acct-personal"},
+    # Tainted via fence.log `in` with cwd="-" below: must also be dropped!
+    {"day": DAY_NOW, "host": "hosta", "source": "cc", "session": "sess-indash-4444", "title": "Open row of in-dash session",
+     "project": "harbor", "model": "claude-opus-5", "calls": "1", "cost": "0.3000", "account": "acct-personal"},
+    # Tainted ONLY via 8-char confidential asks.jsonl prefix `asktaint`: full UUID must be dropped!
+    {"day": DAY_NOW, "host": "hosta", "source": "cc", "session": "asktaint-1111-2222-3333-444444444444", "title": "Open row tainted by asks",
+     "project": "harbor", "model": "claude-opus-5", "calls": "1", "cost": "0.4000", "account": "acct-personal"},
+])
+write_csv(data / "hosta" / "calls" / f"{DAY_OLD_16}.csv", [
+    {"day": DAY_OLD_16, "host": "hosta", "source": "cc", "session": "sess-open-1111", "title": "Too old day",
+     "project": "harbor", "model": "claude-opus-5", "calls": "1", "cost": "0.1000"},
+])
+
+# Seed review-gate.jsonl (fresh with free text + unknown key + judge path + skipped prose, 10d old outside 8d window, confidential row)
+(data / "review-gate.jsonl").write_text("\n".join(json.dumps(r) for r in [
+    {"ts": NOW_ISO, "repo": str(PROJ / "harbor"), "project": "harbor", "branch": "claude/hosta/feat-a",
+     "findings": {"S1": 0, "S2": 1}, "wrong": {"S2": 1}, "opus_usd": 0.42, "why": "free text must go",
+     "judge_path": True, "judge": "modules/wharf/bin/review-gate", "skipped": "owner free text why",
+     "unknown_extra_key": "must-be-dropped",
+     "items": [{"id": "i1", "severity": "S2", "sources": ["reviewer"], "wrong": True, "sent": True,
+                "file": "secret/path.py", "line": 42, "claim_hash": "abcd1234", "claim": "finding prose", "members": []}],
+     "pairs": [{"id": "R1~C1", "opus": True, "a": "claim a prose", "b": "claim b prose", "jev_error": "err prose"}]},
+    {"ts": f"{DAY_OLD_10}T10:00:00+00:00", "repo": str(PROJ / "harbor"), "project": "harbor",
+     "branch": "claude/hosta/old-10d", "findings": {"S2": 1}},
+    {"ts": NOW_ISO, "repo": str(PROJ / "qz-sealed"), "project": "qz-sealed", "branch": "claude/hosta/sec",
+     "findings": {"S1": 1}},
+]) + "\n")
+
+# Seed build-review.jsonl (fresh with findings text, worktree, session, why, judge path, continued_by UUID & rule; plus 10d old & asks-tainted)
+(data / "build-review.jsonl").write_text("\n".join(json.dumps(r) for r in [
+    {"branch": "claude/hosta/feat-a", "session": "sess-open-1111", "repo": str(PROJ / "harbor"),
+     "project": "harbor", "worktree": str(PROJ / "harbor/.claude/worktrees/feat-a"),
+     "started": NOW_TS - 300, "ended": NOW_TS - 60, "outcome": "clean", "why": "free text why",
+     "continued_by": "11111111-2222-3333-4444-555555555555", "extra_unknown": 123,
+     "rounds": [{"round": 1, "at": NOW_TS - 120, "found": 1, "fixed": 1, "findings": "## Huge finding text\nsecret",
+                 "judge_path": True, "judge": ".claude/workflow.json",
+                 "note": "builder prose note", "why": "round why", "classes": {"A": 1}, "mystery": "drop"}]},
+    {"branch": "claude/hosta/feat-b", "session": "sess-open-2222", "repo": str(PROJ / "harbor"),
+     "project": "harbor", "started": NOW_TS - 200, "ended": NOW_TS - 50, "outcome": "clean",
+     "continued_by": "rule", "rounds": []},
+    {"branch": "claude/hosta/tainted-by-asks", "session": "asktaint-1111-2222-3333-444444444444",
+     "repo": str(PROJ / "harbor"), "project": "harbor", "started": NOW_TS - 180, "ended": NOW_TS - 40,
+     "outcome": "clean", "rounds": []},
+    {"branch": "claude/hosta/old-br", "session": "sess-open-1111", "repo": str(PROJ / "harbor"),
+     "project": "harbor", "started": NOW_TS - 10 * 86400, "ended": NOW_TS - 10 * 86400, "outcome": "clean", "rounds": []},
+    {"branch": "claude/hosta/fresh-event", "session": "sess-open-1111", "repo": str(PROJ / "harbor"),
+     "started": NOW_TS - 10 * 86400, "at": NOW_ISO, "kind": "early-unjudged"},
+    {"branch": "claude/hosta/fresh-round", "session": "sess-open-1111", "repo": str(PROJ / "harbor"),
+     "started": NOW_TS - 10 * 86400, "at": NOW_TS - 10 * 86400, "rounds": [{"at": NOW_ISO, "found": 1}]},
+]) + "\n")
+
+# Seed limit-changes.jsonl (login-shaped word must be dropped, wildcard kept, login-grant old/new scrubbed, verb kept)
+(hroot / "limits.jsonl").write_text("\n".join(json.dumps(r) for r in [
+    {"at": NOW_ISO, "host": "hosta", "key": "lighthouse/week-soft-max", "verb": "set",
+     "word": "acct-login-alpha", "old": "80", "new": "90"},
+    {"at": NOW_ISO, "host": "hosta", "key": "lighthouse/week-soft-max", "verb": "set",
+     "word": "*", "old": "75", "new": "85"},
+    {"at": NOW_ISO, "host": "hosta", "key": "lighthouse/login-grant", "verb": "set",
+     "word": "hosta", "old": "login=acct-login-beta,until=2026-12-31,program=/usr/local/bin/tool", "new": "none"},
+]) + "\n")
+
+# Seed ALL place-less classes with: (a) a clean row with no repo/worktree/project -> KEPT,
+# (b) a row with a confidential word -> DROPPED, and (c) free text + unknown keys -> STRIPPED!
+
+# 1. ops.jsonl
+(log / "ops.jsonl").write_text("\n".join(json.dumps(r) for r in [
+    {"as_of": NOW_TS - 60, "host": "hosta", "registry": "ok", "slots": {"busy": 1, "max": 4},
+     "why": {"queue": "free text failure"}, "weeks": {"acct-priv-login": {"weekly": 42, "five_hour": 10}},
+     "budget": {"acct-login-alpha": {"state": "ok", "used": 100, "why": "free budget text"}}, "unknown_k": "drop"},
+    {"as_of": NOW_TS - 30, "host": "hosta", "registry": "qz-sealed-leak"},
+    {"as_of": NOW_TS - 16 * 86400, "host": "hosta", "registry": "ok"},
+]) + "\n")
+
+# 2. gate.jsonl (no place `?` kept; confidential word dropped; confidential source dropped; free text `error`/`approved` stripped)
+(log / "gate.jsonl").write_text("\n".join(json.dumps(r) for r in [
+    {"ts": NOW_ISO, "host": "hosta", "site": "keel.check", "provider": "claude", "model": "haiku",
+     "source": "?", "items": 2, "status": "ok", "cost_usd": 0.01, "ms": 200, "caller": "bench/redaction/run.py",
+     "error": "free error text", "approved": "owner quote", "table": "/etc/secret/table.json", "extra_k": 1},
+    {"ts": NOW_ISO, "host": "hosta", "site": "qz-sealed.site", "provider": "claude", "source": "?", "status": "ok"},
+    {"ts": NOW_ISO, "host": "hosta", "site": "keel.check", "provider": "claude", "source": "qz-sealed", "status": "ok"},
+]) + "\n")
+
+# 3. plumb/asks/runs.jsonl (no place kept; confidential word dropped; gate_error/match_note stripped)
+asks_dir = log / "plumb" / "asks"
+asks_dir.mkdir(parents=True, exist_ok=True)
+(asks_dir / "runs.jsonl").write_text("\n".join(json.dumps(r) for r in [
+    {"ts": NOW_ISO, "days": 7, "prompts": 12, "machine": 2, "fenced_sessions": 1, "labelled_by": "model",
+     "gate_calls": 3, "cost_usd": 0.05, "gate_error": "free error text", "match_note": "free note", "unknown_x": 9},
+    {"ts": NOW_ISO, "days": 7, "prompts": 1, "labelled_by": "qz-sealed-model"},
+]) + "\n")
+
+# 4. aurora/evolve/probes.jsonl (no place kept; confidential word dropped; detail/doc path stripped)
+ev_dir = log / "aurora" / "evolve"
+ev_dir.mkdir(parents=True, exist_ok=True)
+(ev_dir / "probes.jsonl").write_text("\n".join(json.dumps(r) for r in [
+    {"time": NOW_ISO, "fenced": 1, "not_probed": ["free"], "unknown_p": 1,
+     "journey": [{"stage": "render", "ok": True, "detail": "free prose detail /Users/x/tmp"}],
+     "docs": [{"doc": str(PROJ / "harbor/docs/a.md"), "stages": [{"stage": "parse", "ok": True, "detail": "prose"}]},
+              {"doc": str(PROJ / "qz-sealed/docs/s.md"), "stages": [{"stage": "parse", "ok": False, "detail": "secret"}]}]},
+    {"time": NOW_ISO, "fenced": 0, "journey": [{"stage": "qz-sealed-stage", "ok": False}]},
+]) + "\n")
+
+# 5. aurora/evolve/coverage.jsonl (no place kept; confidential scope dropped; confidential word dropped; why/unobserved stripped)
+(ev_dir / "coverage.jsonl").write_text("\n".join(json.dumps(r) for r in [
+    {"version": 1, "time": NOW_ISO, "lenses_sha": "abc123", "bad_scopes": 0, "skipped_confidential": 1,
+     "surface": {"items": 10, "unobserved": ["secret-file"], "fenced": 2, "ignored": 1}, "extra_cov": 1,
+     "scopes": [
+         {"scope": "open-sc", "confidential": False, "counts": {"observed": 5}, "profile_error": False,
+          "cells": [{"lens": "ops", "source": "ops-log", "state": "observed", "required": True, "why": "free cell why"}],
+          "manifest": {"scope": "open-sc", "time": NOW_ISO, "quiet_ok": True, "lenses_sha": "abc123",
+                       "why": ["free manifest why"], "pass_session": "sess-secret-id",
+                       "collectors": [{"id": "ops", "required": True, "state": "observed"}]}},
+         {"scope": "qz-secret-scope", "confidential": True, "counts": {"observed": 1}, "cells": [], "manifest": {}},
+     ]},
+    {"version": 1, "time": NOW_ISO, "lenses_sha": "qz-sealed-sha", "scopes": []},
+]) + "\n")
+
+# 6. fence.log (TSV + already-cut JSONL: `out` taints sess-taint-7777; `in` with cwd="-" taints sess-indash-4444;
+#    confidential JSONL `repo` dropped; confidential word in guard dropped)
+(log / "fence.log").write_text("\n".join([
+    f"2026-12-27T09:00:00+0000\tqz-secret-scope\tBash\t-\tsess-taint-7777\tout",
+    f"2026-12-27T09:02:00+0000\tqz-secret-scope\tBash\t-\tsess-indash-4444\tin",
+    f"2026-12-27T09:05:00+0000\tqz-secret-scope\tRead\t{PROJ / 'harbor'}\tsess-open-1111\tin",
+    f"2026-12-27T09:10:00+0000\tqz-secret-scope\tqz-sealed-tool\t{PROJ / 'harbor'}\tsess-open-1111\tin",
+    f"2026-12-27T09:15:00+0000\tqz-secret-scope\tRead\t{PROJ / 'qz-sealed'}\tsess-conf-9999\tin",
+    json.dumps({"time": "2026-12-27T09:20:00+0000", "guard": "Read", "verdict": "in", "repo": "system"}),
+]) + "\n")
+
+# 7. ci-usage.json (place-less JSON object: clean kept, confidential account & why dropped)
+(log / "ci-usage.json").write_text(json.dumps({
+    "as_of": NOW_TS - 30, "host": "hosta", "why": "free top why", "unknown_ci": 1,
+    "token": {"github": "ok", "circleci": "ok"},
+    "accounts": {
+        "acct-login-alpha": {"state": "ok", "month_used": 120, "week_used": 30, "net_amount": 0, "unit": "minutes", "why": "/etc/secret"},
+        "qz-sealed-acct": {"state": "ok", "month_used": 999, "unit": "minutes"},
+    },
+}))
+
+# 8. plumb/asks/themes.json (word hashes `sig` & raw `sessions` dropped; dict `shipped` preserved; confidential theme slug dropped)
+(asks_dir / "themes.json").write_text(json.dumps({
+    "queue-stalls": {"sig": ["a1b2c3", "d4e5f6"], "level": "EN", "kind": "bug", "count": 3,
+                     "sessions": {"sess-ope": DAY_NOW}, "first": {"session": "sess-ope", "date": DAY_NOW},
+                     "last": {"session": "sess-ope", "date": DAY_NOW},
+                     "shipped": {"ref": "PR 7", "on": DAY_NOW}, "extra_th": 1},
+    "relative-file": {"count": 1, "shipped": {"ref": "modules/plumb/bin/asks", "on": DAY_NOW}},
+    "scalar-shipping": {"count": 1, "shipped": "private shipping notes"},
+    "qz-sealed-theme": {"sig": ["111111"], "level": "EN", "kind": "bug", "count": 1,
+                        "first": {"session": "s1", "date": DAY_NOW}, "last": {"session": "s1", "date": DAY_NOW}},
+}))
+
+# 9. Repo-placed new classes: ops-verdicts.jsonl (classify w/ nested labels & list held, amends, bound_of), intake, asks, overrules
+(log / "ops-verdicts.jsonl").write_text("\n".join(json.dumps(r) for r in [
+    {"ts": NOW_TS - 60, "key": "harbor#1", "repo": "harbor", "target": "harbor", "scope": "open-sc",
+     "number": 1, "kind": "bug", "rung": 1, "would": "lay", "published": True,
+     "labels": {"importance": "high", "urgency": "soon", "cost": "small", "clarity": "clear", "extra": "drop"},
+     "held": ["money"], "caps": {"week_share": "ok", "place": "free text"},
+     "why": "free verdict why", "misses": ["free miss text"], "extra_ov": 1},
+    {"ts": NOW_TS - 55, "key": "harbor#1", "repo": "harbor", "target": "harbor", "number": 1,
+     "amends": NOW_TS - 60, "pr": 42, "run_cost_usd": 1.25},
+    {"ts": NOW_TS - 52, "event": "bound", "bound_of": "harbor", "armed": True, "days": 14,
+     "live": 5, "bound": 40, "fixed": 3, "over": 0, "latent": 1, "held": 2, "unsorted": 0,
+     "filed": 4, "filed_week": 2, "forgotten": 0},
+    {"ts": NOW_TS - 50, "key": "qz-sealed#2", "repo": "qz-sealed", "scope": "qz-secret-scope", "number": 2, "kind": "bug"},
+    {"ts": NOW_TS - 48, "event": "bound", "bound_of": "qz-sealed", "live": 1, "bound": 5},
+]) + "\n")
+
+(log / "intake.jsonl").write_text("\n".join(json.dumps(r) for r in [
+    {"seen": NOW_TS - 60, "repo": "harbor", "slug": "org-open/harbor", "scope": "open-sc", "event": "opened",
+     "number": 1, "kind": "bug", "close_reason": "free close prose", "url": "https://github.com/org-open/harbor/issues/1",
+     "body_sha": "deadbeef", "extra_in": 1},
+    {"seen": NOW_TS - 50, "repo": "qz-sealed", "slug": "org-open/qz-sealed", "scope": "qz-secret-scope", "event": "opened", "number": 2},
+]) + "\n")
+
+(log / "intake-state.json").write_text(json.dumps({
+    "repos": {
+        "harbor": {"since": NOW_ISO, "reconciled": NOW_TS - 60, "skip": "some free skip reason", "open": {"1": {"title": "prose"}}},
+        "qz-sealed": {"since": NOW_ISO, "reconciled": NOW_TS - 60, "skip": None},
+    },
+    "fenced": ["qz-secret-scope"],
+}))
+
+(asks_dir / "asks.jsonl").write_text("\n".join(json.dumps(r) for r in [
+    {"id": "ask1", "date": DAY_NOW, "ts": NOW_ISO, "week": "2026-W52", "project": "harbor",
+     "session": "sess-ope", "sieve": "ask", "target": "system", "kind": "bug", "level": "EN",
+     "detect": "yes", "by": "model", "theme": "queue-stalls", "sig": ["deadbe"], "extra_a": 1},
+    {"id": "ask-taint", "date": DAY_NOW, "ts": NOW_ISO, "week": "2026-W52", "project": "harbor",
+     "session": "sess-tai", "sieve": "ask", "target": "system"},
+    {"id": "ask-unknown", "date": DAY_NOW, "ts": NOW_ISO, "week": "2026-W52", "project": "harbor",
+     "session": "zzzzzzzz", "sieve": "ask", "target": "system"},
+    {"id": "ask-taints-full", "date": DAY_NOW, "ts": NOW_ISO, "week": "2026-W52", "project": "qz-sealed",
+     "session": "asktaint", "sieve": "ask", "target": "system"},
+    {"id": "ask-conf", "date": DAY_NOW, "ts": NOW_ISO, "week": "2026-W52", "project": "qz-sealed",
+     "session": "sess-con", "sieve": "ask", "target": "system"},
+]) + "\n")
+
+(asks_dir / "overrules.jsonl").write_text("\n".join(json.dumps(r) for r in [
+    {"id": "ov1", "date": DAY_NOW, "week": "2026-W52", "channel": "memo", "kind": "overruled",
+     "project": "harbor", "session": "sess-ope", "question": "free question text", "extra_o": 1},
+    {"id": "ov-unknown", "date": DAY_NOW, "week": "2026-W52", "channel": "ask", "kind": "overruled",
+     "project": "harbor", "session": "yyyyyyyy-0000-0000-0000-000000000000"},
+    {"id": "ov-conf", "date": DAY_NOW, "week": "2026-W52", "channel": "memo", "kind": "overruled",
+     "project": "qz-sealed", "session": "sess-conf-9999"},
+]) + "\n")
+
+# --- Test 1: publish --dry-run writes nothing (even on a read-only <data>/<host> dir), prints size ---
+ro_dir = data / "hosta"
+if os.geteuid() != 0:
+    ro_dir.chmod(0o555)
+try:
+    r_dry = run_ur(env_a, "publish", "--dry-run")
+finally:
+    if os.geteuid() != 0:
+        ro_dir.chmod(0o755)
+assert r_dry.returncode == 0 and "dry-run" in r_dry.stdout and "B raw" in r_dry.stdout and "B zlib" in r_dry.stdout, (r_dry.returncode, r_dry.stdout, r_dry.stderr)
+assert not qrev(fleet_ref("hosta")), "dry-run must not push"
+assert not (data / "hosta" / ".published").exists(), "dry-run must not write .published"
+assert not (data / "hosta" / ".pushed-sessions").exists(), "dry-run must not write .pushed-sessions"
+assert not (data / ".publish-secret-hosta").exists(), "dry-run must not create .publish-secret"
+
+# --- Test 2: real publish (via tick!) + inspect EVERY published file on refs/regatta/records/hosta ---
+r_t1 = run_ur(env_a, "tick")
+assert r_t1.returncode == 0 and "publish hosta: pushed (root," in r_t1.stdout, (r_t1.returncode, r_t1.stdout, r_t1.stderr)
+c1 = qrev(fleet_ref("hosta"))
+assert c1 and qparents(c1) == [], f"first tick push must be root commit: {c1} parents={qparents(c1)}"
+
+# Verify host secret stayed outside <data>/<host>/, mode 0600, and was NOT published on ref
+sec_p = data / ".publish-secret-hosta"
+assert sec_p.is_file() and (stat.S_IMODE(sec_p.stat().st_mode) == 0o600), sec_p.stat().st_mode
+assert not list((data / "hosta").glob(".publish-secret*")), "secret must live outside <data>/<host>/"
+assert qshow(fleet_ref("hosta"), ".publish-secret-hosta") is None
+
+# Check day CSV: no title, no account, repo key project, HMAC session, tainted & confidential rows dropped, 16d file dropped
+csv_raw = qshow(fleet_ref("hosta"), f"calls/{DAY_NOW}.csv")
+assert csv_raw is not None
+assert qshow(fleet_ref("hosta"), f"calls/{DAY_OLD_16}.csv") is None, "16d old CSV must be outside 14d window"
+csv_rows = list(csv.DictReader(csv_raw.splitlines()))
+assert len(csv_rows) == 3, f"expected 3 open untainted rows (2 from sess1, 1 from sess2), got {csv_rows}"
+assert "title" not in csv_rows[0] and "account" not in csv_rows[0], csv_rows[0].keys()
+assert "Private session title" not in csv_raw and "acct-work" not in csv_raw and "sess-open-1111" not in csv_raw
+assert "sess-taint-7777" not in csv_raw and "sess-indash-4444" not in csv_raw and "asktaint" not in csv_raw and "qz-sealed" not in csv_raw
+assert all(r["project"] == "harbor" for r in csv_rows), csv_rows
+assert csv_rows[0]["session"].startswith("s:") and csv_rows[0]["session"] == csv_rows[1]["session"], csv_rows
+assert csv_rows[0]["session"] != csv_rows[2]["session"], "distinct sessions must hash apart"
+
+# Check review-gate.jsonl: 8d window dropped 10d row, confidential row dropped, judge path & skipped prose stripped
+rg_rows = [json.loads(l) for l in qshow(fleet_ref("hosta"), "review-gate.jsonl").splitlines()]
+assert len(rg_rows) == 1 and rg_rows[0]["branch"] == "claude/hosta/feat-a", rg_rows
+assert "why" not in rg_rows[0] and "unknown_extra_key" not in rg_rows[0] and "repo" not in rg_rows[0]
+assert "judge" not in rg_rows[0] and rg_rows[0].get("judge_path") is True, rg_rows[0]
+assert rg_rows[0].get("skipped") is True and "owner free text" not in json.dumps(rg_rows[0]), rg_rows[0]
+assert rg_rows[0]["project"] == "harbor"
+assert set(rg_rows[0]["items"][0]) <= {"id", "severity", "sources", "wrong", "sent", "claim_hash"}, rg_rows[0]["items"][0]
+assert "file" not in rg_rows[0]["items"][0] and "claim" not in rg_rows[0]["items"][0]
+assert "a" not in rg_rows[0]["pairs"][0] and "jev_error" not in rg_rows[0]["pairs"][0]
+
+# Check build-review.jsonl: 8d window dropped 10d row, asks-tainted dropped, judge path stripped, continued_by UUID hashed & rule kept
+br_rows = [json.loads(l) for l in qshow(fleet_ref("hosta"), "build-review.jsonl").splitlines()]
+assert [r["branch"] for r in br_rows] == ["claude/hosta/feat-a", "claude/hosta/feat-b",
+                                        "claude/hosta/fresh-event", "claude/hosta/fresh-round"], br_rows
+for bad in ("session", "worktree", "repo", "why", "extra_unknown"):
+    assert bad not in br_rows[0], (bad, br_rows[0])
+assert br_rows[0]["continued_by"].startswith("s:") and "11111111" not in br_rows[0]["continued_by"], br_rows[0]
+assert br_rows[1]["continued_by"] == "rule", br_rows[1]
+rnd = br_rows[0]["rounds"][0]
+for bad in ("findings", "note", "why", "mystery", "judge"):
+    assert bad not in rnd, (bad, rnd)
+assert rnd.get("judge_path") is True and rnd["classes"] == {"A": 1}
+
+# Check limit-changes.jsonl: login word dropped, wildcard kept, login-grant old/new dropped, verb kept
+lc_rows = [json.loads(l) for l in qshow(fleet_ref("hosta"), "limit-changes.jsonl").splitlines()]
+assert len(lc_rows) == 3 and all(r.get("verb") == "set" for r in lc_rows), lc_rows
+assert "word" not in lc_rows[0] and lc_rows[1].get("word") == "*", lc_rows
+assert "old" not in lc_rows[2] and "new" not in lc_rows[2], lc_rows[2]
+assert "acct-login-alpha" not in json.dumps(lc_rows) and "acct-login-beta" not in json.dumps(lc_rows)
+
+# Check EVERY place-less class: clean row with no place kept, confidential word row dropped, free text & unknown keys dropped
+ops_rows = [json.loads(l) for l in qshow(fleet_ref("hosta"), "ops.jsonl").splitlines()]
+assert len(ops_rows) == 1 and "why" not in ops_rows[0] and "unknown_k" not in ops_rows[0], ops_rows
+assert "acct-priv-login" not in json.dumps(ops_rows[0]) and ops_rows[0]["weeks"] == [{"weekly": 42, "five_hour": 10}]
+assert ops_rows[0]["budget"] == [{"state": "ok", "used": 100}], ops_rows[0]
+assert "acct-login-alpha" not in json.dumps(ops_rows[0]), ops_rows[0]
+
+gate_rows = [json.loads(l) for l in qshow(fleet_ref("hosta"), "gate.jsonl").splitlines()]
+assert len(gate_rows) == 1 and gate_rows[0]["site"] == "keel.check", gate_rows
+assert "caller" not in gate_rows[0], gate_rows[0]
+for bad in ("error", "approved", "table", "extra_k"):
+    assert bad not in gate_rows[0], (bad, gate_rows[0])
+
+runs_rows = [json.loads(l) for l in qshow(fleet_ref("hosta"), "plumb/asks/runs.jsonl").splitlines()]
+assert len(runs_rows) == 1 and runs_rows[0]["prompts"] == 12, runs_rows
+for bad in ("gate_error", "match_note", "unknown_x"):
+    assert bad not in runs_rows[0], (bad, runs_rows[0])
+
+probe_rows = [json.loads(l) for l in qshow(fleet_ref("hosta"), "aurora/evolve/probes.jsonl").splitlines()]
+assert len(probe_rows) == 1 and "not_probed" not in probe_rows[0] and "unknown_p" not in probe_rows[0], probe_rows
+assert probe_rows[0]["journey"] == [{"stage": "render", "ok": True}]
+assert probe_rows[0]["docs"] == [{"stages": [{"stage": "parse", "ok": True}]}], probe_rows[0]["docs"]
+
+cov_rows = [json.loads(l) for l in qshow(fleet_ref("hosta"), "aurora/evolve/coverage.jsonl").splitlines()]
+assert len(cov_rows) == 1 and "extra_cov" not in cov_rows[0], cov_rows
+assert [s["scope"] for s in cov_rows[0]["scopes"]] == ["open-sc"]
+assert "unobserved" not in cov_rows[0]["surface"]
+assert "why" not in cov_rows[0]["scopes"][0]["cells"][0]
+assert "why" not in cov_rows[0]["scopes"][0]["manifest"] and "pass_session" not in cov_rows[0]["scopes"][0]["manifest"]
+
+fence_rows = [json.loads(l) for l in qshow(fleet_ref("hosta"), "fence.log").splitlines()]
+assert len(fence_rows) == 3, f"expected 3 clean fence rows (out `-`, in `-`, in `harbor`; JSONL `system` dropped), got {fence_rows}"
+assert {(r["guard"], r["verdict"], r["repo"]) for r in fence_rows} == {("Bash", "out", ""), ("Bash", "in", ""), ("Read", "in", "harbor")}
+assert all(set(r) == {"time", "guard", "verdict", "repo"} for r in fence_rows)
+
+ci_obj = json.loads(qshow(fleet_ref("hosta"), "ci-usage.json"))
+assert "why" not in ci_obj and "unknown_ci" not in ci_obj and ci_obj["accounts"] == [
+    {"state": "ok", "month_used": 120, "week_used": 30, "net_amount": 0, "unit": "minutes"}], ci_obj
+assert "acct-login-alpha" not in json.dumps(ci_obj), ci_obj
+
+th_obj = json.loads(qshow(fleet_ref("hosta"), "plumb/asks/themes.json"))
+assert list(th_obj) == ["queue-stalls", "relative-file", "scalar-shipping"], th_obj
+assert "sig" not in th_obj["queue-stalls"] and "sessions" not in th_obj["queue-stalls"] and "extra_th" not in th_obj["queue-stalls"]
+assert th_obj["queue-stalls"]["first"] == {"date": DAY_NOW}
+assert th_obj["queue-stalls"]["shipped"] == {"on": DAY_NOW, "ref": "PR 7"}, th_obj["queue-stalls"]
+assert th_obj["relative-file"]["shipped"] == {"on": DAY_NOW}, th_obj["relative-file"]
+assert "shipped" not in th_obj["scalar-shipping"], th_obj["scalar-shipping"]
+
+# Check repo-placed new classes (classify w/ nested labels & list held, amends, bound_of)
+ov_rows = [json.loads(l) for l in qshow(fleet_ref("hosta"), "ops-verdicts.jsonl").splitlines()]
+assert len(ov_rows) == 3, ov_rows
+assert ov_rows[0]["repo"] == "harbor" and "why" not in ov_rows[0] and "misses" not in ov_rows[0]
+assert ov_rows[0]["labels"] == {"importance": "high", "urgency": "soon", "cost": "small", "clarity": "clear"}, ov_rows[0]
+assert ov_rows[0]["held"] == ["money"] and ov_rows[0]["published"] is True, ov_rows[0]
+assert ov_rows[0]["caps"] == {"week_share": "ok", "place": "refused"}
+assert ov_rows[1]["amends"] == NOW_TS - 60 and ov_rows[1]["pr"] == 42, ov_rows[1]
+assert ov_rows[2]["event"] == "bound" and ov_rows[2]["bound_of"] == "harbor" and ov_rows[2]["held"] == 2 and ov_rows[2]["live"] == 5, ov_rows[2]
+
+in_rows = [json.loads(l) for l in qshow(fleet_ref("hosta"), "intake.jsonl").splitlines()]
+assert len(in_rows) == 1 and in_rows[0]["repo"] == "harbor" and "close_reason" not in in_rows[0] and "url" not in in_rows[0]
+
+ist_obj = json.loads(qshow(fleet_ref("hosta"), "intake-state.json"))
+assert list(ist_obj["repos"]) == ["harbor"] and ist_obj["repos"]["harbor"]["skip"] is True and "fenced" not in ist_obj
+
+ask_rows = [json.loads(l) for l in qshow(fleet_ref("hosta"), "plumb/asks/asks.jsonl").splitlines()]
+assert len(ask_rows) == 1 and ask_rows[0]["id"] == "ask1" and "sig" not in ask_rows[0] and "extra_a" not in ask_rows[0], ask_rows
+assert ask_rows[0]["session"].startswith("s:") and ask_rows[0]["session"] != "sess-ope"
+
+ovr_rows = [json.loads(l) for l in qshow(fleet_ref("hosta"), "plumb/asks/overrules.jsonl").splitlines()]
+assert len(ovr_rows) == 1 and ovr_rows[0]["id"] == "ov1" and "question" not in ovr_rows[0]
+assert ovr_rows[0]["session"].startswith("s:") and ovr_rows[0]["session"] == ask_rows[0]["session"]
+
+# Global invariant: NO confidential word anywhere on the ref!
+for rel in (f"calls/{DAY_NOW}.csv", "review-gate.jsonl", "build-review.jsonl", "ops.jsonl", "gate.jsonl",
+            "fence.log", "ci-usage.json", "ops-verdicts.jsonl", "intake.jsonl", "intake-state.json",
+            "aurora/evolve/probes.jsonl", "aurora/evolve/coverage.jsonl",
+            "plumb/asks/asks.jsonl", "plumb/asks/themes.json", "plumb/asks/runs.jsonl", "plumb/asks/overrules.jsonl"):
+    txt = qshow(fleet_ref("hosta"), rel) or ""
+    assert "qz-sealed" not in txt and "qz-secret-scope" not in txt, f"confidential leak in {rel}: {txt[:200]}"
+
+# --- Test 3: Two ticks inside 6 hours -> second tick skips publish; 7h later same UTC day -> child commit; next day -> new root ---
+env_a_2h = dict(env_a, USAGE_NOW="2026-12-27T12:00:00+00:00")
+with (log / "ops.jsonl").open("a") as fh:
+    fh.write(json.dumps({"as_of": NOW_TS + 7200, "host": "hosta", "registry": "ok"}) + "\n")
+r_t2 = run_ur(env_a_2h, "tick")
+assert r_t2.returncode == 0 and "publish hosta:" not in r_t2.stdout, r_t2.stdout
+assert qrev(fleet_ref("hosta")) == c1, "tick inside 6h must not push"
+
+env_a_7h = dict(env_a, USAGE_NOW="2026-12-27T17:00:00+00:00")
+r_t3 = run_ur(env_a_7h, "tick")
+assert r_t3.returncode == 0 and "publish hosta: pushed (child," in r_t3.stdout, (r_t3.returncode, r_t3.stdout, r_t3.stderr)
+c2 = qrev(fleet_ref("hosta"))
+assert c2 != c1 and qparents(c2) == [c1], f"same-day later push must sit on day's root: {c2} parents={qparents(c2)}"
+
+env_a_next = dict(env_a, USAGE_NOW="2026-12-28T02:00:00+00:00")
+r_t4 = run_ur(env_a_next, "tick")
+assert r_t4.returncode == 0 and "publish hosta: pushed (root," in r_t4.stdout, (r_t4.returncode, r_t4.stdout, r_t4.stderr)
+c3 = qrev(fleet_ref("hosta"))
+assert c3 != c2 and qparents(c3) == [], f"next UTC day first push must be a new root: {c3} parents={qparents(c3)}"
+
+# --- Test 4: Node export (`export` + `publish --export`) with taint, bare_glob, bound_of, JSONL fence.log, and retained CSV taint ---
+hroot_n, cfg_n, log_n, data_n, wk_n, env_n = make_host_env("nodeb", NOW_ISO)
+write_csv(data_n / "nodeb" / "calls" / f"{DAY_NOW}.csv", [
+    {"day": DAY_NOW, "host": "nodeb", "source": "cc", "session": "node-open-1", "title": "Node open title",
+     "project": "harbor", "model": "claude-opus-5", "calls": "1", "cost": "0.5000", "account": "acct-node"},
+    {"day": DAY_NOW, "host": "nodeb", "source": "cc", "session": "node-taint-2", "title": "Should be tainted by fence.log out",
+     "project": "harbor", "model": "claude-opus-5", "calls": "1", "cost": "0.5000", "account": "acct-node"},
+    {"day": DAY_NOW, "host": "nodeb", "source": "cc", "session": "node-indash-3", "title": "Should be tainted by fence.log in dash",
+     "project": "harbor", "model": "claude-opus-5", "calls": "1", "cost": "0.5000", "account": "acct-node"},
+    {"day": DAY_NOW, "host": "nodeb", "source": "cc", "session": "askexp01-1111-2222-3333-444444444444", "title": "Tainted by 8-char asks",
+     "project": "harbor", "model": "claude-opus-5", "calls": "1", "cost": "0.5000", "account": "acct-node"},
+])
+(log_n / "ops.jsonl").write_text(json.dumps({"as_of": NOW_TS - 30, "host": "nodeb", "registry": "ok", "why": {"x": "drop"}}) + "\n")
+(log_n / "fence.log").write_text("\n".join([
+    f"2026-12-27T09:00:00+0000\tqz-secret-scope\tBash\t-\tnode-taint-2\tout",
+    f"2026-12-27T09:01:00+0000\tqz-secret-scope\tBash\t-\tnode-indash-3\tin",
+    json.dumps({"time": "2026-12-27T09:02:00+0000", "guard": "Read", "verdict": "in", "repo": "system"}),
+]) + "\n")
+(log_n / "gate.jsonl").write_text("\n".join(json.dumps(r) for r in [
+    {"ts": NOW_ISO, "host": "nodeb", "site": "keel.check", "source": "sec-bare", "status": "ok"},
+    {"ts": NOW_ISO, "host": "nodeb", "site": "keel.check", "source": "harbor", "status": "ok", "caller": "bench/redaction/run.py"},
+]) + "\n")
+(log_n / "ops-verdicts.jsonl").write_text("\n".join(json.dumps(r) for r in [
+    {"ts": NOW_TS - 40, "event": "bound", "bound_of": "harbor", "live": 3, "bound": 20, "held": 1},
+    {"ts": NOW_TS - 35, "repo": "sec-bare", "kind": "bug"},
+]) + "\n")
+(log_n / "intake-state.json").write_text(json.dumps({
+    "repos": {"harbor": {"since": NOW_ISO}, "sec-bare": {"since": NOW_ISO}},
+}))
+asks_n = log_n / "plumb" / "asks"
+asks_n.mkdir(parents=True, exist_ok=True)
+(asks_n / "asks.jsonl").write_text("\n".join(json.dumps(r) for r in [
+    {"id": "na1", "date": DAY_NOW, "ts": NOW_ISO, "project": "harbor", "session": "node-ope", "target": "system"},
+    {"id": "na-conf", "date": DAY_NOW, "ts": NOW_ISO, "project": "qz-sealed", "session": "askexp01", "target": "system"},
+    {"id": "na-no-csv", "date": DAY_NOW, "ts": NOW_ISO, "project": "qz-sealed", "session": "12345678", "target": "system"},
+]) + "\n")
+
+# No calls CSV names this UUID: asks alone must fence runs, launching sessions and dispatch blocks.
+node_ask_sid = "12345678-1111-2222-3333-444444444444"
+run_dir = wk_n / "run-seed-runs"
+run_dir.mkdir()
+for fname, sid, manager in (("held", node_ask_sid, "node-open-1"),
+                            ("metadata", "node-open-1", node_ask_sid),
+                            ("control", "node-taint-open", "node-taint-open")):
+    (run_dir / (fname + ".json")).write_text(json.dumps({
+        "session": sid, "repo": str(PROJ / "harbor"), "manager": manager,
+        "why": {"kind": "task", "by": "skipper", "session": manager},
+    }))
+(data_n / "build-review.jsonl").write_text(json.dumps({
+    "session": node_ask_sid, "repo": "harbor", "at": NOW_ISO,
+}) + "\n")
+for topic, sid in (("held", node_ask_sid), ("control", "99999999-1111-2222-3333-444444444444")):
+    (wk_n / f"{DAY_NOW}-dispatch-{topic}.log").write_text(
+        f"== Sun Dec 27 10:00:00 UTC 2026 dispatch claude/n/{topic} (claude-opus-5 high) in {PROJ / 'harbor'}\n"
+        f"== started: claude/n/{topic}, session {sid}\n")
+
+r_exp = run_ur(env_n, "export")
+assert r_exp.returncode == 0, (r_exp.returncode, r_exp.stdout, r_exp.stderr)
+exp_csv = list(csv.DictReader((data_n / "export" / "nodeb" / "calls" / f"{DAY_NOW}.csv").read_text().splitlines()))
+assert [r["session"] for r in exp_csv] == ["node-open-1"], f"taint must drop fence out/in-dash/8-char-asks from export CSV: {exp_csv}"
+assert (data_n / "export" / "nodeb" / "ops.jsonl").is_file() and (data_n / "export" / "nodeb" / "fence.log").is_file()
+exp_fence = [json.loads(l) for l in (data_n / "export" / "nodeb" / "fence.log").read_text().splitlines()]
+assert len(exp_fence) == 2 and all(r["repo"] != "system" for r in exp_fence), exp_fence
+exp_gate = [json.loads(l) for l in (data_n / "export" / "nodeb" / "gate.jsonl").read_text().splitlines()]
+assert [r["source"] for r in exp_gate] == ["harbor"], f"bare_glob must drop sec-bare on export: {exp_gate}"
+assert "caller" not in exp_gate[0], exp_gate
+exp_ov = [json.loads(l) for l in (data_n / "export" / "nodeb" / "ops-verdicts.jsonl").read_text().splitlines()]
+assert len(exp_ov) == 1 and exp_ov[0].get("bound_of") == "harbor", exp_ov
+exp_ist = json.loads((data_n / "export" / "nodeb" / "intake-state.json").read_text())
+assert list(exp_ist["repos"]) == ["harbor"], exp_ist
+exp_asks = [json.loads(l) for l in (data_n / "export" / "nodeb" / "plumb/asks/asks.jsonl").read_text().splitlines()]
+assert [r["id"] for r in exp_asks] == ["na1"], f"target=system on open asks.jsonl must not false-fencing: {exp_asks}"
+export_n = data_n / "export" / "nodeb"
+assert not (export_n / "runs/held.json").exists(), "asks prefix must fence a run without a CSV row"
+assert not (export_n / "build-review.jsonl").exists(), "asks prefix must fence a loop without a CSV row"
+meta = json.loads((export_n / "runs/metadata.json").read_text())
+assert meta["manager"] == "skipper" and "session" not in meta["why"], meta
+control = json.loads((export_n / "runs/control.json").read_text())
+assert control["manager"] == control["why"]["session"] == "node-taint-open", control
+assert not (export_n / f"dispatch/{DAY_NOW}-dispatch-held.log").exists()
+assert "99999999-1111-2222-3333-444444444444" in (export_n / f"dispatch/{DAY_NOW}-dispatch-control.log").read_text()
+assert all(node_ask_sid not in p.read_text() for p in export_n.rglob("*") if p.is_file())
+
+# The retained export must keep fencing after asks and the session's own day CSV are gone.
+(asks_n / "asks.jsonl").write_text(json.dumps({
+    "id": "na1", "date": DAY_NOW, "ts": NOW_ISO, "project": "harbor", "session": "node-ope", "target": "system",
+}) + "\n")
+write_csv(data_n / "nodeb" / "calls" / f"{DAY_NOW}.csv", [exp_csv[0]])
+r_again = run_ur(env_n, "export")
+assert r_again.returncode == 0, (r_again.stdout, r_again.stderr)
+assert all(node_ask_sid not in p.read_text() for p in export_n.rglob("*") if p.is_file())
+
+# Real producer prefixes must join full CSV ids on both publication roads. No `export` precedes these calls.
+for host, road in (("prefix-push", ()), ("prefix-export", ("--export",))):
+    _, _, prefix_log, prefix_data, _, prefix_env = make_host_env(host, NOW_ISO)
+    ids = [digit * 8 + "-1111-2222-3333-444444444444" for digit in ("1", "2", "3", "4")]
+    prefix_asks = prefix_log / "plumb/asks"
+    prefix_asks.mkdir(parents=True)
+    Path(prefix_env["USAGE_LIMIT_LOG"]).write_text("\n".join(json.dumps({
+        "at": at, "host": host, "key": "lighthouse/week-soft-max", "verb": "set", "word": "acct-login-alpha",
+        "old": "80", "new": value, "why": "private dial reason", **extra,
+    }) for at, value, extra in ((NOW_ISO, "90", {}), (DAY_OLD_16 + "T10:00:00+00:00", "70", {}),
+                                (NOW_ISO, "99", {"project": "qz-sealed"}))) + "\n")
+    write_csv(prefix_data / host / "calls" / f"{DAY_NOW}.csv", [
+        dict(exp_csv[0], host=host, session=sid, project="qz-sealed" if i == 1 else "harbor")
+        for i, sid in enumerate(ids)
+    ])
+    overrules = [{"id": ident, "date": DAY_NOW, "project": proj, "session": sid[:8], "kind": "overruled"}
+                 for ident, proj, sid in (("open", "harbor", ids[0]), ("csv-held", "harbor", ids[1]),
+                                          ("row-held", "qz-sealed", ids[2]))]
+    overrule_file = prefix_asks / "overrules.jsonl"
+    overrule_file.write_text("\n".join(json.dumps(r) for r in overrules) + "\n")
+    ask_file = prefix_asks / "asks.jsonl"
+    ask_file.write_text(json.dumps({"date": DAY_NOW, "project": "qz-sealed", "session": ids[3][:8]}) + "\n")
+    (prefix_data / "build-review.jsonl").write_text("\n".join(json.dumps({
+        "session": sid, "repo": "harbor", "at": NOW_ISO,
+    }) for sid in ids[2:]) + "\n")
+    if road:
+        dry = run_ur(prefix_env, "publish", *road, "--dry-run")
+        assert dry.returncode == 0, (dry.stdout, dry.stderr)
+        assert not (prefix_data / "export").exists(), "export dry-run must not create lock or taint files"
+        assert not (prefix_data / host / ".published").exists()
+    ref = fleet_ref(host)
+    for retained in (False, True):
+        if retained:
+            ask_file.unlink()
+            overrule_file.write_text("\n".join(json.dumps(r) for r in overrules[:2]) + "\n")
+        pub = run_ur(prefix_env, "publish", *road)
+        assert pub.returncode == 0, (host, retained, pub.stdout, pub.stderr)
+        published = list(csv.DictReader(qshow(ref, f"calls/{DAY_NOW}.csv").splitlines()))
+        expected = hash_session(load_or_create_secret(prefix_data / (".publish-secret-" + host)), ids[0])
+        assert [r["session"] for r in published] == [expected], (host, retained, published)
+        published_ov = [json.loads(l) for l in qshow(ref, "plumb/asks/overrules.jsonl").splitlines()]
+        assert [r["id"] for r in published_ov] == ["open"], (host, retained, published_ov)
+        assert qshow(ref, "build-review.jsonl") is None, (host, retained)
+        dials = [json.loads(l) for l in qshow(ref, "limit-changes.jsonl").splitlines()]
+        assert len(dials) == 1 and dials[0]["new"] == "90" and dials[0]["verb"] == "set", (host, retained, dials)
+        assert "word" not in dials[0] and "why" not in dials[0], dials
+        if road:
+            held = json.loads((prefix_data / "export" / ("." + host + ".hot")).read_text())
+            assert all(s[:8] in held for s in ids[2:]), held
+
+# A malformed persisted key refuses the actual publication without replacing its ref or bytes.
+key_path.write_text("")
+schema_ref = fleet_ref("schema-open")
+schema_tip = qrev(schema_ref)
+bad_key_pub = run_ur(dict(schema_env, CLAUDE_REPOS_JSON=str(schema_reg), USAGE_PUBLISH_SECRET=str(key_path)), "publish")
+assert bad_key_pub.returncode != 0 and "REFUSED" in bad_key_pub.stdout, (bad_key_pub.stdout, bad_key_pub.stderr)
+assert qrev(schema_ref) == schema_tip and key_path.read_bytes() == b""
+
+# Upgrade pre-prefix state with an open CSV row whose full-session digest was retained as tainted.
+for family in ("hot", "csv_hot"):
+    host = "upgrade-" + family.replace("_", "-")
+    _, _, up_log, up_data, _, up_env = make_host_env(host, NOW_ISO)
+    up_src = up_data / host
+    sid = "87654321-1111-2222-3333-444444444444"
+    sid_key = "h:" + hashlib.sha256(sid.encode()).hexdigest()[:24]
+    pfx_key = "h:" + hashlib.sha256(sid[:8].encode()).hexdigest()[:24]
+    state = up_src / ".pushed-sessions"
+    state.write_text(json.dumps({"hot": [], "csv_hot": [], family: [sid_key]}))
+    day_file = up_src / "calls" / f"{DAY_NOW}.csv"
+    write_csv(day_file, [dict(exp_csv[0], host=host, session=s) for s in (sid, "upgrade-open")])
+    up_asks = up_log / "plumb/asks/asks.jsonl"
+    up_asks.parent.mkdir(parents=True)
+    up_asks.write_text("\n".join(json.dumps({
+        "id": ident, "date": DAY_NOW, "project": "harbor", "session": s,
+    }) for ident, s in (("held", sid[:8]), ("open", "upgrade-"))) + "\n")
+    for aged in (False, True):
+        if aged:
+            day_file.unlink()
+        upgraded = run_ur(up_env, "publish")
+        assert upgraded.returncode == 0, (family, aged, upgraded.stdout, upgraded.stderr)
+        saved = json.loads(state.read_text())
+        assert pfx_key in saved[family + "_pfx"] and pfx_key not in saved["known_pfx"], saved
+        kept = [json.loads(l) for l in qshow(fleet_ref(host), "plumb/asks/asks.jsonl").splitlines()]
+        assert [r["id"] for r in kept] == ["open"], (family, aged, kept)
+
+# --- Test 4b: Retained .pushed-sessions taint fences asks.jsonl even after day CSVs age out ---
+for f in (data / "hosta" / "calls").glob("*.csv"):
+    f.unlink()
+r_ret = run_ur(env_a_next, "publish")
+assert r_ret.returncode == 0, (r_ret.returncode, r_ret.stdout, r_ret.stderr)
+ret_asks = [json.loads(l) for l in qshow(fleet_ref("hosta"), "plumb/asks/asks.jsonl").splitlines()]
+assert [r["id"] for r in ret_asks] == ["ask1"], f"retained taint must still fence ask-taint and keep ask1: {ret_asks}"
+
+# --- Test 4c: wharf-runs/queue-repo = off skips tick publish cleanly ---
+(cfg_n / "wharf-runs" / "queue-repo").write_text("off\n")
+r_off = run_ur(env_n, "tick")
+assert r_off.returncode == 0 and "publish nodeb:" not in r_off.stdout, (r_off.returncode, r_off.stdout, r_off.stderr)
+(cfg_n / "wharf-runs" / "queue-repo").write_text(str(QUEUE_REPO) + "\n")
+
+# --- Test 4d: usage-report pull never copies a peer's .publish-secret ---
+if shutil.which("rsync"):
+    peer_src = WORK / "peer-pull-src" / "peerhost"
+    (peer_src / "calls").mkdir(parents=True, exist_ok=True)
+    write_csv(peer_src / "calls" / f"{DAY_NOW}.csv", [
+        {"day": DAY_NOW, "host": "peerhost", "source": "cc", "session": "peer-open-1", "title": "Peer open",
+         "project": "harbor", "model": "claude-opus-5", "calls": "1", "cost": "0.1000"},
+    ])
+    (peer_src / ".publish-secret-peerhost").write_text("deadbeef" * 8 + "\n")
+    pull_cfg = WORK / "pull-secret-cfg.json"
+    pull_cfg.write_text(json.dumps({"hosts": {"nodeb": {"pull": [str(peer_src) + "/"]}}}))
+    r_pull = run_ur(dict(env_n, USAGE_CONFIG=str(pull_cfg)), "pull")
+    assert r_pull.returncode == 0, (r_pull.returncode, r_pull.stdout, r_pull.stderr)
+    assert (data_n / "peerhost" / "calls" / f"{DAY_NOW}.csv").is_file()
+    assert not (data_n / "peerhost" / ".publish-secret-peerhost").exists(), "pull must exclude .publish-secret"
+
+# --- Test 5: Two hosts publishing at once (hosta + nodeb via --export) ---
+with ThreadPoolExecutor(max_workers=2) as pool:
+    f1 = pool.submit(run_ur, env_a_next, "publish")
+    f2 = pool.submit(run_ur, env_n, "publish", "--export")
+    r1, r2 = f1.result(), f2.result()
+assert r1.returncode == 0 and r2.returncode == 0, ((r1.returncode, r1.stdout, r1.stderr), (r2.returncode, r2.stdout, r2.stderr))
+n_csv = list(csv.DictReader(qshow(fleet_ref("nodeb"), f"calls/{DAY_NOW}.csv").splitlines()))
+assert len(n_csv) == 1 and "title" not in n_csv[0] and "account" not in n_csv[0] and n_csv[0]["session"].startswith("s:")
+assert qshow(fleet_ref("nodeb"), "ops.jsonl") is not None
+assert qshow(fleet_ref("hosta"), "ops.jsonl") is not None
+
+# --- Test 6: Torn registry fails closed (nothing pushed) ---
+bad_reg = WORK / "torn-repos.json"
+bad_reg.write_text("{not valid json")
+r_torn = run_ur(dict(env_n, CLAUDE_REPOS_JSON=str(bad_reg)), "publish", "--export")
+assert r_torn.returncode != 0 and "REFUSED" in r_torn.stdout, (r_torn.returncode, r_torn.stdout)
+
+# Fleet copies never borrow SSH's exception for confidential words inside the publishing host's name.
+private_host = "qz-secret-scope-node"
+_, _, private_log, private_data, _, private_env = make_host_env(private_host, NOW_ISO)
+write_csv(private_data / private_host / "calls" / f"{DAY_NOW}.csv", [
+    dict(exp_csv[0], host=private_host, session="nested-open", project="harbor/private-design/rollout"),
+    dict(exp_csv[0], host=private_host, session="host-in-model", model=private_host),
+    dict(exp_csv[0], host=private_host, session="unregistered", project="unlisted/private-design"),
+])
+(private_log / "ops.jsonl").write_text("\n".join(json.dumps({
+    "as_of": NOW_TS, "host": private_host, "registry": state,
+}) for state in ("ok", private_host)) + "\n")
+(private_log / "ci-usage.json").write_text(json.dumps({"as_of": NOW_ISO, "host": private_host, "accounts": {}}))
+(private_log / "gate.jsonl").write_text("\n".join(json.dumps({
+    "ts": NOW_ISO, "host": private_host, "source": "harbor", "site": "keel.check", "status": status,
+}) for status in ("ok", private_host)) + "\n")
+(private_log / "intake.jsonl").write_text("\n".join(json.dumps({
+    "seen": NOW_TS, "repo": "harbor", "kind": "bug" if label == "BUG" else "other", "label": label, "number": i,
+}) for i, label in enumerate(("docs/customer-notes.md", "BUG", "bespoke-note"), 1)) + "\n")
+state_reg = json.loads(REPOS_JSON.read_text())
+for key in ("harbor/tools", "harbor/state", "harbor/inactive"):
+    state_reg["repos"][key] = {"github": "org-open/" + key.rsplit("/", 1)[-1]}
+state_reg_path = WORK / "intake-state-registry.json"
+state_reg_path.write_text(json.dumps(state_reg))
+private_env["CLAUDE_REPOS_JSON"] = str(state_reg_path)
+state_src = private_log / "intake-state.json"
+state_src.write_text(json.dumps({"repos": {
+    "harbor": {"since": "2026-01-01T00:00:00Z", "reconciled": 1767225600},
+    "harbor/tools": {"since": NOW_ISO, "reconciled": 1767225600},
+    "harbor/state": {"since": "2026-01-01T00:00:00Z", "reconciled": NOW_TS},
+    "harbor/inactive": {"since": "not-a-date", "reconciled": 1767225600},
+}}))
+state_original = state_src.read_bytes()
+ssh_export = run_ur(private_env, "export")
+assert ssh_export.returncode == 0, (ssh_export.stdout, ssh_export.stderr)
+ssh_rows = list(csv.DictReader((private_data / "export" / private_host / "calls" / f"{DAY_NOW}.csv").read_text().splitlines()))
+assert any(r["host"] == private_host for r in ssh_rows), ssh_rows
+neutral_ref = fleet_ref(private_host)
+neutral_host = neutral_ref.rsplit("/", 1)[-1]
+for road in ((), ("--export",)):
+    pub = run_ur(dict(private_env, DISPATCH_HOST="other-host"), "publish", *road)
+    assert pub.returncode == 0, (road, pub.stdout, pub.stderr)
+    fleet_csv = list(csv.DictReader(qshow(neutral_ref, f"calls/{DAY_NOW}.csv").splitlines()))
+    assert len(fleet_csv) == 1 and fleet_csv[0]["host"] == neutral_host and fleet_csv[0]["project"] == "harbor", fleet_csv
+    fleet_ops = [json.loads(l) for l in qshow(neutral_ref, "ops.jsonl").splitlines()]
+    assert len(fleet_ops) == 1 and fleet_ops[0]["host"] == neutral_host, fleet_ops
+    assert json.loads(qshow(neutral_ref, "ci-usage.json"))["host"] == neutral_host
+    fleet_gate = [json.loads(l) for l in qshow(neutral_ref, "gate.jsonl").splitlines()]
+    assert len(fleet_gate) == 1 and fleet_gate[0]["host"] == neutral_host and fleet_gate[0]["status"] == "ok", (road, fleet_gate)
+    fleet_intake = [json.loads(l) for l in qshow(neutral_ref, "intake.jsonl").splitlines()]
+    assert [r["number"] for r in fleet_intake] == [1, 2, 3], (road, fleet_intake)
+    assert "label" not in fleet_intake[0] and fleet_intake[1]["label"] == "bug" and "label" not in fleet_intake[2], (road, fleet_intake)
+    fleet_state = json.loads(qshow(neutral_ref, "intake-state.json"))["repos"]
+    assert set(fleet_state) == {"harbor/tools", "harbor/state"}, (road, fleet_state)
+    assert state_src.read_bytes() == state_original, "publication must not expire the source state"
+refs = subprocess.check_output(["git", "--git-dir=" + str(QUEUE_REPO), "for-each-ref", "--format=%(refname)", "refs/regatta/records"], text=True)
+assert private_host not in refs and neutral_ref in refs, refs
+commit_msg = subprocess.check_output(["git", "--git-dir=" + str(QUEUE_REPO), "show", "-s", "--format=%B", neutral_ref], text=True)
+assert private_host not in commit_msg and neutral_host in commit_msg, commit_msg
+for rel in (f"calls/{DAY_NOW}.csv", "ops.jsonl", "ci-usage.json"):
+    assert private_host not in qshow(neutral_ref, rel), rel
+
+# The longest registered key wins over a parent repository; unresolved projects leave no CSV row.
+nested_reg = json.loads(REPOS_JSON.read_text())
+nested_reg["repos"]["harbor/tools"] = {"github": "org-open/tools"}
+nested_path = WORK / "nested-registry.json"
+nested_path.write_text(json.dumps(nested_reg))
+_, _, _, nested_data, _, nested_env = make_host_env("nested-host", NOW_ISO)
+write_csv(nested_data / "nested-host" / "calls" / f"{DAY_NOW}.csv", [
+    dict(exp_csv[0], host="nested-host", session=str(i), project=project)
+    for i, project in enumerate(("harbor/private-design/rollout", "harbor/tools/src/internal",
+                                 str(PROJ / "harbor/tools/src/internal"), "harborish/work", "unlisted/work"))
+])
+nested_pub = run_ur(dict(nested_env, CLAUDE_REPOS_JSON=str(nested_path)), "publish", "--export")
+assert nested_pub.returncode == 0, (nested_pub.stdout, nested_pub.stderr)
+nested_csv = list(csv.DictReader(qshow(fleet_ref("nested-host"), f"calls/{DAY_NOW}.csv").splitlines()))
+assert sorted(r["project"] for r in nested_csv) == ["harbor", "harbor/tools", "harbor/tools"], nested_csv
+
+# --- The landing review's cases, on both publication roads ---
+from importlib.machinery import SourceFileLoader
+
+land_reg = json.loads(REPOS_JSON.read_text())
+land_reg["repos"].update({"system/qz-priv": {}, "system/qz-open": {}})
+(WORK / "land-registry.json").write_text(json.dumps(land_reg))
+LAND_HEAD = {"kind": "land", "agent": "claude", "source": "hook"}
+for road in ((), ("--export",)):
+    lhost = "landx" if road else "landp"
+    _, _, llog, ldata, _, lenv = make_host_env(lhost, NOW_ISO)
+    lenv["CLAUDE_REPOS_JSON"] = str(WORK / "land-registry.json")
+    write_csv(ldata / lhost / "calls" / f"{DAY_NOW}.csv", [
+        dict(exp_csv[0], host=lhost, session=sid, project=project)
+        for sid, project in (("s-open", "harbor"), ("s-conf", "qz-sealed"), ("s-dial", "harbor"),
+                             ("s-retired", "harbor"), ("s-typed", "harbor"))
+    ])
+    (ldata / lhost / "branch-sessions.jsonl").write_text("".join(json.dumps(dict(
+        LAND_HEAD, ts=NOW_ISO, session=sid, repo="harbor", branch="claude/other/" + sid)) + "\n" for sid in ("s-open", "s-conf")))
+    Path(lenv["USAGE_LIMIT_LOG"]).write_text("".join(json.dumps(dict(d, ts=NOW_ISO, at=NOW_ISO, verb="set")) + "\n" for d in (
+        {"key": "wharf/check-timeout", "repository": "org-open/qz-sealed", "word": "org-open/qz-sealed", "session": "s-dial", "new": "9"},
+        {"key": "lighthouse/reef", "host": lhost, "word": lhost, "session": "s-open", "new": "on"},
+        {"key": "lighthouse/retired-key", "word": "qz-priv", "session": "s-retired", "new": "9"},
+        {"key": "lighthouse/reef", "word": "qz-sealed", "session": "s-typed", "new": "on"},
+        {"key": "helm/backlog-grace", "word": "*", "session": "s-open", "new": "9", "why": "one\u2028two\u0085three"},
+    )))
+    (llog / "ops-verdicts.jsonl").write_text(json.dumps({"ts": NOW_ISO, "event": "unread", "target": "harbor", "pr": 4}) + "\n")
+    # a memo's overrule holds its doc's path as `session`: judged by its repo, never as an unknown session, and one of a
+    # confidential repo taints no other doc whose path begins alike
+    (llog / "plumb/asks").mkdir(parents=True)
+    (llog / "plumb/asks/overrules.jsonl").write_text("".join(json.dumps(
+        {"id": repo, "date": DAY_NOW, "channel": "memo", "kind": "overruled", "project": repo, "session": repo + "/docs/plan.md"}) + "\n"
+        for repo in ("system/qz-priv", "harbor", "system/qz-open")))
+    (llog / "aurora/evolve").mkdir(parents=True)
+    (llog / "aurora/evolve/probes.jsonl").write_text("".join(json.dumps(
+        {"time": NOW_ISO, "docs": [{"stages": stages}]}) + "\n" for stages in (3, [{"stage": "land", "ok": True}])))
+    (llog / "gate.jsonl").write_text("".join(json.dumps(
+        {"ts": ts, "host": "oldname-wifi", "source": "harbor", "site": site, "status": "ok"}) + "\n"
+        for ts, site in ((NOW_ISO, "keel.new"), (DAY_OLD_16, "keel.old"), (10 ** 400, "keel.huge"))))
+    lpub = run_ur(lenv, "publish", *road)
+    assert lpub.returncode == 0, (road, lpub.stdout, lpub.stderr)
+    lref = fleet_ref(lhost)
+    lrows = lambda name: [json.loads(l) for l in (qshow(lref, name) or "").splitlines()]
+    assert len(list(csv.DictReader(qshow(lref, f"calls/{DAY_NOW}.csv").splitlines()))) == 2, (road, "a dial change taints its session, a typed host word does not")
+    lbs = lrows("branch-sessions.jsonl")
+    assert [r["branch"] for r in lbs] == ["claude/other/s-open"] and not {"fenced", "branch_id"} & set(lbs[0]), (road, lbs)
+    ldial = lrows("limit-changes.jsonl")
+    assert [(r["key"], r.get("host"), r["word"]) for r in ldial] == [
+        ("lighthouse/reef", lref.rsplit("/", 1)[-1], lref.rsplit("/", 1)[-1]), ("helm/backlog-grace", None, "*")], (road, ldial)
+    assert [r["target"] for r in lrows("ops-verdicts.jsonl")] == ["harbor"], road
+    assert [r["id"] for r in lrows("plumb/asks/overrules.jsonl")] == ["harbor", "system/qz-open"], (road, lrows("plumb/asks/overrules.jsonl"))
+    assert [d["stages"] for r in lrows("aurora/evolve/probes.jsonl") for d in r["docs"]] == [[], [{"stage": "land", "ok": True}]], road
+    assert [r["site"] for r in lrows("gate.jsonl")] == ["keel.new", "keel.huge"], (road, lrows("gate.jsonl"))
+    assert {r["host"] for r in lrows("gate.jsonl")} == {lref.rsplit("/", 1)[-1]}, "this host's own log, under an earlier kernel name"
+
+# The ssh roads leave out place-less rows past the window unjudged, and keep the dial log's own host.
+lexp = run_ur(lenv, "export")
+assert lexp.returncode == 0, (lexp.stdout, lexp.stderr)
+lout = ldata / "export" / lhost
+assert "keel.new" in (lout / "gate.jsonl").read_text() and "keel.old" not in (lout / "gate.jsonl").read_text()
+# An exported dial row is the log's own, whole: trim's judge folds the copies of one change by the fields a cut would drop.
+lown = [json.loads(l) for l in (lout / "limit-changes.jsonl").read_text().split("\n") if l]
+MODULES = Path(UR_BIN).parents[2]
+def beside(code, *argv):           # a peer's own code, in a process of its own
+    return subprocess.run([sys.executable, "-c", "import sys; from importlib.machinery import SourceFileLoader\n" + code, *map(str, argv)],
+                          capture_output=True, text=True, stdin=subprocess.DEVNULL, env=dict(lenv, PYTHONPATH=os.pathsep.join(
+                              str(MODULES / d) for d in ("plumb/lib", "regatta/hooks")))).stdout.strip()
+if (MODULES / "plumb/lib/judge.py").is_file():      # trim's judge is not in every tree; the SKIP is said below
+    for want, logs in (("5", (lenv["USAGE_LIMIT_LOG"], lout / "limit-changes.jsonl")), ("2", (lout / "limit-changes.jsonl",))):
+        assert beside("import judge; print(len(judge._read_raw_changes(sys.argv[2:], float(sys.argv[1]))))", NOW_TS, *logs) == want, "each change once"
+assert lown == [json.loads(l) for i, l in enumerate(Path(lenv["USAGE_LIMIT_LOG"]).read_text().split("\n")) if i in (1, 4)] and lown[0]["word"] == lhost, lown
+assert "s-typed" in (lout / "calls" / f"{DAY_NOW}.csv").read_text()
+
+# A node's publish reads the verdicts its export has just saved: turned over, they hold the rows back.
+lines_f = ldata / "export" / f".{lhost}.lines"
+lines = json.loads(lines_f.read_text())
+assert lines and not any(lines.values()), lines
+lines_f.write_text(json.dumps({k: True for k in lines}))
+lpub = run_ur(lenv, "publish", "--export")
+assert lpub.returncode == 0 and qshow(lref, "branch-sessions.jsonl") is None, (lpub.stdout, lpub.stderr)
+
+# A file that stands and does not read refuses the publish, so the ref keeps its last copy; one no publish sends does not.
+def unreadable(path, how):
+    """PATH made unreadable as HOW says; returns what puts it back."""
+    kept = path.with_name(path.name + "-kept") if os.path.lexists(path) else None
+    if how == "mode":
+        path.chmod(0)
+        return lambda: path.chmod(0o755)
+    if kept:
+        path.rename(kept)
+    if how == "folder":
+        path.mkdir()
+    elif how == "link":
+        path.symlink_to(path.parent / "nowhere")
+    else:
+        path.write_bytes(kept.read_bytes()[:-4] if how == "cut" else b"day\n\xff\n")
+
+    def back():
+        path.rmdir() if how == "folder" else path.unlink()
+        if kept:
+            kept.rename(path)
+    return back
+
+
+GATE_OK = json.dumps({"ts": NOW_ISO, "source": "harbor", "site": "keel.new", "status": "ok"}) + "\n"
+for road, uhost in (((), "unreadp"), (("--export",), "unreadx")):
+    _, _, ulog, udata, _, uenv = make_host_env(uhost, NOW_ISO)
+    ucalls = udata / uhost / "calls"
+    for day in (DAY_NOW, DAY_OLD_10, "2026-12-14", "2026-12-13"):
+        write_csv(ucalls / f"{day}.csv", [dict(exp_csv[0], host=uhost, session="s-u", project="harbor", day=day)])
+    (ulog / "gate.jsonl").write_text(GATE_OK)
+    (ulog / "intake-state.json").write_text(json.dumps({"repos": {"harbor": {"since": NOW_ISO}}}))
+    assert run_ur(uenv, "publish", *road).returncode == 0
+    ubefore = qrev(fleet_ref(uhost))
+    assert qshow(ubefore, "calls/2026-12-14.csv") and qshow(ubefore, "calls/2026-12-13.csv") is None, "the window's first day"
+    for name in (f"{DAY_OLD_16}.csv", "2026-12-13.csv", "old.csv"):
+        back = unreadable(ucalls / name, "bytes")
+        upub = run_ur(uenv, "publish", *road)
+        assert upub.returncode == 0 and "do not read" not in upub.stdout, (road, name, upub.stdout, upub.stderr)
+        back()
+    ubefore = qrev(fleet_ref(uhost))
+    for bad, how in ((ucalls / f"{DAY_OLD_10}.csv", "bytes"), (ucalls / "2026-12-14.csv", "bytes"),
+                     (ulog / "gate.jsonl", "folder"), (ulog / "gate.jsonl", "link"), (ulog / "intake-state.json", "cut"),
+                     (udata / "build-review.jsonl", "link"), (ucalls, "bytes"), (ucalls, "link"), (ucalls, "mode")):
+        if how == "mode" and os.geteuid() == 0:
+            continue               # root lists any folder
+        back = unreadable(bad, how)
+        upub = run_ur(uenv, "publish", *road)
+        back()
+        assert upub.returncode != 0 and "REFUSED" in upub.stdout and bad.name in upub.stdout, (road, bad.name, how, upub.stdout, upub.stderr)
+        assert qrev(fleet_ref(uhost)) == ubefore, (road, bad.name, how)
+
+# S7's D1: the same unread file holds nothing back once what is fenced changed, or no copy sent is recorded, so a repo
+# made confidential since leaves the ref; a refusal and a tick's error keep what the last copy sent was fenced by.
+open_reg = json.loads(REPOS_JSON.read_text())
+open_reg["repos"]["lagoon"] = {"github": "org-open/lagoon"}
+(WORK / "wide-open.json").write_text(json.dumps(open_reg))
+open_reg["scopes"]["qz-secret-scope"]["repos"].append("lagoon")
+(WORK / "wide-held.json").write_text(json.dumps(open_reg))
+for road, whost in (((), "widenp"), (("--export",), "widenx")):
+    _, _, wlog, wdata, _, wenv = make_host_env(whost, NOW_ISO)
+    wday, wref, wmark = wdata / whost / "calls" / f"{DAY_NOW}.csv", fleet_ref(whost), wdata / whost / ".published"
+    wrows = [dict(exp_csv[0], host=whost, session="s-" + p, project=p) for p in ("harbor", "lagoon")]
+    sent_projects = lambda: [r["project"] for r in csv.DictReader((qshow(wref, f"calls/{DAY_NOW}.csv") or "").splitlines())]
+    write_csv(wday, wrows)
+    (wlog / "gate.jsonl").write_text(GATE_OK)
+    wenv["CLAUDE_REPOS_JSON"] = str(WORK / "wide-open.json")
+    assert run_ur(wenv, "publish", *road).returncode == 0 and sent_projects() == ["harbor", "lagoon"], road
+    back = unreadable(wlog / "gate.jsonl", "folder")
+    prints = {k: json.loads(wmark.read_text())[k] for k in ("fence", "taint")}
+    wpub = run_ur(wenv, "publish", *road)
+    assert wpub.returncode != 0 and prints.items() <= json.loads(wmark.read_text()).items(), (road, wpub.stdout)
+    wenv["CLAUDE_REPOS_JSON"] = str(WORK / "wide-held.json")
+    wdry = run_ur(wenv, "publish", *road, "--dry-run")
+    assert wdry.returncode == 0 and "gate.jsonl" in wdry.stdout and sent_projects() == ["harbor", "lagoon"], (road, wdry.stdout)
+    wpub = run_ur(wenv, "publish", *road)
+    assert wpub.returncode == 0 and "gate.jsonl" in wpub.stdout and sent_projects() == ["harbor"], (road, wpub.stdout, wpub.stderr)
+    assert qshow(wref, "gate.jsonl") is None and json.loads(wmark.read_text())["left_out"] == ["gate.jsonl"], road
+    for _ in range(2):             # the fence of the last copy sent stands: refused, and refused again
+        wpub = run_ur(wenv, "publish", *road)
+        assert wpub.returncode != 0 and "gate.jsonl" in wpub.stdout, (road, wpub.stdout)
+    write_csv(wday, wrows + [dict(wrows[0], session="s-new-conf", project="qz-sealed")])   # the session taint alone
+    assert run_ur(wenv, "publish", *road).returncode == 0 and run_ur(wenv, "publish", *road).returncode != 0, road
+    wmark.unlink()
+    assert run_ur(wenv, "publish", *road).returncode == 0, (road, "no copy sent is recorded")
+    back()
+    wpub = run_ur(wenv, "publish", *road)
+    assert wpub.returncode == 0 and qshow(wref, "gate.jsonl") and "left_out" not in json.loads(wmark.read_text()), road
+
+# The unread file may be the one that says a session is confidential, so a publish beside it adds:
+# no session the last copy lacked, no dial change that names none and no theme; with no copy recorded, no session.
+for road, nhost in (((), "onlyp"), (("--export",), "onlyx")):
+    _, _, nlog, ndata, _, nenv = make_host_env(nhost, NOW_ISO)
+    nday, nref = ndata / nhost / "calls" / f"{DAY_NOW}.csv", fleet_ref(nhost)
+    npub = lambda: run_ur(nenv, "publish", *road)
+    branches = lambda name: {r.get("branch") for r in (csv.DictReader((qshow(nref, name) or "").splitlines()) if name.endswith(".csv")
+                                                       else map(json.loads, (qshow(nref, name) or "").splitlines()))}
+
+    def seed(*rows):
+        write_csv(nday, [dict(exp_csv[0], host=nhost, session=s, project=p, branch="claude/b/" + s) for s, p in rows])
+        (ndata / nhost / "branch-sessions.jsonl").write_text("".join(json.dumps(dict(
+            LAND_HEAD, ts=NOW_ISO, session=s, repo="harbor", branch="claude/b/" + s)) + "\n" for s, p in rows if p == "harbor"))
+        (ndata / "review-gate.jsonl").write_text("".join(json.dumps(
+            {"ts": NOW_ISO, "repo": "harbor", "branch": "claude/b/" + s, "run": hashlib.sha256(s.encode()).hexdigest()[:12]}) + "\n" for s, p in rows if p == "harbor"))
+
+    (nlog / "plumb/asks").mkdir(parents=True)
+    (nlog / "plumb/asks/themes.json").write_text(json.dumps({"queue-stalls": {"count": 1, "last": {"date": DAY_NOW}}}))
+    (nlog / "fence.log").write_text(f"{DAY_NOW}T09:00:00+0000\tqz-secret-scope\tBash\t-\ts-new\tout\n")
+    seed(("s-open", "harbor"), ("s-late", "harbor"))
+    assert npub().returncode == 0 and qshow(nref, "plumb/asks/themes.json"), road
+    back = unreadable(nlog / "fence.log", "folder")
+    assert npub().returncode != 0, road
+    seed(("s-open", "harbor"), ("s-late", "harbor"), ("s-new", "harbor"), ("s-conf", "qz-sealed"))
+    Path(nenv["USAGE_LIMIT_LOG"]).write_text("".join(json.dumps(dict(
+        {"ts": NOW_ISO, "verb": "set", "key": "helm/backlog-grace", "word": "*"}, **d)) + "\n" for d in ({"new": "8", "session": "s-new"}, {"new": "9"})))
+    left = npub()
+    assert left.returncode == 0 and "fence.log" in left.stdout, (road, left.stdout, left.stderr)
+    for name in (f"calls/{DAY_NOW}.csv", "branch-sessions.jsonl", "review-gate.jsonl"):
+        assert branches(name) == {"claude/b/s-open", "claude/b/s-late"}, (road, name, branches(name))
+    assert qparents(qrev(nref)) == [], (road, "a publish that leaves a file out is a root: no parent keeps the rows it took back")
+    assert qshow(nref, "limit-changes.jsonl") is None and qshow(nref, "plumb/asks/themes.json") is None, road
+    back()
+    assert npub().returncode == 0 and branches(f"calls/{DAY_NOW}.csv") == {"claude/b/s-open", "claude/b/s-late"}, (road, "its proof reads")
+    assert [json.loads(l)["new"] for l in qshow(nref, "limit-changes.jsonl").splitlines()] == ["9"] and qshow(nref, "plumb/asks/themes.json"), road
+    (ndata / nhost / ".published").unlink()
+    back = unreadable(nlog / "fence.log", "folder")
+    assert npub().returncode == 0 and not branches(f"calls/{DAY_NOW}.csv") and not branches("branch-sessions.jsonl"), road
+    back()
+    # a snapshot proves nothing of a session: a cut one is left out, and a new open session goes all the same
+    assert npub().returncode == 0, road
+    (nlog / "ci-usage.json").write_text(json.dumps({"as_of": NOW_ISO, "accounts": {}}))
+    back = unreadable(nlog / "ci-usage.json", "cut")
+    seed(("s-open", "harbor"), ("s-two", "harbor"), ("s-conf2", "qz-sealed"))
+    left = npub()
+    assert left.returncode == 0 and "ci-usage.json" in left.stdout and "is added" not in left.stdout, (road, left.stdout, left.stderr)
+    assert branches(f"calls/{DAY_NOW}.csv") == {"claude/b/s-open", "claude/b/s-two"} and qshow(nref, "plumb/asks/themes.json"), road
+    back()
+
+# On a node that has exported, the exported copy of an unread file stands in; it lacks the row that says a session is
+# confidential, so that publish adds no session either, whether or not what is fenced changed.
+for form in ("fence", "day", "calls", "rotation"):
+    if form == "calls" and os.geteuid() == 0:
+        continue                   # root lists any folder
+    xhost = "stood" + form
+    _, _, xlog, xdata, xwk, xenv = make_host_env(xhost, NOW_ISO)
+    xref, xcalls = fleet_ref(xhost), xdata / xhost / "calls"
+    xrows = lambda *who: [dict(exp_csv[0], host=xhost, session=s, project=p, branch="claude/b/" + s) for s, p in who]
+    xsent = lambda: [r["branch"] for r in csv.DictReader((qshow(xref, f"calls/{DAY_NOW}.csv") or "").splitlines())]
+    (xlog / "plumb/asks").mkdir(parents=True)
+    (xlog / "fence.log").write_text(f"{DAY_NOW}T08:00:00+0000\tqz-secret-scope\tRead\t{PROJ / 'harbor'}\ts-open\tin\n")
+    (xwk / "builder-rotation.jsonl").write_text(json.dumps({"session": "s-open", "repo": "harbor"}) + "\n")
+    write_csv(xcalls / "2026-12-26.csv", xrows(("s-open", "harbor")))
+    write_csv(xcalls / f"{DAY_NOW}.csv", xrows(("s-open", "harbor")))
+    for verb in (("export",), ("publish", "--export")):
+        assert run_ur(xenv, *verb).returncode == 0, (form, verb)
+    write_csv(xcalls / f"{DAY_NOW}.csv", xrows(("s-open", "harbor"), ("s-new", "harbor")))
+    (xlog / "plumb/asks/asks.jsonl").write_text("".join(json.dumps(
+        {"id": "ask-" + s, "date": DAY_NOW, "ts": NOW_ISO, "project": "harbor", "session": s[:8]}) + "\n" for s in ("s-open", "s-new")))
+    (xdata / "build-review.jsonl").write_text("".join(json.dumps(
+        {"at": NOW_ISO, "repo": "harbor", "session": s, "branch": "claude/b/" + s}) + "\n" for s in ("s-open", "s-new")))
+    if form == "fence":
+        (xlog / "fence.log").write_text(f"{DAY_NOW}T09:00:00+0000\tqz-secret-scope\tBash\t-\ts-new\tout\n")
+        bad, how = xlog / "fence.log", "folder"
+    elif form == "rotation":
+        (xwk / "builder-rotation.jsonl").write_text(json.dumps({"session": "s-new", "repo": "qz-sealed"}) + "\n")
+        bad, how = xwk / "builder-rotation.jsonl", "folder"
+    else:
+        write_csv(xcalls / "2026-12-26.csv", xrows(("s-open", "harbor"), ("s-new", "qz-sealed")))
+        bad, how = (xcalls, "mode") if form == "calls" else (xcalls / "2026-12-26.csv", "bytes")
+    back = unreadable(bad, how)
+    for verb in (("export",), ("publish", "--export")):
+        xpub = run_ur(xenv, *verb)
+        assert xpub.returncode == 0 and bad.name in xpub.stdout, (form, verb, xpub.stdout, xpub.stderr)
+    mark = json.loads((xdata / xhost / ".published").read_text())
+    assert mark["unproven"] == ["calls/" if form == "calls" else "calls/" + bad.name if form == "day" else bad.name] and "left_out" not in mark, (form, mark)
+    assert xsent() == ["claude/b/s-open"], (form, xsent())
+    for name in ("plumb/asks/asks.jsonl", "build-review.jsonl"):
+        assert "s-new" not in (qshow(xref, name) or ""), (form, name)
+    back()
+    assert run_ur(xenv, "publish", "--export").returncode == 0 and xsent() == ["claude/b/s-open"], (form, "its proof reads")
+    assert "unproven" not in json.loads((xdata / xhost / ".published").read_text()), form
+    if form == "fence":            # a log whose rows name no session proves nothing of one, so it holds no new one back
+        (xlog / "gate.jsonl").write_text(GATE_OK)
+        Path(xenv["USAGE_LIMIT_LOG"]).write_text(json.dumps({"ts": NOW_ISO, "verb": "set", "key": "helm/backlog-grace", "word": "*", "new": "9"}) + "\n")
+        assert run_ur(xenv, "export").returncode == 0
+        write_csv(xcalls / f"{DAY_NOW}.csv", xrows(("s-open", "harbor"), ("s-two", "harbor")))
+        back = unreadable(xlog / "gate.jsonl", "folder")
+        xpub = run_ur(xenv, "publish", "--export")
+        assert xpub.returncode == 0 and "is added" not in xpub.stdout, (xpub.stdout, xpub.stderr)
+        assert xsent() == ["claude/b/s-open", "claude/b/s-two"] and qshow(xref, "limit-changes.jsonl") and qshow(xref, "gate.jsonl")
+        back()
+# The same where every readable day row is fenced: the unread day still counts, though no day file is sent.
+for road, ahost in (((), "allp"), (("--export",), "allx")):
+    _, _, alog, adata, _, aenv = make_host_env(ahost, NOW_ISO)
+    acalls = adata / ahost / "calls"
+    write_csv(acalls / f"{DAY_NOW}.csv", [dict(exp_csv[0], host=ahost, session="s-conf", project="qz-sealed")])
+    write_csv(acalls / "2026-12-26.csv", [dict(exp_csv[0], host=ahost, session="s-new", project="qz-sealed")])
+    (adata / "review-gate.jsonl").write_text(json.dumps(
+        {"ts": NOW_ISO, "repo": "harbor", "branch": "claude/b/s-new", "run": hashlib.sha256(b"s-new").hexdigest()[:12]}) + "\n")
+    (adata / "build-review.jsonl").write_text(json.dumps({"at": NOW_ISO, "repo": "harbor", "session": "s-new", "branch": "claude/b/s-new"}) + "\n")
+    (alog / "gate.jsonl").write_text(GATE_OK)
+    back = unreadable(acalls / "2026-12-26.csv", "bytes")
+    apub = run_ur(aenv, "publish", *road)
+    assert apub.returncode == 0 and "2026-12-26.csv" in apub.stdout, (road, apub.stdout, apub.stderr)
+    assert json.loads((adata / ahost / ".published").read_text())["unproven"] == ["calls/2026-12-26.csv"], road
+    assert qshow(fleet_ref(ahost), "gate.jsonl") and all(qshow(fleet_ref(ahost), n) is None for n in ("review-gate.jsonl", "build-review.jsonl")), road
+    back()
+
+# An exported themes.json names no session, so taint found since cannot be judged on it: it never stands in on the ref.
+_, _, ylog, ydata, _, yenv = make_host_env("stoodtheme", NOW_ISO)
+(ylog / "plumb/asks").mkdir(parents=True)
+ytheme = {"session": "aaaaaaaa", "date": DAY_NOW}
+(ylog / "plumb/asks/themes.json").write_text(json.dumps({"merger-model": {"count": 1, "sessions": {"aaaaaaaa": DAY_NOW}, "first": ytheme, "last": ytheme}}))
+write_csv(ydata / "stoodtheme" / "calls" / f"{DAY_NOW}.csv", [
+    dict(exp_csv[0], host="stoodtheme", session=s, project="harbor") for s in ("aaaaaaaa-1111-2222-3333-444444444444", "s-y")])
+for verb in (("export",), ("publish", "--export")):
+    assert run_ur(yenv, *verb).returncode == 0, verb
+back = unreadable(ylog / "plumb/asks/themes.json", "cut")
+for tainted in (False, True):
+    if tainted:
+        (ylog / "fence.log").write_text(f"{DAY_NOW}T09:00:00+0000\tqz-secret-scope\tBash\t-\taaaaaaaa-1111-2222-3333-444444444444\tout\n")
+    for sent in (True, False) if tainted else (False,):      # left out once, then refused, and never back
+        assert run_ur(yenv, "export").returncode == 0
+        ypub = run_ur(yenv, "publish", "--export")
+        assert (ypub.returncode == 0) is sent and "themes.json" in ypub.stdout, (tainted, sent, ypub.stdout, ypub.stderr)
+        assert (qshow(fleet_ref("stoodtheme"), "plumb/asks/themes.json") is None) is tainted, (tainted, sent)
+back()
+
+# A theme only a tainted session asked goes with its asks, a shared one is recounted and dated by the rest; a sieve's id
+# and a review's `run` leave keyed, and a confidential login's week goes with its budget row.
+for road, thost in (((), "themep"), (("--export",), "themex")):
+    _, _, tlog, tdata, twk, tenv = make_host_env(thost, NOW_ISO)
+    held_sid, open_sid, late_sid, turn_sid, seed_sid = (c * 8 + "-1111-2222-3333-444444444444" for c in "abdef")
+    write_csv(tdata / thost / "calls" / f"{DAY_NOW}.csv", [dict(exp_csv[0], host=thost, session=s, project="harbor") for s in (held_sid, open_sid)])
+    (tlog / "fence.log").write_text(f"{DAY_NOW}T09:00:00+0000\tqz-secret-scope\tBash\t-\t{held_sid}\tout\n")
+    (tlog / "plumb/asks").mkdir(parents=True)
+    ta, tb = ({"session": s[:8], "date": day} for s, day in ((held_sid, "2026-12-20"), (open_sid, DAY_NOW)))
+    (tlog / "plumb/asks/themes.json").write_text(json.dumps({
+        "merger-model": {"level": "EN", "kind": "bug", "count": 1, "sessions": {"aaaaaaaa": "2026-12-20"}, "first": ta, "last": ta},
+        "edge-only": {"count": 0, "sessions": {}, "first": ta, "last": ta},
+        "shared": {"count": 2, "sessions": {"aaaaaaaa": "2026-12-20", "bbbbbbbb": DAY_NOW}, "first": ta, "last": tb},
+        "tad1923": {"count": 1, "sessions": {"bbbbbbbb": DAY_NOW}, "first": tb, "last": tb},
+        # `sessions` holds a session's first day alone: the open one asked again three weeks on, the tainted one last
+        **{t: {"count": 2, "sessions": {"bbbbbbbb": "2026-12-05", "aaaaaaaa": DAY_NOW}, "first": dict(tb, date="2026-12-05"), "last": dict(ta, date=DAY_NOW)}
+           for t in ("long-run", "keeper")},
+    }))
+    (tlog / "plumb/asks/theme-merges.json").write_text(json.dumps({"old-name": "mid-name", "mid-name": "keeper"}))   # its rows keep the old slug
+    (tlog / "plumb/asks/asks.jsonl").write_text("".join(json.dumps(dict(x, id=t, ts=NOW_ISO, project="harbor", theme=t)) + "\n"
+                                                        for x, t in ((ta, "merger-model"), (tb, "tad1923"), (tb, "shared"), (dict(tb, date="2026-12-26"), "long-run"), (dict(tb, date="2026-12-05"), "long-run"),
+                                                                      (dict(tb, date="2026-12-26"), "old-name"))))
+    run_of = lambda sid: hashlib.sha256(sid.encode()).hexdigest()[:12]
+    run_id, ask_sid = run_of(open_sid), "cccccccc-1111-2222-3333-444444444444"   # the last fenced by its asks row's prefix
+    with (tlog / "plumb/asks/asks.jsonl").open("a") as fh:
+        for sid in (ask_sid, late_sid, turn_sid, seed_sid):      # all but the first have no day row: one other record alone holds the whole id
+            fh.write(json.dumps({"id": "conf", "session": sid[:8], "date": DAY_NOW, "ts": NOW_ISO, "project": "qz-sealed"}) + "\n")
+    (tdata / "build-review.jsonl").write_text(json.dumps({"at": NOW_ISO, "repo": "harbor", "session": late_sid, "branch": "claude/n/x"}) + "\n")
+    (twk / "builder-rotation.jsonl").write_text(json.dumps({"at": NOW_ISO, "repo": "harbor", "session": turn_sid, "branch": "claude/n/x"}) + "\n")
+    (twk / ("run-" + "seed-runs")).mkdir()
+    (twk / ("run-" + "seed-runs") / "one.json").write_text(json.dumps({"repo": "harbor", "session": seed_sid}))
+    with (tdata / thost / "calls" / f"{DAY_NOW}.csv").open("a", newline="") as fh:
+        csv.DictWriter(fh, fieldnames=csv_fields).writerow(dict({k: "" for k in csv_fields}, **exp_csv[0], ) | {"host": thost, "session": ask_sid, "project": "harbor"})
+    (tdata / "review-gate.jsonl").write_text("".join(json.dumps(
+        {"ts": NOW_ISO, "repo": "harbor", "branch": "claude/n/x", "run": run, "phase": ph}) + "\n" for run, ph in (
+            (run_id, "build"), (run_id, "finish"), (run_of(held_sid), "build"), (run_of(ask_sid), "build"), (run_of(late_sid), "build"),
+            (run_of(turn_sid), "build"), (run_of(seed_sid), "build"), (["x"], "odd"))))
+    (tlog / "ops.jsonl").write_text(json.dumps({"as_of": NOW_TS, "host": thost, "registry": "ok", "weeks": {
+        "qz-sealed-login": {"weekly": 83, "five_hour": 40, "same_as": "zeta"}, "acct-plain": {"weekly": 5},
+        "zeta": {"weekly": 71}, "zeta-two": {"weekly": 72, "same_as": "zeta"},      # that login under other labels
+        "spare": {"weekly": 84, "same_as": "qz-sealed-login"}, "gone": {"weekly": 85, "same_as": "qz-sealed-old"}}}) + "\n")
+    tpub = run_ur(tenv, "publish", *road)
+    assert tpub.returncode == 0, (road, tpub.stdout, tpub.stderr)
+    trows = lambda name: [json.loads(l) for l in qshow(fleet_ref(thost), name).splitlines()]
+    themes = trows("plumb/asks/themes.json")[0]
+    for t in ("long-run", "keeper"):
+        assert themes.pop(t, {}).get("last") == {"date": "2026-12-26"}, (road, t, themes)
+    hashed = [k for k in themes if k != "shared"]
+    assert len(hashed) == 1 and re.fullmatch(r"t:[0-9a-f]{24}", hashed[0]) and set(themes) == {"shared", *hashed}, (road, themes)
+    assert themes["shared"] == {"count": 1, "first": {"date": DAY_NOW}, "last": {"date": DAY_NOW}}, (road, themes)
+    assert [r["theme"] for r in trows("plumb/asks/asks.jsonl")] == [hashed[0], "shared", "long-run", "long-run", "old-name"], road
+    runs = [r["run"] for r in trows("review-gate.jsonl") if r["phase"] != "odd"]   # no confidential session's row
+    assert len(runs) == 2 and runs[0] == runs[1] and runs[0].startswith("s:") and run_id not in runs[0], (road, runs)
+    assert trows("ops.jsonl")[0]["weeks"] == [{"weekly": 5}], (road, trows("ops.jsonl"))
+
+# The fence finds a review-gate row by its `run`, so the mark is review-gate's own, to the byte.
+assert beside("import records_publish as p; g = SourceFileLoader('rg', sys.argv[1]).load_module()\n"
+              "print([g.run_mark(s) == p.run_mark(s) for s in ('s-open', chr(233) + chr(0xd800))])", MODULES / "wharf/bin/review-gate") == "[True, True]"
+
+# On a node that has exported, the exported days stand in for a calls/ that does not list, as for one day file.
+_, _, _, sdata, _, senv = make_host_env("stoodin", NOW_ISO)
+scalls = sdata / "stoodin" / "calls"
+write_csv(scalls / f"{DAY_NOW}.csv", [dict(exp_csv[0], host="stoodin", session="s-in", project="harbor")])
+assert run_ur(senv, "export").returncode == 0 and run_ur(senv, "publish", "--export").returncode == 0
+back = unreadable(scalls, "bytes")
+spub = run_ur(senv, "publish", "--export")
+assert spub.returncode == 0 and "left out" not in spub.stdout and qshow(fleet_ref("stoodin"), f"calls/{DAY_NOW}.csv"), (spub.stdout, spub.stderr)
+back()
+
+# A refused publish on the export road keeps the session taint it found, its evidence gone by the next one.
+_, _, tlog, tdata, _, tenv = make_host_env("taintkept", NOW_ISO)
+write_csv(tdata / "taintkept" / "calls" / f"{DAY_NOW}.csv", [
+    dict(exp_csv[0], host="taintkept", session=s, project="harbor") for s in ("s-t", "s-o")])
+assert run_ur(tenv, "publish", "--export").returncode == 0
+(tlog / "ops-verdicts.jsonl").write_text(json.dumps({"ts": NOW_ISO, "repo": "qz-sealed", "session": "s-t", "kind": "bug"}) + "\n")
+back = unreadable(tdata / "taintkept" / "calls" / "2026-12-20.csv", "bytes")
+tmark = tdata / "taintkept" / ".published"
+tprint = "h:" + hashlib.sha256(b"s-t").hexdigest()[:24]
+tmark.write_text(json.dumps(dict(json.loads(tmark.read_text()), taint=hashlib.sha256(json.dumps([tprint]).encode()).hexdigest())))
+tpub = run_ur(tenv, "publish", "--export")
+assert tpub.returncode != 0 and "2026-12-20.csv" in tpub.stdout, (tpub.stdout, tpub.stderr)
+(tlog / "ops-verdicts.jsonl").unlink()
+back()
+assert run_ur(tenv, "publish", "--export").returncode == 0
+assert len(list(csv.DictReader(qshow(fleet_ref("taintkept"), f"calls/{DAY_NOW}.csv").splitlines()))) == 1, "s-t stays held"
+
+# A dial row's host, in `by` too, taints no session, on a node named as a confidential repo and for another host's name
+# alike, and its own changes are published under its neutral mark.
+_, _, _, ddata, _, denv = make_host_env("qz-sealed", NOW_ISO)
+write_csv(ddata / "qz-sealed" / "calls" / f"{DAY_NOW}.csv", [
+    dict(exp_csv[0], host="qz-sealed", session=s, project="harbor") for s in ("s-dial", "s-key", "s-other")])
+Path(denv["USAGE_LIMIT_LOG"]).write_text("".join(json.dumps(dict(d, ts=NOW_ISO, verb="set", new="on", host="qz-sealed", by="qz-sealed")) + "\n" for d in (
+    {"key": "lighthouse/reef", "word": "qz-sealed", "line": "qz-sealed:mode=on", "session": "s-dial"}, {"key": "helm/backlog-grace", "word": "*", "session": "s-key"},
+    {"key": "lighthouse/reef", "word": "otherbox", "line": "otherbox:mode=on", "session": "s-other"})))
+dexp = run_ur(denv, "export")
+assert dexp.returncode == 0, (dexp.stdout, dexp.stderr)
+dkept = [r["session"] for r in csv.DictReader((ddata / "export/qz-sealed/calls" / f"{DAY_NOW}.csv").read_text().splitlines())]
+assert dkept == ["s-dial", "s-key", "s-other"], dkept
+for road in ((), ("--export",)):
+    assert run_ur(denv, "publish", *road).returncode == 0
+    ddial = [json.loads(l) for l in qshow(fleet_ref("qz-sealed"), "limit-changes.jsonl").splitlines()]
+    dmark = fleet_ref("qz-sealed").rsplit("/", 1)[-1]
+    assert [(r["key"], r["host"], r["word"]) for r in ddial] == [("lighthouse/reef", dmark, dmark), ("helm/backlog-grace", dmark, "*"),
+                                                              ("lighthouse/reef", dmark, "otherbox")], (road, ddial)
+
+# Every day-CSV row fenced since the last publish: the old copy leaves the ref, the clean records stay; a record that
+# does not read is named there too, held back only while the fence stands as it was.
+for road, fhost in ((("--export",), "turnedx"), ((), "turned")):
+    _, _, flog, fdata, _, fenv = make_host_env(fhost, NOW_ISO)
+    fday = fdata / fhost / "calls" / f"{DAY_NOW}.csv"
+    (flog / "gate.jsonl").write_text(GATE_OK)
+    (flog / "ops-verdicts.jsonl").write_text(json.dumps({"ts": NOW_ISO, "event": "unread", "target": "harbor", "pr": 4}) + "\n")
+    for project, held in (("harbor", False), ("qz-sealed", True)):
+        write_csv(fday, [dict(exp_csv[0], host=fhost, session="s-turned", project=project)])
+        back = unreadable(flog / "gate.jsonl", "folder") if held else None
+        fpub = run_ur(fenv, "publish", *road)
+        assert fpub.returncode == 0 and ("gate.jsonl" in fpub.stdout) is held, (road, project, fpub.stdout, fpub.stderr)
+        assert (qshow(fleet_ref(fhost), f"calls/{DAY_NOW}.csv") is None) is held, (road, project)
+        assert qshow(fleet_ref(fhost), "ops-verdicts.jsonl"), (road, project)
+    back()
+    # one session fenced by a record beside one by its CSV row: still no day file is sent, so an unread one holds nothing
+    with (flog / "ops-verdicts.jsonl").open("a") as fh:
+        fh.write(json.dumps({"ts": NOW_ISO, "repo": "qz-sealed", "session": "s-mixed", "kind": "bug"}) + "\n")
+    write_csv(fday, [dict(exp_csv[0], host=fhost, session=s, project=p) for s, p in (("s-turned", "qz-sealed"), ("s-mixed", "harbor"))])
+    assert run_ur(fenv, "publish", *road).returncode == 0 and qshow(fleet_ref(fhost), "gate.jsonl"), road
+    stray = unreadable(fday.with_name(f"{DAY_OLD_10}.csv"), "bytes")
+    fpub = run_ur(fenv, "publish", *road)
+    assert fpub.returncode == 0 and "left out" not in fpub.stdout, (road, fpub.stdout, fpub.stderr)
+    stray()
+    fbefore, back = qrev(fleet_ref(fhost)), unreadable(flog / "gate.jsonl", "folder")
+    fpub = run_ur(fenv, "publish", *road)
+    assert fpub.returncode != 0 and "gate.jsonl" in fpub.stdout and qrev(fleet_ref(fhost)) == fbefore, (road, fpub.stdout)
+    back()
+
+# The ref carries the fleet's name for a host whose kernel name differs.
+import socket
+kernel = socket.gethostname().split(".")[0].lower()
+_, ncfg, _, ndata, _, nenv = make_host_env(kernel, NOW_ISO)
+del nenv["USAGE_HOST"]
+(ncfg / "wharf-runs" / "host").write_text("yard-named\n")
+write_csv(ndata / kernel / "calls" / f"{DAY_NOW}.csv", [dict(exp_csv[0], host=kernel, session="s-named", project="harbor")])
+npub = run_ur(nenv, "publish")
+assert npub.returncode == 0, (npub.stdout, npub.stderr)
+nrows = list(csv.DictReader(qshow(fleet_ref("yard-named"), f"calls/{DAY_NOW}.csv").splitlines()))
+assert [r["host"] for r in nrows] == [fleet_ref("yard-named").rsplit("/", 1)[-1]], nrows
+
+# A secret whose write fails leaves nothing behind, so the next publish makes one.
+torn_key = WORK / "torn" / "key"
+with mock.patch("records_publish.os.fsync", side_effect=OSError(28, "No space left on device")):
+    try:
+        load_or_create_secret(torn_key)
+    except OSError:
+        pass
+    else:
+        raise AssertionError("a failed secret write must raise")
+assert not list(torn_key.parent.iterdir()), list(torn_key.parent.iterdir())
+assert load_or_create_secret(torn_key) == load_or_create_secret(torn_key)
+
+# Whatever publish raises stays a line of the tick, with its marker, and a core with no own_mark is a refusal.
+with mock.patch.dict(os.environ, fenv, clear=True):
+    ur = SourceFileLoader("usage_report_landing", UR_BIN).load_module()
+    c = {"data": fdata, "host": "turned", "tz_now": dt.datetime.fromisoformat(NOW_ISO)}
+    pub_marker = fdata / "turned" / ".published"
+    for exc in (RuntimeError, KeyError, RecursionError):
+        pub_marker.write_text(json.dumps({"fence": "f1", "taint": "t1"}))
+        with mock.patch.object(ur, "cmd_publish", side_effect=exc("x")):
+            ur._tick_outward(c, c["tz_now"], False)
+        torn = json.loads(pub_marker.read_text())
+        assert torn["ok"] is False and (torn["fence"], torn["taint"]) == ("f1", "t1"), (exc, torn)
+    pub_marker.unlink()
+    pub_marker.mkdir()             # a marker that cannot be written stays the tick's line too
+    with mock.patch.object(ur, "cmd_publish", side_effect=KeyError("x")):
+        ur._tick_outward(c, c["tz_now"], False)
+    pub_marker.rmdir()
+    with mock.patch.object(ur.common, "own_mark", None):
+        assert ur.cmd_publish(c, dry_run=True) is False
+
+print("s7_publish_ok")
+PYS7
+[ -f "$B/../lib/judge.py" ] || echo "SKIP S7 exported dial rows: the private trim judge is not in this tree"
+check "$(python3 "$T/s7_publish.py" "$B/usage-report" "$DQ" "$T" 2>&1 | tail -1)" "s7_publish_ok" \
+  "S7: publish, closed key lists, place-less fence, node export, taint, two hosts at once, 6h tick cadence"
+else
+  echo "  skip: dispatch-queue not in this copy (S7 publish integration)"
+fi
 
 cat > "$T/rqs5-readers.py" <<'PYR5'
 import datetime as dt, importlib.machinery, importlib.util, json, os, subprocess, sys

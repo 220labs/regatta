@@ -91,6 +91,9 @@
   is no cycle, and work already queued is never cancelled. A brief's `After:` line is rewritten for every step its `Ship:`
   line names, and dispatch reads it with the same fence rules (`landed.py brief-afters REPO --brief`), so an example in a
   fenced block is never a wait (`test_brief_afters.py`, `test_ship_build_waits.py`, both run by `test_ship.sh`).
+- S7 privacy follow-up: `dispatch-queue records put` names each host's ref and commit message by
+  `common.own_mark(row_name(host))`, the same neutral identifier usage-report publishes in typed host fields;
+  confidential words in a hostname never become part of the records ref (`tests/test_records_ref.py`).
 - `node-up.py clones` also runs the overlay's `--config` again when the core's installer (lighthouse's `libexec/overlay`)
   changes, as wharf's `sync.py` does on a Mac; the stamp is written from what stood before the run.
   An installer edited in the core, a core off its default branch (a detached HEAD too), or one where git does not answer,
@@ -174,6 +177,10 @@
   and a person's takes a marked off as theirs. A claim whose view of the switches is older than an end it shows as past
   reads them again, and an advisory reader still counts that lane as off. `dispatch host` says when an off ends or ended. A lease files no
   `queue-host-off` card for what is pinned there; the off with no end that replaces it does (`tests/test_fleet_switch.py`).
+- `dispatch-queue records put` and `lib/records_ref.py` (evolve-any-node-build S7): publishes a host's fenced records
+  directory onto `refs/regatta/records/<host>` on the queue home, refusing `--host`, symlinks, dot-files and over-cap
+  trees; the UTC day's first push is a root commit and later pushes the same day sit on top of it (`--dry-run` measures
+  without pushing; `tests/test_records_ref.py`).
 - Queue sweeps and polls group up to 50 branches per GitHub query, including claims recovered during the pass and their predecessors; never-seen predecessors keep waiting, recent events are shared per pass, and terminal disappearance asks for PRs live first, even without a recorded tip. A claim more than 9 minutes into a pass reads the recent-events page once more and asks live only where it names the branch, does not answer, or is full and does not reach back to the pass's start, and grouped rows are never kept as "no merged PR" for a gone branch. Unavailable answers fall back and forks are excluded (logbook #6949).
 - early-redesign S2 (2026-12-27): a vendor build can replace its approach early, as a Claude build does since S22.
   `run-vendor` asks `build-review approach` after a round's verifier and before its fix, offers its fixer a proposal where
