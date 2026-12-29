@@ -95,6 +95,14 @@
   24 hours, failed ones too, its place saved before it starts. The answer closes the bug only where it cites one commit it
   was shown, proved again under the close's lock; the comment gives that commit, main's head and how to see it. A guarded
   logbook's or target's words go nowhere.
+- `ops bound` closes a bug whose file is gone (ops-prune S5), where both arms stand: the commit that removed a file its
+  `Where:` names from main for good, through a merge too, goes to the row `lighthouse.prune`, and the close proves it again. No
+  proof: a file that moved, in one commit or several, whose lines other files of main now hold, that a longer path or a link
+  may stand for, or that the branch the bug was found on may bring back. The judge is told of the
+  other files the report names, and where lines of the removed one still stand. A change with a credential's shape in it is never
+  sent, and any comment after the commit, bar a tool's own note (it ends with the tool's marker), leaves the bug open and unasked. Each
+  git read gets the time the pass has left, and a pass goes on with the bug the last one stopped at, so neither a slow repo
+  nor a spent day holds the others back. Cases: `tests/ops_prune_git.sh`.
 - `reef` judges a line's cap by the load the line names (node-autoscale S2): `load=own`, or no word, is this login's
   runs' share as before; `load=pool` is the slot share's, read from a sixth number `hosts` now keeps in each history
   point; `load=whole` is the machine's. An owner row's cap is its machine's total, so on `whole` it steps down for the

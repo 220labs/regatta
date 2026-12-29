@@ -61,6 +61,7 @@ class Prune(unittest.TestCase):
                 (ops.common, "LOG_DIR", self.logs),
                 (ops.common, "CONFIG", self.conf),
                 (B, "armed", self.bound_armed),
+                (P, "READERS", {}),   # no clone here: a case that means one brings its reader
                 (ops, "place_of", lambda key, reg: self.places.get(key) or ("ok" if key in reg["repos"] else ops.PLACE_GONE[0])),
                 (ops, "repo_fenced", lambda *_: None),
                 (ops, "helm_ask", lambda: (ask, None)),
@@ -2295,7 +2296,7 @@ class Prune(unittest.TestCase):
                 self.git("merge", "-q", "--no-ff", "-m", "Merge outer", "outer", at=T0 - DAY)
                 self.push()
                 self.assoc = {nested: [self.pr(pull)]}
-                self.assertEqual(P.landings(ops.OPS, self.clone, sha, self.head), [self.head, nested])
+                self.assertEqual(P.landings(B.plan(ops.OPS, self.now, True)[0], self.clone, sha, self.head), [self.head, nested])
                 self.assertSaid(self.judge(self.fact(sha=sha)), want, want)
 
     def test_found_line_is_matched_from_the_pull_requests_side(self):
@@ -2633,7 +2634,7 @@ class Prune(unittest.TestCase):
                 self.arm, self.refuse, self.holds = True, None, lambda *_: None
                 asked = len(self.calls)
                 self.answer = lambda item: ("prune", self.main)
-                self.assertEqual(self.acts(8.1)[:1], [(1, "pruned")])
+                self.assertIn((1, "pruned"), self.acts(8.1))
                 self.assertEqual([c[0] for c in self.calls[asked:]], [] if code else [2])
 
     def test_evidence_lost_during_the_judgment_closes_nothing(self):
@@ -2700,9 +2701,9 @@ class Prune(unittest.TestCase):
         self.assertEqual(self.acts(code=3), [(1, "unread"), (2, "unread"), (3, "unread"), (4, "left")])   # a gate that fails is not asked on
         self.assertEqual((len(self.kept()["prune_calls"]), self.kept()["prune_checked"]), (3, {}))
         self.answer = lambda item: ("maybe", self.main)
-        self.assertEqual((self.acts(0.1, code=3)[0], len(self.kept()["prune_calls"])), ((1, "unread"), 6))
+        self.assertEqual((self.acts(0.1, code=3)[0], len(self.kept()["prune_calls"])), ((4, "unread"), 6))   # the one that was not asked about comes first
         self.answer = lambda item: ("keep", "")
-        self.assertEqual((self.acts(0.2), len(self.kept()["prune_calls"])), ([(n, "kept") for n in range(1, 6)], 11))
+        self.assertEqual((sorted(self.acts(0.2)), len(self.kept()["prune_calls"])), ([(n, "kept") for n in range(1, 6)], 11))
 
     def test_off_spends_nothing_and_the_recurring_prune_runs(self):
         self.judging()
@@ -2737,11 +2738,11 @@ class Prune(unittest.TestCase):
             fresh = B.Pass.fresh
             tick[:] = [1000]
             with patch.object(B.Pass, "fresh", lambda p, b: (tick.append(B.BOUND_DEADLINE - P.TAIL - 10), fresh(p, b))[1]):
-                self.assertEqual((self.acts(0.1), len(self.calls)), ([(1, "left")], 2))   # GitHub took the time
+                self.assertEqual((self.acts(0.1), len(self.calls)), ([(3, "left")], 2))   # GitHub took the time, and the pass went on where the last one stopped
             tick[:] = [1000]
             self.stub(P, "READERS", {"key": (lambda p, b, snap, find=self.find: (tick.append(B.BOUND_DEADLINE - P.TAIL + 1), find(p, b, snap))[1], None)})
             self.reads = []
-            self.assertEqual((self.acts(0.2), len(self.calls)), ([(1, "left")], 2))
+            self.assertEqual((self.acts(0.2), len(self.calls)), ([(4, "left")], 2))
             self.assertFalse([r for r in self.reads if "/commits/" in r])   # not one fact more
 
     def test_each_bug_is_judged_as_the_pass_has_it(self):

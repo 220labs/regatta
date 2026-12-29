@@ -50,6 +50,7 @@ class Bound(unittest.TestCase):
                 (ops, "repo_fenced", lambda *_: None), (ops, "helm_ask", lambda: (ask, None)),
                 (ops, "armed", lambda: (self.arm, None if self.arm else "the desk is not armed")),
                 (ops, "read_verdicts", lambda since: list(self.verdicts)), (ops, "append_verdicts", self.verdicts.extend),
+                (B.ops_prune, "READERS", {}),   # no clone here: ops_prune_git.py has the prunes by a commit
                 (ops, "gh_lines", self.lines), (ops, "gh_json", self.get), (ops, "gh_write", self.write)):
             p = patch.object(obj, name, value)
             p.start()

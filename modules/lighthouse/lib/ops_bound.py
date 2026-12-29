@@ -28,7 +28,7 @@ One pass, a repo at a time:
   prune    a `recurring` bug whose key S13's table shows quiet for seven days (lib/ops_prune.py), none of it before the
            arming, is labelled `pruned` and closed as not planned, by the same close. It needs no `Repo:`. The state keeps
            the dates it was judged on. Any other bug a commit of main shows to be over is closed so too, once a model read
-           the two together: no reader finds such a commit yet (ops-prune S5)
+           the two together: the commit that removed a file its `Where:` names (ops-prune S5)
   labels   an open bug lacking its state's label gets it; one open again loses `expired`, `pruned` and `fixed`, and one closed again
            other than as completed loses `fixed`
 
@@ -257,6 +257,8 @@ def load_state(o: Any, slug: str) -> dict:
     if not isinstance(calls, list) or any(not isinstance(t, (int, float)) or isinstance(t, bool) or not math.isfinite(t) for t in calls):
         raise o.Refused("%s holds invalid prune_calls" % state_file(o))
     st["prune_calls"] = list(calls)
+    first = st.get("prune_from")   # [filed, number] of the bug the code prunes go on from; any other shape: the oldest
+    st["prune_from"] = first if isinstance(first, list) and [type(x) for x in first] == [int, int] else [0, 0]
     return st
 
 
@@ -282,6 +284,8 @@ class Pass:
         self.stands = write                    # both switches stand, whether or not this run may write
         self.limits = {name: read_limit(o, name) for name in LIMITS}
         self.st, self.rows, self.wanted, self.acts, self.fails = load_state(o, slug), [], {}, 0, 0
+        self.finding = False   # facts are looked for: ops_prune's git stops where the pass's room ends
+        self.unasked: set = set()   # the bugs, as text, whose code prune this pass did not get to read
         self.off = False      # an arming taken back while the pass ran
         self.unread = {}      # {repo: its closes nobody has asked about yet}
         self.report = False   # the verb's own reading: it lists every act, told before or not
@@ -1550,7 +1554,8 @@ def bound(o: Any, now: Optional[float] = None, write: bool = True) -> "tuple[lis
     if write:
         if not stopped:
             quiet = {str(b.n) for b in p.open + p.closed if b.repo in p.unread}   # not judged this time: what was told of them stands
-            told = {k: 1 for k in p.st.get("wanted") or {} if k.split(":", 1)[0] in quiet}
+            unasked = {"%s:%s" % (n, PRUNED) for n in p.unasked}
+            told = {k: 1 for k in p.st.get("wanted") or {} if k.split(":", 1)[0] in quiet or k in unasked}
             p.st["wanted"] = {} if p.write else dict(told, **p.wanted)
         save_state(o, p.st)
         ops_land.write_rows(log_file(o), p.rows)
@@ -1668,7 +1673,7 @@ def cmd(o: Any, a: Any) -> int:
     if a.arm or a.off or a.check:
         return ops_land.switch(o, a, "ops bound", arm_file(o), lambda: armed(o), " --arm",
                                "armed: the desk moves bugs over the bound to latent, closes those unseen and the recurring ones whose key was "
-                               "quiet for seven days, every clock from now",
+                               "quiet for seven days, every clock from now, and those a model finds over by the commit that removed their file",
                                "off: the desk moves, closes and labels no bug for the bound")
     if a.reopen is not None:
         why = ops_land.owner_only(o, "ops bound --reopen %s" % a.reopen, "it reopens what the desk closed")

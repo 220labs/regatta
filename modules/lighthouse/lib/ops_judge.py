@@ -116,8 +116,8 @@ TASK = ("The issue is an item carried over from a to-do list, not a defect repor
         "`Done means: %s`: `fixed` means that line holds now because of a listed commit.")
 
 
-def git(o: Any, clone: Path, *args: str, ok: tuple = (0,)) -> str:  # cq: git-wrapper its failure is o.Refused, which closes nothing
-    """git's output in CLONE, or o.Refused: a read that fails is never an empty answer."""
+def git(o: Any, clone: Path, *args: str, ok: tuple = (0,), timeout: float = 120) -> str:  # cq: git-wrapper its failure is o.Refused, which closes nothing
+    """git's output in CLONE, or o.Refused: a read that fails, or takes over TIMEOUT s, is never an empty answer."""
     is_fetch = bool(args and args[0] == "fetch")
     is_log = bool(args and args[0] == "log")
     pin = DIFF_PIN if is_log else ()
@@ -127,7 +127,7 @@ def git(o: Any, clone: Path, *args: str, ok: tuple = (0,)) -> str:  # cq: git-wr
         env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_ATTR_NOSYSTEM="1")
     try:
         r = subprocess.run(["git", "-c", "core.quotePath=false", *pin, "--literal-pathspecs", "-C", str(clone), *args],
-                           capture_output=True, timeout=120, stdin=subprocess.DEVNULL, env=env)
+                           capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL, env=env)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise o.Refused("git %s did not run (%s)" % (args[0], type(e).__name__))
     if r.returncode not in ok:
