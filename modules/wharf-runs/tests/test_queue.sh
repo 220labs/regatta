@@ -3676,9 +3676,9 @@ python3 "$QB" cancel 'local=vault:../x' "${QC[@]}" > "$T/out" 2>&1; check "$?" "
 check "$(python3 "$QB" caller-session "${QC[@]}")" "-" "caller-session: no run record of the caller here: -"
 
 echo "  features: what hosts sample puts in the row"
-check "$(python3 "$QB" features --host laptop "${QC[@]}")" '{"features": ["feat-a"], "high_slot_below": 0, "host": "laptop", "line": true, "protocol": 5}' "a host's feature names, as the claim reads them"
-check "$(python3 "$QB" features --host elsewhere "${QC[@]}")" '{"features": [], "high_slot_below": 0, "host": "elsewhere", "line": false, "protocol": 5}' "a host no line names: none, and said"
-check "$(DISPATCH_HOST=buildbox python3 "$QB" features)" '{"features": ["feat-b"], "high_slot_below": 0, "host": "buildbox", "line": true, "protocol": 5}' "with no --host, this host's"
+check "$(python3 "$QB" features --host laptop "${QC[@]}")" '{"features": ["feat-a"], "high_slot_below": 0, "host": "laptop", "line": true, "protocol": 6}' "a host's feature names, as the claim reads them"
+check "$(python3 "$QB" features --host elsewhere "${QC[@]}")" '{"features": [], "high_slot_below": 0, "host": "elsewhere", "line": false, "protocol": 6}' "a host no line names: none, and said"
+check "$(DISPATCH_HOST=buildbox python3 "$QB" features)" '{"features": ["feat-b"], "high_slot_below": 0, "host": "buildbox", "line": true, "protocol": 6}' "with no --host, this host's"
 rm -f "$(cfg_own wharf-runs/features)"
 qreset
 
@@ -5671,6 +5671,10 @@ echo "ship-priority S1, ships.json rides on every write of a store: a put, a cla
 python3 "$(dirname "$0")/test_ships_file.py" "$QB" "$T" > "$T/ships-file.out" 2>&1
 check "$?" "0" "ship-priority S1's cases (tests/test_ships_file.py)"
 cat "$T/ships-file.out"
+echo "idea-start S6, the rules of an idea's admission receipt, and every put on a reserved topic refused"
+python3 "$(dirname "$0")/test_idea_receipts.py" "$QB" "$T" > "$T/idea-receipts.out" 2>&1
+check "$?" "0" "idea-start S6's cases (tests/test_idea_receipts.py)"
+cat "$T/idea-receipts.out"
 echo "queue-root-cause S2, the dry tug's two reads: a scope's pass lease with its entries, and its own store's moves log"
 python3 "$(dirname "$0")/test_tug_pass.py" "$QB" "$T" > "$T/tug-pass.out" 2>&1
 check "$?" "0" "S2's cases (tests/test_tug_pass.py)"

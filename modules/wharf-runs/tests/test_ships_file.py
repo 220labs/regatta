@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """ship-priority S1 (docs/ship-priority-2026-12-26.md): ships.json, each ship's priority word, rides on every write of
 a store's queue ref, the fleet's and a scope's alike. Nothing here writes a row through a verb: the file is put by hand.
+idea-start S6: idea-receipts.json rides beside it, each case held for both. Its bytes are the ships' and one more, so that
+neither file can stand in for the other.
 
 Run by test_queue.sh, inside its scratch HOME and config dir:
     python3 test_ships_file.py DISPATCH_QUEUE T
@@ -24,6 +26,7 @@ CTX = ["--cap", "3", "--launchctl", str(T / "launchctl"), "--prefix", "org.examp
 KEY = "repo--m1"
 WORDS = b'{"ships": {"0f0f": {"word": "high", "at": 7}},\n "a later field": [1]}\n'   # not as this code would dump it
 TORN = b'{"ships": {"0f0f": \xff'
+CARRIED = (q.SHIPS_FILE, q.IDEA_FILE)
 now = q.now()
 os.environ.update(DISPATCH_HOST="laptop", DISPATCH_QUEUE_NOW=str(now))
 fails = []
@@ -50,16 +53,18 @@ def root(url):
 
 
 def held(url):
-    r = git(url, "show", "%s:%s" % (q.REF, q.SHIPS_FILE))
-    return r.stdout if r.returncode == 0 else None
+    """The bytes ships.json holds, None for no file; both files' where the ideas' are not those and one more."""
+    ships, ideas = (r.stdout if r.returncode == 0 else None for r in (git(url, "show", "%s:%s" % (q.REF, n)) for n in CARRIED))
+    return ships if ideas == (None if ships is None else ships + b" ") else [ships, ideas]
 
 
 def by_hand(url, body):
-    """The queue ref's tree with ships.json at BODY's bytes, or without it for None, committed by no code of the queue's."""
-    rows = {n: x for n, x in root(url).items() if n != q.SHIPS_FILE}
+    """The queue ref's tree with ships.json at BODY's bytes and the ideas' at held()'s, or without them for None, committed by no code of the queue's."""
+    rows = {n: x for n, x in root(url).items() if n not in CARRIED}
     if body is not None:
-        blob = git(url, "hash-object", "-w", "--no-filters", "--stdin", data=body).stdout.decode().strip()
-        rows[q.SHIPS_FILE] = "100644 blob %s\t%s" % (blob, q.SHIPS_FILE)
+        for n, data in zip(CARRIED, (body, body + b" ")):
+            blob = git(url, "hash-object", "-w", "--no-filters", "--stdin", data=data).stdout.decode().strip()
+            rows[n] = "100644 blob %s\t%s" % (blob, n)
     tree = git(url, "mktree", data="".join(x + "\n" for x in rows.values()).encode()).stdout.decode().strip()
     commit = git(url, "commit-tree", tree, "-m", "by hand").stdout.decode().strip()
     assert git(url, "update-ref", q.REF, commit).returncode == 0
@@ -105,7 +110,7 @@ for kind, name in (("the fleet's store", None), ("a scope's store", "harbour-nin
     make = (lambda u=url: q.Fleet(u)) if name is None else (lambda u=url, n=name: q.Scope(n, u))
     print("  " + kind)
     make().do([put("m1")], "put m1", defer=False)
-    ok(q.SHIPS_FILE not in root(url) and make().ships == ("", b""), "no file: a write makes none")
+    ok(not set(CARRIED) & set(root(url)), "no file: a write makes none")
     s = make()
     s.read(s.fetch())
     ok(q.ship_doc(s) == {}, "  and it reads as no rows")
@@ -136,6 +141,11 @@ for kind, name in (("the fleet's store", None), ("a scope's store", "harbour-nin
     was, before = root(url), git(url, "rev-parse", q.REF).stdout
     s.do([{"op": "set", "key": KEY, "fields": {"note": "x"}}], "set", defer=False)
     ok(git(url, "rev-parse", q.REF).stdout != before and set(was) == set(root(url)), "the file taken away stays away: the root holds the names it had (%s)" % ", ".join(sorted(was)))
+    by_hand(url, TORN)
+    s.do([{"op": "remove", "key": k, "cond": {"id": e["id"]}, "why": "done"} for k, e in s.entries().items()], "empty", defer=False)
+    ok(not s.entries() and "queue" not in root(url) and held(url) == TORN, "a write that empties the queue keeps it (%s)" % sorted(s.entries()))
+    s.do([put("again")], "put again", defer=False)
+    ok(len(s.entries()) == 1 and held(url) == TORN, "  and so does the first put after it")
 
 print("  the real sweep, over the fleet's store and a scope's")
 url, far, home = str(own(T / "queue.git")), str(own(T / "ships-nine.git")), own(T / "ships-nine-queue")
@@ -163,6 +173,6 @@ print("  what a host says, and what a strict read takes")
 ok(q.QUEUE_PROTOCOL >= q.SHIPS_PROTOCOL == 5, "this code's row says it carries the file")
 ok(q.protocol_ready({"a": {"at": now, "protocol": 5}, "b": {"at": now, "protocol": 4}}, {}, q.SHIPS_PROTOCOL, now)[0] is False,
    "a live host on the tug's protocol is behind it")
-ok(q.SHIPS_FILE.encode() in q.STRICT_META, "a strict read judges the file's mode")
+ok({n.encode() for n in CARRIED} <= set(q.STRICT_META), "a strict read judges the file's mode")
 print("%d failed" % len(fails) if fails else "all passed")
 sys.exit(1 if fails else 0)

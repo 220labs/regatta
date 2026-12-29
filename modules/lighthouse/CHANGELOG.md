@@ -357,6 +357,8 @@
   own folder on the share, and the git folder there of a scope's local checkout. A link loop that runs through the root is judged by the text left past it. Past the budget, and on a core from before
   the walk's `land()`, each answer is as it was. `tests/nas_walk.py` holds seeded paths against the old reading and the real
   path, and fails on a new function of the three hooks that resolves or folds a path by itself (vendor-nas-write-guard-redo S3).
+- idea-start S6: the bug prune reads helm's `bl-doc-idea-v<number>…` name as the doc's own step, so its review is still
+  known (`tests/ops_prune.py`).
 - `libexec/overlay` places the standing jobs by the registry's `roles` (carried from the overlay's own
   installer). `--config` writes a clock job spelled `night:<job>` once per host of the night's list and `yard:evolve-<scope>`
   on that scope's yard, and leaves the file as it was where no line names a host; before, it wrote both as spelled and `--check`

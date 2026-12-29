@@ -46,8 +46,9 @@ DATE_RE = re.compile(r"-?\b\d{4}-\d\d-\d\d(?:t[\d:]+z?)?-?")
 GLUED_RE = re.compile(r"(?<![^\W_])(prs?|no)\.?(?=\d)")   # `PR7`, `no.7`
 NAME_RE = re.compile(r"(?:.*/)?(?:\d{4}-\d\d-\d\d-)?(.+)", re.S)   # of `claude/<host>/<date>-<name>`
 AGAIN = r"(?:-redo(?:-?\d{1,2})?|-r\d+)"   # ends the name of one more go at the branch it begins with: `-redo`, `-redo-2`, `-r2`
-# helm's starter on a step: `bl-<topic>-s3-<hash>`, and one more go at it: `bl-<topic>-s3-<hash>-redo`
-STARTED_RE = re.compile(r"\Abl-(?!bug-\d+-)(?:(.+?-s\d+[a-z]?)-[0-9a-f]{4}(-.+)|(.+)-[0-9a-f]{4}%s*)\Z" % AGAIN)
+# helm's starter on a step: `bl-<topic>-s3-<hash>` (`bl-doc-<topic>…` where the topic starts `idea-v<number>`),
+# and one more go at it: `bl-<topic>-s3-<hash>-redo`
+STARTED_RE = re.compile(r"\Abl-(?!bug-\d+-)(?:doc-(?=idea-v\d))?(?:(.+?-s\d+[a-z]?)-[0-9a-f]{4}(-.+)|(.+)-[0-9a-f]{4}%s*)\Z" % AGAIN)
 AGAIN_RE = re.compile(r"\A(.+?)%s+\Z" % AGAIN, re.S)
 FOLLOW_RE = re.compile(r"-(?:land|landing|\d)\Z")   # ends the name of a branch that lands or follows the one it begins with
 # of the name `bl-bug-<n>-<slug>-<hash>`, the hash or not: 4 digits, and 8 more on helm's approved retry

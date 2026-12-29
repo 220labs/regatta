@@ -23,7 +23,8 @@ LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
 VERDICT = re.compile(r"^\**Verdict:?\**:?\s*(?:(?:firm|evolved|new|kept|rejected)\b\s*[—–:-]\s*)?(?P<said>.+)$", re.M)
 # keel_parse keeps a goal's newest Measured date alone; the words after `G<n>` are the result
 MEASURED = re.compile(r"^\s*>\s*\*\*Measured,\s*(?P<date>\d{4}-\d{2}-\d{2}):?\*\*:?\s*(?P<g>G\d+)\b\s*[=:—–-]*\s*(?P<said>.+)$", re.M)
-BACKLOG = re.compile(r"^bl-(?!bug-|todo-)")   # backlog_start's name for a doc's step: `bl-<doc>-<step>-<hash>`
+# backlog_start's name for a doc's step: `bl-<doc>-<step>-<hash>`, with `doc-` before a doc named `idea-v<number>…`
+BACKLOG = re.compile(r"^bl-(?!bug-|todo-)(?:doc-(?=idea-v[0-9]))?")
 # a fix by its branch (backlog_start's `bl-bug-<issue>-…`, a topic that says fix) or by its title's own words
 FIX_TOPIC = re.compile(r"^bl-bug-|(?:^|-)(?:bug|fix|fixes|hotfix|regression|main-red)(?:-|$)")
 FIX_TITLE = re.compile(r"\b(?:fix(?:e[sd])?|bug|regression|hotfix)\b", re.I)

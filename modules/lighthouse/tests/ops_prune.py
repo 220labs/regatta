@@ -2353,6 +2353,7 @@ class Prune(unittest.TestCase):
                 ("claude/h/2027-01-03-bl-ops-prune-1f2e-redo", ("ops-prune's build review", "bl-ops-prune-1f2e"), ("ops", "redo")),
                 ("claude/h/2027-01-01-bl-ops-prune-s3-1f2e-redo", ("ops-prune S3's build review", "bl-ops-prune-s3-1f2e-redo", "bl-ops-prune-s3-1f2e, its review"), ("ops-prune S4's build review", "redo")),
                 ("claude/h/2027-01-01-bl-ops-prune-s3-1f2e-r2", ("ops-prune S3's build review",), ("ops-prune S4's build review",)),
+                ("claude/h/2027-01-01-bl-doc-idea-v2-rollout-s3-1f2e", ("the review of idea-v2-rollout S3",), ("rollout S3", "doc-idea")),
                 ("claude/h/2027-01-01-bl-bug-loop-s3-1f2e", ("bug-loop S3's build review",), ("loop S3",)),
                 ("claude/h/2027-01-01-ballast-s3-s7-seed", ("ballast S3's build review", "ballast S7's build review"), ("ballast S8's review", "ballast S70", "ballast")),
                 ("claude/h/2027-01-01-qv-s8-backlog-s3", ("qv-s8-backlog S3's review", "qv S8's review"), ("qv S3's review",)),

@@ -110,7 +110,10 @@ def slug(i):
         stem = re.sub(r"-\d{4}-\d{2}-\d{2}$", "", Path(i["doc"]).stem) + "-" + i["step"]
     else:
         stem = "todo-" + re.sub(r".*\[|\]$", "", i["key"])
-    stem = re.sub(r"[^a-z0-9]+", "-", stem.lower()).strip("-")[:40 - 3 - 5].strip("-") or "item"
+    stem = re.sub(r"[^a-z0-9]+", "-", stem.lower()).strip("-")
+    if re.match(r"idea-v[0-9]", stem):
+        stem = "doc-" + stem   # `bl-idea-v<number>` is an idea's own attempt (wharf-runs' idea_receipts.py): the queue refuses a step's put there
+    stem = stem[:40 - 3 - 5].strip("-") or "item"
     return "bl-%s-%s" % (stem, h)
 
 

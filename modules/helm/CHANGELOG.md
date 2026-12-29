@@ -716,6 +716,10 @@
   unread data file is refused before any call, so a late pass sends the whole page at once. A `--replace` whose call is
   lost on the way (its newest-version read) goes again once in the same pass, time allowing. The CLI deploy's answer is
   read in spacesheep 1.38.0's own words (`sha`, `merged`); an `outcome` it never prints still records nothing.
+- A backlog step of a doc named `idea-v<number>…` gets the topic `bl-doc-idea-v…`: `bl-idea-v<number>` is reserved for an
+  idea's own attempt, and the queue refuses any other put there. The daily report still joins it to its doc, and
+  lighthouse's bug prune still knows its review (idea-start S6, `tests/test_backlog_start.py`,
+  `tests/test_day_report.py`).
 - size-checks (2026-12-16): the stalls board reads `--size-why`, wharf-runs' new free-text reason flag, as one
   carrying a value, so a reason that reads `--login-pin` or `--login-prefer` never flips an entry's login preference.
   A stalled step's retry (`stalls_tick.dispatch_cmd`) carries the run's `size_why` as `--size-why`, so the ship's

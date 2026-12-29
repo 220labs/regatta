@@ -65,6 +65,8 @@ class Join(unittest.TestCase):
     def test_a_backlog_step_joins_its_doc(self):
         self.assertEqual(self.i.find("delta", "claude/node/2026-11-04-bl-tide-s3-ab12"), (self.r, ["S3"]))
         self.assertIsNone(self.i.find("delta", "claude/node/2026-11-04-bl-todo-tide-s3-ab12")[0])
+        r = record([step(1)], rel="docs/idea-v2-rollout-2026-11-01.md")   # backlog_start's `doc-`: `bl-idea-v2` is an idea's own
+        self.assertEqual(S.Index([r]).find("delta", "claude/node/2026-11-04-bl-doc-idea-v2-rollout-s1-ab12"), (r, ["S1"]))
 
     def test_a_branch_two_docs_stamp_is_one_ship_s(self):
         br = "claude/node/2026-11-04-harbour-lights-s1"

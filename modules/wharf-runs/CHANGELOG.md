@@ -1066,6 +1066,12 @@
   mount table answers for no sibling; a 12-digit number counts in links and maps too, and keeps both of its session's
   layouts; an overlay's folders count as in use; the table is listed again for what started meanwhile. Session-registry (S11) and
   held-work (S12–S14) checks are still missing (`tests/test_scratch_tidy.py`: `InUse`).
+- idea-start S6 (2026-12-29, docs/idea-start-2026-12-22.md): `bin/idea_receipts.py`, the rules of an idea's admission receipt:
+  the topic reserved for one attempt at an idea (`bl-idea-v1-<12 hex>-<8 to 12 hex>`), the receipt's schema, the starter's
+  signed grant, and `admit_put`, which judges one put against the receipts. The queue speaks protocol 6: every write of a
+  store's queue ref carries `idea-receipts.json` byte for byte, an empty queue and a file that does not parse included, and
+  `idea_doc` reads it strictly. Nothing writes a receipt yet, so any put or resume on a reserved topic is refused: "idea
+  admission is not built yet" (`tests/test_idea_receipts.py`, `tests/test_ships_file.py`).
 - agy-node-ready (2026-12-25): a node's Antigravity builder takes builds after `yard-node up`, or the `up` fails and says
   why. `up` now delivers the builder's sign-ins from the vault itself (`account-tokens`), then judges the builder end to
   end: its login's row in the node's walk, its feature, and the build road's own pre-flight. A FAIL there never pauses the

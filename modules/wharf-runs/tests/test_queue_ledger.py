@@ -1239,7 +1239,7 @@ ok(q.LEDGER_PROTOCOL == 3 and q.ledger_ready()[0] is False,
    "code on protocol 2 writes no ledger field: the ledger is written from protocol 3, S3's (%s)" % (q.ledger_ready(),))
 q.QUEUE_PROTOCOL = _p
 q._LEDGER.clear()
-ok(q.QUEUE_PROTOCOL == 5, "this code speaks protocol 5 (3: every caller settles; 4: a write carries the tug's receipts; 5: the ships' words)")
+ok(q.QUEUE_PROTOCOL == 6, "this code speaks protocol 6 (3: every caller settles; 4: a write carries the tug's receipts; 5: the ships' words; 6: the ideas' receipts)")
 ok(q.wake_word("answer") == "answer", "--wake takes a wake word")
 try:
     q.wake_word("Bad;word")

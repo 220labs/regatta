@@ -778,6 +778,10 @@ WORK_FILE = "work.json"     # work-sizing S2: first planned observations, on the
 LEASE_KEEP = 60 * 24 * 3600
 TUG_FILE = "tug.json"   # the receipts of the tug's published verdicts, at the ref's root (tugpublish.py)
 SHIPS_FILE = "ships.json"   # ship-priority: each ship's priority word, at each store's ref's root (ship_doc)
+IDEA_FILE = "idea-receipts.json"   # idea-start S6: the admission receipts of ideas' builds, at the ref's root (idea_doc)
+# any put on a reserved topic (idea_put; S33 admits one). Never `refused: …`: stale() reads that as nothing to keep, and
+# flush would then drop a put it replays with no card
+NO_IDEA_YET = "idea admission is not built yet"
 # the queue's protocol, which lighthouse's `hosts sample` puts in each host's row (`features` prints it): 1 is this
 # moves log; 2 is S2's reducer (the ledger's states, settle, the put rules, the removal gate), which reads and keeps a
 # ledger entry. The ledger's fields are written only once every live host's row reads LEDGER_PROTOCOL (ledger_ready):
@@ -785,9 +789,10 @@ SHIPS_FILE = "ships.json"   # ship-priority: each ship's priority word, at each 
 # done, so a switch at 2 would leave every ledger entry's run held for good once the last host updated (S2's build).
 # 3 (S3): every road that ends a lease or takes an entry off the queue settles a ledger entry first. 4 (queue-root-cause
 # S29): its writes carry tug.json, the tug's receipts, which older code's root drops; the file is first written once
-# every live host's row reads TUG_PROTOCOL. This code speaks 5 (ship-priority S1): its writes carry ships.json the same
-# way, and nothing writes a row there until every live host's row reads SHIPS_PROTOCOL
-QUEUE_PROTOCOL = 5
+# every live host's row reads TUG_PROTOCOL. 5 (ship-priority S1): its writes carry ships.json the same way, and nothing
+# writes a row there until every live host's row reads SHIPS_PROTOCOL. This code speaks 6 (idea-start S6): its writes
+# carry idea-receipts.json the same way, and nothing writes one yet
+QUEUE_PROTOCOL = 6
 SHIPS_PROTOCOL = 5
 TUG_PROTOCOL = 4
 LEDGER_PROTOCOL = 3
@@ -1701,6 +1706,7 @@ class Fleet:
         self.leases = {}            # S1: leases.json, each key's high-water lease number {key: {n, at}}
         self.tug = ("", b"")        # queue-root-cause S29: tug.json's (blob id, bytes), carried by blob, never judged here
         self.ships = ("", b"")      # ship-priority S1: ships.json's (blob id, bytes), carried the same way (ship_doc reads it)
+        self.ideas = ("", b"")      # idea-start S6: idea-receipts.json's (blob id, bytes), carried the same way (idea_doc reads it)
         self.ship_round: Optional[ShipRows] = None   # the ships' words as the last do() that wrote left them
         self.work_history = {}      # S2: first work observations survive entry removal and reseeds on other hosts
         self.work_unread = False    # the ref lacks work.json and the hosts copy did not read: write() must not stand in for it
@@ -2179,6 +2185,7 @@ class Fleet:
         self.leases = {}
         self.tug = ("", b"")
         self.ships = ("", b"")
+        self.ideas = ("", b"")
         self.work_history, self.work_unread = {}, False
         self.log_base = sha or ""
         self.log_lines = []
@@ -2187,7 +2194,7 @@ class Fleet:
                 self.work_copy(cached, timeout)
             return {}
         r = self.git("ls-tree", "-r", "--name-only", sha, "--", "queue/", "retired.json", REMOVALS_FILE, LEASES_FILE,
-                     TUG_FILE, SHIPS_FILE, WORK_FILE, timeout=io_t)
+                     TUG_FILE, SHIPS_FILE, IDEA_FILE, WORK_FILE, timeout=io_t)
         if r.returncode != 0:
             # a listing that failed is no empty queue: do() would push over every other host's entries
             # (the second review's item 2)
@@ -2231,6 +2238,9 @@ class Fleet:
                     continue
                 if n == SHIPS_FILE:
                     self.ships = (head[0].decode("ascii"), body)
+                    continue
+                if n == IDEA_FILE:
+                    self.ideas = (head[0].decode("ascii"), body)
                     continue
                 if n == WORK_FILE:
                     self.work_history = work_rows(body)   # advisory, as the leases: never Torn; the next write rebuilds it
@@ -2364,6 +2374,8 @@ class Fleet:
             top.append("100644 blob %s\t%s" % (self.tug[0], TUG_FILE))
         if self.ships[0]:
             top.append("100644 blob %s\t%s" % (self.ships[0], SHIPS_FILE))
+        if self.ideas[0]:
+            top.append("100644 blob %s\t%s" % (self.ideas[0], IDEA_FILE))
         if self.work_history and not self.work_unread:
             blob = _sha(self.git("hash-object", "-w", "--no-filters", "--stdin",
                                  input=json.dumps(self.work_history, sort_keys=True) + "\n"), "the work history")
@@ -2924,6 +2936,33 @@ def ship_doc(s: Any) -> dict[str, Any]:
     except (ValueError, RecursionError):
         return {}
     return d if isinstance(d, dict) else {}
+
+
+_IDEA_RECEIPTS: list[Any] = []
+
+
+def idea_receipts() -> Any:
+    """bin/idea_receipts.py, the receipts' pure rules, loaded once from beside this file."""
+    if not _IDEA_RECEIPTS:
+        _IDEA_RECEIPTS.append(common.load_source("dq_idea_receipts", str(HERE / "idea_receipts.py")))
+    return _IDEA_RECEIPTS[0]
+
+
+def idea_doc(s: Any) -> dict[str, Any]:
+    """The receipts document of S's last read, Torn where the file is there and does not read, an empty one included: a
+    receipt nobody can read is never none. Read with entries() or read(fetch()) first, as for ship_doc."""
+    if s.ideas[0] and not s.ideas[1]:
+        raise Torn("%s in the %s store is empty" % (IDEA_FILE, s.name))
+    try:
+        return idea_receipts().parse(s.ideas[1])
+    except ValueError as x:
+        raise Torn("%s in the %s store does not read (%s)" % (IDEA_FILE, s.name, x)) from x
+
+
+def idea_put(op: dict[str, Any]) -> bool:
+    """Whether OP would put or resume a job on a topic reserved for ideas (idea_receipts.reserved)."""
+    branch = _as_dict(op.get("entry")).get("branch") if op.get("op") == "put" else op.get("branch") if op.get("op") == "resume" else ""
+    return idea_receipts().reserved(topic_of(branch or ""))
 
 
 def round_minted(ops, entries):
@@ -6679,7 +6718,7 @@ STRICT_OPS = frozenset({
     "refuse", "requeue", "remove",
 })
 STRICT_META = (b"retired.json", REMOVALS_FILE.encode("ascii"), LEASES_FILE.encode("ascii"), TUG_FILE.encode("ascii"),
-               SHIPS_FILE.encode("ascii"), WORK_FILE.encode("ascii"))
+               SHIPS_FILE.encode("ascii"), IDEA_FILE.encode("ascii"), WORK_FILE.encode("ascii"))
 
 
 def _check_entry(entry, what):
@@ -13979,6 +14018,8 @@ def _apply_op(entries, op):
     if cur and cur.get("state") == TRANSFERRING and kind != "claim" and op.get("migration") != cur.get("id") \
             and not (cur.get("local_owner") and op.get("fallback") == cur.get("id")):
         return False, "busy transferring to its scope's queue"
+    if idea_put(op):
+        return False, NO_IDEA_YET
     if kind == REDRIVE:
         return redrive_lib().apply(SimpleNamespace(**globals()), cur, op) if cur else (False, "gone")
     if kind == "put":
@@ -24834,6 +24875,10 @@ def cmd_pin_road(a, ctx):
 
 
 def cmd_enqueue(a, ctx):
+    if idea_receipts().reserved(topic_of(a.branch)):
+        # before any other judgement: dispatch reads a put's exit 1 or 4 as leave to run the branch with no entry at all
+        why = "%s — refused: %s" % (a.branch, NO_IDEA_YET)
+        raise resume_refused(why, FOR_GOOD) if getattr(a, "resume", False) else Refused("dispatch-queue: %s, never queued" % why, 2)
     if getattr(a, "resume", False):
         if getattr(a, "dry_run", False):
             # the resume road writes as it judges: a dry run of it would write (the landing review, round 1)

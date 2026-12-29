@@ -115,6 +115,8 @@ class Guards(unittest.TestCase):
                 self.assertRegex(t, r"^bl-[a-z0-9][a-z0-9-]{1,36}[a-z0-9]$")
                 self.assertLessEqual(len(t), 40)
         self.assertTrue(st.slug(step()).startswith("bl-route-s2-"))
+        self.assertTrue(st.slug(step(doc="docs/idea-v2-rollout-2027-01-10.md")).startswith("bl-doc-idea-v2-rollout-s2-"))   # never an idea's reserved topic
+        self.assertTrue(st.slug(step(doc="docs/idea-start-2026-12-22.md")).startswith("bl-idea-start-s2-"))
         self.assertNotEqual(st.slug(step()), st.slug(step(key="demo:docs/other/route.md#S2")))
 
 
