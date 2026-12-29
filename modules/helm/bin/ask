@@ -8779,6 +8779,10 @@ def poll_tick(deadline=None, rest: float = 0):
         for line in res.get("charters") or []:   # the charter pass's faults (charterer S4), the same log
             if charterlib.fault(str(line)):
                 print("ask poll: %s" % line, file=sys.stderr)
+        import classify_tick
+        for line in res.get("notes") or []:   # said once per streak, so the pass that says it must reach the log
+            if str(line).startswith(classify_tick.KEY_NOTE):
+                print("ask poll: %s" % line, file=sys.stderr)
         # S11: a ping that did not go (deadman absent, refused, failed) or that warned reaches the log too:
         # in --json the tick's own line is otherwise thrown away, and a yard that never pings arms nothing
         for line in res.get("deadman") or []:

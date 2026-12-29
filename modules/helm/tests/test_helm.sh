@@ -3723,6 +3723,176 @@ print("ok", len(calls), rows[1]["action"], rows[1]["classifier"]["model"], rows[
 PY
   check "$(python3 "$T/shadow_cached.py" "$B" "$X/shadow-cached")" "ok 2 raise jev-1.14.0 0.82" \
     "plan.stall shadow: wait with a cached label then raise carries label, p, provider and model, a no-depth raise too; a dry run says raise; shadow off retries"
+  # A fresh interpreter per pass proves the key's cooldown and one-line streak survive the tick.
+  cat > "$T/classifier_key_backoff.py" <<'PY'
+import json, os, subprocess, sys, types
+from pathlib import Path
+root = Path(sys.argv[2]); root.mkdir(parents=True, exist_ok=True)
+t0 = 1760500000
+def unsure(repo, suffix=""):
+    topic = repo + suffix
+    return {"host": "testhost", "repo": repo, "branch": "claude/t/2026-10-14-" + topic, "tip": "abc123",
+            "topic": topic, "class": None, "action": "classify", "rule": "unsure", "run": topic + ".json",
+            "key_kind": "step", "key": ["testhost", repo, topic, "b1"], "depth": 1,
+            "end_reason": "idle 60 min", "reply": "still checking", "evidence": []}
+pair = [unsure("alpha"), unsure("beta")]
+notice = "plan.stall: classifier key unreadable"
+if len(sys.argv) > 3:
+    dt, answer, dry = int(sys.argv[3]), sys.argv[4], sys.argv[5] == "True"
+    os.environ.update(STALLS_NOW=str(t0 + dt), STALLS_LOG=str(root / "stalls.jsonl"),
+                      STALLS_STATE_DIR=str(root / "state"))
+    sys.path.insert(0, sys.argv[1])
+    import helmlib, stalls, stalls_tick as k
+    items = json.loads(sys.argv[6])
+    def classify(site, texts, ask, labels, **kw):
+        assert site == "plan.stall" and kw["caller"] == "helm tick"
+        with (root / "calls").open("a") as f:
+            f.write(kw["source"] + "\n")
+        if answer in ("refused", "refused-open") and kw["source"] == "alpha":
+            raise RuntimeError("refused: alpha is confidential")   # the gate's own fence, before any key is read
+        if answer in ("unreadable", "refused") or answer == "partial" and kw["source"] == "beta":
+            raise RuntimeError("fixture .env unreadable: Operation not permitted")
+        if answer == "other":
+            raise RuntimeError("provider did not answer")
+        if answer == "off":
+            return None
+        return {"items": {u: {"label": "yes", "p": 0.82} for u in texts} if answer != "no-label" else {},
+                "provider": "jev", "model": "fixture"}
+    def load(*a):
+        if answer == "load":
+            raise ImportError("fixture gate did not load")
+        return types.SimpleNamespace(classify=classify)
+    k._load = load
+    k.mode = lambda t: ("armed", "fixture")
+    helmlib.brake_refusal = lambda: None
+    k.road_open = lambda: (False, "fixture")
+    k.note_brake = lambda *a: []
+    k.acted_elsewhere = lambda res: []
+    k.LANDER_ROADS = False
+    stalls.judge = lambda **kw: {"hosts": ["testhost"], "stalls": [], "unsure": items, "notes": [], "runs": []}
+    stalls.keep_judged = lambda *a, **kw: None
+    stalls.LAST_QUEUE_READ = types.SimpleNamespace(bad=None, retry_why=lambda *a: None)
+    k.escalate = k.charter_pass = k.digest_pass = k.yard_drops = lambda *a, **kw: []
+    k.report = lambda *a, **kw: None
+    result = k.tick(dry_run=dry, peer=False)
+    print(json.dumps({"decisions": [line for _, line, _ in result["decisions"]],
+                      "notes": result["notes"], "lines": k.lines_of(result)}))
+    sys.exit(0)
+def run(dt, answer="unreadable", items=pair, dry=False, folder=root):
+    p = subprocess.run([sys.executable, __file__, sys.argv[1], str(folder), str(dt), answer, str(dry), json.dumps(items)],
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+    assert p.returncode == 0, (p.returncode, p.stdout, p.stderr)
+    return json.loads(p.stdout)
+def calls(folder=root):
+    p = folder / "calls"
+    return p.read_text().splitlines() if p.exists() else []
+def said(result):
+    return sum(line.startswith(notice) for line in result["lines"])
+first = run(0)
+why = first["decisions"][0]["why"]
+assert len(first["decisions"]) == 2 and all(d["action"] == "raise" and d["why"] == why for d in first["decisions"]), first
+assert "asked again after 30 min" in why and calls() == ["alpha"] and said(first) == 1, first
+state = root / "state/classifier-key.json"
+saved = state.read_bytes()
+for dt, items in ((300, pair), (900, [unsure("alpha", "-new"), unsure("beta", "-new")]), (1799, pair), (-60, pair)):
+    r = run(dt, items=items)
+    assert all(d["action"] == "raise" and d["why"] == why for d in r["decisions"]), r
+    assert calls() == ["alpha"] and said(r) == 0 and state.read_bytes() == saved, r
+probe = run(1800)
+assert calls() == ["alpha", "alpha"] and said(probe) == 0, probe
+assert all(d["why"] == why for d in probe["decisions"]), probe
+assert json.loads(state.read_text())["t"] == t0 + 1800
+assert said(run(2100)) == 0 and len(calls()) == 2
+recovered = run(3600, "answer")
+assert len(calls()) == 4 and json.loads(state.read_text()) == {} and said(recovered) == 0, recovered
+assert all(d["action"] == "raise" and d["classifier"]["label"] == "retry" and "shadow" in d["why"]
+           for d in recovered["decisions"]), recovered
+fresh = [unsure("alpha", "-recovered"), unsure("beta", "-recovered")]
+run(3660, "answer", fresh)
+assert len(calls()) == 6   # the answer released the whole tick before another 30 minutes
+again = run(3720, items=[unsure("alpha", "-again"), unsure("beta", "-again")])
+assert len(calls()) == 7 and said(again) == 1, again
+saved = state.read_bytes()
+dry = run(3780, "answer", [unsure("alpha", "-dry"), unsure("beta", "-dry")], dry=True)
+assert len(calls()) == 7 and state.read_bytes() == saved and said(dry) == 0, dry
+assert all(d["why"] == why for d in dry["decisions"]), dry   # what an armed tick would say while the hold lasts
+
+# Ordinary errors keep their per-stall hour and still ask both repos; no key streak or note.
+ordinary = root / "ordinary"
+for dt, expected in ((0, 2), (300, 2), (3600, 4)):
+    r = run(dt, "other", folder=ordinary)
+    assert len(calls(ordinary)) == expected and said(r) == 0, r
+    assert all(d["action"] == "raise" and "after 60 min" in d["why"] for d in r["decisions"]), r
+assert not (ordinary / "state/classifier-key.json").exists()
+
+# A probe that fails for another reason says that reason, keeps the streak, starts no new one, and uses up no turn.
+faults = root / "probe-faults"
+run(0, folder=faults)
+def fresh_pair(tag):
+    return [unsure("alpha", tag), unsure("beta", tag)]
+for n, (answer, says, asked) in enumerate((("other", "provider did not answer", 3), ("off", "row is off", 5),
+                                           ("no-label", "no label for this item", 7), ("load", "did not load", 7)), 1):
+    r = run(1800 * n, answer, fresh_pair("-%d" % n), folder=faults)
+    assert len(calls(faults)) == asked and said(r) == 0, r
+    assert all(d["action"] == "raise" and says in d["why"] and "after 60 min" in d["why"] for d in r["decisions"]), r
+    assert json.loads((faults / "state/classifier-key.json").read_text())["t"] == t0
+run(7500, "answer", fresh_pair("-answer"), folder=faults)
+assert len(calls(faults)) == 9 and json.loads((faults / "state/classifier-key.json").read_text()) == {}
+
+# A repo the gate refuses sorts first: it never stands in for the key, so the open repo is probed each 30 minutes.
+fence = root / "refused-first"
+r = run(0, "refused", folder=fence)
+assert calls(fence) == ["alpha", "beta"] and said(r) == 1 and "refused:" in r["decisions"][0]["why"], r
+assert r["decisions"][1]["why"] == why, r
+run(1800, "refused", folder=fence)
+run(3600, "refused", folder=fence)
+assert calls(fence)[2:] == ["beta", "alpha", "beta"], calls(fence)
+r = run(5400, "refused-open", folder=fence)
+assert calls(fence)[5:] == ["beta"] and r["decisions"][1].get("classifier"), r
+assert json.loads((fence / "state/classifier-key.json").read_text()) == {}
+
+# Alone in a probe pass, that repo leaves the turn to the next pass, which finds the key readable again.
+alone = root / "refused-alone"
+run(0, items=[unsure("beta")], folder=alone)
+r = run(1800, "refused", [unsure("alpha")], folder=alone)
+assert calls(alone) == ["beta", "alpha"] and "refused:" in r["decisions"][0]["why"] and said(r) == 0, r
+r = run(2100, "answer", [unsure("beta", "-new")], folder=alone)
+assert calls(alone)[2:] == ["beta"] and r["decisions"][0].get("classifier"), r
+assert json.loads((alone / "state/classifier-key.json").read_text()) == {}
+
+# A stamp a wrong clock left a day ahead is probed, never waited for.
+ahead = root / "ahead"
+run(86400, folder=ahead)
+r = run(0, "answer", folder=ahead)
+assert len(calls(ahead)) == 3 and all(d.get("classifier") for d in r["decisions"]), r
+
+# A state folder that takes no write (here a file) costs the backoff alone: the pass goes on and says so.
+stuck = root / "no-state"
+stuck.mkdir()
+(stuck / "state").write_text("")
+r = run(0, folder=stuck)
+assert calls(stuck) == ["alpha"] and all(d["action"] == "raise" and d["why"] == why for d in r["decisions"]), r
+assert sum("classifier key backoff not saved" in n for n in r["notes"]) == 1 and said(r) == 1, r
+
+# The scheduled road: `ask poll` runs the tick with --json, and its log gets the streak's line, no other note.
+road = root / "poll"
+(road / "home").mkdir(parents=True)
+(road / "tick.py").write_text("print(%r)" % json.dumps({"stalls": [], "unsure": [], "hosts": [], "dry": False,
+                                                          "notes": first["notes"] + ["another note"]}))
+p = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1])\nfrom importlib.machinery import SourceFileLoader\n"
+                    "ask = SourceFileLoader('ask_mod', sys.argv[1] + '/ask').load_module()\nask.tick_road = lambda: 'full'\nask.poll_tick()",
+                    sys.argv[1]], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+                   env=dict(os.environ, HOME=str(road / "home"), ASK_CACHE_DIR=str(road / "cache"),
+                            ASK_TICK_CMD="%s %s" % (sys.executable, road / "tick.py")))
+assert p.returncode == 0 and p.stderr.count("ask poll: " + notice) == 1 and "another note" not in p.stderr, (p.stdout, p.stderr)
+partial = run(0, "partial", folder=root / "partial")
+assert len(calls(root / "partial")) == 2 and said(partial) == 1, partial
+assert partial["decisions"][0].get("classifier") and partial["decisions"][1].get("classifier_key_unreadable"), partial
+print("ok: shared key cooldown, persisted probes, recovery, one line per streak, other failures, clocks, a stuck folder and the poll's log")
+PY
+  check "$(python3 "$T/classifier_key_backoff.py" "$B" "$X/classifier-key")" \
+    "ok: shared key cooldown, persisted probes, recovery, one line per streak, other failures, clocks, a stuck folder and the poll's log" \
+    "plan.stall: two repos and fresh processes share a 30-minute key backoff; every skipped stall is raised with the same why"
   check "$(python3 - "$B" "$HOME" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1])

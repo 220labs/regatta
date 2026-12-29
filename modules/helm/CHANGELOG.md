@@ -24,6 +24,11 @@
   A plain `helm backlog` still lists an old Go whose proof does not read; only a pass waits for it. A dropped Save's commit
   git could not open holds the pass, a push that never started rewinds the branch, a Save waits where the state does not
   save, and the card of a hold no idea reads is kept while its Save waits.
+- An unreadable classifier key holds the whole tick (2026-12-28): the first `unreadable:` failure ends the pass, one
+  probe goes out every 30 minutes (`classifier-key.json` in the tick's state folder) and an answer ends the streak, where
+  every repo and every new stall asked again. The line at a streak's start reaches `ask poll`'s log too. A repo that fails
+  for its own reason keeps that reason, never holds the others and uses up no probe; every unsure stall is still raised, with
+  the same words asked or skipped. The classifier is a module of its own, `bin/classify_tick.py` (`tests/test_helm.sh`).
 - idea-entry S19 (2026-12-28): the composer reads the configured start word and time back while typing, distinguishes
   a trailing word that only asks from an unparsed time, and leaves the start decision to capture. Its parser preview
   is checked against sextant on both templates with a seeded parity corpus; the single draft and send lifecycle stay intact.

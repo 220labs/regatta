@@ -103,7 +103,8 @@ its dispatch log from the recorded offset for a FAILED line (a refusal at fire t
 
 Stdlib, Python 3.9. STALLS_NOW pins the clock, STALLS_LOG and STALLS_STATE_DIR move the files,
 STALLS_DISPATCH, STALLS_AUTOFINISH_RUN, STALLS_HARNESS and STALLS_ASK replace the tools (the tests'); the classifier's
-provider is the plan.stall row's (GATE_PLAN_STALL_PROVIDER overrides it, bin/gate).
+provider is the plan.stall row's (GATE_PLAN_STALL_PROVIDER overrides it, bin/gate); its calls, and the 30 minutes an
+unreadable key holds them all (`classifier-key.json` in the state folder), are bin/classify_tick.py's.
 """
 import contextlib
 import datetime
@@ -123,6 +124,7 @@ import helmlib  # noqa: E402
 common = helmlib._common()   # the regatta core (lib/find_core.py); none is an ImportError naming it
 import asklib  # noqa: E402
 import stalls  # noqa: E402
+import classify_tick  # noqa: E402
 import lander_tick  # noqa: E402
 import road_state  # noqa: E402
 
@@ -151,9 +153,7 @@ YARD_START_WAIT = 15 * 60
 # counts as any refusal does (queue-followthrough's landing review). This Mac's live pick rewrites the cache
 # week_refusal reads, so the next tick waits there without calling the tool.
 NO_ACCOUNT_RE = re.compile(r"^autofinish-run: not starting \S+ — no account may run this now\b")
-CLASSIFY_SITE = "plan.stall"
 CLASSIFY_SHADOW = True           # D2 A (docs/jev-usage-2026-12-14.md): ask and log label/p, raise every stall until benched
-CLASSIFY_AGAIN = 3600            # a classifier that failed is asked again after this, not every tick
 ON_PEER_DELAY = 120              # --at for a run sent to a peer (dispatch's --on takes @EPOCH)
 TOOL_TIMEOUT = float(os.environ.get("STALLS_TOOL_TIMEOUT") or 150)
 ORCA_RETRY_TIMEOUT = 330         # the orca adapter waits up to 300 s for worker-start ("exits 0 only once ready")   # dispatch's --fallback probe (10 s) and ssh; autofinish-run's 120 s
@@ -174,18 +174,6 @@ STRIP_ENV = ("CLAUDECODE",) + stalls.CALLER_ENV + tuple(
                               "PLAN_SPACE", "TASK", "REPO", "PIN", "ARM", "ARM_CLASS", "ARM_STEP", "COIN", "COIN_ROADS", "SKIPPER_TYPED", "SKIPPER_SCOPE", "SCOPE")) + tuple(
     "RUN_SEED_" + v for v in ("LABEL", "LOG", "YEAR", "DEPTH", "BRIEF"))
 LOGIN_ENV = ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN")   # autofinish-run picks its own, as start_runner lets it
-CLASSIFY_ASK = "Should this stalled run be started again, fresh from its brief, by an unattended agent?"
-CLASSIFY_LABELS = {
-    "yes": "it stopped mid-task — interrupted, an error, a loop it was still in, a check it was still "
-           "fixing — and nothing in it waits on a person: a fresh run from the same brief would likely finish",
-    "no": "it finished, reported or handed over its result, asked a person something, or stopped on "
-          "purpose: running it again would repeat finished work or go past a person",
-}
-CLASSIFY_CONTEXT = (
-    "Each item is one unattended Claude Code build run that ended without the closing line it is "
-    "asked to end with (done, or waiting for the owner). The text is how it ended and the end of its "
-    "last reply. A retry costs about $1.85 of plan usage and starts the step from its written brief "
-    "with the branch as the earlier run left it.")
 
 
 def home():
@@ -389,6 +377,8 @@ class Memory:
     def classify_failed_at(self, i):
         for ln in reversed(self.by_ident.get(i, [])):
             if ln.get("classifier_error"):
+                if ln.get("classifier_key_unreadable"):
+                    return None   # the tick-wide clock owns this failure, not this stall's hour
                 return ln.get("t") or 0
             if isinstance(ln.get("classifier"), dict):
                 return None
@@ -1035,49 +1025,6 @@ def report(road, topic, status, progress, branch=None):
     return rc
 
 
-# ---------------------------------------------------------------------------- the classifier
-
-def classify(items, t):
-    """{ident: {"label": retry | raise, "p", "provider", "model"} | {"error": …}} for unsure stalls, through
-    bin/gate classify (one call per repo: a call has one source, and the source decides the vendor
-    rules). Never a model called directly (AGENTS.md); never a guarded repo's text (stalls.py reads
-    none, and the gate refuses one without the owner's quote)."""
-    out = {}
-    if not items:
-        return out
-    try:
-        gate = _load("gate_for_tick", helmlib.peer("gate"))
-    except Exception as e:
-        return {i: {"error": "bin/gate did not load (%s)" % e} for i, _ in items}
-    by_repo = {}
-    for i, s in items:
-        by_repo.setdefault(s.get("repo") or "?", []).append((i, s))
-    for repo, group in sorted(by_repo.items()):
-        ids = {"u%d" % n: (i, s) for n, (i, s) in enumerate(group)}
-        texts = {k: "Topic %s, repo %s. How it ended: %s. The end of its last reply: %s" % (
-            s.get("topic"), repo, s.get("end_reason") or "no end recorded", (s.get("reply") or "(none read)").strip())
-            for k, (i, s) in ids.items()}
-        try:
-            r = gate.classify(CLASSIFY_SITE, texts, CLASSIFY_ASK, CLASSIFY_LABELS, context=CLASSIFY_CONTEXT,
-                              source=repo, caller="helm tick", timeout=120)
-        except Exception as e:   # GateOff, GateError, a vendor down: fail closed — raised, asked again later
-            for k, (i, s) in ids.items():
-                out[i] = {"error": "%s: %s" % (e.__class__.__name__, str(e)[:160])}
-            continue
-        if r is None:
-            for k, (i, s) in ids.items():
-                out[i] = {"error": "the %s row is off" % CLASSIFY_SITE}
-            continue
-        for k, (i, s) in ids.items():
-            got = (r.get("items") or {}).get(k) or {}
-            if got.get("label") not in CLASSIFY_LABELS:
-                out[i] = {"error": "no label for this item"}
-                continue
-            out[i] = {"label": "retry" if got["label"] == "yes" else "raise", "p": got.get("p"),
-                      "provider": r.get("provider"), "model": r.get("model")}
-    return out
-
-
 # ---------------------------------------------------------------------------- one tick
 
 def base_line(s, t):
@@ -1244,6 +1191,7 @@ def tick(dry_run=False, peer=True, asks_only=False):
     # the unsure: a permanent raise first (no classifier spent on it), then the memo, then one call per repo
     unsure = []
     ask = []
+    key_held = classify_tick.key_hold(t)   # the classifier's key does not read: nothing is asked while this holds
     for s in res["unsure"]:
         i = ident(s)
         pre = decide(s, mem, t, "dry", label="retry", queued=qread, shadow=False)   # "dry": no live read bar the queue judge() read
@@ -1252,9 +1200,11 @@ def tick(dry_run=False, peer=True, asks_only=False):
             unsure.append((s, c, pre))   # an answer cached while it waited stays on its raise line
         elif c:
             unsure.append((s, c, None))
-        elif m == "armed" and not (mem.classify_failed_at(i) and t - mem.classify_failed_at(i) < CLASSIFY_AGAIN):
+        elif m == "armed" and not (mem.classify_failed_at(i) and t - mem.classify_failed_at(i) < classify_tick.AGAIN):
             ask.append((i, s))
             unsure.append((s, "ask", None))
+        elif key_held and not mem.classify_failed_at(i):
+            unsure.append((s, None, {"action": "raise", "why": classify_tick.raise_why(key_held)}))   # what an armed tick says
         elif CLASSIFY_SHADOW and not mem.classify_failed_at(i):
             # not armed: in shadow the outcome is known unasked, so the preview names what an armed tick would do
             pre = decide(s, mem, t, "dry", queued=qread)
@@ -1264,9 +1214,10 @@ def tick(dry_run=False, peer=True, asks_only=False):
         else:
             failed = mem.classify_failed_at(i)
             unsure.append((s, None, {"action": "raise" if failed else "dry", "would": None if failed else "classify",
-                                     "why": "the classifier failed at %s; asked again after %d min" % (hm(failed), CLASSIFY_AGAIN // 60)
+                                     "why": "the classifier failed at %s; asked again after %d min" % (hm(failed), classify_tick.AGAIN // 60)
                                      if failed else "not armed for action: %s" % CLASSIFIER_NOTE}))
-    answers = classify(ask, t) if ask else {}
+    classify_notes = []
+    answers = classify_tick.classify(ask, t, _load, classify_notes)
 
     todo = [(s, None, None) for s in res["stalls"]] + unsure
     for s, c, pre in todo:
@@ -1279,8 +1230,9 @@ def tick(dry_run=False, peer=True, asks_only=False):
             c = answers.get(i) or {"error": "no answer"}
             if c.get("error"):
                 extra["classifier_error"] = c["error"]
-                dec = {"action": "raise", "why": "the classifier failed (%s) — raised; asked again after %d min" % (
-                    c["error"], CLASSIFY_AGAIN // 60)}
+                if c.get("key_unreadable"):
+                    extra["classifier_key_unreadable"] = True
+                dec = {"action": "raise", "why": classify_tick.raise_why(c)}
             else:
                 extra["classifier"] = c
                 dec = decide(s, mem, t, m, label=c["label"], queued=qread)
@@ -1374,7 +1326,7 @@ def tick(dry_run=False, peer=True, asks_only=False):
         drops = [] if asks_only else yard_drops(mem, t, write, m)
     except Exception as e:   # cq: broad-except a failed drop costs its line, never the tick's verdicts
         drops = ["yard drops: the pass failed (%s: %s)" % (e.__class__.__name__, str(e)[:160])]
-    notes = list(res.get("notes") or []) + brake_lines + lander_notes + drops
+    notes = list(res.get("notes") or []) + brake_lines + classify_notes + lander_notes + drops
     if qread.bad and not any(str(x).startswith("queue: unreadable") for x in notes):
         notes.append("queue: unreadable (%s) — a dead build it may hold is neither retried nor raised this pass" % qread.bad)
     try:
@@ -1402,7 +1354,7 @@ def tick(dry_run=False, peer=True, asks_only=False):
             "brake": brake, "orca_dead": res.get("orca_dead")}
 
 
-CLASSIFIER_NOTE = "bin/gate classify %s would say retry or raise" % CLASSIFY_SITE
+CLASSIFIER_NOTE = "bin/gate classify %s would say retry or raise" % classify_tick.SITE
 
 
 # ---------------------------------------------------------------------------- the stall road (skipper-resilience S8)
