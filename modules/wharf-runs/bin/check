@@ -20,7 +20,8 @@
 # attended, unattended, a vendor build, the lander, and there is no fallback: a CI that gives no verdict ends the summary
 # `PENDING CI — <why>` and exits 75, neither a pass nor a red (run check again later; the PR's CI goes on meanwhile), a
 # checkout CI cannot judge as it stands (uncommitted work, no claude/* branch, no gh) is REFUSED, exit 2, with what to do
-# first, and --local, --full, --fresh or an --only of a command CI runs is REFUSED too. What still runs here: check_ci.py's
+# first, and --local, --full, --fresh or an --only of a command CI runs is REFUSED too. What still runs here:
+# the line's quality gate before CI (120 s, only a finding ends the check), check_ci.py's
 # LOCAL_COMMANDS beside the CI wait; a line command CI does not cover, by --only; one targeted test file, by --only; the
 # whole line for a person who says why (--local-why TEXT, refused unattended); and the line of a repo with no CI road for
 # the checkout (nothing declared, no PR workflow, an origin that is not GitHub, no required checks, a provider switch, a confidential scope),

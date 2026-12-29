@@ -137,6 +137,9 @@
   which starts the run as before; so does a git that times out. A step parked on such a refusal is told to clear that cause,
   not to finish the other step. A branch of one step fetches no other branch (`test_ship_launch_guard.py`).
 
+- `check` (2026-12-29) runs the check line's quality gate on the committed tip before asking or waiting
+  for CI. A finding ends the check with the command and its log. A pass, a timeout, or a gate that is missing or crashes
+  leaves CI in charge (`tests/test_check_ci.sh`, `tests/test_check.sh`).
 - Merge runs (2026-12-28), Claude's own `merge-<topic>` sessions and builders' turns alike, get 15 minutes for targeted tests together, conflicted files first. At a Claude run's deadline the launcher can still prove, check and judge a written `MERGED` verdict once the original session is confirmed ended; shutdown retries stay bound to that session and hold on a changed pid or uncertain exit.
 - park-wakes-redo S47 (2026-12-28): `bin/ci_profile.py` proves when a run on one commit speaks for another. `same_inputs` wants a review of
   the shard that holds at both commits and compares their whole trees by name, mode and content: only the text of a path that every

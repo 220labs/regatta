@@ -115,6 +115,12 @@ check "$?" "2" "a whitespace-only reason is refused"
 check "$?" "2" "a multiline reason cannot forge summary lines"
 "$B/check" "$LCI" --local-why debug --verify > /dev/null 2>&1
 check "$?" "2" "--verify cannot select a local run"
+cp "$LCI/AGENTS.md" "$T/before-quality.md"
+printf -- '- check: `python3 modules/wharf/bin/quality . --base auto`\n' > "$LCI/AGENTS.md"
+echo 'python3 modules/wharf/bin/quality . --base auto' >> "$LCI/.github/ci/line"
+"$B/check" "$LCI" --only quality --out "$T/only-quality" > "$T/only-quality.out" 2>&1
+check "$?:$(grep -c 'CI runs .*modules/wharf/bin/quality' "$T/only-quality.out")" "2:1" "quality before CI does not open --only"
+mv "$T/before-quality.md" "$LCI/AGENTS.md"
 rm -f "$LCI/.github/ci/line"
 "$B/check" "$LCI" --local --out "$T/ci-local-guest" > /dev/null
 check "$?:$(tail -1 "$T/ci-local-guest/summary")" "0:DONE 2/2" "a guest clone with no CI declaration still accepts --local"

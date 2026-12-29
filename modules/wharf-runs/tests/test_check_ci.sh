@@ -519,9 +519,114 @@ class CheckCI(unittest.TestCase):
         p = self.run_check()
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn('DONE 2/2', p.stdout)
+        self.assertNotIn('check: quality', p.stdout)
+        self.assertNotIn('wharf/bin/quality', p.stdout)
         self.assertFalse((self.root / 'logs/passed').exists())
         self.assertFalse((self.root / 'local').exists())
         self.assertIn(['git', 'push', 'origin', self.g('rev-parse', 'HEAD') + ':refs/heads/claude/test/check-ci'], self.events())
+
+    def quality_contract(self, body=None):
+        command = 'python3 modules/wharf/bin/quality . --base auto --advisory'
+        line = 'bash local.sh && ' + command
+        (self.wt / 'AGENTS.md').write_text('- check: `' + line + '`\n')
+        (self.wt / '.github/ci/share.sh').write_text('[ "$1" = line ] && echo "' + line + '"\n')
+        if body is not None:
+            gate = self.wt / 'modules/wharf/bin/quality'
+            gate.parent.mkdir(parents=True)
+            gate.write_text('import os, sys, time\nfrom pathlib import Path\n' + body)
+        self.g('add', '.'); self.g('commit', '-qm', 'quality contract')
+        return command
+
+    def test_quality_red_precedes_even_an_existing_ask(self):
+        command = self.quality_contract('print("FAIL finding\\nquality: FAIL — 1 finding(s)")\nsys.exit(1)\n')
+        self.g('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        self.env['CLAUDE_UNATTENDED'] = 'dispatch'
+        (self.wt / 'AGENTS.md').write_text('- check: `bash local.sh`\n')
+        self.g('commit', '-qam', 'branch drops quality')
+        self.set_state(pr=True, labels=[dict(name='ci-asked')])
+        p = self.run_check('--builder')
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        summary = (self.out / 'summary').read_text()
+        self.assertRegex(summary, r'^\d\d:\d\d rc=1 \d+s python3 modules/wharf/bin/quality ')
+        self.assertIn(command + '\nFAILED ', summary)
+        self.assertEqual((self.out / 'local-01-quality.log').read_text(),
+                         'FAIL finding\nquality: FAIL — 1 finding(s)\n')
+        self.assertEqual((self.out / '.check-commands.tsv').read_text(), '1\tlocal-01-quality.log\t' + command + '\n')
+        self.assertFalse([e for e in self.events() if e[0] == 'gh' or e[:2] == ['git', 'push']])
+
+    def test_quality_green_runs_once_then_waits_for_ci(self):
+        self.quality_contract('assert sys.argv[1:] == [".", "--base", "auto", "--advisory"]\n'
+                              'with open(os.environ["CI_CALLS"], "a") as f: print(\'["quality"]\', file=f)\n')
+        self.set_state(pr=True, pending_once=True)
+        p = self.run_check('--ci-full')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        calls = self.events()
+        self.assertEqual(calls.count(['quality']), 1)
+        self.assertLess(calls.index(['quality']), next(i for i, e in enumerate(calls) if 'ci-asked' in e))
+        self.assertEqual(json.loads(self.state.read_text())['polls'], 2)
+        self.assertFalse((self.root / 'local').exists())
+        self.assertNotIn('check: quality', p.stdout)
+        self.assertNotIn('wharf/bin/quality', p.stdout)
+        self.assertTrue(p.stdout.endswith('DONE 2/2\n'))
+
+    def test_quality_missing_or_late_leaves_ci_in_charge(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+        self.quality_contract()
+        p = self.run_check()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(p.stdout.count('quality could not start'), 1)
+        self.assertTrue(p.stdout.endswith('DONE 2/2\n'))
+        self.quality_contract('time.sleep(60)\nsys.exit(1)\n')
+        self.set_state(pr=True)
+        m = self.ci_module()
+        self.assertEqual(m.check_quality.BOUND, 120)
+        with patch.object(m.check_quality, 'BOUND', 0.1), redirect_stdout(StringIO()) as output:
+            self.assertEqual(self.run_main(m)[0], 0)
+        self.assertEqual(output.getvalue().count('quality timed out'), 1)
+        self.assertTrue(output.getvalue().endswith('DONE 2/2\n'))
+        self.assertNotIn('quality', (self.out / 'summary').read_text())
+        self.assertEqual(sum(e[:2] == ['git', 'push'] for e in self.events()), 2)
+
+    def test_quality_rechecks_a_rebased_tip_before_the_lease_push(self):
+        self.quality_contract(self.RED_ON_MAIN)
+        before = self.g('rev-parse', 'HEAD')
+        self.advance_main()
+        self.set_state(pr=True, ready=True, labels=[dict(name='hold')], dirty=True)
+        p = self.run_check()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn('FAILED quality failed', p.stdout)
+        self.assertEqual(self.g('rev-parse', 'HEAD'), before)
+        self.assertFalse([e for e in self.events() if 'ci-asked' in e or e[:2] == ['git', 'push']])
+
+    RED_ON_MAIN = 'if Path("main-file").exists(): sys.exit(print("quality: FAIL — 1 finding(s)") or 1)\n'
+
+    def test_quality_red_after_a_merge_names_the_merged_head_and_its_own_log(self):
+        self.quality_contract(self.RED_ON_MAIN)
+        before = self.g('rev-parse', 'HEAD')
+        self.advance_main()
+        self.set_state(pr=True)
+        self.out.mkdir(exist_ok=True)
+        (self.out / 'local-01-stopped.log').write_text('half a log\n')
+        p = self.run_check('--ci-merge-main')
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertNotEqual(self.g('rev-parse', 'HEAD'), before)
+        self.assertEqual(json.loads((self.out / '.check-run.json').read_text())['head'], self.g('rev-parse', 'HEAD'))
+        self.assertEqual([f.name for f in self.out.glob('local-01-*.log')], ['local-01-quality.log'])
+
+    def test_quality_crash_or_shell_syntax_leaves_ci_in_charge(self):
+        self.quality_contract('raise RuntimeError("no thread")\n')
+        p = self.run_check()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('check: quality gave no verdict (exit 1), continuing to CI', p.stdout)
+        self.assertTrue(p.stdout.endswith('DONE 2/2\n'))
+        m = self.ci_module()
+        plain = 'python3 modules/wharf/bin/quality . --base auto'
+        ci = m.CI.__new__(m.CI)
+        self.assertEqual(m.check_quality.find(ci, [plain])[0], plain)
+        for tail in (' || true', ' > /dev/null', '; true', ' | tail -1', ' --base $BASE'):
+            self.assertIsNone(m.check_quality.find(ci, [plain + tail]), tail)
 
     def test_explicit_ci(self):
         self.assertEqual(self.run_check('--ci').returncode, 0)

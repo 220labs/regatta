@@ -71,6 +71,7 @@ import time
 import traceback
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import check_quality
 import core_path
 import ghpoll
 import planmerge
@@ -523,6 +524,7 @@ class CI:
         self.slug = None
         self.deadline = None
         self.local_head = None
+        self.quality_checked = None
         self.ci_passed = 0
         self.defer_failure = False
         self.failure = None
@@ -1252,13 +1254,13 @@ class CI:
 
     @staticmethod
     def contract_commands(text):
-        """The LOCAL_COMMANDS a contract text's check line names, in its order."""
+        """The commands a contract text's check line names, in its order."""
         for line in text.splitlines():
             if line.startswith("- check:"):
                 match = re.match(r"- check: `([^`]+)`", line)
                 if not match:
                     raise Unavailable("check contract is not a command line")
-                return [c.strip() for c in match[1].split(" && ") if c.strip() in LOCAL_COMMANDS]
+                return [c.strip() for c in match[1].split(" && ") if c.strip()]
         raise Unavailable("no check contract")
 
     @staticmethod
@@ -1271,16 +1273,18 @@ class CI:
 
     def local_commands(self):
         own = self.contract_commands((self.wt / "AGENTS.md").read_text())
-        commands = list(own)
+        judged = own
         if os.environ.get("CLAUDE_UNATTENDED"):
             text = self.git("show", "origin/main:AGENTS.md", ok=(0, 128))
             if not text:
                 text = self.git("show", "main:AGENTS.md")
-            # Keep main's obligations and include gates the branch adds. Only commands on
-            # check's explicit list may run here; this never executes arbitrary branch text.
-            commands = self.contract_commands(text) + commands
+            judged = self.contract_commands(text)
+        check_quality.run(self, judged)
+        # Only listed local inputs may also come from the branch unattended.
         kept, said = [], self.__dict__.setdefault("absent_said", set())
-        for c in dict.fromkeys(commands):
+        for c in dict.fromkeys(judged + own):
+            if c not in LOCAL_COMMANDS:
+                continue
             if c in self.skip:   # --builder's landing-only commands (check decides which): said SKIP, never run here
                 continue
             s = self.script_of(c)
@@ -2514,7 +2518,7 @@ class CI:
                 self.record_finish_push(branch, head)
                 print("check: the lease push timed out and origin could not be read; keeping the rebase", flush=True)
                 raise
-            except Unavailable as e:
+            except (Unavailable, check_quality.Failed) as e:
                 # a rebased branch no PR holds would diverge from origin for good: back to the head it read
                 try:
                     self.git("reset", "--keep", self.local_head, cleanup=True)
@@ -2527,7 +2531,7 @@ class CI:
                     "the --ci-wait window ended before the push (no push was tried)"
                     if isinstance(e, Deadline) and step != "push"
                     else "the lease push did not land" if step == "push"
-                    else str(e) if isinstance(e, HeadMoved)
+                    else str(e) if isinstance(e, (HeadMoved, check_quality.Failed))
                     else "a label on the PR did not land (no push was tried)" if step == "label"
                     else "the contract's inputs did not read (no push was tried)"), flush=True)
                 raise
@@ -2542,9 +2546,9 @@ class CI:
                 return failed
             self.local_red = []   # the inputs judged a tree main has now changed; they run again on the new head
             self.existing_red = False
+            self.rehead()   # before the inputs, as in check()
             commands = self.refresh_inputs()
             head = self.local_head = self.git("rev-parse", "HEAD")
-            self.rehead()
             self.round_label(pr)
             self.ask_ci(pr, head)   # right before push: avoids spurious labeled run on old tip or leak on merge conflict
             self.push_judged(branch, head)
@@ -2748,10 +2752,9 @@ class CI:
             failed = self.merge_origin_main(common)
             if failed is not None:
                 return failed
+            self.rehead()   # before the inputs: a quality red on the merged tree is that head's
         commands = self.refresh_inputs()   # a build merge or fetched main may have changed the contract
         head = self.local_head = self.git("rev-parse", "HEAD")
-        if needs_merge:
-            self.rehead()
         if pr:
             self.round_label(pr)   # before ci-asked: its labeled event starts the trigger, which reads ci-round live
             self.ask_ci(pr, head)  # right before push: held PR's synchronize (or no-op push's labeled) needs ci-asked on
@@ -2930,6 +2933,8 @@ def settle(ci: "CI") -> int:
     """ci.check()'s answer, or the one its Unavailable or error turns into (main()'s road)."""
     try:
         return ci.check()
+    except check_quality.Failed as e:
+        return ci.failed(str(e))
     except (Unavailable, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         # Do not echo arbitrary exception messages (subprocess errors may contain a remote URL): an Unavailable
         # says its own reason, anything else its type and line, so a bug never reads as an outage (ci-fallback-why).

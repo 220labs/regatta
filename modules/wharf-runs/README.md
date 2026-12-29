@@ -1188,6 +1188,11 @@ every caller, attended, unattended, a vendor build or the lander, and `check` en
 | `--only <test file>`, or a line command CI does not cover | runs here |
 | no CI road for the checkout: nothing declared, no PR workflow, no required checks, a branch that switches the CI provider (its own `main-protection.json` names none of main's checks), an origin that is not GitHub, a confidential or guarded scope | the check line runs here, its only check |
 
+Before asking or waiting for CI, `check` runs the check line's `modules/wharf/bin/quality` command
+in the worktree if the line names it. A finding ends the check with `FAILED` and a local log, leaving
+any running CI alone. If the gate cannot start, crashes or exceeds 120 seconds, `check` says so and continues.
+CI still runs its whole line after a local pass, which adds nothing to the count.
+
 A merge run (below) gives its `--only <test file>` a time bound, five minutes (`FILE_BOUND_S` in `lib/mergeprompt.py`),
 where CI is the road, or main brings it in: `run-vendor` leaves a mark in the worktree's git dir while the run works, and `check` stops a file
 still running at the bound with its children (`bin/check_bound.py`; on a Mac, a helper in a session of its own whose
