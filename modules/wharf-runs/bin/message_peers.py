@@ -17,6 +17,7 @@ import time
 HOST_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 MAX_AGE_S = 24 * 3600   # hail's MAIL_SEEN_H: a retired host stops being an automatic peer
 SKEW_S = 300            # a sampler's clock this far ahead of the reader's still reads fresh
+READ_S = 5              # a Stop hook or a hail waits on this read; a report run at launchd's priority sets its own copy longer
 _ROWS = {}
 
 
@@ -81,7 +82,7 @@ def rows(core):
             queue = core.tool("dispatch-queue")
             if queue:
                 res = subprocess.run([sys.executable, str(queue), "hosts", "get", "--cached"],
-                                     capture_output=True, text=True, timeout=5)
+                                     capture_output=True, text=True, timeout=READ_S)
                 got = json.loads(res.stdout) if res.returncode == 0 else None
         except (OSError, ValueError, subprocess.TimeoutExpired):
             pass

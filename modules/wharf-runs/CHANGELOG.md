@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `message_peers.READ_S` (2026-12-28): how long the fleet ref's cached read may take, 5 s as before for `hail` and the Stop
+  hook; a caller that is no hook sets its own copy longer (`tests/test_hail.sh`).
 - agy-mac-user-site (2026-12-28): when a login moves HOME, the agy adapter pins the user base reported by PATH's
   `python3` under the original HOME, preserving macOS user packages and caller-supplied `PYTHONUSERBASE` values
   (`tests/test_agy.sh`).

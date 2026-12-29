@@ -6,7 +6,9 @@
   (`lib/day_attention.py`), infra in real dollars and tokens per vendor (`lib/day_spend.py`). A settled day is kept, and
   a source that does not read says so, never zero (`tests/day-resources.sh`, `day-attention.sh`, `day-spend.sh`). `--ships` prices a
   finished ship's branches on every machine; a confidential scope's transcripts are not opened for the messages.
-  A machine list that did not read is asked again, up to four times, before the other machines go unasked.
+  A machine list that did not read is asked again, up to four times, before the other machines go unasked. `day-report` and
+  it wait up to 55 s for that list, not 5, and read it once a run: at launchd's priority on a loaded Mac it took up to 57 s
+  (`tests/day_report_cases.py`).
 - `interruptions` and `day-resources` read each transcript once where login dirs link their `projects` to one folder;
   they read it once per login (`tests/interruptions.sh`, `day-attention.sh`).
 - twin-green (2026-12-27): usage-report cases skip only the held trim overhead assertions on the public tree; verifier,

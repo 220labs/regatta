@@ -206,6 +206,26 @@ assert '"node-a"' in out.getvalue()
 PY
 check "$?" 0 "hosts get --cached reads the local ref without fetching or taking the queue lock"
 
+# A read past READ_S is no rows, and a report's longer copy of it reads them (a launchd job on a loaded Mac, 2026-12-28).
+python3 - "$B" "$T" <<'PY'
+import importlib.machinery as m, importlib.util as u, sys
+from pathlib import Path
+slow = Path(sys.argv[2]) / "slow-queue"
+slow.write_text("import time\ntime.sleep(1)\nprint('{\"rows\": {\"node-a\": {}}, \"retired\": {}}')\n")
+class Core:
+    config_line = staticmethod(lambda key: "x/queue")
+    tool = staticmethod(lambda name: slow)
+def rows(read_s=None):
+    loader = m.SourceFileLoader("message_peers", sys.argv[1] + "/message_peers.py")
+    mp = u.module_from_spec(u.spec_from_loader("message_peers", loader)); loader.exec_module(mp)
+    assert mp.READ_S == 5, mp.READ_S
+    mp.READ_S = read_s
+    return mp.rows(Core)
+assert rows(0.2) is None
+assert rows(60) == {"node-a": {}}
+PY
+check "$?" 0 "the fleet ref's read waits READ_S, 5 s unless the caller sets its own copy longer"
+
 # Registry filtering uses one snapshot and every scope; --host keeps the owner's explicit exception.
 REGATTA_CONFIG="$NODE_CFG" python3 - "$B" "$T" > "$T/fences.out" <<'PY'
 import importlib.machinery as m, importlib.util as u, json, os, sys
