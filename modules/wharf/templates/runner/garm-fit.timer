@@ -1,0 +1,9 @@
+[Unit]
+Description=Measure each CI pool over the preceding week
+
+[Timer]
+OnCalendar=Mon *-*-* 04:00:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

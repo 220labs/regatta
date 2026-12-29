@@ -31,7 +31,7 @@ words, anchored at the prompt's start, so an owner's prompt that merely opens al
 great help", a typed `/finish`) stays the owner's. A launcher that changes its words changes its row
 here: the core's check renders the templates it can import (autofinish-run's finish_prompt,
 skipperlib's brief, pickup's orientation and cloud brief, hail's frame, dispatch-rc's nudge, clock's
-head) and fails on one this reads as a person's. Two known costs, both the owner's own text: a
+head, run-vendor's merge-run prompt from wharf-runs' lib/mergeprompt.py) and fails on one this reads as a person's. Two known costs, both the owner's own text: a
 `/pickup '<branch>' --fresh` typed by hand (pickup prints that line for the other Mac) reads as
 pickup's, and a prompt that opens by pasting a launcher's words is dropped whole. asks' sieve keeps
 its own list of what the owner types that is no ask (`/autofinish`, a bare `/finish`, `dispatch …`);
@@ -48,10 +48,16 @@ TAIL_BYTES = 2_000_000
 # itself, so each launcher is listed once, flattened.
 MACHINE_STARTS = (
     ("dispatch", r"You are an unattended session started by dispatch on "),   # wharf-runs' dispatch, a run's brief
+    # run-vendor's merge_prompt: the session name, then the launcher frame (Claude and vendor builds).
+    ("dispatch", r"merge-\S+\n\n(?:Dispatch's start merge|A vendor build's launcher \([^\n)]+\)) "
+                 r"could not merge origin/[^\n]+ conflict\. You are its merge run: unattended, "),
     ("dispatch", r"reply with the single word ok\s*$"),                       # dispatch --probe's whole prompt
     ("dispatch-rc", r"dispatch-rc watcher: your last turn ended on an API error \("),   # its NUDGE_FRAME
-    ("hail", r"HAIL (event|report|ask) from [^\n]{1,120}? — "),               # hail's frame (KINDS)
+    # run-vendor's sandbox_prompt: the merge run's session name on a line of its own, then who could not do what
+    ("dispatch", r"merge-\S+\n\nA vendor build's builder \([^)\n]*\) could not commit or check its work on "),
+    ("hail", r"HAIL (event|report|ask|moved) from [^\n]{1,120}? — "),         # hail's frame (KINDS)
     ("clock", r"Run this one command with the Bash tool, in the foreground, and do nothing else; "),   # PROMPT_HEAD
+    ("evolve", r"evolve meta: the weekly review of one slice of a self-improvement loop, "),   # aurora's evolve_meta.ASK
     ("autofinish", r"/finish\s+[^-\s]\S*\s+--unattended\b"),                  # autofinish-run's finish_prompt: a branch first
     ("pickup", r"/pickup\s+'[^'\s]+'"),                                      # a pickup tab's prefill: the quoted branch
     # pickup's orientation, but not one that carries the owner's `--note`, which it appends as `. Then: <note>`

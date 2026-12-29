@@ -59,7 +59,7 @@
       "items": {
         "type": "object", "required": ["via"], "additionalProperties": false,
         "properties": {
-          "via": {"enum": ["banner", "charterer", "claude-app", "github-issue", "orca-app", "spacesheep-app", "telegram", "vscode-question"]},
+          "via": {"enum": ["banner", "charterer", "claude-app", "github-issue", "orca-app", "spacesheep-app", "telegram", "vscode-question"], "description": "vscode-question: an attended charterer's AskUserQuestion with fresh local VS Code focus/activity; claude-app: the primary Claude account only, with Remote Control and mobile push. Both names remain without senders until S8's live tool probe is complete; helm charter --notify-probe reports local eligibility only, never a firing or delivery"},
           "after": {"oneOf": [{"type": "number", "minimum": 0, "maximum": 31622400}, {"type": "string", "pattern": "^(?=.*\\d)\\s*(\\d+h)?\\s*(\\d+m)?\\s*(\\d+s)?\\s*$"}], "description": "\"10m\", \"90s\", \"1h30m\" or seconds, at most a year (366 days); 0 when absent"},
           "when": {"enum": ["present", null], "description": "hold the rung until the owner is at the Mac; null: no condition, as absent"}
         }

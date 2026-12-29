@@ -1,18 +1,19 @@
 """helm send (skipper-resilience S7; the build's send component): a task handed to its scope's
 skipper by one verb. Three ways in — a blueprint file, a handoff branch, a `--text` task — and one
 shape out: a pinned blueprint on a pushed claude/* branch, laid on the scope's yard by `wharf apply
---yard` over the yard's ssh alias, then a wait for the pickup, then a listener or nothing.
+--yard` over the yard's ssh alias, then a charter, then a wait for the pickup (--listen: a listener instead
+of the charter; --detach: neither, nor the wait).
 
     helm send <blueprint.md> [--scope S] [--plan ID] [--listen | --detach] [--no-merge] [--every MIN] [--json]
     helm send <claude/branch> [--repo R] [--blueprint REL] [...]      a handoff branch: the blueprint it adds
     helm send --text "<task>" --repo R [--topic T] [--tier T] [--model M] [--effort E] [...]
-    helm send --listen PLAN [BLOCK] [--every MIN] [--scope S]         the listener: one pull, then exit
-    helm send --release [PLAN [BLOCK]]                                this session's listener(s) killed
+    helm send --listen PLAN [STEP] [--every MIN] [--scope S]         the listener: one pull, then exit
+    helm send --release [PLAN [STEP]]                                this session's listener(s) killed
     helm send --status [--json]                                       this session's sends
-    helm send --mark PLAN --by WHO [--from HOST] [--block B] [--gen N]   the yard's half, over ssh
+    helm send --mark PLAN --by WHO [--from HOST] [--step B] [--gen N]   the yard's half, over ssh
 
 The two safe points. At `wharf apply --yard`'s exit 0 the ship is in the yard's store, `holder: yard`
-(gen 0): the yard's tick drives its blocks whether or not a skipper is up — `LAID`, where --detach
+(gen 0): the yard's tick drives its steps whether or not a skipper is up — `LAID`, where --detach
 returns. At the pickup the scope's skipper holds the lease: skipper.json says `skipper · <scope>`,
 gen > 0, and a session whose registry pid lives on the yard (read over ssh from `helm skipper --status
 --json`, every HELM_SEND_POLL s for HELM_SEND_WAIT s: 30 and 600) — `PICKED UP … this session may
@@ -20,10 +21,10 @@ close`, exit 0; none in the wait is `NOT PICKED UP`, exit 3 (NOT_PICKED), the ta
 
 What a sent blueprint says: `skipper: scope` (a relay goes to the lease holder, never to the sender,
 who may be gone; a `skipper:` or `manager:` naming a session is rewritten, and the send says so) and
-`sent_by: <session>`; a --text block also its tier, model and effort (a principal tier, wharf-runs'
+`sent_by: <session>`; a --text step also its tier, model and effort (a principal tier, wharf-runs'
 TIER_RUN, runs at its own: a lower --effort or another --model is refused before any seed). A rewrite is one commit on the
 branch by git plumbing (pickup brief's way: no checkout), pushed; the pin is read back from origin,
-never from a working tree. On the yard, `--mark` gives each block's task `sent_by`, `sent_at` (the
+never from a working tree. On the yard, `--mark` gives each step's task `sent_by`, `sent_at` (the
 task's send is `sent`) after the lease's fence (leaselib.fence(pid, "helm send")); the skipper's take
 writes `picked_up_at` (leaselib.picked_up) — the tick starts a skipper for a ship with a task sent and
 not picked up (skipperlib.needs).
@@ -32,18 +33,34 @@ Forced detach: with CLAUDE_CODE_DISABLE_BACKGROUND_TASKS or CLAUDE_UNATTENDED se
 there is no background shell to listen in, so --listen is refused and --detach taken; the same two
 make laid_by unattended, so the ship never merges by the sender's word (wharf's merge_value).
 
-The listener (the design's road A): a pull, never a push — the yard cannot reach a laptop. Run as the
+The charter (docs/charterer-2026-11-01.md S5), the default: once the ship is laid and marked, the sender
+charters it (charterlib.after_send: the yard's `helm charter --join` over the same alias, and a record of the
+charter here), so the yard's charter pass hails it one update every 5 minutes, whichever Mac it is on — the
+send doc's "updates" section, revised: a push by hail (socket, mailbox, Talk, file), not a pull. Never
+the send's exit: a charter that does not go is one `not chartered:` line, and `helm charter PLAN` tries again.
+A plain shell is no session to hail, and an unattended caller does not charter (charterlib.unattended: every
+marker, not only the forced-detach two). --json's last line carries `charter`, the yard's verdict or null.
+The charter also carries the owner's questions: a `HAIL ask` per escalated question (the `charterer` rung), which
+the owner answers in the charterer's chat and the charterer writes back with `helm charter --answer PLAN DOC Dn
+"<the owner's words>"` (S6: refused for an unattended caller, for words that are not the owner's own message in
+that session, and for an item already answered — the first answer wins, whatever its channel).
+
+The listener (the design's road A, kept as `--listen`): a pull, never a push — the yard cannot reach a laptop. It
+carries the line only, never a question to answer. Run as the
 sender's background shell, it waits --every minutes (5), prints `helm skipper --line` from the yard,
 and exits, which wakes the session; the session re-runs it until the line says `ended`. It also ends
 when the session's claude does (HELM_LISTEN_PARENT, else the nearest `claude` above it), and on
---release, which kills it by its pid file, <send dir>/send-<plan>-<block>.pid. The send dir
+--release, which kills it by its pid file, <send dir>/send-<plan>-<step>.pid. The send dir
 (HELM_SEND_DIR, else ~/Library/Caches/helm) holds one record per send, send-<plan>.json: the yard,
-its alias, the blocks, the state the sender last saw.
+its alias, the steps, the state the sender last saw.
 
-The yard's alias (yard_alias): a named node's peer, and every confidential scope's yard, by the node
-folder's own `ssh` (orca-host's node_peers), never `wharf-runs/ssh`; any other yard by that key or
-bin/harness's peers. In a sandboxed session (SRT_SSH_PROXY_COMMAND) ssh is the one git is given,
-`$GIT_SSH_COMMAND`, run as git runs it (ssh_argv).
+The yard's alias (yard_alias): access is judged once by the core's one yard rule (common.scope_yard_allowed:
+any host with access to the scope, confidential or not, Mac or node, and to every confidential scope taking
+the repo), then transport resolves the ssh alias (host_alias): a named node folder's `ssh` first (refusing a
+folder with no `ssh`), then `wharf-runs/node/agent-ssh` for the shared node this host drives (never
+`wharf-runs/node/ssh`, the Incus host's), then `wharf-runs/ssh` or bin/harness's peers (never a node
+for a confidential send). In a sandboxed session
+(SRT_SSH_PROXY_COMMAND) ssh is the one git is given, `$GIT_SSH_COMMAND`, run as git runs it (ssh_argv).
 
 Nothing here calls a model. Tests: HARNESS_SSH replaces ssh, HARNESS_HOST names this Mac, a
 HARNESS_PEER_<HOST> line an alias (bin/harness's), HELM_PICKUP the pickup tool. Stdlib only,
@@ -76,7 +93,6 @@ NOT_LAID = 5         # a lay that left nothing on the yard: its own exit, never 
 FORCED = ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "CLAUDE_UNATTENDED")
 BLUEPRINT_DIR = "docs/blueprints"
 ENDED_RE = re.compile(r"(^|: )ended: ")
-TOPIC_RE = re.compile(r"^(?!.*-raw$)[a-z0-9][a-z0-9-]{2,39}$")   # bin/pickup's TOPIC_RE
 BRIEF_LINES, BRIEF_CHARS = 60, 4000   # bin/pickup's caps on a seed's brief (brief_caps); test_helm.sh holds them alike
 
 
@@ -147,8 +163,11 @@ def ssh_argv(alias, command):
 
 
 def alias_of(yard):
-    """How this Mac reaches YARD over ssh: `wharf-runs/ssh`'s `<host>:<alias>` line (wharf's
-    yard_alias), else HARNESS_PEER_<HOST>, else bin/harness's own peers; None when none names it."""
+    """How this Mac reaches YARD over ssh: `wharf-runs/ssh`'s `<host>:<alias>` line,
+    else HARNESS_PEER_<HOST>, else bin/harness's own peers; None when none names it."""
+    yard = (yard or "").strip()
+    if not yard:
+        return None
     try:
         lines = common().config_lines("wharf-runs/ssh") or []
     except Refused:
@@ -163,9 +182,9 @@ def alias_of(yard):
     h = helmlib.peer("harness")
     if h:
         try:
-            from importlib.machinery import SourceFileLoader
-            mod = SourceFileLoader("harness_for_send", str(h)).load_module()
-            return mod.peers().get(yard)
+            mod = helmlib._common().load_source("harness_for_send", str(h))
+            peers = mod.peers()
+            return peers.get(yard) or next((v for k, v in peers.items() if k.lower() == yard.lower()), None)
         except Exception:   # noqa: BLE001 — a harness that will not load names no alias
             return None
     return None
@@ -210,19 +229,78 @@ def held_by(c, key, conf):
     return False
 
 
+def _shared_node_alias(c, yard):
+    """If YARD is the peer of the shared node this Mac drives (`wharf-runs/node/name`, peer `<name>-agent`),
+    return its guest ssh alias from `wharf-runs/node/agent-ssh` (NEVER `wharf-runs/node/ssh`, the Incus host's).
+    Raises Refused when `node/name` or `node/agent-ssh` exists and will not read; None when not that node
+    or when `node/agent-ssh` is absent."""
+    name, nwhy = c._node_key(c.NODE_KEY + "name")
+    if nwhy:
+        raise Refused("yard %s: %s %s" % (yard, c.CONFIG / (c.NODE_KEY + "name"), nwhy))
+    if not name or ("%s-%s" % (name[0], c.NODE_ROLE)).lower() != yard.lower():
+        return None
+    guest, gwhy = c._node_key(c.NODE_GUEST_SSH)
+    if gwhy:
+        raise Refused("yard %s: %s %s" % (yard, c.CONFIG / c.NODE_GUEST_SSH, gwhy))
+    return guest[0].strip() if guest and guest[0].strip() else None
+
+
+def host_alias(yard, scope=None, confidential=False):
+    """How this host reaches YARD over ssh (transport only — access is judged by common.scope_yard_allowed).
+    1. A named node folder (`wharf-runs/nodes/<name>/`, via orca-host's node_peers) whose peer matches YARD:
+       its own `ssh` key, never falling back to wharf-runs/ssh (a folder with no `ssh` refuses).
+    2. The shared node this Mac drives (`wharf-runs/node/name`): its guest alias `wharf-runs/node/agent-ssh`,
+       never `wharf-runs/node/ssh` (the Incus host's).
+    3. Any other host (a Mac, or a shared node reached via fleet ssh): alias_of(yard) (`wharf-runs/ssh`,
+       HARNESS_PEER_<HOST>, harness.peers()). Never a node (`-agent`) for a CONFIDENTIAL send: other tools place
+       work by that row, so only the node's own keys (1 and 2) name its alias.
+    A torn nodes folder or missing orca-host refuses whenever YARD could be a node's peer (`-agent`),
+    never silently falling back to wharf-runs/ssh."""
+    yard = (yard or "").strip()
+    c = common()
+    label = "scope %s's yard %s" % (scope, yard) if scope else "yard %s" % yard
+    if not yard:
+        raise Refused("%s is not a host name" % label)
+    role_suffix = "-" + getattr(c, "NODE_ROLE", "agent")
+    if yard.lower().endswith(role_suffix):
+        try:
+            mod = orca_host()
+            nodes = mod.node_peers() if mod else None
+        except (Exception, SystemExit) as e:   # noqa: BLE001 — OrcaError, a module that will not load, its core missing
+            raise Refused("%s: the node folders do not read (%s)" % (label, str(e)[:200] or type(e).__name__))
+        if nodes is None:
+            raise Refused("%s could be a node's, and wharf-runs' orca-host is not here: its node "
+                          "folder cannot be read" % label)
+        node = next((n for n in nodes if str(n.get("peer") or "").lower() == yard.lower()), None)
+        if node:
+            if not node.get("ssh"):
+                raise Refused("%s is the node %s, whose folder names no ssh (wharf-runs/nodes/%s/ssh: "
+                              "the Host alias this Mac's ssh config gives it)" % (label, node["folder"], node["folder"]))
+            return node["ssh"]
+        guest = _shared_node_alias(c, yard)
+        if guest:
+            return guest
+    alias = None if confidential and yard.lower().endswith(role_suffix) else alias_of(yard)
+    if not alias:
+        if yard.lower().endswith(role_suffix):
+            raise Refused("%s has no ssh alias here (its node folder's wharf-runs/nodes/%s/ssh, or for the shared node "
+                          "wharf-runs/node/agent-ssh; never a wharf-runs/ssh row for a confidential send)"
+                          % (label, yard[:-len(role_suffix)]))
+        raise Refused("%s has no ssh alias here (wharf-runs/ssh: %s:<alias>)" % (label, yard))
+    return alias
+
+
 def yard_alias(scope, yard, key=None, laid=False):
-    """How this Mac reaches SCOPE's YARD over ssh, or Refused. A yard that is a named node's peer
-    (orca-host's node_peers: `<config>/wharf-runs/nodes/<name>/`, peer `<name>-agent`) by that folder's
-    own `ssh` alone, as orca-host's `--on` reaches it; a confidential send's yard only so — never
-    `wharf-runs/ssh`, bin/harness's peers or HARNESS_PEER_*, every one of which other readers share
-    (dispatch --on, berth, autofinish-run, rc-hosts, pickup, hail would place work on the node: the
-    node-pair landing, 2026-10-28). Any other yard by alias_of, as before.
-    One read of the registry judges it all (the fence trap): the yard must still be SCOPE's there (not for a
-    ship already LAID: it stays on the yard it was laid on, whatever the scope's yard became since), and the
-    send is confidential when SCOPE is or when any confidential scope holds the repo KEY (a fence walks
-    every scope: an open glob scope listed first would otherwise hide it). A registry, a node folder or an
-    orca-host that will not read or is not here is a refusal wherever the yard could be a node's (a
-    confidential send, or a yard named `-agent`), never a fallback."""
+    """How this Mac reaches SCOPE's YARD over ssh, or Refused. One read of the registry judges it all:
+    - Unless LAID (a ship already laid stays on the yard it was laid on), YARD must still be SCOPE's there.
+    - Access (the one rule, common.scope_yard_allowed): YARD must have access to SCOPE and, when KEY is given,
+      to every confidential scope taking KEY (an open umbrella taking KEY never restricts a confidential scope's
+      send to its own yard). For a LAID ship an open scope's own `berths`, or its leaving the registry, is no
+      refusal: its sender can still read or end it there, though that yard's pass drives it only while the rule
+      allows the yard, or once the scope's yard moved. Another scope's node and a confidential scope or repo are
+      judged as ever.
+    - Transport (host_alias): node folder's `ssh` first, then `wharf-runs/node/agent-ssh` (never `node/ssh`),
+      then `alias_of` (`wharf-runs/ssh`, HARNESS_PEER_*, harness.peers()), never a node for a confidential send."""
     c = common()
     reg, torn = c.read_registry()
     if torn:
@@ -230,35 +308,21 @@ def yard_alias(scope, yard, key=None, laid=False):
     reg = reg or {}
     sc = (reg.get("scopes") or {}).get(scope)
     now = sc.get("yard") if isinstance(sc, dict) else None
-    if now != yard and not laid:
+    now = now if isinstance(now, str) else None   # a hand-made value: a fresh send refuses, a laid ship goes on
+    if (now or "").strip().lower() != (yard or "").strip().lower() and not laid:
         raise Refused("scope %s's yard read %s, and the registry now says %s: it moved under the send — send it again"
                       % (scope, yard, now or "none"))
-    conf = c.confidential_scopes(reg=reg)
-    confidential = scope in conf or bool(key and held_by(c, key, conf))
-    if confidential or yard.lower().endswith("-agent"):   # every node's peer is `<name>-agent` (orca-host's NODE_ROLE)
-        try:
-            mod = orca_host()
-            nodes = mod.node_peers() if mod else None
-        except (Exception, SystemExit) as e:   # noqa: BLE001 — OrcaError, a module that will not load, its core missing
-            raise Refused("scope %s's yard %s: the node folders do not read (%s)" % (scope, yard, str(e)[:200] or type(e).__name__))
-        if nodes is None:
-            raise Refused("scope %s's yard %s could be a node's, and wharf-runs' orca-host is not here: its node "
-                          "folder cannot be read" % (scope, yard))
-        node = next((n for n in nodes if str(n.get("peer") or "").lower() == yard.lower()), None)
-        if node:
-            if not node.get("ssh"):
-                raise Refused("scope %s's yard %s is the node %s, whose folder names no ssh (wharf-runs/nodes/%s/ssh: "
-                              "the Host alias this Mac's ssh config gives it)" % (scope, yard, node["folder"], node["folder"]))
-            return node["ssh"]
-        if confidential:
-            raise Refused("scope %s is confidential: its yard %s is reached only by a node folder's own ssh "
-                          "(wharf-runs/nodes/<name>/ssh, peer <name>-agent), and no folder here names it — never "
-                          "wharf-runs/ssh" % (scope if scope in conf else "%s's send of %s (a confidential scope holds it)"
-                                              % (scope, key), yard))
-    alias = alias_of(yard)
-    if not alias:
-        raise Refused("scope %s's yard %s has no ssh alias here (wharf-runs/ssh: %s:<alias>)" % (scope, yard, yard))
-    return alias
+    judged = reg
+    if laid and (sc is None or (isinstance(sc, dict) and sc.get("confidential") is not True)):
+        # judged as an open scope with no berths; a malformed confidential flag stays in the copy and refuses
+        moved = {k: v for k, v in (sc or {}).items() if k != "berths"}
+        judged = dict(reg, scopes=dict(reg.get("scopes") or {}, **{scope: moved}))
+    ok, why = c.scope_yard_allowed(scope, yard, reg=judged, key=key, me=machine())
+    if not ok:
+        raise Refused("scope %s's yard %s: %s" % (scope, yard, why))
+    # confidential: the scope's own flag, or a confidential scope that holds KEY
+    conf = c._fenced_flag(sc) or bool(key and held_by(c, key, c.confidential_scopes(reg=reg)))
+    return host_alias(yard, scope=scope, confidential=conf)
 
 
 # The yard's side of every call, read by `sh -s -- <tool> <args>` there: the yard's own tool, found by
@@ -303,9 +367,21 @@ def remote(alias, tool, args, timeout=120, capture=True, out=None):
 
 # ---------------------------------------------------------------------------- who sends
 
-def sender():
-    """The sender's id as `sent_by` carries it: this session's, else a plain shell on this Mac."""
-    return os.environ.get("CLAUDE_CODE_SESSION_ID") or "shell@%s" % machine()
+def sender(host=None):
+    """The sender's id as `sent_by` carries it: this session's, else a plain shell on this Mac (HOST, as a brief says it)."""
+    return os.environ.get("CLAUDE_CODE_SESSION_ID") or "shell@%s" % (host or machine())
+
+
+def said_host(root):
+    """This host as what is committed to ROOT may name it: the core's host_word, or its own name with a core from before
+    the rule. Refused where the scope registry does not read."""
+    core = helmlib._common()
+    if not hasattr(core, "host_word"):
+        return machine()
+    try:
+        return core.host_word(root, machine())
+    except core.HostWordError as e:
+        raise Refused("nothing sent: %s" % e)
 
 
 def forced_detach():
@@ -332,16 +408,19 @@ def record_path(pid):
     return send_dir() / ("send-%s.json" % pid)
 
 
-def pid_path(pid, block=None):
+def pid_path(pid, step=None, *, block=None):
+    step = step if step is not None else block
     helmlib.plan_dir(pid)
-    if block is not None and not re.match(r"^[A-Za-z0-9._-]+$", block):
-        raise Refused("a block id is letters, digits, dot, dash and underscore: %r" % block)
-    return send_dir() / ("send-%s-%s.pid" % (pid, block or "ship"))
+    if step is not None and not re.match(r"^[A-Za-z0-9._-]+$", step):
+        raise Refused("a step id is letters, digits, dot, dash and underscore: %r" % step)
+    return send_dir() / ("send-%s-%s.pid" % (pid, step or "ship"))
 
 
 def read_record(pid):
     try:
         rec = json.loads(record_path(pid).read_text())
+        if isinstance(rec, dict):
+            rec["steps"] = rec.get("steps", rec.get("blocks", []))
     except (OSError, ValueError):
         return None
     return rec if isinstance(rec, dict) else None
@@ -351,7 +430,11 @@ def write_record(rec):
     p = record_path(rec["plan"])
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(".%s.%d" % (p.name, os.getpid()))
-    tmp.write_text(json.dumps(rec, indent=1, sort_keys=True))
+    stored = dict(rec)
+    if "steps" in stored or "blocks" in stored:
+        stored["steps"] = stored.get("steps", stored.get("blocks"))
+    stored.pop("blocks", None)
+    tmp.write_text(json.dumps(stored, indent=1, sort_keys=True))
     tmp.replace(p)
 
 
@@ -386,6 +469,8 @@ def records():
     for f in files:
         try:
             r = json.loads(f.read_text())
+            if isinstance(r, dict):
+                r["steps"] = r.get("steps", r.get("blocks", []))
         except (OSError, ValueError):
             continue
         if isinstance(r, dict) and r.get("plan"):
@@ -455,13 +540,14 @@ def _toplevel(path):
     return Path(out.strip()) if rc == 0 and out.strip() else None
 
 
-def commit_on_branch(root, branch, rel, text, msg, mine=()):
+def commit_on_branch(root, branch, rel, text, msg, mine=(), move_worktree=True):
     """TEXT committed as REL on BRANCH by plumbing (pickup brief's way: a blob, a tree, commit-tree),
     on origin's tip, pushed, then this Mac's branch moved to it — its worktree by `merge --ff-only`
     when that worktree is the caller's own or holds the file it named (MINE; its files move with the
     ref), a line naming the pull when another holds it, else the ref. Refused, nothing changed, when this Mac's branch
     has commits origin lacks or has diverged, the worktree has REL uncommitted, or the push is refused.
-    The commit's sha."""
+    With move_worktree=False, leave any checked-out branch for its writer to fast-forward, even in the caller's
+    cwd (ask's owner intake before resume). The commit's sha."""
     base = g(root, "rev-parse", "refs/remotes/origin/%s" % branch)
     rc, local, _ = git(root, "rev-parse", "--verify", "--quiet", "refs/heads/%s" % branch)
     local = local.strip() if rc == 0 else ""
@@ -488,17 +574,33 @@ def commit_on_branch(root, branch, rel, text, msg, mine=()):
         g(root, "read-tree", base, env=env)
         g(root, "update-index", "--add", "--cacheinfo", "100644,%s,%s" % (blob, rel), env=env)
         tree = g(root, "write-tree", env=env)
-    commit = g(root, "commit-tree", tree, "-p", base, "-F", "-", input=msg)
+    common = helmlib._common()
+    try:
+        env = common.commit_env(root) if hasattr(common, "commit_env") else None   # none: a core from before the rule
+    except common.HostWordError as e:
+        raise Refused("nothing sent: %s" % e)
+    commit = g(root, "commit-tree", tree, "-p", base, "-F", "-", input=msg, env=env)
     # origin first: it is what the yard reads; this Mac's branch follows, and a move that fails is a
     # line, never a send undone (the commit is on origin already)
     rc, _, err = git(root, "push", "-q", "origin", "%s:refs/heads/%s" % (commit, branch), timeout=120)
+    if rc is None:
+        # A push past its timeout may have landed on origin: never "nothing changed".
+        e = Refused("the push of %s timed out: whether it reached origin cannot be told — read `git ls-remote origin "
+                    "%s` before sending it again" % (branch, branch))
+        raise e
     if rc != 0:
-        raise Refused("the push of %s was refused (%s): nothing changed — origin may have moved: send it again"
+        e = Refused("the push of %s was refused (%s): nothing changed — origin may have moved: send it again"
                       % (branch, (err or "").strip()[-160:] or "failed"))
+        raise e
     note = None
-    if wt and wt.resolve() not in own:
+    if wt and (not move_worktree or wt.resolve() not in own):
         # another session's worktree, maybe: one writer per worktree (rule: git-workflow), so a line, never a write
-        note = "%s is checked out at %s, not here: `git -C %s pull --ff-only` there brings %s" % (branch, wt, wt, commit[:7])
+        # main's sentence for helm send (its suite reads it); ask's owner intake (move_worktree=False) may
+        # name the caller's own worktree, so it says whose pull it is instead of "not here"
+        note = ("%s is checked out at %s, not here: `git -C %s pull --ff-only` there brings %s"
+                % (branch, wt, wt, commit[:7]) if move_worktree else
+                "%s is checked out at %s: its writer's `git -C %s pull --ff-only` brings %s"
+                % (branch, wt, wt, commit[:7]))
     elif wt:
         rc, out, err = git(wt, "merge", "-q", "--ff-only", commit)
         if rc != 0:
@@ -528,11 +630,41 @@ def _top(lines, end, key):
     return next((i for i in range(1, end) if rx.match(lines[i])), None)
 
 
-def rewrite(text, sid, meta, block_keys=None):
+def require_step_peer(bl):
+    """A send writes steps; this checkout's blueprintlib must read them (a module installed apart from helm may be
+    older). The yard's own reader is asked by destination()'s probe."""
+    if "steps" not in getattr(bl, "TOP_KEYS", ()):
+        raise Refused("helm send needs a blueprint reader that supports steps: update wharf-runs before "
+                      "sending; nothing seeded or rewritten")
+
+
+def rewrite(text, sid, meta, step_keys=None, *, block_keys=None, bl=None, preserve_legacy=False):
     """(TEXT as sent, [lines saying what changed]): `skipper: scope` and `sent_by: <sid>` at the top
-    level (a `manager:` is the same key's old word, and both is refused: it goes); with BLOCK_KEYS,
-    a one-block blueprint's tier, model and effort, set right after its `provider:` line."""
+    level (a `manager:` is the same key's old word, and both is refused: it goes); with STEP_KEYS,
+    a one-step blueprint's tier, model and effort, set right after its `provider:` line.
+    `preserve_legacy` previews a rejoin without migrating its list key: an otherwise unchanged
+    pinned blueprint keeps its digest. If the preview changes text, send() does the canonical rewrite."""
+    bl = bl or blueprintlib()
+    require_step_peer(bl)
+    step_keys = step_keys if step_keys is not None else block_keys
     lines, end = front(text)
+    yaml, loader = bl._yaml()
+    try:
+        mapping = yaml.compose("\n".join(lines[1:end]), Loader=loader)
+    except yaml.YAMLError as e:
+        raise Refused("the blueprint's front matter does not parse: %s" % e)
+    if not isinstance(mapping, yaml.MappingNode):
+        raise Refused("the blueprint's front matter is a map of keys")
+    keys = [node.value for node, _ in mapping.value]
+    if "steps" in keys and "blocks" in keys:
+        raise Refused("front matter: steps and blocks cannot both be present; use steps only")
+    old_steps = next((node for node, _ in mapping.value if node.value == "blocks"), None)
+    if old_steps is not None and not preserve_legacy:
+        # Marks identify the parsed top-level key, including quotes or escapes. Body text,
+        # comments and similarly named nested keys are left as written.
+        offset = len(lines[0]) + 1
+        text = text[:offset + old_steps.start_mark.index] + "steps" + text[offset + old_steps.end_mark.index:]
+        lines, end = front(text)
     notes = []
     old = meta.get("skipper") or meta.get("manager")
     if old not in (None, "scope"):
@@ -549,17 +681,17 @@ def rewrite(text, sid, meta, block_keys=None):
         if i is not None:
             lines[i] = line
         else:
-            at = _top(lines, end, "blocks")
+            at = _top(lines, end, "steps")
             at = end if at is None else at
             lines.insert(at, line)
             end += 1
-    if block_keys:
+    if step_keys:
         prov = next((i for i in range(1, end) if re.match(r"^\s+provider\s*:", lines[i])), None)
         if prov is None:
-            raise Refused("the blueprint's block names no provider: its tier, model and effort have no place")
+            raise Refused("the blueprint's step names no provider: its tier, model and effort have no place")
         indent = re.match(r"^(\s+)", lines[prov]).group(1)
         for key in ("effort", "model", "tier"):   # inserted after provider:, so tier lands first
-            value = block_keys.get(key)
+            value = step_keys.get(key)
             if not value:
                 continue
             rx = re.compile(r"^%s%s\s*:" % (indent, key))
@@ -601,29 +733,33 @@ def destination(bl, repo, want=None):
     the scope and its yard (scope_of), not this Mac, an alias here, and a yard whose helm has
     `helm send` (a yard that has not pulled S7 answers neither the mark, the pickup nor the line)."""
     key, scope, yard = scope_of(bl, repo, want)
-    if yard == machine():
+    if yard.strip().lower() == machine().lower():
         raise Refused("this Mac is scope %s's yard: a send goes from another Mac (here, `wharf apply --yard <file>` "
                       "lays it)" % scope)
     alias = yard_alias(scope, yard, key)
     if ssh_argv(alias, "") is None:
         raise Refused(NO_GIT_SSH)
     send_dir_writable()
-    rc, out, err = remote(alias, "helm", ["send", "--status", "--json"], timeout=60)
+    # `--step` asks the yard's own checkout whether it reads blueprint steps: a send writes `steps:`, and the yard's
+    # wharf, never this Mac's blueprintlib, is what lays it (a helm from before steps knows only --block)
+    rc, out, err = remote(alias, "helm", ["send", "--status", "--json", "--step", "probe"], timeout=60)
     if rc in (None, 255):
         raise Refused("ssh %s: the yard %s does not answer (%s)" % (alias, yard, (err or "").strip()[-160:] or "exit %s" % rc), NOT_LAID)
-    if rc == 2:   # argparse's "invalid choice": a helm from before S7
-        raise Refused("the yard %s's helm has no `helm send` (exit %s: %s) — pull regatta there first"
-                      % (yard, rc, (err or out).strip()[-160:] or "no output"), NOT_LAID)
+    if rc == 2:   # argparse's "invalid choice" (a helm from before S7) or "unrecognized arguments: --step" (before steps)
+        raise Refused("the yard %s's helm has no `helm send`, or one older than blueprint steps (exit %s: %s) — pull regatta "
+                      "there first" % (yard, rc, (err or out).strip()[-160:] or "no output"), NOT_LAID)
     if rc != 0:   # a crash there (exit 1) says nothing of its version: could not tell
         raise Refused("the yard %s's `helm send --status` failed (exit %s: %s): it cannot be told the send is safe there"
                       % (yard, rc, (err or out).strip()[-160:] or "no output"), NOT_LAID)
     return key, scope, yard, alias
 
 
-def topic_of(text):
+def topic_of(text, topic_re):
+    """A topic from the task's first five words, or None when it does not fit TOPIC_RE (a backup's name among them);
+    with TOPIC_RE None, the words as they are, unjudged (send's backup check names that cause first)."""
     words = re.findall(r"[a-z0-9]+", text.lower())
     t = "-".join(words[:5])[:40].strip("-")
-    return t if TOPIC_RE.match(t) else None
+    return t if topic_re is None or topic_re.match(t) else None
 
 
 BRIEF = """# {topic} — sent with helm send from {host}, {date}
@@ -715,14 +851,22 @@ def from_branch(root, branch, blueprint=None):
 
 def from_text(a, root, scope_want=None):
     """The --text way: the brief (six handoff lines) to a temp file, `pickup seed <topic> --file <it>
-    --repo R --no-start`, which commits it and a one-block blueprint on a new claude/* branch and
+    --repo R --no-start`, which commits it and a one-step blueprint on a new claude/* branch and
     pushes; (branch, rel) from its lines. The scope and its yard are checked first: a send with nowhere
     to go seeds no branch."""
     bl = blueprintlib()
+    require_step_peer(bl)
     key = bl.repo_key(str(root))
     scope = destination(bl, key or str(root), scope_want)[1]
-    topic = a.topic or topic_of(a.text)
-    if not topic or not TOPIC_RE.match(topic):
+    # pickup's TOPIC_RE, read through blueprintlib (wharf-runs' lib/topicname.py), never a copy of it here: the copy
+    # had kept only -raw, so a send could seed a topic ending -prerebase that `pickup seeds` then skips (logbook #3040)
+    topic_re = bl.SEED_TOPIC_RE
+    topic = a.topic or topic_of(a.text, None)   # judged below: a topic the text gives that ends as a backup's is said so
+    backup = getattr(getattr(bl, "topicname", None), "BACKUP_NAME", None)   # a blueprintlib from before it: TOPIC_RE's line
+    if topic and backup and backup.search(topic):
+        raise Refused("seed topic %r ends as a backup branch's name does (-raw, -prerebase, -pre-reset, -local-pre-reset "
+                      "or -stale-<sha>): `pickup seeds` would skip it — pick another --topic" % topic)
+    if not topic or not topic_re.match(topic):
         raise Refused("no seed topic from the text: --topic, 3–40 characters of a-z, 0-9 and -")
     if a.tier and a.tier not in bl.TIERS:
         raise Refused("--tier is one of %s" % ", ".join(bl.TIERS))
@@ -739,15 +883,16 @@ def from_text(a, root, scope_want=None):
         if a.model and tm not in a.model.lower():
             raise Refused("--tier %s runs on %s: --model %s would run it elsewhere — name another tier" % (a.tier, tm, a.model))
         if a.model or a.effort:
-            # a --text run is a claude-code block: dispatch runs it at its brief's Tier: line alone, so a
-            # flag here would be shown and never run (blueprintlib refuses the block the same way)
+            # a --text run is a claude-code step: dispatch runs it at its brief's Tier: line alone, so a
+            # flag here would be shown and never run (blueprintlib refuses the step the same way)
             raise Refused("--tier %s runs at %s %s from its brief's Tier: line: give no --model or --effort" % (a.tier, tm, te))
     task = " ".join(a.text.split())
     pickup = os.environ.get("HELM_PICKUP") or helmlib.peer("pickup")
     if not pickup:
         raise Refused("wharf-runs' pickup is not here: --text cannot seed a branch (install wharf-runs)")
-    brief = BRIEF.format(topic=topic, host=machine(), date=time.strftime("%Y-%m-%d"), task=task, tier=a.tier or "worker",
-                         sender=sender(), scope=scope)
+    word = said_host(root)   # the brief is committed to the repo: the host as pickup's Seeded-By says it
+    brief = BRIEF.format(topic=topic, host=word, date=time.strftime("%Y-%m-%d"), task=task, tier=a.tier or "worker",
+                         sender=sender(word), scope=scope)
     # pickup's caps, judged here before anything is seeded: a brief over them is a ship that can never start
     # (the first send after the cutover, 2026-11-01, died on the cap), and pickup's own refusal reads as its
     # failure, not as what to do. Measured as pickup measures it: the text as written, lines newline-trimmed
@@ -773,7 +918,7 @@ def from_text(a, root, scope_want=None):
     branch, pushed = m.group(1), m.group(2)
     if not pushed.startswith("pushed"):
         raise Refused("pickup seeded %s but it is not on origin (%s): the yard reads origin" % (branch, pushed))
-    b = re.search(r"and its one-block blueprint (\S+)", out)
+    b = re.search(r"and its one-(?:step|block) blueprint (\S+)", out)
     if not b:
         why = re.search(r"no blueprint beside the brief: (.*)", out)
         raise Refused("pickup seeded %s with no blueprint (%s): nothing to lay" % (branch, why.group(1) if why else "no line said why"))
@@ -800,16 +945,16 @@ def send(a):
             helmlib.plan_dir(a.plan)
         except ValueError as e:
             raise Refused("--plan: %s" % e)
-    sid = sender()
     bl = blueprintlib()
-    block_keys, seeded = None, None
+    require_step_peer(bl)
+    step_keys, seeded = None, None
     if a.text:
         if a.what:
             raise Refused("--text takes no blueprint or branch")
         if not a.repo:
             raise Refused("--text needs --repo R: the repo whose skipper takes it")
         root = resolve_repo(a.repo)
-        branch, rel, block_keys, seeded = from_text(a, root, a.scope)
+        branch, rel, step_keys, seeded = from_text(a, root, a.scope)
         say(seeded, js)
         fetch_branch(root, branch)
     else:
@@ -826,6 +971,8 @@ def send(a):
             if not root:
                 raise Refused("%s: run it in the branch's repo, or name it with --repo" % name)
             branch, rel = name, from_branch(root, name, a.blueprint)
+    word = said_host(root)   # the blueprint and the commit's message go to the repo's origin
+    sid = sender(word)
     tip = "refs/remotes/origin/%s" % branch
     text = show(root, tip, rel)
     if text is None:
@@ -838,14 +985,22 @@ def send(a):
         raise Refused("%s names no repo in its front matter" % rel)
     key, scope, yard, alias = destination(bl, meta["repo"], a.scope)
     load(bl, rel, text, key)   # as it stands: a broken blueprint is refused before any rewrite
-    sent, notes = rewrite(text, sid, meta, block_keys)
+    # An already-sent legacy blueprint may be pinned on the yard. A rejoin that needs no
+    # metadata change must not migrate its key, push a new digest and then meet the re-pin refusal.
+    was = "shell@%s" % machine()   # this shell, as a send from before its host had a stand-in named it: no change either
+    if a.plan and sid == "shell@%s" % word != was == meta.get("sent_by") and \
+            rewrite(text, was, meta, step_keys, bl=bl, preserve_legacy=True)[0] == text:
+        sid = was
+    sent, notes = rewrite(text, sid, meta, step_keys, bl=bl, preserve_legacy=bool(a.plan))
+    if a.plan and sent != text:
+        sent, notes = rewrite(text, sid, meta, step_keys, bl=bl)
     for n in notes:
         say("helm send: %s" % n, js)
     if sent != text:
         bp = load(bl, rel, sent, key)
         msg = ("Send: %s to skipper · %s (helm send)\n\nThe blueprint as sent: skipper: scope, so its questions go to the "
                "scope's lease holder, and sent_by: %s.\n\nSent-By: %s on %s\nCo-Authored-By: Claude <noreply@anthropic.com>\n"
-               % (bp["name"], scope, sid, sid[:8], machine()))
+               % (bp["name"], scope, sid, sid[:8], word))
         mine = [_toplevel(Path(a.what[0]).resolve().parent)] if a.what and Path(a.what[0]).is_file() else []
         commit, note = commit_on_branch(root, branch, rel, sent, msg, mine)
         say("helm send: %s %s committed as sent (%s) and pushed" % (branch, rel, commit[:7]), js)
@@ -856,7 +1011,7 @@ def send(a):
         if text != sent:
             raise Refused("origin/%s:%s reads otherwise than the send pushed: someone pushed meanwhile — send it again" % (branch, rel))
     bp = load(bl, rel, text, key)
-    blocks = [s["id"] for s in bp["blocks"] if s.get("kind") != "decision"] or [s["id"] for s in bp["blocks"]]
+    steps = [s["id"] for s in bp["steps"] if s.get("kind") != "decision"] or [s["id"] for s in bp["steps"]]
     pin = {"repo": key, "branch": branch, "rel": rel, "digest": bl.digest(bp)}
     pid = a.plan or str(uuid.uuid4())
     helmlib.plan_dir(pid)
@@ -864,7 +1019,7 @@ def send(a):
     gen = a.gen if a.gen is not None else ((os.environ.get("SKIPPER_GEN") or "").strip() or None)
     flags = (["apply", "--yard", "--pinned", json.dumps(pin, sort_keys=True), "--laid-by", json.dumps(laid, sort_keys=True),
               "--plan", pid] + (["--no-merge"] if a.no_merge else []) + (["--gen", str(gen)] if gen is not None else []))
-    # a rejoined plan is there before the lay: its blocks are read now, so a failed lay is judged by what it added
+    # a rejoined plan is there before the lay: its steps are read now, so a failed lay is judged by what it added
     before = task_ids(remote(alias, "helm", ["state", pid], timeout=60)) if a.plan else set()
     say("helm send: %s %s:%s pinned at %s; laying it on %s (%s)" % (key, branch, rel, pin["digest"][:12], yard, alias), js)
     lay_timeout = a.lay_timeout if getattr(a, "lay_timeout", None) else _env_float("HELM_SEND_LAY_TIMEOUT", LAY_TIMEOUT)
@@ -878,10 +1033,10 @@ def send(a):
         # exit non-zero (Orca down, another apply running, no answer in time): the yard is asked whether
         # the ship is there, and a ship that is goes on as laid. ssh's 255 is asked too: a link that drops
         # after the yard saved the plan exits 255 as well. A rejoined plan (--plan) was there before this
-        # lay, so its presence proves nothing: there only when this ship's blocks are new in it (S7's
+        # lay, so its presence proves nothing: there only when this ship's steps are new in it (S7's
         # landing reviews); a rejoin of the same ship whose lay failed is NOT LAID
         after = remote(alias, "helm", ["state", pid], timeout=60)
-        there = after[0] == 0 and (not a.plan or bool((task_ids(after) - before) & set(blocks)))
+        there = after[0] == 0 and (not a.plan or bool((task_ids(after) - before) & set(steps)))
         if not there:
             say("NOT LAID on %s: wharf apply --yard exit %s — %s; `--plan %s` rejoins it if it went through after all" % (
                 yard, "none" if rc is None else rc,
@@ -890,13 +1045,13 @@ def send(a):
             return NOT_LAID
         lay_note = "its first apply exited %s" % ("none (no answer in time)" if rc is None else rc)
         say("helm send: plan %s is on %s although the lay's %s" % (pid, yard, lay_note), js)
-    rec = {"plan": pid, "ship": bp["name"], "blocks": blocks, "scope": scope, "yard": yard, "alias": alias, "session": sid,
+    rec = {"plan": pid, "ship": bp["name"], "steps": steps, "scope": scope, "yard": yard, "alias": alias, "session": sid,
            "branch": branch, "rel": rel, "digest": pin["digest"], "repo": key, "sent_at": helmlib.now(), "state": "laid"}
     write_record(rec)
-    # the sent ship's blocks only (a rejoined plan may hold another ship), and the sender's gen only on a
+    # the sent ship's steps only (a rejoined plan may hold another ship), and the sender's gen only on a
     # rejoin: a new plan's lease is the yard's gen 0, which the lay itself wrote
     mrc, mout, merr = remote(alias, "helm", timeout=60, args=["send", "--mark", pid, "--by", sid, "--from", machine()]
-                             + [x for b in blocks for x in ("--block", b)]
+                             + [x for b in steps for x in ("--block", b)]   # the old flag: a rejoin may mark on a yard from before steps
                              + (["--gen", str(gen)] if gen is not None and a.plan else []))
     if mrc == leaselib.REFUSED_EXIT:
         say((merr or mout).strip() or "helm send --mark: refused by the lease", js)
@@ -905,21 +1060,29 @@ def send(a):
         return leaselib.REFUSED_EXIT
     if mrc != 0:
         say("helm send: warning — the yard did not mark it sent (%s): the tick still drives it, and starts a skipper "
-            "for its open block" % ((merr or mout).strip()[-200:] or "exit %s" % mrc), js)
-    where = "plan %s, %s" % (pid, "block %s" % blocks[0] if len(blocks) == 1 else "blocks %s" % ", ".join(blocks))
+            "for its open step" % ((merr or mout).strip()[-200:] or "exit %s" % mrc), js)
+    where = "plan %s, %s" % (pid, "step %s" % steps[0] if len(steps) == 1 else "steps %s" % ", ".join(steps))
     if detach:
-        return close(js, rec, "laid", "LAID on %s, %s — pickup by the tick%s" % (yard, where, " (%s)" % lay_note if lay_note else ""), 0)
+        code = close(js, rec, "laid", "LAID on %s, %s — pickup by the tick%s" % (yard, where, " (%s)" % lay_note if lay_note else ""), 0, charter=None)
+        return code
+    charter = None
+    if not a.listen:   # the default since the charterer design's S5: the yard hails the sender; --listen keeps the pull
+        import charterlib
+        text, charter = charterlib.after_send(rec, js)
+        say("helm send: %s" % text, js)
+        rec["charter"] = charter
+        write_record(rec)
     say("helm send: waiting for skipper · %s to pick it up (up to %d min; the tick starts it within 5)"
         % (scope, _env_float("HELM_SEND_WAIT", WAIT) // 60), js)
     who = wait_pickup(alias, pid, scope)
     if who:
         line = "PICKED UP by skipper · %s on %s, %s — this session may close" % (scope, yard, where)
-        code = close(js, rec, "picked up", line, 0, session=who)
+        code = close(js, rec, "picked up", line, 0, session=who, charter=charter)
     else:
         line = "NOT PICKED UP in %d min — the yard holds it (gen 0); helm board on %s" % (_env_float("HELM_SEND_WAIT", WAIT) // 60, yard)
-        code = close(js, rec, "not picked up", line, NOT_PICKED)
+        code = close(js, rec, "not picked up", line, NOT_PICKED, charter=charter)
     if a.listen:
-        say(listen_hint(pid, blocks, a.every), js)
+        say(listen_hint(pid, steps, a.every), js)
     return code
 
 
@@ -935,7 +1098,7 @@ def task_ids(got):
 def close(js, rec, state, line, code, **extra):
     set_state(rec["plan"], state)
     if js:
-        print(json.dumps(dict({"state": state, "line": line, "plan": rec["plan"], "blocks": rec["blocks"], "scope": rec["scope"],
+        print(json.dumps(dict({"state": state, "line": line, "plan": rec["plan"], "steps": rec["steps"], "scope": rec["scope"],
                                "yard": rec["yard"], "branch": rec["branch"], "rel": rec["rel"], "digest": rec["digest"]}, **extra),
                          sort_keys=True))
     else:
@@ -943,10 +1106,10 @@ def close(js, rec, state, line, code, **extra):
     return code
 
 
-def listen_hint(pid, blocks, every):
+def listen_hint(pid, steps, every):
     import skipperlib
     helm = skipperlib.tool_cmd("helm")
-    one = blocks[0] if len(blocks) == 1 else ""
+    one = steps[0] if len(steps) == 1 else ""
     cmd = "%s send --listen %s%s%s" % (helm, pid, " " + one if one else "", "" if every == EVERY else " --every %g" % every)
     return ("listen: run `%s` as a background shell; in %g min it prints the task's line and exits — read it, say one "
             "sentence if it changed, and run it again unless the line says ended. `%s send --release` stops it."
@@ -987,10 +1150,11 @@ def wait_pickup(alias, pid, scope):
 # ---------------------------------------------------------------------------- the yard's half
 
 def mark(a):
-    """`helm send --mark PLAN --by WHO`, on the yard over ssh: each open block's task sent by WHO,
+    """`helm send --mark PLAN --by WHO`, on the yard over ssh: each open step's task sent by WHO,
     after the lease's fence. A ship a skipper holds already (the tick was quicker than the mark) is
     marked picked up in the same line."""
     pid = a.mark
+    a.step = getattr(a, "step", getattr(a, "block", None))
     if not a.by:
         raise Refused("--mark takes --by <the sender>")
     plan = helmlib.load_plan(pid)
@@ -1009,11 +1173,11 @@ def mark(a):
             lease = None
         held = lease and lease["holder"] != leaselib.YARD and lease["gen"] > 0 and not leaselib.lapsed(pid, rec=lease)
         now = helmlib.now()
-        tasks = [t for t in helmlib.state(pid)["tasks"] if t["status"] not in helmlib.ENDED and (not a.block or t["id"] in a.block)]
+        tasks = [t for t in helmlib.state(pid)["tasks"] if t["status"] not in helmlib.OVER and (not a.step or t["id"] in a.step)]
         if not tasks:
             # non-zero, never 1 nor 4: the sender's warning line, as a lay that saved the plan before its
             # tasks (another apply running) leaves nothing a later tick would mark
-            print("ship %s: no open block to mark%s" % (pid, " named %s" % ", ".join(a.block) if a.block else ""), file=sys.stderr)
+            print("ship %s: no open step to mark%s" % (pid, " named %s" % ", ".join(a.step) if a.step else ""), file=sys.stderr)
             return NOT_PICKED
         for t in tasks:
             ev = {"task": t["id"], "sent_by": a.by, "sent_at": now, "sent_from": a.from_host or None}
@@ -1040,11 +1204,13 @@ def _alive(pid):
     return True
 
 
-def block_state(t, holder, at, pid=None):
-    """One block's state in the line's fixed grammar (the design's A): the state, its worker, its open
-    questions; or `ended: launched #N | failed: <why> | raised to <owner> (<class>)`."""
+def step_state(t, holder, at, pid=None):
+    """One step's state in the line's fixed grammar (the design's A): the state, its worker, its open
+    questions; or `ended: launched #N | built | failed: <why> | raised to <owner> (<class>)`."""
     import skipperlib
     st = t["status"]
+    if st in helmlib.BUILT and st not in helmlib.DONE:
+        return "ended: %s" % st   # its build ended; its PR, where it has one, is not launched yet
     if st in helmlib.DONE:
         pr = _pr(t.get("pr"))
         return "ended: %s" % ("launched %s" % pr if pr else st)
@@ -1055,10 +1221,10 @@ def block_state(t, holder, at, pid=None):
             owner = common().OWNER_NAME or "the owner"
         except Refused:
             owner = "the owner"
-        # the class: a person's block, the decision doc it is gated on, else the questions the owner
+        # the class: a person's step, the decision doc it is gated on, else the questions the owner
         # holds (escalated, held by mode ask or dnd, answered in its doc: skipperlib.owners_ask)
         if t.get("kind") == "human":
-            cls = "a person's block"
+            cls = "a person's step"
         elif str(t.get("progress") or "").startswith(skipperlib.OWNER_PROGRESS):
             cls = " ".join(str(t["progress"]).split())[:120]
         else:
@@ -1080,16 +1246,17 @@ def block_state(t, holder, at, pid=None):
     return "%s, %s; %s" % (state, worker, asks)
 
 
-def line(pid, block=None):
-    """([lines], ended): one line per block of PID (or BLOCK alone) — `<ship>/<block>: <state>; lease gen
+def line(pid, step=None, *, block=None):
+    """([lines], ended): one line per step of PID (or STEP alone) — `<ship>/<step>: <state>; lease gen
     <g> held by <holder>` — and whether every one of them has ended."""
+    step = step if step is not None else block
     plan = helmlib.load_plan(pid)
     if plan is None:
         raise Refused("no ship %s here" % pid, 1)
     st = helmlib.state(pid)
-    tasks = [t for t in st["tasks"] if block is None or t["id"] == block]
-    if block and not tasks:
-        raise Refused("ship %s has no block %s (its blocks: %s)" % (pid, block, ", ".join(t["id"] for t in st["tasks"]) or "none"), 1)
+    tasks = [t for t in st["tasks"] if step is None or t["id"] == step]
+    if step and not tasks:
+        raise Refused("ship %s has no step %s (its steps: %s)" % (pid, step, ", ".join(t["id"] for t in st["tasks"]) or "none"), 1)
     try:
         lease = leaselib.read(pid)
         lease_text = "lease gen %d held by %s" % (lease["gen"], lease["holder"]) if lease else "no lease"
@@ -1100,18 +1267,42 @@ def line(pid, block=None):
     ship = plan.get("topic") or pid
     out, ended = [], bool(tasks)
     for t in tasks:
-        s = block_state(t, holder, at, pid)
+        s = step_state(t, holder, at, pid)
         if s.startswith("ended: "):
             out.append("%s/%s: %s" % (ship, t["id"], s))
         else:
             ended = False
             out.append("%s/%s: %s; %s" % (ship, t["id"], s, lease_text))
     if not tasks:
-        out.append("%s: no block yet; %s" % (ship, lease_text))
+        out.append("%s: no step yet; %s" % (ship, lease_text))
     return out, ended
 
 
 # ---------------------------------------------------------------------------- the listener
+
+def ship_alias(pid, scope=None, rec=None, what="send"):
+    """(alias, scope, yard) of the yard PID was laid on, or Refused: from REC (a send's record, or a charter's,
+    charterlib's), else from SCOPE's yard. Judged again, never trusted from the record: one written before the
+    node road, a scope or a repo made confidential since or a node folder's ssh changed would keep dialing the
+    old alias. The ship stays on the yard it was laid on (laid), so a scope's yard moved since is no refusal, nor an
+    open scope's berths that dropped it (a confidential scope's, or its repo's, are judged as today's registry has them); a
+    record with an alias and no scope or yard (by hand, torn) is judged by SCOPE, as one with none, with the
+    record's repo still (a confidential repo is never judged open under SCOPE's name). WHAT names the record a
+    refusal says is missing."""
+    rec = rec or {}
+    if isinstance(rec.get("scope"), str) and isinstance(rec.get("yard"), str) and rec["scope"] and rec["yard"]:
+        return yard_alias(rec["scope"], rec["yard"], rec.get("repo"), laid=True), rec["scope"], rec["yard"]
+    if not scope:
+        raise Refused("no %s of %s recorded here (%s): name its scope with --scope" % (
+            what, pid, record_path(pid) if what == "send" else send_dir()))
+    c = common()
+    if c.read_registry()[1]:   # scope_yard reads a torn registry as no scopes: say what is wrong, not "no yard"
+        raise Refused("the registry %s does not read: no scope's yard can be told" % c.repos_json())
+    yard = c.scope_yard(scope)
+    if not yard:
+        raise Refused("scope %s has no yard (scopes set %s --yard HOST)" % (scope, scope))
+    return yard_alias(scope, yard, rec.get("repo")), scope, yard
+
 
 def listen(a, parent):
     """One pull: wait --every minutes while the session lives, print the yard's line, exit. A pid file
@@ -1120,36 +1311,19 @@ def listen(a, parent):
     if forced:
         raise Refused("a dispatched run cannot listen (%s is set): its sends go with --detach" % forced)
     if not a.what or len(a.what) > 2:
-        raise Refused("--listen PLAN [BLOCK]")
-    pid, block = a.what[0], (a.what[1] if len(a.what) > 1 else None)
+        raise Refused("--listen PLAN [STEP]")
+    pid, step = a.what[0], (a.what[1] if len(a.what) > 1 else None)
     rec = read_record(pid) or {}
-    alias = None
-    if isinstance(rec.get("scope"), str) and isinstance(rec.get("yard"), str) and rec["scope"] and rec["yard"]:
-        # judged again, never trusted from the record: one written before the node road, a scope or a repo
-        # made confidential since or a node folder's ssh changed would keep dialing the old alias. The ship
-        # stays on the yard it was laid on (laid), so a scope's yard moved since is no refusal; a record with
-        # an alias and no scope or yard (by hand, torn) is judged by --scope, as one with none, with the
-        # record's repo still (a confidential repo is never judged open under --scope's name)
-        alias = yard_alias(rec["scope"], rec["yard"], rec.get("repo"), laid=True)
-    if not alias:
-        if not a.scope:
-            raise Refused("no send of %s recorded here (%s): name its scope with --scope" % (pid, record_path(pid)))
-        c = common()
-        if c.read_registry()[1]:   # scope_yard reads a torn registry as no scopes: say what is wrong, not "no yard"
-            raise Refused("the registry %s does not read: no scope's yard can be told" % c.repos_json())
-        yard = c.scope_yard(a.scope)
-        if not yard:
-            raise Refused("scope %s has no yard (scopes set %s --yard HOST)" % (a.scope, a.scope))
-        alias = yard_alias(a.scope, yard, rec.get("repo"))
+    alias = ship_alias(pid, a.scope, rec)[0]
     if ssh_argv(alias, "") is None:   # a condition no later pull clears: said once, never a pull that waits
         raise Refused(NO_GIT_SSH)
-    if block is None and len(rec.get("blocks") or []) == 1:
-        block = rec["blocks"][0]
-    pf = pid_path(pid, block)
+    if step is None and len(rec.get("steps") or []) == 1:
+        step = rec["steps"][0]
+    pf = pid_path(pid, step)
     other = read_pid(pf)
     if other and other[0] != os.getpid() and _alive(other[0]) and is_listener(other[0]):
         raise Refused("a listener for %s %s runs already (pid %d): `helm send --release %s %s` first"
-                      % (pid, block or "", other[0], pid, block or ""))
+                      % (pid, step or "", other[0], pid, step or ""))
     pf.parent.mkdir(parents=True, exist_ok=True)
     pf.write_text("%d\n%s\n" % (os.getpid(), os.environ.get("CLAUDE_CODE_SESSION_ID") or ""))
     try:
@@ -1159,16 +1333,16 @@ def listen(a, parent):
                 print("helm send --listen: the session (pid %d) has ended — the listener with it" % parent, flush=True)
                 return 0
             time.sleep(max(0.05, min(1.0, end - time.time())))
-        rc, out, err = remote(alias, "helm", ["skipper", "--line", pid] + ([block] if block else []), timeout=60)
+        rc, out, err = remote(alias, "helm", ["skipper", "--line", pid] + ([step] if step else []), timeout=60)
         text = (out or "").rstrip()
-        if rc == 1 and re.search(r"--line: (no ship |ship \S+ has no block )", err or ""):   # permanent: a mistyped plan or block, another yard's
+        if rc == 1 and re.search(r"--line: (no ship |ship \S+ has no (?:step|block) )", err or ""):   # permanent: a mistyped plan or step, another yard's
             if "--line: no ship " in err:
-                set_state(pid, "ended")   # a missing block ends this listener, never the send's record
-            print("%s%s: ended: %s — nothing more to pull" % (pid, "/" + block if block else "", err.strip()[-160:]), flush=True)
+                set_state(pid, "ended")   # a missing step ends this listener, never the send's record
+            print("%s%s: ended: %s — nothing more to pull" % (pid, "/" + step if step else "", err.strip()[-160:]), flush=True)
             return 0
         if rc != 0 or not text:
             print("%s%s: no line from %s (%s) — the next pull in %g min" % (
-                pid, "/" + block if block else "", alias, (err or "").strip()[-160:] or "exit %s" % rc, a.every), flush=True)
+                pid, "/" + step if step else "", alias, (err or "").strip()[-160:] or "exit %s" % rc, a.every), flush=True)
             return 0
         print(text, flush=True)
         lines = text.splitlines()
@@ -1204,12 +1378,12 @@ def is_listener(pid):
 
 
 def release(a):
-    """Kill this session's listener(s) by their pid files: PLAN [BLOCK], else every one this session
+    """Kill this session's listener(s) by their pid files: PLAN [STEP], else every one this session
     (a plain shell: every one) started."""
     me = os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
     if a.what:
         if len(a.what) > 2:
-            raise Refused("--release [PLAN [BLOCK]]")
+            raise Refused("--release [PLAN [STEP]]")
         files = [pid_path(a.what[0], a.what[1] if len(a.what) > 1 else None)]
         if len(a.what) == 1:
             files = sorted(send_dir().glob("send-%s-*.pid" % a.what[0]))
@@ -1244,16 +1418,16 @@ def release(a):
 
 
 def status(a):
-    """This session's sends (a plain shell: every one here): plan, block, state, listener pid."""
+    """This session's sends (a plain shell: every one here): plan, step, state, listener pid."""
     me = os.environ.get("CLAUDE_CODE_SESSION_ID")
     rows = []
     for r in records():
         if me and r.get("session") != me:
             continue
-        for b in r.get("blocks") or [None]:
+        for b in r.get("steps") or [None]:
             got = read_pid(pid_path(r["plan"], b)) or read_pid(pid_path(r["plan"], None))
             live = got[0] if got and _alive(got[0]) else None
-            rows.append({"plan": r["plan"], "block": b, "ship": r.get("ship"), "scope": r.get("scope"), "yard": r.get("yard"),
+            rows.append({"plan": r["plan"], "step": b, "ship": r.get("ship"), "scope": r.get("scope"), "yard": r.get("yard"),
                          "state": r.get("state"), "listener": live, "sent_at": r.get("sent_at")})
     if a.json:
         print(json.dumps(rows, sort_keys=True))
@@ -1262,5 +1436,9 @@ def status(a):
         print("no send of this session's here")
     for x in rows:
         print("%s  %s/%s  %s  on %s (skipper · %s)  listener %s" % (
-            x["plan"], x["ship"], x["block"], x["state"], x["yard"], x["scope"], x["listener"] or "none"))
+            x["plan"], x["ship"], x["step"], x["state"], x["yard"], x["scope"], x["listener"] or "none"))
     return 0
+
+
+# Public API compatibility with earlier peers.
+block_state = step_state

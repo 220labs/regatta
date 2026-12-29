@@ -5,11 +5,12 @@ The first Regatta module to go public, and the door a project goes out of: name 
 
 | Piece | What it does |
 | --- | --- |
-| `bin/helloworld` | puts a private repo's allowlisted files on its public twin, with a privacy scan as the gate |
+| `bin/helloworld` | puts a private repo's allowlisted files on its public twin, with a privacy scan as the gate; nightly also triggers public store releases via the twin's CI |
+| `lib/store_release.py` | public store version reads (Marketplace `extensionquery`, Open VSX `/api/<ns>/<name>`), semver compare and bounded CI workflow dispatch/wait/read-back for `nightly` |
 | `bin/name-check` | is a name free as a domain and as a GitHub, npm and PyPI handle, and what does the domain cost; read-only |
 | `skills/name` (`/name`) | takes an idea note to a decided name: probed, priced, trademark-searched, one naming doc |
-| `install.sh` | `--check` what the gate needs; `--schedule` the nightly's launchd agent (below) |
-| `tests/check.sh` | both suites; no network |
+| `install.sh` | `--check` what the gate needs; `--schedule` the nightly's launchd agent, off a Mac a systemd user timer (below) |
+| `tests/check.sh` | the suites (`helloworld`, `name-check`, publish reporting, `release`); no external network |
 
 Install: `claude plugin marketplace add <this repo>`, then `claude plugin install helloworld@regatta`
 (it needs the core, `regatta`). From a clone: `sh modules/helloworld/install.sh --check` says
@@ -23,6 +24,15 @@ replayed one by one (one squash commit only as the fallback), with a privacy sca
 private word list lives outside every repo: `$HELLOWORLD_WORDLIST`, else `$OPENSOURCE_WORDLIST`,
 else `helloworld/wordlist.txt` in the regatta config dir (`$REGATTA_CONFIG`, else `.config/regatta`
 in the home folder), else the old default `.config/opensource/wordlist.txt` in the home folder.
+A repo's own private words — a house's or a tool's, which would hit falsely in another twin and so
+never join the shared list — go in its `.helloworld/words` (literal words, one per line, `#`
+comments allowed; read from the reviewed ref, never published). They join the shared list in every
+scan: the tree, each replayed commit's tree and message (the reviewed ref's file for all of them), a
+PR's title, body and branch, the public history, `check-message --range` and `--repo`, and every
+masked line. Matching is case-blind, as the shared list's: `Gadgetry` finds `gadgetry` and
+`GADGETRY`; an entry under 5 characters only between non-letters. Once the file was in a ref's
+history, a ref without it, or with no entry in it, is refused (exit 2), naming the file; a repo
+whose history never held one scans as before.
 How the scan works, line by line: the tool's header. Every pattern has a planted case in
 `tests/helloworld.sh`. `publish --pr` pushes from a clone guarded by the wharf module's pre-push
 hook (`templates/code/git-hooks/pre-push`, found through the core); without wharf it refuses.
@@ -32,17 +42,18 @@ hook (`templates/code/git-hooks/pre-push`, found through the core); without whar
 | Verb | Who | What reaches the public repo |
 | --- | --- | --- |
 | `check <repo> [--ref R]` | any session | nothing: build, scan, diff-stat against the public main, the dry replay, and how many commits wait for a publish |
+| `check <repo> --ref HEAD [--base B \| --whole]` | a branch's check line | nothing: scans only the published files added or changed since the merge base with B (the primary branch on origin by default, else the local one; a newly allowlisted file counts), with no dry replay; the public history only where `identities` or `remote` changed; `messages` read as the replay reads it, its reviewed subjects scanned where the branch changes it. A change to the repo's words, exemptions, `CREDITS.yaml`, the gate's own code or the shared word list (since the fork), a base it cannot read, or HEAD on main itself scans the whole tree (still no replay). `--whole` is the plain check. `publish` still scans everything |
 | `publish --pr <repo> [-m TITLE] [--topic T] [--note TEXT] [--squash]` | an agent (the usual route) | a `claude/publish/<date>-<topic>` branch and a PR, the replayed commits on it; **the owner's merge is the publish**; auto-merge off |
-| `check-message --subject S [--body-file F]`, `--message-file F` | any session, at the private commit's making | nothing: one message scanned as the replay would scan it; exit 1 when the replay would refuse its subject or drop its body |
+| `check-message --subject S [--body-file F]`, `--message-file F` `[--repo R]` | any session, at the private commit's making | nothing: one message scanned as the replay would scan it (with `--repo`, that repo's `.helloworld/words` too); exit 1 when the replay would refuse its subject or drop its body |
 | `check-message --range A..B [--repo R]` | wharf's `/finish`, on the curated branch before its push | nothing: every commit of the range scanned so, checkpoints and commits changing no published file skipped (as the replay skips them), each finding under its commit; nothing to scan without `.helloworld/` |
 | `publish <repo>` | the owner, in their own terminal (refuses `CLAUDECODE` and a non-terminal stdin) | the public `main`, after the repo's name is typed back; the first publish, and any later one the owner prefers |
-| `nightly [<repo>…] [--dry-run] [--wait MIN]` | launchd, nightly (`install.sh --schedule`); `--dry-run` any session | `publish --pr` of each repo, then, where its `.helloworld/nightly` says `on-green`, the merge once the twin PR and the private main's named checks are green; a held night files an issue on the logbook |
+| `nightly [<repo>…] [--dry-run [--no-replay]] [--wait MIN]` | launchd, nightly (`install.sh --schedule`); `--dry-run` any session | `publish --pr` of each repo, then, where its `.helloworld/nightly` says `on-green`, the merge once the twin PR and the private main's named checks are green, followed by any configured store release workflows on the twin's CI; a held night files an issue on the logbook |
 
 **The replay** (2026-10-19; the design's D1-B, the owner: "I want the 2 repos to be as similar as
 possible. We'll squash as a fallback, but will try to avoid it."). The base is the newest private
 commit whose allowlisted tree is the public main's. Each commit after it goes up as one public
 commit: its allowlisted tree, its subject and body less every `Co-Authored-By`, `Signed-off-by` and
-`Claude-Session` line and the workflow's `Deployed:` and `Stood-By:` (by key, any case or value), the publishing identity, its own dates at
+`Claude-Session` line and the workflow's `Ask-Session:`, `Deployed:`, `Stood-By:`, `Stood-Item:` and `Marked-By:` (by key, any case or value), the publishing identity, its own dates at
 `+0000`, the gate's `Signed-off-by`. Each is scanned on its own: its own allowlist and credits, the
 reviewed ref's exemptions (2026-10-21: an exemption is text that goes public with the ref anyway, in
 the one file it names, so a string exempted today no longer folds every commit since it arrived
@@ -71,7 +82,13 @@ rebase merge rewrites the public ones, the trees stay), each fold with the commi
 and why, every finding at `file:line`, each reviewed subject beside the one it replaced, the
 exemptions' exact strings. Inside an agent's shell it is written masked, as it prints. Every clean
 `check` ends on the backlog (the design's G3): `pending: N commit(s) not yet public (C would go up,
-F fold into them)`, "publish soon" above 5, never in the exit code.
+F fold into them)`, "publish soon" above 5, never in the exit code. A branch's check (`--ref HEAD` or `--base`, without `--whole`)
+prints no backlog: the nightly's dry run and a plain `check` show it.
+
+The public PR body stays below 60,000 characters. Large file stats and subject lists keep their
+first rows and say how many files or subjects were omitted; the privacy scan, replay counts,
+exemption counts and diff total stay whole. A note or exemption report too large to fit without
+those lists refuses before any push. The private report still carries the complete replay.
 
 Publishing goes through a PR (the owner, 2026-10-09: "publishing through a PR is the right way, PRs
 from myself can eventually auto-merge after checks, but we can keep it off for now"). Everything a PR
@@ -105,8 +122,15 @@ public twin repos. driven by config", the merge question answered "merge on gree
 | the repo, `.helloworld/nightly` (read from `origin/main`, never published) | `mode: off\|pr\|on-green` | `off` (or no file): nothing; `pr`: `publish --pr`, and the owner's merge is the publish; `on-green`: the same, then `gh pr merge --rebase --match-head-commit <the sha the gate pushed>` once green |
 | the same file, any number of lines | `main-check: <status context>` | a check on the private main's published commit that must be green before an `on-green` merge (a CircleCI job posts `ci/circleci: <job>`) |
 | the same file, any number of lines | `twin-check: <check name>` | a check that must have reported on the twin PR, green, before an `on-green` merge: one that registers late is waited for, never passed over |
-| the host, the config dir's `helloworld/nightly-repos` | one checkout per line | the repos this Mac publishes; write it on the one Mac that runs the nightly (a path with no space: the overlay's writer splits a value on spaces) |
+| the same file, at most once | `release-version: <twin path>` | repo-relative path to a published JSON file on the twin (e.g. `package.json`, `modules/helm/vscode/package.json`) whose top-level semver `version` decides whether a store is behind; required when any `release:` line is present |
+| the same file, any number of lines (ordered) | `release: <workflow> <store>:<id>` | a release workflow in the twin's `.github/workflows/` (`*.yml` / `*.yaml`) and its public store target (`vscode-marketplace:<publisher>.<name>` or `open-vsx:<namespace>/<name>`), run in listed order via `gh workflow run <workflow> --repo <twin> --ref main` once `on-green` main is current; nothing runs after a red, timed-out or unreadable line |
+| the host, the config dir's `helloworld/nightly-repos` | one checkout per line | the repos this Mac publishes; write it on the one Mac that runs the nightly, or on every host the registry's role `publish` lists: only its home publishes (a path with no space: the overlay's writer splits a value on spaces) |
 | the host, the config dir's `helm/logbook-repo` | `owner/name` | the private repo a held night files its issue on (the project's logbook) |
+| the host, the config dir's `helm/mention` | `@login` | whom the held-night alarm mentions (below); without it the alarm is filed all the same and the run says it mentioned nobody |
+
+Where a pushed branch already holds the tree, says what this run would write and has no open pull request, `publish --pr` opens
+one for it, pushing nothing; with other commit messages it pushes a new branch. A night does the same unless its pull request was closed: that night is held, and
+`publish --pr` run by hand opens another.
 
 Each night, per repo: nothing new on the private main → one quiet line. Otherwise `publish --pr`
 (topic `nightly`; the gate and its every refusal unchanged), and for `on-green` a wait of up to 90
@@ -122,22 +146,57 @@ held`; a later held night comments on the open one), the run's last lines in it 
 word, address and credential cut to two letters (a hit shorter than five, whole), the title as well. The next night tries again; an open PR of the
 same tree is merged rather than proposed twice.
 
+Held dates are counted in UTC in `<git dir>/helloworld/nightly-state.json` beside the private
+publish log (or the old `opensource` folder): the count is of held dates since the nightly last
+confirmed a complete publish. A retry on the same date counts once, and a date with no run, or whose run
+crashed, neither counts nor clears it.
+From the seventh held date, an `ALARM:` line appears in the run and its logbook issue, mentioning the
+owner configured in `helm/mention`. Only a confirmed merge or an up-to-date twin clears the count, once,
+under `mode: on-green`, every configured store release (below) is current too; proposing a PR alone does not. A counter write
+failure is reported while recovery still closes held issues and returns success. Dry runs leave the
+counter untouched. A counter that cannot be read or saved raises an alarm while the held-night issue is still filed.
+Counting starts with the first run after this change.
+
+**Store releases from the twin's CI.** Under `mode: on-green`, once a night's merge reads back — and
+on a quiet/retry night with nothing to merge whose twin `main` already holds a version a store lacks —
+any `release:` lines run in listed order against the semver in `release-version:` on the twin's `main`.
+For each line, the nightly reads the store's current version from its public API (VS Code Marketplace
+gallery `extensionquery`, Open VSX `/api/<ns>/<name>`): an unreadable store is waited on, never read as
+older. If the extension is absent from the store or older than twin `main`, it triggers
+`gh workflow run <workflow> --repo <twin> --ref main`, waits (bounded by `--wait`) for that dispatched
+run on twin `main`'s commit to finish green, and polls the store until the new version reads back.
+Publishing itself stays in the twin's CI via Trusted Publishing (OIDC) inside a `main`-only GitHub
+environment — never a store token on a Mac. Open VSX never republishes a version, so any red, timed-out
+or unreadable line stops immediately without starting later `release:` lines and holds the night on the
+logbook naming the release; a held-night issue closes only once twin `main` and every configured store
+are current.
+
 It runs only where the private word list is: it refuses on a CI runner (`CI`, `GITHUB_ACTIONS`,
 `CIRCLECI`), never runs a plain `publish`, and a real night refuses an agent's shell (`CLAUDECODE`, or the
 unattended marker `REGATTA_UNATTENDED` / `CLAUDE_UNATTENDED`):
 the agent's verb is `nightly --dry-run`, which runs `check`, reads the mode, main's checks on the
-commit that would go up and the merge actor's rights on the twin, judges the merge actor's names, and says where a held night would
-file, pushing, merging and filing nothing. `on-green` takes the owner's second look at the merge
+commit that would go up, the merge actor's rights on the twin and each configured store's public version
+(printing each release it would start and why), judges the merge actor's names and `release-version:`
+config, and says where a held night would file, pushing, merging, releasing and filing nothing. `on-green` takes the owner's second look at the merge
 away: the gate is the review there, by the owner's choice; `pr` keeps it.
 
 **A new twin turns it on** in two steps: commit `.helloworld/nightly` (`mode: on-green` or `pr`, and
 any `main-check:` lines) through the repo's own landing, then on the Mac that runs the nightly add
 the checkout to the config dir's `helloworld/nightly-repos` and run `sh modules/helloworld/install.sh
---schedule` once, by hand (it refuses an unattended caller, and while that Mac has no word list, no pre-push guard, or a dry run that
+--schedule` once, by hand, or `yard-node up` for a node the registry's role `publish` lists (it refuses an unattended caller, and while that Mac has no word list, no pre-push guard, or a dry run that
 does not pass, run by the copy the agent will run — the main checkout's; `--check` says whether the agent is
 loaded, `--remove` unloads it). The dry run judges the gate, the config and the merge actor's names; main's checks and the actor's rights
-it prints, for the reader to judge. Its log is
+it prints, for the reader to judge. The installer's dry run passes `--no-replay`: the list of commits a publish would send
+up is printed and never judged, and takes long where the twin is weeks behind. On a Linux node the same plist is loaded by
+wharf-runs' `systemd-launchctl`, and a night missed while the host was down starts at its boot: it fetches the registry's
+checkout and asks the role `publish` again for up to 30 minutes, as the role is closed until then. Its log is
 `helloworld/nightly.log` in the core's log dir.
+
+## Without GitHub
+
+`check <repo> --ref HEAD` needs no remote at all. On a private repo whose forge is `none`, `check`
+at its default ref and `publish` refuse in one line naming it. `publish` pushes to any git remote;
+`publish --pr` needs the public twin on GitHub, where it opens the pull request, and says so.
 
 ## What the gate cannot see — and which human check covers it
 
@@ -189,7 +248,9 @@ the first commit), or that commit is a finding. Such a commit can only go by a h
 the owner's and owes a post-mortem (below).
 
 **Exit codes.** `check` exits 0 clean and 1 with findings. When the public repo cannot be reached it
-exits 2 (a history that was not read is not a clean one), or 1 if the tree also has findings.
+exits 2 (a history that was not read is not a clean one), or 1 if the tree also has findings. A branch's
+check (`--ref HEAD` without `--whole`) reads the history only when it scans the whole tree or the branch
+changes `identities` or `remote`; otherwise it never reaches the public repo.
 `publish` and `publish --pr` refuse (2) when the public repo cannot be reached.
 
 **Time zones are a warning only** (the owner's call, 2026-10-10). Any author, committer or tagger offset other
@@ -260,3 +321,6 @@ read at the time.
   elsewhere; `--repo` and `--body-file` are from gh's usage as recalled, not probed here.
 - The `.opensource/` and `<git dir>/opensource/` fallbacks are tested on scratch repos only; the
   twins that still carry the old names move when next touched.
+- Store releases (`lib/store_release.py` and the twin's Marketplace / Open VSX OIDC workflows) are
+  exercised against stubbed `gh` and store APIs in `tests/release.py`; live store publishing waits on
+  the owner's Trusted Publishing setup for `220labs`.

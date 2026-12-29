@@ -3,12 +3,12 @@
 # cost-ratio file; no network, no model, any OS.
 #   bash modules/sextant/tests/north_star.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 D="$(cd "$(dirname "$0")/.." && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
-has() { case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: missing [$2] in [$1]"; fails=$((fails+1));; esac; }
-hasnt() { case "$1" in *"$2"*) echo "  FAIL $3: found [$2] in [$1]"; fails=$((fails+1));; *) echo "  ok   $3";; esac; }
+has() { broke has "$@" && { fails=$((fails+1)); return; }; case "$1" in *"$2"*) echo "  ok   $3";; *) echo "  FAIL $3: missing [$2] in [$1]"; fails=$((fails+1));; esac; }
+hasnt() { broke hasnt "$@" && { fails=$((fails+1)); return; }; case "$1" in *"$2"*) echo "  FAIL $3: found [$2] in [$1]"; fails=$((fails+1));; *) echo "  ok   $3";; esac; }
 # the run's own inputs, none of the Mac's: the config dir, the ratios and the file's path
 unset NORTH_STAR
 export REGATTA_CONFIG="$T/cfg" COST_RATIO="$T/ratio.json"
@@ -48,6 +48,24 @@ out=$(NS init 2>&1); check $? 5 "a second init refuses to overwrite"
 has "$out" "--force" "  and names the flag"
 NS init --force >/dev/null; check $? 0 "--force replaces it"
 NS check >/dev/null; check $? 3 "a fresh file has no complete goal: maintenance only"
+
+echo "purpose — optional, shown first, never asked for"
+cp "$F" "$T/plain.json"; edit 'd["goals"] = [{"id": "g1", "outcome": "o", "measure": "m", "horizon": "h", "priority": 1}]'
+rev() { NS check --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["revision"])'; }
+# the revision a file without one had before the key existed: the hash of its canonical JSON, nothing added
+want=$(python3 -c 'import hashlib,json,sys; print(hashlib.sha256(json.dumps(json.load(open(sys.argv[1])), sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:12])' "$F")
+bare=$(rev); check "$bare" "$want" "a file without one keeps its revision"
+out=$(NS check); check $? 0 "  and checks as before"; hasnt "$out" "purpose" "  with no word about it"
+out=$(NS show); hasnt "$out" "purpose" "  nor in show"
+edit 'd["purpose"] = "A house full of music,\n  whoever pays"'; out=$(NS check); check $? 0 "a file with one: exit 0"
+hasnt "$out" "warning: purpose" "  and no warning"
+out=$(NS show); check "${out%%$'\n'*}" "purpose: A house full of music, whoever pays" "  show prints it first, on one line"
+has "$out" "North Star $(rev)" "  then the revision"
+r=0; [ "$(rev)" = "$bare" ] && r=1; check "$r" 0 "  a new revision, as any edit is"
+for case in 'None' '" "'; do edit "d['purpose'] = $case"; NS check >/dev/null; check $? 0 "a purpose of $case: none given"; hasnt "$(NS show)" "purpose" "  and none shown"; done
+edit 'd["purpose"] = ["x"]'; out=$(NS check); check $? 4 "a purpose that is no text breaks the shape"; has "$out" "purpose: not text" "  and is named"
+out=$(NS show 2>&1); check $? 0 "  while show still prints"; hasnt "$out" "Traceback" "  with no traceback"
+cp "$T/plain.json" "$F"
 
 echo "init — goals and ventures"
 printf '# About\n\n## Work\n- not a goal\n\n## Goals (since: 2026-09-16)\n\n- Become productive\n  with agents\n- Earn on the side\n\n## Stack\n- not a goal either\n' >"$T/about.md"

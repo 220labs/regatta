@@ -14,8 +14,11 @@ import sys
 
 def has_finish(d):
     # A linked skill, or wharf installed as a plugin of this login (install's rule).
-    if (d / "skills" / "finish" / "SKILL.md").is_file():
-        return True
+    try:
+        if (d / "skills" / "finish" / "SKILL.md").is_file():
+            return True
+    except OSError:   # a skills/ that cannot be searched (EACCES): no skill this login can load, never a traceback
+        return False
     try:
         rows = json.loads((d / "plugins" / "installed_plugins.json").read_text(encoding="utf-8")).get("plugins") or {}
     except (OSError, ValueError, AttributeError):

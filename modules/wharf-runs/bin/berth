@@ -3,17 +3,26 @@
 "Berth", step S6b).
 
     berth REPO [--json] [--no-log]
+    berth REPO --candidates     the hosts that may take it, in order, on one line: no peer asked, no row logged; exit 3 for
+                                none, 4 where the registry does not read (a wait may fix it)
     berth --load-key KEY        a load key as the rule reads it (`1.5`, `1.5 log`): `regatta limit`'s trial read
 
 Privacy first: the repo's scope's ordered `berths` (repos.json `scopes.<name>.berths`, read through
 the core's scope_of_repo — editable data, because "these rules may change", the owner, 2026-10-21),
-crossed with the repo's clone `hosts`. A scope with no `berths` keeps dispatch's order before this
-verb: each peer `wharf-runs/ssh` names, then this Mac. Then load: the first candidate with a free
+crossed with the repo's clone `hosts`. Missing clone hosts inherit scope berths; an open scope
+with no berths admits every fleet host (lighthouse/hosts plus registered, non-retired nodes on
+the cached hosts ref sampled within a day, and a host a wharf-runs/features line names; builder rows for an open
+scope's repo no other tenant than the owner's may hold, as builder-host's open-repo rule gives each builder every one; this host last). Explicit lists narrow. Then load: the first candidate with a free
 slot (its own `dispatch --slots`: busy runs under its cap, the one rule for the cap) and a 5-minute
 load per core under `wharf-runs/load-max`; a later one only when every earlier one fails and its
 own load per core is lower than the lightest earlier one's by `wharf-runs/load-margin`. When none
 qualifies the first that answered is the pick: its own cap refuses at fire time, and the refusal is
 a card (until S7, an overloaded build Mac is a card; a laptop pass that pulls is S7's).
+
+With a queue home the load pick retires for a run now (dispatch's S5), and the berths' order is read twice
+there: the default put prefers the first berth up with room, by its row on refs/regatta/hosts, when that is a
+peer (dispatch-queue's berth_preference, berth-first-claims 2026-11-16), so it claims before the Mac that put
+it; and a kicked host holds back for the berths above it (kick_hold).
 
 Log-only, the first week: a load key whose line ends in `log` (`1.5 log`) makes the load rule's pick
 the row's `would` and keeps the first candidate that answers as the pick — dispatch's order before
@@ -36,7 +45,9 @@ import argparse
 import json
 import math
 import os
+import re
 import shlex
+import stat
 import subprocess
 import sys
 import time
@@ -82,7 +93,146 @@ def load_key(name):
 
 def ssh_aliases():
     """{host: ssh alias} from `wharf-runs/ssh` (`<host>:<alias>` lines, orca-host's PEERS)."""
-    return dict(x.split(":", 1) for x in common.config_lines("wharf-runs/ssh") or [] if ":" in x)
+    # keys lower-cased: candidates() lower-cases every host it orders
+    return {k.strip().lower(): v for k, v in (x.split(":", 1) for x in common.config_lines("wharf-runs/ssh") or [] if ":" in x)}
+
+
+_REF_HELD = {}   # (config dir) -> (held a plain row, held a builder row), fresh or not: fleet_hosts' legacy verdict
+_REF_HOSTS = {}   # (config dir) -> (read at, registered hosts, retired hosts, builder hosts, kept for)
+REF_HOSTS_TTL = 60
+# an answer that did not read is kept this long, never the minute: long enough that a claim pass judging every entry
+# starts one dispatch-queue, not one per entry (about 2 s each on a host with no cached ref), short enough that a torn
+# read hides the fleet's registered nodes for seconds (the scope-only-berths finish loop's (a), scope-hosts-readers)
+REF_HOSTS_UNREAD_TTL = 10
+# a row the sampler has not refreshed in a day is a host gone quiet (message_peers' MAX_AGE_S, hail's MAIL_SEEN_H): no
+# candidate by its row alone (the finish loop's (c)); its own claim still judges itself, and a configured name stays
+ROW_MAX_AGE_S = 24 * 3600
+ROW_SKEW_S = 300   # a sampler's clock this far ahead of ours still reads fresh
+
+
+HOST_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")   # message_peers' rule for a name only a fleet row vouches for
+BUILDER_SUFFIXES = common.BUILDER_SUFFIXES
+
+
+def _fresh(row, now):
+    at = row.get("at")
+    try:
+        return (isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(float(at))
+                and -ROW_SKEW_S <= now - at <= ROW_MAX_AGE_S)
+    except (OverflowError, ValueError):
+        return False
+
+
+def _ref_hosts():
+    """(registered hosts, retired hosts, builder hosts) from the cached hosts ref, read once a minute per process: the read
+    starts a dispatch-queue (1.4-2.4 s on a node), and a claim pass judges every entry through candidates(); an answer
+    that did not read is kept REF_HOSTS_UNREAD_TTL. No queue home, no ref: nothing is started. A row is a safe host name
+    sampled within a day (ROW_MAX_AGE_S); one the sampler marks a builder (`builder: true`, lighthouse's hosts) is
+    returned apart, for fleet_hosts to offer an open scope's repo alone. A scope node's row (the sampler's `scope` marker) is kept,
+    unlike message_peers, which drops one marked with no open scope: placement is the registry's to narrow (a confidential
+    scope's own berths and fence, dispatch-queue's scope_fence), and the owner's berths today name such a shared node in
+    every open scope, so dropping it would narrow the open scopes once their berths go (the finish loop's (c), judged)."""
+    home = (common.config_line("wharf-runs/queue-repo") or "").strip()
+    if not home or home.lower() == "off":
+        return [], set(), []
+    key = os.environ.get("REGATTA_CONFIG") or str(Path.home())
+    hit = _REF_HOSTS.get(key)
+    if hit and 0 <= time.time() - hit[0] < hit[4]:
+        return list(hit[1]), set(hit[2]), list(hit[3])
+    _REF_HELD.pop(key, None)   # set again only by a read that held rows
+    try:
+        r = subprocess.run([sys.executable, str(HERE / "dispatch-queue"), "hosts", "get", "--cached"],
+                           capture_output=True, text=True, timeout=15)
+        data = json.loads(r.stdout) if r.returncode == 0 else {}
+        rows = data.get("rows") or {}
+        retired = {h.lower() for h in (data.get("retired") or {}) if isinstance(h, str)}
+        t = time.time()
+        held = {h: row for h, row in rows.items() if isinstance(h, str) and HOST_RE.fullmatch(h.lower())
+                and isinstance(row, dict)}
+        named = {h: row for h, row in held.items() if _fresh(row, t)}
+        registered = sorted(h for h, row in named.items() if row.get("builder") is not True)
+        builders = sorted(h for h, row in named.items() if row.get("builder") is True)
+        # whether the ref held a row at all, fresh or not: main's legacy verdict, which a stale cache must not flip
+        held_rows = (any(row.get("builder") is not True for row in held.values()),
+                     any(row.get("builder") is True for row in held.values()))
+    except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired):
+        r, data, retired = None, {}, set()
+    if r is None or r.returncode != 0 or data.get("unreadable"):
+        # an unread answer grants no extra nodes (configured hosts still work), kept for seconds only; the retirement
+        # register `hosts get` still read beside torn rows stands, so a retired configured host stays out (main's)
+        if r is None or r.returncode != 0:
+            retired = set()
+        _REF_HOSTS[key] = (time.time(), [], retired, [], REF_HOSTS_UNREAD_TTL)
+        return [], set(retired), []
+    _REF_HOSTS[key] = (time.time(), registered, retired, builders, REF_HOSTS_TTL)
+    _REF_HELD[key] = held_rows
+    return list(registered), set(retired), list(builders)
+
+
+def _ref_held(builders=False):
+    """Whether the cached hosts ref held a row fleet_hosts would have counted, stale ones included (read by the
+    _ref_hosts() call before it): the legacy fleet (ME vouching for itself) is for an installation with neither a
+    configured nor a registered fleet, as main judged it, never for a host whose cached rows only went quiet."""
+    held = _REF_HELD.get(os.environ.get("REGATTA_CONFIG") or str(Path.home())) or (False, False)
+    return held[0] or (builders and held[1])
+
+
+def feature_hosts():
+    """The hosts `wharf-runs/features` names (`<host>:<name>,<name>`; a line with no `:` continues the one before, as the
+    overlay writes a value one word per line), lower-cased: dispatch-queue's own fleet counts a host that claims from the
+    ref with no ssh alias here by its line alone, so berth's fleet counts it too, or that host's own claim and every
+    other host's judgement of it disagree (the finish loop's (e)). Names only: the features are dispatch-queue's."""
+    out = []
+    for ln in common.config_lines("wharf-runs/features") or []:
+        head, sep, _ = re.split(r"[#(]", str(ln), maxsplit=1)[0].partition(":")
+        if sep and HOST_RE.fullmatch(head.strip().lower()):
+            out.append(head.strip().lower())
+    return out
+
+
+def fleet_hosts(me, builders=False):
+    """Configured hosts plus registered nodes from the sweep's cached hosts ref; no network.
+    Retired rows are removed by hosts get. Builder rows are offered only where BUILDERS (candidates: an open scope's
+    repo, whose clone and queue fence builder-host's open-repo rule gives every builder). ME goes last, main's "each peer, then H",
+    and joins the fleet only when it is this host (here(): BERTH_HOST, DISPATCH_HOST, else the host name, as berth itself
+    runs as): dispatch-queue judges other hosts by name through ME, and a
+    name no fleet list holds (a mistyped pin, a builder for another repo) must not vouch for itself.
+    Each wharf-runs/ssh peer is offered too (main's "each peer"), the only fleet of an installation predating
+    lighthouse/hosts.
+    """
+    order = list(common.config_lines("lighthouse/hosts") or [])
+    registered, retired, builder_rows = _ref_hosts()
+    order += registered + (builder_rows if builders else [])
+    mine = (me or "").strip().lower()
+    local = (here() or "").strip().lower()
+    legacy = not order and not _ref_held(builders)   # neither a configured nor a registered fleet, stale rows counted
+    order += feature_hosts()   # a builder-named one only where BUILDERS (the filter below), as a flagged row
+    order += [h for h in ssh_aliases() if h != mine]   # each wharf-runs/ssh peer, as main offered it
+    if legacy:
+        order += [mine] if mine else []
+    # a builder-named row a fleet list holds stays only when this host is that row judging itself (never when a peer
+    # judges it by ME in eligibility, or builders=False would let a features-listed builder vouch for itself); only an
+    # unflagged row reaches here, a flagged one waits for BUILDERS
+    out = list(dict.fromkeys(h.lower() for h in order if isinstance(h, str) and h.strip() and h.lower() not in retired
+                             and (builders or (h.lower() == mine and mine == local)
+                                  or not h.lower().endswith(BUILDER_SUFFIXES))))
+    # main's order kept: the dispatch host, then each wharf-runs/ssh peer, then the rest of the fleet (a laptop listed
+    # first in lighthouse/hosts must not win `--on auto`, probes and `--start` over the build Mac); this host still
+    # goes last, as main's "each peer, then H" did, the dispatch host judging itself included
+    first = [(common.config_line("wharf-runs/dispatch-host") or "").strip().lower()] + list(ssh_aliases())
+    rank = {h: i for i, h in reversed(list(enumerate(h for h in first if h)))}
+    out.sort(key=lambda h: rank.get(h, len(rank)))   # stable: the rest keep the fleet's order
+    if mine in out:
+        out = [h for h in out if h != mine] + [mine]
+    elif (mine and mine == local and mine not in retired
+          and (builders or not mine.endswith(BUILDER_SUFFIXES))):
+        out.append(mine)
+    return out
+
+
+def retired_hosts():
+    """The hosts ref's retired hosts (lower-cased); empty where it does not read."""
+    return _ref_hosts()[1]
 
 
 def candidates(repo, me):
@@ -99,25 +249,240 @@ def candidates(repo, me):
                     "unreadable": "the registry (%s) will not read" % common.repos_json()}
     reg = reg or {}
     name, scope = common.scope_of_repo(repo, reg=reg)
-    entry = (reg.get("repos") or {}).get(key)
-    hosts = entry.get("hosts") if isinstance(entry, dict) else None
+    order, deciding, hosts = common.repo_host_policy(repo, reg, me=(me or "").strip() or None)
     berths = scope.get("berths") if isinstance(scope, dict) else None
-    others = []   # every other scope that lists the repo and has berths
-    for n2, sc in (reg.get("scopes") or {}).items():
-        if n2 != name and isinstance(sc, dict) and isinstance(sc.get("berths"), list) and sc["berths"]:
-            if common.scope_of_repo(repo, reg={"scopes": {n2: sc}})[0] == n2:
-                others.append((n2, [h for h in sc["berths"] if isinstance(h, str)]))
-    if not (isinstance(berths, list) and berths) and others:
-        name, berths = others.pop(0)   # the scope whose berths decide is the one named (S5's landing review)
-    if isinstance(berths, list) and berths:
-        order, source = [h for h in berths if isinstance(h, str)], "scope %s berths" % name
-        for _, narrower in others:
-            order = [h for h in order if h.lower() in {x.lower() for x in narrower}]
-    else:
-        order, source = [h for h in ssh_aliases() if h != me] + [me], "no berths: each peer, then this Mac"
-    low = {x.lower() for x in hosts if isinstance(x, str)} if isinstance(hosts, list) else None
-    out = [h for h in order if low is None or h.lower() in low]
-    return out, {"repo": key, "scope": name, "berths": berths, "hosts": hosts, "source": source}
+    if deciding:
+        name, berths = deciding, reg["scopes"][deciding].get("berths")
+    source = "scope %s berths" % deciding if deciding else "no berths: every fleet host"
+    if deciding and order is not None and "berths" not in reg["scopes"][deciding]:
+        fallback = not (isinstance(hosts, list) or "hosts" in ((reg.get("repos") or {}).get(key) or {}))
+        source = ("confidential scope %s without berths: this host alone, as the open scopes' berths allow" % deciding
+                  if fallback else "confidential scope %s without berths: its repo's hosts as written" % deciding)
+    if order is None and deciding:   # a confidential scope without berths: this host alone, never the fleet
+        order, source = [me.lower()], "confidential scope %s without berths: this host alone" % deciding
+    elif order is None:
+        # an open scope's repo offers the builder rows too (the open-repo rule: every builder takes every open repo,
+        # builder-host's queue-repos and clones), judged by the rule's own core half (open_scope_repos: no GitHub-only,
+        # guarded or confidential repo), and never the vault's (lighthouse/vault): an entry no builder will claim is
+        # refused at the put rather than queued for good (the build review). A repo in no scope stays off them.
+        order = fleet_hosts(me, builders=key == "regatta" or builder_takes(key, reg))
+        if key != "regatta" and not antigravity_takes(key):
+            # builder-host leaves it off every Antigravity builder's list (the owner's routing confinement): offered
+            # there, an agy draw would stand and its build be claimed and held for a person (the build review)
+            mine = (me or "").strip().lower()
+            local = (here() or "").strip().lower()
+            order = [h for h in order
+                     if common.split_builder_row(h)[1] != "antigravity" or (h == mine and mine == local)]
+    elif not deciding:   # clone hosts narrow the fleet's order, as before
+        allowed = {h.lower() for h in order}
+        fleet = [h for h in fleet_hosts(me) if h.lower() in allowed]
+        # an explicit list still vouches for a builder it names and for the judging host, as before ME went last
+        retired = retired_hosts()
+        extra = [h.lower() for h in order if h.lower() in allowed and h.lower() not in fleet
+                 and ((h.lower().endswith(BUILDER_SUFFIXES) and h.lower() not in retired)
+                      or h.lower() == (me or "").lower())]
+        order = list(dict.fromkeys(fleet + extra))
+    return order, {"repo": key, "scope": name, "berths": berths, "hosts": hosts, "source": source}
+
+
+def builder_takes(key, reg):
+    """Whether the open-repo rule's core half gives KEY to a builder (open_scope_repos for a builder row, berths unset
+    by the caller's order), less the vault's repo; a registry that does not read gives none."""
+    try:
+        if key not in common.open_scope_repos(reg, common.builder_row("berth", "codex")):
+            return False
+    except (TypeError, ValueError, AttributeError):
+        return False
+    vault = (common.config_line("lighthouse/vault") or "").strip().strip("/")
+    if vault and (key == vault or key.startswith(vault + "/") or vault.startswith(key + "/")):
+        return False
+    return not other_tenant_holds(key, vault)
+
+
+def builder_takes_read(key, reg, antigravity=False):
+    """builder_takes three ways (with ANTIGRAVITY, antigravity_takes too): True or False where the rule read every
+    input, None where it failed closed instead (a tenancy or accounts file that does not read, yard-node that will not
+    load, more than one owner tenant, a vault or owner-tenant key that exists and does not read, an antigravity
+    confinement of nothing: antigravity_confinement's `[]` is a shape that did not read or every row parked, both a
+    wait, never a verdict; so is an antigravity bar a parked login or a confinement label that does not read makes).
+    A fail-closed False keeps builders off a candidate list, but it is no proof that the rule
+    keeps them off a repo for good (arm-no-row's landing review: the sweep turned entries on it)."""
+    held = _tenancy()
+    if held["tenants"] is False or (antigravity and (held["agy"] is False or held["agy"] == [])):
+        return None
+    # config_line reads an unread key as an absent one: no vault makes every tenant another's, a false bar
+    lines, why = common.config_read("lighthouse/vault")
+    keys = ["lighthouse/vault"] + (["wharf-runs/node/owner-tenant"] if sys.platform.startswith("linux") else [])
+    for name in keys:
+        got, unread = (lines, why) if name == "lighthouse/vault" else common.config_read(name)
+        # a key that does not read, a dangling link included (config_read gives it as absent), is unread, never unset
+        if unread or (got is None and os.path.lexists(common.CONFIG / name)):
+            return None
+    vault = ((lines or [""])[0] or "").strip().strip("/")
+    if other_tenant_read(key, vault) is None:
+        return None
+    if not builder_takes(key, reg):
+        return False
+    if not antigravity or antigravity_takes(key):
+        return True
+    # antigravity's False is a verdict only where every confinement label read, and where a parked login narrowed it,
+    # only where the rows' whole confinement, that login counted, leaves KEY out as well; otherwise it fails closed
+    # or waits on the login
+    whole = held.get("agy_all")
+    if not held.get("agy_reads"):
+        return None
+    if whole != held["agy"] and (whole is None or (isinstance(whole, list) and common.confinement_holds(key, whole))):
+        return None
+    return False
+
+
+def _unparked(accounts: object) -> object:
+    """ACCOUNTS with every antigravity row's `enabled` forced on (a copy; any other shape as it is)."""
+    rows = accounts.get("accounts") if isinstance(accounts, dict) else None
+    if not isinstance(rows, list):
+        return accounts
+    return dict(accounts, accounts=[dict(r, enabled=True) if isinstance(r, dict) and r.get("provider") == "antigravity"
+                                    else r for r in rows])
+
+
+def _confinement_reads(tenants: object) -> bool:
+    """Whether every `confined`/`confine` label of TENANTS reads: a non-empty list of entries the core's _confine_key
+    reads, and the same entries wherever two tenants (or both fields) name it. antigravity_confinement narrows a label
+    that does not to nothing, failing closed for candidates; such a narrowing is no proof of absence."""
+    if not isinstance(tenants, dict):
+        return tenants is None
+    per = {}
+    for t in tenants.values():
+        if not isinstance(t, dict):
+            continue
+        for field in ("confined", "confine"):
+            c = t.get(field)
+            if c is None:
+                continue
+            if not isinstance(c, dict):
+                return False
+            for label, v in c.items():
+                if not isinstance(label, str):
+                    continue
+                if not isinstance(v, list) or not v:
+                    return False
+                keys = [common._confine_key(x) for x in v]
+                if None in keys:
+                    return False
+                keys = list(dict.fromkeys(keys))
+                if per.setdefault(label, keys) != keys:
+                    return False
+    return True
+
+
+def other_tenant_holds(key: str, vault: str) -> bool:
+    """other_tenant_read, failing closed: a tenancy that does not read holds everything."""
+    held = other_tenant_read(key, vault)
+    return True if held is None else held
+
+
+def other_tenant_read(key: str, vault: str):
+    """Whether a tenant other than the owner's may hold KEY, as builder-host's _open_repos drops such a repo from every
+    builder's queue-repos and clones (berth-builder-tenancy, 2026-12-15: berth offered the builder rows for a repo
+    another tenant holds, so a put with a vendor need passed eligibility, every builder's fleet_fence refused its claim,
+    and the entry waited queued for good). The owner's tenant holds VAULT (on a node also the one
+    `wharf-runs/node/owner-tenant` names); no vault key makes every tenant another's. None where it does not read: a
+    tenancy that does not read, or names more than one owner tenant (other_tenant_holds fails closed on it, as
+    builder-host's own list holds nothing)."""
+    tenants = _tenancy()["tenants"]
+    if tenants is False:
+        return None
+    if not tenants:
+        return False
+    try:
+        y = yard_mod()
+        y.tenant_entries_of(tenants)
+        owners = [n for n, t in tenants.items() if vault and isinstance(t.get("repos"), list)
+                  and y.tenant_holds(vault, [y.tenant_key(e) for e in t["repos"]])]
+        if sys.platform.startswith("linux"):   # builder-host's on_linux: a node that clones no vault
+            named = (common.config_line("wharf-runs/node/owner-tenant") or "").strip()
+            if re.fullmatch(r"tenant-[0-9a-f]{8}", named) and isinstance(tenants.get(named), dict):
+                owners = sorted(set(owners) | {named})
+        if len(owners) > 1 or owners == ["agy-routing"]:
+            return None
+        return not y.untenanted(key, y.tenant_entries_of({n: t for n, t in tenants.items() if n not in owners}))
+    except Exception:   # noqa: BLE001  # cq: broad-except yard-node's NodeError, a module that will not load: unread
+        return None
+
+
+_YARD = []
+
+
+def yard_mod() -> object:
+    """yard-node as a module, loaded once: its tenancy rule (tenant_entries_of, tenant_holds, untenanted), the one
+    builder-host's open set reads."""
+    if not _YARD:
+        # public-deps: optional — its one caller, other_tenant_read, answers None (unread, never a verdict) where it does not load
+        _YARD.append(common.load_source("berth_yard_node", str(HERE / "yard-node")))
+    return _YARD[0]
+
+
+# one read a process of the owner's accounts and tenants files: {"tenants": object, None (no file) or False (does not
+# read), "agy": the antigravity confinement, None or False}; the suites clear it between fixtures
+_AGY_HELD = []
+
+
+def _tenancy() -> dict:
+    """The owner's tenancy as builder-host's tenants() reads it: a plain file before its local copy, each tried in
+    turn, a file that does not parse or holds no object (JSON null included) passed over for the next; where
+    tenants.json is a link, its local copy alone, never through the link itself (the hooks' trap; stricter than
+    builder-host, which reads a link that answers when no copy stands). None: no file at all; False: none reads."""
+    if not _AGY_HELD:
+        base = common.CONFIG / "lighthouse"
+        copy, live = base / ".tenants.json.last", base / "tenants.json"
+        tenants, seen = None, False
+        # one lstat decides the road and never raises: a lighthouse folder the caller cannot search is unread (fails
+        # closed), never an exception out of candidates (the landing's narrow review)
+        try:
+            st = os.lstat(live)
+        except FileNotFoundError:
+            st = None
+        except OSError:
+            st = False
+        link = st is not None and st is not False and stat.S_ISLNK(st.st_mode)
+        # a Drive link: its local copy, never the link itself (the hooks' trap); a plain file reads first, as
+        # builder-host's tenants() reads it (round 2's review: the copy may be older than a plain file)
+        for p in ([] if st is False else [copy] if link else [live, copy]):
+            if not os.path.lexists(p):
+                continue
+            seen = True
+            try:
+                got = json.loads(p.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(got, dict):
+                tenants = got
+                break
+        if tenants is None and (seen or link or st is False):
+            tenants = False   # a file stood and none read as an object, or a link with no local copy: unread
+        try:
+            accounts = None
+            if os.path.lexists(base / "accounts.json"):
+                accounts = json.loads((base / "accounts.json").read_text(encoding="utf-8"))
+            agy = False if tenants is False else common.antigravity_confinement(accounts, tenants)
+            # the same rule with every antigravity row on: a parked login narrows the routing for now, a wait, so a
+            # verdict of absence stands only where the rows' whole confinement leaves the key out too
+            agy_all = False if tenants is False else common.antigravity_confinement(_unparked(accounts), tenants)
+        except (OSError, ValueError):
+            agy = agy_all = False
+        _AGY_HELD.append({"tenants": tenants, "agy": agy, "agy_all": agy_all,
+                          "agy_reads": tenants is not False and _confinement_reads(tenants)})
+    return _AGY_HELD[0]
+
+
+def antigravity_takes(key):
+    """Whether the owner's routing confinement of its antigravity rows lets an Antigravity builder take KEY (the core's
+    antigravity_confinement, as builder-host's open set reads it). Read once a process (_tenancy). A file that does
+    not read gives False (fails closed; builder_takes drops the codex rows too then, other_tenant_holds)."""
+    held = _tenancy()["agy"]
+    if held is False:
+        return False
+    return held is None or common.confinement_holds(key, held)
 
 
 def parse_sample(text):
@@ -152,7 +517,7 @@ def sample_here():
 
 
 def sample_peer(host):
-    alias = ssh_aliases().get(host)
+    alias = ssh_aliases().get(host.lower())
     if not alias:
         return {"answered": False, "why": "no ssh alias for %s (wharf-runs/ssh)" % host}
     cmd = shlex.split(os.environ.get("BERTH_SSH") or "ssh") + ["-o", "BatchMode=yes", "-o", "ConnectTimeout=%d" % SSH_TIMEOUT, alias, PROBE]
@@ -217,7 +582,7 @@ def berth(repo, write_log=True):
             why["repo"], why["berths"], why["hosts"]))
     else:
         for h in cands:
-            row["samples"][h] = sample_here() if h == me else sample_peer(h)
+            row["samples"][h] = sample_here() if h.lower() == me.lower() else sample_peer(h)
         would, reason = pick(cands, row["samples"], load_max, margin)
         first = next((h for h in cands if row["samples"][h].get("answered")), None)
         row.update(would=would, pick=would if not log_only else first,
@@ -245,7 +610,12 @@ def main(argv=None):
     ap.add_argument("repo", help="a registry key, or a path under the projects folder")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--no-log", action="store_true", help="write no berth.jsonl row")
+    ap.add_argument("--candidates", action="store_true", help="the hosts that may take it, no peer asked; exit 3 for none, 4 for a registry that does not read")
     a = ap.parse_args(argv)
+    if a.candidates:
+        cands, why = candidates(a.repo, here())
+        print(" ".join(cands))
+        return 0 if cands else 4 if why.get("unreadable") else 3
     row = berth(a.repo, write_log=not a.no_log)
     if a.json:
         print(json.dumps(row, sort_keys=True))

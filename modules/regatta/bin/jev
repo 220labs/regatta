@@ -5,10 +5,9 @@
     jev check --questions FILE [--state FILE|-]      offline: shape and token budget, no call
     jev models                                       the aliases the account can send
 
-From Python (the same loader the core's tests/check.sh uses):
+From Python (the core's loader):
 
-    from importlib.machinery import SourceFileLoader
-    jev = SourceFileLoader("jev", "<regatta checkout>/modules/regatta/bin/jev").load_module()
+    jev = common.load_source("jev", "<regatta checkout>/modules/regatta/bin/jev")
     r = jev.ask(state, questions, source="house")     # r["answers"], r["cost_usd"], r["model"]
 
 Why it exists: every session that touched Jev re-derived the key, the request shape, the score
@@ -72,10 +71,12 @@ tokens, cost, ms, attempts, request id, status, approval. Never the state, never
 `detail` is cut to each entry's `loc` and `msg`, since a validation error may echo the input.
 """
 import argparse
+from collections import namedtuple
 import json
 import errno
 import os
 import socket
+import stat
 import sys
 import time
 import urllib.error
@@ -115,27 +116,152 @@ def confidential(source):
     sharing a basename both count, and case is folded (the Macs' disks ignore it): the safe side for a
     fence. The confidential stopgap of 2026-10-26: until the confidential-reach design's gate work, such
     text reaches TypeSafe (here) or another vendor but Anthropic (bin/gate) only on the owner's quote,
-    as a guarded source's does."""
-    reg, torn = common.read_registry()
-    if torn:
-        return True
+    as a guarded source's does — or, for a council arm, on its scope's allowlist (council_scope)."""
+    held = confidential_holders(source)
+    return held is None or bool(held)
+
+
+def confidential_holders(source, reg=None):
+    """[name] of each confidential scope `source` may hold text of, by confidential()'s rule ([] for none);
+    None when every scope counts and no one scope can be named: the registry does not read, the source is
+    unknown (none, '?') while a scope is confidential, or it is the projects folder itself. REG: one
+    read_registry() parse the caller judged the tear of (council_scope), else this reads its own."""
+    if reg is None:
+        reg, torn = common.read_registry()
+        if torn:
+            return None
     reg = reg or {}
     repos = reg.get("repos") or {}
-    keys = [k.casefold() for sc in (reg.get("scopes") or {}).values()
-            if isinstance(sc, dict) and sc.get("confidential") is True for k in common.scope_members(sc, repos)]
-    if not keys:
-        return False
+    per = {n: [k.casefold() for k in common.scope_members(sc, repos)]
+           for n, sc in sorted((reg.get("scopes") or {}).items()) if isinstance(sc, dict) and sc.get("confidential") is True}
+    if not any(per.values()):
+        return []
     s = str(source or "").rstrip("/")
     if s in ("", "?"):
-        return True
+        return None
     names = {s.casefold(), os.path.basename(s).casefold()}
     under = (common.repo_key(s) or "").casefold() if s.startswith("/") else None   # a path inside a checkout
     if under in ("", "."):   # the projects folder itself
-        return True
-    return any(k in names or k.rsplit("/", 1)[-1] in names
-               or (under and (under == k or under.startswith(k + "/") or k.startswith(under + "/")))
-               or (not under and k.startswith(s.casefold() + "/"))
-               for k in keys)
+        return None
+    return [n for n, keys in per.items()
+            if any(k in names or k.rsplit("/", 1)[-1] in names
+                   or (under and (under == k or under.startswith(k + "/") or k.startswith(under + "/")))
+                   or (not under and k.startswith(s.casefold() + "/"))
+                   for k in keys)]
+
+
+# The council's allowlist: a confidential scope's `council` key (the core's council_key reads it).
+COUNCIL_PROVIDERS = common.COUNCIL_PROVIDERS
+council_key = common.council_key
+
+
+class CouncilScope:
+    """council_scope's verdict. why: every arm refused (the text to say), else None. scopes: the confidential
+    scopes the sources hold ([]: all open, the allowlist not asked). arms: {provider: login} every one of them
+    names alike. sources: the sources judged that one of those scopes holds."""
+
+    def __init__(self, why=None, scopes=(), arms=None, sources=(), split=None):
+        self.why, self.scopes, self.arms, self.sources = why, list(scopes), dict(arms or {}), list(sources)
+        self.split = dict(split or {})   # {provider: {scope: login}}: every scope names it, on different logins
+
+    def holds(self, path):
+        """True when an allowlisted scope holds PATH by this verdict's sources: the path itself or its real path, the
+        repo it sits in (repo_of: a brief or draft held only by its repo's name, wherever the checkout is), or a
+        directory's own name (a home held by its name). Its callers pin the arm's login there (the core's
+        vendor_refusal, pin_unfenced), where the vendor fence alone may name no scope (the build review)."""
+        if not self.scopes or not path:
+            return False
+        real = os.path.realpath(str(path))
+        forms = {str(path), real, repo_of(real)}
+        if os.path.isdir(real):
+            forms.add(os.path.basename(real.rstrip("/")))
+        return bool(forms & set(self.sources))
+
+    def login(self, provider):
+        """The login PROVIDER's arm must run on (None: refused), "" for the Claude arm (no entry needed)."""
+        if self.why:
+            return None
+        if provider == "claude":
+            return ""
+        return self.arms.get(provider)
+
+    def refusal(self, provider):
+        """Why PROVIDER's arm may not read the sources, or None."""
+        if self.why:
+            return self.why
+        if not self.scopes or self.login(provider) is not None:
+            return None
+        if provider in self.split:
+            return ("%s %s confidential scope %s's, whose council allowlists name different %s logins (%s): one arm runs on "
+                    "one login, so they must agree; this one reads nothing"
+                    % (", ".join(self.sources), "is" if len(self.sources) == 1 else "are", " and ".join(self.scopes), provider,
+                       ", ".join("%s %s" % kv for kv in sorted(self.split[provider].items()))))
+        return ("%s %s confidential scope %s's: its council allowlist names no %s arm, so this one reads nothing "
+                "(D2-B, as the owner revised it on 2026-11-16: only the vendors a scope's `council` key names)"
+                % (", ".join(self.sources), "is" if len(self.sources) == 1 else "are", " and ".join(self.scopes), provider))
+
+
+def council_scope(sources, reg=None):
+    """The allowlist verdict for a council run that reads SOURCES (repo names or paths: the home, the brief, the
+    draft), from one read of the registry. Every source a confidential scope holds needs each such scope to carry a
+    `council` key that reads; an arm passes only where every one names its provider with the same login. A torn
+    registry, a source no scope can be named for (unknown, the projects folder), or a scope with no key refuses
+    every arm, with today's words."""
+    if reg is None:
+        reg, torn = common.read_registry()
+        if torn:
+            return CouncilScope("the scope registry cannot be read: no arm reads any repo until it does (D2-B)")
+    reg = reg or {}
+    # the guarded list's mark and a confidential scope named so read alike: a source either names is refused whole,
+    # saying why, until the scope is renamed (round 2's narrow review; `scopes set` refuses the name)
+    misnamed = common.guarded_scope_problem("guarded", (reg.get("scopes") or {}).get("guarded"))
+    names, held = [], []
+    for s in sources:
+        h = confidential_holders(s, reg)
+        if h is None:
+            return CouncilScope("%s may hold a confidential scope's text (or the registry cannot be read): no arm reads "
+                                "it (D2-B: non-confidential scopes only)" % (s or "an unknown source"))
+        if str(s).startswith("/"):
+            # a file's checkout too: fenced_scopes resolves a directory alone, so a brief in a repo a scope holds by a
+            # glob over an unlisted key was missed by both rules (main's gap, closed here for the council's sources)
+            forms = [s] + ([os.path.dirname(os.path.realpath(s))] if not os.path.isdir(s) else [])
+            # and every scope the core's vendor fence names for that path (fenced_scopes: entry_takes per scope, so an
+            # absolute entry or a glob over an unlisted key counts), which this rule's listed keys would miss (the build
+            # review: a scope only the fence saw was never asked for its allowlist)
+            try:
+                for f in forms:
+                    fenced = common.fenced_scopes(f, reg)
+                    if misnamed and "guarded" in fenced:
+                        h = h + ["guarded"]
+                    # `guarded` is otherwise the guarded list's mark: gate.vet's to judge, never a scope's
+                    h = h + [n for n in fenced if n not in h and n != "guarded"]
+            except Exception as e:   # noqa: BLE001 — a registry it cannot walk is never known open
+                return CouncilScope("the scope registry does not walk (%s): no arm reads any repo until it does" % type(e).__name__)
+        if misnamed and "guarded" in h:
+            return CouncilScope("%s may be confidential scope guarded's or the guarded list's, and %s: no arm reads it (D2-B)"
+                                % (s, misnamed))
+        if h and str(s) not in held:
+            held.append(str(s))
+        names += [n for n in h if n not in names]
+    if not names:
+        return CouncilScope()
+    scopes = reg.get("scopes") or {}
+    keys = {}
+    for n in names:
+        k = council_key(scopes.get(n))
+        if k is None:
+            return CouncilScope("%s is a confidential scope's repo, %s's, with no council allowlist that reads: no arm "
+                                "reads it (D2-B: non-confidential scopes only; `scopes set %s --council-arm PROVIDER=LOGIN` "
+                                "is the owner's allowlist)" % (", ".join(held), n, n))
+        keys[n] = k
+    arms, split = {}, {}
+    for p in COUNCIL_PROVIDERS:
+        got = {keys[n].get(p) for n in names}
+        if len(got) == 1 and None not in got:
+            arms[p] = got.pop()
+        elif None not in got:
+            split[p] = {n: keys[n][p] for n in names}
+    return CouncilScope(None, names, arms, held, split)
 
 
 # Which repos' data may go to a model vendor only on the owner's quote, decided per vendor in
@@ -200,6 +326,884 @@ def repo_of(path):
             return os.path.basename(p)
         p = os.path.dirname(p)
     return None
+
+
+Named = namedtuple("Named", ("label", "keys", "names", "unknown", "checkout", "under_projects"))
+_UNKNOWN = Named(None, (), (), True, None, False)
+
+
+def _real(p, resolve=True):
+    """Reject NUL bytes and text os.fsencode refuses before any resolve (Apple Python 3.9.6)."""
+    try:
+        return (os.path.realpath(p) if resolve else p) if isinstance(p, str) and p and "\x00" not in p and os.fsencode(p) is not None else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _bn(p): return os.path.basename(p.rstrip("/")) or "/"
+
+
+def _git_line_read(path, follow_links=False):
+    """Read first line of a regular git metadata file -> (line, unread)."""
+    try:
+        st = os.stat(path) if follow_links else os.lstat(path)
+        if not stat.S_ISREG(st.st_mode): return "", False
+        with open(path, "rb") as f: raw = f.read(65536)
+        return ("" if b"\x00" in raw else os.fsdecode(raw.split(b"\n", 1)[0].rstrip(b"\r"))), False
+    except OSError as e:
+        return "", e.errno not in (errno.ENOENT, errno.ENOTDIR, errno.EISDIR)
+
+
+def _git_line(path):
+    """Read first line of a non-symlink regular git metadata file -> (line, unread)."""
+    return _git_line_read(path, follow_links=False)
+
+
+def _same_file(a, b, nlink1=False):
+    """True iff A and B are non-symlinks naming the same inode (case-insensitive FS safe)."""
+    try:
+        sa, sb = os.lstat(a), os.lstat(b)
+        if stat.S_ISLNK(sa.st_mode) or stat.S_ISLNK(sb.st_mode): return False
+        return (sa.st_dev, sa.st_ino) == (sb.st_dev, sb.st_ino) and (not nlink1 or sa.st_nlink == 1 == sb.st_nlink)
+    except OSError: return False
+
+
+def _no_symlinks_state(path):
+    """(no_symlinks, unread) for absolute PATH: True iff no component from / through PATH is a symlink."""
+    if not path or not path.startswith("/"): return False, False
+    cur = "/"
+    for part in path.split("/"):
+        if not part: continue
+        cur = ("/" + part) if cur == "/" else (cur + "/" + part)
+        try:
+            if stat.S_ISLNK(os.lstat(cur).st_mode): return False, False
+        except OSError as e:
+            return False, e.errno not in (errno.ENOENT, errno.ENOTDIR)
+    return True, False
+
+
+def _no_symlinks(path):
+    """True iff PATH is absolute and no component from / through PATH is a symlink."""
+    return _no_symlinks_state(path)[0]
+
+
+def _valid_key(k):
+    return bool(_real(k, resolve=False) and not any(p in (".", "..") for p in k.split("/")))
+
+
+def _rel_under(path, root, follow_links=True):
+    """Relative path of PATH under ROOT ('' if same dir, None if outside), matching by inode on
+    ancestors so differently cased paths on APFS keep R2's ceiling and PROJECTS-relative names."""
+    if not path or not root: return None
+    p, r = path.rstrip("/") or "/", root.rstrip("/") or "/"
+    if p == r: return ""
+    if p.startswith((r + "/") if r != "/" else "/"): return p[len(r) + (0 if r == "/" else 1):]
+    try: want = os.stat(r) if follow_links else os.lstat(r)
+    except OSError: return None
+    cur, tail = p, []
+    while True:
+        try: st = os.stat(cur) if follow_links else os.lstat(cur)
+        except OSError: st = None
+        if st and (st.st_dev, st.st_ino) == (want.st_dev, want.st_ino):
+            return "/".join(reversed(tail))
+        parent = os.path.dirname(cur)
+        if parent == cur: return None
+        tail.append(os.path.basename(cur))
+        cur = parent
+
+
+def _split_wt(path):
+    """If PATH passes through an agent worktrees dir (APFS case-insensitive safe), return (owner, rest)."""
+    parts = path.rstrip("/").split("/")
+    for i in range(1, len(parts) - 2):
+        if parts[i].lower() == ".claude" and parts[i + 1].lower() == "worktrees":
+            owner = "/".join(parts[:i]) or "/"
+            if ((parts[i], parts[i + 1]) == (".claude", "worktrees")
+                    or _same_file(os.path.join(owner, parts[i], parts[i + 1]),
+                                  os.path.join(owner, ".claude", "worktrees"))):
+                return owner, "/".join(parts[i + 2:])
+    return None
+
+
+def _is_wt_root(path):
+    """True iff PATH is a direct child of an agent worktrees dir (APFS case-insensitive safe)."""
+    parts = path.rstrip("/").split("/")
+    if len(parts) < 4 or parts[-3].lower() != ".claude" or parts[-2].lower() != "worktrees":
+        return False
+    owner = "/".join(parts[:-3]) or "/"
+    return ((parts[-3], parts[-2]) == (".claude", "worktrees")
+            or _same_file(os.path.join(owner, parts[-3], parts[-2]),
+                          os.path.join(owner, ".claude", "worktrees")))
+
+
+def _is_agent_wt(anc, proj_real):
+    """True iff ANC is an agent worktree checkout (single or multi-level), not a standalone repo."""
+    if not _split_wt(anc): return False
+    if _is_wt_root(anc):
+        try: return stat.S_ISREG(os.lstat(os.path.join(anc, ".git")).st_mode)
+        except OSError: return False
+    real_anc = _real(anc)
+    if not real_anc: return False
+    top, main, unread = _find_checkout(real_anc, proj_real, bool(_rel_under(real_anc, proj_real)))
+    return bool(not unread and top == real_anc and main and main != real_anc)
+
+
+def _fold_keep_links(path, missing=False):
+    """Fold . and .. over an absolute path without resolving symlinks unless .. pops one; a part that is
+    not there ends the fold, or with MISSING is folded as text. Returns (clean_path, popped_symlink_paths)."""
+    cur, popped = "/", []
+    for part in path.split("/"):
+        if not part or part == ".": continue
+        if part == "..":
+            try:
+                if stat.S_ISLNK(os.lstat(cur).st_mode):
+                    popped.append(cur)
+                    cur = _real(cur)
+                    if not cur: return None, popped
+            except OSError:
+                if not missing: return None, popped
+            cur = os.path.dirname(cur)
+        else:
+            cur = ("/" + part) if cur == "/" else (cur + "/" + part)
+    return cur, popped
+
+
+def _add_checkout_names(anc, proj_real, repos, names, seen):
+    """Add names for checkout ANC and its real target/linked-worktree main checkout -> unread."""
+    ar = _rel_under(anc, proj_real)
+    if ar:
+        names.add(ar)
+        if not _is_agent_wt(anc, proj_real): names.add(_bn(ar))
+    real_anc = _real(anc)
+    if not real_anc or real_anc in seen: return False
+    seen.add(real_anc)
+    rar = _rel_under(real_anc, proj_real)
+    suppress = _is_agent_wt(real_anc, proj_real)
+    names.add(real_anc)
+    if not suppress: names.add(_bn(real_anc))
+    if rar:
+        names.add(rar)
+        if not suppress: names.add(_bn(rar))
+    for k in repos:
+        if _key_resolves_to(k, real_anc, proj_real, same_inode=True): names.update((k, _bn(k)))
+    _, anc_main, unread = _find_checkout(real_anc, proj_real, bool(rar), repos)
+    if unread: return True
+    if anc_main and _add_store_names(anc_main, real_anc, proj_real, repos, names, seen): return True
+    if anc != real_anc:
+        _add_folder_keys(real_anc, proj_real, repos, names)
+        if (_add_wt_owner(real_anc, proj_real, repos, names, seen)[1]
+                or _enclosing_git_names(real_anc, proj_real, repos, names, seen=seen)):
+            return True
+    if anc_main and anc_main != real_anc:
+        _add_folder_keys(anc_main, proj_real, repos, names)
+        if (_add_wt_owner(anc_main, proj_real, repos, names, seen)[1]
+                or _enclosing_git_names(anc_main, proj_real, repos, names, seen=seen)
+                or _add_checkout_names(anc_main, proj_real, repos, names, seen)):
+            return True
+    return False
+
+
+def _proj_rel(path, proj_real):
+    """Relative path of PATH under PROJECTS (real or configured spelling) without following links."""
+    rel = _rel_under(path, proj_real, follow_links=False)
+    return rel if rel is not None else _rel_under(path, str(common.PROJECTS), follow_links=False)
+
+
+def _enclosing_git_names(path, proj_real, repos, names, stop_at_proj=None, seen=None):
+    """Walk enclosing .git checkouts above PATH (respecting R2 ceiling) -> unread."""
+    if not path: return False
+    if stop_at_proj is None: stop_at_proj = _proj_rel(path, proj_real) is not None
+    anc, seen = os.path.dirname(path), set() if seen is None else seen
+    while True:
+        pr = _proj_rel(anc, proj_real)
+        if stop_at_proj and (pr == "" or pr is None): break
+        real_anc = _real(anc)
+        if not (real_anc and _rel_under(real_anc, proj_real) == ""):
+            try: os.lstat(os.path.join(anc, ".git"))
+            except OSError as e:
+                if e.errno not in (errno.ENOENT, errno.ENOTDIR): return True
+                is_bare, u = _is_bare_gitdir(anc)
+                if u: return True
+                if is_bare and _add_checkout_names(anc, proj_real, repos, names, seen): return True
+            else:
+                if _add_checkout_names(anc, proj_real, repos, names, seen): return True
+        parent = os.path.dirname(anc)
+        if parent == anc: break
+        anc = parent
+    return False
+
+
+def _add_folder_keys(path, proj_real, repos, names):
+    """Add each registry key that leads to PATH or to a folder above it, below PROJECTS (R2) or up to /, a link
+    from elsewhere included, with that folder's own names."""
+    folder, stop_at_proj = path, _proj_rel(path, proj_real) is not None
+    while folder:
+        pr = _proj_rel(folder, proj_real)
+        if stop_at_proj and (pr == "" or pr is None): return
+        real_f = _real(folder)
+        if real_f and _rel_under(real_f, proj_real) != "":
+            for k in repos:
+                if _key_resolves_to(k, real_f, proj_real, same_inode=True):
+                    names.update((k, real_f, _bn(k)))
+                    if not _is_agent_wt(real_f, proj_real): names.add(_bn(real_f))
+        parent = os.path.dirname(folder)
+        if parent == folder: return
+        folder = parent
+
+
+def _plain_anc_names(path, proj_real, repos, names, include_top=False, own_key=True):
+    """Record non-git ancestor folders under PROJECTS (above enclosing .git checkouts, stopping at
+    PROJECTS so PROJECTS/.git is ignored per R2) and the registry keys that lead to PATH (not where OWN_KEY is false) or a folder above it."""
+    if not path: return
+    _add_folder_keys(path if own_key else os.path.dirname(path), proj_real, repos, names)
+    stop_at_proj = _proj_rel(path, proj_real) is not None
+    anc, pending, kept, top_ok = os.path.dirname(path), [], [], include_top
+    while True:
+        pr = _proj_rel(anc, proj_real)
+        if stop_at_proj and (pr == "" or pr is None):
+            kept.extend(pending)
+            pending.clear()
+            break
+        real_anc = _real(anc)
+        if real_anc and _rel_under(real_anc, proj_real) == "":
+            kept.extend(pending)
+            pending.clear()
+        else:
+            ar = pr if pr is not None else _rel_under(anc, proj_real)
+            if ar and os.path.lexists(os.path.join(anc, ".git")):
+                pending.clear()
+                top_ok = False   # a folder above a checkout is a group: its bare name names nothing in it
+            elif ar:
+                pending.append((anc, ar, top_ok))
+        parent = os.path.dirname(anc)
+        if parent == anc: break
+        anc = parent
+    kept.extend(pending)
+    for pa, ar, top_ok in kept:
+        real_pa = _real(pa)
+        keyed = bool(real_pa and any(_key_resolves_to(k, real_pa, proj_real, same_inode=True) for k in repos))
+        if top_ok or "/" in ar or keyed:
+            names.add(ar)
+            if (top_ok or keyed) and not _is_agent_wt(pa, proj_real): names.add(_bn(ar))
+
+
+def _add_wt_owner(path, proj_real, repos, names, seen=None):
+    """If PATH is inside an agent worktrees dir, add its owner checkout names -> (owner, unread)."""
+    wt = _split_wt(path)
+    if not wt: return None, False
+    owner = wt[0]
+    ow_rel = _rel_under(owner, proj_real)
+    if ow_rel: names.update((ow_rel, _bn(ow_rel)))
+    if os.path.lexists(os.path.join(owner, ".git")):
+        if _add_checkout_names(owner, proj_real, repos, names, set() if seen is None else seen): return owner, True
+    else:
+        real_ow = _real(owner)
+        if real_ow:
+            for k in repos:
+                if _key_resolves_to(k, real_ow, proj_real, same_inode=True): names.update((k, _bn(k)))
+    return owner, False
+
+
+def _in_checkout(path, main, top):
+    rp = _real(path)
+    return bool(rp and ((main and _rel_under(rp, main) is not None) or (top and _rel_under(rp, top) is not None)))
+
+
+def _git_store(folder):
+    """The git dir FOLDER's own .git, a link or a file, names elsewhere -> (path_or_None, unread)."""
+    dotgit = os.path.join(folder, ".git")
+    try: to, unread = os.readlink(dotgit), False
+    except OSError:
+        line, unread = _git_line(dotgit)
+        to = line[8:] if line.startswith("gitdir: ") else ""
+    return (os.path.join(folder, to) if to else None), unread
+
+
+def _inside(path, folder):
+    """True iff PATH's text lies below FOLDER's, case folded: nothing on the disk is asked, so a mount is not either."""
+    return path.casefold().startswith(folder.casefold().rstrip("/") + "/")
+
+
+def _is_bare_gitdir(cur):
+    """(is_bare_gitdir, unread) for CUR: HEAD plus commondir or objects+refs dirs. Not one: .git and what lies in it, a
+    store its parent's own .git names (PROJECTS' .git names nothing, R2) and a worktree's admin folder in a store."""
+    bn = os.path.basename(cur)
+    if bn == ".git" or "/.git/" in cur: return False, False
+    head, u = _git_line_read(os.path.join(cur, "HEAD"), follow_links=True)
+    if u: return False, True
+    if not head: return False, False
+    par = os.path.dirname(cur)
+    away, u = _git_store(par) if bn == ".bare" or _rel_under(par, str(common.PROJECTS)) != "" else (None, False)
+    if u and bn == ".bare": return False, True
+    if away:
+        ar, cr = _real(away) or away, _real(cur) or cur
+        if ar == cr or _same_file(ar, cr): return False, False
+    if os.path.basename(par) == "worktrees":
+        cd, u = _git_line(os.path.join(cur, "commondir"))
+        if u: return False, True
+        if cd and _real(os.path.join(cur, cd)) == _real(os.path.dirname(par)): return False, False
+    try: st_cd = os.lstat(os.path.join(cur, "commondir"))
+    except OSError as e:
+        if e.errno not in (errno.ENOENT, errno.ENOTDIR): return False, True
+    else:
+        if stat.S_ISREG(st_cd.st_mode) or stat.S_ISLNK(st_cd.st_mode): return True, False
+    for sub in ("objects", "refs"):
+        try: st = os.stat(os.path.join(cur, sub))
+        except OSError as e:
+            if e.errno not in (errno.ENOENT, errno.ENOTDIR): return False, True
+            return False, False
+        if not stat.S_ISDIR(st.st_mode): return False, False
+    return True, False
+
+
+def _owner_stores(folder):
+    """(candidate_store_paths, unread) that registered FOLDER's own .git names without following links outside FOLDER."""
+    dotgit = os.path.join(folder, ".git")
+    try: st = os.lstat(dotgit)
+    except OSError as e:
+        if e.errno not in (errno.ENOENT, errno.ENOTDIR): return [], True
+        head, u = _git_line(os.path.join(folder, "HEAD"))
+        if u: return [], True
+        if not head: return [], False
+        cd, u = _git_line(os.path.join(folder, "commondir"))
+        return ([os.path.join(folder, cd)] if cd else []), u
+    cands, unread, gd_dirs = [], False, []
+    if stat.S_ISLNK(st.st_mode):
+        try: to = os.readlink(dotgit)
+        except OSError as e: return [], e.errno not in (errno.ENOENT, errno.ENOTDIR)
+        if to and _real(to, resolve=False):
+            away = os.path.join(folder, to)
+            cands.append(away)
+            norm = os.path.normpath(away)
+            if _inside(norm, folder):
+                ok, u = _no_symlinks_state(norm)
+                if u: unread = True
+                elif ok:
+                    try: st_n = os.lstat(norm)
+                    except OSError as e:
+                        if e.errno not in (errno.ENOENT, errno.ENOTDIR): unread = True
+                        st_n = None
+                    if st_n and stat.S_ISDIR(st_n.st_mode):
+                        gd_dirs.append(norm)
+                    elif st_n and stat.S_ISREG(st_n.st_mode):
+                        line, u = _git_line(norm)
+                        if u: unread = True
+                        elif line.startswith("gitdir: ") and line[8:]:
+                            gd = os.path.join(folder, line[8:])
+                            cands.append(gd)
+                            gd_dirs.append(gd)
+    elif stat.S_ISREG(st.st_mode):
+        line, u = _git_line(dotgit)
+        if u: unread = True
+        elif line.startswith("gitdir: ") and line[8:]:
+            gd = os.path.join(folder, line[8:])
+            cands.append(gd)
+            gd_dirs.append(gd)
+    elif stat.S_ISDIR(st.st_mode):
+        cd, u = _git_line(os.path.join(dotgit, "commondir"))
+        if u: unread = True
+        elif cd: cands.append(os.path.join(dotgit, cd))
+    for gd in gd_dirs:
+        if not _real(gd, resolve=False): continue
+        gd_norm = os.path.normpath(gd)
+        if _inside(gd_norm, folder):
+            ok, u = _no_symlinks_state(gd_norm)
+            if u: unread = True
+            elif ok:
+                cd, u = _git_line(os.path.join(gd_norm, "commondir"))
+                if u: unread = True
+                elif cd: cands.append(os.path.join(gd_norm, cd))
+    return cands, unread
+
+
+def _hops(got, folder):
+    """True iff GOT, spelled from FOLDER, has a .. after a named part."""
+    tail = got[len(folder):] if got.startswith(folder + "/") else got
+    parts = [p for p in tail.split("/") if p and p != "."]
+    lead = next((i for i, p in enumerate(parts) if p != ".."), len(parts))
+    return ".." in parts[lead:]
+
+
+def _store_owners(store, repos, proj_real, linked=False):
+    """([(key, folder)], unread) of the registered folders whose own .git names STORE. A key's folder with a link on
+    its way is not asked, so no link into a mount is followed (R4); an absolute key spelled on a mount is read. A .git
+    that spells its store with no .. after a named part is read only along STORE's real path, the folder's own and below
+    PROJECTS: a link more than one part off them all is not read, and where the last parts are one name that is unread.
+    LINKED: a registered linked worktree of STORE too."""
+    found, unread = [], False
+    for k in sorted(repos) if store else ():
+        if not _valid_key(k): continue
+        folder = os.path.normpath(k if k.startswith("/") else os.path.join(proj_real, k))
+        no_sym, u = _no_symlinks_state(folder)
+        if u:
+            unread = True
+            continue
+        if no_sym and _rel_under(folder, proj_real) != "":
+            cands, u = _owner_stores(folder)
+            if u: unread = True
+            pairs = [(got, None) for got in cands]
+            if linked:   # a registered linked worktree shares the store its admin folder lies in: a name, never the owner
+                up = [(os.path.dirname(c.rstrip("/")), _bn(c)) for c in cands]
+                pairs += [(os.path.dirname(c), adm) for c, adm in up if os.path.basename(c) == "worktrees"]
+            for got, adm in pairs:
+                off = []
+                if (got == store or _key_resolves_to(got, store, proj_real, same_inode=True, allow_dotdot=True,
+                                                     near=None if _hops(got, folder) else folder, off=off)):
+                    # a repo kept in a folder that is only called worktrees has no commondir
+                    if adm is None or os.path.lexists(os.path.join(store, "worktrees", adm, "commondir")):
+                        found.append((k, folder))
+                        break
+                # a linked worktree's admin folder may share the store's name and is never the store
+                elif (off and adm is None and _bn(got).casefold() == _bn(store).casefold()
+                      and _bn(os.path.dirname(got.rstrip("/"))) != "worktrees"): unread = True
+    return found, unread
+
+
+def _add_store_names(main, top, proj_real, repos, names, seen=None):
+    """Add every registered folder that shares MAIN's git dir and, for a worktree TOP of it or a store in another
+    checkout, the folder that holds the dir and its enclosing checkouts -> unread."""
+    away, unread = _git_store(main)
+    if unread: return True
+    sub_seen = (seen | {main}) if seen is not None else {main}
+    cands, stores, wt_admins, cd_dirs = [], [], set(), []
+    dotgit = os.path.join(main, ".git")
+    if away:
+        try: st_away = os.stat(away)
+        except OSError as e:
+            if e.errno not in (errno.ENOENT, errno.ENOTDIR): return True
+            st_away = None
+        away_clean, popped = _fold_keep_links(away)
+        if _add_popped(popped, proj_real, repos, names, seen=sub_seen): return True
+        away_real = _real(away) or away
+        stores.append(away_real)
+        cands.extend(c for c in (away_clean, away_real) if c)
+        if st_away and stat.S_ISREG(st_away.st_mode) and os.path.islink(dotgit):
+            line, u = _git_line_read(dotgit, follow_links=True)
+            if u: return True
+            if line.startswith("gitdir: ") and line[8:]:
+                wt_admins.update(c for c in (away_clean, away_real) if c)
+                gd_raw = os.path.join(main, line[8:])
+                try: os.stat(gd_raw)
+                except OSError as e:
+                    if e.errno not in (errno.ENOENT, errno.ENOTDIR): return True
+                gd_clean, gd_pop = _fold_keep_links(gd_raw)
+                if _add_popped(gd_pop, proj_real, repos, names, seen=sub_seen): return True
+                gd_real = _real(gd_raw) or gd_raw
+                if gd_real not in stores: stores.append(gd_real)
+                cands.extend(c for c in (gd_clean, gd_real) if c)
+                cd_dirs.append((gd_real, (gd_clean, gd_real)))
+        elif not (st_away and stat.S_ISREG(st_away.st_mode)):
+            cd_dirs.append((away_real, (away_clean, away_real)))
+    else:
+        stores = [main, dotgit, os.path.join(main, ".bare")]
+        try: st_dg = os.lstat(dotgit)
+        except OSError as e:
+            if e.errno not in (errno.ENOENT, errno.ENOTDIR): return True
+            st_dg = None
+        if st_dg and stat.S_ISDIR(st_dg.st_mode):
+            cd_dirs.append((dotgit, ()))
+        elif st_dg is None:
+            cd_dirs.append((main, ()))
+    for gd_dir, admin_cands in cd_dirs:
+        cd, cd_unread = _git_line_read(os.path.join(gd_dir, "commondir"), follow_links=True)
+        if cd_unread: return True
+        if cd:
+            cd_raw = os.path.join(gd_dir, cd)
+            try: os.stat(cd_raw)
+            except OSError as e:
+                if e.errno not in (errno.ENOENT, errno.ENOTDIR): return True
+            cd_clean, cd_pop = _fold_keep_links(cd_raw)
+            if _add_popped(cd_pop, proj_real, repos, names, seen=sub_seen): return True
+            cd_real = _real(cd_raw) or cd_raw
+            for c in admin_cands:
+                if c and c not in (cd_clean, cd_real) and (_real(c) or c) != cd_real:
+                    wt_admins.add(c)
+            if cd_real not in stores: stores.append(cd_real)
+            cands.extend(c for c in (cd_clean, cd_real) if c)
+    for st in stores:
+        for k, folder in _store_owners(st, repos, proj_real, linked=True)[0]:
+            names.update((k, folder, _bn(k)))
+    homes, extras = [], []
+    for cand in cands:
+        parts = cand.split("/")
+        gi = next((i for i in range(len(parts) - 1, 0, -1) if parts[i] in (".git", ".bare")), None)
+        if gi is not None:
+            h = "/".join(parts[:gi]) or "/"
+            if h != "/" and h != main and _rel_under(h, proj_real) != "" and h not in homes:
+                homes.append(h)
+        elif (cand != "/" and _rel_under(_real(cand) or cand, proj_real) != ""
+              and _rel_under(cand, main, follow_links=False) != "" and cand not in extras):
+            extras.append(cand)
+    for home in homes:
+        if _add_checkout_names(home, proj_real, repos, names, sub_seen): return True
+        _plain_anc_names(home, proj_real, repos, names)
+        if (_add_wt_owner(home, proj_real, repos, names, sub_seen)[1]
+                or _enclosing_git_names(home, proj_real, repos, names, seen=sub_seen)):
+            return True
+    for ext in extras:
+        if ext not in wt_admins:
+            if _add_checkout_names(ext, proj_real, repos, names, sub_seen): return True
+            par = os.path.dirname(ext)
+            if par and par != "/" and not _is_agent_wt(par, proj_real):
+                par_rel = _rel_under(par, proj_real)
+                if par_rel != "": names.add(par_rel or par)
+        _plain_anc_names(ext, proj_real, repos, names)
+        if (_add_wt_owner(ext, proj_real, repos, names, sub_seen)[1]
+                or _enclosing_git_names(ext, proj_real, repos, names, seen=sub_seen)):
+            return True
+    return False
+
+
+def _main_of(cdir, repos, proj_real):
+    """(main_checkout_or_None, unread) for the common dir CDIR: the folder holding it, or the registered folder whose
+    .git names it where it is kept elsewhere. A store in a folder under PROJECTS, in a registered one or beside any
+    other file is that folder's own; one inside its registered owner, or in another's .git (a submodule), is the owner's."""
+    raw_home = os.path.dirname(cdir) if os.path.basename(cdir) in (".git", ".bare") else None
+    is_proj = _rel_under(raw_home or cdir, proj_real) == ""
+    home = None if is_proj else raw_home
+    if home:
+        try: alone = os.listdir(home) == [os.path.basename(cdir)]
+        except OSError: alone = False
+        if not alone or _rel_under(home, proj_real) or any(_key_resolves_to(k, home, proj_real, same_inode=True) for k in repos):
+            return home, False
+    elif raw_home is None and not is_proj:
+        if any(_key_resolves_to(k, cdir, proj_real, same_inode=True) for k in repos): return cdir, False
+        if _rel_under(cdir, proj_real):
+            owners, unread = _store_owners(cdir, repos, proj_real)
+            if not owners and unread: return None, True
+            own = [f for _, f in owners if "/.git/" in cdir or _inside(cdir, f)]
+            return (own[0] if own else cdir), False
+    owners, unread = _store_owners(cdir, repos, proj_real)
+    if not owners and unread: return None, True
+    return (owners[0][1] if owners else (None if is_proj else home or cdir)), False
+
+
+def _find_checkout(real, proj_real, under_proj, repos=()):
+    """(innermost .git folder, real main checkout, unread) for REAL (R2, R3)."""
+    cur = real if os.path.isdir(real) else os.path.dirname(real)
+    while not (under_proj and not _rel_under(cur, proj_real)):
+        dotgit = os.path.join(cur, ".git")
+        try: st = os.lstat(dotgit)
+        except OSError as e:
+            if e.errno not in (errno.ENOENT, errno.ENOTDIR): return None, None, True
+            is_bare, u = _is_bare_gitdir(cur)
+            if u: return None, None, True
+            if is_bare: return cur, cur, False
+            # a submodule's git dir belongs to the registered folder that names it, not to the checkout around it
+            sub = "/.git/" in cur and os.path.isfile(os.path.join(cur, "HEAD")) and not os.path.lexists(os.path.join(cur, "commondir"))
+            sub = sub and os.path.isdir(os.path.join(cur, "objects"))   # .git/logs and refs/remotes/<name> hold a HEAD too
+            own, u = _store_owners(cur, repos, proj_real) if sub else ((), False)
+            if own: return own[0][1], own[0][1], False
+            if u: return None, None, True
+            if os.path.dirname(cur) == cur: return None, None, False
+            cur = os.path.dirname(cur)
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            if stat.S_ISLNK(st.st_mode):
+                try: os.stat(dotgit)
+                except OSError as e:
+                    if e.errno not in (errno.ENOENT, errno.ENOTDIR): return None, None, True
+            return cur, cur, False
+        line, unread = _git_line(dotgit)
+        if unread: return None, None, True
+        gd = _real(os.path.join(cur, line[8:])) if line.startswith("gitdir: ") and line[8:] else None
+        cd, unread = _git_line(os.path.join(gd, "commondir")) if gd else ("", False)
+        if unread: return None, None, True
+        cdir = _real(os.path.join(gd, cd)) if cd else None
+        wt_dir = _real(os.path.normpath(os.path.join(cdir, "worktrees")), resolve=False) if cdir else None
+        wt_ok = bool(wt_dir and _same_file(os.path.dirname(gd), wt_dir))
+        back, unread = _git_line(os.path.join(gd, "gitdir")) if wt_ok else ("", False)
+        if unread: return None, None, True
+        raw_bp = _real(os.path.normpath(os.path.join(gd, back)), resolve=False) if back else None
+        bp_ok = bool(raw_bp and _no_symlinks(raw_bp) and _same_file(raw_bp, dotgit, nlink1=True))
+        main = cur
+        if bp_ok:
+            m, unread = _main_of(cdir, repos, proj_real)
+            if unread: return None, None, True
+            main = m or cur
+        return cur, main, False
+    return None, None, False
+
+
+def _key_resolves_to(key, target, proj_real, same_inode=False, allow_dotdot=False, near=None, off=None):
+    """True iff KEY resolves to TARGET via readlink alone, stopping one part off TARGET once a symlink was
+    followed so a link into a stalled mount is never traversed (R4). With NEAR, a folder, that holds from the start, but
+    the walk may pass along NEAR's own path, PROJECTS' as configured and anywhere below PROJECTS too. OFF, a list, gets
+    the folder where the walk stopped with parts left to read."""
+    parts = [p for p in key.split("/") if p] if _real(key, resolve=False) else []
+    if not parts or (not allow_dotdot and any(p in (".", "..") for p in parts)): return False
+    cur, followed, links = ("/" if key.startswith("/") else proj_real), bool(near), 0
+    along = tuple(r.casefold() + "/" for r in (near, proj_real, str(common.PROJECTS))) if near else ()
+    t_cf = target.casefold() if same_inode else target
+    tp = [p for p in t_cf.split("/") if p]
+    while parts:
+        part = parts.pop(0)
+        if part in (".", ".."):
+            cur = os.path.dirname(cur) if part == ".." else cur
+            continue
+        nxt = "/" + part if cur == "/" else cur + "/" + part
+        try: link = os.readlink(nxt)
+        except OSError as e:
+            if e.errno != errno.EINVAL: return False
+            if followed:
+                n_cmp = nxt.casefold() if same_inode else nxt
+                if n_cmp != t_cf and not t_cf.startswith(n_cmp + "/") and not (
+                        along and (any(r.startswith(n_cmp.casefold() + "/") for r in along) or _inside(n_cmp, proj_real))):
+                    if not allow_dotdot: return False
+                    np = [p for p in n_cmp.split("/") if p]
+                    i = 0
+                    while i < len(np) and i < len(tp) and np[i] == tp[i]: i += 1
+                    depth, can_back = len(np) - i, False
+                    for p in parts:
+                        if p == ".": continue
+                        depth += -1 if p == ".." else 1
+                        if depth <= 0:
+                            can_back = True
+                            break
+                    if not can_back:
+                        if off is not None and parts: off.append(nxt)
+                        return False
+            cur = nxt
+            continue
+        links += 1
+        if links > 40 or not _real(link, resolve=False): return False
+        followed, cur, parts = True, ("/" if link.startswith("/") else cur), [p for p in link.split("/") if p] + parts
+    return cur == target or bool(same_inode and cur.casefold() == t_cf and _same_file(cur, target))
+
+
+def _peer_named(given, repos, proj_name, local_rel=None):
+    """Name a path not on this host from its spelling alone (R6), or by LOCAL_REL, its path under this host's PROJECTS."""
+    norm, dotdot = os.path.normpath(given), ".." in given.split("/")
+    parts, names, cand_key, bn_target = [p for p in norm.split("/") if p], {given, norm}, None, None
+    if not parts: return Named(None, (), tuple(sorted(names)), True, None, False)
+    valid = [k for k in repos if _valid_key(k)]
+    abs_keys = [] if dotdot else [k for k in valid if k.startswith("/") and os.path.normpath(k) == norm]
+    rel_keys, rel = [], None
+    if local_rel or (proj_name and proj_name in parts):
+        rp = local_rel.split("/") if local_rel else parts[parts.index(proj_name) + 1:]
+        if not rp: return Named(None, (), tuple(sorted(names)), True, None, False)
+        rel = "/".join(rp)
+        wt_exact = next((i for i in range(1, len(rp) - 1) if rp[i:i + 2] == [".claude", "worktrees"]), None)
+        wt_ci = next((i for i in range(1, len(rp) - 1) if [x.lower() for x in rp[i:i + 2]] == [".claude", "worktrees"]), None)
+        owner = "/".join(rp[:wt_ci]) if wt_ci is not None else ""
+        names.update((rel, *([owner, _bn(owner)] if owner else [])))
+        cand_key = owner if wt_exact is not None and wt_exact == wt_ci and len(rp) == wt_exact + 3 else rel
+        bn_target = owner if wt_ci is not None and len(rp) == wt_ci + 3 else rel
+        rel_keys = [] if dotdot else [k for k in valid if not k.startswith("/") and k.rstrip("/") == cand_key]
+        rel_cf = rel.casefold()
+        for k in valid:
+            if not k.startswith("/"):
+                kr = k.rstrip("/")
+                if rel_cf == kr.casefold() or rel_cf.startswith(kr.casefold() + "/"): names.update((k, _bn(k)))
+    for k in valid:
+        if k.startswith("/"):
+            kn = os.path.normpath(k)
+            if kn != "/" and norm.startswith(kn + "/"): names.update((k, _bn(k)))
+    keys = tuple(sorted(set(rel_keys + abs_keys)))
+    names.update(keys, (_bn(x) for x in (bn_target or norm, *keys)))
+    label = next((k for k in keys if not k.startswith("/")), cand_key or _bn(keys[0] if keys else norm))
+    return Named(_bn(label) if label.startswith("/") else label, keys, tuple(sorted(n for n in names if n)), False, None, False)
+
+
+def _add_popped(popped, proj_real, repos, names, seen=None):
+    """Add the names of what holds each link in POPPED, which the path entered and left by .. -> unread."""
+    for p in popped:
+        prel = _rel_under(p, proj_real)
+        if prel: names.add(prel)
+        if _add_wt_owner(p, proj_real, repos, names, seen)[1] or _enclosing_git_names(p, proj_real, repos, names, seen=seen): return True
+        _plain_anc_names(p, proj_real, repos, names, include_top=True, own_key=False)
+    return False
+
+
+def _probe_missing(probe):
+    """Walk PROBE's existing prefix to detect leaf/intermediate dangling symlinks or ENOTDIR.
+    Returns (dangling_or_enotdir, resolved_target_or_None, unread)."""
+    cur, parts = "/", [p for p in probe.split("/") if p]
+    for idx, part in enumerate(parts):
+        if part == ".": continue
+        if part == "..":
+            try:
+                if stat.S_ISLNK(os.lstat(cur).st_mode):
+                    rc = _real(cur)
+                    if not rc: return True, None, True
+                    cur = rc
+            except OSError as e:
+                if e.errno not in (errno.ENOENT, errno.ENOTDIR): return False, None, True
+                return False, None, False
+            cur = os.path.dirname(cur)
+            continue
+        nxt = ("/" + part) if cur == "/" else (cur + "/" + part)
+        try: st = os.lstat(nxt)
+        except OSError as e:
+            if e.errno == errno.ENOTDIR: return True, None, False
+            if e.errno != errno.ENOENT: return False, None, True
+            return False, None, False
+        if stat.S_ISLNK(st.st_mode):
+            try: os.stat(nxt)
+            except OSError as e:
+                if e.errno not in (errno.ENOENT, errno.ENOTDIR): return False, None, True
+                rest = os.path.join(nxt, *parts[idx + 1:]) if idx + 1 < len(parts) else nxt
+                return True, _real(rest), False
+        elif idx + 1 < len(parts) and not stat.S_ISDIR(st.st_mode):
+            return True, None, False
+        cur = nxt
+    return False, None, False
+
+
+def _longest_existing_anc(path, proj_real, include_self=False):
+    """(ancestor_path_or_None, unread) for a nonexistent or resolved target path."""
+    cur = path if include_self else os.path.dirname(path)
+    while cur and cur != "/":
+        try: os.stat(cur)
+        except OSError as e:
+            if e.errno not in (errno.ENOENT, errno.ENOTDIR): return None, True
+            nxt = os.path.dirname(cur)
+            if nxt == cur: break
+            cur = nxt
+            continue
+        if _rel_under(_real(cur), proj_real) != "": return cur, False
+        # PROJECTS itself names nothing (R2), but a link to it lies in a folder that may.
+        if not os.path.islink(cur) or cur == str(common.PROJECTS): return None, False
+        cur = os.path.dirname(cur)
+    return None, False
+
+
+def _missing_named(given, probe, repos, proj_real, reg_snap):
+    """Name a nonexistent path or dangling symlink, enriching peer names with local ancestors."""
+    folded, popped = _fold_keep_links(probe, missing=True)
+    if not folded or _proj_rel(os.path.normpath(given), proj_real) == "" or (os.path.isdir(folded) and _rel_under(_real(folded), proj_real) == ""):
+        return Named(None, (), (given,), True, None, False)
+    base = _peer_named(given, repos, common.PROJECTS.name, _proj_rel(folded, proj_real))
+    if base.unknown: return base
+    clear_keys, rt, unread = _probe_missing(probe)
+    if unread: return Named(None, (), (given,), True, None, False)
+    names = set(base.names)
+    if _add_popped(popped, proj_real, repos, names): return Named(None, (), (given,), True, None, False)
+    for rel_src in (folded, _real(probe), rt):
+        prel = _rel_under(rel_src, proj_real) if rel_src else None
+        if prel:
+            names.add(prel)
+            rp = [p for p in prel.split("/") if p]
+            wt_ci = next((i for i in range(1, len(rp) - 1) if [x.lower() for x in rp[i:i + 2]] == [".claude", "worktrees"]), None)
+            if wt_ci is not None:
+                ow = "/".join(rp[:wt_ci])
+                names.update((ow, _bn(ow)))
+            prel_cf = prel.casefold()
+            for k in repos:
+                if _valid_key(k) and not k.startswith("/"):
+                    kr = k.rstrip("/")
+                    if prel_cf == kr.casefold() or prel_cf.startswith(kr.casefold() + "/"): names.update((k, _bn(k)))
+    targets = [(folded, True)]
+    if rt:
+        names.add(rt)
+        targets.append((rt, True))
+    for t, inc_self in targets:
+        anc, unread = _longest_existing_anc(t, proj_real, include_self=inc_self)
+        if unread: return Named(None, (), (given,), True, None, False)
+        if anc:
+            an = named(anc, reg=reg_snap, from_cwd=False)
+            if an.unknown: return Named(None, (), (given,), True, None, False)
+            real_anc = _real(anc)
+            keyed = bool(real_anc and any(_key_resolves_to(k, real_anc, proj_real, same_inode=True) for k in repos))
+            anc_rel = _rel_under(anc, proj_real)
+            plain_group = bool(not clear_keys and an.checkout is None and not an.keys and not keyed and anc_rel and "/" not in anc_rel)
+            above, around = set(), set()
+            for folder in (anc, real_anc): _add_folder_keys(folder, proj_real, repos, above)
+            if _enclosing_git_names(anc, proj_real, repos, around): return Named(None, (), (given,), True, None, False)
+            whole = not plain_group and (an.checkout is not None or an.under_projects or an.keys or above)
+            # a folder that only holds the missing path lends every name but its own bare ones
+            names.update(above, around, an.names if whole else set(an.names) - {_bn(anc), _bn(real_anc or anc), anc_rel})
+    keys = () if clear_keys else base.keys
+    return Named(base.label, keys, tuple(sorted(n for n in names if n)), False, None, False)
+
+
+def named(source, reg=None, from_cwd=False):
+    """Name SOURCE (path, key or nothing) -> Named(label, keys, names, unknown, checkout, under_projects)."""
+    try: raw = os.fsdecode(os.fspath(source)) if source is not None else ""
+    except TypeError: return _UNKNOWN
+    if not _real(raw, resolve=False) or not raw.strip() or raw.rstrip("/") == "?": return _UNKNOWN
+    if isinstance(source, os.PathLike) and not raw.startswith("/"): raw = "./" + raw  # pathlib drops the ./ that marks a path
+    reg_snap = (common.read_registry()[0] if reg is None else reg) or {}
+    repos = reg_snap.get("repos")
+    repos = repos if isinstance(repos, dict) else {}
+    if not (raw.startswith("/") or raw in (".", "..", "~") or raw.startswith(("./", "../", "~/"))):
+        claim = raw.rstrip("/")
+        keys = tuple(sorted(k for k in repos if isinstance(k, str) and k.rstrip("/").casefold() == claim.casefold()))
+        label = next((k for k in keys if k == claim), keys[0] if keys else claim)
+        return Named(_bn(label) if label.startswith("/") else label, keys, tuple(sorted(n for n in {claim, _bn(claim), *keys, *(_bn(k) for k in keys)} if n)), False, None, False)
+    if raw == "~" or raw.startswith("~/"):
+        home = os.environ.get("HOME", "")
+        if not home.startswith("/") or not _real(home, resolve=False): return _UNKNOWN
+        given = os.path.expanduser(raw)
+        if not given.startswith("/"): return _UNKNOWN
+    elif raw.startswith("/"): given = raw
+    else:
+        try: given = os.path.join(os.getcwd(), raw)
+        except OSError: return _UNKNOWN
+    if not _real(given, resolve=False): return _UNKNOWN
+    probe = given.rstrip("/") or "/"
+    proj_real = _real(str(common.PROJECTS)) or str(common.PROJECTS)
+    try:
+        st_probe = os.lstat(probe)
+        if stat.S_ISLNK(st_probe.st_mode): os.stat(probe)
+    except OSError as e:
+        if e.errno not in (errno.ENOENT, errno.ENOTDIR): return Named(None, (), (given,), True, None, False)
+        return _UNKNOWN if from_cwd else _missing_named(given, probe, repos, proj_real, reg_snap)
+    real = _real(probe)
+    real_rel = _rel_under(real, proj_real) if real else None
+    if not real or not real.strip("/") or real_rel == "" or _proj_rel(os.path.normpath(given), proj_real) == "":   # main folds the .. first (R10)
+        return Named(None, (), tuple(sorted({given, real})) if real else (), True, None, False)
+    under_proj = bool(real_rel)
+    top, main, unread = _find_checkout(real, proj_real, under_proj, repos)
+    if unread: return Named(None, (), (given,), True, None, False)
+    if from_cwd and repo_of(real) is None: return _UNKNOWN   # main refuses it as unknown (R10), a bare repo's inside too
+    keys = tuple(sorted(k for k in repos if _key_resolves_to(k, main, proj_real))) if main else ()
+    alias_keys = [k for k in repos if _key_resolves_to(k, main, proj_real, same_inode=True)] if main else []
+    names = {given, real, *keys, *alias_keys, *(_bn(k) for k in alias_keys)}
+    wt_owner, unread = _add_wt_owner(real, proj_real, repos, names)
+    if unread: return Named(None, (), (given,), True, None, False)
+    ro = repo_of(wt_owner or real)
+    if ro: names.add(ro)
+    if main and main != real:
+        _, unread = _add_wt_owner(main, proj_real, repos, names)
+        if unread: return Named(None, (), (given,), True, None, False)
+    clean, popped = _fold_keep_links(probe)
+    if _add_popped(popped, proj_real, repos, names): return Named(None, (), (given,), True, None, False)
+    grel = (_proj_rel(clean, proj_real) or _rel_under(clean, proj_real)) if clean else None
+    if clean and clean != real:
+        cpar_in = _in_checkout(os.path.dirname(clean), main, top)
+        if grel and grel != real_rel:
+            names.add(grel)
+            if (main is None or real == main or not cpar_in) and not _is_agent_wt(clean, proj_real):
+                names.add(_bn(grel))
+        if not cpar_in:
+            _plain_anc_names(clean, proj_real, repos, names, include_top=not os.path.isdir(real))
+        else: _add_folder_keys(clean, proj_real, repos, names)
+        _, u = _add_wt_owner(clean, proj_real, repos, names)
+        if u or _enclosing_git_names(clean, proj_real, repos, names): return Named(None, (), (given,), True, None, False)
+    if _enclosing_git_names(real, proj_real, repos, names, stop_at_proj=under_proj):
+        return Named(None, (), (given,), True, None, False)
+    if main and main != real and _enclosing_git_names(main, proj_real, repos, names):
+        return Named(None, (), (given,), True, None, False)
+    _plain_anc_names(main or real, proj_real, repos, names, include_top=(main is None))
+    _add_folder_keys(real, proj_real, repos, names)
+    mrel = _rel_under(main, proj_real) if main else None
+    if main:
+        names.update((main, _bn(main), *(_bn(k) for k in keys), *([mrel] if mrel else []), *([real_rel] if real_rel else [])))
+        if _add_store_names(main, top, proj_real, repos, names): return Named(None, (), (given,), True, None, False)
+        if top and top != main:
+            trel = _rel_under(top, proj_real)
+            names.update((top, *([trel] if trel else []), *([_bn(top)] if not _split_wt(top) else [])))
+    elif under_proj:
+        drel = "" if os.path.isdir(real) else os.path.dirname(real_rel)
+        names.update((real_rel, _bn(real), *([drel, _bn(drel)] if drel else [])))
+    else: names.update((_bn(real), _bn(given)))
+    rel_keys = [k for k in keys if not k.startswith("/")]
+    match_rel = grel or real_rel or ""
+    label = (next((k for k in rel_keys if match_rel == k or match_rel.startswith(k + "/")), rel_keys[0]) if rel_keys else
+             _bn(keys[0]) if keys else (mrel or _bn(main)) if main else
+             (real_rel if os.path.isdir(real) else (os.path.dirname(real_rel) or real_rel)) if under_proj else _bn(real))
+    return Named(label, keys, tuple(sorted(n for n in names if n)), False, main, under_proj)
 
 
 def _tokens(x):
