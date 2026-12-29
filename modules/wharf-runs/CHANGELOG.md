@@ -12,6 +12,7 @@
   whose source did not match counts as before. The early judge still reads every finding, one that only an extra reader
   raised marked `(raised by one extra reader alone)`, and `suspect --json` gives it 0 in `raised_by`
   (`tests/decide_cases.py`).
+- merge-ci-only-refusal (2026-12-29, logbook #7550) — Merge prompts leave CI-only suites to CI and tell vendors to leave resolved files unstaged when the sandbox refuses `git add`.
 - sweep-test-cleanup (2026-12-28, logbook #7338) — Queue tests disable unrelated sweep helpers and retry cleanup for up to three seconds. A folder still in use gets one warning with its path.
 - `rc-hosts --job NAME` (2026-12-28, logbook #1773): runs a named row of `launcherlib.py`'s `JOBS` (`discord-ideas`: discord-rig's
   `ideas`) in its own process. claude-host's compiled list holds rc-hosts and no rig, and a rebuild voids its grants, so a

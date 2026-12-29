@@ -28,14 +28,16 @@ def targeted(call, reach):
             "fixed words. Leave skipped files to the PR's CI, which runs the suites on the committed tip. "
             "Never run a module's whole tests/check.sh or the check line here. If no test file covers the change, none "
             "is owed. The call stops a file still running after %d s. If a slow file offers a single case or a part "
-            "through an environment variable its header names, run that alone from the start. A file left to CI "
-            "(budget exhausted or `PENDING CI`, exit 75) is neither a pass nor a failing suite nor one you could not "
-            "run, so never run it again, whole or in part. A failing case reported before the stop is a "
-            "failing suite. Treat the tests you ran as the suites below"
+            "through an environment variable its header names, run that alone from the start. If `check --only` refuses "
+            "a suite because `this repo's checks run on CI`, leave it to CI just like `PENDING CI` (exit 75). "
+            "Never write `HELD` for that refusal. A file left to CI (including when the budget runs out) is neither "
+            "a pass nor a failing suite nor one you could not run, so never run it again, whole or in part. "
+            "A failing case reported before the stop is a failing suite. Treat the tests you ran as the suites below"
             % (reach, call, TEST_BUDGET_S, FILE_BOUND_S))
 
 
 def merge_prompt(name, cli, main, tip, branch, wt, files, suites, verdict, *, check, idle_prefix, ci=False):
+    """A dispatched Claude session resolves this merge. CLI identifies the build it serves."""
     run = ("; ".join("`%s %s --only '%s'`" % (check, wt, s) for s in suites) if suites else
            "the project's check (AGENTS.md's check line) through `%s %s --only <script>`, scoped to what the "
            "conflicted files reach" % (check, wt))

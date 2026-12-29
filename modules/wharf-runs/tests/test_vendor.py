@@ -3866,6 +3866,8 @@ for f in [f for f in git("diff", "--name-only", "-z", "--diff-filter=U").stdout.
         continue
     ours, theirs = git("show", ":2:" + f).stdout, git("show", ":3:" + f).stdout
     open(os.path.join(wt, f), "w").write(ours if what == "bad" else ours + theirs)
+    if what == "one-marker":
+        open(os.path.join(wt, f), "a").write(">>>>>>> main\n")
 if what == "stray":
     open(os.path.join(wt, "stray.txt"), "w").write("left behind\n")
 said = "MERGED: suites passed"
@@ -3907,6 +3909,8 @@ else:
     open(verdict, "w").write(said + "\n")
 if what == "addall":
     git("add", "-A")
+elif what in ("resolve", "one-marker") and said == "MERGED: suites passed":
+    assert git("ls-files", "-u").stdout, "the launcher must stage the resolution"
 '''
 (T / "merge-turn.py").write_text(MERGE_TURN)
 os.environ["MERGE_TURN_HELPER"] = str(T / "merge-turn.py")
@@ -10543,6 +10547,11 @@ sys.exit(m.main())
         self.assertEqual(self.origin_tip(), head, "pushed once the launcher proved and committed the merge")
         [call] = self.merge_calls()
         self.assertEqual(call["merge_for"], s["session"])
+        prompt = call["argv"][1]   # Claude resolves the merge even though the original builder was Codex.
+        self.assertIn("A vendor build's launcher (codex)", prompt)
+        self.assertIn("`git add` each resolved file", prompt)
+        self.assertIn("fix what the merge broke (staged too)", prompt)
+        self.assertNotIn("If the sandbox refuses `git add`, leave the resolved file in place, unstaged.", prompt)
         self.assertFalse(self.audit.exists(), "a remedy runs no vendor turn")
         rows = json.loads((self.repo / ".git/claude/merge-runs.json").read_text())
         self.assertEqual([r.get("remedy") for r in rows], ["merge"], "its slot is the remedy's own")
@@ -12641,6 +12650,7 @@ sys.exit(m.main())
         self.assertEqual(cmd("git", "-C", self.wt, "merge-base", "--is-ancestor", tip, "HEAD").returncode, 0)
         merged = s["merge_runs"][-1]
         self.assertEqual(merged["outcome"], "merged", merged)
+        self.assertEqual(v.git(self.wt, "show", merged["head"] + ":modules/m/x.py"), "branch side\nmain side")
         self.assertEqual(len(v.git(self.wt, "rev-list", "--parents", "-n", "1", merged["head"]).split()), 3)
         self.assertEqual(v.git(self.wt, "log", "-1", "--format=%B", merged["head"]).splitlines()[-1],
                          "Merge-run: suites passed")
@@ -12649,6 +12659,8 @@ sys.exit(m.main())
         self.assertEqual([c["mode"] for c in audit][:2], ["merge", "build"],
                          "one merge turn, then the build from the merged tip in a conversation of its own")
         self.assertEqual(audit[0][effort_key], audit[1][effort_key], "the build's own model and effort")
+        self.assertIn("sandbox refuses `git add`, leave the resolved file in place, unstaged", audit[0]["prompt"])
+        self.assertIn("Never write `HELD` for that refusal alone", audit[0]["prompt"])
         self.assertIn("--only 'bash modules/m/tests/check.sh'", audit[0]["prompt"])
         self.assertEqual((self.root / "only.calls").read_text(), "bash modules/m/tests/check.sh\n" * 2,
                          "the turn ran the conflicted module's suite through check --only, then the launcher did")
@@ -13260,6 +13272,7 @@ sys.exit(m.main())
     def test_a_builder_turn_that_resolves_badly_holds_with_its_reason(self):
         for what, said in (("bad", "HELD: bash modules/m/tests/check.sh failed (exit 1)"),
                            ("stray", "the merge run left untracked files"),
+                           ("one-marker", "the merge run left conflict markers in modules/m/one-marker.py"),
                            ("untouched", "the merge run left conflict markers in modules/m/")):
             with self.subTest(what):
                 if what == "bad":
@@ -15881,7 +15894,14 @@ First step description.
         with patch.dict(os.environ, VENDOR_CHECK=str(stub), ROAD="ci"):
             self.assertEqual(v.merge_check(self.wt, files, 600, self.root / "mc"), (True, "left to the PR's CI", False))
             self.assertEqual(calls.read_text(), "%s --road\n" % self.wt)
-            for said in (turn(), launcher.merge_prompt("n", "claude", "main", "a" * 40, "b", self.wt, files, [], "x"),
+            remedy = launcher.merge_prompt("n", "codex", "main", "a" * 40, "b", self.wt, files, [], "x")
+            claude = launcher.merge_prompt("n", "claude", "main", "a" * 40, "b", self.wt, files, [], "x")
+            # The worktree path may contain "unstaged"; judge the staging instruction itself.
+            staging = "If the sandbox refuses `git add`, leave the resolved file in place, unstaged."
+            self.assertNotIn(staging, claude)
+            self.assertNotIn(staging, remedy)
+            self.assertIn(staging, turn())
+            for said in (turn(), remedy, claude,
                          launcher.sandbox_prompt("n", "codex", "b", self.wt, "c" * 40, files, [], "x", "brief")):
                 self.assertEqual("SANDBOX: <file>" in said, launcher.MERGE_TURN_MARK in said)
                 self.assertIn("only the test files that cover", said)
@@ -15890,6 +15910,7 @@ First step description.
                               "900 s total for all test files together", "test files that had conflicts first",
                               "stop testing", "name any files you did not run in your reply",
                               "never run it again", "neither a pass nor a failing suite", "write the verdict on what did run",
+                              "this repo's checks run on CI`, leave it to CI just like `PENDING CI`",
                               "before the stop is a failing suite", "`MERGED: suites passed`"):
                     self.assertIn(words, said)
             self.assertEqual(launcher.FILE_BOUND_S, 300)
