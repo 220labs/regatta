@@ -343,9 +343,10 @@ existing shape and exit 0.
 ## crew-report
 
 `crew-report week` prints one ISO week: per project, the prompts the owner typed into Claude Code
-and the minutes they span, the voice recordings about the project, the time actually spent on the
+and the minutes they span, the time spent reading the replies they answer, the voice recordings about the project, the time actually spent on the
 docs' course pages (measured reading), an estimate of the reading the week's new docs would take,
-and the week's model cost when usage-report is found.
+and the week's model cost when usage-report is found; then the week on one clock, the overhead spread
+over the other projects, and the owner's own lines against their targets.
 Zero tokens and stdlib only. It writes its report and its cache, and its drain (below) writes
 keel's `reads.jsonl`; `CREW_REPORT_NO_DRAIN=1 crew-report week` is the pass that changes nothing
 else.
@@ -382,12 +383,38 @@ counted separately and shown under the table: relays (the Session-tab message, T
 interrupts, AskUserQuestion answers, task notifications, hand-backs, and machine starts. A
 machine start is a prompt a launcher sent with a human origin. The defaults cover dispatch's
 unattended preamble, autofinish's `/finish … --unattended` and a pickup prefill, and config adds
-more. A session that opens unattended counts nothing.
+more. The core's `transcript.machine_start`, the one list of launchers' words, judges beside them (a
+skipper's relaunch, a merge run, a one-word probe; `weekly`'s words are the owner's too and stay). So
+do prompts that reach two sessions less than a second apart: a launcher's. A session that opens
+unattended, by the config's patterns or the core's `LAUNCHED`, counts nothing.
 
 **Time.** One timeline per project. Prompts no more than 20 minutes apart count as time, a longer
-gap is a break, and nothing is added per burst. The 10- and 30-minute gaps print beside it for
+gap is a break, and a burst adds only its reply, below. The 10- and 30-minute gaps print beside it for
 sensitivity. Weeks are ISO weeks in the local zone, so a gap across Sunday midnight splits there.
 A session started in a repo's subfolder counts for the repo.
+
+**Replies.** A typed prompt also covers the time before it that went on the reply it answers: the
+words of the session's last assistant text at `words_per_minute`, plus the prompt's own at 40 a minute
+(150 words at most: past that it is a paste), never longer than the reply had stood, 10 minutes at
+most. It is one union with the prompts, so a prompt inside a run adds nothing and a lone one adds its
+minutes; the `replies` column is what it adds. A session's first prompt answers none, nor does a
+command the app ran itself (`/exit`, `/model`); a second prompt after the same reply, in a fork of the session too, adds
+its typing alone; and the cache keeps word counts, never text.
+
+**One clock.** The total counts each project's own time, so an hour with two sessions side by side
+is two project hours. `On one clock:` is the union over all the projects.
+
+**Overhead.** The projects `overhead` lists are spread over the other rows in proportion to their
+time: a second table gives each row's direct time and its time with the overhead, and the line under
+it the overhead's own total and the factor. A week with no direct time says the overhead is not spread. A
+project of a confidential scope is no overhead: it stays in its scope's row, and the report says so.
+
+**Lines.** `lines` is the owner's own split of the week: each entry a name, a `target` in hours and
+the `projects` or `scopes` it sums, printed as `| line | target | direct | with overhead |`, then
+`everything else`. A line that names no source (conversations), or a scope that lists no repository, reads "not measured", never 0, and so
+does one whose scope is not in the registry or cannot be read. A confidential scope is summed whole,
+by the scope's name; a project of one, named alone, is refused. An overhead project on a line adds
+nothing to it: its time is in the spread.
 
 **Sources.** Every Claude login dir in the accounts registry (`$ACCOUNTS_FILE`, else
 `lighthouse/accounts.json` in the regatta config dir; Orca's logins through the core), else
@@ -438,10 +465,10 @@ the same minute are one minute. The project is the row's `repo` mapped as a prom
 is (a repo outside `projects_root` is the "?" row). A run is split at Sunday midnight like a prompt
 gap, and `--until` drops the rows after the cut.
 
-- The `reading` column is the project's measured minutes. The total is prompts, recordings and
+- The `reading` column is the project's measured minutes. The total is prompts, replies, recordings and
   measured reading as one union, so reading a design while its session waits counts once: under
   the table, `reading raw: n min` is the reading before overlap removal (each doc's runs summed) and
-  how much of it the prompts and recordings already held. The 10 / 30 columns move the prompt gap
+  how much of it the prompts, replies and recordings already held. The 10 / 30 columns move the prompt gap
   only; reading stays at `read_gap_minutes`.
 - `est. reading` stays a reference column and is never added.
 - `viewer` is the `who` to charge. Empty counts every viewer and prints the distinct count; set,
@@ -461,7 +488,7 @@ gap, and `--until` drops the rows after the cut.
   including a keel that has no such subcommand yet, is one line in the report (`drain: failed — …`,
   `drain: keel not found`) and the report goes on with the file as it is.
   `CREW_REPORT_NO_DRAIN=1` skips it; the tests set it.
-- **Not measured**, and the estimate does not stand in: reading on GitHub or in an editor, the
+- **Not measured**, and the estimate does not stand in: calls, reading on GitHub or in an editor, the
   comment box on the page, a doc with no course page (notes, rules, transcripts; a Mac without the
   CLI), a page not redeployed since it learned to heartbeat, and a course re-read after its branch
   landed and keel pruned the pin (about 14 days). The report says so in one line.
@@ -495,7 +522,8 @@ it the defaults apply: prompts, and measured reading when `reads` holds rows; ga
  "publish": "", "cache": "~/.cache/regatta/plumb", "confidential_rows": "scope",
  "exclude": ["TODO.md", "AGENTS.md", "CLAUDE.md", "README.md", "CHANGELOG.md", "**/sources/**", "docs/handoff/**",
              ".claude/rules/**"],
- "projects": {"<name>": {"terms": [], "repos": [], "reading": {"include": [], "exclude": []}}}}
+ "projects": {"<name>": {"terms": [], "repos": [], "reading": {"include": [], "exclude": []}}},
+ "overhead": [], "lines": [{"name": "<line>", "target": 10, "projects": [], "scopes": []}]}
 ```
 
 A project with prompts but no entry still gets a row; an entry adds terms, repos, excludes and

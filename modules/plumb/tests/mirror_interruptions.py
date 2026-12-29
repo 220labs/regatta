@@ -151,15 +151,16 @@ class MirrorInterruptions(unittest.TestCase):
         talk = {"type": "assistant", "uuid": "a", "timestamp": self.now, "cwd": PEER + "open", "message": {"content": []}}
         nudge = "dispatch-rc watcher: your last turn ended on an API error (x)"
         for name, rows in (("run", [self.prompt(brief), talk]), ("land", [self.prompt(launched)]), ("nudge", [self.prompt(nudge)]),
+                           ("probed", [self.prompt("reply with the single word ok"), talk]),
                            ("typed", [self.prompt("fix the build"), talk]), ("hailed", [self.prompt("HAIL ask from skipper: x — y")]),
                            ("cut", [talk]), ("bare", []), ("late", [talk, self.prompt("and now this")])):
             self.put(self.peer.with_name(name + ".jsonl"), *rows, self.stop(name))
         got = self.report()
         self.assertEqual({r["session"]: r["kind"] for r in got["rows"]}, {
-            "run": "unattended", "land": "unattended", "nudge": "unattended", "typed": "whole", "hailed": "whole",
+            "run": "unattended", "land": "unattended", "nudge": "unattended", "probed": "unattended", "typed": "whole", "hailed": "whole",
             "cut": "unknown", "bare": "unknown", "late": "unknown"})
         self.assertEqual((got["total"], got["channels"]["repeat"]["in_total"]), (2, 2))
-        self.assertEqual(got["outside_total"], {"relay": 0, "gate": 0, "unattended": 3, "unknown": 3})
+        self.assertEqual(got["outside_total"], {"relay": 0, "gate": 0, "unattended": 4, "unknown": 3})
         self.assertIn(" 3 mirrored repeats whose session's first prompt was not copied are outside the total.", got["coverage"])
         # an image alone is a prompt too: a person's
         shown = dict(self.prompt("x"), message={"content": [{"type": "image", "source": {}}]})

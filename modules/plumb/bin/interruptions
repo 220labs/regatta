@@ -964,7 +964,7 @@ def prompt_start(r):
     if not text.strip():  # an image alone is a person's; a tool's result or nothing at all is no prompt
         return "attended" if any(isinstance(b, dict) and b.get("type") not in ("text", "tool_result")
                                  for b in (content if isinstance(content, list) else [])) else None
-    return "unattended" if transcript.machine_start(text) in ("dispatch", "dispatch-rc", "autofinish") else "attended"
+    return "unattended" if transcript.machine_start(text) in ("dispatch", "dispatch-rc", "autofinish", "probe") else "attended"
 
 
 def host_fence(snap):

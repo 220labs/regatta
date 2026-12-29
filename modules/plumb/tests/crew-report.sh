@@ -143,12 +143,12 @@ cat > "$T/rec.json" <<EOF
 EOF
 runc() { CREW_REPORT_CONFIG="$1" CREW_REPORT_AFINFO="$T/afinfo" python3 "$D/bin/crew-report" week "${@:2}" 2>&1; }
 out=$(runc "$T/rec.json" --week 2026-W10)
-has "3: two notes, one save minute, two files: both count (2 min, 2 files)" "$out" "| delta | 0 · 0 min | 2 · 2 min | — | 2 min |"
+has "3: two notes, one save minute, two files: both count (2 min, 2 files)" "$out" "| delta | 0 · 0 min | — | 2 · 2 min | — | 2 min |"
 has "3: the same file in two notes counts once; a note off the terms none" "$out" "delta 2 files"
-has "rec: a recording inside a prompt run is counted once (prompts 3, recording 5 over 10:05-10:10, union 5)" "$out" "| alpha | 3 · 3 min | 1 · 5 min | — | 5 min |"
+has "rec: a recording inside a prompt run is counted once (prompts 3, recording 5 over 10:05-10:10, union 5)" "$out" "| alpha | 3 · 3 min | — | 1 · 5 min | — | 5 min |"
 has "rec: no stub answer and no size is 0 min, said" "$out" "1 file unresolved"
 has "rec: no stub answer, size 0.48 MB (the notes' own format) at 64 kbit/s is 60 s, said" "$out" "eps 2 files, 1 est. from size"
-has "rec: the row holds the size estimate" "$out" "| eps | 0 · 0 min | 2 · 1 min | — | 1 min |"
+has "rec: the row holds the size estimate" "$out" "| eps | 0 · 0 min | — | 2 · 1 min | — | 1 min |"
 case "$out" in *gizm*|*zephyr*|*sail*|*one.m4a*|*Made-up*|*n1.md*) bad "rec: no title, term or file name in the report" "$out" ;; *) ok "rec: no title, term or file name in the report" ;; esac
 out=$(runc "$T/rec.json" --week 2026-W10 --until 2026-03-04T09:00)
 case "$out" in *"delta "*) bad "rec: a replay cut before the save leaves the recordings out" "$out" ;; *) ok "rec: a replay cut before the save leaves the recordings out" ;; esac
@@ -175,17 +175,17 @@ kind kinds k3 09:20 /aud/words.md "source: voice memo" "size: 4.0 MB"
 kind kinds k4 09:30 /aud/v2.M4A "source: written note"
 kind kinds k5 09:40 /aud/v3.M4A "source: written note" "size: 1.0 MB"
 out=$(kinds kinds)
-has "kinds: written notes and a .txt or .md \`audio:\` are no recordings; a sized audio file under that source is one" "$out" "| delta | 0 · 0 min | 2 · 2 min | — | 2 min |"
+has "kinds: written notes and a .txt or .md \`audio:\` are no recordings; a sized audio file under that source is one" "$out" "| delta | 0 · 0 min | — | 2 · 2 min | — | 2 min |"
 kind whose b1 09:00 /aud/v1.M4A "by: owner"
 kind whose b2 09:10 /aud/v2.M4A "by: guest"
 kind whose b3 09:20 /aud/v3.M4A
 kind whose b4 09:30 /aud/v4.M4A "by: both"
 out=$(kinds whose)
-has "by: no \`notes_by\` counts everyone's" "$out" "| delta | 0 · 0 min | 4 · 4 min | — | 4 min |"
+has "by: no \`notes_by\` counts everyone's" "$out" "| delta | 0 · 0 min | — | 4 · 4 min | — | 4 min |"
 out=$(kinds whose '["Owner"]')
-has "by: \`notes_by\` counts its names and a note with no \`by:\`, case-blind" "$out" "| delta | 0 · 0 min | 2 · 2 min | — | 2 min |"
+has "by: \`notes_by\` counts its names and a note with no \`by:\`, case-blind" "$out" "| delta | 0 · 0 min | — | 2 · 2 min | — | 2 min |"
 out=$(kinds whose '["owner", "both"]')
-has "by: every listed value counts" "$out" "| delta | 0 · 0 min | 3 · 3 min | — | 3 min |"
+has "by: every listed value counts" "$out" "| delta | 0 · 0 min | — | 3 · 3 min | — | 3 min |"
 has "by: a bare string is refused, never matched by its substrings" "$(kinds whose '"owner"')" "notes_by is not a list"
 
 # The line says how many notes `notes_by` left out: the week's matching ones alone, so not another
@@ -195,7 +195,7 @@ printf -- '---\nrecorded: 2026-03-20 09:00\naudio: /aud/v1.M4A\nby: guest\n---\n
 printf -- '---\nrecorded: 2026-03-04 09:45\naudio: /aud/v1.M4A\nby: guest\n---\nelsewise\n' > "$T/whose/b7.md"
 out=$(kinds whose '["owner"]')
 has "left: the week's matching notes \`notes_by\` left out are counted on the line" "$out" "overlap counted once. 3 notes left out by \`notes_by\`."
-has "left: a note with no \`by:\` still counts when every named one is left out" "$(kinds whose '["nobody"]')" "1 file. Total = prompts, recordings and reading as one union, overlap counted once. 4 notes left out"
+has "left: a note with no \`by:\` still counts when every named one is left out" "$(kinds whose '["nobody"]')" "1 file. Total = prompts, replies, recordings and reading as one union, overlap counted once. 4 notes left out"
 printf '{"notes": "%s/whose", "audio_roots": {"/aud": "%s/audio"}, "notes_by": ["owner"], "projects": {"delta": {"terms": ["quokka"]}}}\n' "$T" "$T" > "$T/left.json"
 case "$(runc "$T/left.json" --week 2026-W10 --until 2026-03-04T09:05)" in
   *"left out by"*) bad "left: a replay's cut counts no note saved after it" "" ;; *) ok "left: a replay's cut counts no note saved after it" ;; esac
@@ -282,7 +282,7 @@ cat > "$T/read.json" <<EOF
 EOF
 out=$(runc "$T/read.json" --week 2026-W10)
 has "4: default excludes — one doc plus the page; TODO.md and the sources dir out" "$out" "- gamma — docs added: 2; html: 0 rendered, 1 static"
-has "4: the newest ref's text (not the draft), links and fences weighed: 1000 + 6 words = 5 min" "$out" "| gamma | 0 · 0 min | — | — | 0 min | 0 min / 0 min | 5 min |"
+has "4: the newest ref's text (not the draft), links and fences weighed: 1000 + 6 words = 5 min" "$out" "| gamma | 0 · 0 min | — | — | — | 0 min | 0 min / 0 min | 5 min |"
 has "4: reading is reference only — the total stays the prompts' (10 + 8) and the column holds 5" "$out" "**18 min** | 8 min / 18 min | 5 min |"
 python3 - "$D/bin/crew-report" "$G" <<'PY' && ok "4: word weights exact — 1000 words of the finished text, 6 of the page" || bad "4: word weights exact" "see the python error above"
 import importlib.machinery as m, importlib.util as u, subprocess, sys
@@ -330,7 +330,7 @@ printf '{"chrome": "%s/chrome", "cache": "%s/cache", "projects": {"gamma": {}}}\
 out=$(runc "$T/cached.json" --week 2026-W10)
 has "G5: the first pass renders the page" "$out" "html: 1 rendered, 0 static"
 [ "$(wc -l < "$STUB_CHROME_CALLS" | tr -d ' ')" = 1 ] && ok "G5: Chrome ran once" || bad "G5: Chrome ran once" "$(cat "$STUB_CHROME_CALLS")"
-has "G5: rendered words are the DOM's (1000 of the finished text + 6 of Chrome's, not the page's own)" "$out" "| gamma | 0 · 0 min | — | — | 0 min | 0 min / 0 min | 5 min |"
+has "G5: rendered words are the DOM's (1000 of the finished text + 6 of Chrome's, not the page's own)" "$out" "| gamma | 0 · 0 min | — | — | — | 0 min | 0 min / 0 min | 5 min |"
 out=$(runc "$T/cached.json" --week 2026-W10)
 [ "$(wc -l < "$STUB_CHROME_CALLS" | tr -d ' ')" = 1 ] && ok "G5: the second pass renders nothing — the cache answers" || bad "G5: the second pass renders nothing" "$(cat "$STUB_CHROME_CALLS")"
 has "G5: and still counts the page as rendered" "$out" "html: 1 rendered, 0 static"
@@ -564,7 +564,7 @@ rcfg() {  # file [viewer] — a config reading that one reads file
 rd "$T/r8.jsonl" "$RA" Quinn docs/a.md 09:00 09:01 09:02 09:09 09:10
 rcfg "$T/r8.jsonl"
 out=$(runc "$T/r8.jsonl.cfg" --week 2026-W12)
-has "8: two runs, 3 + 2 = 5 min (the 7-minute gap is a break), in the reading column and the total" "$out" "| reada | 0 · 0 min | — | 5 min | 5 min | 5 min / 5 min | — | — |"
+has "8: two runs, 3 + 2 = 5 min (the 7-minute gap is a break), in the reading column and the total" "$out" "| reada | 0 · 0 min | — | — | 5 min | 5 min | 5 min / 5 min | — | — |"
 has "8: the header says the reading gap beside the prompt gap" "$out" "total (gap ≤ 20, reading ≤ 5)"
 has "8: reading raw, before overlap removal" "$out" "reading raw: 5 min before overlap removal"
 has "8: with no viewer set every name is charged and the distinct count is said" "$out" "every name is charged (1 distinct this week)"
@@ -572,10 +572,10 @@ has "8: the newest heartbeat's time, in the report's zone" "$out" "newest heartb
 has "8: with no drain this run, a newest row older than 6 h is said" "$out" "No drain this run and the newest heartbeat is"
 has "8: what is not measured is said" "$out" "Not measured:"
 out=$(runc "$T/r8.jsonl.cfg" --week 2026-W12 --until 2026-03-17T09:02:00)
-has "8: a replay cut at 09:02 keeps the first run only (3 min); rows after it did not exist" "$out" "| reada | 0 · 0 min | — | 3 min | 3 min |"
+has "8: a replay cut at 09:02 keeps the first run only (3 min); rows after it did not exist" "$out" "| reada | 0 · 0 min | — | — | 3 min | 3 min |"
 printf '{"reads": ["%s"], "read_gap_minutes": 7}\n' "$T/r8.jsonl" > "$T/r8g.cfg"
 out=$(runc "$T/r8g.cfg" --week 2026-W12)
-has "8: read_gap_minutes 7 joins the runs: [08:59, 09:10] = 11 min" "$out" "| reada | 0 · 0 min | — | 11 min | 11 min |"
+has "8: read_gap_minutes 7 joins the runs: [08:59, 09:10] = 11 min" "$out" "| reada | 0 · 0 min | — | — | 11 min | 11 min |"
 out=$(runc "$T/none.cfg" --week 2026-W12)
 has "8: no reads file at all is said, not fatal" "$out" "Measured reading: no reads file found"
 
@@ -584,7 +584,7 @@ has "8: no reads file at all is said, not fatal" "$out" "Measured reading: no re
 rd "$T/r8.jsonl" "$RA" Quinn docs/a.md 09:00 09:01 09:02 09:09 09:10
 rd "$T/r8.jsonl" "$RA" Quinn docs/b.md 09:00 09:01 09:02 09:09 09:10
 out=$(runc "$T/r8.jsonl.cfg" --week 2026-W12)
-has "9: two tabs and two docs in the same minutes are still 5 min" "$out" "| reada | 0 · 0 min | — | 5 min | 5 min | 5 min / 5 min | — | — |"
+has "9: two tabs and two docs in the same minutes are still 5 min" "$out" "| reada | 0 · 0 min | — | — | 5 min | 5 min | 5 min / 5 min | — | — |"
 has "9: raw counts each doc's runs: 10 min before overlap removal" "$out" "reading raw: 10 min before overlap removal"
 
 # 10: another viewer's rows (11:00 to 11:10, the same shape: 5 min) are never charged under `viewer`.
@@ -593,12 +593,12 @@ rd "$T/r10.jsonl" "$RA" Quinn docs/a.md 09:00 09:01 09:02 09:09 09:10
 rd "$T/r10.jsonl" "$RA" Rae docs/a.md 11:00 11:01 11:02 11:09 11:10
 rcfg "$T/r10.jsonl" Quinn
 out=$(runc "$T/r10.jsonl.cfg" --week 2026-W12)
-has "10: under viewer only Quinn's 5 min are charged" "$out" "| reada | 0 · 0 min | — | 5 min | 5 min |"
+has "10: under viewer only Quinn's 5 min are charged" "$out" "| reada | 0 · 0 min | — | — | 5 min | 5 min |"
 has "10: the other viewer's minutes are counted, not charged: \"other viewers: 5 min\"" "$out" "other viewers: 5 min, never charged"
 case "$out" in *Rae*) bad "10: a viewer's name is never printed" "$out" ;; *) ok "10: a viewer's name is never printed" ;; esac
 rcfg "$T/r10.jsonl"
 out=$(runc "$T/r10.jsonl.cfg" --week 2026-W12)
-has "10: with viewer empty both are charged: 10 min" "$out" "| reada | 0 · 0 min | — | 10 min | 10 min |"
+has "10: with viewer empty both are charged: 10 min" "$out" "| reada | 0 · 0 min | — | — | 10 min | 10 min |"
 has "10: and the distinct count is printed" "$out" "every name is charged (2 distinct this week)"
 
 # 11: a repo outside projects_root is a "?" row, as a prompt's cwd would be.
@@ -606,7 +606,7 @@ has "10: and the distinct count is printed" "$out" "every name is charged (2 dis
 rd "$T/r11.jsonl" /elsewhere/outside Quinn docs/a.md 09:00 09:01 09:02 09:09 09:10
 rcfg "$T/r11.jsonl"
 out=$(runc "$T/r11.jsonl.cfg" --week 2026-W12)
-has "11: a repo outside projects_root reads as \"?\"" "$out" "| ? | 0 · 0 min | — | 5 min | 5 min |"
+has "11: a repo outside projects_root reads as \"?\"" "$out" "| ? | 0 · 0 min | — | — | 5 min | 5 min |"
 case "$out" in *outside*|*elsewhere*|*a.md*) bad "11: no repo or doc path in the report" "$out" ;; *) ok "11: no repo or doc path in the report" ;; esac
 
 # 12: heartbeats 10:01 .. 10:10 every minute are a run [10:00, 10:10] = 10 min; prompts at 10:05 and
@@ -627,7 +627,7 @@ PY
 rd "$T/r12.jsonl" "$HOME/projects/readb" Quinn docs/a.md 10:01 10:02 10:03 10:04 10:05 10:06 10:07 10:08 10:09 10:10
 rcfg "$T/r12.jsonl"
 out=$(runc "$T/r12.jsonl.cfg" --week 2026-W12)
-has "12: prompts 10:05 and 10:25 (20 min) with reading 10:00-10:10 (10 min): total 25, not 30" "$out" "| readb | 2 · 20 min | — | 10 min | 25 min | 10 min / 25 min | — | — |"
+has "12: prompts 10:05 and 10:25 (20 min) with reading 10:00-10:10 (10 min): total 25, not 30" "$out" "| readb | 2 · 20 min | — | — | 10 min | 25 min | 10 min / 25 min | — | — |"
 has "12: the overlap is visible: prompts already held 5 min of the reading" "$out" "already held 5 min of the reading"
 
 # A heartbeat run across Sunday midnight is split there, as a prompt gap is: 23:58, 23:59, 00:00,
@@ -636,10 +636,10 @@ has "12: the overlap is visible: prompts already held 5 min of the reading" "$ou
 printf '{"doc":"docs/a.md","repo":"%s","ts":"2026-03-22T23:58:00Z","who":"Quinn"}\n{"doc":"docs/a.md","repo":"%s","ts":"2026-03-22T23:59:00Z","who":"Quinn"}\n{"doc":"docs/a.md","repo":"%s","ts":"2026-03-23T00:00:00Z","who":"Quinn"}\n{"doc":"docs/a.md","repo":"%s","ts":"2026-03-23T00:01:00Z","who":"Quinn"}\nnot json\n' "$RA" "$RA" "$RA" "$RA" >> "$T/r13.jsonl"
 rcfg "$T/r13.jsonl"
 out=$(runc "$T/r13.jsonl.cfg" --week 2026-W12)
-has "split: Sunday's side of the run, 3 min" "$out" "| reada | 0 · 0 min | — | 3 min | 3 min |"
+has "split: Sunday's side of the run, 3 min" "$out" "| reada | 0 · 0 min | — | — | 3 min | 3 min |"
 has "split: a line that is not JSON is skipped, said" "$out" "1 unreadable row skipped"
 out=$(runc "$T/r13.jsonl.cfg" --week 2026-W13)
-has "split: Monday's side, 1 min" "$out" "| reada | 0 · 0 min | — | 1 min | 1 min |"
+has "split: Monday's side, 1 min" "$out" "| reada | 0 · 0 min | — | — | 1 min | 1 min |"
 
 # docs added: n, with a course: m — gamma (the estimated-reading repo above) added docs/a.md and the
 # page in W10; a heartbeat on docs/a.md and on two docs that were not added in the week.
@@ -648,7 +648,7 @@ printf '{"doc":"docs/a.md","repo":"%s","ts":"2026-03-04T15:00:00Z","who":"Quinn"
 printf '{"reads": ["%s"], "chrome": "%s/no-such-chrome", "projects": {"gamma": {}}}\n' "$T/r14.jsonl" "$T" > "$T/r14.cfg"
 out=$(runc "$T/r14.cfg" --week 2026-W10)
 has "course: of the 2 docs added, 1 has a heartbeat (an excluded doc and an old one do not count)" "$out" "- gamma — docs added: 2; html: 0 rendered, 1 static; with a course: 1"
-has "course: the reading column holds the 1 min of the three docs' shared minute; the estimate stays 5 min, reference" "$out" "| gamma | 0 · 0 min | — | 1 min | 1 min | 1 min / 1 min | 5 min | — |"
+has "course: the reading column holds the 1 min of the three docs' shared minute; the estimate stays 5 min, reference" "$out" "| gamma | 0 · 0 min | — | — | 1 min | 1 min | 1 min / 1 min | 5 min | — |"
 
 # A run across midnight with a gap over a minute: 23:57 and 00:02 (gap 5) is the run [23:56, 00:02]:
 # 4 min in W12, 2 in W13. Rows past the week's end are kept up to one gap, then clipped.
@@ -656,20 +656,20 @@ has "course: the reading column holds the 1 min of the three docs' shared minute
 printf '{"doc":"docs/a.md","repo":"%s","ts":"2026-03-22T23:57:00Z","who":"Quinn"}\n{"doc":"docs/a.md","repo":"%s","ts":"2026-03-23T00:02:00Z","who":"Quinn"}\n' "$RA" "$RA" >> "$T/r15.jsonl"
 rcfg "$T/r15.jsonl"
 out=$(runc "$T/r15.jsonl.cfg" --week 2026-W12)
-has "split: a 5-minute gap across midnight keeps Sunday's 4 min" "$out" "| reada | 0 · 0 min | — | 4 min | 4 min |"
+has "split: a 5-minute gap across midnight keeps Sunday's 4 min" "$out" "| reada | 0 · 0 min | — | — | 4 min | 4 min |"
 out=$(runc "$T/r15.jsonl.cfg" --week 2026-W13)
-has "split: and Monday's 2" "$out" "| reada | 0 · 0 min | — | 2 min | 2 min |"
+has "split: and Monday's 2" "$out" "| reada | 0 · 0 min | — | — | 2 min | 2 min |"
 
 # An epoch-seconds ts (keel's opens.jsonl writes them so): read as UTC, not skipped.
 : > "$T/r16.jsonl"
 for e in 1773738000 1773738060 1773738120; do printf '{"doc":"docs/a.md","repo":"%s","ts":%s.5,"who":"Quinn"}\n' "$RA" "$e"; done >> "$T/r16.jsonl"
 rcfg "$T/r16.jsonl"
 out=$(runc "$T/r16.jsonl.cfg" --week 2026-W12)
-has "ts: epoch seconds count — 09:00..09:02 is 3 min" "$out" "| reada | 0 · 0 min | — | 3 min | 3 min |"
+has "ts: epoch seconds count — 09:00..09:02 is 3 min" "$out" "| reada | 0 · 0 min | — | — | 3 min | 3 min |"
 case "$out" in *unreadable*) bad "ts: and no row is unreadable" "$out" ;; *) ok "ts: and no row is unreadable" ;; esac
 printf '{"reads": ["%s"], "read_gap_minutes": 0}\n' "$T/r8.jsonl" > "$T/r8z.cfg"
 out=$(runc "$T/r8z.cfg" --week 2026-W12)
-has "read_gap_minutes 0 is applied, not read as unset: every heartbeat its own minute, 5 min" "$out" "| reada | 0 · 0 min | — | 5 min | 5 min |"
+has "read_gap_minutes 0 is applied, not read as unset: every heartbeat its own minute, 5 min" "$out" "| reada | 0 · 0 min | — | — | 5 min | 5 min |"
 has "and the header says 0" "$out" "reading ≤ 0)"
 
 # Opens without a heartbeat: keel's opens.jsonl beside the reads file names a doc loaded in the week
@@ -711,7 +711,7 @@ has "drain: keel is called as 'sheep drain'" "$(cat "$STUB_KEEL_ARGS")" "sheep d
 has "drain: in an empty folder, not the caller's repo (an old keel reads 'drain' as a doc to deploy)" "$(cat "$STUB_KEEL_ARGS")" "sheep drain in 0 files"
 has "drain: a good drain says when it ran" "$out" "drained: "
 case "$out" in *"No drain this run"*) bad "drain: no stale line after a good drain" "$out" ;; *) ok "drain: no stale line after a good drain" ;; esac
-has "drain: it runs before the file is read — the rows it filed are in this report" "$out" "| reada | 0 · 0 min | — | 5 min | 5 min |"
+has "drain: it runs before the file is read — the rows it filed are in this report" "$out" "| reada | 0 · 0 min | — | — | 5 min | 5 min |"
 case "$out" in *"drain: failed"*|*"drain: keel"*) bad "drain: a good drain adds no line" "$out" ;; *) ok "drain: a good drain adds no line" ;; esac
 out=$(dr STUB_KEEL_RC=1 STUB_KEEL_ERR="memo: drain: no such file")
 has "drain: a keel without the subcommand (today's reply) is one line, not a stack trace" "$out" "drain: failed — exit 1: memo: drain: no such file."
@@ -792,11 +792,11 @@ def load_rows(c, a, b):
             {"project": "~/elsewhere", "cost": "0.25", "host": h}]
 STUB
 out=$(CREW_REPORT_USAGE_REPORT="$T/usage-report" run --week 2026-W10)
-has "cost: a subfolder's cost joins its repo's row" "$out" "| alpha | 3 · 3 min | — | — | 3 min | 3 min / 3 min | — | \$3.50"
+has "cost: a subfolder's cost joins its repo's row" "$out" "| alpha | 3 · 3 min | — | — | — | 3 min | 3 min / 3 min | — | \$3.50"
 case "$out" in *'$3.50'*) ok "cost: alpha holds 2.00 + 1.50" ;; *) bad "cost: alpha holds 2.00 + 1.50" "$out" ;; esac
 hn=$(printf '%s\n' "$out" | sed -n 's/.*cover this Mac (\([^)]*\)).*/\1/p')
 out=$(STUB_HOST="$hn" CREW_REPORT_USAGE_REPORT="$T/usage-report" run --week 2026-W10 --this-host)
-has "cost: --this-host keeps this Mac's rows only (1.50 of alpha's 3.50)" "$out" "| alpha | 3 · 3 min | — | — | 3 min | 3 min / 3 min | — | \$1.50"
+has "cost: --this-host keeps this Mac's rows only (1.50 of alpha's 3.50)" "$out" "| alpha | 3 · 3 min | — | — | — | 3 min | 3 min / 3 min | — | \$1.50"
 has "cost: and the header says so" "$out" "Cost covers this Mac only (--this-host)."
 out=$(run --week 2026-W10)
 case "$out" in *"(text #"*) ok "first prompts: a text opening is counted by a digest of its first 40 characters" ;; *) bad "first prompts: text digest" "$out" ;; esac
@@ -836,7 +836,7 @@ out=$(CLAUDE_REPOS_JSON="$T/zrepos.json" runc "$T/zc.json" --week 2026-W10)
 if printf '%s\n' "$out" | grep -qE "$ZNAMES"; then bad "fence: the scope's repo, its group folder, its skill and its recording's project in no line" "$out"
 else ok "fence: the scope's repo, its group folder, its skill and its recording's project in no line"; fi
 # The scope's repo and its group folder are one row (crew-report-scope-rows): each figure their sum.
-has "fence: the scope's repo and its group folder read as one row, (confidential #1)" "$out" "| (confidential #1) | 4 · 10 min | 1 · 1 min | — | 10 min | 10 min / 10 min |"
+has "fence: the scope's repo and its group folder read as one row, (confidential #1)" "$out" "| (confidential #1) | 4 · 10 min | — | 1 · 1 min | — | 10 min | 10 min / 10 min |"
 lacks "fence: one row for the scope, no second number" "$out" "(confidential #2)"
 has "fence: an open project is named as before" "$out" "| alpha |"
 has "fence: its recording counted under the scope's row" "$out" "Recordings counted: (confidential #1) 1 file"
@@ -847,7 +847,7 @@ $all1"
 # confidential_rows "repo": today's rows, one numbered row per project, the openings as one (confidential)
 python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); c["confidential_rows"]="repo"; json.dump(c, open(sys.argv[2],"w"))' "$T/zc.json" "$T/zcr.json"
 outr=$(CLAUDE_REPOS_JSON="$T/zrepos.json" runc "$T/zcr.json" --week 2026-W10)
-has "fence, repo rows: the repo's row its own" "$outr" "| (confidential #1) | 2 · 6 min | 1 · 1 min |"
+has "fence, repo rows: the repo's row its own" "$outr" "| (confidential #1) | 2 · 6 min | — | 1 · 1 min |"
 has "fence, repo rows: the group folder's row too, numbered apart" "$outr" "| (confidential #2) | 2 · 4 min |"
 has "fence, repo rows: a session opening in it reads (confidential)" "$outr" "(confidential) 2"
 python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); c["confidential_rows"]="repo"; c["reports"]=sys.argv[3]; json.dump(c, open(sys.argv[2],"w"))' "$T/zc.json" "$T/zcrw.json" "$T/zreports-r"
@@ -865,7 +865,7 @@ outx=$(CLAUDE_REPOS_JSON="$T/zrepos.json" runc "$T/zcx.json" --week 2026-W10); r
 # two confidential scopes: a row each; a scope that is not confidential: its repos named, a row each
 printf '{"repos": {"zeta-vault": {}, "grp/inner": {}, "alpha": {}, "beta": {}}, "scopes": {"s-one": {"repos": ["zeta-vault"], "confidential": true}, "s-two": {"repos": ["grp/inner"], "confidential": true}, "s-open": {"repos": ["alpha", "beta"]}}}\n' > "$T/z2repos.json"
 out2=$(CLAUDE_REPOS_JSON="$T/z2repos.json" runc "$T/zc.json" --week 2026-W10)
-has "fence: two confidential scopes, two rows (the first)" "$out2" "| (confidential #1) | 2 · 6 min | 1 · 1 min |"
+has "fence: two confidential scopes, two rows (the first)" "$out2" "| (confidential #1) | 2 · 6 min | — | 1 · 1 min |"
 has "fence: two confidential scopes, two rows (the second)" "$out2" "| (confidential #2) | 2 · 4 min |"
 has "fence: an open scope's repos stay named, alpha" "$out2" "| alpha | 4 · 8 min |"
 has "fence: an open scope's repos stay named, beta" "$out2" "| beta | 1 · 10 min |"
@@ -880,10 +880,10 @@ has "node: --write says a scope's report went to its node, naming nothing" "$out
 if printf '%s\n' "$outw" | grep -qE "$ZNAMES|s-secret"; then bad "node: the job's lines name no scope, path or repo" "$outw"; else ok "node: the job's lines name no scope, path or repo"; fi
 if [ -f "$NODE" ]; then
   nr=$(cat "$NODE")
-  has "node: the scope's repo by name" "$nr" "| zeta-vault | 2 · 6 min | 1 · 1 min |"
+  has "node: the scope's repo by name" "$nr" "| zeta-vault | 2 · 6 min | — | 1 · 1 min |"
   has "node: it says the shared report counts them as one row" "$nr" "counts them in every total, as one row"
   has "node: its group folder by name" "$nr" "| grp | 2 · 4 min |"
-  has "node: its own total, the shared row's figure" "$nr" "| **all** | 4 | 1 · 1 min | — | **10 min** |"
+  has "node: its own total, the shared row's figure" "$nr" "| **all** | 4 | — | 1 · 1 min | — | **10 min** |"
   has "node: its openings by name" "$nr" "/zeta-deploy 1"
   lacks "node: no open project in it" "$nr" "alpha"
   lacks "node: none of the week's other lines" "$nr" "Not counted:"
@@ -919,7 +919,7 @@ mkdir -p "$HOME/projects/grp/other/.git"
 printf '{"repos": {"zeta-vault": {}, "grp/inner": {}, "grp/other": {}, "alpha": {}}, "scopes": {"s-one": {"repos": ["zeta-vault", "grp/inner"], "confidential": true}, "s-two": {"repos": ["%s/projects/grp/other"], "confidential": true}}}\n' "$HOME" > "$T/zarepos.json"
 CLAUDE_REPOS_JSON="$T/zarepos.json" runc "$T/zcw.json" --week 2026-W10 --write > /dev/null
 outa=$(cat "$T/zreports/2026-W10.md")
-has "node, absolute entry: the scope's repo its row" "$outa" "| (confidential #1) | 2 · 6 min | 1 · 1 min |"
+has "node, absolute entry: the scope's repo its row" "$outa" "| (confidential #1) | 2 · 6 min | — | 1 · 1 min |"
 has "node, absolute entry: a group folder of two scopes its own row" "$outa" "| (confidential #2) | 2 · 4 min |"
 lacks "node, absolute entry: the group folder in neither node" "$(cat "$NODE" 2>&1)" "| grp |"
 rm_own "$HOME/projects/zeta-vault/reports"
@@ -1082,11 +1082,12 @@ def setup(name, repos, sessions, projects):
         subprocess.run(["git", "init", "-q", str(folder)], check=True)
     trans = box / ".claude" / "projects" / "-fixture"
     trans.mkdir(parents=True)
-    for sid, repo, minutes in sessions:
+    # a few seconds apart: prompts of two sessions in the same second are a launcher's
+    for late, (sid, repo, minutes) in enumerate(sessions):
         with (trans / (sid + ".jsonl")).open("w") as f:
             for n, minute in enumerate((0, minutes)):
                 row = {"type": "user", "uuid": sid + str(n), "sessionId": sid,
-                       "timestamp": f"2026-03-03T09:{minute:02d}:00Z", "cwd": str(root / repo),
+                       "timestamp": f"2026-03-03T09:{minute:02d}:{late * 5:02d}Z", "cwd": str(root / repo),
                        "entrypoint": "claude-vscode", "origin": {"kind": "human"},
                        "message": {"role": "user", "content": "<command-name>/group-open</command-name>" if sid == "mixed" else "fixture note"}}
                 f.write(json.dumps(row) + "\n")
@@ -1779,15 +1780,15 @@ printf '{"projects_root": "%s/projects", "reports": "%s/idle-reports", "chrome":
 HOME="$T/idle-box" CLAUDE_REPOS_JSON="$T/idle-r.json" runc "$T/idle-c.json" --week 2026-W10 --write > /dev/null
 idles=$(cat "$T/idle-reports/2026-W10.md" 2>&1)
 idlen=$(cat "$T/idle-box/projects/zeta-vault/reports/crew/2026-W10.md" 2>&1)
-has "docs, idle sibling: shared row keeps est. reading dash" "$idles" "| (confidential #1) | 2 · 4 min | — | — | 4 min | 4 min / 4 min | — |"
-has "docs, idle sibling: shared all row matches unfenced 0 min" "$idles" "| **all** | 2 | — | — | **4 min** | 4 min / 4 min | 0 min |"
+has "docs, idle sibling: shared row keeps est. reading dash" "$idles" "| (confidential #1) | 2 · 4 min | — | — | — | 4 min | 4 min / 4 min | — |"
+has "docs, idle sibling: shared all row matches unfenced 0 min" "$idles" "| **all** | 2 | — | — | — | **4 min** | 4 min / 4 min | 0 min |"
 lacks "docs, idle sibling: shared report omits Estimated reading for rowless idle repo" "$idles" "Estimated reading"
 lacks "docs, idle sibling: node report omits Estimated reading too" "$idlen" "Estimated reading"
-has "docs, idle sibling: node all row keeps est. reading dash like the shared scope row" "$idlen" "| **all** | 2 | — | — | **4 min** | 4 min / 4 min | — |"
+has "docs, idle sibling: node all row keeps est. reading dash like the shared scope row" "$idlen" "| **all** | 2 | — | — | — | **4 min** | 4 min / 4 min | — |"
 # a week with no row here: no node file, bar a node that keeps its reports already (its latest.md moves on)
 CLAUDE_REPOS_JSON="$T/zabs.json" runc "$T/zcw.json" --week 2026-W10 --write > /dev/null
 outi=$(CLAUDE_REPOS_JSON="$T/zabs.json" runc "$T/zcw.json" --week 2026-W11 --write)
-has "node, idle week: a node with reports gets the week's file all the same" "$(cat "$HOME/projects/zeta-vault/reports/crew/2026-W11.md" 2>&1)" "| **all** | 0 | — | — | **0 min** | 0 min / 0 min | — |"
+has "node, idle week: a node with reports gets the week's file all the same" "$(cat "$HOME/projects/zeta-vault/reports/crew/2026-W11.md" 2>&1)" "| **all** | 0 | — | — | — | **0 min** | 0 min / 0 min | — |"
 lacks "node, idle week: no row of its repo" "$(cat "$HOME/projects/zeta-vault/reports/crew/2026-W11.md" 2>&1)" "| zeta-vault |"
 rm_own "$HOME/projects/zeta-vault/reports"
 CLAUDE_REPOS_JSON="$T/zabs.json" runc "$T/zcw.json" --week 2026-W11 --write > /dev/null
@@ -1809,7 +1810,7 @@ m = importlib.util.module_from_spec(sp); l.exec_module(m)
 utc = dt.timezone.utc
 start = dt.datetime(2026, 3, 2, tzinfo=utc)
 def row(p, sec):
-    return (p, 2, sec / 60, 0, {20: sec / 60, 10: sec / 60, 30: sec / 60}, None, None, sec / 60)
+    return (p, 2, sec / 60, 0, {20: sec / 60, 10: sec / 60, 30: sec / 60}, None, None, sec / 60, 0)
 S = frozenset(["s-x"])
 def d(order):
     rows = [row(p, sec) for p, sec in order]
@@ -1819,24 +1820,24 @@ def d(order):
             "cost": {"kx": 1.0, "ky": 2.0, "kz": 4.0, "op": 0.5}, "rec": {}, "rec_note": "", "rec_left": [], "docs": {},
             "mr": {"iv": {}, "min": {}, "raw": 0, "docs": {}, "others": None, "viewers": 0, "newest": None,
                    "files": [], "bad": 0, "opens": 0, "unread": {}},
-            "gaps": [20, 10, 30], "rows": rows, "this_host": False,
+            "gaps": [20, 10, 30], "rows": rows, "clock": 0, "registry": ({}, False), "this_host": False,
             "scopes": {"kx": S, "ka": S, "kb": S, "ky": S, "op": None}}
-c = {"gap_minutes": 20, "sensitivity": [10, 30], "read_gap_minutes": 5, "confidential_rows": "scope", "_file": "x"}
+c = {"gap_minutes": 20, "sensitivity": [10, 30], "read_gap_minutes": 5, "confidential_rows": "scope", "_file": "x", "lines": []}
 cell = lambda t, head, i: [ln.split(" | ")[i] for ln in t.splitlines() if ln.startswith(head)]
 for n, order in enumerate(([("kx", 60), ("op", 30)], [("ka", 1), ("kb", 1), ("kx", 88)], [("kx", 88), ("ka", 1), ("kb", 1)])):
     t, node = m.render(c, "2026-W10", d(order)), m.render(c, "2026-W10", d(order), scope="s-x")
     print([ln for ln in t.splitlines() if ln.startswith("| (confidential") or ln.startswith("| **all**")])
     print([ln for ln in node.splitlines() if ln.startswith("| **all**")])
     # the totals alone, as one line per order: the scope's row, the shared **all**, the node's **all**
-    print("order %d: row %s, all %s, node %s" % (n, cell(t, "| (confidential", 4), cell(t, "| **all**", 4), cell(node, "| **all**", 4)))
+    print("order %d: row %s, all %s, node %s" % (n, cell(t, "| (confidential", 5), cell(t, "| **all**", 5), cell(node, "| **all**", 5)))
     # one figure, whichever Python: 3.12+'s sum() of floats is compensated, so the value is the Python's, the agreement is ours
-    print("order %d agrees: %s" % (n, cell(t, "| (confidential", 4) == [x.strip("*") for x in cell(node, "| **all**", 4)]
-                                    == [x.strip("*") for x in cell(t, "| **all**", 4)]))
+    print("order %d agrees: %s" % (n, cell(t, "| (confidential", 5) == [x.strip("*") for x in cell(node, "| **all**", 5)]
+                                    == [x.strip("*") for x in cell(t, "| **all**", 5)]))
 PYR
 rr=$(python3 "$T/render.py" "$D/bin/crew-report" 2>&1)
-has "render: a project with a row brings its cost; one named only by a first prompt does not (\$1.00, not \$3.00)" "$rr" "| (confidential #1) | 2 · 1 min | — | — | 1 min | 1 min / 1 min | — | \$1.00 "
-has "render: its cost stays in **all**, and so does a cost-only one's (\$7.50)" "$rr" "| **all** | 4 | — | — | **2 min** | 2 min / 2 min | — | \$7.50 "
-has "render: the node's **all** cost is its row's" "$rr" "| **all** | 2 | — | — | **1 min** | 1 min / 1 min | — | \$1.00 "
+has "render: a project with a row brings its cost; one named only by a first prompt does not (\$1.00, not \$3.00)" "$rr" "| (confidential #1) | 2 · 1 min | — | — | — | 1 min | 1 min / 1 min | — | \$1.00 "
+has "render: its cost stays in **all**, and so does a cost-only one's (\$7.50)" "$rr" "| **all** | 4 | — | — | — | **2 min** | 2 min / 2 min | — | \$7.50 "
+has "render: the node's **all** cost is its row's" "$rr" "| **all** | 2 | — | — | — | **1 min** | 1 min / 1 min | — | \$1.00 "
 has "render: a scope's row reads what its node's **all** and the shared **all** read (88 s after 1 s + 1 s)" "$rr" "order 1 agrees: True"
 has "render: the same with 88 s first" "$rr" "order 2 agrees: True"
 

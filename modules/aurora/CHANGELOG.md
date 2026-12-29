@@ -425,6 +425,8 @@
 
 - Embark guidance no longer treats a repo contract as a condition for recommendation standing; the owner can still move a doc deadline with `keel stand`.
 
+- The dream reads the owner's hours from plumb's published crew-report (its lines table) and no longer asks for them; it
+  may ask only about a line that reads "not measured", at most once in four weeks.
 - `evolve reconcile` and `weekly-run` sextant rules (Evolve S6): the cycle barrier verifies each scope's pass receipt
   (`complete | quiet | held | failed | not_due`, confidential scopes through `scope-pass receipt` and named in every
   global record only by `common.scope_marker`, `quiet` verified against the collector manifest and never counted as

@@ -2397,6 +2397,11 @@ check "$(printf '%s' "/pickup 'claude/h/2026-11-01-seed' --fresh
 Picked up with /pickup (2026-11-01 10:00): claude/h/2026-11-01-seed.
 =====
 Moved from host-b with /move (2026-11-01 10:00): claude/h/x." | MS)" "pickup pickup pickup pickup " "a seed's pickup tab (its quoted prefill, raw and flat) and the orientation it sends"
+check "$(printf '%s' "reply with the single word ok
+=====
+Reply with the single word ready.
+=====
+Reply with the single word that fits best here" | MS)" "probe probe None " "a start's one-word probe, however it is spelled; a longer sentence stays the owner's"
 check "$(printf '%s' "Picked up with /pickup (2026-11-01 10:00): claude/h/2026-11-01-seed. Read its last commits, then say what is next. Then: let's add a rule that the digest never counts seeds" | MS)" "None " "  an orientation that carries the owner's --note (\`. Then: <note>\`) stays the owner's"
 check "$(printf '%s' "You are skipper · regatta, the skipper of scope regatta on host-a: you hold the leases
 =====

@@ -12,6 +12,10 @@ cache. Sources, each optional:
               the transcript archive, then the transcripts other hosts' mirror holds (wharf's `tend
               --mirror`, read through the core's mirror_transcripts: a confidential scope's never), deduped
               by event uuid (the archive copies live files). `--this-host` reads no mirror
+  replies     the time before a typed prompt that went on the reply it answers: the session's last
+              assistant text at `words_per_minute`, plus the prompt typed at 40 words a minute (150
+              words at most), never longer than the reply had stood, 10 minutes at most. One union
+              with the prompts, so only a run's first prompt adds any; the column is what it adds
   cost        the week's model cost per project from usage-report's CSVs, when that tool is found
   recordings  voice notes (`notes`: front matter `recorded:`, `audio:`, `size:`, `by:`) whose title or
               body matches a project's `terms`; written notes are none, and with `notes_by` set neither is
@@ -58,7 +62,11 @@ counted: relays (no origin: the Session-tab message, Talk answers), compaction c
 interrupts, task notifications and peer hand-backs (their own origin kinds), AskUserQuestion
 answers (inside a tool_result). origin "human" is not proof a person typed: a launcher's prompt
 carries it too, so a prompt matching `machine_prompts` is dropped, a session opening on an
-`unattended_prompts` match drops every prompt in it, and an `sdk-cli` session counts nothing.
+`unattended_prompts` match drops every prompt in it, and an `sdk-cli` session counts nothing. The
+core's transcript.machine_start (the one list of launchers' words) judges beside those patterns: its
+prompts are dropped, `weekly`'s aside (its words are ones the owner types too), and a session opening
+on one of its LAUNCHED is dropped whole. So are prompts that reached two or more sessions less than
+a second apart: nobody types into two at once.
 
 Hosts: the cost covers every host usage-report collects, the minutes this Mac and each mirrored host.
 A host with interactive calls in the week (an entry that is no `sdk-*` or `cowork` one; a dispatched
@@ -68,7 +76,11 @@ pushes sends some and keeps the rest home), so a short row is not read as an idl
 confidential scope's calls, or its node, are counted there as `(confidential)`.
 
 Time: one timeline per project; consecutive prompts no more than `gap_minutes` apart are time,
-longer gaps are not, no allowance per burst; `sensitivity` gaps printed beside. ISO weeks in the
+longer gaps are not, and a run's one allowance is its reply (`replies`); `sensitivity` gaps printed
+beside. Each project counts its own, so sessions run side by side count once per project; the `one
+clock` line is the union over all of them. `overhead` (projects) is spread over the other rows in
+proportion to their time, and `lines` (name, target hours, projects or scopes) sums the rows into the
+owner's own lines, one nothing measures reading "not measured", never 0. ISO weeks in the
 local zone (`tz` overrides), cut at Monday 00:00, so a gap across Sunday midnight splits there.
 
 Attribution: by default a prompt and a cost row belong to the project its working folder names. The
@@ -112,6 +124,10 @@ import find_core  # noqa: E402
 
 sys.path.insert(0, find_core.hooks())
 import common  # noqa: E402
+try:   # an installed core may predate either
+    import transcript  # noqa: E402
+except ImportError:
+    transcript = None
 
 # Public defaults for the launchers wharf ships: dispatch's unattended preamble, autofinish's
 # /finish, a pickup tab's prefill and its picked-up line. A deployment adds its own in config.
@@ -142,6 +158,8 @@ DEFAULTS = {
     "unattended_prompts": [],   # added to UNATTENDED
     "confidential_rows": "scope",   # a confidential scope's projects as one row; "repo": a row each (the fence)
     "projects": {},
+    "overhead": [],             # projects whose time is spread over the others, in proportion
+    "lines": [],                # [{"name", "target" (hours), "projects", "scopes"}]: the owner's lines
 }
 EM = "—"
 
@@ -171,9 +189,31 @@ def load_config():
     c["notes_by"] = [str(v).strip().lower() for v in by]
     if c.get("confidential_rows") not in ROWS:
         sys.exit(f"crew-report: confidential_rows is {c.get('confidential_rows')!r}, not one of {', '.join(ROWS)}")
+    if not is_names(c.get("overhead") or []):
+        sys.exit(f"crew-report: overhead is not a list of projects: {c['overhead']!r}")
+    c["lines"] = c.get("lines") or []
+    if not isinstance(c["lines"], list) or not all(is_line(ln) for ln in c["lines"]):
+        sys.exit("crew-report: lines is not a list of {name, target (hours), projects, scopes}")
     c["_machine"] = [re.compile(r) for r in MACHINE + list(c.get("machine_prompts") or [])]
     c["_unattended"] = [re.compile(r) for r in UNATTENDED + list(c.get("unattended_prompts") or [])]
     return c
+
+
+def is_names(v):
+    return isinstance(v, list) and all(isinstance(x, str) for x in v)
+
+
+LINE_KEYS = {"name", "target", "projects", "scopes"}
+
+
+def is_line(ln):
+    """Whether a `lines` entry reads: a name, and, each optional, a target in hours, projects and scopes. Another key is
+    refused (`project` would read as a line nothing measures); one opening with `_` is a note."""
+    if not isinstance(ln, dict) or any(k not in LINE_KEYS and not k.startswith("_") for k in ln) or not isinstance(ln.get("name"), str) or not ln["name"].strip():
+        return False
+    target = ln.get("target")
+    return (target is None or isinstance(target, (int, float)) and not isinstance(target, bool)) and all(
+        is_names(ln.get(k) or []) for k in ("projects", "scopes"))
 
 
 def zone(c):
@@ -344,6 +384,19 @@ def classify(d):
     return None, None   # task-notification, peer, system: not the person's
 
 
+# Blocks the app, a hook or the harness puts in a prompt beside the typed words, and a command's name; its args are typed.
+# Named, never any tag: a pasted page's unclosed `<li>`s would each be searched for to the end of the text.
+TAGGED = re.compile(r"<(ide_[a-z_]+|system-reminder|browser_instruction|user-prompt-submit-hook|bash-stdout|bash-stderr"
+                    r"|local-command-[a-z]+|command-name|command-message)(?:\s[^>]*)?>[\s\S]*?</\1>"
+                    r"|</?command-args>")
+
+
+def launcher(text):
+    """The launcher whose words open this prompt, by the core's one rule, or None (an older core: none)."""
+    judge = getattr(transcript, "machine_start", None)
+    return judge(text) if judge else None
+
+
 QUOTE = re.compile(r"<command-name>(/[\w:-]+)</command-name>")
 
 
@@ -354,15 +407,19 @@ def digest(s):
 def extract_file(f, c):
     """What one transcript file says, in the form the cache keeps: (asks, entries). `asks` are the
     ids of its AskUserQuestion calls. An entry is a list [uuid, timestamp, ask_ids, kind, session,
-    entrypoint, cwd, key, command, machine, unattended, lead] for each line that is a prompt candidate
+    entrypoint, cwd, key, command, machine, unattended, lead, replied, reply, typed, sent] for each line that is a prompt candidate
     (kind: typed, queued, or the reason it is not counted) or that answers one of those calls
     (ask_ids: the ids in its tool_result blocks that this file asked). The prompt's text is never
     kept: `key` is a digest of its first 100 characters (the typed-before-queued check), `lead` one
     of its first 40 (a launcher's preamble shares them, so a new launcher shows in the first-prompt
     counts without its text), `command`
     its leading slash command, and `machine` / `unattended` say whether the configured launcher
-    patterns match it, which is why the cache is keyed by those patterns."""
+    patterns or the core's rule match it, which is why the cache is keyed by both. `replied` is when the
+    main chain's last text before the prompt was written, `reply` its words (md_words) and `typed` the
+    prompt's own: counts, never text. A command the app ran itself (`/exit`, `/model`: no origin) answers none,
+    and only it is not `sent`."""
     entries, asks, forks = [], set(), []
+    said = said_at = said_id = None   # the last assistant text, its time and its message
     try:
         fh = open(f, encoding="utf-8", errors="replace")
     except OSError:
@@ -379,9 +436,16 @@ def extract_file(f, c):
                 forks.append((d.get("sessionId"), (d.get("from") or {}).get("sessionId"), stamp(d.get("cutoff"))))
                 continue
             if d.get("type") == "assistant":
-                for b in (d.get("message") or {}).get("content") or []:
+                msg = d.get("message") or {}
+                for b in msg.get("content") or []:
                     if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == "AskUserQuestion":
                         asks.add(b.get("id"))
+                text = text_of(msg.get("content")) or ""
+                if text.strip() and not d.get("isSidechain") and msg.get("model") != "<synthetic>":
+                    # one message is written as a row per block: its texts are one reply
+                    same = said_id is not None and msg.get("id") == said_id
+                    said = said + "\n" + text if same else text
+                    said_at, said_id = d.get("timestamp"), msg.get("id")
                 continue
             ids = None
             if d.get("type") == "user" and isinstance((d.get("message") or {}).get("content"), list):
@@ -389,12 +453,17 @@ def extract_file(f, c):
             kind, text = classify(d)
             if kind is None and ids is None:
                 continue
-            e = [d.get("uuid"), d.get("timestamp"), ids, kind, None, None, None, None, None, False, False, None]
+            e = [d.get("uuid"), d.get("timestamp"), ids, kind, None, None, None, None, None, False, False, None, None, 0, 0, True]
             if kind in ("typed", "queued"):
                 m = QUOTE.search(text)
+                who = launcher(text)
+                sent = kind == "queued" or bool(d.get("origin"))
+                answers = said if sent else None
                 e[4:] = [d.get("sessionId") or f, d.get("entrypoint"), d.get("cwd"), text.strip()[:100], m.group(1) if m else None,
-                         any(p.search(text) for p in c["_machine"]), any(p.search(text) for p in c["_unattended"]),
-                         digest(text.strip()[:40])[:6]]
+                         who not in (None, "weekly") or any(p.search(text) for p in c["_machine"]),
+                         who in getattr(transcript, "LAUNCHED", ()) or any(p.search(text) for p in c["_unattended"]),
+                         digest(text.strip()[:40])[:6], said_at if answers else None,
+                         round(md_words(answers)) if answers else 0, tokens(TAGGED.sub(" ", text)), sent]
             entries.append(e)
     # The ask ids a result line answers are known once the file is read: keep only those.
     for e in entries:
@@ -418,15 +487,16 @@ class TranscriptCache:
     """extract_file's result per file, keyed by the file's real path, size and mtime, so a week's
     pass reads only the files that changed since the last. Holds timestamps, paths, digests and
     flags — no prompt text (the privacy section of the design). The file's name carries a digest of
-    the launcher patterns and the format, so changing either starts a fresh one and removes the
+    the launcher patterns, the core's among them, and the format, so changing either starts a fresh one and removes the
     old. Best effort like the render cache: unreadable or unwritable means no cache. `cache` in
     the config names the folder; "" turns it off."""
 
-    VERSION = "3"   # 2: a fork's inherited rows belong to its source session; the lead digest. 3: a line too deep to parse is skipped
+    VERSION = "5"   # 5: whether a person sent it. 4: the core's machine_start, and the reply's and the prompt's word counts. 2: a fork's inherited rows belong to its source session; the lead digest. 3: a line too deep to parse is skipped
 
     def __init__(self, c):
         d = c.get("cache")
-        sig = digest(json.dumps([self.VERSION, [p.pattern for p in c["_machine"]], [p.pattern for p in c["_unattended"]]]))
+        sig = digest(json.dumps([self.VERSION, [p.pattern for p in c["_machine"]], [p.pattern for p in c["_unattended"]],
+                                 getattr(transcript, "MACHINE_STARTS", None), getattr(transcript, "LAUNCHED", None)]))
         self.dir = Path(d).expanduser() if d else None
         self.file = self.dir / f"transcripts-{sig}.json" if self.dir else None
         self.files, self.dirty = {}, False
@@ -467,8 +537,36 @@ class TranscriptCache:
             pass
 
 
+REPLY_CAP = 10     # minutes one reply may count, its reading and the typing together
+TYPING_WPM = 40    # the prompt itself, TYPED_MAX words of it at most: past that it is a paste
+TYPED_MAX = 150
+
+
+def answered_from(c, t, replied, reply, typed):
+    """When the owner turned to the reply (written at REPLIED, REPLY words) that the prompt typed at T (TYPED words)
+    answers: T less the time to read it and type, never before it was written; T itself with no reply before it."""
+    at = stamp(replied)
+    if at is None or at >= t:
+        return t
+    mins = reply / float(c.get("words_per_minute") or 200) + min(typed, TYPED_MAX) / TYPING_WPM
+    return max(at, t - dt.timedelta(minutes=min(mins, REPLY_CAP)))
+
+
+def at_once(typed):
+    """The (time, session) pairs of TYPED less than a second from one in another session: a launcher's, since nobody
+    types into two sessions at once."""
+    rows, out = sorted(typed), set()
+    for i, (t, sid) in enumerate(rows):
+        for u, other in rows[i + 1:]:
+            if (u - t).total_seconds() >= 1:
+                break
+            if other != sid:
+                out |= {(t, sid), (u, other)}
+    return out
+
+
 def collect(c, start, end, lead=dt.timedelta(0), stats=None, mirrored=(), shut=None, shown=str):
-    """Typed prompts by project (every one in the files read: a gap may reach back `lead` across
+    """Typed prompts by project, each (its time, when its reply reading began: answered_from) (every one in the files read: a gap may reach back `lead` across
     Monday 00:00, and a session's first row decides it), deduped by uuid, machine starts dropped;
     plus the counts of what was not counted, over [start, end) alone so no line is in two weeks'
     reports. Each prompt goes to the project the core's attribution names (`stats` collects the
@@ -490,7 +588,7 @@ def collect(c, start, end, lead=dt.timedelta(0), stats=None, mirrored=(), shut=N
         if got is None:
             continue
         ask_ids.update(got[0])
-        for u, ts, ids, kind, sid, entry, cwd, key, cmd, mach, unatt, lead in got[1]:
+        for u, ts, ids, kind, sid, entry, cwd, key, cmd, mach, unatt, lead, *reply in got[1]:
             if f in repo_of:
                 hidden = bool(shut and cwd and shut(cwd))   # a line with no cwd is its transcript's, which the core judged
                 if hidden or (cwd and "/projects/" not in cwd and shown(cwd) != cwd):
@@ -513,27 +611,36 @@ def collect(c, start, end, lead=dt.timedelta(0), stats=None, mirrored=(), shut=N
             s = sessions.setdefault(sid, {"entry": entry, "cwd": cwd, "rows": []})
             s["entry"] = s["entry"] or entry
             s["cwd"] = s["cwd"] or cwd
-            s["rows"].append((t, kind, key, cwd or s["cwd"], cmd or f"(text #{lead})", mach, unatt))
+            s["rows"].append((t, kind, key, cwd or s["cwd"], cmd or f"(text #{lead})", mach, unatt, reply))
     cache.save()
     by_project, by_folder, stayed, firsts = {}, {}, {}, {}
+    kept = {}
     for sid, s in sessions.items():
         rows = sorted(s["rows"], key=lambda r: r[0])
         typed = {r[2] for r in rows if r[1] == "typed"}
         rows = [r for r in rows if r[1] == "typed" or r[2] not in typed]
-        if not rows:
-            continue
+        if rows:   # a session a launcher started: every prompt in it is a machine's
+            whole = s["entry"] == "sdk-cli" or rows[0][6]
+            kept[sid] = [r[:5] + (whole or r[5], r[7]) for r in rows]
+    twins = at_once([(r[0], sid) for sid, rows in kept.items() for r in rows if not r[5] and r[6][3]])   # r[6][3]: sent by a person, no command the app ran
+    read_by = {}   # {a reply: the first prompt that answers it}, over every session: a fork holds its source's reply too
+    for t, sid, reply in sorted((r[0], sid, tuple(r[6][:2])) for sid, rows in kept.items() for r in rows
+                                if not r[5] and (r[0], sid) not in twins and r[6][0]):
+        read_by.setdefault(reply, (t, sid))
+    for sid, rows in kept.items():
         first = rows[0]
         if first[0] >= start and first[0] < end:
             k = (first[4], project_of(c, first[3]))   # the project too: the fence names no opening of a confidential one
             firsts[k] = firsts.get(k, 0) + 1
-        whole = s["entry"] == "sdk-cli" or first[6]
-        for t, _kind, _key, cwd, _cmd, mach, _unatt in rows:
-            if whole or mach:
+        for t, _kind, _key, cwd, _cmd, mach, (replied, reply, words, sent) in rows:
+            if mach or sent and (t, sid) in twins:
                 if start <= t < end:
                     skipped["machine starts"] += 1
                 continue
+            # a reply is read once: a second prompt after it adds its typing alone
+            prompt = (t, answered_from(c, t, replied, reply if read_by.get((replied, reply)) == (t, sid) else 0, words))
             home = project_of(c, cwd)
-            by_folder.setdefault(home, []).append(t)
+            by_folder.setdefault(home, []).append(prompt)
             to = home
             hit = attributed(c, raw_session(sid), cwd)
             if hit and hit[2] != home:
@@ -541,8 +648,8 @@ def collect(c, start, end, lead=dt.timedelta(0), stats=None, mirrored=(), shut=N
                 if stats is not None and start <= t < end:
                     stats[hit[0]].add(hit[1])
             else:
-                stayed.setdefault(home, []).append(t)
-            by_project.setdefault(to, []).append(t)
+                stayed.setdefault(home, []).append(prompt)
+            by_project.setdefault(to, []).append(prompt)
     folders = {k: list(dict.fromkeys([s["cwd"]] + [r[3] for r in sorted(s["rows"], key=lambda r: r[0])]))
                for k, s in sessions.items()}
     last = {k: max(r[0] for r in s["rows"]).astimezone(zone(c)).date().isoformat() for k, s in sessions.items()}
@@ -600,6 +707,11 @@ def runs(times, gap):
         else:
             out.append([t, t])
     return out
+
+
+def spans(prompts, gap):
+    """collect()'s prompts → their runs, and before each prompt the reading of its reply."""
+    return runs([t for t, _ in prompts], gap) + [[a, t] for t, a in prompts if a < t]
 
 
 def minutes(intervals, start, end):
@@ -1834,7 +1946,7 @@ def merge_rows(key, rs):
     had before (the union is per project, as it always was)."""
     opt = lambda i: None if all(r[i] is None for r in rs) else sum(r[i] or 0 for r in rs)   # noqa: E731
     return (key, sum(r[1] for r in rs), sum(r[2] for r in rs), sum(r[3] for r in rs),
-            {g: sum(r[4][g] for r in rs) for g in rs[0][4]}, opt(5), opt(6), sum(r[7] for r in rs))
+            {g: sum(r[4][g] for r in rs) for g in rs[0][4]}, opt(5), opt(6), sum(r[7] for r in rs), sum(r[8] for r in rs))
 
 
 def merge_rec(a, b):
@@ -1979,7 +2091,7 @@ def reading_lines(c, mr, rows, drain, now, tz, label=None):
     else:
         # What the reading overlapped of the prompts-and-recordings union at the main gap, per project.
         inside = sum(r[7] + (r[6] or 0) - r[4][c["gap_minutes"]] for r in rows if r[6])
-        L.append(f"reading raw: {hm(mr['raw'])} before overlap removal (each doc's runs summed); prompts and recordings "
+        L.append(f"reading raw: {hm(mr['raw'])} before overlap removal (each doc's runs summed); prompts, replies and recordings "
                  f"already held {hm(max(inside, 0))} of the reading, counted once in the total. Reading is joined at gaps up to {c['read_gap_minutes']:g} min; the "
                  f"{' / '.join(str(g) for g in c['sensitivity'])} columns move the prompt gap only.")
         if c.get("viewer"):
@@ -2002,9 +2114,84 @@ def reading_lines(c, mr, rows, drain, now, tz, label=None):
             L.append(f"No drain this run and the newest heartbeat is {age:.0f} h old (over {DRAIN_STALE_HOURS} h): reading since may not be in this file.")
     elif mr["files"]:
         L.append("newest heartbeat: no rows yet")
-    L.append("Not measured: reading on GitHub or in an editor, comments typed into the page, docs with no course page, "
+    L.append("Not measured: calls, reading on GitHub or in an editor, comments typed into the page, docs with no course page, "
              "and a course re-read after its branch landed and its pin was pruned (about 14 days).")
     return L
+
+
+def spread(c, flat, over):
+    """(the minutes of OVER, the overhead's projects, everything else's, the factor that spreads the one over the other
+    or None) of the rows per project: None with no overhead, and in a week with no direct time to spread it over."""
+    m = lambda mine: sum(r[4][c["gap_minutes"]] for r in flat if (r[0] in over) == mine)   # noqa: E731
+    extra, direct = m(True), m(False)
+    return extra, direct, (extra + direct) / direct if over and direct else None
+
+
+def line_projects(d, line):
+    """(the projects a `lines` entry sums, '') or (None, why nothing can be summed; '' where the entry names no source).
+    A confidential scope is summed whole, by its name, as its row is; a project of one, named alone, would tell a part
+    of that row, so it is refused."""
+    projects, names = set(line.get("projects") or []), line.get("scopes") or []
+    if not projects and not names:
+        return None, ""
+    reg, torn = d["registry"]
+    known = (reg or {}).get("scopes") or {}
+    if torn or names and (d.get("census") or {}).get("failed"):
+        return None, "the scopes cannot be read"
+    if any(d["scopes"].get(p) is not None for p in projects):
+        return None, "it names a project of a confidential scope, which a line takes by the scope's name alone"
+    if any(n not in known for n in names):
+        return None, "a scope it names is not in the registry"
+    if any(not isinstance(known[n], dict) or not known[n].get("repos") for n in names):
+        return None, "a scope it names lists no repository"
+    conf = common.confidential_scopes(reg=reg or {})
+    for n in names:
+        if n in conf:
+            projects |= scope_projects(d, n)
+        else:
+            projects |= {p for p, s in d["scopes"].items() if s is None and p != "?" and common.scope_of_repo(p, reg={"scopes": {n: known[n]}})[0] == n}
+    return projects, ""
+
+
+def hours_lines(c, d, rows, flat, group, label):
+    """What the owner reads the week by, under the main table: one clock, the overhead spread, and their own lines."""
+    gap, asked = c["gap_minutes"], set(c.get("overhead") or [])
+    # a confidential scope's row is whole: one project of it taken out as overhead could be read off the difference
+    over = {p for p in asked if d["scopes"].get(p) is None}
+    extra, direct, factor = spread(c, flat, over)
+    more = lambda m: EM if factor is None else hm(m * factor)   # noqa: E731
+    L = [f"On one clock: {hm(d['clock'])}. The total above, {hm(extra + direct)}, counts parallel sessions once per project."]
+    if asked and (d["registry"][1] or (d.get("census") or {}).get("failed")):   # every project is shut then, for no scope's sake
+        L.append("Overhead: not spread, the scopes cannot be read.")
+    elif asked - over:
+        L.append(f"Overhead: {plural(len(asked - over), 'project')} of a confidential scope left out of it, in the scope's row.")
+    if over and flat:
+        L += ["", "| project | direct | with overhead |", "| --- | ---: | ---: |"]
+        for r in rows:
+            own = [x[4][gap] for x in flat if group.get(x[0], x[0]) == r[0] and x[0] not in over]
+            if own:
+                L.append(f"| {label[r[0]]} | {hm(sum(own))} | {more(sum(own))} |")
+        L.append(f"| **all** | {hm(direct)} | {hm(direct + extra) if factor else EM} |")
+        names = ", ".join(dict.fromkeys(label[r[0]] for r in rows if any(group.get(x[0], x[0]) == r[0] for x in flat if x[0] in over)))
+        L += ["", f"Overhead: {hm(extra)}" + (f" on {names}" if names else "")
+              + (f", spread over the other rows in proportion to their time (×{factor:.2f})." if factor else ", not spread: no other project has any time.")]
+    if c["lines"]:
+        L += ["", "| line | target | direct | with overhead |", "| --- | ---: | ---: | ---: |"]
+        taken, notes = set(), []
+        for ln in c["lines"]:
+            mine, why = line_projects(d, ln)
+            target = EM if ln.get("target") is None else f"{ln['target']:g} h"
+            if why:
+                notes.append(f"Line {ln['name']} is not measured: {why}.")
+            if mine is None:
+                L.append(f"| {ln['name']} | {target} | not measured | not measured |")
+                continue
+            taken |= mine
+            m = sum(r[4][gap] for r in flat if r[0] in mine - over)
+            L.append(f"| {ln['name']} | {target} | {hm(m)} | {more(m)} |")
+        rest = sum(r[4][gap] for r in flat if r[0] not in taken | over)
+        L += [f"| everything else | {EM} | {hm(rest)} | {more(rest)} |", ""] + notes
+    return L + ["Replies: the time before a prompt that went on reading the reply it answers and typing it, where the prompts' own time does not hold it already."]
 
 
 def week_data(c, week, until=None, this_host=False):
@@ -2035,35 +2222,38 @@ def week_data(c, week, until=None, this_host=False):
     docs = reading(c, set(by_project) | set(c["projects"]), start, stop)
     mr = measured_reading(c, start, stop, until)
     gaps = [c["gap_minutes"]] + list(c["sensitivity"])
-    rows = []
+    rows, every = [], []
     for proj in set(by_project) | set(rec) | set(docs) | set(mr["iv"]):
         times = by_project.get(proj, [])
         if until:   # a replay's cut: nothing typed after it exists (a week's end only splits)
-            times = [t for t in times if t < until]
-        n = sum(1 for t in times if start <= t < stop)
+            times = [p for p in times if p[0] < until]
+        n = sum(1 for t, _ in times if start <= t < stop)
         riv = rec.get(proj, {}).get("iv", [])
         mriv = mr["iv"].get(proj, [])
-        pmin = minutes(runs(times, c["gap_minutes"]), start, stop)
+        pmin = minutes(runs([t for t, _ in times], c["gap_minutes"]), start, stop)
+        smin = minutes(spans(times, c["gap_minutes"]), start, stop)
         rmin = minutes(riv, start, stop)
-        # Prompts, recordings and measured reading are one union: talk or reading while a session
+        # Prompts, replies, recordings and measured reading are one union: talk or reading while a session
         # ran is counted once. The sensitivity gaps move the prompts' gap only, never the reading's.
-        mins = {g: minutes(runs(times, g) + riv + mriv, start, stop) for g in gaps}
+        mins = {g: minutes(spans(times, g) + riv + mriv, start, stop) for g in gaps}
         est = docs[proj]["minutes"] if proj in docs else None
-        if n == 0 and not riv and not mriv and not (docs.get(proj) or {}).get("docs"):
+        if n == 0 and not smin and not riv and not mriv and not (docs.get(proj) or {}).get("docs"):
             continue
         rows.append((proj, n, pmin, rmin, mins, est, mr["min"].get(proj),
-                     minutes(runs(times, c["gap_minutes"]) + riv, start, stop)))
+                     minutes(spans(times, c["gap_minutes"]) + riv, start, stop), smin - pmin))
+        every += spans(times, c["gap_minutes"]) + riv + mriv
     # gross, per source project: its folder's minutes less those of the prompts that stayed, so a
     # swap of sessions between two projects counts both halves
-    moved = sum(minutes(runs([t for t in ts if not until or t < until], c["gap_minutes"]), start, stop)
-                - minutes(runs([t for t in stayed.get(p, []) if not until or t < until], c["gap_minutes"]), start, stop)
+    moved = sum(minutes(spans([p for p in ts if not until or p[0] < until], c["gap_minutes"]), start, stop)
+                - minutes(spans([x for x in stayed.get(p, []) if not until or x[0] < until], c["gap_minutes"]), start, stop)
                 for p, ts in by_folder.items())
     names = {r[0] for r in rows} | set(rec) | set(docs) | set(mr["unread"]) | {p for _, p in firsts} | {p for _, p in cells}
+    names |= {p for ln in c["lines"] for p in ln.get("projects") or []} | set(c["overhead"] or [])   # judged by the fence, idle or not
     census = {}   # and one census: the roots the rows were folded by judge each node's destination
     scopes = fence_scopes(c, sorted(names), snap=snap, census=census)
     return {"tz": tz, "start": start, "end": end, "stop": stop, "stats": stats, "roots": roots, "files": files,
             "skipped": skipped, "firsts": firsts, "moved": moved, "cost": cost, "rec": rec, "rec_note": rec_note, "rec_left": left,
-            "docs": docs, "mr": mr, "gaps": gaps, "rows": rows, "this_host": this_host,
+            "docs": docs, "mr": mr, "gaps": gaps, "rows": rows, "clock": minutes(every, start, stop), "this_host": this_host,
             "scopes": scopes, "registry": snap, "census": census, "mirror_hosts": [shown(h) for h in hosts], "mirrored": len(mirrored),
             "mirror_unread": unread, "unmirrored_interactive": unmirrored_hosts(cells, scopes, shown)}
 
@@ -2146,21 +2336,23 @@ def render(c, week, d, drain=("", None), scope=None):
           ("Cost covers this Mac only (--this-host)." if d["this_host"] else "Cost covers every host usage-report collects.")
           if cost is not None else "Cost: usage-report not found.",
           "",
-          f"| project | prompts | recordings | reading | total (gap ≤ {c['gap_minutes']}, reading ≤ {c['read_gap_minutes']:g}) | "
+          f"| project | prompts | replies | recordings | reading | total (gap ≤ {c['gap_minutes']}, reading ≤ {c['read_gap_minutes']:g}) | "
           + " / ".join(str(g) for g in c["sensitivity"]) + " min | est. reading | cost |",
-          "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
+          "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
     tot = {g: sum(r[4][g] for r in flat) for g in gaps}
-    for proj, n, pmin, rmin, mins, est, mread, _pr in rows:
+    for proj, n, pmin, rmin, mins, est, mread, _pr, rep in rows:
         cc = common.cost_text(cost[proj]) if cost and proj in cost else EM
         r = rec.get(proj)
-        L.append(f"| {label[proj]} | {n} · {hm(pmin)} | " + (f"{r['files']} · {hm(rmin)}" if r else EM) + f" | {hm(mread) if mread else EM} | {hm(mins[c['gap_minutes']])} | "
+        L.append(f"| {label[proj]} | {n} · {hm(pmin)} | {hm(rep) if rep else EM} | " + (f"{r['files']} · {hm(rmin)}" if r else EM) + f" | {hm(mread) if mread else EM} | {hm(mins[c['gap_minutes']])} | "
                  + " / ".join(hm(mins[g]) for g in c["sensitivity"]) + " | " + (hm(est) if est is not None else EM) + f" | {cc} |")
-    L.append(f"| **all** | {sum(r[1] for r in flat)} | "
+    L.append(f"| **all** | {sum(r[1] for r in flat)} | {hm(sum(r[8] for r in flat)) if any(r[8] for r in flat) else EM} | "
              + (f"{sum(frec[r[0]]['files'] for r in flat if r[0] in frec)} · {hm(sum(r[3] for r in flat))}" if rec else EM) + f" | {hm(sum(r[6] for r in flat if r[6])) if mr['min'] else EM} | **{hm(tot[c['gap_minutes']])}** | "
              + " / ".join(hm(tot[g]) for g in c["sensitivity"]) + " | "
              + (hm(sum(r[5] for r in flat if r[5] is not None)) if fdocs else EM) + " | "
              + (common.cost_text(sum(fcost.values())) if cost else EM) + " |")
     L.append("")
+    if scope is None:   # the owner's week as a whole: a node's report leaves it to the shared one
+        L += hours_lines(c, d, rows, flat, group, label)
     stats, skipped = d["stats"], d["skipped"]
     if scope is None and (stats["session"] or stats["path"]):
         L.append(f"attributed: {plural(len(stats['session']), 'session')}, {plural(len(stats['path']), 'path rule')} — {d['moved']:.0f} min"
@@ -2192,7 +2384,7 @@ def render(c, week, d, drain=("", None), scope=None):
             if v["unresolved"]:
                 s += f", {plural(v['unresolved'], 'file')} unresolved"
             parts.append(s)
-        L.append("Recordings counted: " + "; ".join(parts) + ". Total = prompts, recordings and reading as one union, overlap counted once."
+        L.append("Recordings counted: " + "; ".join(parts) + ". Total = prompts, replies, recordings and reading as one union, overlap counted once."
                  + (f" {rec_note[0].upper()}{rec_note[1:]}." if rec_note else ""))
     shown = sorted(((label[r[0]], r[0]), docs[r[0]]) for r in rows if r[0] in docs)
     if shown:

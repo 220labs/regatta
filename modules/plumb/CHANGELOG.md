@@ -436,6 +436,12 @@
   fenced channels, marks a timeout partial in JSON and text (exit 4) and stops the worker's process
   group, on macOS too. Unscoped runs are unchanged.
 
+- `crew-report` tells the owner's hours (crew-report-hours-tally, 2026-12-29). A launcher's prompt is judged by the core's
+  `transcript.machine_start` too, so a skipper relaunched every 15 minutes, a merge run or a probe makes no owner time, nor
+  do prompts under a second apart in two sessions. A new `replies` column adds the time spent reading the reply a prompt
+  answers. Under the table: the week on one clock, the config's `overhead` projects spread over the others, and its `lines`
+  (name, target, projects or scopes) against their targets, "not measured" where nothing measures one
+  (`tests/crew-report-hours.sh`).
 - `asks` strips browser-instruction blocks before its sieve and downstream model, theme and matcher inputs,
   including saved digests, match retries and baseline corpus replay. Long browser blocks cannot crowd the ask
   out of the model's length limit. Dispatch merge-run prompts read as machine through the core's shared rule.

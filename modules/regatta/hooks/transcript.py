@@ -12,6 +12,7 @@ skipperlib); the first three use this since 2026-10-24. The AGENTS.md `<syntheti
     call_line(line)    -> the same of one raw line, or None (a cut or foreign line too)
     last_call(path)    -> the last call in the file's last TAIL_BYTES, walking back, or None
     machine_start(text) -> the launcher that wrote this user prompt ("dispatch", "autofinish", ...), or None
+    LAUNCHED            -> the launchers whose session is a machine's from its first prompt to its last
 
 `epoch` is None when the record's timestamp does not parse; the caller decides what that means.
 Only the tail is read: a long session is many MB and its last call is near the end. A tail that
@@ -51,7 +52,8 @@ MACHINE_STARTS = (
     # run-vendor's merge_prompt: the session name, then the launcher frame (Claude and vendor builds).
     ("dispatch", r"merge-\S+\n\n(?:Dispatch's start merge|A vendor build's launcher \([^\n)]+\)) "
                  r"could not merge origin/[^\n]+ conflict\. You are its merge run: unattended, "),
-    ("dispatch", r"reply with the single word ok\s*$"),                       # dispatch --probe's whole prompt
+    # a start's probe (dispatch --probe), the whole prompt; not `dispatch`: a person tries a login so and goes on in it
+    ("probe", r"[Rr]eply with the single word \S{1,20}\s*$"),
     ("dispatch-rc", r"dispatch-rc watcher: your last turn ended on an API error \("),   # its NUDGE_FRAME
     # run-vendor's sandbox_prompt: the merge run's session name on a line of its own, then who could not do what
     ("dispatch", r"merge-\S+\n\nA vendor build's builder \([^)\n]*\) could not commit or check its work on "),
@@ -73,6 +75,10 @@ MACHINE_STARTS = (
     # (`Read first:`, `Unattended run`, …) stay its own: no launcher writes them, and an owner's sentence opens so
     ("brief", r"# [^\n]{1,120} — sent with helm send from |Context:\n[\s\S]{0,4000}?\nTask: |Task: "),
 )
+# The launchers that start a session nobody sits at, so every prompt in it is a machine's (plumb's crew-report and
+# day_attention). `weekly`'s runs are `sdk-cli`, and its words (/sextant) are ones the owner types too; hail and
+# dispatch-rc speak into running sessions; pickup, skipper and `brief` open one for the owner.
+LAUNCHED = ("dispatch", "autofinish", "clock", "evolve", "council")
 _MACHINE_RE = [(who, re.compile(p)) for who, p in MACHINE_STARTS]
 _CMD_NAME = re.compile(r"<command-name>\s*(/[^<\s]+)\s*</command-name>")
 _CMD_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.S)

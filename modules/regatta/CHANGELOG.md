@@ -438,6 +438,9 @@
   either. A guarded clone below another repo's worktree, and a guarded path ending in `github.com/<owner>/<name>`, are
   withheld; a `github.com/…` text with no scheme is judged as an address and as a folder under the projects folder.
 
+- `transcript`: `LAUNCHED` names the launchers whose whole session nobody sits at (plumb's crew-report and the daily
+  report's attention part read it), and `machine_start` answers `probe` for a start's one-word probe, whatever the word and its first letter's case
+  (it answered `dispatch`, for the lower-case `ok` alone).
 - ci-solid S7: suite worker counts respect CPU affinity as well as cgroup quotas, including Incus CPU pinning.
 
 - The overlay-reference inventory includes shakedown's synthetic guest marker and its required config keys.

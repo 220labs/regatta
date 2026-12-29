@@ -6,7 +6,9 @@ Read `README.md` first. For an agent:
   freely. Plain `week` drains keel's rooms first (a write to keel's state), and `--publish` is the
   weekly job's alone (one publisher per published file).
 - The typed-prompt rule rests on probes of real transcripts. Change it only with a new probe and
-  a fixture in `tests/crew-report.sh` that fails before the change and passes after.
+  a fixture in `tests/crew-report.sh` or `tests/crew_report_hours_cases.py` that fails before the change
+  and passes after. A launcher's words go in the core's `transcript.MACHINE_STARTS`, never in a list here.
+- Two fixture sessions typed at the same second read as a launcher's prompts and drop out: stagger them.
 - The transcript cache stores `classify`'s verdict per line. A change to `classify`, `extract_file`
   or the entry format bumps `TranscriptCache.VERSION`, else a warm cache keeps answering with the
   old rule. Same for the word rules and `RenderCache`: a new rule gets a new `CACHE_FILE` name.

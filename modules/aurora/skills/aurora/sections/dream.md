@@ -42,6 +42,9 @@ Then read:
 - `<module>/bin/week-digest --promote-tags` — tagged candidates (the `<!-- promote:` lines, as
   `grep -rn` prints them, stopping at a confidential scope's folders; never grep `<projects>` yourself:
   nothing reads down into a confidential node, knowledge-layers S4).
+- plumb's weekly crew-report, `latest.md` in the `reports` folder its config names, else the published copy: the owner's
+  hours, in the table that starts `| line | target |`. It is written on Monday mornings, so tonight's newest covers the
+  week before the one under review; its first lines name the week.
 - The last two entries of `<vault>/log.md` and the previous
   `<vault>/dreams/*.md` — what was already proposed, approved or rejected.
   A rejected proposal is not re-proposed unless something new supports it; say what.
@@ -89,6 +92,11 @@ Then read:
    machine could keep, a WAITING line repeated turn after turn), and the trust dialogs waiting.
 6. **Ventures.** For each file in `<vault>/ventures/`: which gate is it at, how
    long has it sat there, what does this week's digest say about it?
+   The owner's hours are read, never asked: copy the crew-report's lines table under "## Ventures" (the embark
+   memo reads any table under "Numbers" as two columns), with the week it covers, whatever its age, and say which line is short of its target. A vault note that says the dream asks for them is
+   out of date. Only a line that reads "not measured" with no `Line … is not measured: …` note under the table may be a
+   question, and only when no dream of the last four weeks asked it; such a note is a fault to report. With no report, one
+   without that table, or one more than two weeks old, say so there and ask nothing.
 
 ## 3. Write the proposal — one file, nothing else (bar scratch copies outside the vault)
 
@@ -192,6 +200,7 @@ part kept in the file, with its index line, until the owner approves retiring it
 
 ## Ventures
 <venture: gate, days at gate, this week>
+<the crew-report's lines table, and its week>
 
 ## Q — questions
 - **D<n> — Q1. <question>** — why it matters
