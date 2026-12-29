@@ -108,7 +108,8 @@ without `{when}` is refused).
 writes a dot-file and renames it into the ideas config's inbox (the reachable config with `"drop": true`,
 else a topic-split one with `"starts": true`, else the first topic-split one, else the root's; a named
 `--config` is that file alone, its `also` not walked) beside a dot-file sidecar carrying its capture
-road and any explicit `--start`. A text drop into an audio-only inbox (neither `"split": "topics"` nor
+road and any explicit `--start`; an editor's text also names this host and the digest of the path it was dropped at, so
+that helm knows where to ask for its proof (a hint: it proves nothing). A text drop into an audio-only inbox (neither `"split": "topics"` nor
 `"written": true`) is refused. Before shaping, `sparks` parses the start word through `lib/startword.py`,
 cuts a parsed clause so shaping never sees it, and stamps `start:` in front matter with `when`, `strength`
 (`clause` or `trailing`), `mode` (`spoken` or `typed`), and `road` (`--source` for a drop, `memo` only for an

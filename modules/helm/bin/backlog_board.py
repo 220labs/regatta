@@ -34,9 +34,10 @@ OWED = ("malformed", "away", "busy", "failed", "unassigned")   # not settled: th
 # answer came, so the stop may be on disk or not; an answer came that does not prove this event was read
 UNREACHED = ("homeless", "roadless", "unanswered", "unproved")
 WAIT = 30   # seconds one delivery may take from its start; finding the host counts, though its own git reads are not cut short
-# Runs on the backlog host, EVENT and WAIT set in front: its own checkout's endpoint, ended by the kernel past WAIT, since
-# an ssh client that gave up leaves it running. Python's own report of a failure is dropped there: it may quote the event.
-PEER_STOP = r"""
+# Runs on a peer, MODULE, CALL, SENT and WAIT set in front: its own checkout's endpoint, ended by the kernel past WAIT, since
+# an ssh client that gave up leaves it running. Python's own report of a failure is dropped there: it may quote what was sent.
+PEER_CALL = r"""
+import importlib
 import json, os, signal, sys
 from pathlib import Path
 signal.alarm(WAIT)
@@ -44,8 +45,7 @@ sys.stderr = open(os.devnull, "w")
 cfg = Path(os.environ.get("REGATTA_CONFIG") or Path.home() / ".config/regatta")
 home = Path((cfg / "home").read_text(encoding="utf-8").splitlines()[0].strip()).expanduser()
 sys.path.insert(0, str(home / "modules/helm/bin"))   # cq: path-load on the peer, whose own checkout this is
-import backlog_board
-print("\n" + json.dumps(backlog_board.board_stop(json.loads(EVENT))))
+print("\n" + json.dumps(getattr(importlib.import_module(MODULE), CALL)(json.loads(SENT))))
 """
 
 
@@ -167,13 +167,33 @@ def _reply(bound, outcome):
     return {"version": VERSION, **bound, "outcome": outcome, "settled": outcome in SETTLED}
 
 
+def call_peer(host, module, call, sent, end):
+    """(what MODULE's CALL on HOST printed for SENT, None), or (None, why): `roadless`, no alias of the fleet's config or
+    its known peers reaches HOST, whose name alone never goes to ssh; `late`, past END (epoch s); `unanswered`, off or failed there."""
+    # the configured alias first: a peer discovered by its bare name may be a road ssh does not have
+    alias = None if os.environ.get("PLAN_NO_PEER") else asklib.fleet_alias(host) or asklib.peer_alias(host)
+    if not alias:
+        return None, "roadless"
+    left = int(end - time.time())
+    if left < asklib.PEER_CONNECT:
+        return None, "late"
+    out, why = asklib.peer_ssh(alias, [], "MODULE = %r\nCALL = %r\nSENT = %r\nWAIT = %d\n%s" % (
+        module, call, json.dumps(sent), left, PEER_CALL), timeout=left)
+    return out, None if out is not None else "late" if str(why).endswith("TimeoutExpired") else "unanswered"
+
+
+def last_word(out):
+    """The JSON of a peer's last line (a login's banner prints before it), or None."""
+    try:
+        return json.loads((out.strip().splitlines() or [""])[-1])
+    except (ValueError, RecursionError):
+        return None
+
+
 def _proved(bound, out):
     """The outcome a peer's output OUT gives the event BOUND names. Only the writer's whole reply for this very event
-    counts, on the last line (a login's banner prints before it); anything else proves nothing, so it is `unproved`."""
-    try:
-        got = json.loads((out.strip().splitlines() or [""])[-1])
-    except (ValueError, RecursionError):
-        return "unproved"
+    counts, on the last line; anything else proves nothing, so it is `unproved`."""
+    got = last_word(out)
     outcome = got.get("outcome") if isinstance(got, dict) else None
     if not isinstance(outcome, str) or outcome not in SETTLED + OWED:
         return "unproved"
@@ -199,15 +219,8 @@ def deliver(entry, deadline=None):
     home = core.role_home(core.WEEKLY_ROLES["backlog"], "aurora/host")[0] if where == "skip" else None
     if not home:
         return _reply(bound, "homeless")
-    # the configured alias first: a peer discovered by its bare name may be a road ssh does not have
-    alias = None if os.environ.get("PLAN_NO_PEER") else asklib.fleet_alias(home) or asklib.peer_alias(home)
-    if not alias:
-        return _reply(bound, "roadless")
-    left = int(end - time.time())
-    if left < asklib.PEER_CONNECT:
-        return _reply(bound, "unanswered")
-    out = asklib.peer_ssh(alias, [], "EVENT = %r\nWAIT = %d\n%s" % (json.dumps(entry), left, PEER_STOP), timeout=left)[0]
-    return _reply(bound, "unanswered" if out is None else _proved(bound, out))
+    out, why = call_peer(home, "backlog_board", "board_stop", entry, end)
+    return _reply(bound, _proved(bound, out) if out is not None else "roadless" if why == "roadless" else "unanswered")
 
 
 def board_stop(entry):

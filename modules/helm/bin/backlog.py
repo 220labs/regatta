@@ -1185,7 +1185,7 @@ def build(repos=None, scope=None, course_state=None, fence=None, keep=None, fetc
     for i in items:
         i["est"] = estimate(i, prior, ratios, ci.get(i["project"], {}))
         if i["kind"] == "idea":
-            backlog_ideas.start_state(i, common)
+            backlog_ideas.start_state(i, common, state.get("ideas", {}).get(i.get("identity")))
     # the state read here is never saved: a partial read may make its rows there
     why = backlog_course.constrain(items, state, now, whole=course_state is None or not scope and sources.selected is None
                                    and sources.ideas_whole, preview=course_state is None if preview is None else preview)

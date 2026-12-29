@@ -311,6 +311,30 @@ class CaptureProvenance(unittest.TestCase):
         self.file(road="editor", raw="Add export cast off now")
         self.assertNotIn("clean", self.read()["capture"])
 
+    def test_only_an_editor_drops_own_sidecar_names_the_host_it_was_typed_on(self):
+        words, typed = "Add export. Cast off now.", dict(host="deskbox", path_sha256="e" * 64)
+        got = self.typed(words, typed)["capture"]
+        self.assertEqual((got["host"], got["host_path_sha256"], got["clean"]), ("deskbox", "e" * 64, True))
+        self.assertNotEqual(got["host_path_sha256"], got["drop_path_sha256"])   # that login's inbox, not this one's
+        for meta in ({}, dict(host="deskbox"), dict(typed, host="-oProxyCommand=x"), dict(typed, host="a b"), dict(typed, host=["deskbox"]),
+                     dict(typed, path_sha256="E" * 64), dict(typed, host="deskbox\n")):
+            self.setUp()
+            got = self.typed(words, meta)["capture"]
+            self.assertEqual((got["host"], got["host_path_sha256"], got["clean"]), (None, None, True), meta)
+        for road in ("room", "board", "cli", "unattended", "memo"):
+            self.setUp()
+            self.assertFalse(self.typed(words, dict(typed, source=road))["capture"].get("host"), road)
+            self.assertNotIn("deskbox", self.sp.STATE.read_text(), road)
+        self.setUp()
+        self.typed(words, typed)
+        state = json.loads(self.sp.STATE.read_text())
+        for entry in state.values():
+            if isinstance(entry, dict) and entry.get("capture"):   # as a note filed before this step stands there
+                del entry["capture"]["host"], entry["capture"]["host_path_sha256"]
+        self.sp.STATE.write_text(json.dumps(state))
+        got = self.read()["capture"]
+        self.assertEqual((got["host"], got["host_path_sha256"], got["clean"]), (None, None, True))
+
     def test_edits_shortcut_missing_library_and_model_attribution(self):
         self.file()
         original = self.note.read_text()

@@ -3,6 +3,7 @@
 and start-word stamping in `bin/sparks`: scratch dirs and stubs only, any OS."""
 import contextlib
 import datetime
+import hashlib
 import io
 import json
 import os
@@ -522,6 +523,40 @@ class SparksDropAndStampTests(unittest.TestCase):
             {"when": "now", "strength": "clause", "mode": "typed", "road": "board"},
         )
         self.assertFalse(meta.exists())
+
+    def test_an_editors_text_alone_names_the_host_and_the_path_it_was_dropped_at(self):
+        self.write_cfg()
+        real = self.root / "in"
+        real.rename(self.root / "real-in")
+        real.symlink_to(self.root / "real-in")
+        wav = self.root / "sample.wav"
+        wav.write_bytes(b"RIFF0000WAVEfmt ")
+
+        def meta(*args, **env):
+            r = self.run_sparks("drop", *args, "--json", env_extra=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            dest = Path(json.loads(r.stdout)["path"])
+            self.assertNotIn("host", json.loads(r.stdout))
+            return dest, json.loads(startword.drop_meta_path(dest).read_text(encoding="utf-8"))
+
+        dest, got = meta("--text", "Add CSV export.", "--source", "editor")
+        self.assertEqual(set(got), {"source", "host", "path_sha256"})
+        self.assertRegex(got["host"], r"\A[a-z0-9][a-z0-9-]*\Z")
+        self.assertEqual(got["path_sha256"], hashlib.sha256(str(dest.resolve()).encode()).hexdigest())
+        self.assertEqual(startword.read_drop_meta(dest), dict(got, start=None))
+        for road in ("room", "board", "board_log", "cli"):
+            self.assertEqual(meta("--text", "From deskbox.", "--source", road)[1], {"source": road})
+        self.assertEqual(meta("--text", "Add CSV export.", "--source", "editor", CLAUDE_UNATTENDED="1")[1], {"source": "unattended"})
+        self.assertEqual(meta("--audio", str(wav), "--source", "editor")[1], {"source": "editor"})
+        self.assertEqual(startword.typed_on("editor", "Desk Box", dest), {})
+        asked = []
+        for road, text in (("board", True), ("editor", False), ("editor", True)):
+            args = ["--text", "Add CSV export."] if text else ["--audio", str(wav)]
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(startword.run_drop([*args, "--source", road], self.config, self.cfg, (".wav",), None,
+                                                    lambda road=road, text=text: asked.append((road, text)) or "deskbox"), 0)
+        self.assertEqual(asked, [("editor", True)])
+        self.assertEqual(startword.typed_on("editor", None, dest), {})
 
     def test_drop_text_stdin_and_literal_help_and_dry_run(self):
         self.write_cfg()

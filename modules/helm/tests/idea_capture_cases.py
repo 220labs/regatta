@@ -23,6 +23,7 @@ import subprocess
 import sys
 import time
 import types
+from unittest import mock
 import uuid
 
 T, B = sys.argv[1], sys.argv[2]
@@ -472,6 +473,7 @@ try:
                         "seq": 2, "at": room_event_at[0], "name": "helm-action", "from": {"name": "Sam"},
                         "data": {
                             "v": 1, "id": "idea-room-word", "kind": "idea", "key": "idea:room1",
+                            "host": "deskbox", "path_sha256": "e" * 64, "source": "editor",   # a Save names no host
                             "text": "Add dark mode switch. Cast off now.",
                             "road": "board (signed)", "signed": True, "token": tok,
                             "capture_proof": {"token_verified": True, "road": "board (signed)"},
@@ -1245,6 +1247,13 @@ try:
           and by_file["token_verified"] is False and by_file["received_at"] == act["at"]
           and by_file["text_sha256"] == hashlib.sha256(act["text"].encode("utf-8")).hexdigest(),
           "its proof is found by the dropped file and names the act, its text and its time", by_file)
+    side = drop_sidecar(new_act[0])
+    check(set(side) - {"start"} == {"source", "host", "path_sha256"} and side["path_sha256"] == by_file["drop_path_sha256"],
+          "its sidecar names a host to ask, and the path its proof is bound to (idea-start S29)", side)
+    ask = ic.proof_ask(new_act[0].name, by_file["file_sha256"], side["path_sha256"])
+    with mock.patch.dict(os.environ, HELM_ACTIONS_FILE=str(actions_log)):
+        check(ask is not None and ic.peer_proof(ask).get("road") == ic.EDITOR_ROAD,
+              "the name `sparks drop` gives a file is one the host it was typed on answers for", ask)
     check(act["text"] not in ic.proofs_path(actions_log).read_text(encoding="utf-8") and "tide" not in json.dumps(j_act),
           "neither the proof nor the receipt holds the idea's words")
     tampered = dict(by_file, road="editor")

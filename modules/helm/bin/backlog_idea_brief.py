@@ -5,6 +5,7 @@ fixed sentence, for a status, a card or a log."""
 import json
 import os
 import re
+import time
 from pathlib import Path
 
 import backlog as b
@@ -25,6 +26,11 @@ FIRST_LINES = 299     # a first step's own ceiling: the whole idea is large or u
 ACTS = {"buy": "spending money", "send": "sending a message", "schedule": "scheduling", "publish": "publishing",
         "deploy": "deploying", "delete": "deleting data",
         "other": "a merge, a revert, a rename, an access change or a third party's approval"}
+PEER_WAIT = 15     # seconds the host an idea was typed on may take to answer for its proof
+PEER_QUIET = 60    # and how long one that gave no answer is not asked again by this process
+_QUIET = {}        # host: (monotonic time it may be asked again, why it gave none)
+UNASKED = {"roadless": "this host has no road to the host it was typed on", "late": "the host it was typed on did not answer in time",
+           "unanswered": "the host it was typed on could not be asked"}
 # way: (the task, what done means)
 WAYS = {
     "build": ("Build", "the change the idea asks for is built and tested, and the project's check is green."),
@@ -130,18 +136,19 @@ def eligibility(i, common=None):
         return dict(out, why="capture evidence is missing")
     if stamp.get("road") in ("board", "editor"):
         import idea_capture
-        actions = Path(os.environ.get("HELM_ACTIONS_FILE") or Path(os.environ.get("HELM_STATE_DIR") or
-                       Path.home() / ".local/state/helm") / "actions.jsonl")
-        proof = idea_capture.find_proof(actions, drop_file=capture.get("drop_file"), file_sha256=capture.get("file_sha256"))
+        proof = idea_capture.find_proof(idea_capture.actions_path(), drop_file=capture.get("drop_file"), file_sha256=capture.get("file_sha256"))
         mine = proof if proof and proof.get("drop_path_sha256") == capture.get("drop_path_sha256") else {}
         if stamp["road"] == "board":
             return dict(out, why="board token proof alone is not owner evidence" if mine.get("token_verified") is True
                         and mine.get("source") == "board" else "board capture has no matching filed proof")
         if capture.get("clean") is not True:
             return dict(out, why=capture.get("why") or "capture evidence is missing")
-        # the attended act alone: a plain `editor` record, or none on this host (a proof stays where the act was typed), asks
+        lack = "editor capture has no attended proof on this host"
+        if proof is None and stamp.get("mode") == "typed":   # it stays where the act was typed: asked for there, by what the note names
+            mine, lack = typed_elsewhere(capture, lack)
+        # the attended act alone: a plain `editor` record, or none, asks
         if stamp.get("mode") != "typed" or mine.get("source") != "editor" or mine.get("road") != idea_capture.EDITOR_ROAD:
-            return dict(out, why="editor capture has no attended proof on this host")
+            return dict(out, why=lack)
         # judged on the words as typed: shaping may have dropped the sentence that names an owner step
         if mine.get("held") != [] or mine.get("state") != "queued":
             return dict(out, why="the typed words name an owner step or were not queued")
@@ -149,6 +156,28 @@ def eligibility(i, common=None):
     if stamp.get("road") != "memo" or capture.get("verified") is not True:
         return dict(out, why=capture.get("why") or "capture evidence is missing")
     return dict(out, eligible=True, why="capture eligible; admission checks still required")
+
+
+def typed_elsewhere(capture, lack):
+    """(the attended record the host CAPTURE names holds of this very drop, ""), or ({}, why it asks for Go): LACK where no
+    other host is named. The name is a hint of where to ask, matched against the fleet's own list, and never evidence: the
+    record is that host's to verify and must name it. Its key stays there and no word of the idea is sent. A host that no
+    road reaches or that gave no answer is left alone for PEER_QUIET seconds, so that many ideas of one cost a pass one wait."""
+    import asklib
+    import backlog_board
+    import idea_capture
+    host = capture.get("host")
+    ask = idea_capture.proof_ask(capture.get("drop_file"), capture.get("file_sha256"), capture.get("host_path_sha256"))
+    if not ask or not isinstance(host, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", host) \
+            or host in (asklib.this_host(), helmlib.host()):
+        return {}, lack
+    until, why = _QUIET.get(host, (0, None))
+    if time.monotonic() >= until:
+        out, why = backlog_board.call_peer(host, "idea_capture", "peer_proof", ask, time.time() + PEER_WAIT)
+        if why is None:
+            return idea_capture.peer_record(ask, host, backlog_board.last_word(out))
+        _QUIET[host] = (time.monotonic() + PEER_QUIET, why)
+    return {}, UNASKED[why]
 
 
 def target(home, fence, common):

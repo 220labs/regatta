@@ -3,7 +3,7 @@
 The import binding and independent Voice Memos library establish audio identity only.
 Writable cache assertions cannot bind that audio to a note or its original clause: those memos ask.
 An editor act goes out with its drop's binding: helm judges it by idea-entry S10's attended proof. Board token proof alone
-is never owner evidence.
+is never owner evidence. The host an editor act names (S29) is a hint of where helm asks for that proof, never evidence.
 """
 import datetime as dt
 import hashlib
@@ -109,7 +109,7 @@ def meant(text, templates, when):
     return {startword.parse(text, templates, at - dt.timedelta(minutes=k))["when"] for k in range(6)}
 
 
-def remember(sp, path, outs, text, stamp, when, red, input_sha):
+def remember(sp, path, outs, text, stamp, when, red, input_sha, drop_meta=None):
     """Bind one exact filed note to the bytes it was made from. Saved by Sparks with its ordinary processed record."""
     if len(outs) != 1:
         return None
@@ -119,7 +119,7 @@ def remember(sp, path, outs, text, stamp, when, red, input_sha):
                    start=startword.parse_stamp(stamp), config=config_id(sp.CFG),
                    clean=not (red and red["ids"]) and own_clause(text, sp.start_word_templates(), when),
                    timed=(startword.parse_stamp(stamp) or {}).get("when") in meant(text, sp.start_word_templates(), when),
-                   recording=None)
+                   recording=None, host=(drop_meta or {}).get("host"), host_path_sha256=(drop_meta or {}).get("path_sha256"))
         imported = read_imports(sp.STATE)
         proof = imported.get(path.name, {})
         if proof.get("sha256") == rec["file_sha256"]:
@@ -190,7 +190,8 @@ def inspect(sp, path, cfg, raw=None):
         if rec.get("timed") is not True:
             return dict(out, why="start time is not the one the words give")
         if stamp["road"] == "editor":
-            return dict(bound, clean=True, why="editor capture needs attended editor evidence")
+            return dict(bound, clean=True, why="editor capture needs attended editor evidence",
+                        host=rec.get("host"), host_path_sha256=rec.get("host_path_sha256"))   # None in an older note
         if stamp["road"] != "memo":
             return dict(out, why="capture road is not an own capture")
         if stamp["mode"] != "spoken":

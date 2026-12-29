@@ -161,8 +161,9 @@ def public_proposal(original, scrubbed, proposer):
             after["owner_steps"] = owner[:]
 
 
-def start_state(i, common):
-    """Advisory failures only; S5 judges the rule and reserves the week under its lock.
+def start_state(i, common, row=None):
+    """Advisory failures only; S5 judges the rule and reserves the week under its lock. ROW: the idea's stored row, where it
+    has one; a settled row says its own state in place of this one (`answers.show`), so its capture is not judged.
     A road in an inbox is never evidence of attendance. This pass grants no start."""
     start, p, plain = i.get("start"), i["proposal"], False
     why = "waiting for Go"
@@ -191,11 +192,15 @@ def start_state(i, common):
                        else "over auto-start cap: hold $%g, cap $%g" % (hold, cap))
             except (ValueError, TypeError):
                 why = "auto-start cap or hold unread; start held"
-    if plain and start["road"] in ("memo", "editor"):   # one keyed read each, so only where nothing above settled it
-        from backlog_idea_brief import eligibility
-        capture = eligibility(i, common)
-        if not capture["eligible"]:
-            why = capture["why"]
+    # a keyed read each, and for an idea typed on another Mac an ssh call to it: only for an open question nothing above settled
+    if plain and start["road"] in ("memo", "editor"):
+        if row and (row.get("state") not in ("waiting", "refused") or "grant" in row):
+            why = "waiting for Go"
+        else:
+            from backlog_idea_brief import eligibility
+            capture = eligibility(i, common)
+            if not capture["eligible"]:
+                why = capture["why"]
     i["start_state"] = {"state": "waiting", "when": start["when"] if start else None, "why": why, "amount": None, "asks": 1}
     i["word_why"] = why
 

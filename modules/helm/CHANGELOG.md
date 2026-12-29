@@ -126,6 +126,10 @@
   (`--start`, `--source`, `--config`, `--dry-run`, `--json`) and `queued`, `refused`, `yours` (keel's held-act floor) and
   `kept` receipts carrying no raw idea text or paths. `helm open` starts no board server under any marker that would
   record its ideas as unattended. `tests/test_board.sh`, `tests/idea_capture_cases.py`.
+- idea-start S29 (2026-12-29): an idea typed in VS Code on another Mac is judged on the backlog host by the attended
+  record of the Mac it was typed on. `eligibility()` asks that host over S24's ssh road for the one record of the
+  drop, by file name and digests alone; the key stays there, and no answer, or any other answer, leaves the idea asking for Go with a
+  reason that says which. `deliver` and this share `backlog_board.call_peer`. Nothing starts work.
 - idea-start S5 (2026-12-27): `bin/backlog_idea_brief.py` prepares one idea's private brief and starts nothing. It reads
   the note again by key, judges its home, checkout, fences and public-repo lists afresh, and quotes the note as data under
   pickup's caps, without its start word, its `## Your notes` part or a fenced name. No caller yet: S8 seeds it.

@@ -400,6 +400,15 @@ An idea a branch or pull request already names is At sea and owes nothing, whate
 A copy the board keeps (`backlog-pass.json`, its own build's) is brought to the rows again as it is written and as it is
 read (`backlog_course.refresh`), so a pass that ends late never shows a running idea as waiting for Go.
 
+An idea typed in VS Code is judged by its attended record, which stays with its key on the Mac it was typed on. The
+backlog host looks in its own store first. With no record there it asks the host the note names, once, for the one record of that
+drop: its file name and two digests go over ssh, never a word of the idea (`typed_elsewhere` in `backlog_idea_brief.py`,
+`peer_proof` in `idea_capture.py`, idea-start S29). That host verifies the record with its own key and answers what it says of
+itself. The name in the note proves nothing: only a host with an alias in `regatta/fleet-ssh` or `wharf-runs/ssh`, or a peer
+helm knows, is asked, and the record must name that host. No answer in 15 seconds, or any other answer, leaves the idea
+waiting for Go with the reason on its card. A host that no road reaches or that gave no answer is not asked again for a minute
+by the same process; one that answered is asked for each idea.
+
 A board answer is to reach the row through `backlog_board.py`'s `board_stop` (idea-start S20), on
 the backlog host, before the board acknowledges it. It takes one event: its id, the document it was given on
 (`repo@branch:path`), the D-number, the words, whether it was signed and when a host of ours received it. A number on

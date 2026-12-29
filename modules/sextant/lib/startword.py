@@ -18,6 +18,7 @@ configured template without `{when}` or a head before `{when}` is refused.
 Usage: startword.py [--template T]... [--now "YYYY-MM-DD HH:MM"] < words   (prints JSON)
 """
 import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -25,7 +26,7 @@ import re
 import secrets
 import shutil
 import sys
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 DEFAULT_TEMPLATE = "cast off {when}"
 CONFIG_KEY = "sextant/start-word"
@@ -529,6 +530,9 @@ def parse_stamp(raw: Any) -> Optional[Dict[str, str]]:
 
 # ---- `sparks drop` sidecar & capture helpers -------------------------------------------------
 
+TYPED_ON = {"host": re.compile(r"[a-z0-9][a-z0-9-]{0,62}"), "path_sha256": re.compile(r"[0-9a-f]{64}")}
+
+
 def drop_meta_path(path: Path) -> Path:
     """Dot-file sidecar written beside a `sparks drop` inbox file before the file is renamed in."""
     return path.with_name(f".{path.name}.drop.json")
@@ -547,7 +551,8 @@ def cleanup_drop_meta(path: Path) -> bool:
 
 
 def read_drop_meta(path: Path) -> Optional[Dict[str, Optional[str]]]:
-    """{'source': road, 'start': when or None} for a `sparks drop` file, or None when absent.
+    """{'source': road, 'start': when or None} for a `sparks drop` file, or None when absent. An editor's drop adds
+    `host` and `path_sha256` (typed_on) where both read; they are a hint, so any other shape is left out, never refused.
 
     An unreadable, symlinked or malformed sidecar fails closed to road `unattended` with no start.
     """
@@ -570,7 +575,20 @@ def read_drop_meta(path: Path) -> Optional[Dict[str, Optional[str]]]:
         if not isinstance(raw_start, str) or re.search(r"[\x00-\x1f\x7f]", raw_start) or not is_normalized_when(raw_start):
             return {"source": "unattended", "start": None}
         raw_start = raw_start.strip()
-    return {"source": road, "start": raw_start}
+    hint = {k: data.get(k) for k in TYPED_ON}
+    typed = road == "editor" and all(isinstance(hint[k], str) and shape.fullmatch(hint[k]) for k, shape in TYPED_ON.items())
+    return {"source": road, "start": raw_start, **(hint if typed else {})}
+
+
+def typed_on(road: str, host: Optional[str], dest: Path) -> Dict[str, str]:
+    """Where an editor's words were typed, for its drop's sidecar: HOST, and the digest of DEST as this login resolves it
+    (helm's proof holds the same). It says where to ask for the proof and proves nothing. No other road names a host."""
+    if road != "editor" or not host or not TYPED_ON["host"].fullmatch(host):
+        return {}
+    try:
+        return {"host": host, "path_sha256": hashlib.sha256(str(dest.resolve()).encode("utf-8", "surrogatepass")).hexdigest()}
+    except (OSError, RuntimeError):
+        return {}
 
 
 def capture_road(drop_meta: Optional[Dict[str, Optional[str]]], starts_opted_in: bool) -> str:
@@ -777,8 +795,9 @@ def run_drop(
     cfg: Dict[str, Any],
     audio_exts: Sequence[str],
     unattended: Optional[str],
+    host: Optional[Callable[[], str]] = None,
 ) -> int:
-    """Execute `sparks drop`: atomic dot-file + sidecar + rename into the ideas inbox."""
+    """Execute `sparks drop`: atomic dot-file + sidecar + rename into the ideas inbox. HOST answers this one's name; an editor's text alone asks."""
     opts, err = parse_drop_args(args)
     if err:
         print(f"sparks drop: {err}\n{DROP_USAGE}", file=sys.stderr)
@@ -819,7 +838,7 @@ def run_drop(
         return p_rc
     name = f"{datetime.datetime.now():%Y-%m-%d-%H%M%S}-drop-{secrets.token_hex(4)}{suffix}"
     dest = inbox / name
-    meta_obj = {"source": road, **({"start": norm_start} if norm_start else {})}
+    meta_obj = {"source": road, **({"start": norm_start} if norm_start else {}), **(typed_on(road, host(), dest) if host and road == "editor" and opts["is_text"] else {})}
     if opts["dry"]:
         if opts["json"]:
             print(json.dumps({"path": str(dest), "kind": "text" if opts["is_text"] else "audio",

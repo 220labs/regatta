@@ -1647,7 +1647,7 @@ def process(path, state):
         state[key] = {"file": path.name, "note": ", ".join(o.name for o in outs) or "(empty)",
                       "archived": False, "dest": dest.name, "same": same,
                       "capture": capturelib.remember(SimpleNamespace(**globals()), path, outs, raw_text, start_stamp, when, red,
-                                                     input_sha=input_sha)}
+                                                     input_sha=input_sha, drop_meta=drop_meta)}
         save_state(state)
         result = (f"✓ {dest.name if red is not None else path.name} → {len(outs)} note(s)"
                   + "".join(f"\n    {o.name}" for o in outs))
@@ -2758,7 +2758,7 @@ def _drop_unattended() -> Optional[str]:
 
 def drop(args: list) -> int:
     """`sparks drop --text | --audio [--source ROAD] [--start WHEN] [--dry-run] [--json]`."""
-    return startword.run_drop(args, CONFIG, CFG, AUDIO, _drop_unattended())
+    return startword.run_drop(args, CONFIG, CFG, AUDIO, _drop_unattended(), common.host_name)
 
 
 def main():

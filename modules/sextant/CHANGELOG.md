@@ -109,6 +109,9 @@
   worktree whose primary checkout has no navigate yet, and the hourly one keeps the config dir it was installed under. A
   hung `say`, or `afconvert` reading a recording, is an error (the one that archives a stopped meeting's audio still has no
   limit), and a profile that cannot be opened is named. `NAVIGATE_SUITE=0` skips its suite, macOS only.
+- idea-start S29 (2026-12-29): `sparks drop --source editor` writes this host's name and the digest of the path it dropped
+  the text at into the drop's sidecar, and the filed note's private binding keeps both for `sparks acts --key`. They tell helm
+  where to ask for the typed act's proof and prove nothing. No other road, a room's included, names a host.
 - cr-s4-redo S2: Ring 0 (`lib/portfoliolib.py`) takes in wharf's `lib/scope_wall.py`, the wall around a confidential scope's file writes.
 - Sparks files from a config that names no `host` on the Mac it runs on, whichever host holds the registry's role `intake`:
   such an inbox (an own meeting's notes) is that Mac's alone, and the role's gate skipped it on every other.

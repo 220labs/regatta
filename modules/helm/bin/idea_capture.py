@@ -35,6 +35,9 @@ the owner made it: such a process can read the key and the page's token, and wri
 press as the owner's yes. It does take an attended editor record, by the owner's split of 2026-12-27, with that limit
 standing: what such a forged record could start is bounded by S16's caps alone.
 
+The store and its key never leave this host. A backlog host that has no record of an editor's act asks the host that has
+(`peer_proof`, idea-start S29): the drop's file name and digests go there, and what the record says of itself comes back.
+
 A `dropping` record is saved before each drop, so a drain killed in the middle is never run again.
 
 No raw idea text, note title, slug or filesystem path ever enters a board receipt.
@@ -90,6 +93,10 @@ EDITOR_ROAD = "editor (attended)"   # a proof record's road where the editor's a
 AUDIO_ROAD = "board recording (signed)"   # a recording's proof: its text_sha256 is the upload's digest, as its file_sha256 is
 RECORDING_PREFIX = "helm-idea-"
 AUDIO_FILED = "filed in Sparks as a recording; whisper reads its words at the next pass — nothing started"
+PEER_PROOF_VERSION = 1
+PEER_ASKS = ("drop_file", "file_sha256", "drop_path_sha256")
+PEER_SAYS = ("host", "source", "road", "held", "state")
+DROP_FILE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}-drop-[0-9a-f]{8}\.txt")   # startword.run_drop's name for a text
 EDITOR_ACT_VERSION = 1
 EDITOR_ACT_FIELDS = frozenset(("version", "id", "text", "at", "focused", "remote"))
 EDITOR_ACT_BYTES = 65536   # 4,000 characters, each a JSON escape pair at worst, with room
@@ -506,6 +513,54 @@ def find_proof(
         if verify_proof(rec, actions_file):
             matches.append(dict(rec))
     return matches[0] if len(matches) == 1 else None
+
+
+def actions_path() -> Path:
+    """This login's action log, which the proofs lie beside."""
+    if os.environ.get("HELM_ACTIONS_FILE"):
+        return Path(os.environ["HELM_ACTIONS_FILE"])
+    return Path(os.environ.get("HELM_STATE_DIR") or Path.home() / ".local/state/helm") / "actions.jsonl"
+
+
+def proof_ask(drop_file: Any, file_sha256: Any, drop_path_sha256: Any) -> Optional[Dict[str, Any]]:
+    """What asks another host for one record, or None: `sparks drop`'s own file name, which holds no word of an idea, and
+    two digests."""
+    ask = {"version": PEER_PROOF_VERSION, "drop_file": drop_file, "file_sha256": file_sha256, "drop_path_sha256": drop_path_sha256}
+    return ask if _reads_ask(ask) else None
+
+
+def _reads_ask(ask: Any) -> bool:
+    return (isinstance(ask, dict) and set(ask) == {"version", *PEER_ASKS}
+            and type(ask["version"]) is int and ask["version"] == PEER_PROOF_VERSION
+            and all(isinstance(ask[k], str) for k in PEER_ASKS) and bool(DROP_FILE_RE.fullmatch(ask["drop_file"]))
+            and all(HEX64_RE.fullmatch(ask[k]) for k in PEER_ASKS[1:]))
+
+
+def peer_proof(ask: Any) -> Dict[str, Any]:
+    """This host's whole answer to `proof_ask`: ASK again, and `PEER_SAYS` of the one attended editor record this host's own
+    key verifies for that file, digest and path; None in each where there is none. It writes nothing."""
+    ok = _reads_ask(ask)
+    rec = find_proof(actions_path(), drop_file=ask["drop_file"], file_sha256=ask["file_sha256"]) if ok else None
+    if not rec or rec["road"] != EDITOR_ROAD or rec["drop_path_sha256"] != ask["drop_path_sha256"]:
+        rec = {}
+    return {"version": PEER_PROOF_VERSION, **{k: ask[k] if ok else None for k in PEER_ASKS}, **{k: rec.get(k) for k in PEER_SAYS}}
+
+
+def peer_record(ask: Dict[str, Any], host: str, got: Any) -> Tuple[Dict[str, Any], str]:
+    """`(record, "")` where GOT is HOST's whole answer to ASK with a record of its own, else `({}, why)`: a fixed sentence."""
+    if not isinstance(got, dict) or set(got) != {*ask, *PEER_SAYS} or type(got["version"]) is not int or got["version"] != ask["version"]:
+        return {}, "the host it was typed on gave an answer that is no proof"
+    if any(got[k] != ask[k] for k in ask):
+        return {}, "the host it was typed on answered about another note"
+    if all(got[k] is None for k in PEER_SAYS):
+        return {}, "the host it was typed on holds no attended proof of it"
+    held = got["held"]
+    if (not isinstance(got["host"], str) or got["source"] != "editor" or got["road"] != EDITOR_ROAD
+            or got["state"] not in ("queued", "yours", "kept") or not isinstance(held, list) or not all(isinstance(h, str) for h in held)):
+        return {}, "the host it was typed on gave an answer that is no proof"
+    if re.sub(r"[^a-z0-9-]", "-", got["host"].lower()).strip("-") != host:   # as the core spells the name in the drop's sidecar
+        return {}, "the proof of it names another host"
+    return {k: got[k] for k in PEER_SAYS}, ""
 
 
 def load_proof_lookup(actions_file: Path) -> Callable[[str], Optional[Dict[str, Any]]]:
