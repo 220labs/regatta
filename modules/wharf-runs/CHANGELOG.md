@@ -129,6 +129,12 @@
   existing copy intact. `check` says a missing copy is owed, and a stale or writable one (extended ACLs included)
   is drift: exit 1, never a hold on the builder. The privileged copy stages behind a root-only directory, follows no
   destination directory link and replaces planted file links without changing their targets (`tests/test_builder_north_star.py`).
+- redesign-main-moved (2026-12-29): an early redesign whose pull request came to conflict with a moved `main`, on which GitHub
+  runs no CI, is no longer dropped. It goes on to its review and its promotion, and the check it owes is the build's own, which
+  takes `main` in and is green before the build ends clean. A vendor's build whose check changed the promoted code that way
+  reviews it once more. A replacement whose local input failed is dropped as before: `check` names that failure on its
+  `main moved` line. The `early-redesign` row says why under `candidate.unchecked` (`tests/test_claude_road.py`,
+  `tests/test_vendor_redesign.py`, `tests/test_early_road.py`, `tests/test_check_ci.sh`).
 - remedy-wall S5 (2026-12-28): a remedy's private candidate is proved, checked, committed and judged with no live ref moved.
   `merge_run`'s proof, its check and its judge are now `merge_proof`, `merge_check` and `judge_merge`, asked of a tree they are
   given; the worktree's road keeps its answers. `remedy.check_copy` runs the installed `check` in a walled copy of the candidate,

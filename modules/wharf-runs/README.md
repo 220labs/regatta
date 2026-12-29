@@ -1409,7 +1409,8 @@ A vendor build's early redesign (early-redesign S2, `run-vendor`'s `early_road`)
 fix, under `ab` and `arm` (`triage` asks and only logs), never in a landing round or over an unsettled S1:
 `build-review approach` gives the answer, and asks no judge in a round whose own rules arm a stop for the owner. `patch` is the ordinary fix; with no early signal and three findings or more, that fix turn is offered a proposal where a judge could rule on one, and
 it goes to the judge. `split` takes exit 6's road. `rebuild` starts a fresh turn in a copy, hands what it left to `build-review
-rebuild --made`, waits for the copy's own check (`--finish`), reviews the copy's whole diff under the build's name and login
+rebuild --made`, waits for the copy's own check (`--finish`; where main moved into a conflict with the copy GitHub runs no CI,
+and the check is the build's own after the promotion: `candidate.unchecked`), reviews the copy's whole diff under the build's name and login
 (`vendorreview.review(…, owner=)`) and promotes it as one commit where that review is better. That review is then the round's,
 and the next fix turn is told whose code it reads. Anything short of that leaves the branch as it was and fixes the
 reviewed code. An S1 confirmed with evidence goes to the judge like any other finding (S35, both roads), unless the round trips a rule of its own, a stop D11 gives the owner, or follows another session's round: a redesign's note names a

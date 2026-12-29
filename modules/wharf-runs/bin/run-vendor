@@ -6145,8 +6145,12 @@ def run(a):
                         break
                     found, replaced = review["found"], ""
                     if early == "promoted":   # the round starts over on the replacement: its commit's own check, then its findings
-                        replaced = EARLY_REPLACED % ((v.git(wt, "rev-parse", "HEAD"),) * 2)
-                        reviewed_green = green = check()
+                        promoted = v.git(wt, "rev-parse", "HEAD")
+                        replaced = EARLY_REPLACED % (promoted, promoted)
+                        green = check()
+                        # main in conflict with it is taken in by that check: the tree its review never read owes a round,
+                        # bar the loop's last, where build-review's clean end takes the move
+                        reviewed_green = green and (v.git(wt, "rev-parse", "HEAD") == promoted or n >= int(br_call("cap", str(wt))))
                         if green:
                             homed()
                             if started_free:   # the fresh turn may have put the step's stamp back as the base has it

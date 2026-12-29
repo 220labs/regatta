@@ -2471,7 +2471,9 @@ class CI:
         if self.merge_main == "never":
             # "main moved;" first: run-vendor reads that prefix as a moved main to prepare again, never a red tree;
             # before owns(), whose refusals matter only to a retake that writes (a curated PR under --builder)
-            return self.failed("main moved; %s; use /finish to rebase before CI" % why)
+            # a local input already red is named: a caller that takes a moved main for no verdict must not miss it
+            red = "a local input failed (%s); " % "; ".join(self.local_red) if self.local_red else ""
+            return self.failed("main moved; %s%s; use /finish to rebase before CI" % (red, why))
         not_ours = self.owns(pr, remote)
         if not_ours:
             raise Dirty("%s (%s)" % (why, not_ours))

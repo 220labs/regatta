@@ -3462,6 +3462,10 @@ First step description.
             ci = m.CI(str(self.wt), str(self.out), 1, 'never')
             pr = dict(number=17, body='curated by `/finish`', labels=[dict(name='hold')], headRefOid='0' * 40)
             rc = ci.retake(pr, pr['headRefOid'], ['check'], 'PR #17 reads DIRTY')
+            ci.local_red, said = ['python3 lint.py .'], []   # a local input already red is named, the prefix kept
+            with patch.object(ci, 'failed', lambda why: said.append(why) or 1):
+                self.assertEqual(ci.retake(pr, pr['headRefOid'], ['check'], 'PR #17 reads DIRTY'), 1)
+            self.assertTrue(said[0].startswith('main moved; a local input failed (python3 lint.py .); PR #17'), said)
         self.assertEqual(rc, 1)
         last = (self.out / 'summary').read_text().splitlines()[-1]
         self.assertTrue(last.startswith('FAILED main moved; PR #17 reads DIRTY'), last)

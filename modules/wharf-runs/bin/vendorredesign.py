@@ -1072,7 +1072,8 @@ def _measured(got: dict, wt: "str | Path", base: str, head: str, at: Path, answe
 
 
 def _checked(got: dict, wt: "str | Path", head: str, branch: str, at: Path, check: Callable) -> str:
-    """Why the candidate, alone in the clean copy AT, does not stand; "" when its check passed and the branch never moved."""
+    """Why the candidate, alone in the clean copy AT, does not stand; "" when its check passed, or is owed (candidate_check),
+    and the branch never moved."""
     passed, why = check(at, got["tip"])
     return _off(wt, head, branch) if passed else "its check did not pass: %s" % why
 
@@ -1161,8 +1162,11 @@ def close_check(wt: "str | Path", branch: str, tip: str, what: str) -> bool:
     return not why
 
 
-# a summary's last line where `check` exits 1 and says nothing of the code, as run-vendor reads them
-MAIN_MOVED = ("FAILED main moved;", "FAILED merge of origin/main", "FAILED CI head moved")
+# a summary's last line where `check` exits 1 and says nothing of the code, as run-vendor reads them: a conflict with main
+# owes the check to the build, which takes main in and runs it whole after a promotion; the others drop the replacement
+MAIN_MOVED = "FAILED main moved;"
+LOCAL_RED = MAIN_MOVED + " a local input failed ("   # check_ci's retake: that one is a red, main moved or not
+NO_VERDICT = ("FAILED merge of origin/main", "FAILED CI head moved")
 
 
 def candidate_check(wt: "str | Path", branch: str) -> "Callable[[Path, str], tuple[bool, str]]":
@@ -1171,8 +1175,11 @@ def candidate_check(wt: "str | Path", branch: str) -> "Callable[[Path, str], tup
     branch stays on origin, its pull request under the `hold` that `check` puts on it: the repo's pre-push guard, which the
     copy takes over from WT, lets no agent delete one. (False, why) for a red one. One with no answer in CHECK_WAIT raises
     Held, and may be asked again with the `tip` rebuild() leaves on what it raises: the same TIP is the same branch, and joins
-    its run. One `check` REFUSED can never answer, nor can one of a replacement whose main moved under it, which is no red
-    either: plain Refused, which drops the replacement."""
+    its run. One `check` REFUSED can never answer, nor can one whose own head moved: plain Refused, which drops the replacement.
+    (True, why) where main moved into a conflict with it, so that GitHub runs no CI on it: no red, and nothing the ruling
+    weighed. The reviewed pilot stands on the same old base, so its fix would usually meet the same conflict; where the
+    replacement alone conflicts, the build pays for the merge. Either goes on to the build's own check, which takes main in,
+    and no build ends clean before that one is green. A local input that failed before main moved is a red as ever."""
     def check(folder: Path, tip: str) -> "tuple[bool, str]":
         name = _check_branch(branch, tip)
         try:
@@ -1195,8 +1202,11 @@ def candidate_check(wt: "str | Path", branch: str) -> "Callable[[Path, str], tup
                 last = "it left no summary (exit %d)" % rc
         if rc == 2:   # no check line, a line run by hand: the same at every call
             raise v.Refused("the replacement cannot be checked: %s" % last[:200])
-        if rc == 1 and last.startswith(MAIN_MOVED):   # no CI ran on the code, and none will on this tip
-            raise v.Refused("main moved under the replacement: %s" % last[:200])
+        # no verdict on this tip is waited for: the build's own check judges it with main in
+        if rc == 1 and last.startswith(MAIN_MOVED) and not last.startswith(LOCAL_RED):
+            return True, "main moved under the replacement: %s" % last[:200]
+        if rc == 1 and last.startswith(NO_VERDICT):
+            raise v.Refused("the replacement's check never read it: %s" % last[:200])
         if rc not in (0, 1, 3):   # pending, refused, or stopped: no word on the code
             raise v.Held("held: the replacement's check gave no answer: %s" % last[:200])
         return rc != 1, "" if rc != 1 else last[:200]

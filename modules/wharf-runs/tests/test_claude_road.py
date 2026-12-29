@@ -244,6 +244,17 @@ class ClaudeRoadTests(unittest.TestCase):
         self.assertEqual(self.recorded("--found", "0", "--fixed", "0", "--left", "0")["reviewed"], done["tip"])
         self.call("end", "--outcome", "clean")
 
+    def test_a_replacement_main_moved_under_is_reviewed_and_its_check_is_the_builds(self):
+        self.put(self.top, ci="1 FAILED main moved; PR #9 reads DIRTY")
+        got = self.standing()
+        self.assertIn("FAILED main moved; PR #9 reads DIRTY", got["unchecked"])
+        self.assertEqual(self.call("rebuild", "--finish"), got, "said again, not checked again")
+        self.assertEqual(len(self.checks()), 1)
+        done = self.call("rebuild", "--finish", "--found", "0")
+        self.assertEqual((done["action"], v.git(self.wt, "rev-parse", "HEAD")), ("promoted", done["tip"]))
+        self.assertIn("(d) and (e)", done["next"], "the build's own check, main taken in, comes before its round")
+        self.assertEqual([(x["outcome"], x["candidate"]["unchecked"]) for x in self.rows()], [("replaced", got["unchecked"])])
+
     def test_fewer_findings_are_promoted_and_fixed_in_the_ordinary_loop_at_its_cap_of_1(self):
         self.standing()
         self.assertEqual(self.call("rebuild", "--finish", *self.verdicts("S2", "S3", "S2"))["action"], "promoted")

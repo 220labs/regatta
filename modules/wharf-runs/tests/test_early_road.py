@@ -13,6 +13,7 @@ import time
 from unittest.mock import patch
 
 import buildend
+import planmerge
 import vendorlib as v
 import vendorreview
 from test_split_handover import B
@@ -95,6 +96,9 @@ if copy:
     if len(ends) > 1:
         open(top + "/ci", "w").write("\\n".join(ends[1:]))
     code, said = ends[0].split(" ", 1)
+elif subprocess.run(["git", "-C", at, "merge-tree", "--write-tree", git("ls-remote", "origin", "refs/heads/main").split()[0], "HEAD"],
+                    capture_output=True).returncode == 1:   # as GitHub reads a conflict with main: it runs no CI there
+    code, said = 1, "FAILED main moved; PR #9 reads DIRTY"
 if "--out" in sys.argv:
     out = sys.argv[sys.argv.index("--out") + 1]
     os.makedirs(out, exist_ok=True)
@@ -434,6 +438,28 @@ class EarlyRoadCases(SplitResumeCases):
         self.assertIn("promoted", s["early"][-1], s["end_reason"] + self.said)
         self.assertEqual((s["outcome"], self.did("review")), ("clean", ["review"] * 3), s["end_reason"] + self.said)
         self.assertIn("a narrow round over the fix", s["end_reason"])
+
+    def test_early_a_replacement_main_moved_under_is_reviewed_again_with_main_in(self):
+        def moved(at):
+            self.smaller(at)
+            (self.repo / "shop.py").write_text("main = 1\n")
+            git(self.repo, "add", "shop.py")
+            git(self.repo, "commit", "-qm", "main moved")
+            git(self.repo, "push", "-q", "origin", "main")
+
+        def settle(wt, common):   # the merge run's work
+            (wt / "shop.py").write_text("main = 1\n" + "c = 3\n" * 20)
+            git(wt, "add", "shop.py")
+            return True
+        for rounds, reviews in (("3", 3), ("1", 2)):   # the loop's last round takes the move, as its clean end does
+            with self.subTest(rounds=rounds), patch.object(planmerge, "settle", side_effect=settle):
+                s = self.early(counts=(8, 0, 0), rebuilt=moved, ci="1 FAILED main moved; PR #9 reads DIRTY",
+                               limits={"build-review-rounds": rounds})
+                self.assertIn("promoted", s["early"][-1], s["end_reason"] + self.said)
+                self.assertEqual((s["outcome"], self.did("review"), self.fixes), ("clean", ["review"] * reviews, []), s["end_reason"] + self.said)
+                self.assertIn("main = 1", (self.wt / "shop.py").read_text())
+                self.assertIn("FAILED main moved", self.rows()[0]["candidate"]["unchecked"])
+            self.anew()
 
     def test_early_a_promotion_origin_never_answered_holds_the_build(self):
         (self.root / "cut").write_text("")

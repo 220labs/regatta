@@ -762,7 +762,8 @@ this acts in shadow. run-vendor takes the same road for a vendor's build (early-
 a fresh vendor turn, the stamps, the tip on origin, then the end. A split refused before that takes `redesign`, which for a
 vendor writes no item until origin holds the hit's `road=ask`. A Claude build (S22) takes `design-pass` after its split, and
 `rebuild` where `approach` ruled a replacement: each prints one JSON line whose `next` the session follows, the fresh agent
-its own to start. run-vendor asks both for a vendor's build (S2), and hands its own turn's replacement to `rebuild --made`. A replacement is measured and checked, then reviewed in its copy, and only then promoted; a dropped one
+its own to start. run-vendor asks both for a vendor's build (S2), and hands its own turn's replacement to `rebuild --made`. A replacement is measured and checked, then reviewed in its copy, and only then promoted (where main
+moved into a conflict with it GitHub runs no CI, and the check it owes is the build's own, after the promotion); a dropped one
 leaves the branch as it was, and the loop fixes as ever. A landing that
 meets a build's unwritten split takes the owner's Redesign? road (exit 5); it never takes over that split. A finish
 split or land-split end requires a recorded round in this session's own finish loop.
@@ -12531,9 +12532,10 @@ def promotion_stands(wt: str, path: Path) -> "bool | None":
 
 
 def candidate_sizes(own: dict) -> "dict | None":
-    """What the log line says of the replacement of OWN, rebuild.json: its sizes, its count and what its check took."""
+    """What the log line says of the replacement of OWN, rebuild.json: its sizes, its count, what its check took and, where
+    main moved into a conflict with it, why that check gave no verdict (`unchecked`)."""
     new = {k: x for k, x in (own.get("candidate") or {}).items() if k != "paths"}
-    return dict(new, **{k: own[k] for k in ("check_s",) if k in own}) or None
+    return dict(new, **{k: own[k] for k in ("check_s", "unchecked") if own.get(k) not in (None, "")}) or None
 
 
 def split_landed(wt, st):
@@ -12955,13 +12957,16 @@ def rebuild_next(wt: str) -> "dict[str, str]":
 
 
 def timed_check(check: "Callable[[Path, str], tuple[bool, str]]", at: Path, own: dict) -> "Callable[[Path, str], tuple[bool, str]]":
-    """CHECK, its seconds added to OWN's `check_s`, a held one's wait too: it is part of what the replacement cost."""
+    """CHECK, its seconds added to OWN's `check_s`, a held one's wait too: it is part of what the replacement cost. Why one
+    that did not fail gave no verdict (candidate_check's) is OWN's `unchecked`."""
     def timed(folder: Path, tip: str) -> "tuple[bool, str]":
         own.pop("closed", None)
         save(at, own)   # what was measured outlives a run cut off in the check
         start = time.time()
         try:
-            return check(folder, tip)
+            passed, why = check(folder, tip)
+            own["unchecked"] = why if passed else ""
+            return passed, why
         finally:
             own["check_s"] = own.get("check_s", 0) + round(time.time() - start)
     return timed
@@ -12982,7 +12987,7 @@ def promoted_review(wt: str, repo: str, branch: str, project: str, read: str, ti
 
 def replacement_checked(wt: str, branch: str, st: dict, at: Path, own: dict) -> dict:
     """What the agent left for the ruling ST, measured and checked, with OWN, the state at AT, saved: {why, held}. No `why`: it
-    is ready for its review. HELD: the check gave no answer yet; once REBUILD_CHECK_S brought none, it is a plain `why`."""
+    is ready for its review, which is told `more`. HELD: the check gave no answer yet; once REBUILD_CHECK_S brought none, it is a plain `why`."""
     import vendorlib as v  # noqa: PLC0415
     import vendorredesign as vr  # noqa: PLC0415
     late, over = time.time() - own.setdefault("asked", int(time.time())) > REBUILD_CHECK_S, (
@@ -12993,7 +12998,7 @@ def replacement_checked(wt: str, branch: str, st: dict, at: Path, own: dict) -> 
     try:
         got = vr.answered(wt, st["base"], st["reviewed"], branch, st["ruled"], own, timed_check(vr.candidate_check(wt, branch), at, own))
         own["candidate"], own["checked"] = got["candidate"], int(time.time())
-        return {"why": got["why"], "held": False}
+        return {"why": got["why"], "held": False, "more": {"unchecked": own["unchecked"]} if own.get("unchecked") else {}}
     except v.Held as ex:
         return {"why": "%s: %s" % (over, ex), "held": False} if late else {"held": True, "why": (
             "%s; wait ten minutes, then run the same line again: it answers `patch` itself once %d hours brought no verdict" % (
@@ -13118,7 +13123,7 @@ def rebuild(wt: str, branch: str, session: str, finish: bool, verdicts: "str | N
                 settle_approach(ruled, st, "replaced" if action == "promoted" else "discarded", why, candidate_sizes(own))
             if own.get("box"):
                 vr.drop(wt, own["box"])
-        close_candidate(wt, at, own, {"review": "it passed, and its review goes on in the build's run", "patch": "it was dropped",
+        close_candidate(wt, at, own, {"review": "%s, and its review goes on in the build's run" % ("main moved, so its check is owed" if own.get("unchecked") else "it passed"), "patch": "it was dropped",
                                       "promoted": "the build's branch has it as one commit"}.get(action, ""))
         print(json.dumps(own["said"], sort_keys=True))
         return 0
@@ -13148,7 +13153,7 @@ def rebuild(wt: str, branch: str, session: str, finish: bool, verdicts: "str | N
         got = replacement_checked(wt, branch, st, at, own)
         if got["held"]:
             return no(4, got["why"])
-        return say("patch", got["why"]) if got["why"] else say("review", folder=own["folder"], tip=own["tip"], base=own["base"])
+        return say("patch", got["why"]) if got["why"] else say("review", folder=own["folder"], tip=own["tip"], base=own["base"], **got["more"])
     if said["action"] != "review":
         return no(2, "the replacement is not measured and checked yet: rebuild %s --finish alone comes first" % wt)
     project, why = os.path.basename(own["folder"]), review_unsaid(wt, branch, own, verdicts, found, items)

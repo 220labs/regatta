@@ -667,7 +667,8 @@ sys.exit(int(os.environ["ENDS"]))
         copy = lambda: r._copy(self.wt, tip, v.git(self.main, "rev-parse", "main"), MINE)   # noqa: E731
         for ends, says, want in ((0, "DONE 2/2", (True, "")), (3, "DONE 2/2, 1 UNRUN", (True, "")), (1, "DONE 1/2", (False, "DONE 1/2")),
                                  (75, "PENDING CI \u2014 slow", v.Held), (143, "", v.Held), (2, "REFUSED no check line", v.Refused),
-                                 (1, "FAILED main moved; PR #9 reads DIRTY", v.Refused), (1, "FAILED CI head moved to abc", v.Refused)):
+                                 (1, "FAILED main moved; PR #9 reads DIRTY", (True, "main moved under the replacement: FAILED main moved; PR #9 reads DIRTY")), (1, "FAILED CI head moved to abc", v.Refused),
+                                 (1, "FAILED main moved; a local input failed (x); PR #9", (False, "FAILED main moved; a local input failed (x); PR #9"))):
             env = {"VENDOR_CHECK": str(stub), "TOLD": str(told), "SAYS": says, "ENDS": str(ends), "BUILD_RESULT": "x"}
             with patch.dict(os.environ, env), copy() as at:
                 os.environ.pop("GIT_PUSH_OK", None)
