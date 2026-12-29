@@ -1320,6 +1320,12 @@
 - A failed canary probe whose verdict was dropped, because the queue home it was for did not answer, is no longer written
   to another home the same pass asks later: that doubled the cool-down of a host the outage may have failed. The other
   home's breaker is probed anew; the first home's others on that arm wait for the next sweep.
+- vm-pipeline S2 (2026-12-28): `yard-node state plan --node` reads a node as root, writes nothing, and says what a rebuild
+  would keep and lose there. Each role's state is data now (`node/state/agent.json`, `ci.json`): everything under a root is
+  kept unless a row leaves it out and names what makes it again. `node/node-state.py` refuses a manifest that could lose
+  state (a row with no maker, one over a whole root or a login's home, a sealed path under no root, a tie) and finds every
+  clone, running git as its owner, never as root (`tests/node_state.py`). On a node that may hold a confidential
+  scope's folders the plan names none, only counts and sizes.
 - nightly-red-1220 (2026-12-24): a run's watcher no longer dies at the lifetime cap because some process on the machine has
   an argument that is not UTF-8: `dispatch-rc` replaces such bytes in what `ps` prints, in the log of a run that never
   started too. The run it watched went on with nothing to end it. Inferred: the
