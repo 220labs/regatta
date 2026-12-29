@@ -73,6 +73,11 @@
   Claude's, and a split-road hit is read as before. A round ref, an origin or a copy that does not read is never "no
   question": `hit --vendor` and `stands --vendor` exit 2, run-vendor's pre-flight waits, and dispatch draws and keeps no arm.
   An answer that resumes its branch through `ask answer` still starts a Claude run, as before.
+- north-star-builders (2026-12-28): `builder-host make` copies `sextant/north-star.json` to each vendor builder as
+  root:builder-group, mode 0440. A later make refreshes changed bytes; a missing source is owed once and leaves an
+  existing copy intact. `check` says a missing copy is owed, and a stale or writable one (extended ACLs included)
+  is drift: exit 1, never a hold on the builder. The privileged copy stages behind a root-only directory, follows no
+  destination directory link and replaces planted file links without changing their targets (`tests/test_builder_north_star.py`).
 - remedy-wall S5 (2026-12-28): a remedy's private candidate is proved, checked, committed and judged with no live ref moved.
   `merge_run`'s proof, its check and its judge are now `merge_proof`, `merge_check` and `judge_merge`, asked of a tree they are
   given; the worktree's road keeps its answers. `remedy.check_copy` runs the installed `check` in a walled copy of the candidate,

@@ -679,7 +679,7 @@ run_vendor() { echo CLI_STARTED; exit 99; }
         self.data["sites"]["vendor.review"]["shapes"]["codex"] = {"model": "fixture-review", "effort": "low"}
         raw = json.dumps(self.data).encode()
         config = self.root / "builder-config"
-        host = SimpleNamespace(home=self.root / "builder", cfg=config, cap=1,
+        host = SimpleNamespace(home=self.root / "builder", cfg=config, ocfg=self.root / "owner-config", cap=1,
                                value=lambda key, how: raw if key == "wharf-runs/models.json" else None)
         writes = []
 
