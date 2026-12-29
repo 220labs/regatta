@@ -1,5 +1,6 @@
 """Third blind reader (Antigravity Neon xhigh): shared constants, receipt helpers, and the bounded turn beside a Claude
-build's first round (`build-review third-reader`, docs/third-reader-redo-2026-12-26.md S3)."""
+build's first round, or beside the review of its replacement (`build-review third-reader`,
+docs/third-reader-redo-2026-12-26.md S3, docs/early-redesign-2026-12-16.md S24)."""
 from __future__ import annotations
 
 import json
@@ -320,18 +321,33 @@ def _vendor_loop(br: Any, rec: Dict[str, Any], branch: str, session: str) -> boo
             or rec.get("agent") in br.VENDORS and (rec.get("branch"), rec.get("session", "")) == (branch, session))
 
 
-def _may_start(br: Any, wt: str, base: str, phase: str, start: float) -> None:
+def _replacement(br: Any, wt: str, record: Path, branch: str, session: str, commit: str) -> bool:
+    """Whether WT, at COMMIT, is the copy whose review `rebuild --finish` asked this SESSION for, by the state it keeps beside
+    the build's RECORD. Its whole diff is new code, so it is a first look, whatever round it answers."""
+    ruled, kept = (br.load(record.with_name(name)) or {} for name in ("approach.json", "rebuild.json"))
+    return ((ruled.get("action"), ruled.get("branch"), ruled.get("session")) == ("rebuild", branch, session)
+            and (kept.get("said") or {}).get("action") == "review" and kept.get("tip") == commit
+            and kept.get("reservation") == (ruled.get("reservation") or {}).get("tip")
+            and bool(kept.get("folder")) and os.path.realpath(kept["folder"]) == os.path.realpath(wt))
+
+
+def _may_start(br: Any, wt: str, base: str, phase: str, start: float, owner: str = "", commit: str = "") -> None:
     """NotRun unless a third reader starts here now: a Claude build's first whole round that plans both Claude readers, in
     a repo no confidential scope holds, with the trial open over the fleet and room on this host. The questions that cost
-    nothing come first."""
+    nothing come first. With OWNER, the build's worktree, WT is the copy of its replacement at COMMIT: that review stands
+    in the first round's place, and all else is asked of the build, since the copy has no record, project or scope."""
+    at = owner or wt
     session = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
-    if phase != "build" or br.landing_session(wt, session):
+    if phase != "build" or br.landing_session(at, session):
         raise NotRun("skipped", "a build's round alone takes a third reader, never a landing's or an attended one")
-    path, branch, repo = br.where(wt)
+    path, branch, repo = br.where(at)
     rec = br.load(path) or {}
     if _vendor_loop(br, rec, branch, session):
         raise NotRun("skipped", "a vendor's build keeps its own readers")
-    if (rec.get("branch"), rec.get("session", "")) == (branch, session) and rec.get("rounds"):
+    if owner:
+        if not _replacement(br, wt, Path(path), branch, session, commit):
+            raise NotRun("skipped", "%s is no replacement of this session's build that waits for its review" % wt)
+    elif (rec.get("branch"), rec.get("session", "")) == (branch, session) and rec.get("rounds"):
         raise NotRun("skipped", "round 1 alone takes a third reader, and this session's loop has one recorded")
     common = br.core()
     cap, why = limit_read(common)
@@ -340,8 +356,8 @@ def _may_start(br: Any, wt: str, base: str, phase: str, start: float) -> None:
     gate = common.tool("review-gate")
     if not gate:
         raise NotRun("skipped", "wharf's review-gate is not installed here")
-    rc, out, err, cut = _run([sys.executable, str(gate), "plan", "--repo", wt, "--base", base, "--phase", "build", "--json"],
-                             start + PLAN_S)
+    rc, out, err, cut = _run([sys.executable, str(gate), "plan", "--repo", wt, *(["--as", owner] if owner else []), "--base", base,
+                              "--phase", "build", "--json"], start + PLAN_S)
     plan = _said(out)
     if rc or cut or not plan:
         raise NotRun("skipped", "review-gate plan did not answer: %s" % ("out of time" if cut else _last(err, out)))
@@ -378,7 +394,7 @@ def _arm(out: str) -> Dict[str, Any]:
     return arm if isinstance(arm, dict) else {}
 
 
-def _ready(br: Any, wt: str, base: str, given: str, commit: str, deadline: float) -> List[str]:
+def _ready(br: Any, wt: str, base: str, given: str, commit: str, deadline: float, owner: str = "") -> List[str]:
     """Council's read of COMMIT as its command, its timeout's value to come, once council's own check says ready. A reader
     council refuses there was never started, whatever word council has for it; a check that hangs or breaks is a failed
     attempt, so that five in a row end the trial."""
@@ -386,7 +402,7 @@ def _ready(br: Any, wt: str, base: str, given: str, commit: str, deadline: float
     if not council:
         raise NotRun("skipped", "wharf's council is not installed here")
     argv = [sys.executable, council, "read", "--home", wt, "--commit", commit, "--base", base, "--role", PROMPT_ROLE,
-            "--arms", THIRD_CLI, "--json", *_intent(br, wt, given), "--timeout"]
+            "--arms", THIRD_CLI, "--json", *_intent(br, owner or wt, given), "--timeout"]
     rc, out, err, cut = _run([*argv, str(DEFAULT_TIMEOUT), "--check"], min(time.monotonic() + CHECK_S, deadline - GRACE_S - 5))
     arm = _arm(out)
     if cut:
@@ -434,9 +450,10 @@ def _turn(br: Any, argv: List[str], asked: Any, deadline: float, got: Dict[str, 
         raise NotRun("off-format", "the merge reads no findings list in its report")
 
 
-def run(br: Any, wt: str, out: str, base: str = "", intent: str = "", timeout: Any = None, phase: str = "build") -> int:
+def run(br: Any, wt: str, out: str, base: str = "", intent: str = "", timeout: Any = None, phase: str = "build",
+        owner: str = "") -> int:
     """`build-review third-reader`: one third read of WT's HEAD where the trial takes this round, its receipt at OUT, exit 0
-    whatever happened. The receipt's states: third_reader.NOT_STARTED for a reader that never started."""
+    whatever happened. OWNER (--as): the build's worktree, where WT is the copy of its replacement. The receipt's states: third_reader.NOT_STARTED for a reader that never started."""
     start = time.monotonic()
     for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         if signal.getsignal(s) is not signal.SIG_IGN:   # nohup's stays
@@ -448,13 +465,14 @@ def run(br: Any, wt: str, out: str, base: str = "", intent: str = "", timeout: A
     try:
         Path(out).unlink(missing_ok=True)   # an earlier round's: never read as this one's
         wt = br.git(wt, "rev-parse", "--show-toplevel") or wt
+        owner = owner and (br.git(owner, "rev-parse", "--show-toplevel") or owner)
         got["base"] = base = base or br.base_ref(wt, br.where(wt)[2])
         got["commit"] = br.git(wt, "rev-parse", "--verify", "HEAD^{commit}") or ""
         if not got["commit"] or not br.git(wt, "rev-parse", "--verify", "-q", base + "^{commit}"):
             raise NotRun("skipped", "HEAD or the base %s names no commit" % base)
-        _may_start(br, wt, base, phase, start)
+        _may_start(br, wt, base, phase, start, owner, got["commit"])
         fault = "failed"
-        argv = _ready(br, wt, base, intent, got["commit"], start + WALL_S)
+        argv = _ready(br, wt, base, intent, got["commit"], start + WALL_S, owner)
         stopped = "failed"
         _turn(br, argv, timeout, start + WALL_S, got)
         got.update(ran=True, state="ok")

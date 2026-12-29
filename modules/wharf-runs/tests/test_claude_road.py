@@ -328,6 +328,75 @@ class ClaudeRoadTests(unittest.TestCase):
         self.assertEqual(len(self.br.count_rounds(str(self.wt), d, MINE, self.br.ref_tip(str(self.wt), "refs/build-review/" + MINE), None)[0]), 1)
         self.assertEqual([(x["outcome"], x["count_round"]) for x in self.rows()], [("replaced", 2)])
 
+    THIRD = {"ran": True, "state": "ok", "cli": "antigravity", "model": "neon", "effort": "xhigh"}
+
+    def third(self, name, ran=True):
+        """What a merge line says where a third reader ran beside that review, or was started and did not."""
+        tr = self.THIRD if ran else dict(self.THIRD, ran=False, state="timeout")
+        return {"merge_id": name, "third_reader": tr, "readers": [{"role": "third-reader", "cli": "antigravity"}], "items": [
+            {"id": name + "-1", "severity": "S2", "sent": True, "sources": ["third-reader"], "file": "shop.py", "line": 1, "claim": "claim 1"}]}
+
+    def told(self):
+        """The trial's words so far, from a stand-in for dispatch-queue."""
+        path = self.top / "trial"
+        return [x.split() for x in path.read_text().splitlines()] if path.exists() else []
+
+    def trialled(self):
+        self.put(self.top, **{"queue": "import sys\nopen(%r, 'a').write(' '.join(sys.argv[2:5]) + '\\n')\n" % str(self.top / "trial")})
+        env = patch.dict(os.environ, BUILD_REVIEW_QUEUE=str(self.top / "queue"))
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_the_third_readers_look_at_a_replacement_is_the_rounds_and_counted(self):
+        """S24: at a second round too, where only a promoted replacement's review may have had one."""
+        self.trialled()
+        self.put(self.top, **{"first.txt": report(*("S2",) * 7)})
+        with patch.object(self.br, "rounds_cap", return_value=2):
+            self.put(self.wt, **{"shop.py": "a = 1\n" + "b = 3\n" * 8})
+            self.commit(self.wt)
+            self.recorded("--verdicts", str(self.top / "first.txt"), "--fixed", "7", "--left", "0")
+            self.head = v.git(self.wt, "rev-parse", "HEAD")
+            time.sleep(1.1)   # a review counts for the round after it by its whole second
+            self.reviewed(self.wt, self.head, "shop")
+            got = self.standing(**self.third("m-new"))
+            self.assertIn("build-review third-reader <folder> --as %s --base <base> --out <third file>" % self.wt, got["next"].replace("`", ""))
+            self.assertEqual(self.told(), [], "nothing counts before the replacement is settled")
+            self.assertEqual(self.call("rebuild", "--finish", *self.verdicts("S2"))["action"], "promoted")
+            self.assertEqual(self.told(), [["record", "--key", "m-new"]], "the pilot's review had none")
+            self.put(self.wt, **{"shop.py": "a = 1\n" + "c = 3\n" * 4 + "c = 4\n"})
+            self.commit(self.wt)
+            self.call("round", *self.verdicts("S2"), "--fixed", "1", "--left", "0", "--check", "green", "--reviewers", "reviewer,third-reader")
+        rnd = json.loads((self.state / "build-review.json").read_text())["rounds"][1]
+        self.assertEqual((rnd["third_reader"]["ran"], rnd["own"], [x["role"] for x in rnd["readers"]]), (True, 0, ["reviewer", "third-reader"]))
+        self.assertEqual(self.told()[-1], ["record", "--key", "m-new"], "said again under the one key")
+
+    def test_a_third_reader_no_round_will_record_is_counted_as_its_replacement_settles(self):
+        """The older look first: a failed attempt told after a later success would count against the trial."""
+        for sevs, action, first, ran, keys in (
+                (("S2",), "promoted", True, True, [["record", "--key", "m-pilot"], ["record", "--key", "m-new"]]),
+                (("S2",), "promoted", False, True, [["attempt", "--key", "m-pilot"], ["record", "--key", "m-new"]]),
+                (("S1",), "patch", True, True, [["record", "--key", "m-new"]]),
+                (("S1",), "patch", True, False, [["attempt", "--key", "m-new"]])):
+            with self.subTest(action=action, first=first, ran=ran):
+                self.setUp()
+                self.trialled()
+                self.reviewed(self.wt, self.head, "shop", **dict(self.third("m-pilot", first), items=[]))   # its finding was no catch: seven stay the pair's own
+                self.standing(**self.third("m-new", ran))
+                self.assertEqual(self.call("rebuild", "--finish", *self.verdicts(*sevs))["action"], action)
+                self.assertEqual(self.told(), keys)
+
+    def test_a_run_that_ends_before_its_replacement_settles_counts_its_looks_too(self):
+        new, both = [["record", "--key", "m-new"]], [["record", "--key", "m-pilot"], ["record", "--key", "m-new"]]
+        for stands, outcome, keys in ((False, "discarded", new), (True, "replaced", both), (None, "lost", both)):
+            with self.subTest(outcome):
+                self.setUp()
+                self.trialled()
+                self.reviewed(self.wt, self.head, "shop", **dict(self.third("m-pilot"), items=[]))
+                self.standing(**self.third("m-new"))
+                with patch.object(self.br, "promotion_stands", return_value=stands):
+                    self.call("end", "--outcome", "held", "--why", "origin did not answer")
+                self.assertEqual(([x["outcome"] for x in self.rows()], self.told()), ([outcome], keys))
+
     def test_an_s1_or_as_many_findings_drop_it_and_the_branch_is_untouched(self):
         for sevs, word, why in ((("S1",), "WRONG", "left an S1 standing"), (("S1",), "UNVERIFIABLE", "left an S1 standing"),
                                 (("S2",) * 7, "WRONG", "7 finding(s) at the bar, the reviewed round had 7")):

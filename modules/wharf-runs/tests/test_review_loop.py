@@ -18,15 +18,15 @@ import review_loop
 # printed for them before the text moved into the template (its own line, run through bash). A change to a build's words
 # is made on purpose: the failing case prints the new digests to put here.
 BUILDS = {
-    "plain": ("e4e49e234ec86372b6ddf320b168a5a875a3ce91c2e12b193db2d630edaa9c52", "/w/repo/.claude/wt", dict(
+    "plain": ("986b77f0cd5e0eb9c23f2fa820c88a0794e2cb7e2835fbff5a4c892c5d2be439", "/w/repo/.claude/wt", dict(
         brief="/w/repo/.claude/wt/docs/handoff/b.md", p_check="/r/bin/check", p_review="/r/bin/build-review",
         rv_answer="A run on a branch whose loop stopped: read `/r/bin/build-review answer /w`.", rv_cap="2",
         rv_file=" A small defect is filed: `/r/bin/todo-md route /w`.", rv_gate="/r/bin/review-gate", rv_main="main",
         rv_route="`/r/libexec/pr route`")),
-    "bare": ("3fb4e2ecedc0b2bbf4d798238b1bf2231d3c5c90c526b1ccbe86a97c924770a5", "/w/other", dict(
+    "bare": ("65454616feb207b54657c4dcf0e061c3c31034f01782e108cb47dc757b7ba02a", "/w/other", dict(
         brief="/w/other/b.md", p_check="check", p_review="build-review", rv_answer="Answer.", rv_cap="1", rv_file="",
         rv_gate="review-gate", rv_main="master", rv_route="wharf's `pr route`")),
-    "odd": ("8d42fbe682bb2f2c85e1acc0a6e70c08e669747b80742e0c6957eb165f95b1fa", "/w/a b/@base@", dict(
+    "odd": ("23f7ddef1a745793424643728339d7ec939dbf047c3bcac7f0a83e2a67d9faa5", "/w/a b/@base@", dict(
         brief="/w/a b/@wt@ & \\1 $HOME `x`.md", p_check="/r o/check", p_review="/r o/build-review",
         rv_answer="Two\nlines — “quoted” \"text\" @rv_cap@.", rv_cap="2,3", rv_file=" [build] # no mark", rv_gate="/r o/gate",
         rv_main="release/1.x", rv_route="`/r o/pr route`")),
@@ -63,7 +63,8 @@ class ReviewLoop(unittest.TestCase):
         for words in ("on this session's first round, where that plan names both agents", "as that message's only bash call",
                       "`/r/bin/build-review third-reader /w/repo/.claude/wt --base origin/main --out <third file>`",
                       "in the foreground with a bash timeout of 1800000, never run_in_background",
-                      "add `--third-reader <third file>` to that merge and to (e)'s `round`"):
+                      "add `--third-reader <third file>` to that merge and to (e)'s `round`",
+                      "a later round takes none, bar the review of a replacement in its copy"):
             self.assertIn(words.lower(), said.lower())
 
     def test_a_redesign_is_offered_only_where_its_ruling_may_act(self):

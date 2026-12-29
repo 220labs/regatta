@@ -2,7 +2,7 @@
 """build-review — the record of a build's own review loop, which dispatch's build prompt asks each run to keep.
 
     build-review round <worktree> (--verdicts FILE | --found 0) --fixed N [--items N] [--left N] [--check green|red] [--reviewers a,b] [--note TEXT] [--turns FILE] [--third-reader FILE] [--phase build|finish|attended]
-    build-review third-reader <worktree> --out FILE [--base REF] [--intent FILE] [--timeout S] [--phase build|finish|attended]
+    build-review third-reader <worktree> --out FILE [--as DIR] [--base REF] [--intent FILE] [--timeout S] [--phase build|finish|attended]
     build-review suspect <worktree> (--verdicts FILE | --found 0) [--phase build|finish] [--json]
     build-review end   <worktree> --outcome clean|reviewed|cap|held|diverging|fixed-at-cap|asked|land-split [--why TEXT] [--check green|red] [--phase build|finish|attended]
     build-review checked <worktree> --summary <check out dir> [--phase build|finish]
@@ -567,7 +567,7 @@ round r:
      round's fixes (the landing review)
 
 An extra reader never moves a threshold (docs/early-redesign-2026-12-16.md S23, P6: the bars were set on two readers, and the
-third blind reader, `third-reader`'s, reads round 1 of each session's loop). Wherever a rule here or below reads found[r], it reads the round's `own`: `found`
+third blind reader, `third-reader`'s, reads round 1 of each session's loop, and a replacement's whole diff in its copy: S24). Wherever a rule here or below reads found[r], it reads the round's `own`: `found`
 less the confirmed findings the third reader alone raised, by the review-gate line's `sources` as the ledger pairs them. The
 round's commit says it (`own=O`, last but for `built=`) for every session and host, and rule F's `window=` sums it. B reads
 size alone. A round with no such line, a commit without the word or a finding whose source did not match counts whole, as
@@ -6812,7 +6812,7 @@ def _third_reader_credit_refusal(d: dict, rounds: object, vendor: bool = False, 
 
 
 def _round_third_reader(allow_third: bool, gate_row: object, receipt_path: object, expect_sha: str) -> object:
-    """Canonical rnd['third_reader'] builder (sole owner: eligible build round 1)."""
+    """Canonical rnd['third_reader'] builder (sole owner: an eligible build round 1, or the round a promoted replacement's review is)."""
     if not allow_third:
         return None
     tr_lib = _third_reader_lib()
@@ -6871,6 +6871,20 @@ def third_reader_count(rnd: dict, session: object, repo: object) -> None:
     if why:
         print("build-review: the third reader's trial did not take this round (dispatch-queue trial %s, %s): the round "
               "stands" % (word[0], why), file=sys.stderr)
+
+
+def rebuild_count(own: dict, st: dict, repo: str, pilot: "bool | None") -> int:
+    """The third readers no round may record, told to the trial once OWN's replacement, ruled in ST, is settled: its own and,
+    where PILOT, the one at the code before it, in the order they read. A look that ran counts once, so a round may say it
+    again; an attempt said again after another look may count twice. PILOT None: nothing is settled. 0, `rebuild`'s exit."""
+    if pilot is None or not (own.get("folder") and own.get("tip")):
+        return 0
+    for project, head in ([(os.path.basename(repo), st["reviewed"])] if pilot else []) + [(os.path.basename(own["folder"]), own["tip"])]:
+        row = replacement_review(st["branch"], project, head)
+        meta = _round_third_reader(True, row, None, "")
+        if meta:
+            third_reader_count({"third_reader": meta, "merge_id": row.get("merge_id"), "tip": head, "at": own.get("checked")}, st["session"], repo)
+    return 0
 
 
 def _parse_turns_arg(path):
@@ -12556,10 +12570,12 @@ def settle_open(path, wt):
         settle_approach(path, st, st["outcome"], st["why"], st.get("candidate"))
     elif act == "rebuild":
         own, stands = load(path.with_name("rebuild.json")) or {}, promotion_stands(wt, path)
+        own = own if own.get("reservation") == got["tip"] else {}
         settle_approach(path, st, *{True: ("replaced", "origin has it, and the run ended before this host took it"),
                                     False: ("discarded", "the run went on without it"),
                                     None: ("lost", "it was sent, and origin did not say whether it stands")}[stands],
-                        candidate_sizes(own) if own.get("reservation") == got["tip"] else None)
+                        candidate_sizes(own) if own else None)
+        rebuild_count(own, st, where(wt)[2], stands is not False)   # no round is left to say what a promoted one's pilot had
     elif act == "splitting":
         landed = split_landed(wt, st)
         settle_approach(path, st, "split" if landed else "withheld", st["ruled"]["reason"] if landed else "the run went on without its split")
@@ -12945,12 +12961,17 @@ def rebuild_next(wt: str) -> "dict[str, str]":
             "review": "run the loop's (b) and (c) once more on the folder in place of the worktree: review-gate with `--repo "
                       "<folder> --as %s`, plan and merge alike (the copy has neither this build's brief nor its project), each agent on `git diff <base> <tip>` there; fix nothing in it. Give each report, list and verdicts file of "
                       "this review a new name with `rebuild` in it, and neither remove nor write over this round's own: `patch` "
-                      "goes on with those. Then run `%s --verdicts "
+                      "goes on with those. Where that plan names both agents, send with the two spawns, as that message's only Bash call, "
+                      "`%s third-reader <folder> --as %s --base <base> --out <third file>`, a new file with `rebuild` in its name, in the "
+                      "foreground with a Bash timeout of 1800000: the third blind reader's trial, which judges by itself whether it "
+                      "runs and exits 0 whatever happened; add `--third-reader <third file>` to that merge whatever it says. Then run `%s --verdicts "
                       "<that verifier's file> --items <how many of the merged list's items it was given: each S1, S2, S? and WRONG one>`, "
-                      "or `--found 0` where the merged list held none of those" % (shlex.quote(str(wt)), line),
+                      "or `--found 0` where the merged list held none of those" % (
+                          shlex.quote(str(wt)), shlex.quote(str(HERE / "build-review")), shlex.quote(str(wt)), line),
             "promoted": "the replacement is on the branch as one commit: correct the final message file to it, then go on at "
                         "(c)'s fixes, (d) and (e) with that review as this round's and, for its `--verdicts`, the file this answer's "
-                        "`verdicts` names: the same report, its paths the branch's own. Where this answer has a `why`, "
+                        "`verdicts` names: the same report, its paths the branch's own; `--third-reader` and third-reader in "
+                        "`--reviewers` go by that review's file. Where this answer has a `why`, "
                         "the loop or its step ended meanwhile and no extra round comes with the replacement: fix and check once, and "
                         "where `round` or `cap` has none left for it, end there",
             "patch": "the branch is as it was: go on at (c)'s fixes with this round's own verdicts, not the replacement's"}
@@ -13126,7 +13147,7 @@ def rebuild(wt: str, branch: str, session: str, finish: bool, verdicts: "str | N
         close_candidate(wt, at, own, {"review": "%s, and its review goes on in the build's run" % ("main moved, so its check is owed" if own.get("unchecked") else "it passed"), "patch": "it was dropped",
                                       "promoted": "the build's branch has it as one commit"}.get(action, ""))
         print(json.dumps(own["said"], sort_keys=True))
-        return 0
+        return rebuild_count(own, st, repo, {"patch": False, "promoted": True}.get(action))
     vr.sweep(wt, own.get("box") or "")   # what a call cut off in its check left
     if over:   # said again, and settled where the call that decided it was cut before that
         return say(said["action"], said["why"], **{k: x for k, x in said.items() if k not in ("action", "why", "next")})
@@ -14123,11 +14144,12 @@ def main(argv, ruled=""):
     r.add_argument("--built", type=lambda s: "".join(s.split()), default="", help="run-vendor's: the steps its own brief names")
     r.add_argument("--work", type=lambda s: "".join(s.split()), default="", help="run-vendor's: its own brief's digest")
     r.add_argument("--turns", default=None, help="JSON list of per-turn vendor review receipts (review-quality S1)")
-    r.add_argument("--third-reader", default=None, help="optional build round 1 third-reader receipt JSON")
+    r.add_argument("--third-reader", default=None, help="optional third-reader receipt JSON: a build's round 1, or its replacement's review")
     r.add_argument("--phase", choices=LOOP_PHASES, default="build", action=Once)
     th = sub.add_parser("third-reader")   # the third blind reader's one turn beside round 1 (lib/third_reader.py), exit 0 always
     th.add_argument("worktree")
     th.add_argument("--out", required=True)
+    th.add_argument("--as", dest="owner", default="", metavar="DIR", help="the build's worktree, where <worktree> is the copy of its replacement")
     th.add_argument("--base", default="")
     th.add_argument("--intent", default="")
     th.add_argument("--timeout", default=None)   # read there: a value that is no number is the default
@@ -14320,7 +14342,7 @@ def main(argv, ruled=""):
         os.environ["CLAUDE_CODE_SESSION_ID"] = a.session   # every reader's one name for the caller, a child's too
     if a.verb == "third-reader":
         return _third_reader_lib().run(sys.modules[__name__], a.worktree, a.out, base=a.base, intent=a.intent,
-                                       timeout=a.timeout, phase=a.phase)
+                                       timeout=a.timeout, phase=a.phase, owner=a.owner)
     if a.verb == "prompt":
         loop = _load_source("review_loop", str(HERE.parent / "lib" / "review_loop.py"))
         try:
@@ -15293,9 +15315,10 @@ def main(argv, ruled=""):
                      else (os.environ.get("REGATTA_UNATTENDED") or os.environ.get("CLAUDE_UNATTENDED")))
         claude_build = (phase == "build" and d.get("agent") not in VENDORS and d.get("review") != LANDING
                         and unatt_val != "vendor-build")
-        allow_third = claude_build and n == 1 and not narrow
+        # a promoted replacement's line alone says `read` (promoted_review): its review was a first look, whatever the round (S24)
+        allow_third = claude_build and not narrow and (n == 1 or bool((gate_row or {}).get("read")))
         if (a.third_reader or _third_reader_lib().round_ran(gate_row)) and not allow_third:
-            print("build-review: --third-reader ignored: only a Claude build's whole round 1 takes one", file=sys.stderr)
+            print("build-review: --third-reader ignored: only a Claude build's whole round 1, or its replacement's review, takes one", file=sys.stderr)
         tr_meta = _round_third_reader(allow_third, gate_row, a.third_reader, reviewed or rnd.get("tip") or "")
         if tr_meta is not None:
             rnd["third_reader"] = tr_meta

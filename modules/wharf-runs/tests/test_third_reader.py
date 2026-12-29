@@ -108,11 +108,11 @@ def third(tag, *args, at=OPEN, **env):
     return json.loads(out.read_text()), [json.loads(x) for x in calls.read_text().splitlines()] if calls.exists() else [], p
 
 
-def merged(tag, phase="build"):
+def merged(tag, phase="build", at=OPEN, more=()):
     """The merge of the two Claude readers' reports with TAG's receipt."""
     (ROOT / "rev.md").write_text("tr.py:9 — [S2] the reviewer's catch\nverdict: WRONG\nevidence: e\nfix: f\n")
     (ROOT / "cr.json").write_text(json.dumps([{"file": "tr.py", "line": 30, "summary": "the code reviewer's catch"}]))
-    p = subprocess.run([sys.executable, GATE, "merge", "--repo", str(OPEN), "--base", "main", "--phase", phase, "--no-model", "--no-shadow",
+    p = subprocess.run([sys.executable, GATE, "merge", "--repo", str(at), *more, "--base", "main", "--phase", phase, "--no-model", "--no-shadow",
                         "--reviewer", str(ROOT / "rev.md"), "--code-review", str(ROOT / "cr.json"),
                         "--third-reader", str(ROOT / ("r-%s.json" % tag))],
                        env=dict(ENV, REVIEW_GATE_LOG=str(ROOT / ("g-%s.jsonl" % tag))), capture_output=True, text=True, check=False)
@@ -224,6 +224,67 @@ ok(third("landing")[0]["state"] == "skipped", "a landing's own session: starts n
 (gd / "landing-brief.md").write_text("the brief\n")
 ok(all(str(gd / "landing-brief.md") in third("saved", *a)[1][3] for a in ((), ("--intent", str(ROOT / "gone.md")))), "with no intent file, the brief prepare saved")
 
+print("a replacement's review in its copy (early-redesign S24): a first look, every other question asked of its build")
+
+
+def copy_of(name, build, lines=390, **more):
+    """A copy of BUILD's replacement, LINES of code past its main, as `rebuild --finish` leaves it for review; MORE is laid over that state."""
+    at = build / ".claude" / "worktrees" / ("%s-redesign.%s" % (build.name, name)) / build.name
+    at.parent.mkdir(parents=True)
+    git(build, "clone", "-q", str(build), str(at))
+    git(at, "branch", "main", "origin/main")
+    git(at, "remote", "remove", "origin")
+    git(at, "checkout", "-q", "main")
+    git(at, "checkout", "-qB", "claude/mast/2026-12-29-work")
+    (at / "tr.py").write_text("".join("y%d = %d\n" % (i, i) for i in range(lines)))
+    git(at, "add", "-A")
+    git(at, "commit", "-qm", "replacement")
+    said = {"reservation": "r1", "tip": git(at, "rev-parse", "HEAD"), "folder": str(at), "said": {"action": "review"}}
+    ruled = {"action": "rebuild", "branch": "claude/mast/2026-12-29-work", "session": "s1", "reservation": {"tip": "r1"}}
+    kept = Path(git(build, "rev-parse", "--absolute-git-dir")) / "claude"
+    kept.mkdir(exist_ok=True)
+    (kept / "rebuild.json").write_text(json.dumps(dict(said, **{k: x for k, x in more.items() if k in said})))
+    (kept / "approach.json").write_text(json.dumps(dict(ruled, **{k: x for k, x in more.items() if k in ruled and k not in said})))
+    return at
+
+
+record(OPEN, rounds=[{}])
+NEW = copy_of("aaaaaaaa", OPEN)
+TIP = git(NEW, "rev-parse", "HEAD")
+got, calls, p = third("copy", "--as", str(OPEN), at=NEW)
+ok((got["ran"], got["commit"]) == (True, TIP) and TIP != HEAD, "it starts at the copy's own commit, with a round of the loop on record: %r %s" % (got, p.stderr))
+ok(calls[0][1:] == ["trial", "status", "--json", "--repo", str(OPEN)] and calls[3][1:6] == ["read", "--home", str(NEW), "--commit", TIP]
+   and str(gd / "landing-brief.md") in calls[3], "  the trial asked of the build's repo, the read at home in the copy, by the build's saved brief: %r" % calls)
+rc, text = merged("copy", at=NEW, more=("--as", str(OPEN)))
+ok(rc == 0 and "the third's catch" in text and "1 from third-reader" in text, "  its finding stands in that review's merged list")
+ok(third("copy-bare", at=OPEN)[0]["state"] == "skipped", "the build's own second round takes none")
+for what, more in (("one whose review was not asked for", dict(said={"action": "spawn"})), ("one dropped or promoted", dict(action="settled")),
+                   ("another commit than the one checked", dict(tip=HEAD)), ("another session's", dict(session="s0")),
+                   ("another branch's", dict(branch="b")), ("another ruling's", dict(reservation="r0")), ("another folder's", dict(folder=str(OPEN)))):
+    shutil.rmtree(OPEN / ".claude")
+    got, calls, _ = third("copy-no", "--as", str(OPEN), at=copy_of("bbbbbbbb", OPEN, **more))
+    ok((got["state"], calls) == ("skipped", []) and "no replacement of this session's build" in got["why"], "%s: starts none: %r" % (what, got["why"]))
+shutil.rmtree(OPEN / ".claude")
+NEW = copy_of("cccccccc", OPEN)
+for what, kw in (("a vendor's build", dict(REGATTA_BUILD_AGENT="codex")), ("a vendor build's marker", dict(REGATTA_UNATTENDED="vendor-build"))):
+    got, calls, _ = third("copy-vendor", "--as", str(OPEN), at=NEW, **kw)
+    ok((got["state"], calls) == ("skipped", []) and "a vendor's build" in got["why"], "%s keeps its own readers there too" % what)
+record(OPEN, agent="codex")
+ok("a vendor's build" in third("copy-record", "--as", str(OPEN), at=NEW)[0]["why"], "  by the build's record, which the copy has not")
+record(OPEN)
+(gd / "autofinish.json").write_text('{"session": "s1"}')
+ok("landing" in third("copy-landing", "--as", str(OPEN), at=NEW)[0]["why"], "a landing's session: none")
+(gd / "autofinish.json").unlink()
+got, calls, _ = third("copy-cap", "--as", str(OPEN), at=NEW, TR_QUEUE='{"state": "cap", "count": 30, "cap": 30}')
+ok((got["state"], names(calls)) == ("cap", ["queue"]), "past the trial's cap: none")
+shutil.rmtree(OPEN / ".claude")
+got, calls, _ = third("copy-small", "--as", str(OPEN), at=copy_of("dddddddd", OPEN, lines=20))
+ok((got["state"], calls) == ("skipped", []) and "both Claude readers" in got["why"], "a replacement small enough for one reader: none")
+shutil.rmtree(OPEN / ".claude")
+shut = copy_of("eeeeeeee", SHUT)
+got, calls, _ = third("copy-shut", "--as", str(SHUT), at=shut, BUILD_REVIEW_COUNCIL=COUNCIL)
+ok(got["state"] == "refused" and "confidential scope" in got["why"], "council refuses the copy of a confidential repo's build: %r" % got["why"])
+
 print("the fleet's own count, from the real dispatch-queue")
 subprocess.run(["git", "init", "-q", "--bare", str(ROOT / "home.git")], env=ENV, check=True)
 (CFG / "wharf-runs/queue-repo").write_text(str(ROOT / "home.git") + "\n")
@@ -246,6 +307,9 @@ ok((got["state"], names(calls)) == ("failing", []), "five failed attempts in a r
 
 print("a confidential repo's text reaches no vendor")
 for at, what in ((SHUT, "by its path"), (FAR, "by a link's name alone")):
+    got, calls, _ = third("shut-copy", "--as", str(at), at=copy_of("ffffffff", at), BUILD_REVIEW_QUEUE=QB)
+    ok((got["state"], names(calls)) == ("refused", []) and "confidential" in got["why"], "the copy of a build in one its scope lists %s: %r" % (what, got["why"]))
+    shutil.rmtree(at / ".claude")
     got, calls, _ = third("shut", at=at, BUILD_REVIEW_QUEUE=QB)
     ok((got["state"], names(calls)) == ("refused", []) and "confidential" in got["why"], "one its scope lists %s: %r" % (what, got["why"]))
 agy = ROOT / "bin"

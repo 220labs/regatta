@@ -224,7 +224,7 @@ wharf-runs/build-review-bar     project  code     bin/build-review limit wharf-r
 wharf-runs/build-review-cap-action  project  fix-and-land  bin/build-review limit wharf-runs/build-review-cap-action --project {project}
 # third-reader: how many rounds the third blind reader's live trial takes over the whole fleet, then it stops by itself
 # (docs/third-reader-redo-2026-12-26.md S2): an Antigravity read beside the two Claude reviewers on round 1 of a Claude
-# build. `dispatch-queue trial status` counts them. 0, or a value that does not read, turns it off. A fleet value.
+# build, and on the review of its replacement (early-redesign S24). `dispatch-queue trial status` counts them. 0, or a value that does not read, turns it off. A fleet value.
 # bounds: 0-1000
 wharf-runs/third-reader  plain  30               bin/build-review limit wharf-runs/third-reader
 # builder-oversight: which builders' clean loops, a build's or an attended one, `build-review covers` credits, so /finish may skip its own review
