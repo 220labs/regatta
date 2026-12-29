@@ -6,15 +6,15 @@
      hosts    lighthouse's `hosts --json` (S2, the engine-room-s2 branch at 2a0a6016, bin/hosts read()
               :446-463): {at, here, hosts{<name>: row | {host, no_sample}}, queue{entries[], dropped, fence_unreadable,
               unreadable}, logins[], records, ref}. A row is sample() :358-367 (host, os, cores, ram_gb, at, load, mem,
-              limits, headroom, slots, fence, runs | null, records, role?, history) plus `source`; no `checks` and no
+              limits, headroom, slots, fence, runs | null, records, role?, history) plus `source`; no
               `procs` (the schema names procs; sample() never writes it). An entry is ENTRY_KEYS :55-56 plus qid, repo
               and after[] (topics); `needs` is a list (dispatch-queue :2552), `refused_by` {host: epoch} (:885). Three
               keys S3 adds to ENTRY_KEYS are carried where the design needs them and left off one entry, as a row today
               would: pin_kind (dispatch-queue :2543: "typed" | "login" | ""), pinned_why (held_here's words, :3771) and by.
               A login is LOGIN_KEYS :57 + limits LIMIT_KEYS :58; `why` in account's judge words (bin/account :2130-2160).
      ops      lighthouse's `ops status --json` (bin/ops cmd_status :1114-1131): {row, age_s, stale, line, sig}; the row
-              sample() :907-950: as_of, host, partial, why{}, registry, queue, slots, load, mem, check {slots_busy,
-              waiting} (:608), budget per account (read_budget :692-711: ok → state, used, week_used, unit, net_amount,
+              sample() :907-950: as_of, host, partial, why{}, registry, queue, slots, load, mem,
+              budget per account (read_budget :692-711: ok → state, used, week_used, unit, net_amount,
               cap, share; else state absent|refused|unread and why), weeks, cost, token, took_s
      budgets  the config dir's lighthouse/ci-budgets.json (ops :59-63, the real file's shape read 2026-11-02 with its
               names dropped: tools/captures/ci-budgets.shape.txt): {reserve, accounts{key: {provider, user|org|org_slug,
@@ -37,6 +37,9 @@ window.ENGINE_SRC = (function () {
   var m = function (min) { return NOW - min * 60; }, h = function (hrs) { return NOW - Math.round(hrs * 3600); };
   var LIM = { avail: 15, swap: 8, rate: 8, load_max: 1.2 };
   return {
+    queue_health: { cached: true, jobs: { parked: 2 }, activity: { put: 4, done: 3 },
+      audit: { at: NOW, findings: 0, uncertain: false },
+      breakers: [{ host: 'node-1', kind: 'build', state: 'open', trips: 2, until: NOW + 3600 }] },
     hosts: {
       at: NOW, here: 'host-a',
       hosts: {
@@ -94,7 +97,7 @@ window.ENGINE_SRC = (function () {
       },
       queue: {
         entries: [
-          { qid: 'fleet:lease-renewal-s6', key: 'reef:lease-renewal-s6', topic: 'lease-renewal-s6', repo: 'reef', state: 'queued', priority: 'force', kind: 'step', host: 'host-a', pin_kind: 'typed', pin_login: false, by: 'b1c2d3e4', prefer: '', prefer_off: null, running_on: null, queued_at: m(12), put_at: m(12), claimed_at: null, claimed_by: null, attempts: 2, needs: [], after: [], last_refusal: 'the run cap (3 of 3 busy at its start)', refused_by: { 'host-a': m(10) } },
+          { qid: 'fleet:lease-renewal-s6', key: 'reef:lease-renewal-s6', topic: 'lease-renewal-s6', repo: 'reef', state: 'queued', priority: 'force', kind: 'step', host: 'host-a', pin_kind: 'typed', pin_why: 'live key on host-a', pin_login: false, by: 'b1c2d3e4', prefer: '', prefer_off: null, running_on: null, queued_at: m(12), put_at: m(12), claimed_at: null, claimed_by: null, attempts: 2, needs: [], after: [], last_refusal: 'the run cap (3 of 3 busy at its start)', refused_by: { 'host-a': m(10) } },
           { qid: 'fleet:night-digest-s5', key: 'tide:night-digest-s5', topic: 'night-digest-s5', repo: 'tide', state: 'queued', priority: 'high', kind: 'step', host: '', pin_kind: '', by: 'e4f5a6b7', prefer: '', prefer_off: null, running_on: null, queued_at: m(40), put_at: m(40), claimed_at: null, claimed_by: null, attempts: 3, needs: ['macos'], after: [], last_refusal: 'the run cap (2 of 2 busy at its start)', refused_by: { 'host-b': m(31), 'host-a': m(22) } },
           { qid: 'fleet:slot-scheduler-s6', key: 'dock:slot-scheduler-s6', topic: 'slot-scheduler-s6', repo: 'dock', state: 'queued', priority: 'high', kind: 'step', host: '', pin_kind: '', by: '', prefer: '', prefer_off: null, running_on: null, queued_at: m(55), put_at: m(55), claimed_at: null, claimed_by: null, attempts: 0, needs: [], after: ['slot-scheduler-s5'], last_refusal: null, refused_by: {} },
           { qid: 'fleet:receipt-ladder-s4', key: 'harbor:receipt-ladder-s4', topic: 'receipt-ladder-s4', repo: 'harbor', state: 'running', priority: 'normal', kind: 'step', host: '', pin_kind: '', by: 'f5a6b7c8', prefer: 'node-1', prefer_off: null, running_on: 'node-1', queued_at: m(26), put_at: m(26), claimed_at: m(17), claimed_by: 'node-1', attempts: 1, needs: [], after: [], last_refusal: null, refused_by: {} },
@@ -103,7 +106,7 @@ window.ENGINE_SRC = (function () {
           { qid: 'fleet:mirror-retention-s2', key: 'cove:mirror-retention-s2', topic: 'mirror-retention-s2', repo: 'cove', state: 'queued', priority: 'low', kind: 'step', host: '', pin_kind: '', by: '', prefer: 'host-a', prefer_off: h(1.6), running_on: null, queued_at: h(2.1), put_at: h(2.1), claimed_at: null, claimed_by: null, attempts: 1, needs: [], after: [], last_refusal: 'the run cap (3 of 3 busy at its start)', refused_by: {} },
           { qid: 'fleet:budget-holds-s3', key: 'dock:budget-holds-s3', topic: 'budget-holds-s3', repo: 'dock', state: 'queued', priority: 'low', kind: 'step', host: '', pin_kind: '', by: '', prefer: '', prefer_off: null, running_on: null, queued_at: h(1.4), put_at: h(1.4), claimed_at: null, claimed_by: null, attempts: 0, needs: [], after: ['budget-holds-s2'], last_refusal: null, refused_by: {} },
           { qid: 'fleet:lantern-s2', key: 'lantern:lantern-s2', topic: 'lantern-s2', repo: 'lantern', state: 'queued', priority: 'low', kind: 'step', host: 'host-b', prefer: '', prefer_off: null, running_on: null, queued_at: m(48), put_at: m(48), claimed_at: null, claimed_by: null, attempts: 0, needs: [], after: [], last_refusal: null, refused_by: {} },   // a row as S2 prints it today: pinned, its kind not carried
-          { qid: 'fleet:harbor-lights-land', key: 'harbor:harbor-lights-land', topic: 'harbor-lights-land', repo: 'harbor', state: 'queued', priority: 'low', kind: 'finish', host: 'host-a', pin_kind: 'typed', pin_login: false, by: 'c3d4e5f6', prefer: '', prefer_off: null, running_on: null, queued_at: m(33), put_at: m(33), claimed_at: null, claimed_by: null, attempts: 0, needs: [], after: [], last_refusal: null, refused_by: {} }
+          { qid: 'fleet:harbor-lights-land', key: 'harbor:harbor-lights-land', topic: 'harbor-lights-land', repo: 'harbor', state: 'queued', priority: 'low', kind: 'finish', host: 'host-a', pin_kind: 'typed', pin_why: 'a --by handed launch is judged by this host\'s plans', pin_login: false, by: 'c3d4e5f6', prefer: '', prefer_off: null, running_on: null, queued_at: m(33), put_at: m(33), claimed_at: null, claimed_by: null, attempts: 0, needs: [], after: [], last_refusal: null, refused_by: {} }
         ],
         dropped: 2, fence_unreadable: false, unreadable: false
       },
@@ -122,7 +125,6 @@ window.ENGINE_SRC = (function () {
         as_of: m(6), host: 'host-a', partial: false, why: { 'token.project': 'GitHub\'s GraphQL refused the Projects read (not accessible)' }, registry: 'ok',
         queue: { pending: 8, by_priority: { force: 1, high: 2, normal: 2, low: 3 }, live: 1 },
         slots: { busy: 3, max: 3 }, load: { per_core: 0.78, cores: 24 }, mem: { avail: 31, swap_gb: 0.2, rate: 0, room: true },
-        check: { slots_busy: 1, waiting: 2 },
         budget: {
           'hosted-vms': { state: 'ok', used: 24600, week_used: 5740, unit: 'credits', net_amount: 0, cap: 30000, share: 0.82 },
           'runner-minutes': { state: 'ok', used: 1840, week_used: 980, unit: 'minutes', net_amount: 0, cap: 3000, share: 0.613 },
@@ -131,7 +133,7 @@ window.ENGINE_SRC = (function () {
         weeks: { 'acct-a': { weekly: 54, five_hour: 31, fable: 61, locked: false, eligible: true, sampled: m(4), here: true } },
         cost: { week_list: 212.4, week_effective: 3.93 }, token: { plan: 'ok', project: 'refused' }, took_s: 4.2
       },
-      age_s: 360, stale: false, line: 'queue 8 pending (1 force, 2 high, 2 normal, 3 low), 1 live · slots 3 of 3 · load 0.78/core · mem 31 % free · checks 1 busy, 2 waiting · budget hosted-vms 82 %, runner-minutes 61 %, org-minutes absent · token plan ok, project refused', sig: '3c9e1a7f'
+      age_s: 360, stale: false, line: 'queue 8 pending (1 force, 2 high, 2 normal, 3 low), 1 live · slots 3 of 3 · load 0.78/core · mem 31 % free · budget hosted-vms 82 %, runner-minutes 61 %, org-minutes absent · token plan ok, project refused', sig: '3c9e1a7f'
     },
     budgets: {
       reserve: 0.2,

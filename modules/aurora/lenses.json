@@ -1,6 +1,6 @@
 {
  "version": 1,
- "about": "Evolve's fourteen lenses (docs/self-improvement-scope-pass-2026-10-30.md): one question of one kind of evidence each, the sources each reads, and the collectors a quiet receipt rests on. Ring 1, on autofinish_exclude: `evolve coverage` builds the register from this file and the scope's profile (<config>/aurora/scopes/<scope>.json), and `evolve conformance` reads lens 11's rules. A source's `at` is a path under {log} (the core's LOG_DIR), {config} (the regatta config dir), {anchor} (the scope's first repo) or {repo} (each member repo, `need` any or all); kind `verb` is a peer tool by name, kind `git` each member's checkout. `reader` is who reads it into a lens: `pass` the scope pass's section where that section names the source (its id, its verb, or its file), a tool's name, or null (nothing reads it yet: `unread`). `fresh_days`: older is `stale`; a log written only when something happens (the fence log, ops' verdicts) has none, so a quiet week is not a stale one. `wakes`: a new record there is a change a quiet receipt may not sleep through — the default for the scope's own ({anchor}, {repo}, git), and for a shared log only where it says so (an ops verdict, the night's research), since a shared ledger moves every hour. No host, login or person here.",
+ "about": "Evolve's fourteen lenses (docs/self-improvement-scope-pass-2026-10-30.md): one question of one kind of evidence each, the sources each reads, and the collectors a quiet receipt rests on. Ring 1, on autofinish_exclude: `evolve coverage` builds the register from this file and the scope's profile (<config>/aurora/scopes/<scope>.json), and `evolve conformance` reads lens 11's rules. A source's `at` is a path under {log} (the core's LOG_DIR), {config} (the regatta config dir), {anchor} (the scope's first repo) or {repo} (each member repo, `need` any or all); kind `verb` is a peer tool by name (with `config`, a file under {config} it needs, or the one the variable `config_env` names, else `source_missing`), kind `git` each member's checkout. `reader` is who reads it into a lens: `pass` the scope pass's section where that section names the source (its id, its verb, or its file), a tool's name, or null (nothing reads it yet: `unread`). `fresh_days`: older is `stale`; a log written only when something happens (the fence log, ops' verdicts) has none, so a quiet week is not a stale one. `wakes`: a new record there is a change a quiet receipt may not sleep through — the default for the scope's own ({anchor}, {repo}, git), and for a shared log only where it says so (an ops verdict, the night's research), since a shared ledger moves every hour. No host, login or person here.",
  "outcome_classes": {
   "code": {"observation_days": 28, "exercise_check_days": 28, "hit_band": [0.65, 0.85], "gate": false, "about": "the code class's defaults: tripwires, never gates"},
   "safeguard": {"observation_days": 0, "graded_by": "test", "about": "graded by its test passing"},
@@ -34,7 +34,7 @@
    "question": "What does the inbox, the intake and the public twin say about demand?",
    "sources": [
     {"id": "ops-intake", "kind": "path", "at": "{log}/intake.jsonl", "fresh_days": 14, "reader": "ops"},
-    {"id": "beacon", "kind": "verb", "name": "beacon", "reader": "ops"}]},
+    {"id": "beacon", "kind": "verb", "name": "beacon", "config": "beacon/config.json", "config_env": "BEACON_CONFIG", "reader": "ops"}]},
   {"id": "product", "n": 3, "name": "product and live surfaces", "levels": ["UX"], "outcome": "surfaces that work", "stakeholder": "the owner and users", "activity": "using what shipped",
    "question": "Which live surface fails before the owner meets it?",
    "sources": [
@@ -62,7 +62,7 @@
   {"id": "people", "n": 7, "name": "people and collaborators", "levels": ["PE"], "outcome": "collaborators unblocked", "stakeholder": "collaborators", "activity": "waiting on people",
    "question": "Who waits on whom, and for how long? Only what the owner wrote or committed.",
    "sources": [
-    {"id": "people", "kind": "path", "at": "{config}/helm/people", "fresh_days": 90, "reader": null, "wakes": true}]},
+    {"id": "people", "kind": "path", "at": "{config}/helm/people", "reader": "evolve", "wakes": false}]},
   {"id": "meetings", "n": 8, "name": "meetings", "levels": ["PE"], "outcome": "commitments kept", "stakeholder": "the owner", "activity": "meeting",
    "question": "Which meeting had no pre-brief, and which commitment has no date? Committed notes only, never a recording.",
    "sources": [

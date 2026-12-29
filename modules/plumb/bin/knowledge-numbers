@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """The weekly loop's numbers, computed — DESIGN.md section 8. Read-only.
 
-    knowledge-numbers            # markdown table for the sextant entry
-    knowledge-numbers --json     # the same, for a script
-    knowledge-numbers --scope S  # the per-project numbers of scope S alone (repos.json's scopes)
+    knowledge-numbers                     # markdown table for the sextant entry
+    knowledge-numbers --json              # the same, for a script
+    knowledge-numbers --scope S           # the per-project numbers of scope S alone (repos.json's scopes)
+    knowledge-numbers --no-interruptions  # leave out bin/interruptions (the slow half)
 
 What each number is a proxy for:
   shipped / open branches   work that landed vs work still in flight (the owner-time per outcome)
@@ -53,6 +54,7 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
+from typing import Optional
 
 def _core_hooks():
     """The folder `import common` reads. In regatta's plumb module, the core's hooks/ found by
@@ -89,14 +91,29 @@ def knowledge_repo(key):
 
 LAYER_NAME, LAYER = knowledge_repo("atlas/layer")
 VAULT_NAME, VAULT = knowledge_repo("atlas/vault")
-# the checkout whose docs/ holds the entry: KNOWLEDGE_NUMBERS_ROOT; else, from regatta's plumb
-# module, the overlay's checkout (the core's overlay_root); else this checkout
+# the checkout the numbers are counted in (the Wharf goals' G4 and G5 read its code tree, and the entries are
+# looked for in its docs/ where atlas/records' checkout lacks them): KNOWLEDGE_NUMBERS_ROOT; else, from regatta's plumb module, the
+# layer's checkout (`atlas/layer`; the overlay's root is another repo's since coding-scope); else this checkout
 ROOT = Path(os.environ.get("KNOWLEDGE_NUMBERS_ROOT") or (
-    common.overlay_root() if (Path(__file__).resolve().parent.parent / "lib" / "find_core.py").is_file() else None)
+    LAYER if (Path(__file__).resolve().parent.parent / "lib" / "find_core.py").is_file() else None)
     or Path(__file__).resolve().parent.parent)
+# an overlay without the key: ROOT is then this module's own folder, whose lines are nobody's G4 or G5 (counted() below)
+NO_LAYER = LAYER is None and not os.environ.get("KNOWLEDGE_NUMBERS_ROOT") and common.overlay_installed()
+# where the records live since coding-scope S7: atlas's `atlas/records` key (its first line a path; ATLAS_RECORDS
+# overrides), else None. An entry is read from here first, else from the counted checkout's docs/.
+_RECORDS = os.environ.get("ATLAS_RECORDS") or (common.config_lines("atlas/records") or [""])[0]
+RECORDS_ROOT = Path(_RECORDS).expanduser() if _RECORDS.startswith(("/", "~")) else None
+
+
+def entry_path(root, name):
+    """The entry doc `name`: the records' checkout's docs/ or docs/record/ (coding-scope S7), else root's. The records'
+    copy is the one edited once the key names it; the counted checkout may hold a frozen copy until it drops it."""
+    roots = ([RECORDS_ROOT] if RECORDS_ROOT and RECORDS_ROOT != root else []) + [root]
+    return next((p for r in roots for p in (r / "docs" / name, r / "docs" / "record" / name) if p.is_file()), None)
 KNOWLEDGE = {n for n in (LAYER_NAME, VAULT_NAME) if n}
 WEEK = 7 * 24 * 3600
 CONFIDENTIAL = "(confidential)"   # a confidential scope's project, counted, never named (S4)
+UNREADABLE = "(registry unreadable)"   # memory links not judged: a torn registry names no confidential scope
 
 
 def git(repo, *args):
@@ -158,7 +175,7 @@ def course_goals(now, root=None, projects=None):
     if not KEEL:
         return [{"id": "G1–G6", "metric": "the Course goals", "baseline": "", "target": "", "how": "", "value": None,
                  "why": "not installed (keel)"}]
-    entry = next((p for p in (root / "docs" / ENTRY, root / "docs" / "record" / ENTRY) if p.is_file()), None)
+    entry = entry_path(root, ENTRY)
     kp = keel_json("parse", str(entry)) if entry else None
     if not kp or not kp.get("goals"):
         return [{"id": "G1–G6", "metric": "the Course goals", "baseline": "", "target": "", "how": "", "value": None,
@@ -180,8 +197,8 @@ def course_goals(now, root=None, projects=None):
         if "course" not in data:
             out = []
             for r in listing():
-                if not r.get("keel"):
-                    continue
+                if not r.get("keel") or r.get("branch_only"):
+                    continue  # a branch-only Course row's path is a pin key, which `keel parse` cannot read
                 d = keel_json("parse", r["path"]) or {}
                 m = FIRST_ANSWER.search((d.get("keel") or {}).get("line") or "")
                 out.append((r, m and dt.datetime.strptime(m.group(1), "%Y-%m-%d").timestamp(),
@@ -229,6 +246,7 @@ def course_goals(now, root=None, projects=None):
         rows = keel_json("open", "--root", str(projects), "--json")
         if rows is None:
             raise NotMeasured("`keel open --json` printed nothing")
+        rows = [r for r in rows if r.get("kind") != "approved"]   # a plan ready to build is no open doc
         old = sum(1 for r in rows if DATE_IN_NAME.search(r["path"])
                   and now - dt.datetime.strptime(DATE_IN_NAME.search(r["path"]).group(1), "%Y-%m-%d").timestamp() > 7 * day)
         return "%d of %d (age from the file name)" % (old, len(rows))
@@ -261,7 +279,7 @@ def claude_dirs():
                 h = common.account_home(a)
                 if h and h.is_dir():
                     dirs.append(h)
-    except Exception:  # a missing or malformed registry leaves the session's own dir, never a crash
+    except Exception:  # cq: broad-silent a missing or malformed registry leaves the session's own dir, never a crash
         pass
     seen, out = set(), []
     for d in dirs:
@@ -289,21 +307,65 @@ def recent_transcript(folder, now):
     return False
 
 
+def transcript_mtimes(root: Path) -> tuple[list[tuple[Path, float]], int]:
+    """([(path, mtime), ...], skipped) for *.jsonl one level under root.
+    A file whose stat raises OSError (moved, removed mid-scan, or dangling symlink) is skipped and counted, and so
+    is a folder that goes before it is listed (Python 3.9's glob raises there; a newer one lists it as empty)."""
+    found, skipped = [], 0
+    for folder in root.glob("*"):
+        try:
+            files = list(folder.glob("*.jsonl"))
+        except OSError:
+            skipped += 1
+            continue
+        for p in files:
+            try:
+                mt = p.stat().st_mtime
+            except OSError:
+                skipped += 1
+                continue
+            found.append((p, mt))
+    return found, skipped
+
+
 def memory_homes():
     """{registry key: the memory/ folder that repo's memory links into} for each repo of a scope
     flagged confidential: its knowledge repo's, the scope's anchor (knowledge-layers D1). Every
     other repo's home is the vault's memory/. The same rule as atlas's knowledge-home, read by flag
-    through the core's scope readers; {} when the registry cannot be read. A confidential scope with
-    no anchor (a glob first) has no home: its repos map to None, unlinked wherever they link."""
-    repos, scopes = common.scope_registry()
+    through the core's scope readers; {} with no registry file, None when one is there and cannot be
+    read: a torn registry reads as no scopes, which would judge a confidential repo linked into the
+    vault as linked (AGENTS.md's trap: a fence that reads the registry through scope_registry()
+    fails open on a torn file). A confidential scope with no anchor (a glob first) has no home: its
+    repos map to None, unlinked wherever they link."""
+    reg, torn = common.read_registry()   # the registry and registry_unreadable()'s verdict, from one parse
+    if torn:
+        return None
+    repos, scopes = (reg or {}).get("repos") or {}, (reg or {}).get("scopes") or {}
+    # every key a scope may hold: the registry's and each a scope names (an absolute entry as its key),
+    # judged by the core's one rule (entry_takes), as knowledge-home's `takes` does (round 1, 2026-11-23)
+    keys = set(repos) if isinstance(repos, dict) else set()
+    for s in scopes.values():
+        for m in (s.get("repos") if isinstance(s, dict) and isinstance(s.get("repos"), list) else []):
+            if isinstance(m, str) and not common.is_glob(m) and common.repo_key(m):
+                keys.add(common.repo_key(m))
     out = {}
     for s in scopes.values():
-        if not (isinstance(s, dict) and s.get("confidential") is True):
-            continue
-        first = (s.get("repos") or [None])[0]
+        if not isinstance(s, dict) or s.get("confidential") is None or s.get("confidential") is False:
+            continue   # any other flag (`"true"`, 1) reads as confidential, as knowledge-home reads it
+        ms = s.get("repos") if isinstance(s.get("repos"), list) else []
+        first = (ms or [None])[0]
         anchor = first if isinstance(first, str) and not common.is_glob(first) else None
-        for k in common.scope_members(s, repos):
-            out.setdefault(k, (PROJECTS / anchor / "memory").resolve() if anchor else None)   # the first, as knowledge-home
+        home = (PROJECTS / anchor / "memory").resolve() if anchor else None
+        for k in sorted(set(common.scope_members(s, repos)) | {k for k in keys if any(common.entry_takes(m, k) for m in ms)}):
+            out.setdefault(k, home)   # the first, as knowledge-home
+    # a repo only an absolute entry for another host's projects folder takes has no home here, as knowledge-home
+    for s in scopes.values():
+        if (isinstance(s, dict) and isinstance(s.get("repos"), list)
+                and s.get("confidential") is not None and s.get("confidential") is not False):
+            reg1 = {"repos": repos, "scopes": {"s": dict(s, confidential=True)}}
+            for k in keys - set(out):
+                if common.confidential_takes(reg1, k):
+                    out[k] = None
     return out
 
 
@@ -315,7 +377,8 @@ def memory_unlinked(now, dirs=None, fence=None):
     project on two logins counts once, unlinked if any login's memory is. A slug no ~/projects dir
     (or one under a folder of repos) accounts for is listed as the slug. With `fence` (the core's
     gather_fence), a confidential scope's project is listed as `(confidential)`, once per project,
-    and one outside the scope asked for not at all."""
+    and one outside the scope asked for not at all. A registry that cannot be read lists
+    `(registry unreadable)` alone: which home a memory belongs in is unknown, so no link is judged."""
     if VAULT is None:  # no vault named (atlas/vault): nothing to link into, so nothing to count
         return []
     names = {}
@@ -324,6 +387,9 @@ def memory_unlinked(now, dirs=None, fence=None):
             names.setdefault(slug(top), str(top.relative_to(PROJECTS)))  # shallower path wins
     vault_memory = (VAULT / "memory").resolve()
     homes = memory_homes()
+    if homes is None:
+        print("knowledge-numbers: the registry cannot be read — memory links not judged", file=sys.stderr)
+        return [UNREADABLE]
     folders = {}  # (real projects dir, repo slug) -> any folder of it has a transcript this week
     for d in (dirs if dirs is not None else claude_dirs()):
         # Real path: a second login dir and Orca's profile link `projects` to ~/.claude's, so
@@ -378,6 +444,9 @@ G4_NEW = ("bin/wharf", "bin/plan")   # S1's file, and S5's shim: not in the base
 # text under the old names: count those instead, and bin/plan as a baseline file, not as the new shim.
 G4_BEFORE_S5 = {"bin/helm": "bin/plan", "bin/helmlib.py": "bin/planlib.py", "bin/helm_render.py": "bin/plan_render.py",
                 "bin/test_helm.sh": "bin/test_plan.sh", "bin/test_wharf.sh": None}
+# finish-diet (2026-12-09) moved most of skills/finish/SKILL.md's text into .md files beside it: the list follows
+# the text, so that entry counts the folder's .md files as one, and the file count stays comparable.
+G4_FOLDERS = ("skills/finish/SKILL.md",)
 # G5's interim read: the grep docs/wharf-rename-2026-10-16.md S8 names for bin/test_vocabulary.sh
 LAND_WORDS = "land|lands|landed|landing|landings|relands?|lander"
 LAND_PATHS = ("bin", "hooks", "skills", "rules", "agents", "AGENTS.md", "README.md", "DESIGN.md", "templates", "settings")
@@ -460,7 +529,7 @@ def this_host():
 
 def ship_records(plans):
     """[{plan, ship, bp, tasks, last, sessions, cancelled}] — every blueprint with an `orca_run`, in
-    every plan.json under `plans`. `tasks` are its blocks' plan tasks, `last` each task's newest status
+    every plan.json under `plans`. `tasks` are its steps' plan tasks, `last` each task's newest status
     event ({task: (status, t)}) from the plan's events.jsonl: plan.json holds no status."""
     out = []
     try:
@@ -488,14 +557,14 @@ def ship_records(plans):
         for ship, bp in (plan.get("blueprints") or {}).items():
             if not isinstance(bp, dict) or not bp.get("orca_run"):
                 continue
-            tasks = {t: v for t, v in (plan.get("tasks") or {}).items() if isinstance(v, dict) and v.get("ship") == ship and t in (bp.get("blocks") or {})}
+            tasks = {t: v for t, v in (plan.get("tasks") or {}).items() if isinstance(v, dict) and v.get("ship") == ship and t in (bp.get("steps", bp.get("blocks")) or {})}
             last = {}
             for ev in events:
                 if ev.get("task") in tasks and ev.get("status") and ev.get("t") is not None:
                     if ev["task"] not in last or ev["t"] >= last[ev["task"]][1]:
                         last[ev["task"]] = (ev["status"], ev["t"])
-            # a ship worker's session: one that reported on a build block. `helm report` stamps whoever ran
-            # it, so the skipper (`by`, or the plan's `manager` record) and a launch block's lander are left out (review, 2026-10-19)
+            # a ship worker's session: one that reported on a build step. `helm report` stamps whoever ran
+            # it, so the skipper (`by`, or the plan's `manager` record) and a launch step's lander are left out (review, 2026-10-19)
             skipper = {str(x)[:8] for x in (bp.get("by"), (plan.get("manager") or {}).get("session")) if x}
             sessions = {str(e["session"])[:8] for e in events
                         if e.get("task") in tasks and e.get("session") and not str(e["task"]).startswith("launch-")} - skipper
@@ -512,7 +581,7 @@ def wharf_goals(now, root=None, plans=None, attention=None, logs=None, scan=None
     attention = attention or ATTENTION
     logs = logs or CLAUDE_LOGS
     scan = scan or dispatch_scan
-    entry = next((p for p in (root / "docs" / WHARF_ENTRY, root / "docs" / "record" / WHARF_ENTRY) if p.is_file()), None)
+    entry = entry_path(root, WHARF_ENTRY)
     kp = keel_json("parse", str(entry)) if entry else None
     if not kp or not kp.get("goals"):
         return [{"id": "G1–G5", "metric": "the Wharf goals", "baseline": "", "target": "", "how": "", "value": None,
@@ -524,11 +593,11 @@ def wharf_goals(now, root=None, plans=None, attention=None, logs=None, scan=None
         if ships is None:
             raise NotMeasured("no plans directory at %s" % plans)
         ships = [x for x in ships if not x["cancelled"]]
-        # built end to end = wharf's own mark: finish_if_ended stamps `ended` once every block ended in the
+        # built end to end = wharf's own mark: finish_if_ended stamps `ended` once every step ended in the
         # plan (done, landed or launched). Counted since the first ship, as the target is ("3 by 2026-10-31").
         built = [x for x in ships if x["bp"].get("ended")]
         week = sum(1 for x in built if x["bp"]["ended"] >= since)
-        return "%d of %d ships with an Orca Run built, %d this week — plan.json blueprints with `orca_run` that wharf marked `ended` (every block ended)" % (
+        return "%d of %d ships with an Orca Run built, %d this week — plan.json blueprints with `orca_run` that wharf marked `ended` (every step ended)" % (
             len(built), len(ships), week)
 
     def g2():
@@ -594,11 +663,19 @@ def wharf_goals(now, root=None, plans=None, attention=None, logs=None, scan=None
                 missing.append(f)
                 continue
             n += len(text.splitlines())
+            if f in G4_FOLDERS:
+                n += sum(len(p.read_text(errors="replace").splitlines())
+                         for p in sorted((root / f).parent.glob("*.md")) if p.name != (root / f).name)
             if "source shim" in text[:400].lower():   # moved to a regatta module: its lines left with it
                 shims.append(f)
         return n, missing, shims
 
+    def counted():
+        if NO_LAYER and root == ROOT:
+            raise NotMeasured("no atlas/layer in %s names the checkout to count" % common.CONFIG)
+
     def g4():
+        counted()
         files, extra = G4_FILES, G4_NEW
         if not (root / "bin/helm").exists() and (root / "bin/planlib.py").exists():
             files = tuple(G4_BEFORE_S5.get(f, f) for f in G4_FILES if G4_BEFORE_S5.get(f, f))
@@ -613,6 +690,7 @@ def wharf_goals(now, root=None, plans=None, attention=None, logs=None, scan=None
             "; SHIM %s, moved to regatta, so the drop is a move, not a cut" % ", ".join(shims) if shims else "")
 
     def g5():
+        counted()
         script = root / "bin" / "test_vocabulary.sh"
         if script.is_file():
             r = subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=600, cwd=str(root))
@@ -666,6 +744,58 @@ def fold_fenced(rows, fenced):
     return rows + [one]
 
 
+def interruptions_numbers(scope: Optional[str], tool: Optional[Path] = None, timeout: float = 900) -> dict:
+    """The tool's JSON summary, or a fixed diagnostic (never raw, possibly fenced stderr)."""
+    try:
+        r = subprocess.run([str(tool or Path(__file__).with_name("interruptions")), "--days", "7", "--json"]
+                           + (["--scope", scope] if scope else []),
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return {"error": f"timed out after {timeout:g} s"}
+    except OSError as e:
+        return {"error": f"could not start ({type(e).__name__})"}
+    except ValueError:  # UnicodeDecodeError: output that is not UTF-8
+        return {"error": "printed undecodable output"}
+    if r.returncode:
+        return {"error": f"exited {r.returncode}"}
+    if not r.stdout.strip():
+        return {"error": "printed no rows (empty stdout)"}
+    try:
+        data = json.loads(r.stdout)
+    except ValueError:
+        return {"error": "returned invalid JSON"}
+    if not isinstance(data, dict) or not isinstance(data.get("channels"), dict) or not data["channels"]:
+        return {"error": "returned JSON without channels (no rows reported)"}
+    try:
+        interruptions_text(data)
+    except (KeyError, TypeError, AttributeError, ValueError):
+        return {"error": "returned an incomplete JSON summary"}
+    return data
+
+
+def interruptions_text(data: dict) -> str:
+    """One table cell, from interruptions' summary; a measured zero is still a reading."""
+    if data.get("skipped") and not data.get("channels"):
+        return data.get("why") or "left out (--no-interruptions)"
+    if data.get("error"):
+        return "⚠ bin/interruptions " + data["error"]
+    ch = data["channels"]
+    outside = ", ".join(k for k in ("unattended", "unknown") if k in ch.get("repeat", {}).get("kinds", {}))
+
+    def part(c):
+        return f"{c['n']} ({c['kinds'].get('recommended', 0)} took the pick)"
+
+    return (f"{data['total']} — questions: AskUserQuestion {part(ch['ask'])}, D-items {part(ch['memo'])}, "
+            f"{data['predictable_pct']}% predictable, {ch['ask']['kinds'].get('unranked', 0)} with no pick; "
+            f"hand-offs {ch['handoff']['n']} ({', '.join(f'{k} {n}' for k, n in ch['handoff']['kinds'].items())}); "
+            + (f"resent by a Stop hook {ch['repeat']['n']} ({', '.join(f'{k} {n}' for k, n in ch['repeat']['kinds'].items())}"
+               f"{f'; {outside} not in the total' if outside else ''}); "
+               if 'repeat' in ch else "")
+            + f"permission dialogs {ch['permission']['n']}; notices {ch['notice']['n']}; "
+            f"trust dialogs waiting {sum(len(v) for v in (data.get('trust_waiting') or {}).values())}"
+            + (f"; partial, not read: {', '.join(data.get('unavailable_sources') or ['unnamed'])}" if data.get("partial") else ""))
+
+
 def asks_numbers(scope, tool=None):
     """bin/asks' numbers (the Evolve loop's miss ledger), or {"measured": False, "why": …}. Not under --scope:
     the ledger reads open scopes only and is machine-wide."""
@@ -699,6 +829,7 @@ def main():
     if "--scope" in sys.argv and (not scope or scope.startswith("--")):
         print("knowledge-numbers: --scope needs a scope's name", file=sys.stderr)
         sys.exit(2)
+    skip_interruptions = "--no-interruptions" in sys.argv
     try:
         fence = common.gather_fence(scope)
     except ValueError as e:
@@ -751,10 +882,11 @@ def main():
     me = sum(lines(p) for p in (VAULT / "me").glob("*.md")) if VAULT else 0
     rules = sum(lines(p) for p in (LAYER / "rules").glob("*.md")) if LAYER else 0
 
-    sessions_week = sum(1 for p in (HOME / ".claude" / "projects").glob("*/*.jsonl")
-                        if now - p.stat().st_mtime < WEEK)
-    archived_week = sum(1 for p in (PROJECTS / "transcripts").glob("*/*.jsonl")
-                        if now - p.stat().st_mtime < WEEK)
+    session_files, session_skipped = transcript_mtimes(HOME / ".claude" / "projects")
+    archived_files, archived_skipped = transcript_mtimes(PROJECTS / "transcripts")
+    sessions_week = sum(1 for _, mt in session_files if now - mt < WEEK)
+    archived_week = sum(1 for _, mt in archived_files if now - mt < WEEK)
+    skipped_transcripts = session_skipped + archived_skipped
     bulletin = (VAULT or PROJECTS / ".no-vault") / "bulletin.md"
     today = dt.date.today().isoformat()
     live = 0
@@ -766,23 +898,27 @@ def main():
     # Usage-limit hits (the owner, D13: "I never want to stop work and wait for tokens to refresh").
     # Claude Code writes each as an API-error assistant record: "You've hit your session
     # limit · resets 11pm (…)". Forks copy records, so count distinct record uuids.
-    limit_hits = {}
-    for p in list((HOME / ".claude" / "projects").glob("*/*.jsonl")) + list((PROJECTS / "transcripts").glob("*/*.jsonl")):
-        if now - p.stat().st_mtime > WEEK:
+    limit_hits, unread_transcripts = {}, 0   # unread: counted as a session above, its limit hits unknown
+    for p, mt in session_files + archived_files:
+        if now - mt > WEEK:
             continue
-        with open(p, encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                if "hit your" not in line or '"isApiErrorMessage":true' not in line:
-                    continue
-                try:
-                    rec = json.loads(line)
-                    ts = dt.datetime.fromisoformat(rec.get("timestamp", "").replace("Z", "+00:00")).timestamp()
-                except ValueError:
-                    continue
-                if now - ts > WEEK:
-                    continue
-                m = re.search(r"hit your (\w+) limit", line)
-                limit_hits[rec.get("uuid") or line] = m.group(1) if m else "?"
+        try:
+            with open(p, encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    if "hit your" not in line or '"isApiErrorMessage":true' not in line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                        ts = dt.datetime.fromisoformat(rec.get("timestamp", "").replace("Z", "+00:00")).timestamp()
+                    except ValueError:
+                        continue
+                    if now - ts > WEEK:
+                        continue
+                    m = re.search(r"hit your (\w+) limit", line)
+                    limit_hits[rec.get("uuid") or line] = m.group(1) if m else "?"
+        except OSError:
+            unread_transcripts += 1
+            continue
     kinds = {}
     for k in limit_hits.values():
         kinds[k] = kinds.get(k, 0) + 1
@@ -799,8 +935,9 @@ def main():
         usage = json.loads(out) if out.strip() else {}
     except (OSError, ValueError, subprocess.TimeoutExpired):
         usage = {}
+    hits_unread = unread_transcripts   # what the hits below could not see: none when they are the plan's own
     if usage.get("limit_hits") is not None and (usage.get("limits_now") or usage.get("proxy_usd")):
-        kinds = usage["limit_hits"]
+        kinds, hits_unread = usage["limit_hits"], 0
     memory = sum(1 for p in (VAULT / "memory").glob("*/*.md") if p.name != "MEMORY.md") if VAULT else 0
     index_lines = sum(lines(p) for p in (VAULT / "memory").glob("*/MEMORY.md")) if VAULT else 0
     unlinked = memory_unlinked(now, fence=fence)
@@ -824,14 +961,10 @@ def main():
         settings = {}
 
     # Number 6 (the owner, 2026-10-10): every question put to the owner, and how many the owner answered with the
-    # pick offered. About a minute: the D-item channel walks every doc's git history.
-    try:
-        r = subprocess.run([str(Path(__file__).with_name("interruptions")), "--days", "7", "--json"]
-                           + (["--scope", scope] if scope else []),
-                           capture_output=True, text=True, timeout=300)
-        interruptions = json.loads(r.stdout) if r.stdout.strip() else {}
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        interruptions = {}
+    # pick offered. About 4 min warm on a loaded node, up to 6 cold (2026-12-11): the D-item channel walks every
+    # doc's git history, before its moves too; 900 s, as asks gives the same tool.
+    interruptions = ({"skipped": True, "why": "left out (--no-interruptions)"}
+                     if skip_interruptions else interruptions_numbers(scope))
 
     asks = asks_numbers(scope)  # evolve S1: the owner's asks as the loop's miss signal
 
@@ -848,6 +981,7 @@ def main():
         "user_always_loaded": user_always,
         "budget_me": f"{me}/100", "budget_rules": f"{rules}/250",
         "sessions_7d": sessions_week, "archived_7d": archived_week,
+        "transcripts_skipped": skipped_transcripts, "transcripts_unread": unread_transcripts,
         "limit_hits_7d": kinds, "usage": usage,
         "bulletin_live": live, "memory_entries": memory, "memory_index_lines": index_lines,
         "memory_unlinked_projects": unlinked,
@@ -869,6 +1003,7 @@ def main():
     print(f"| `**Decide:**` items in TODO.md files | {totals['decide_items']} (plus open D-items in DESIGN.md) |")
     print(f"| docs stood by default, last 7 days (`Stood-By:` commits; one bulletin line each) | {totals['stood_7d']} |")
     hits = ", ".join(f"{n} {k}" for k, n in sorted(kinds.items())) or "0"
+    hits += f" ({hits_unread} transcripts not read)" if hits_unread else ""
     print(f"| usage-limit hits, last 7 days (plan's own samples; episodes at 100%) | {hits} |")
     if usage:
         print(f"| plan now / extra usage | {usage.get('limits_now') or '?'} / {usage.get('extra_usage') or '?'} |")
@@ -882,22 +1017,8 @@ def main():
               + ("; ".join(f"{k} {v['sessions']} · {common.cost_text(v['usd'])}" for k, v in passes.items()) or "none")
               + " |")
     print(f"| always-loaded lines, user level (`~/.claude/CLAUDE.md` + imports + rules) | {user_always} |")
-    if interruptions.get("channels"):
-        ch = interruptions["channels"]
-        def part(c):
-            k = c["kinds"]
-            return f"{c['n']} ({k.get('recommended', 0)} took the pick)"
-        print(f"| interruptions, last 7 days (`bin/interruptions`; class: hooks/attention.py) | "
-              f"{interruptions.get('total')} — questions: AskUserQuestion {part(ch['ask'])}, D-items {part(ch['memo'])}, "
-              f"{interruptions.get('predictable_pct')}% predictable, {ch['ask']['kinds'].get('unranked', 0)} with no pick; "
-              f"hand-offs {ch['handoff']['n']} ({', '.join(f'{k} {n}' for k, n in ch['handoff']['kinds'].items())}); "
-              + (f"resent by a Stop hook {ch['repeat']['n']} ({', '.join(f'{k} {n}' for k, n in ch['repeat']['kinds'].items())}"
-                 f"{'; unattended not in the total' if 'unattended' in ch['repeat']['kinds'] else ''}); "
-                 if 'repeat' in ch else "")
-              + f"permission dialogs {ch['permission']['n']}; notices {ch['notice']['n']}; "
-              f"trust dialogs waiting {sum(len(v) for v in (interruptions.get('trust_waiting') or {}).values())} |")
-    else:
-        print("| interruptions, last 7 days (`bin/interruptions`) | ⚠ no output |")
+    print("| interruptions, last 7 days (`bin/interruptions`; class: hooks/attention.py) | "
+          + interruptions_text(interruptions) + " |")
     if asks.get("measured"):
         pc = lambda v: "–" if v is None else f"{v}%"   # a sieve-only week leaves a share unknown
         print(f"| the owner's asks, last {asks['window_days']} days (`bin/asks`) | {asks['asks']} in {asks['themes']} themes, "
@@ -908,7 +1029,8 @@ def main():
     else:
         print(f"| the owner's asks (`bin/asks`) | not measured — {asks.get('why')} |")
     print(f"| budget: `me/` · `rules/` | {totals['budget_me']} · {totals['budget_rules']} |")
-    print(f"| sessions this week / transcripts archived this week | {sessions_week} / {archived_week} |")
+    skip_note = f" ({skipped_transcripts} skipped)" if skipped_transcripts else ""
+    print(f"| sessions this week / transcripts archived this week | {sessions_week} / {archived_week}{skip_note} |")
     print(f"| bulletin entries live | {live} |")
     print(f"| auto-memory entries in the vault / index lines | {memory} / {index_lines} |")
     print(f"| projects with a transcript this week and no memory link | {len(unlinked)} ({', '.join(unlinked) or 'none'}) |")

@@ -11,7 +11,6 @@ as a prompt; each records its own total_cost_usd and duration_ms. Python 3.9, st
 """
 import argparse
 import concurrent.futures
-import importlib.machinery
 import json
 import os
 import re
@@ -32,7 +31,7 @@ LLM = {"haiku": ("claude-haiku-4-5-20251001", None), "opus-medium": ("claude-opu
 def load_jev():
     sys.path.insert(0, os.path.dirname(HERE))
     import _regatta  # the core's tool() finds jev (G37)
-    return importlib.machinery.SourceFileLoader("jev", _regatta.need("jev")).load_module()
+    return _regatta.common().load_source("jev", _regatta.need("jev"))
 
 
 def llm_call(prompt, model, effort, cwd):

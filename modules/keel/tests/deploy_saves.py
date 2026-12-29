@@ -1,0 +1,1826 @@
+"""Strict-read, settlement and page-loss cases (keel-deploy-saves S12–S14), run by deploy_saves.sh: the real keel, as a command
+and loaded, against a stand-in CLI and MCP server that share one served page and one room."""
+import collections
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+
+T = Path(os.environ.get("DEPLOY_SAVES_T") or sys.exit("run it through deploy_saves.sh"))
+KEEL = Path(__file__).resolve().parent.parent / "bin" / "keel"
+DOC = """# Deploy saves
+
+Typo here.
+
+- **D1 — First?** Body.
+  - A — alpha
+  - B — beta
+  ➤ Recommended: A
+  ➤ Answer:
+
+- **D2 — Second?** Body.
+  - A — one
+  - B — two
+  ➤ Recommended: B
+  ➤ Answer:
+
+- **D3 — Third?** Body.
+  - A — yes
+  - B — no
+  ➤ Recommended: A
+  ➤ Answer:
+
+---
+
+## Open feedback
+"""
+CLI = """#!%s
+import json, os, sys
+t, a = os.environ["DEPLOY_SAVES_T"], sys.argv[1:]
+if a[0] == "deploy":
+    space = a[a.index("--space") + 1] if "--space" in a else None
+    lost = space and os.path.exists(t + "/lost-" + space)
+    open(t + "/sent", "a").write("refused\\n" if lost else "cli\\n")
+    if lost:
+        sys.exit("✗ space not found")
+    n = sum(1 for _ in open(t + "/sent"))
+    space = space or "sp-%%d" %% n
+    open(t + "/page.html", "w").write(open(a[1] + "/index.html").read())
+    print(json.dumps({"uuid": space, "url": "https://spacesheep.dev/@sam/" + space, "sha": "v%%d" %% n, "is_update": n > 1}))
+elif a[0] == "versions":
+    print('{"versions": []}')
+""" % sys.executable
+
+
+class Room:
+    """What the server holds: the room's events, and how live_events misbehaves (`odd`, a function of the call)."""
+    events, odd, posts = [], None, []
+
+
+class Server(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def reply(self, code, body, ctype="application/json"):
+        with contextlib.suppress(OSError):
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+    def do_GET(self):
+        self.reply(401, "{}")
+
+    def do_POST(self):
+        msg = json.loads(self.rfile.read(int(self.headers["Content-Length"])) or b"{}")
+        if "method" not in msg:
+            return self.reply(404, "{}")
+        if msg["method"] != "tools/call":
+            return self.reply(200 if "id" in msg else 202, json.dumps({"jsonrpc": "2.0", "id": msg.get("id"), "result": {}}))
+        name, args = msg["params"]["name"], msg["params"]["arguments"]
+        Room.posts.append(name)
+        out, bad = {"ok": True}, None
+        if name in ("live_events", "get_space") and (T / ("lost-" + args["uuid"])).exists():
+            bad = "not_found: no space"
+        elif name == "live_events":
+            new = [e for e in Room.events if e["seq"] > args["after"]]
+            out = {"events": new, "next_after": max([args["after"]] + [e["seq"] for e in new])}
+            out = Room.odd(args, out) if Room.odd else out
+        elif name == "list_comments":
+            out = {"comments": []}
+        elif name == "create_version":
+            page = (T / "page.html").read_text()
+            for r in args["replacements"]:
+                page = page.replace(r["old_string"], r["new_string"], 1)
+            (T / "page.html").write_text(page)
+            with open(T / "sent", "a") as f:
+                f.write("mcp\n")
+            out = {"ok": True, "version": "m%d" % len(Room.posts)}
+        res = {"content": [{"type": "text", "text": bad or json.dumps(out)}], "isError": bool(bad)}
+        self.reply(200, json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": res}))
+
+
+def git(*a, at=None):
+    return subprocess.run(["git", "-C", str(at), *a], check=True, capture_output=True, text=True).stdout.strip()
+
+
+class DeploySaves(unittest.TestCase):
+    maxDiff = None
+
+    @classmethod
+    def setUpClass(cls):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        at = "http://127.0.0.1:%d" % server.server_address[1]
+        (T / "spacesheep").write_text(CLI)
+        (T / "spacesheep").chmod(0o755)
+        os.environ.update(MEMO_SHEEP_BIN=str(T / "spacesheep"), MEMO_SHEEP_MCP=at + "/mcp", MEMO_SHEEP_APP=at, SPACESHEEP_KEY="k1")
+        ld = importlib.machinery.SourceFileLoader("keel_deploy_saves", str(KEEL))
+        cls.k = importlib.util.module_from_spec(importlib.util.spec_from_loader(ld.name, ld))
+        ld.exec_module(cls.k)
+
+    def setUp(self):
+        """A page of its own, up and current, on a pushed claude/* branch in a folder with a space in its name."""
+        Room.events, Room.odd = [], None
+        for f in [T / "sent", T / "sheep" / "sheep.json", *T.glob("lost-*")]:
+            f.unlink(missing_ok=True)
+        self.name = self._testMethodName[5:]
+        self.top, origin = T / "work trees" / self.name, T / (self.name + ".git")
+        self.top.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+        git("init", "-q", at=self.top)
+        git("remote", "add", "origin", str(origin), at=self.top)
+        git("commit", "-q", "--allow-empty", "-m", "base", at=self.top)
+        git("push", "-q", "origin", "main", at=self.top)  # the landing reader needs a published base
+        git("checkout", "-q", "-b", "claude/ds", at=self.top)
+        (self.top / "docs").mkdir()
+        self.doc = self.top / "docs" / "ds.md"
+        self.doc.write_text(DOC)
+        self.commit("doc")
+        self.key = "%s@claude/ds:docs/ds.md" % self.name
+        self.keel("sheep", self.doc)
+        self.shown = self.pin()["sha"]
+
+    def commit(self, what, old=None, new=None):
+        if old:
+            self.doc.write_text(self.doc.read_text().replace(old, new))
+        git("add", "-A", at=self.top)
+        git("commit", "-qm", what, at=self.top)
+        git("push", "-q", "origin", "claude/ds", at=self.top)
+
+    def keel(self, *a, rc=0, env=None):
+        r = subprocess.run([sys.executable, str(KEEL), *map(str, a)], capture_output=True, text=True, cwd=str(self.top),
+                           env=dict(os.environ, **(env or {})))
+        if rc is not None:
+            self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
+        return r
+
+    def pin(self, **change):
+        f = T / "sheep" / "sheep.json"
+        d = json.loads(f.read_text())
+        if change:
+            d[self.key].update(change)
+            f.write_text(json.dumps(d))
+        return d[self.key]
+
+    def save(self, seq=1, who="sam", **items):
+        at = "2026-12-24T10:%02d:00Z" % seq
+        Room.events = Room.events + [{"seq": seq, "at": at, "name": "memo-save", "from": {"name": who},
+                                      "data": {"sha": self.shown, "items": items, "comments": [], "feedback": "", "savedAt": at}}]
+
+    def beat(self, seq, name):
+        Room.events = Room.events + [{"seq": seq, "at": "2026-12-24T10:%02d:00Z" % seq, "name": name, "from": {"name": "sam", "seed": "s1"},
+                                      "data": {"sha": self.shown}}]
+
+    def drain(self, **kw):
+        """One drain of the page's room: the seqs it added, and the opens and reads it logged."""
+        counts = {}
+        got = self.k.drain_saves(self.k.Mcp("k1", timeout=10), self.key, self.pin()["space"], path=self.doc, counts=counts, **kw)
+        return [sv["seq"] for sv in got], counts["opens"], counts["reads"]
+
+    def test_unread_rooms(self):
+        """Read whole or not at all, a second page like the first; the next drain takes what the bad one showed, once."""
+        self.save(seq=3, D1="A")
+        self.beat(4, "memo-open")
+        self.drain()
+        self.save(seq=6, D2="A")
+        self.beat(7, "memo-open")
+        self.save(seq=9, D3="A")
+        late, file = Room.events[-1], T / "sheep" / "sheep.json"
+        before = file.read_bytes()
+        words = {"no answers": "Save 9 came with no answers document", "same page again": "the same events again past 7"}
+        for name, bad in {"no list": {"next_after": 9}, "no cursor": {"events": [late]}, "a true cursor": {"events": [late], "next_after": True},
+                          "text": "busy", "not an event": {"events": ["x"], "next_after": 9}, "no seq": {"events": [{"name": "memo-open"}], "next_after": 9},
+                          "no answers": {"events": [{k: v for k, v in late.items() if k != "data"}], "next_after": 9},
+                          "same page again": {"events": Room.events[2:4], "next_after": 7}}.items():
+            for page in (1, 2):
+                if (name, page) == ("same page again", 1):
+                    continue
+                with self.subTest(name, page=page):
+                    def odd(a, o, page=page, bad=bad):
+                        if page == 2 and a["after"] == 4:
+                            return {"events": Room.events[2:4], "next_after": 7}
+                        return bad
+                    Room.odd = odd
+                    with self.assertRaisesRegex(self.k.Stop, words.get(name, "in a shape this tool has not seen")):
+                        self.drain()
+                    self.assertEqual(file.read_bytes(), before)
+        Room.odd = None
+        self.assertEqual(self.drain(), ([6, 9], 1, 0))
+        self.assertEqual(([sv["seq"] for sv in self.pin()["saves"]], self.pin()["events_after"]), ([3, 6, 9], 9))
+
+    def test_empty_answer_with_a_zero_cursor(self):
+        """next_after 0 on an empty read is no restart: what was read just before it is not read again."""
+        Room.odd = lambda a, o: o if o["events"] else {"events": [], "next_after": 0}
+        self.save(D1="B")
+        self.beat(2, "memo-open")
+        self.assertEqual(self.drain(), ([1], 1, 0))
+        self.assertEqual(self.pin()["events_after"], 2)
+        file = T / "sheep" / "sheep.json"
+        was = file.stat().st_ino
+        self.assertEqual(self.drain(), ([], 0, 0))
+        self.assertEqual(file.stat().st_ino, was, "an empty poll rewrites nothing")
+        self.keel("sheep", "pull", self.doc, "--write")
+        self.assertEqual((self.pin()["saves"], self.pin()["events_after"]), ([], 2))
+        self.assertEqual(self.drain(), ([], 0, 0))
+
+    def test_a_save_between_the_read_and_its_probe(self):
+        """The probe from 0 reads what the first answer lacked: taken once, with its open and its heartbeat."""
+        self.save(seq=7, D2="A")
+        self.beat(8, "memo-open")
+        self.drain()
+
+        def odd(a, o):
+            if a["after"] == 8 and len(Room.events) == 2:
+                self.save(seq=9, D1="B")   # these land once this read is answered
+                self.beat(10, "memo-open")
+                self.beat(11, "memo-read")
+                return {"events": [], "next_after": 0}
+            return o if o["events"] else {"events": [], "next_after": 0}
+        Room.odd = odd
+        self.assertEqual(self.drain(), ([9], 1, 1))
+        self.assertEqual(([sv["seq"] for sv in self.pin()["saves"]], self.pin()["events_after"]), ([7, 9], 11))
+        self.assertEqual(self.drain(), ([], 0, 0))
+
+    def test_a_restarted_room_is_read_from_its_start(self):
+        self.save(seq=7, D2="A")
+        self.drain()
+        Room.events = []
+        self.save(seq=1, D1="B")
+        Room.events[0]["at"] = "2026-12-25T10:00:00Z"
+        Room.odd = lambda a, o: o if o["events"] else {"events": [], "next_after": 0}
+        self.assertEqual(self.drain(), ([1], 0, 0))
+        self.assertEqual(([sv["seq"] for sv in self.pin()["saves"]], self.pin()["events_after"]), ([7, 1], 1))
+
+    def test_concurrent_drains(self):
+        """A second drain runs whole while the first waits on its answer: each event is counted by one of them."""
+        self.save(seq=1, D1="A")
+        self.beat(2, "memo-open")
+        inner = []
+
+        def odd(a, o):
+            if not inner:
+                inner.append(None)
+                self.beat(3, "memo-read")
+                self.save(seq=4, D2="A")
+                inner[0] = self.drain()   # sees 3 and 4, which this answer lacks
+            return o
+        Room.odd = odd
+        self.assertEqual((self.drain(), inner[0]), (([], 0, 0), ([1, 4], 1, 1)))
+        self.assertEqual(([sv["seq"] for sv in self.pin()["saves"]], self.pin()["events_after"]), ([1, 4], 4))
+
+    def test_a_torn_map_is_never_written_over(self):
+        """Nor is a second page made, which no pin could record. Repaired, the same calls go through."""
+        self.save(D1="B")
+        self.commit("typo", "Typo here.", "Fixed here.")
+        file = T / "sheep" / "sheep.json"
+        whole, sent = file.read_text(), (T / "sent").read_text()
+        gone = json.loads(whole)
+        gone["old@claude/gone:docs/x.md"] = {}
+        for torn in (whole[:-20], "[]", ""):
+            with self.subTest(torn[-20:]):
+                file.write_text(torn)
+                for what in (lambda: self.k.update_pin(self.key, lambda p: dict(p, saves=[])), lambda: self.k.sheep_prune(),
+                             lambda: self.k.sheep(self.doc), lambda: self.k.sheep_blob(self.key),
+                             lambda: self.k.drain_saves(self.k.Mcp("k1", timeout=10), self.key, "sp-1", path=self.doc)):
+                    with self.assertRaisesRegex(self.k.Stop, "keel's pins"):
+                        what()
+                for a in (("sheep", self.doc), ("sheep", "prune"), ("sheep", "drain"), ("sheep", "pull", self.doc, "--write")):
+                    self.keel(*a, rc=None)
+                self.assertEqual((file.read_text(), (T / "sent").read_text()), (torn, sent))
+        file.write_text(json.dumps(gone))
+        self.keel("sheep", "prune")
+        self.assertEqual(list(json.loads(file.read_text())), [self.key])
+        self.keel("sheep", "pull", self.doc, "--write")
+        self.assertIn("B", self.k.answers_of(self.doc.read_text())[0]["D1"])
+        self.assertIn("Fixed here.", (T / "page.html").read_text())
+        file.unlink()
+        self.assertEqual(self.k.pins_strict(), {}, "no map yet is an empty one")
+
+    def figure(self, color):
+        (self.doc.with_suffix("")).mkdir(exist_ok=True)
+        (self.doc.with_suffix("") / "a.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"><rect fill="%s"/></svg>' % color)
+
+    def blob(self):
+        """What sheep_blob hands to sheep: its src, with the figure read as the page would."""
+        with patch.object(self.k, "sheep", lambda memo, src, plain: src):
+            src = self.k.sheep_blob(self.key)
+        return src, src["figs"]("ds/a.svg")
+
+    def test_a_moving_blob_ref(self):
+        """The branch moves after each git read in turn: text, figure and version stay the first tip's."""
+        self.figure("red")
+        self.commit("figure", "Typo here.", "Typo here.\n\n![a](ds/a.svg)")
+        old = git("rev-parse", "HEAD", at=self.top)
+        self.figure("blue")
+        self.commit("both", "Typo here.", "Fixed here.")
+        new, real, ref = git("rev-parse", "HEAD", at=self.top), self.k.git, "refs/heads/claude/ds"
+        for word in ("rev-parse", "show", "log"):
+            git("update-ref", ref, old, at=self.top)
+
+            def git_(top, *a, **kw):
+                r = real(top, *a, **kw)
+                if a[0] == word:
+                    git("update-ref", ref, new, at=self.top)
+                return r
+            with self.subTest(word), patch.object(self.k, "git", git_):
+                src, (svg, why) = self.blob()
+                self.assertEqual((src["sha"], src["tip"], src["ref"], src["gd"]), (old, old, ref, self.top))
+                self.assertIn("Typo here.", src["text"])
+                self.assertIn("red", svg, why)
+                self.assertEqual(git("rev-parse", ref, at=self.top), new)
+        src, (svg, _) = self.blob()
+        self.assertEqual((src["sha"], "Fixed here." in src["text"], "blue" in svg), (new, True, True))
+
+    def test_a_git_that_fails_holds(self):
+        """A failed read is a Stop with nothing sent, on a checkout's road and a blob's; a figure not there is not one."""
+        self.figure("red")
+        self.commit("figure", "Typo here.", "Fixed here.\n\n![a](ds/a.svg)")
+        real, was, asked = self.k.git, ((T / "sent").read_text(), self.pin()), []
+
+        def git_(top, *a, **kw):
+            if a[0] == fails:
+                asked.append(a[0])
+                if kw.get("check", True):
+                    raise self.k.Stop("git %s: unable to read tree" % a[0])
+                return subprocess.CompletedProcess(a, 128, "", "unable to read tree")
+            return real(top, *a, **kw)
+        for road, words in ((lambda: self.k.sheep(self.doc), ("status", "log")),
+                            (lambda: self.k.sheep_blob(self.key), ("rev-parse", "show", "log", "ls-tree"))):
+            for fails in words:
+                with self.subTest(fails), patch.object(self.k, "git", git_), self.assertRaises(self.k.Stop):
+                    road()
+                self.assertEqual(asked.pop(), fails)
+                self.assertEqual(((T / "sent").read_text(), self.pin()), was)
+        read = self.blob()[0]["figs"]
+        self.assertEqual((read("ds/none.svg"), read("ds")[0], read("ds/../../x.svg")[0]), ((None, "not there"), None, None))
+        lost = git("rev-parse", "HEAD:docs/ds/a.svg", at=self.top)
+        (self.top / ".git" / "objects" / lost[:2] / lost[2:]).unlink()
+        with self.assertRaisesRegex(self.k.Stop, "docs/ds/a.svg does not read"):
+            read("ds/a.svg")
+
+    def unseed_main(self):
+        """An origin with no main yet, as a repo's first push of a branch leaves it."""
+        git("update-ref", "-d", "refs/heads/main", at=git("remote", "get-url", "origin", at=self.top))
+        for ref in ("refs/heads/main", "refs/remotes/origin/main"):
+            git("update-ref", "-d", ref, at=self.top)
+
+    def unjudged_pull(self, out):
+        """What a writing pull says where origin has no main: the landing guard holds the Save first, then, with that guard
+        put aside, the Approve's own check says what it lacks."""
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            with self.assertRaisesRegex(self.k.Stop, "origin's main is absent.*saved words wait"):
+                self.k.sheep_pull(self.doc, write=True, out={})
+            self.assertEqual([sv["seq"] for sv in self.pin()["saves"]], [1])
+            with patch.object(self.k, "landed_answer_refusal", return_value=None):
+                self.k.sheep_pull(self.doc, write=True, out=out)
+        return said.getvalue()
+
+    def seed_main(self):
+        """Put an empty `main` on origin so approve_ground can judge claude/ds without main holding docs/ds.md."""
+        base = git("rev-list", "--max-parents=0", "claude/ds", at=self.top)   # setUp's own empty first commit
+        git("push", "-q", "origin", "%s:refs/heads/main" % base, at=self.top)
+
+    def test_a_settled_save_is_never_folded(self):
+        """Settled words are excluded before attribution, priority and merge; preview consumes nothing; write acknowledges."""
+        self.save(seq=1, who="guest", D1="B")
+        Room.events[-1]["data"].update(feedback="stale feedback",
+                                       comments=[{"text": "stale note", "quote": "Typo here."}])
+        self.save(seq=2, who="sam", D3="B")
+        Room.events[-1]["data"]["priority"] = "high"
+        self.drain()
+        # before settlement, owner Save 2's priority would apply
+        pre, _, _, _ = self.k.fold_page_saves(self.top, "docs/ds.md", self.doc.read_text(), [self.pin()["saves"][1]])
+        self.assertEqual(self.k.doc_priority(pre.split("\n")), "high")
+        self.commit("settled", "## Open feedback\n",
+                    "## Open feedback\n\n> **Settled.** Save 2026-12-24T10:01:00Z: old.\n\n"
+                    "> **Settled.** Save 2026-12-24T10:02:00Z: old priority.\n")
+        self.save(seq=3, who="sam", D2="A")
+        self.drain()
+        self.assertEqual([sv["seq"] for sv in self.k.waiting_saves(self.pin(), self.doc.read_text())], [3])
+        # preview names the settled Saves and consumes nothing
+        head = git("rev-parse", "HEAD", at=self.top)
+        preview = self.keel("sheep", "pull", self.doc).stdout
+        self.assertIn("[save 1] → left out: the doc settles it", preview)
+        self.assertIn("[save 2] → left out: the doc settles it", preview)
+        self.assertEqual(([sv["seq"] for sv in self.pin()["saves"]], self.pin().get("receipt"),
+                          git("rev-parse", "HEAD", at=self.top)), ([1, 2, 3], None, head))
+        self.assertEqual(self.k.answers_of(self.doc.read_text())[0].get("D2") or "", "")
+        # written pull alongside a later answer: settled Saves affect neither attribution, priority nor text
+        said = self.keel("sheep", "pull", self.doc, "--write").stdout
+        self.assertIn("[save 1] → left out: the doc settles it", said)
+        self.assertIn("[save 2] → left out: the doc settles it", said)
+        text = self.doc.read_text()
+        now = self.k.answers_of(text)[0]
+        self.assertEqual((now.get("D1") or "", now["D2"], now.get("D3") or "",
+                          self.k.doc_priority(text.split("\n")), self.pin()["saves"]),
+                         ("", "A", "", "normal", []))
+        self.assertNotIn("stale feedback", text)
+        self.assertNotIn("stale note", text)
+        msg = git("log", "-1", "--format=%B", at=self.top)
+        self.assertIn("Saved-By: sam", msg)
+        self.assertNotIn("guest", msg)
+        self.assertEqual((self.pin()["receipt"]["saves"], self.pin()["receipt"]["what"]),
+                         (["2026-12-24T10:01:00Z", "2026-12-24T10:02:00Z", "2026-12-24T10:03:00Z"],
+                          "D2, less 2 Saves the doc settles"))
+        # alone on the pin: preview still consumes nothing; written pull acknowledges it without a commit
+        # and the board hears it was left out, never taken
+        self.pin(saves=[dict(Room.events[0], space=self.pin()["space"])], receipt=None)
+        head = git("rev-parse", "HEAD", at=self.top)
+        self.keel("sheep", "pull", self.doc)
+        self.assertEqual((len(self.pin()["saves"]), self.pin().get("receipt"), git("rev-parse", "HEAD", at=self.top)),
+                         (1, None, head))
+        out = {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.k.sheep_pull(self.doc, write=True, out=out)
+        self.assertEqual((out["taken"], [(r["seq"], r["why"]) for r in out["refused"]], self.pin().get("refused_saves") or []),
+                         ([], [(1, "the doc settles it")], []))
+        self.assertEqual((self.pin()["saves"], self.pin()["receipt"]["saves"], self.pin()["receipt"]["what"],
+                          git("rev-parse", "HEAD", at=self.top)),
+                         ([], ["2026-12-24T10:01:00Z"], "nothing new (the doc had it, or settled it)", head))
+        self.assertEqual(self.k.answers_of(self.doc.read_text())[0].get("D1") or "", "")
+
+    def test_only_an_exact_settlement_drops_words(self):
+        """A bare sequence or a closed fenced example (any fence char or length) never settles a Save."""
+        stamp = "2026-12-24T10:01:00Z"
+        line = "> **Settled.** Save %s: old." % stamp
+        cases = [
+            ("bare-no-stamp", "> **Settled.** Save seq 1: old room.", None, "D1"),
+            ("bare-with-stamp", "> **Settled.** Save seq 1: old room.", stamp, "D1"),
+            ("closed-backtick", "```\n%s\n```" % line, stamp, "D2"),
+            ("closed-tilde", "~~~\n%s\n~~~" % line, stamp, "D3"),
+            ("closed-four-backtick-inner-three", "````\n```\n%s\n```\n````" % line, stamp, "D1"),
+            ("closed-longer-closer", "```\n%s\n````" % line, stamp, "D2"),
+            ("closed-tilde-inner-backtick", "~~~\n```\n%s\n~~~~" % line, stamp, "D3"),
+            ("closed-before-later-unclosed", "```\n%s\n```\n\n~~~\nopen tail" % line, stamp, "D1"),
+            ("blockquote-backtick", "> ```\n%s\n> ```" % line, stamp, "D2"),
+            ("blockquote-tilde", "> ~~~\n%s\n> ~~~" % line, stamp, "D3"),
+            ("blockquote-four-backtick-inner-three", "> ````\n> ```\n%s\n> ```\n> ````" % line, stamp, "D1"),
+            ("blockquote-unclosed", "> ```\n%s" % line, stamp, "D2"),
+        ]
+        base_text = self.doc.read_text()
+        for label, block, sent, item in cases:
+            with self.subTest(label):
+                self.doc.write_text(base_text.replace("## Open feedback\n", "## Open feedback\n\n%s\n" % block))
+                self.commit("case " + label)
+                Room.events = []
+                self.pin(events_after=0, saves=[])
+                self.save(**{item: "B"})
+                Room.events[0]["data"]["savedAt"] = sent
+                self.drain()
+                sv, text = self.pin()["saves"][0], self.doc.read_text()
+                self.assertFalse(self.k.settled_exactly(sv, text))
+                self.assertIsNone(self.k.unclosed_settled_line(sv, text))
+                self.assertEqual([w["seq"] for w in self.k.waiting_saves(self.pin(), text)], [1])
+                if sent is None:
+                    with self.assertRaisesRegex(self.k.Stop, "no savedAt"):
+                        self.k.settle_save(str(self.doc), "1", "try")
+                self.keel("sheep", "pull", self.doc, "--write")
+                self.assertEqual(self.k.answers_of(self.doc.read_text())[0][item], "B")
+        # a live settlement right after a closed blockquote fence or after a blank line ending a quote still counts
+        sv = {"seq": 1, "data": {"savedAt": stamp}}
+        for live in ("> ```\n> example\n> ```\n%s\n" % line, "> ```\n> unclosed\n\n%s\n" % line):
+            self.assertTrue(self.k.settled_exactly(sv, base_text + "\n" + live))
+
+    def test_a_settlement_below_an_open_fence_counts(self):
+        """`settle_save` closes any open fence first; a legacy line inside an unclosed fence holds pull until repaired."""
+        shapes = (
+            ("backtick", "look here:\n```\nx = 1", "```"),
+            ("merge-broken", "```\nlog line\n```", "```"),
+            ("four-backtick-short-inner", "look here:\n````\nx = 1\n```", "````"),
+            ("tilde-with-backtick-inner", "look here:\n~~~\nx = 1\n```", "~~~"),
+            ("four-tilde-short-inner", "look here:\n~~~~\nx = 1\n~~~", "~~~~"),
+        )
+        for n, (label, feedback, closer) in enumerate(shapes):
+            with self.subTest(label):
+                if self.doc.read_text() != DOC:
+                    self.doc.write_text(DOC)
+                    self.commit("reset " + label)
+                Room.events = []
+                self.pin(events_after=0, saves=[])
+                self.save(seq=2 * n + 1)
+                Room.events[-1]["data"]["feedback"] = feedback
+                self.keel("sheep", "pull", self.doc, "--write")
+                before = self.doc.read_text()
+                self.save(seq=2 * n + 2, D1="B")
+                self.drain()
+                sv = self.pin()["saves"][-1]
+                # legacy: written inside the unclosed fence without closing it first
+                with patch.object(self.k, "fence_closer", lambda ls: []), contextlib.redirect_stdout(io.StringIO()):
+                    self.k.settle_save(str(self.doc), str(2 * n + 2), "a slip")
+                self.commit("legacy " + label)
+                legacy_text = self.doc.read_text()
+                self.assertFalse(self.k.settled_exactly(sv, legacy_text))
+                self.assertIsNotNone(self.k.unclosed_settled_line(sv, legacy_text))
+                self.assertEqual([w["seq"] for w in self.k.waiting_saves(self.pin(), legacy_text)], [2 * n + 2])
+                for args in (("sheep", "pull", self.doc), ("sheep", "pull", self.doc, "--write")):
+                    r = self.keel(*args, rc=1)
+                    self.assertRegex(r.stderr, r"close the code fence above line \d+ of docs/ds.md.*unclosed code fence")
+                self.assertEqual(self.k.answers_of(self.doc.read_text())[0].get("D1") or "", "")
+                self.assertEqual([w["seq"] for w in self.pin()["saves"]], [2 * n + 2])
+                # repair: close the fence above the genuine settlement record and commit, then retry pull
+                repaired = legacy_text.replace("\n> **Settled.**", "\n%s\n\n> **Settled.**" % closer, 1)
+                self.doc.write_text(repaired)
+                self.commit("repaired " + label)
+                self.assertTrue(self.k.settled_exactly(sv, self.doc.read_text()))
+                self.assertEqual(self.k.waiting_saves(self.pin(), self.doc.read_text()), [])
+                said = self.keel("sheep", "pull", self.doc, "--write").stdout
+                self.assertIn("[save %d] → left out: the doc settles it" % (2 * n + 2), said)
+                self.assertEqual((self.k.answers_of(self.doc.read_text())[0].get("D1") or "", self.pin()["saves"]), ("", []))
+                # new settle_save: closes the fence itself before appending a live settlement
+                self.doc.write_text(before)
+                self.commit("before " + label)
+                self.pin(saves=[sv])
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.k.settle_save(str(self.doc), str(2 * n + 2), "a slip")
+                live_text = self.doc.read_text()
+                self.assertFalse(self.k.fenced(live_text.split("\n"))[-1])
+                self.assertTrue(self.k.settled_exactly(sv, live_text))
+                self.assertEqual(self.k.waiting_saves(self.pin(), live_text), [])
+                self.commit("settled " + label)
+                self.keel("sheep", "pull", self.doc, "--write")
+                self.assertEqual((self.k.answers_of(self.doc.read_text())[0].get("D1") or "", self.pin()["saves"]), ("", []))
+
+    def test_a_settled_save_holds_no_page(self):
+        """A live exact settlement clears `waiting_saves`, including for an already-taken Save pinned on this host."""
+        self.save(seq=1, D1="B")
+        self.drain()
+        self.assertEqual([w["seq"] for w in self.k.waiting_saves(self.pin(), self.doc.read_text())], [1])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.k.settle_save(str(self.doc), "1", "old")
+        self.commit("settled 1")
+        self.assertEqual(self.k.waiting_saves(self.pin(), self.doc.read_text()), [])
+        # an old Save whose answer is already in git still waits on the pin until settled, and `settle_save` settles it
+        self.commit("git took D2", "  ➤ Recommended: B\n  ➤ Answer:\n\n- **D3", "  ➤ Recommended: B\n  ➤ Answer:\n  A\n\n- **D3")
+        self.save(seq=2, D2="A")
+        self.drain()
+        self.assertEqual([w["seq"] for w in self.k.waiting_saves(self.pin(), self.doc.read_text())], [2])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.k.settle_save(str(self.doc), "2", "already taken")
+        self.commit("settled 2")
+        self.assertEqual(self.k.waiting_saves(self.pin(), self.doc.read_text()), [])
+
+    def test_an_approve_alone_holds_no_page(self):
+        """An Approve without words never counts as waiting, and stays on the pin until its judge can run."""
+        self.unseed_main()
+        self.save(seq=1)
+        Room.events[0]["data"].update(items={}, approve=True, seal="x")
+        self.drain()
+        self.assertEqual(self.k.waiting_saves(self.pin(), self.doc.read_text()), [])
+        # unjudged (origin has no main yet): kept on the pin for its judge
+        out = {}
+        self.assertIn("an Approve waits in the pin, not judged:", self.unjudged_pull(out))
+        self.assertTrue(out.get("approve_waits"))
+        self.assertEqual([sv["seq"] for sv in self.pin()["saves"]], [1])
+        # once judgeable (origin has main): the judge runs and consumes it
+        self.seed_main()
+        out = {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.k.sheep_pull(self.doc, write=True, out=out)
+        self.assertEqual((self.pin()["saves"], [v for v, _ in out["approves"]]), ([], ["refused"]))
+
+    def test_an_approve_with_words_says_what_holds_it(self):
+        """An Approve carrying words counts as waiting; while unjudged, pull keeps both and names the missing prerequisite."""
+        self.unseed_main()
+        self.save(seq=1, D1="B")
+        Room.events[0]["data"].update(approve=True, seal="x")
+        self.drain()
+        wait = self.k.waiting_saves(self.pin(), self.doc.read_text())
+        self.assertEqual([sv["seq"] for sv in wait], [1])
+        self.assertTrue(any(map(self.k.is_approve, wait)))
+        # unjudged (no main on origin): neither words nor approval taken; names the missing prerequisite
+        out = {}
+        self.assertRegex(self.unjudged_pull(out), "an Approve with words waits in the pin, not judged:.*main")
+        self.assertIn("main", out.get("approve_waits") or "")
+        self.assertEqual((self.k.answers_of(self.doc.read_text())[0].get("D1") or "",
+                          [sv["seq"] for sv in self.pin()["saves"]]), ("", [1]))
+        # once the prerequisite is met: words are taken, Approve refused for accompanying words, nothing left waiting
+        self.seed_main()
+        out = {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.k.sheep_pull(self.doc, write=True, out=out)
+        self.assertEqual((self.k.answers_of(self.doc.read_text())[0]["D1"],
+                          self.pin()["saves"], self.k.waiting_saves(self.pin(), self.doc.read_text()),
+                          [v for v, _ in out["approves"]]), ("B", [], [], ["refused"]))
+
+    def test_settle_save_reads_pin_and_guards_other_legacy_lines(self):
+        """`settle_save` resolves pinned Saves across restarts and pageless pins, refuses ambiguous seqs, and never closes
+        an open fence below another Save's legacy settlement line."""
+        # restarted room: pin holds old seq 1, old seq 7 and new seq 1; room only holds new seq 1
+        old1 = {"seq": 1, "at": "2026-12-24T10:01:00Z", "space": "sp-1", "from": "sam",
+                "data": {"sha": self.shown, "items": {"D1": "B"}, "comments": [], "feedback": "", "savedAt": "2026-12-24T10:01:00Z"}}
+        old7 = {"seq": 7, "at": "2026-12-24T10:07:00Z", "space": "sp-1", "from": "sam",
+                "data": {"sha": self.shown, "items": {"D2": "A"}, "comments": [], "feedback": "", "savedAt": "2026-12-24T10:07:00Z"}}
+        new1 = {"seq": 1, "at": "2026-12-25T10:01:00Z", "space": "sp-1", "from": "sam",
+                "data": {"sha": self.shown, "items": {"D3": "B"}, "comments": [], "feedback": "", "savedAt": "2026-12-25T10:01:00Z"}}
+        Room.events = [{"seq": 1, "at": new1["at"], "name": "memo-save", "from": {"name": "sam"}, "data": new1["data"]}]
+        self.pin(saves=[old1, old7, new1])
+        with self.assertRaisesRegex(self.k.Stop, "matches 2 Saves.*2026-12-24T10:01:00Z.*2026-12-25T10:01:00Z.*settle docs/ds.md save:"):
+            self.k.settle_save(str(self.doc), "1", "ambiguous")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.k.settle_save(str(self.doc), "7", "from pin")
+        self.commit("settled 7")
+        self.assertTrue(self.k.settled_exactly(old7, self.doc.read_text()))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.k.settle_save(str(self.doc), "2026-12-24T10:01:00Z", "exact stamp")
+        self.commit("settled old 1")
+        self.assertTrue(self.k.settled_exactly(old1, self.doc.read_text()))
+        self.assertFalse(self.k.settled_exactly(new1, self.doc.read_text()))
+        # with one of the two settled, the sequence number means the other; the gate names what a pull alone clears
+        bare = dict(old7, seq=8, data=dict(old7["data"], savedAt=None))
+        Room.events.append({"seq": 8, "at": bare["at"], "name": "memo-save", "from": {"name": "sam"}, "data": bare["data"]})
+        why, _ = self.k.routed_check(self.key, self.doc.read_text(), "sp-1", pin=self.pin(), top=self.top, log=False)
+        self.assertIn("[save:8] seq 8 (no savedAt: only the pull clears it)", why)
+        self.assertIn("[save:1] 2026-12-25T10:01:00Z", why)
+        before = self.doc.read_text()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.k.settle_save(str(self.doc), "1", "the one left")
+        self.assertTrue(self.k.settled_exactly(new1, self.doc.read_text()))
+        self.doc.write_text(before)
+        # pageless held_only pin: settles from pin without a space or SPACESHEEP_KEY
+        self.pin(space=None, let_go=["sp-0"], saves=[new1])
+        with patch.dict(os.environ, {"SPACESHEEP_KEY": ""}), contextlib.redirect_stdout(io.StringIO()):
+            self.k.settle_save(str(self.doc), "1", "held only")
+        self.commit("settled held_only")
+        self.assertEqual(self.k.waiting_saves(self.pin(), self.doc.read_text()), [])
+        # settling Save 2 must not close an open fence below Save 1's legacy settlement line
+        self.doc.write_text(DOC + "\n**sam, 2026-12-24:** look:\n```\nx = 1\n\n> **Settled.** Save 2026-12-24T10:01:00Z: a slip\n")
+        self.commit("legacy trapped")
+        Room.events = []
+        self.pin(space="sp-1", saves=[], events_after=0)
+        self.save(seq=2, D2="A")
+        self.drain()
+        before = self.doc.read_text()
+        with self.assertRaisesRegex(self.k.Stop, "inside an unclosed code fence.*close the fence above it"):
+            self.k.settle_save(str(self.doc), "2", "also old")
+        self.assertEqual(self.doc.read_text(), before)
+        self.assertIsNotNone(self.k.unclosed_settled_line(old1, self.doc.read_text()))
+
+    def test_settled_save_excluded_from_fold_and_lookout(self):
+        """`fold_page_saves`, `lookout_events`, `lookout_gone`, `seeded_priorities` and `held_steps` honor settlements."""
+        plan = "\n## Action plan\n\n- **S2 — Next** — Do it · session worker · after: D2 · status: not started\n"
+        self.commit("plan", "---\n", plan + "\n---\n")
+        self.save(seq=1, who="guest", D1="maybe later")
+        self.save(seq=2, who="sam", D3="B")
+        Room.events[-1]["data"]["priority"] = "high"
+        self.drain()
+        sv1, sv2 = self.pin()["saves"][:2]
+        # before settlement, owner Save 2's priority applies in fold_page_saves and seeded_priorities
+        pre, _, _, _ = self.k.fold_page_saves(self.top, "docs/ds.md", self.doc.read_text(), [sv2])
+        self.assertEqual(self.k.doc_priority(pre.split("\n")), "high")
+        with patch.object(self.k, "seed_save_rel", lambda *a, **kw: json.dumps({"rel": "docs/ds.md", "saves": [sv2], "applied": {}})):
+            self.assertEqual(self.k.seeded_priorities(str(self.top), "HEAD", "docs/handoff/b.md"), {"docs/ds.md": "high"})
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.k.settle_save(str(self.doc), "1", "slip")
+        self.commit("settled 1")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.k.settle_save(str(self.doc), "2", "old priority")
+        self.commit("settled 2")
+        # lookout_events emits no save event for settled Saves whose boxes are still blank
+        mcp = self.k.Mcp("k1", timeout=10)
+        evs, _ = self.k.lookout_events({self.key: ["D1", "D2", "D3"]}, collections.defaultdict(dict, pending=[]),
+                                       self.k.pins(), {self.name: self.top}, [mcp, 0], True, [], only={self.key})
+        self.assertEqual([e for e in evs if e["kind"] == "save"], [])
+        # a pending save event whose Saves were settled between passes is skipped cleanly, never carded
+        stale_ev = {"doc": self.key, "kind": "save", "id": "save:%s:2" % self.pin()["space"][:8], "rel": "docs/ds.md",
+                    "top": self.top, "branch": "claude/ds", "items": ["D3"], "seqs": [1, 2],
+                    "view": (self.top, "refs/heads/claude/ds")}
+        self.assertEqual(self.k.lookout_gone(stale_ev, "save", {"host": "h1"}, False),
+                         {"action": "skipped", "why": "the doc settles it"})
+        said = [(1, "refused", "the doc settles it"), (2, "refused", "the doc settles it")]
+        self.assertEqual(self.outcomes(), said + said, "settle's own word, then the skip's")
+        # nor is a live session hailed for it, or its Save pulled
+        with patch.object(self.k, "run_where", lambda *a: ("here", "", None)), \
+                patch.object(self.k, "resolve_session", lambda *a, **kw: ("idle", {"session_id": "s" * 8, "state": "idle"}, "x")), \
+                patch.object(self.k, "sheep_pull", side_effect=AssertionError("pulled")), \
+                patch.object(self.k, "lookout_take", side_effect=AssertionError("took")), \
+                patch.object(self.k, "hail_session", side_effect=AssertionError("hailed")):
+            got = self.k.lookout_act(dict(stale_ev, skip=None, sessions=[], view=None), "h1", {}, False)
+        self.assertEqual((got["action"], got["why"]), ("skipped", "the doc settles it"))
+        # held_steps judges the committed doc directly when every handed Save is live-settled, and still stops on refusal
+        found, notes = self.k.held_steps(self.top, "HEAD", [("docs/ds.md", "S2")], handed={"docs/ds.md": ([sv2], {})})
+        self.assertEqual((found, notes), ([], []))
+        bad_sv = dict(sv2, seq=9, data=dict(sv2["data"], savedAt="2026-12-24T10:09:00Z", items={"D2": "- **D2 — dup**"}))
+        _, bad_notes = self.k.held_steps(self.top, "HEAD", [("docs/ds.md", "S2")], handed={"docs/ds.md": ([bad_sv], {})})
+        self.assertTrue(any("Save for docs/ds.md could not merge" in n for n in bad_notes), bad_notes)
+        # fresh owner Save 3 beside settled Saves 1 & 2: settled Saves pollute neither event, fold, priority nor seed
+        self.save(seq=3, who="sam", D2="A")
+        self.drain()
+        evs, _ = self.k.lookout_events({self.key: ["D1", "D2", "D3"]}, collections.defaultdict(dict, pending=[]),
+                                       self.k.pins(), {self.name: self.top}, [mcp, 0], True, [], only={self.key})
+        save_evs = [e for e in evs if e["kind"] == "save"]
+        self.assertEqual((len(save_evs), save_evs[0]["items"], save_evs[0]["seqs"], save_evs[0]["saved_by"]),
+                         (1, ["D2"], [3], ["sam"]))
+        merged, rep, viewers, refused = self.k.fold_page_saves(self.top, "docs/ds.md", self.doc.read_text(), self.pin()["saves"])
+        self.assertEqual((self.k.answers_of(merged)[0].get("D1") or "", self.k.answers_of(merged)[0]["D2"],
+                          self.k.answers_of(merged)[0].get("D3") or "",
+                          self.k.doc_priority(merged.split("\n")), viewers, refused), ("", "A", "", "normal", ["sam"], []))
+        ev = dict(save_evs[0], view=(self.top, "refs/heads/claude/ds"))
+        with patch.object(self.k, "held_branch", lambda *a: (None, False)), \
+                patch.object(self.k, "lookout_week", lambda *a: None), \
+                patch.object(self.k, "lookout_tool", lambda n: "/bin/true"):
+            got = self.k.lookout_gone(ev, "save", {"host": "h1"}, True)
+        self.assertEqual(got["action"], "would dispatch", got)
+        # seeded_priorities ignores a settled owner Save's priority and fails closed when git show fails on an existing doc
+        with patch.object(self.k, "seed_save_rel", lambda *a, **kw: json.dumps({"rel": "docs/ds.md", "saves": [sv2], "applied": {}})):
+            self.assertEqual(self.k.seeded_priorities(str(self.top), "HEAD", "docs/handoff/b.md"), {})
+            with patch.object(self.k, "git_bytes_text", lambda *a: None), \
+                    self.assertRaisesRegex(self.k.Stop, "git show.*did not answer"):
+                self.k.seeded_priorities(str(self.top), "HEAD", "docs/handoff/b.md")
+        # ambiguous legacy settlement inside an unclosed fence holds fold_page_saves and lookout_gone, tried again each pass
+        self.doc.write_text(self.doc.read_text().replace("\n> **Settled.**", "\n```\nx = 1\n\n> **Settled.**", 1))
+        self.commit("unclosed legacy")
+        with self.assertRaisesRegex(self.k.Stop, "unclosed code fence"):
+            self.k.fold_page_saves(self.top, "docs/ds.md", self.doc.read_text(), self.pin()["saves"])
+        got = self.k.lookout_gone(ev, "save", {"host": "h1"}, True)
+        self.assertEqual(got["action"], self.k.GATED)
+        self.assertRegex(got["card"], r"close the code fence above line \d+ of docs/ds.md, commit it and pull again")
+        # the repair survives the lookout's cut on a long path and a millisecond stamp
+        stamp, rel = "2026-12-24T10:01:00.000Z", "docs/keel-deploy-saves-2026-12-25.md"
+        with self.assertRaises(self.k.Stop) as e:
+            self.k.partition_settled([{"seq": 1, "data": {"savedAt": stamp}}], "```\n> **Settled.** Save %s: x" % stamp, rel)
+        self.assertIn("close the code fence above line 2 of %s, commit it and pull again" % rel, str(e.exception)[:120])
+        # and that doc's seeded word alone is left out, another's stands
+        (self.top / "docs" / "other.md").write_text(DOC)
+        self.commit("other")
+        two = json.dumps({"rel": "docs/ds.md", "saves": [sv2], "applied": {}})
+        other = {"docs/ds.md": ([sv1, sv2], {}), "docs/other.md": ([sv2], {})}
+        with patch.object(self.k, "seed_save_rel", lambda *a, **kw: two), patch.object(self.k, "parse_handed_save", lambda raw: other), \
+                patch.object(self.k, "saves_priority", lambda *a: "high"):   # other.md is younger than the Save's commit
+            self.assertEqual(self.k.seeded_priorities(str(self.top), "HEAD", "docs/handoff/b.md"), {"docs/other.md": "high"})
+
+    def test_a_carried_event_of_a_settled_save_is_skipped(self):
+        """An event carried from an earlier pass is skipped on both roads once settled, before and after the written pull."""
+        self.save(seq=5, D2="A")
+        self.drain()
+        evs, _ = self.k.lookout_events({self.key: ["D1", "D2", "D3"]}, collections.defaultdict(dict, pending=[]),
+                                       self.k.pins(), {self.name: self.top}, [self.k.Mcp("k1", timeout=10), 0], True, [], only={self.key})
+        ev = json.loads(json.dumps(self.k.pending_of([e for e in evs if e["kind"] == "save"][0], {})))
+        ev = dict(ev, top=self.top, view=None)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.k.settle_save(str(self.doc), "5", "slip")
+        self.commit("settled 5")
+        for when in ("before", "after"):
+            with self.subTest(when + " the pull"), patch.object(self.k, "run_where", lambda *a: ("here", "", None)), \
+                    patch.object(self.k, "resolve_session", lambda *a, **kw: ("idle", {"session_id": "s" * 8, "state": "idle"}, "x")), \
+                    patch.object(self.k, "hail_session", side_effect=AssertionError("hailed")):
+                self.assertEqual(self.k.lookout_act(ev, "h1", {}, True)["action"], "skipped")
+                self.assertEqual(self.k.lookout_gone(ev, "save", {"host": "h1"}, True)["action"], "skipped")
+            self.keel("sheep", "pull", self.doc, "--write")
+        self.assertEqual([sv["seq"] for sv in self.pin()["settled_saves"]], [5])
+
+    def test_an_event_of_a_settled_and_a_live_save_is_heard(self):
+        """A pull took the live one in and the hail was refused: the next pass still tells the session, or cards it."""
+        self.save(seq=5, D2="A")
+        self.save(seq=6, D1="B")
+        self.drain()
+        evs, _ = self.k.lookout_events({self.key: ["D1", "D2", "D3"]}, collections.defaultdict(dict, pending=[]),
+                                       self.k.pins(), {self.name: self.top}, [self.k.Mcp("k1", timeout=10), 0], True, [], only={self.key})
+        ev = [e for e in evs if e["kind"] == "save"][0]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.k.settle_save(str(self.doc), "5", "slip")
+        self.commit("settled 5")
+        self.keel("sheep", "pull", self.doc, "--write")
+        self.assertEqual((self.k.answers_of(self.doc.read_text())[0]["D1"], self.pin()["saves"]), ("B", []))
+        ev = dict(json.loads(json.dumps(self.k.pending_of(ev, {"plumb": "committed x (pushed)"}))), top=self.top, view=None)
+        hailed = []
+        with patch.object(self.k, "run_where", lambda *a: ("here", "", None)), \
+                patch.object(self.k, "resolve_session", lambda *a, **kw: ("idle", {"session_id": "s" * 8, "state": "idle"}, "x")), \
+                patch.object(self.k, "lookout_take", lambda *a, **kw: (None, None)), \
+                patch.object(self.k, "hail_session", lambda rec, about, kind, *a, **kw: hailed.append(kind) or {"verdict": "delivered"}):
+            self.assertEqual(self.k.lookout_act(ev, "h1", {}, False)["action"], "hailed")
+        self.assertEqual(hailed, ["save"])
+        self.assertNotEqual(self.k.lookout_gone(ev, "save", {"host": "h1"}, True)["action"], "skipped")
+
+    def outcomes(self):
+        """The board's notes of what became of each Save."""
+        f = self.k.state_dir() / "page-saves.jsonl"
+        return [(r["seq"], r["outcome"], r.get("why")) for r in map(json.loads, f.read_text().splitlines()) if "outcome" in r]
+
+    def test_a_page_never_writes_a_settlement(self):
+        """A settlement line in a guest's feedback, note or answer is quoted or indented: the Save it names still folds."""
+        line = "> **Settled.** Save 2026-12-24T10:01:00Z: old"
+        self.save(seq=1, D1="B")
+        named = Room.events[0]
+        for where in ("feedback", "note", "stray", "answer"):
+            with self.subTest(where):
+                self.doc.write_text(DOC)
+                if git("status", "--porcelain", at=self.top):
+                    self.commit("reset " + where)
+                Room.events = []
+                self.save(seq=2, who="guest", **({"D2": "A\n" + line} if where == "answer" else {}))
+                data = Room.events[0]["data"]
+                if where == "feedback":
+                    data["feedback"] = "hello\n" + line
+                elif where != "answer":
+                    data["comments"] = [{"text": "hello\n" + line, "quote": "Typo here." if where == "note" else "gone"}]
+                self.pin(events_after=0, saves=[])
+                self.keel("sheep", "pull", self.doc, "--write")
+                text = self.doc.read_text()
+                self.assertIn("**Settled.** Save 2026-12-24T10:01:00Z: old", text)
+                self.assertFalse(self.k.settled_exactly(named, text))
+                self.pin(saves=[dict(named, space=self.pin()["space"])])
+                self.keel("sheep", "pull", self.doc, "--write")
+                self.assertEqual(self.k.answers_of(self.doc.read_text())[0]["D1"], "B")
+
+    def gate(self, branch="claude/ds"):
+        """The gate's refusal of the doc as it stands, for BRANCH: its own pin's, or a seed's, which has none."""
+        key = self.key.replace("claude/ds", branch)
+        return self.k.routed_check(key, self.doc.read_text(), self.pin()["space"], pin=self.k.pins().get(key), top=self.top, log=False)[0]
+
+    def bare(self, seq, **data):
+        """The owner's Save SEQ, sent with no `savedAt`."""
+        self.save(seq=seq)
+        Room.events[-1]["data"].update(savedAt=None, **data)
+
+    def wait_with(self, rounds, idle, poll=10 ** 6):
+        """(rc, words) of a wait in this process on a clock of its own, 30 s a round: ROUNDS acts before each drain, then the
+        idle limit."""
+        clock, acts, real = [1e9], list(rounds), self.k.drain_saves
+
+        def drain(*a, **kw):
+            if not acts:
+                clock[0] += idle
+            elif (act := acts.pop(0)):
+                act()
+            clock[0] += 30 if idle > 100 else 1
+            return real(*a, **dict(kw, wait=0, path=None))
+        with patch.object(time, "time", lambda: clock[0]), patch.object(time, "sleep", lambda s: None), \
+                patch.object(self.k, "drain_saves", drain), contextlib.redirect_stdout(io.StringIO()) as said:
+            rc = self.k.sheep_wait(self.doc, idle=idle, poll=poll, quiet=20)
+        self.assertEqual(acts[:1] if rc == 0 and poll else [], [], said.getvalue())   # an idle end came at the idle limit
+        return rc, said.getvalue()
+
+    def test_two_saves_of_one_time(self):
+        """A guest's Save that copies the owner's time never settles the owner's: the pull goes first."""
+        self.save(seq=8, D1="B")
+        self.save(seq=9, who="guest", D2="junk")
+        Room.events[1]["data"]["savedAt"] = at = Room.events[0]["data"]["savedAt"]
+        self.drain()
+        before = self.doc.read_text()
+        for which in ("9", "8", at):
+            with self.subTest(which), self.assertRaisesRegex(self.k.Stop, "carry one time.*sheep pull docs/ds.md --write. first"):
+                self.k.settle_save(str(self.doc), which, "junk")
+        self.assertEqual(self.doc.read_text(), before)
+        # an Approve alone of that time is no less the owner's
+        Room.events[0]["data"].update(items={}, approve=True, seal="x")
+        self.pin(events_after=0, saves=[])
+        self.drain()
+        with self.assertRaisesRegex(self.k.Stop, "carry one time"):
+            self.k.settle_save(str(self.doc), "9", "junk")
+        # still in the room alone, too
+        self.pin(events_after=0, saves=[])
+        with self.assertRaisesRegex(self.k.Stop, "carry one time"):
+            self.k.settle_save(str(self.doc), "9", "junk")
+        # a restarted room's numbers are below the old cursor: its Saves are newer than all the pin has seen
+        Room.events[0]["data"].update(items={"D1": "B"}, approve=None)
+        self.pin(events_after=50, events_at="2026-12-24T08:00:00Z")
+        with self.assertRaisesRegex(self.k.Stop, "carry one time"):
+            self.k.settle_save(str(self.doc), "9", "junk")
+        # one Save sent twice is one, by either number
+        Room.events = [Room.events[1], dict(Room.events[1], seq=10, at="2026-12-24T10:10:00Z")]
+        self.pin(events_after=0, saves=[])
+        self.drain()
+        for which in ("9", at, "10"):
+            self.doc.write_text(before)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.k.settle_save(str(self.doc), which, "junk")
+        self.commit("settled")
+        self.assertEqual(self.k.waiting_saves(self.pin(), self.doc.read_text()), [])
+
+    def test_two_saves_of_one_time_after_the_pull(self):
+        """With nothing left for a pull to take, one line settles both, by either's name: refused, or taken in and handled."""
+        first = self.doc.read_text()
+        for n, what in enumerate(("refused", "")):
+            for which in range(3):
+                with self.subTest(what=what, which=which):
+                    a = 5 + 10 * n + 2 * which
+                    for seq, who in ((a, "sam"), (a + 1, "guest")):
+                        self.save(seq=seq, who=who, **({"D2": "- **D2 — dup %d**" % seq} if what else {}))
+                        Room.events[-1]["data"].update(savedAt="2026-12-24T09:%02d:00Z" % a, feedback="" if what else "word %d" % seq)
+                    with self.assertRaisesRegex(self.k.Stop, "carry one time"):   # still in the room, on no pin
+                        self.k.settle_save(str(self.doc), str(a), "done")
+                    self.keel("sheep", "pull", self.doc, "--write")
+                    self.assertEqual((self.pin()["saves"], a in [sv["seq"] for sv in self.pin()["refused_saves"]]), ([], bool(what)))
+                    if not what:
+                        self.assertIn("word %d" % a, self.doc.read_text())
+                        self.doc.write_text(first)
+                        self.commit("handled %d" % a)
+                    self.assertIn("[save:%d]" % (a + 1), self.gate())
+                    with contextlib.redirect_stdout(io.StringIO()) as said:
+                        self.k.settle_save(str(self.doc), (str(a), str(a + 1), "2026-12-24T09:%02d:00Z" % a)[which], "done")
+                    self.assertIn("(%d, %d, of one time)" % (a, a + 1), said.getvalue())
+                    self.commit("settled %d" % a)
+                    self.assertEqual((self.gate(), self.gate("claude/new")), (None, None))
+                    first = self.doc.read_text()
+
+    def test_a_thread_settles_no_save(self):
+        """A thread's reason in the form of a Save's own settlement is refused, nothing posted or written."""
+        self.save(seq=1, D1="B")
+        self.drain()
+        at, before = Room.events[0]["data"]["savedAt"], self.doc.read_text()
+        note = {"id": "c-1", "body": "why so?", "anchor_id": None, "created_at": "2026-12-24T10:09:00Z"}
+        with patch.object(self.k, "sheep_comments", lambda *a, **kw: {"comments": [note]}), \
+                patch.object(self.k, "post_mark", side_effect=["m-1"]) as post, contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(self.k.Stop, "would settle that Save too"):
+                self.k.settle(str(self.doc), "c-1", "Save %s: said better there" % at)
+            self.assertEqual((self.doc.read_text(), post.call_count), (before, 0))
+            self.k.settle(str(self.doc), "c-1", "Save %s says it better" % at)
+        self.assertEqual([sv["seq"] for sv in self.k.waiting_saves(self.pin(), self.doc.read_text())], [1])
+
+    def test_a_bare_save_is_done_where_its_words_went(self):
+        """One with no `savedAt` that a pull took in frees the branch that took it and a ref that holds the commit, no other."""
+        git("checkout", "-q", "-b", "claude/two", at=self.top)
+        self.doc.write_text(self.k.with_routed(self.doc.read_text(), "2026-12-24T09:00:00Z", self.pin()["space"], "claude/two"))
+        git("commit", "-qam", "routed", at=self.top)
+        git("checkout", "-q", "claude/ds", at=self.top)
+        self.bare(3, items={"D1": "B"}, feedback="look here")
+        self.keel("sheep", "pull", self.doc, "--write")
+        self.assertEqual(self.pin()["bare_saves"][-1]["commit"], git("rev-parse", "HEAD", at=self.top))
+        self.doc.write_text(DOC.replace("Answer:", "Answer: B", 1))
+        self.commit("handled")
+        seed = lambda ref: self.k.routed_line_cmd(self.top, ref, "claude/new-seed", "Build docs/ds.md.", check=True, dry=True)
+        rc, out = seed("claude/two")
+        self.assertEqual((rc, "[save:3] seq 3 (no savedAt: a pull on claude/ds took it in" in " ".join(out["refused"])), (3, True), out)
+        self.assertNotIn("only the pull clears it", " ".join(out["refused"]))
+        self.assertEqual((seed("claude/ds")[0], self.gate()), (0, None))
+        # one that changes nothing went where the doc held its words already
+        self.bare(4, items={"D1": "B"})
+        self.keel("sheep", "pull", self.doc, "--write")
+        self.assertEqual(self.pin()["bare_saves"][-1]["commit"], git("rev-parse", "HEAD", at=self.top))
+
+    def test_a_bare_save_stays_done_after_the_landing(self):
+        """`bare_saves` moves with the page to main's pin, so the branch's pin can be pruned."""
+        git("branch", "-f", "main", at=self.top)
+        self.bare(2, feedback="look here")
+        self.keel("sheep", "pull", self.doc, "--write")
+        self.doc.write_text(DOC.replace("Typo", "Word"))
+        self.commit("handled")
+        self.keel("sheep", self.doc)
+        git("checkout", "-q", "main", at=self.top)
+        git("merge", "-q", "--no-ff", "-m", "land", "claude/ds", at=self.top)
+        git("push", "-q", "origin", "main", ":claude/ds", at=self.top)
+        self.assertIn("landed from claude/ds", self.keel("sheep", self.doc).stderr)
+        git("branch", "-qD", "claude/ds", at=self.top)
+        f = T / "sheep" / "sheep.json"
+        old = json.loads(f.read_text())
+        old[self.key]["deployed"] = "2026-01-01T00:00:00+00:00"
+        f.write_text(json.dumps(old))
+        self.assertIn("dropped " + self.key, self.keel("sheep", "prune").stdout)
+        self.key = self.key.replace("claude/ds", "main")
+        self.assertEqual(([sv["seq"] for sv in self.pin()["bare_saves"]], self.gate("main")), ([2], None))
+
+    def test_a_stamp_is_a_whole_time(self):
+        """A viewer's `savedAt` that is no ISO time is no stamp: settling writes none of it. The pull clears such a Save."""
+        owner = "2026-12-24T10:01:00Z"
+        for at in (owner + ": x", "x: a\n> **Settled.** Save " + owner, owner + "\n", " " + owner, "2026-12-24"):
+            with self.subTest(at):
+                sv = {"seq": 2, "data": {"savedAt": at}}
+                self.assertEqual(self.k.sent_stamp(sv), owner if at.strip() == owner else "")
+        for at in (owner, "2026-12-24T10:01:00.123Z", "2026-12-24T10:01:00+01:00"):
+            self.assertEqual(self.k.sent_stamp({"data": {"savedAt": at}}), at)
+        self.save(seq=2, who="guest", D2="- **D2 — dup**")
+        Room.events[0]["data"]["savedAt"] = "x: a\n> **Settled.** Save " + owner
+        self.drain()
+        before = self.doc.read_text()
+        with self.assertRaisesRegex(self.k.Stop, "no savedAt"):
+            self.k.settle_save(str(self.doc), "2", "slip")
+        self.assertEqual(self.doc.read_text(), before)
+        gate, seed = self.gate, lambda: self.gate("claude/new")
+        self.assertIn("only the pull clears it", gate())
+        self.keel("sheep", "pull", self.doc, "--write")
+        self.assertEqual(([sv["seq"] for sv in self.pin()["refused_saves"]], gate()), ([2], None))
+        # nor does it hold a seed's gate, which has no pin of its own, nor once ten more refusals push it off the list
+        self.assertIsNone(seed())
+        self.pin(refused_saves=[])
+        self.assertEqual((gate(), seed()), (None, None))
+        # one the pull took in is done with too, its words handled and gone since; one not pulled yet still holds
+        self.save(seq=3, who="guest")
+        Room.events[-1]["data"].update(savedAt=None, feedback="look here")
+        self.assertIn("[save:3]", gate())
+        self.keel("sheep", "pull", self.doc, "--write")
+        self.assertIn("look here", self.doc.read_text())
+        self.doc.write_text(before)
+        self.commit("handled")
+        self.assertEqual((gate(), seed()), (None, None))
+
+    def test_a_wait_sleeps_on_past_a_settled_save(self):
+        """`sheep wait` is no alarm for a Save the doc settles; a new one still wakes it."""
+        self.save(seq=3, D1="B")
+        self.drain()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.k.settle_save(str(self.doc), "3", "slip")
+        self.commit("settled 3")
+        self.assertIn("nothing on the page", self.keel("sheep", "wait", self.doc, "--idle", "2").stdout)
+        self.assertEqual([sv["seq"] for sv in self.pin()["saves"]], [3])
+        # a doc away for a moment (a rebase) ends no wait, and a settled Save is no reason to listen beside the watch
+        away = self.doc.with_suffix(".away")
+        rc, said = self.wait_with([lambda: self.doc.rename(away), None, lambda: away.rename(self.doc), None], idle=30)
+        self.assertEqual((rc, "nothing on the page" in said), (0, True), said)
+        # one that stays away (a rename) while the owner saves wakes the session, the Save named and kept
+        self.save(seq=5, D3="B")
+        rc, said = self.wait_with([lambda: self.doc.rename(away)] + [None] * 8, idle=600)
+        self.assertEqual((rc, "docs/ds.md does not read, and a Save (5) still waits in the pin" in said), (1, True), said)
+        for words in ("sheep pull %s --write` takes it once the doc is back" % self.doc, "sheep <new path>`, then pull there with --write"):
+            self.assertIn(words, said)
+        away.rename(self.doc)
+        Room.events.pop()
+        self.pin(saves=self.pin()["saves"][:1], events_after=3)
+        with patch.object(self.k, "watch_reads", lambda p: {"ts": 1}), patch.object(self.k, "run_where", lambda *a: ("here", "", None)), \
+                contextlib.redirect_stdout(io.StringIO()) as said:
+            self.k.sheep_wait(self.doc, idle=2)
+        self.assertIn("no wait is needed", said.getvalue())
+        self.save(seq=4, D2="A")
+        self.assertIn("taking it in", self.keel("sheep", "wait", self.doc, "--idle", "20").stdout)
+        now = self.k.answers_of(self.doc.read_text())[0]
+        self.assertEqual((now.get("D1") or "", now["D2"], self.pin()["saves"]), ("", "A", []))
+
+    def test_a_wait_whose_doc_is_away(self):
+        """Past WAIT_AWAY only a Save the doc did not settle ends the wait: a settled one and an Approve wait to the idle limit."""
+        away = self.doc.with_suffix(".away")
+        gone = lambda: self.doc.rename(away)
+        self.save(seq=7, D1="B")
+        self.drain()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.k.settle_save(str(self.doc), "7", "slip")
+        self.commit("settled 7")
+        rc, said = self.wait_with([gone] + [None] * 8, idle=6600)
+        self.assertEqual((rc, "nothing on the page" in said, "does not read" in said), (0, True, False), said)
+        away.rename(self.doc)
+        self.save(seq=8)
+        Room.events[-1]["data"].update(approve=True, seal="x")
+        with patch.object(self.k, "approve_ground", side_effect=self.k.Stop("origin does not answer")):
+            rc, said = self.wait_with([gone] + [None] * 8, idle=6600)
+        self.assertEqual((rc, "docs/ds.md does not read, and an Approve still waits in the pin" in said), (0, True), said)
+        away.rename(self.doc)
+        # a comment beside the Save: its thread is shown, then the Save is named
+        self.pin(saves=[])
+        notes = []
+
+        def both():
+            gone()
+            self.save(seq=9, D3="B")
+            notes.append({"id": "c-1", "body": "why so?", "anchor_id": None, "created_at": "2026-12-24T10:09:00Z"})
+        with patch.object(self.k, "sheep_comments", lambda *a, **kw: {"comments": list(notes)}):
+            rc, said = self.wait_with([both] + [None] * 8, idle=6600, poll=0)
+        self.assertEqual((rc, said.count("why so?"), "a Save (9) still waits in the pin" in said), (1, 1, True), said)
+        self.assertEqual((list(self.pin()["woke"]["words"]), [sv["seq"] for sv in self.pin()["saves"]]), (["c-1"], [9]))
+        # the doc back by the time the comments are shown: the Save is named, and nothing says the doc does not read
+        self.pin(woke=None)
+        away.rename(self.doc)
+        notes.clear()
+        Room.events, reads = [], []
+
+        def read(*a, **kw):
+            if notes and len(reads) < 9:
+                reads.append(1)
+                if len(reads) == 2:
+                    away.rename(self.doc)
+            return {"comments": list(notes)}
+        with patch.object(self.k, "sheep_comments", read):
+            self.pin(saves=[], events_after=0, events_at="")
+            rc, said = self.wait_with([both] + [None] * 8, idle=6600, poll=0)
+        self.assertEqual((rc, said.count("why so?"), "a Save (9) still waits in the pin" in said, "does not read" in said), (0, 1, True, False), said)
+
+
+    def run_recovery(self, said):
+        """Run the printed batch recovery unchanged, outside its checkout."""
+        command = next(c for c in re.findall(r"`([^`]+)`", said) if " sheep pull " in c)
+        r = subprocess.run(["bash", "-c", command], cwd=T, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_deleted_page(self):
+        self.commit("typo", "Typo here.", "Fixed here.")
+        lost = self.pin()["space"]
+        (T / ("lost-" + lost)).touch()
+        self.keel("sheep", self.doc)
+        self.assertEqual((T / "sent").read_text().split(), ["cli", "refused", "cli"])
+        self.assertEqual(self.pin()["old_space"], lost)
+        self.save(D1="B")
+        self.drain()
+        lost, sv = self.pin()["space"], self.pin()["saves"][0]
+        self.pin(saves=[{k: v for k, v in sv.items() if k != "space"}], taken=["thread"], talking=["talk"],
+                 bare_saves=[{"seq": 7}], refused_saves=[{"seq": 8}])
+        self.commit("more", "Fixed here.", "Fixed twice.")
+        (T / ("lost-" + lost)).touch()
+        said = self.keel("sheep", self.doc, rc=1).stderr
+        self.assertIn("no new page goes up", said)
+        pin = self.pin()
+        self.assertEqual((pin.get("space"), pin["old_space"], pin["saves"][0]["space"]), (None, lost, lost))
+        self.assertEqual((pin["taken"], pin["talking"], pin["bare_saves"][0]["space"]), (["thread"], ["talk"], lost))
+        Room.posts.clear()
+        self.run_recovery(said)
+        self.assertNotIn("list_comments", Room.posts)
+        self.assertNotIn("live_events", Room.posts)
+        self.assertEqual(self.k.answers_of(self.doc.read_text())[0]["D1"], "B")
+        self.assertEqual(self.pin()["saves"], [])
+        self.keel("sheep", self.doc)
+        self.assertNotIn(self.pin()["space"], (None, lost))
+        self.assertIn(">B</textarea>", (T / "page.html").read_text())
+
+    def test_loss_needs_confirmation_and_keeps_a_concurrent_move(self):
+        self.commit("typo", "Typo here.", "Fixed here.")
+        lost, before = self.pin()["space"], self.pin()
+        (T / ("lost-" + lost)).touch()
+        for proof in (False, None):
+            with patch.object(self.k, "team_gone_read", return_value=proof), self.assertRaises(self.k.Stop):
+                self.k.sheep(self.doc, plain=True)
+            self.assertEqual(self.pin(), before)
+        for on in (False, None):
+            with patch.object(self.k, "team_read", return_value=True), patch.object(self.k, "team_on", return_value=on), \
+                    self.assertRaisesRegex(self.k.DeployHeld, "list_teams"):
+                self.k.sheep(self.doc, plain=True)
+            self.assertEqual(self.pin(), before)
+        def moved(*a):
+            self.pin(space="sp-moved", events_after=22)
+            return True
+        with patch.object(self.k, "team_gone_read", moved), self.assertRaisesRegex(self.k.DeployHeld, "changed"):
+            self.k.sheep(self.doc, plain=True)
+        self.assertEqual((self.pin()["space"], self.pin()["events_after"]), ("sp-moved", 22))
+
+    def test_empty_loss_failed_replacement_then_retry(self):
+        self.commit("typo", "Typo here.", "Fixed here.")
+        lost = self.pin()["space"]
+        (T / ("lost-" + lost)).touch()
+        run = self.k.subprocess.run
+        def refuse_new(args, **kw):
+            if "deploy" in args and "--space" not in args:
+                return subprocess.CompletedProcess(args, 1, "", "✗ upload failed")
+            return run(args, **kw)
+        with patch.object(self.k.subprocess, "run", refuse_new), self.assertRaisesRegex(self.k.Stop, "upload failed"):
+            self.k.sheep(self.doc, plain=True)
+        self.assertEqual((self.pin().get("space"), self.pin()["old_space"]), (None, lost))
+        self.keel("sheep", self.doc)
+        self.assertNotIn(self.pin()["space"], (None, lost))
+        self.keel("sheep", self.doc)  # add its new link once
+        before = (T / "sent").read_text()
+        self.keel("sheep", self.doc)
+        self.assertEqual((T / "sent").read_text(), before)
+
+    def test_carried_save_of_an_unknown_page(self):
+        sv = {"seq": 1, "at": "2026-12-24T10:01:00Z", "from": "guest", "data": {"items": {"D1": "B"}}}
+        for source, gone, viewer, rc in (("sp-old", [], "guest", 0), ("sp-odd", ["sp-team"], "sam", 1),
+                                         ("sp-team", ["sp-team"], "guest", 0)):
+            with self.subTest(source):
+                self.pin(space=None, old_space="sp-old", let_go=gone, saves=[dict(sv, space=source, **{"from": viewer})], refused_saves=[])
+                said = self.keel("sheep", "pull", self.doc, "--write", rc=rc)
+                self.assertEqual((len(self.pin()["saves"]), len(self.pin()["refused_saves"])), (1, 0) if rc else (0, int(source == "sp-team")))
+                if rc:
+                    self.assertIn("restore", said.stderr)
+        self.pin(saves=[dict(sv, space="sp-old")])
+        with patch.object(self.k, "fence_unread", return_value="policy unread"), self.assertRaisesRegex(self.k.Stop, "policy unread"):
+            self.k.sheep_pull(self.doc, write=True)
+        self.assertEqual(len(self.pin()["saves"]), 1)
+
+    def test_a_pin_with_saves_and_no_page_adopts_none(self):
+        old, page = self.key, self.pin()["space"]
+        git("mv", "docs/ds.md", "docs/new.md", at=self.top)
+        self.doc = self.doc.with_name("new.md")
+        self.commit("renamed")
+        self.key = old.replace("ds.md", "new.md")
+        sv = {"seq": 1, "at": "2026-12-24T10:01:00Z", "from": "sam", "space": "sp-lost",
+              "data": {"items": {"D1": "B"}, "savedAt": "2026-12-24T10:01:00Z"}}
+        odd = dict(sv, seq=2, why="x")
+        self.k.update_pin(self.key, lambda q: dict(old_space="sp-lost", saves=[sv], refused_saves=[odd], bare_saves=[{"seq": 3}]))
+        for _ in range(2):
+            self.assertIn("no new page goes up", self.keel("sheep", self.doc, rc=1).stderr)
+            self.assertIsNone(self.k.adopt_page(self.top, "claude/ds", "docs/new.md", self.key, self.name))
+            self.assertEqual(self.pin()["saves"], [sv])
+        loc = dict(top=self.top, branch="claude/ds", rel="docs/new.md", slug=None, key=self.key, text=self.doc.read_text())
+        with patch.object(self.k, "plumb_where", lambda *a, **kw: loc), self.assertRaisesRegex(self.k.Stop, "one by one") as held:
+            self.k.sheep_pull(self.key, write=True, plumb=True, separate_saves=True)
+        self.run_recovery(str(held.exception))
+        self.keel("sheep", self.doc)
+        self.assertEqual((self.pin()["space"], self.pin()["refused_saves"][0]["why"], self.pin()["bare_saves"][0]["seq"]), (page, "x", 3))
+        self.assertEqual(self.pin()["bare_saves"][0]["space"], "sp-lost")
+        self.commit("settled", "## Open feedback\n", "## Open feedback\n\n> **Settled.** Save %s: old.\n" % sv["data"]["savedAt"])
+        for n, one in enumerate((sv, dict(sv, data={"approve": True, "items": {}}))):
+            was = self.key
+            git("mv", "docs/" + self.doc.name, "docs/new%d.md" % n, at=self.top)
+            self.doc = self.doc.with_name("new%d.md" % n)
+            self.commit("renamed again")
+            self.key = old.replace("ds.md", self.doc.name)
+            self.k.update_pin(self.key, lambda q: dict(old_space="sp-lost", saves=[one], refused_saves=[odd]))
+            self.keel("sheep", self.doc)
+            self.assertEqual((self.pin()["space"], self.pin()["saves"][0]["data"]), (page, one["data"]))
+            self.assertEqual(len(self.pin()["refused_saves"]), 1)
+            self.assertEqual(self.k.pins()[was]["moved_to"], self.key)
+
+    def test_landing_adopts_only_nonwaiting_carry(self):
+        git("branch", "-f", "main", at=self.top)
+        stamp = "2026-12-24T10:01:00Z"
+        self.doc.write_text(DOC.replace("Typo here.", "Fixed here.") + "\n> **Settled.** Save %s: old.\n" % stamp)
+        self.commit("branch work")
+        self.keel("sheep", self.doc)
+        git("branch", "-f", "main", "HEAD", at=self.top)
+        old, page, original = self.key, self.pin()["space"], self.pin()
+        git("checkout", "-q", "main", at=self.top)
+        self.key = self.key.replace("@claude/ds:", "@main:")
+        sv = {"seq": 1, "space": "sp-lost", "data": {"items": {"D1": "B"}, "savedAt": "2026-12-24T10:02:00Z"}}
+        self.k.update_pin(self.key, lambda q: dict(old_space="sp-lost", saves=[sv]))
+        self.assertIsNone(self.k.adopt_page(self.top, "main", "docs/ds.md", self.key, self.name))
+        other = dict(seq=2, space=page, data={"approve": True})
+        for have in (None, "sp-main"):
+            for data in (dict(sv["data"], savedAt=stamp), {"approve": True}):
+                self.k.update_pin(old, lambda q: dict(original, saves=[other], taken=["thread"], talking=["talk"], let_go=["sp-old"]))
+                self.k.update_pin(self.key, lambda q: dict(repo_path=str(self.top), space=have, old_space="sp-lost",
+                    saves=[dict(sv, data=data)], refused_saves=[{"seq": 9, "why": "kept"}], bare_saves=[{"seq": 8}], let_go=["sp-own"]))
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.k.adopt_page(self.top, "main", "docs/ds.md", self.key, self.name)
+                pin = self.pin()
+                self.assertEqual((pin["space"], self.k.pins()[old]["moved_to"]), (page, self.key))
+                self.assertEqual(([s["seq"] for s in pin["saves"]], pin["refused_saves"][0]["why"], pin["bare_saves"][0]["seq"]), ([1, 2], "kept", 8))
+                self.assertEqual((pin["taken"], pin["talking"], pin["let_go"]), (["thread"], ["talk"], ["sp-own", "sp-old"]))
+
+    def test_adoption_keeps_a_concurrent_save_or_move(self):
+        old, page = self.key, self.pin()["space"]
+        git("mv", "docs/ds.md", "docs/new.md", at=self.top)
+        self.doc = self.doc.with_name("new.md")
+        self.commit("renamed")
+        self.key = old.replace("ds.md", "new.md")
+        carry = self.k.adopt_carry
+        for target, change in ((old, {"saves": [{"seq": 7, "space": page, "data": {"items": {"D1": "B"}}}]}),
+                               (self.key, {"saves": [{"seq": 8, "space": "sp-lost", "data": {"items": {"D2": "A"}}}]}),
+                               (old, {"space": "sp-moved", "moved_to": "another"})):
+            def race(was, mine):
+                self.k.update_pin(target, lambda q: dict(q, **change))
+                return carry(was, mine)
+            with patch.object(self.k, "adopt_carry", race), self.assertRaises(self.k.DeployHeld):
+                self.k.adopt_page(self.top, "claude/ds", "docs/new.md", self.key, self.name)
+            self.assertEqual({k: self.k.pins()[target][k] for k in change}, change)
+            self.assertIsNone((self.k.pins().get(self.key) or {}).get("space"))
+            self.k.update_pin(target, lambda q: dict({k: v for k, v in q.items() if k not in change}, **({"space": page} if target == old else {})))
+
+    def test_pull_commands_with_and_without_a_checkout(self):
+        self.save(D1="B")
+        self.drain()
+        self.pin(space=None, old_space=self.pin()["space"])
+        git("checkout", "-q", "--detach", at=self.top)
+        loc = dict(top=self.top, branch="claude/ds", rel="docs/ds.md", slug=None, key=self.key, text=self.doc.read_text())
+        with patch.object(self.k, "plumb_where", lambda *a, **kw: loc), self.assertRaisesRegex(self.k.Stop, "one by one") as held:
+            self.k.sheep_pull(self.key, write=True, plumb=True, separate_saves=True)
+        self.assertIn("--plumb`", str(held.exception))
+        self.run_recovery(str(held.exception))
+        self.assertEqual(self.pin()["saves"], [])
+        branch = "claude/x;id"
+        git("update-ref", "refs/heads/" + branch, git("rev-parse", "HEAD", at=self.top), at=T / (self.name + ".git"))
+        key = self.key.replace("claude/ds", branch)
+        command = self.k.pull_command(key, None, {"top": self.top})
+        self.assertIn(" fetch origin 'claude/x;id:claude/x;id'`", command)
+        self.k.update_pin(key, lambda q: dict(repo_path=str(self.top), old_space="sp-old", saves=[dict(seq=2, space="sp-old", data={"items": {}})]))
+        for line in re.findall(r"`([^`]+)`", command):
+            r = subprocess.run(["bash", "-c", line], cwd=T, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        git("checkout", "-q", "-B", "main", "claude/ds", at=self.top)
+        self.key = self.key.replace("@claude/ds:", "@main:")
+        self.k.update_pin(self.key, lambda q: dict(old_space="sp-old", saves=[dict(seq=3, space="sp-old", data={"items": {}})]))
+        git("remote", "remove", "origin", at=self.top)   # no origin, so no PR can be made: the local road stays
+        main = self.k.pull_command(self.key, None, {"top": self.top})
+        self.assertNotIn("--plumb", main)
+        self.run_recovery(main)
+        self.assertEqual(self.pin()["saves"], [])
+
+    def test_a_published_main_recovers_through_a_pr(self):
+        """Main refuses the pull once it has an origin: the hint previews the words, and a settling line frees the page."""
+        self.save(D1="B")
+        self.drain()
+        sv = self.pin()["saves"][0]
+        git("checkout", "-q", "-B", "main", at=self.top)
+        git("push", "-q", "origin", "main", at=self.top)
+        self.key = self.key.replace("@claude/ds:", "@main:")
+        self.k.update_pin(self.key, lambda q: dict(repo_path=str(self.top), old_space=sv["space"], saves=[sv]))
+        said, before = self.keel("sheep", self.doc, rc=1).stderr, self.doc.read_text()
+        self.assertNotIn("--write", said)
+        for words in ("no new page goes up", "through a PR"):
+            self.assertIn(words, said)
+        self.assertEqual(self.k.pull_command(self.key, self.doc), self.k.pull_command(self.key, None, {"top": self.top}))
+        command = next(c for c in re.findall(r"`([^`]+)`", said) if " sheep pull " in c)
+        r = subprocess.run(["bash", "-c", command], cwd=T, capture_output=True, text=True)
+        self.assertEqual((r.returncode, 'waits: Save %s: {"items": {"D1": "B"}}' % sv["data"]["savedAt"] in r.stdout, self.doc.read_text(), self.pin()["saves"]), (0, True, before, [sv]), r.stdout + r.stderr)
+        line = next(c for c in re.findall(r"`([^`]+)`", said) if "Settled" in c)
+        self.doc.write_text(before + "\n" + line.replace("<savedAt>", sv["data"]["savedAt"]) + "\n")
+        git("commit", "-qam", "the words, through a PR", at=self.top)
+        git("push", "-q", "origin", "main", at=self.top)
+        self.keel("sheep", self.doc)
+        self.assertTrue(self.pin()["space"])
+        git("checkout", "-q", "--detach", at=self.top)
+        self.assertIn("in a checkout of main", self.k.pull_command(self.key, None, {"top": self.top}))
+
+    def test_backlog_loss_keeps_identity_and_never_names_a_batch_pull(self):
+        pin = self.pin()
+        self.key = self.key.replace("claude/ds:docs/ds.md", "claude/host/2026-12-24-backlog:docs/backlog/backlog.md")
+        self.k.update_pin(self.key, lambda q: dict(pin, fmt=None, saves=[{"seq": 1, "data": {"items": {"D1": "B"}}}]))
+        before = self.pin()
+        (T / ("lost-" + pin["space"])).touch()
+        src = dict(top=self.top, branch="claude/host/2026-12-24-backlog", rel=self.k.COURSE_REL, slug=None,
+                   key=self.key, repo=self.name, text=self.doc.read_text(), sha=self.shown, figs={})
+        with self.assertRaises(self.k.DeployHeld) as held:
+            self.k.sheep(None, plain=True, src=src)
+        for words in (pin["space"], "backlog host", "regatta helm backlog publish", "issue [backlog-page-deleted]", "no command"):
+            self.assertIn(words, str(held.exception))
+        self.assertNotIn("sheep pull", str(held.exception))
+        self.assertEqual((self.pin()["space"], self.pin()["saves"]), (before["space"], before["saves"]))
+        self.pin(space=None, old_space=pin["space"])
+        with patch.object(self.k, "plumb_where", lambda *a, **kw: src), self.assertRaises(self.k.Stop) as held:
+            self.k.sheep_pull(self.key, write=True, plumb=True, separate_saves=True)
+        self.assertIn("regatta helm backlog publish", str(held.exception))
+        self.assertNotIn("sheep pull", str(held.exception))
+
+    def test_same_sequence_in_two_carried_spaces(self):
+        self.save(D1="B")
+        self.drain()
+        first = self.pin()["saves"][0]
+        second = dict(first, space="sp-earlier", source_team=False, data=dict(first["data"], items={"D2": "A"}))
+        self.pin(space=None, old_space=first["space"], saves=[first, second])
+        late, takein = dict(first, space="sp-later"), self.k.session_takein
+        def concurrent(*a, **kw):
+            result = takein(*a, **kw)
+            self.pin(saves=self.pin()["saves"] + [late])
+            return result
+        with patch.object(self.k, "session_takein", concurrent), contextlib.redirect_stdout(io.StringIO()):
+            self.k.sheep_pull(self.doc, write=True, wake_park=False)
+        self.assertEqual(self.pin()["saves"], [late])
+        answers = self.k.answers_of(self.doc.read_text())[0]
+        self.assertEqual((answers["D1"], answers["D2"]), ("B", "A"))
+
+    def test_adopted_save_receipts_recover_raw_drains(self):
+        """Either host's receipt acknowledges both the adopted and raw representations, without a second commit."""
+        for seq in (1, 2):
+            self.save(seq=seq, **{"D%d" % seq: "B" if seq == 1 else "A"})
+            self.drain()
+            raw = self.pin()["saves"][0]
+            old = self.key
+            git("mv", "docs/" + self.doc.name, "docs/receipt%d.md" % seq, at=self.top)
+            self.doc = self.doc.with_name("receipt%d.md" % seq)
+            self.commit("renamed for receipt")
+            self.key = old.replace(old.partition(":")[2], "docs/" + self.doc.name)
+            self.keel("sheep", self.doc)
+            adopted, space = self.pin()["saves"][0], self.pin()["space"]
+            self.assertIs(adopted["source_team"], False)
+            # First the adopting host commits, then the raw-drain host does: recover the other shape each time.
+            receipt, pending = (adopted, raw) if seq == 1 else (raw, adopted)
+            self.pin(saves=[receipt])
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.k.sheep_pull(self.key, write=True, plumb=True, separate_saves=True, wake_park=False)
+            tip = git("rev-parse", "refs/heads/claude/ds", at=self.top)
+            self.assertIn("Saved-Event: " + self.k.save_event_id(space, receipt), git("show", "-s", "--format=%B", tip, at=self.top))
+            # A second host or interrupted pin write can retain both shapes, without any local progress.
+            self.pin(saves=[pending, receipt], applied={}, applied_at={}, applied_save_commit={})
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.k.sheep_pull(self.key, write=True, plumb=True, separate_saves=True, wake_park=False)
+            self.assertEqual(git("rev-parse", "refs/heads/claude/ds", at=self.top), tip)
+            self.assertEqual(self.pin()["saves"], [])
+            self.assertEqual(self.pin()["applied"]["D%d" % seq], "B" if seq == 1 else "A")
+            self.assertEqual(self.k.save_event_id(space, raw), self.k.save_event_id(space, dict(adopted, source_team=True)))
+
+    def test_pageless_mirror_only_source(self):
+        """No primary object is needed for an empty pin or a Save settled by the selected mirror source."""
+        self.save(D1="B")
+        self.drain()
+        raw = self.pin()["saves"][0]
+        lost = self.k.page_lost(self.pin(), self.pin()["space"])
+        mirror = T / "poll-mirror"
+        git("clone", "-q", "--no-local", str(self.top), str(mirror), at=T)
+        text = DOC.replace("Typo here.", "Mirror-only source.") + "\n> **Settled.** Save %s: already handled.\n" % raw["data"]["savedAt"]
+        (mirror / "docs/ds.md").write_text(text)
+        git("add", "docs/ds.md", at=mirror)
+        git("commit", "-qm", "mirror-only source", at=mirror)
+        tip = git("rev-parse", "HEAD", at=mirror)
+        self.assertNotEqual(self.k.git(self.top, "cat-file", "-e", tip, check=False).returncode, 0)
+        for carried in ([], [raw]):
+            self.k.update_pin(self.key, lambda q: dict(lost, saves=carried))
+            if not carried:
+                self.assertIsNone(self.k.adopt_page(self.top, "claude/ds", "docs/ds.md", self.key, self.name, ref=tip))
+            with contextlib.redirect_stderr(io.StringIO()):
+                _, sha, did = self.k.sheep_blob(self.key, ref="refs/heads/claude/ds", gd=mirror)
+            self.assertEqual((sha, did, self.pin()["sha"], self.pin()["saves"]), (tip, True, tip, carried))
+            self.assertIn("Mirror-only source.", (T / "page.html").read_text())
+            self.assertEqual(self.doc.read_text(), DOC)
+
+    def test_loss_diagnostics_stay_whole(self):
+        self.save(D1="B")
+        self.drain()
+        self.commit("typo", "Typo here.", "Fixed here.")
+        message = "Saves wait — run %s, then deploy again" % self.k.pull_command(self.key, self.doc)
+        with patch.object(self.k, "sheep_blob", side_effect=self.k.DeployHeld(message)):
+            rows = self.k.lookout_redeploy({self.key: {}}, self.k.pins(), False)
+        self.assertIn(message, rows[0])
+        with patch.object(self.k, "sheep_blob", side_effect=self.k.Stop("x" * 180)):
+            rows = self.k.lookout_redeploy({self.key: {}}, self.k.pins(), False)
+        self.assertIn("x" * 120, rows[0])
+        self.assertNotIn("x" * 121, rows[0])
+        self.pin(space=None, old_space=self.pin()["space"])
+        with patch.object(self.k, "form_url") as form, contextlib.redirect_stdout(io.StringIO()) as out, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.k.line_one(self.doc), 1)
+        form.assert_not_called()
+        self.assertNotIn("[course]", out.getvalue())
+        self.assertIn(self.k.pull_command(self.key, self.doc), err.getvalue())
+
+    def test_line_pageless_save_holds_without_key_or_cli(self):
+        """Every handover owes recovery before any blank form, including deadline and keyless roads."""
+        self.save(D1="B")
+        self.drain()
+        lost, sv = self.pin()["space"], self.pin()["saves"][0]
+        self.pin(space=None, old_space=lost)
+        before = self.pin()
+        for key, cli in ((None, None), (None, str(T / "spacesheep")), ("k1", None)):
+            for deadline in (None, time.time() + 20):
+                with self.subTest(key=key, cli=cli, deadline=deadline), \
+                        patch.object(self.k, "sheep_key", return_value=key), patch.object(self.k, "sheep_bin", return_value=cli), \
+                        patch.object(self.k, "form_url") as form, patch.object(self.k, "sheep") as deploy, \
+                        contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+                    plan = self.k.line_plan(self.doc)
+                    self.assertEqual((plan["owed"]["course"], plan["owed"]["space"]), (None, None))
+                    self.assertEqual(self.k.line_one(self.doc, deadline=deadline), 1)
+                form.assert_not_called()
+                deploy.assert_not_called()
+                self.assertNotIn("[course]", out.getvalue())
+                self.assertIn(self.k.pull_command(self.key, self.doc), err.getvalue())
+                self.assertEqual(self.pin(), before)
+        torn = self.k.Stop("keel's pins do not read")
+        with patch.object(self.k, "pins_strict", side_effect=torn), patch.object(self.k, "form_url") as form, \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.k.line_one(self.doc), 1)
+        form.assert_not_called()
+        self.assertIn(str(self.doc), out.getvalue())
+        self.assertIn(str(torn), err.getvalue())
+        with patch.object(self.k, "pins_strict", side_effect=torn):
+            self.assertEqual(self.k.line_lost_hold(self.k.line_plan(self.doc), "private"), "private; also: %s" % torn)
+        with patch.object(self.k, "mirror_target", return_value=(None, "private list refused")), \
+                patch.object(self.k, "form_url") as form, contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.k.line_one(self.doc), 1)
+        form.assert_not_called()
+        self.assertIn("private list refused", err.getvalue())
+        self.assertNotIn("sheep pull", err.getvalue())
+        self.doc.write_text(DOC + "\n> **Settled.** Save %s: handled.\n" % sv["data"]["savedAt"])
+        with patch.object(self.k, "sheep_key", return_value=None), patch.object(self.k, "form_url") as form, \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.k.line_one(self.doc), 1)
+        form.assert_not_called()
+        self.commit("settled")
+        # No waiting words: the existing keyless fallback remains available, even with settled or approval-only carry.
+        for carry in ([], [sv], [dict(sv, data={"approve": True})]):
+            self.pin(saves=carry)
+            with patch.object(self.k, "sheep_key", return_value=None), \
+                    patch.object(self.k, "form_url", return_value=("http://127.0.0.1:9/form/", None)) as form, \
+                    contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(self.k.line_one(self.doc), 0)
+            form.assert_called_once()
+            self.assertIn("[course]", out.getvalue())
+
+    def test_pageless_plumbing_never_recreates_a_spent_branch(self):
+        """The printed recovery refuses a deleted origin ref, even though its local branch survives."""
+        self.save(D1="B")
+        self.drain()
+        self.pin(space=None, old_space=self.pin()["space"])
+        git("checkout", "-q", "--detach", at=self.top)
+        before, tip = self.pin(), git("rev-parse", "refs/heads/claude/ds", at=self.top)
+        origin = T / (self.name + ".git")
+        command = self.k.pull_command(self.key, None, {"top": self.top})
+        git("update-ref", "-d", "refs/heads/claude/ds", at=origin)
+        command = next(c for c in re.findall(r"`([^`]+)`", command) if " sheep pull " in c)
+        r = subprocess.run(["bash", "-c", command], cwd=T, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("Saves stay pending; follow the current Routed owner or take the correction through review", r.stderr)
+        self.assertEqual(self.pin(), before)
+        self.assertEqual(git("rev-parse", "refs/heads/claude/ds", at=self.top), tip)
+        self.assertNotEqual(self.k.git(origin, "rev-parse", "--verify", "refs/heads/claude/ds", check=False).returncode, 0)
+
+    def test_pageless_plumbing_leases_the_verified_origin_tip(self):
+        """A deletion after fetch also refuses the push, preserving the Save and its stranded commit."""
+        self.save(D1="B")
+        self.drain()
+        self.pin(space=None, old_space=self.pin()["space"])
+        git("checkout", "-q", "--detach", at=self.top)
+        before, tip = self.pin(), git("rev-parse", "refs/heads/claude/ds", at=self.top)
+        origin, commit = T / (self.name + ".git"), self.k.plumb_commit
+        def deleted(loc, *a, **kw):
+            self.assertTrue(loc["origin_only"])
+            git("update-ref", "-d", "refs/heads/claude/ds", at=origin)
+            return commit(loc, *a, **kw)
+        with patch.object(self.k, "plumb_commit", deleted), contextlib.redirect_stdout(io.StringIO()), \
+                self.assertRaisesRegex(self.k.Stop, "not pushed"):
+            self.k.sheep_pull(self.key, write=True, plumb=True, wake_park=False)
+        self.assertEqual(self.pin()["saves"], before["saves"])
+        self.assertEqual(git("rev-parse", "refs/heads/claude/ds", at=self.top), tip)
+        self.assertNotEqual(self.k.git(origin, "rev-parse", "--verify", "refs/heads/claude/ds", check=False).returncode, 0)
+        pending = git("for-each-ref", "--format=%(objectname)", "refs/keel/pending/claude/ds/", at=self.top)
+        self.assertEqual(self.k.answers_of(git("show", pending + ":docs/ds.md", at=self.top))[0]["D1"], "B")
+
+    def lose(self, **items):
+        """A Save drained, then its page deleted: the deploy that finds out holds."""
+        self.save(**items)
+        self.drain()
+        self.commit("typo", "Typo here.", "Fixed here.")
+        (T / ("lost-" + self.pin()["space"])).touch()
+        return self.keel("sheep", self.doc, rc=1).stderr
+
+    def route(self, space):
+        self.doc.write_text(self.doc.read_text().replace("# Deploy saves\n", "# Deploy saves\n\nRouted: claude/ds · page %s · 2026-12-24\n" % space))
+        self.commit("routed")
+
+    def answers(self):
+        return {d: a for d, a in self.k.answers_of(self.doc.read_text())[0].items() if a.strip()}
+
+    def test_a_held_docs_saves_follow_a_rename_and_a_landing(self):
+        self.lose(D1="B")
+        old = self.key
+        git("mv", "docs/ds.md", "docs/new.md", at=self.top)
+        self.doc = self.doc.with_name("new.md")
+        self.commit("renamed")
+        self.key = old.replace("ds.md", "new.md")
+        said = self.keel("sheep", self.doc, rc=1).stderr
+        self.assertIn("the Saves that wait from it are this doc's now", said)
+        self.assertIn("no new page goes up", said)
+        self.assertEqual((len(self.pin()["saves"]), self.k.pins()[old]["moved_to"], self.k.pins()[old].get("saves")), (1, self.key, None))
+        branch, held, before = self.key, self.pin(), json.loads((T / "sheep" / "sheep.json").read_text())
+        git("checkout", "-q", "-B", "main", at=self.top)
+        git("push", "-qf", "origin", "main", at=self.top)
+        self.key = self.key.replace("@claude/ds:", "@main:")
+        for own in ({}, {"space": "sp-main", "url": "https://spacesheep.dev/@sam/sp-main", "saves": [dict(held["saves"][0], seq=5, space="sp-main")]}):
+            (T / "sheep" / "sheep.json").write_text(json.dumps(dict(before, **({self.key: dict(own, repo_path=str(self.top))} if own else {}))))
+            if own:   # main's own page stays, with both rooms' Saves
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.k.adopt_page(self.top, "main", "docs/new.md", self.key, self.name)
+            else:
+                self.assertIn("through a PR", self.keel("sheep", self.doc, rc=1).stderr)
+            pin = self.pin()
+            self.assertEqual((pin.get("space"), [sv["seq"] for sv in pin["saves"]]), ("sp-main", [5, 1]) if own else (None, [1]))
+            self.assertEqual(self.k.pins()[branch]["moved_to"], self.key)
+            read = self.keel("sheep", "pull", self.doc).stdout   # the printed preview shows the words and the time to settle
+            self.assertIn('waits: Save %s: {"items": {"D1": "B"}}' % held["saves"][0]["data"]["savedAt"], read)
+        git("checkout", "-q", "claude/ds", at=self.top)   # the old doc hands over no empty link while main has no page
+        (T / "sheep" / "sheep.json").write_text(json.dumps(dict(before, **{branch: dict(before[branch], moved_to=self.key, saves=[], old_space=None),
+                                                                           self.key: dict(repo_path=str(self.top), old_space="sp-1", saves=held["saves"])})))
+        for env in ({}, {"SPACESHEEP_KEY": ""}):
+            said = self.keel("line", self.doc, rc=1, env=env)
+            self.assertNotIn("[course]", said.stdout)
+            self.assertIn(self.key, said.stderr)
+
+    def test_a_routed_lost_docs_saves_follow_a_rename(self):
+        """The Routed: line names the page an earlier pin lost: the new pin is held, never seeded with it; keyless too."""
+        self.route("sp-routed")
+        self.keel("sheep", self.doc)
+        self.lose(D1="B")
+        old, sent = self.key, (T / "sent").read_text()
+        git("mv", "docs/ds.md", "docs/new.md", at=self.top)
+        self.doc = self.doc.with_name("new.md")
+        self.commit("renamed")
+        self.key = old.replace("ds.md", "new.md")
+        with patch.object(self.k, "sheep_key", return_value=None), patch.object(self.k, "form_url") as form, \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.k.line_one(self.doc), 1)
+        form.assert_not_called()
+        command = next(c for c in re.findall(r"`([^`]+)`", err.getvalue()) if " sheep " in c)
+        r = subprocess.run(["bash", "-c", command], cwd=T, capture_output=True, text=True, env=dict(os.environ, SPACESHEEP_KEY=""))
+        self.assertEqual((r.returncode, "no new page goes up" in r.stderr), (1, True), r.stdout + r.stderr)
+        self.assertEqual((self.pin().get("space"), len(self.pin()["saves"]), (T / "sent").read_text()), (None, 1, sent))
+        self.run_recovery(r.stderr)
+        self.assertEqual(self.answers(), {"D1": "B"})
+
+    def test_a_landing_beside_mains_own_page_keeps_what_was_applied(self):
+        """No origin: the second Save of one page load is the owner's newer word, not git's change; an unstamped one is set aside."""
+        self.save(D1="B")
+        self.keel("sheep", "pull", self.doc, "--write")
+        self.lose(seq=2, D1="A")
+        git("remote", "remove", "origin", at=self.top)
+        git("branch", "-f", "main", at=self.top)
+        git("checkout", "-q", "main", at=self.top)
+        old, self.key = self.key, self.key.replace("@claude/ds:", "@main:")
+        self.k.update_pin(old, lambda q: dict(q, team_miss={"space": "sp-miss"}, applied=dict(q["applied"], D2="B"), applied_at=dict(q["applied_at"], D2=1)))
+        self.k.update_pin(self.key, lambda q: dict(repo_path=str(self.top), space="sp-main", url="https://spacesheep.dev/@sam/sp-main", team_miss={"space": "sp-x", "drained": True},
+                                                       applied={"D1": "A", "D2": "A", "D3": "A"}, applied_at={"D1": 1, "D2": 9}))
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.k.adopt_page(self.top, "main", "docs/ds.md", self.key, self.name)
+        pin = self.pin()
+        self.assertEqual((pin["space"], pin["applied"], pin["team_miss"], pin.get("adopted_from")), ("sp-main", {"D1": "B", "D2": "A", "D3": "A"}, {"space": "sp-miss"}, None))
+        self.pin(team_miss=None, saves=pin["saves"] + [{"seq": 7, "at": "2026-12-24T10:07:00Z", "space": pin["saves"][0]["space"], "data": {"items": {"D2": "A"}}}])
+        with patch.object(self.k, "page_saves_outcome") as outcome, contextlib.redirect_stdout(io.StringIO()):
+            self.k.settle_save(self.doc, "7", "landed")
+        self.assertEqual([r["seq"] for r in outcome.call_args.args[2]["refused"]], [7])
+        self.keel("sheep", "pull", self.doc, "--write")
+        self.assertEqual((self.answers()["D1"], self.pin()["saves"]), ("A", []))
+
+    def rename(self, name):
+        was, self.key = self.key, self.key.replace(self.doc.name, name)
+        git("mv", "docs/" + self.doc.name, "docs/" + name, at=self.top)
+        self.doc = self.doc.with_name(name)
+        self.commit("renamed")
+        return was
+
+    def held_line(self):
+        """`keel line` with no key: a gap, no form, and what it says."""
+        with patch.object(self.k, "sheep_key", return_value=None), patch.object(self.k, "form_url", return_value=("http://127.0.0.1:9/", None)) as form, \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.k.line_one(self.doc), 1)
+        form.assert_not_called()
+        self.assertNotIn("[course]", out.getvalue())
+        return err.getvalue()
+
+    def test_a_dropped_rename_gives_the_saves_back(self):
+        """The successor's path is gone, so no pull of it can run: the old doc takes its Saves back, edited since or not."""
+        self.lose(D1="B")
+        for undo in ("reset", "back"):
+            was, doc = self.key, self.doc
+            self.rename("moved.md")
+            self.keel("sheep", self.doc, rc=1)
+            detached = T / ("detached-" + undo)
+            git("worktree", "add", "-q", "--detach", str(detached), at=self.top)
+            with patch.object(self.k, "pins_strict", return_value={was: dict(self.pin(), moved_to=None), self.key: {}}):
+                plan = self.k.line_plan(detached / "docs/moved.md")   # the command names the checkout that can run it
+                self.assertIn("sheep %s" % self.k.shlex.quote(str(self.doc)), plan["lost_hold"])
+            git("worktree", "remove", "--force", str(detached), at=self.top)
+            if undo == "reset":
+                git("reset", "-q", "--hard", "HEAD~1", at=self.top)
+                git("push", "-qf", "origin", "claude/ds", at=self.top)
+                self.key, self.doc = was, doc
+            else:
+                self.rename("ds.md")
+            self.assertIn("which moves them to this doc", self.held_line())
+            said = self.keel("sheep", self.doc, rc=1).stderr
+            self.assertIn(self.k.pull_command(self.key, self.doc), said)
+            self.assertEqual((len(self.pin()["saves"]), self.pin().get("moved_to")), (1, None))
+        self.run_recovery(said)
+        self.assertEqual(self.answers(), {"D1": "B"})
+
+    def test_a_rename_on_main_gives_no_saves_back(self):
+        """The branch landed and main renamed the doc: main's Save is main's, never the old branch copy's again."""
+        self.lose(D1="B")
+        branch, doc = self.key, self.doc
+        git("checkout", "-q", "-B", "main", at=self.top)
+        git("push", "-qf", "origin", "main", at=self.top)
+        self.key = landed = branch.replace("@claude/ds:", "@main:")
+        self.keel("sheep", self.doc, rc=1)
+        self.assertEqual(len(self.pin()["saves"]), 1)
+        self.rename("archive.md")
+        git("checkout", "-q", "claude/ds", at=self.top)
+        self.keel("sheep", doc, rc=1)
+        old = self.k.pins()[branch]
+        self.assertEqual((old["moved_to"], old.get("saves") or [], len(self.k.pins()[landed]["saves"])), (landed, [], 1))
+
+    def test_an_old_doc_hands_over_no_dead_link(self):
+        """Its pin kept the page's address: worth nothing once the successor lost that page, or holds one not up yet."""
+        gone = self.pin()["space"]
+        was = self.rename("new.md")
+        self.keel("sheep", self.doc)
+        kept, pin = self.k.pins()[was], self.pin()
+        self.assertIsNone(self.k.moved_hold(was, kept, self.top))
+        for state, words in ((dict(space=None, url=None, old_space=gone, saves=[{"seq": 1}]), "sheep pull"),
+                             (dict(space="sp-r2", url=None), "has not gone up"), (dict(space=gone, url=None), None)):
+            self.k.update_pin(self.key, lambda q: dict(pin, **state))
+            held = self.k.moved_hold(was, kept, self.top)
+            self.assertIn(words, str(held)) if words else self.assertIsNone(held)
+
+    def test_an_earlier_lost_page_is_asked_for_past_settled_carry(self):
+        """Carry that no longer waits hides no earlier pin's Save, and an adoption that cannot run holds the doc."""
+        self.lose(D1="B")
+        was, sent = self.rename("new.md"), (T / "sent").read_text()
+        lone = {"seq": 4, "space": "sp-x", "data": {"approve": True}}
+        before = self.k.pins()[was]
+        self.k.update_pin(self.key, lambda q: dict(repo_path=str(self.top), old_space="sp-x", saves=[lone]))
+        self.held_line()
+        self.k.update_pin(was, lambda q: dict(q, team_miss={"space": "sp-m1"}))
+        self.k.update_pin(self.key, lambda q: dict(q, team_miss={"space": "sp-m2"}))
+        self.assertIn("both docs hold an undrained miss", self.keel("sheep", self.doc, rc=1).stderr)
+        self.k.update_pin(was, lambda q: before)
+        self.k.update_pin(self.key, lambda q: dict(q, team_miss=None))
+        self.keel("sheep", self.doc, rc=1)
+        self.assertEqual(([sv["seq"] for sv in self.pin()["saves"]], (T / "sent").read_text()), ([4, 1], sent))
+
+    def test_a_bare_save_is_named_by_its_page(self):
+        bare = lambda space, d: {"seq": 7, "at": "2026-12-24T10:0%s:00Z" % d, "space": space, "data": {"items": {"D" + d: "A"}}}
+        self.pin(space=None, old_space="sp-b", saves=[bare("sp-a", "1"), bare("sp-b", "2")])
+        said = self.keel("settle", self.doc, "save:7", "--why", "landed", rc=1).stderr
+        self.assertIn("'save:seq 7@sp-a'", said)
+        self.keel("settle", self.doc, "save:seq 7@sp-b", "--why", "landed")
+        self.assertEqual(([w["space"] for w in self.pin()["saves"]], self.pin()["refused_saves"][0]["space"]), (["sp-a"], "sp-b"))
+        self.pin(space="sp-live", saves=[bare("sp-live", "3"), bare("sp-a", "1"), dict(bare("sp-live", "2"), data={"items": {}, "savedAt": "2026-12-24T10:02:00Z"})])
+        self.assertIn("'save:seq <n>'", self.keel("settle", self.doc, "save:7", "--why", "landed", rc=1).stderr)
+        self.keel("settle", self.doc, "save:seq 7", "--why", "landed")
+        self.assertEqual([w["space"] for w in self.pin()["saves"]], ["sp-live", "sp-live"])
+
+    def test_a_save_keeps_its_page_through_every_move(self):
+        """Its rule is bound when its page is given up, so a later loss knows it (a pin from before that too); one never
+        stamped is the lost page's."""
+        self.save(D1="B")
+        self.drain()
+        lost = self.pin()["space"]
+        for at in ("sp-r1", "sp-r2"):
+            self.doc.write_text(re.sub(r"\n\nRouted:.*", "", self.doc.read_text()))
+            self.route(at)
+            self.keel("sheep", self.doc)
+        self.assertIs(self.pin()["saves"][0]["source_team"], False)
+        self.pin(gave_up_space=lost, saves=[{k: v for k, v in self.pin()["saves"][0].items() if k != "source_team"}] + [
+            {"seq": 2, "at": "2026-12-24T10:02:00Z", "from": "sam", "data": {"items": {"D2": "A"}, "savedAt": "x"}}])
+        (T / "lost-sp-r2").touch()
+        self.commit("typo", "Typo here.", "Fixed here.")
+        self.keel("sheep", self.doc, rc=1)
+        self.assertEqual([sv.get("source_team") for sv in self.pin()["saves"]], [False, False])
+        self.pin(saves=[{k: v for k, v in sv.items() if sv["seq"] == 1 or k not in ("space", "source_team")} for sv in self.pin()["saves"]])
+        self.keel("sheep", "pull", self.doc, "--write")
+        self.assertEqual((self.answers(), self.pin()["saves"]), ({"D1": "B", "D2": "A"}, []))
+
+    def test_a_fenced_docs_stranger_stays_refused_after_a_rename(self):
+        """The viewer policy moves with the Save: the pin alone names no Team."""
+        self.save(who="stranger", D1="B")
+        self.drain()
+        old = self.key
+        git("mv", "docs/ds.md", "docs/new.md", at=self.top)
+        self.doc = self.doc.with_name("new.md")
+        self.commit("renamed")
+        self.key = old.replace("ds.md", "new.md")
+        with patch.object(self.k, "gate_fenced", return_value="docs is private — it is never mirrored"), contextlib.redirect_stderr(io.StringIO()):
+            with patch.object(self.k, "fence_unread", return_value="the scope registry does not read"), self.assertRaisesRegex(self.k.DeployHeld, "registry"):
+                self.k.adopt_page(self.top, "claude/ds", "docs/new.md", self.key, self.name)
+            self.k.adopt_page(self.top, "claude/ds", "docs/new.md", self.key, self.name)
+            self.assertIs(self.pin()["saves"][0]["source_team"], True)
+        lost = self.k.page_lost(dict(self.pin(), let_go=[self.pin()["space"]], saves=[dict(self.pin()["saves"][0], source_team=False)]), self.pin()["space"])
+        self.pin(**dict(lost, space=None))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.k.sheep_pull(self.doc, write=True, wake_park=False)
+        self.assertEqual((self.answers(), len(self.pin()["refused_saves"]), self.pin()["saves"]), ({}, 1, []))
+
+    def test_a_live_page_takes_saves_of_the_page_before_it(self):
+        """A pin moved by its Routed: line, or reading a missed page first, never stops on where a Save came from."""
+        self.save(D1="B")
+        self.drain()
+        own = self.pin()["space"]
+        self.route("sp-routed")
+        self.keel("sheep", self.doc)
+        self.assertEqual((self.pin()["space"], self.pin()["gave_up_space"]), ("sp-routed", own))
+        self.save(seq=2, D2="A")
+        self.keel("sheep", "pull", self.doc, "--write")
+        self.assertEqual((self.answers(), self.pin()["saves"]), ({"D1": "B", "D2": "A"}, []))
+        self.pin(saves=[{"seq": 9, "at": "2026-12-24T10:09:00Z", "from": "sam", "space": "sp-elsewhere", "data": {"items": {"D3": "B"}}}])
+        self.keel("sheep", "pull", self.doc, "--write")
+        self.assertEqual((self.answers()["D3"], self.pin()["saves"]), ("B", []))
+
+    def test_a_routed_page_is_not_lost(self):
+        """A pin that only drained the Routed: page has no space: that page is up, and a Save without one still leaves."""
+        self.route("sp-routed")
+        sv = {"seq": 1, "at": "2026-12-24T10:01:00Z", "from": "sam", "data": {"items": {"D1": "B"}, "savedAt": "2026-12-24T10:01:00Z"}}
+        fresh = lambda: self.k.update_pin(self.key, lambda q: dict(repo_path=str(self.top), saves=[sv]))
+        fresh()
+        self.assertIsNone(self.k.line_plan(self.doc)["lost_hold"])
+        self.keel("sheep", self.doc)
+        self.assertEqual(self.pin()["space"], "sp-routed")
+        fresh()
+        self.keel("sheep", "pull", self.doc, "--write")
+        self.assertEqual((self.answers(), self.pin()["saves"]), ({"D1": "B"}, []))
+
+    def test_only_a_recovery_pull_needs_origins_tip(self):
+        self.lose(D1="B")
+        git("commit", "-q", "--allow-empty", "-m", "not pushed", at=self.top)
+        git("checkout", "-q", "--detach", at=self.top)
+        self.assertFalse(self.k.plumb_where(self.key)["origin_only"])   # Helm's board drain
+        with self.assertRaisesRegex(self.k.Stop, "ahead of origin"):
+            self.k.plumb_where(self.key, recover=True)
+        for why, more in (("the branch could not be read (offline); saved words wait for retry", False), ("the branch is absent from origin", True)):
+            with patch.object(self.k, "landed_answer_refusal", return_value=(why, False)), self.assertRaises(self.k.Stop) as held:
+                self.k.plumb_where(self.key, recover=True)
+            self.assertEqual("through review" in str(held.exception), more)
+
+    def test_a_bare_save_on_a_published_main_is_set_aside(self):
+        self.lose(D1="B")
+        sv = self.pin()["saves"][0]
+        git("checkout", "-q", "-B", "main", at=self.top)
+        git("push", "-qf", "origin", "main", at=self.top)
+        self.key = self.key.replace("@claude/ds:", "@main:")
+        bare = dict(sv, data={"items": {"D1": "B"}})
+        self.k.update_pin(self.key, lambda q: dict(repo_path=str(self.top), old_space=sv["space"], saves=[bare, dict(sv, seq=2)]))
+        said = self.keel("sheep", self.doc, rc=1).stderr
+        command = next(c for c in re.findall(r"`([^`]+)`", said) if " settle " in c).replace("<n>", "1").replace("<why>", "landed")
+        r = subprocess.run(["bash", "-c", command], cwd=T, capture_output=True, text=True)
+        self.assertEqual((r.returncode, '"D1": "B"' in r.stdout), (0, True), r.stdout + r.stderr)
+        pin = self.pin()
+        self.assertEqual(([w["seq"] for w in pin["saves"]], pin["refused_saves"][0]["why"], pin["bare_saves"][0]["refused"]), ([2], "landed", True))
+        self.assertNotIn(" settle ", self.keel("sheep", self.doc, rc=1).stderr)
+        self.assertEqual(git("status", "--porcelain", at=self.top), "")
+
+    def test_a_stale_ref_kept_by_a_lock_says_so(self):
+        self.lose(D1="B")
+        git("checkout", "-q", "--detach", at=self.top)
+        plan, kept = self.k.line_plan(self.doc), self.k.Kept("git could not drop the stale ref")
+        self.assertTrue(plan["lost_hold"])
+        with patch.object(self.k, "line_plan", return_value=dict(plan, slug="o/r", owed=dict(plan["owed"], github=None))), patch.object(self.k, "on_github", return_value=(kept, None)), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.k.line_one(self.doc), 1)
+        self.assertNotIn("sheep pull", err.getvalue())
+        self.assertIn("no course — " + kept, err.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

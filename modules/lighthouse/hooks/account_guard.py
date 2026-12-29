@@ -58,6 +58,17 @@ def tenant_entries():
     config = Path(os.environ.get("REGATTA_CONFIG") or Path.home() / ".config" / "regatta").expanduser()
     live = config / "lighthouse" / "accounts.json"
     reg = Path(os.environ.get("ACCOUNTS_FILE") or live)
+    # common.node_tenancy_pending's sidecar rule, copied: this hook must not import the core it guards losing.
+    # Check before the registry read, which may fail while the independent hold still suspends every login.
+    pending = True
+    try:
+        reg.with_name("." + reg.name + ".pending-tenancy").lstat()
+    except FileNotFoundError:
+        pending = False
+    except OSError:
+        return ["*"]
+    if pending:
+        return ["*"]
     # bin/account's TENANTS, its fixture rule included, and its last good copy, which holds while the
     # link reads nothing or is gone (the drive away; reviews 2026-10-22)
     tenants = Path(os.environ.get("TENANTS_FILE")
@@ -71,7 +82,10 @@ def tenant_entries():
     # A plain file is read first, as before S4: an edit to it takes effect at once (S4 finish review). The
     # copy and the link are asked about before exists(), which follows the link into the drive.
     try:
-        accounts = json.loads(reg.read_text()).get("accounts")
+        doc = json.loads(reg.read_text())
+        if isinstance(doc, dict) and "node_up_pending_tenancy" in doc:
+            return ["*"]   # presence suspends every row, even when there are no ordinary tenant entries
+        accounts = doc.get("accounts")
     except (OSError, ValueError, AttributeError):
         accounts = None
     if last.is_file() or tenants.is_symlink() or tenants.exists():   # written, the whole of tenancy (bin/account's header)
@@ -198,7 +212,8 @@ def own_way(why):
     """True when `allowed`'s line names its own way out, which the guard passes on as it is: a tenant's
     (off_line: the tenant's login), a closed tenancy's (bin/account's closed_text: the read that opens it) or an
     unheld vault's (off_line: a login without the stale list, or the tenant to write)."""
-    return "'s, which runs on " in why or "tenancy does not read" in why or "no tenant holds the vault" in why
+    return ("'s, which runs on " in why or "tenancy does not read" in why or "no tenant holds the vault" in why
+            or "node-up tenancy is pending" in why)
 
 
 def main():

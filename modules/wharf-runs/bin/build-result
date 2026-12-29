@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""build-result — a build's typed result, written by the builder as its last act (pipeline S2,
+docs/bro/builder-pipeline-council-2026-11-15.md, "The contract").
+
+    build-result done [--note TEXT]
+    build-result blocked --why TEXT [--doc DOC --item D<n>]
+
+Writes the file $BUILD_RESULT names, atomically; the last call stands. The launcher names that path (a file in the
+worktree it keeps out of git: every builder's sandbox may write there), clears it before each builder turn and reads
+it after: the record carries the tip the builder stood on, and a result whose tip is not the worktree's HEAD when
+the turn ends is stale. No file at the end is the launcher's own state, `no result` after one nudge: never `done`
+read from a clean tree, and never a parse of the model's last line (run-vendor's closing-line parser, removed in S2).
+
+A `--why` or `--note` past 2,000 characters is cut there, the length the launcher keeps, and the printed line says so.
+
+Exit 0 written, 2 a usage error (blocked with no --why, --doc without --item, an item that is no D<n>), 1 no
+BUILD_RESULT (not inside a build run) or a write that failed.
+"""
+import argparse
+import contextlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+
+TEXT_MAX = 2000   # characters; buildend.read keeps this much of each field, and its RESULT_MAX holds both at their worst
+DOC_MAX = 1024
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="build-result", description="a build's typed result (done or blocked)")
+    p.add_argument("outcome", choices=("done", "blocked"))
+    p.add_argument("--why", help="blocked: what stops the build")
+    p.add_argument("--note", help="done: one line for the record")
+    p.add_argument("--doc", help="blocked on a decision: the doc holding its D-item")
+    p.add_argument("--item", help="blocked on a decision: the D-item, D<n>")
+    a = p.parse_args(argv)
+    if a.outcome == "blocked" and not (a.why or "").strip():
+        p.error("blocked needs --why")
+    if bool(a.doc) != bool(a.item):
+        p.error("--doc and --item go together")
+    if a.item and not re.fullmatch(r"D\d+", a.item):
+        p.error("--item is a D-item, D<n>")
+    if len(a.doc or "") > DOC_MAX:
+        p.error("--doc is a path of at most %d characters" % DOC_MAX)
+    path = os.environ.get("BUILD_RESULT")
+    if not path:
+        print("build-result: BUILD_RESULT is not set (not inside a build run)", file=sys.stderr)
+        return 1
+    wt = os.environ.get("BUILD_RESULT_WORKTREE") or os.path.dirname(os.path.abspath(path))
+    r = subprocess.run(["git", "-C", wt, "rev-parse", "HEAD"], text=True, capture_output=True, timeout=60)
+    tip = r.stdout.strip()
+    if r.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40}", tip):
+        why = (r.stderr or r.stdout).strip()[:200] or ("exit %d" % r.returncode)
+        print("build-result: could not read worktree HEAD in %s: %s" % (wt, why), file=sys.stderr)
+        return 1
+    cut = [k for k in ("why", "note") if len((getattr(a, k) or "").strip()) > TEXT_MAX]
+    for k in cut:
+        setattr(a, k, getattr(a, k).strip()[:TEXT_MAX])
+    rec = {"outcome": a.outcome, "why": a.why, "note": a.note, "doc": a.doc, "item": a.item,
+           "tip": tip, "at": int(time.time())}
+    tmp = None
+    try:
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), prefix=".build-result.")
+        with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as f:   # an argument's stray byte is no crash
+            json.dump({k: v for k, v in rec.items() if v is not None}, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except OSError as ex:
+        if tmp:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+        print("build-result: not written: %s" % ex, file=sys.stderr)
+        return 1
+    print("build-result: %s recorded at %s%s" % (a.outcome, tip[:9], "".join(
+        "; --%s cut to its first %d characters" % (k, TEXT_MAX) for k in cut)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

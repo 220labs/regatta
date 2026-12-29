@@ -1,0 +1,4 @@
+#!/bin/sh
+# The owner's own GitHub login, for one gh command the owner was asked about (docs/vendor-github-parity-redo-2026-12-21.md
+# S5): gh_owner.py beside this file runs nothing without the mark checkpoint left. -I and -X utf8: as the gate's gh.
+exec python3 -I -X utf8 "${0%/*}/gh_owner.py" "$@"

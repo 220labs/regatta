@@ -8,10 +8,14 @@
 <!-- the helm board's shell (helm-board-ux S3): helm_render.board_page() fills each slot -->
 {{FOUNDATION}}
 <style>
+{{DECISION_CSS}}
+</style>
+<style>
 {{BOARD_CSS}}
 </style>
 <style>
 {{ENGINE_CSS}}
+{{BACKLOG_CSS}}
 </style>
 </head>
 <body>
@@ -25,14 +29,22 @@
     <div class="savebar" id="savebar" role="region" title="Save"></div>
   </div>
 </div>
+<aside class="pane" id="pane" title="The whole doc"></aside>
+<button type="button" class="idea-fab" data-act="idea" title="Type an idea"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.4 1.1 2.2h5c0-.8.4-1.6 1.1-2.2A6 6 0 0 0 12 3z"/></svg> Idea</button>
 <div class="scrim" id="scrim"></div>
 <div class="sheet" id="sheet" role="dialog"></div>
 <div class="csheet" id="csheet"></div>
 <div id="toast" class="toast" role="status"></div>
+<div id="helm-receipt" data-ss-id="helm-receipt" hidden data-receipt="{{RECEIPT}}"></div>
 <script type="application/json" id="snapshot">{{STATE}}</script>
 <script type="application/json" id="engine-snapshot">{{ENGINE}}</script>
+<script type="application/json" id="backlog-snapshot">{{BACKLOG}}</script>
 <script>
 {{ENGINE_JS}}
+{{BACKLOG_JS}}
+</script>
+<script>
+{{DECISION_JS}}
 </script>
 <script>
 {{BOARD_JS}}
