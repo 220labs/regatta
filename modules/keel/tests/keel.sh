@@ -3921,7 +3921,7 @@ gitc "$G/lm" checkout -q -b claude/lm14; doc Cursor "Changed on lm14.\n\n" > "$G
 deployspace "$G/lm/docs/g3.md" lm@claude/lm14:docs/g3.md sp-g14
 gitc "$G/lm" checkout -q main; gitc "$G/lm" merge -q --ff-only claude/lm14
 sdeploy "$G/lm/docs/g3.md"
-check "$(lastspace) $(kp pin lm@main:docs/g3.md events_after) $(kp pin lm@main:docs/g3.md receipt) $(kp pin lm@main:docs/g3.md opens_seen)" "sp-g14 null null null" "finding 10: main's page giving way drops main's cursors and receipt with it"
+check "$(lastspace) $(kp pin lm@main:docs/g3.md events_after) $(kp pin lm@main:docs/g3.md receipt) $(kp pin lm@main:docs/g3.md opens_seen)" 'sp-g14 null {"at": "x"} null' "finding 10: main's page giving way drops main's cursors, and a receipt it had not shown goes along (keel-deploy-saves S15)"
 python3 -c 'import json,sys; f=sys.argv[1]; d=json.load(open(f)); d[sys.argv[2]].pop("sha", None); d[sys.argv[2]].pop("branch", None); json.dump(d, open(f, "w"))' "$S/state/sheep.json" lm@main:docs/g3.md
 srun sheep check "$G/lm/docs/g3.md" > "$T/f8.out" 2>&1; rc=$?
 check "$rc" "0" "finding 8: sheep check on a pin with no sha (a deploy that failed after it took a page over) answers"

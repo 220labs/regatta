@@ -1,7 +1,8 @@
-"""Strict-read, settlement and page-loss cases (keel-deploy-saves S12–S14), run by deploy_saves.sh: the real keel, as a command
+"""Strict-read, settlement, page-loss and receipt cases (keel-deploy-saves S12–S15), run by deploy_saves.sh: the real keel, as a command
 and loaded, against a stand-in CLI and MCP server that share one served page and one room."""
 import collections
 import contextlib
+import html
 import importlib.machinery
 import importlib.util
 import io
@@ -48,6 +49,8 @@ Typo here.
 CLI = """#!%s
 import json, os, sys
 t, a = os.environ["DEPLOY_SAVES_T"], sys.argv[1:]
+if a[0] == "deploy" and os.path.exists(t + "/busy"):
+    sys.exit("✗ the server is busy")
 if a[0] == "deploy":
     space = a[a.index("--space") + 1] if "--space" in a else None
     lost = space and os.path.exists(t + "/lost-" + space)
@@ -65,7 +68,7 @@ elif a[0] == "versions":
 
 class Room:
     """What the server holds: the room's events, and how live_events misbehaves (`odd`, a function of the call)."""
-    events, odd, posts = [], None, []
+    events, odd, posts, threads = [], None, [], []
 
 
 class Server(BaseHTTPRequestHandler):
@@ -97,8 +100,10 @@ class Server(BaseHTTPRequestHandler):
             new = [e for e in Room.events if e["seq"] > args["after"]]
             out = {"events": new, "next_after": max([args["after"]] + [e["seq"] for e in new])}
             out = Room.odd(args, out) if Room.odd else out
+        elif name == "create_version" and (T / "busy").exists():
+            bad = "the server is busy"
         elif name == "list_comments":
-            out = {"comments": []}
+            out = {"comments": Room.threads}
         elif name == "create_version":
             page = (T / "page.html").read_text()
             for r in args["replacements"]:
@@ -132,8 +137,8 @@ class DeploySaves(unittest.TestCase):
 
     def setUp(self):
         """A page of its own, up and current, on a pushed claude/* branch in a folder with a space in its name."""
-        Room.events, Room.odd = [], None
-        for f in [T / "sent", T / "sheep" / "sheep.json", *T.glob("lost-*")]:
+        Room.events, Room.odd, Room.threads = [], None, []
+        for f in [T / "sent", T / "sheep" / "sheep.json", T / "busy", *T.glob("lost-*")]:
             f.unlink(missing_ok=True)
         self.name = self._testMethodName[5:]
         self.top, origin = T / "work trees" / self.name, T / (self.name + ".git")
@@ -1820,6 +1825,332 @@ class DeploySaves(unittest.TestCase):
             self.assertEqual(self.k.line_one(self.doc), 1)
         self.assertNotIn("sheep pull", err.getvalue())
         self.assertIn("no course — " + kept, err.getvalue())
+
+
+    # ---- S15: a receipt no page has shown yet
+    PICK = ("  ➤ Recommended: A\n  ➤ Answer:\n\n- **D2", "  ➤ Recommended: A\n  ➤ Answer:\n\n  B\n\n- **D2")
+
+    def at(self, n):
+        return "2026-12-24T10:%02d:00Z" % n
+
+    def held_pull(self, *a):
+        """A pull whose own redeploy the server refuses, on either upload road: its receipt stays on the pin."""
+        (T / "busy").touch()
+        said = self.keel("sheep", "pull", self.doc, "--write", *a).stdout
+        (T / "busy").unlink()
+        self.assertIn("receipt: not redeployed (", said)
+        self.assertNotEqual(self.pin()["receipt"], self.pin().get("receipt_shown"))
+        return self.told()
+
+    def told(self, r=None):
+        """A receipt as (Saves taken, Saves refused, items kept)."""
+        r = r or self.pin()["receipt"]
+        return r["saves"], [x["saved"] for x in r["refused"]], [k.split(" ")[0] for k in r["kept"]]
+
+    def served(self):
+        """The receipt in the page a reader opens."""
+        return json.loads(html.unescape(re.search(r'data-receipt="([^"]*)"', (T / "page.html").read_text()).group(1)))
+
+    def sent(self):
+        return len((T / "sent").read_text().split())
+
+    def shows(self):
+        """An explicit deploy puts the pin's receipt up once; the next one sends nothing."""
+        n = self.sent()
+        self.keel("sheep", self.doc)
+        self.assertEqual((self.served(), self.pin()["receipt_shown"], self.sent()), (self.pin()["receipt"],) * 2 + (n + 1,))
+        self.keel("sheep", self.doc)
+        self.assertEqual(self.sent(), n + 1)
+
+    def look(self, dry=False):
+        with contextlib.redirect_stderr(io.StringIO()):
+            return self.k.lookout_redeploy({self.key: {}}, self.k.pins(), dry)
+
+    def test_a_held_receipt_reaches_the_page_with_the_next_pull(self):
+        """A refusal and a kept answer outlive two failed redeploys and the pull between them, show once, then go."""
+        self.commit("git answers", *self.PICK)
+        self.save(D1="A", D2="A")
+        self.save(seq=2, D3="B\n\n- **D1 — Again?** x")
+        self.assertEqual(self.held_pull(), ([self.at(1)], [self.at(2)], ["D1"]))
+        self.assertNotIn(self.at(2), (T / "page.html").read_text())
+        self.save(seq=3, D3="B")
+        self.assertEqual(self.held_pull(), ([self.at(3)], [self.at(2)], ["D1"]))
+        self.assertNotIn(self.at(2), (T / "page.html").read_text())
+        self.shows()
+        self.assertEqual((self.told(self.served()), self.answers()), (([self.at(3)], [self.at(2)], ["D1"]), {"D1": "B", "D2": "A", "D3": "B"}))
+        self.save(seq=4)
+        self.keel("sheep", "pull", self.doc, "--write")
+        self.assertEqual((self.told(), self.told(self.served())), (([self.at(4)], [], []),) * 2)
+
+    def test_a_held_receipt_goes_up_though_the_doc_is_unchanged(self):
+        """The pull kept git's answer, so nothing was committed: a preview and the lookout send nothing, a deploy shows it."""
+        self.commit("git answers", *self.PICK)
+        self.keel("sheep", self.doc)
+        self.save(D1="A")
+        head = git("rev-parse", "HEAD", at=self.top)
+        self.assertEqual(self.held_pull(), ([self.at(1)], [], ["D1"]))
+        was, n = self.pin(), self.sent()
+        self.save(seq=2, D1="A")
+        self.keel("sheep", "pull", self.doc)
+        self.assertEqual((self.look(dry=True), self.look()), ([], []))   # S16 adds the lookout's own retry
+        self.assertEqual((self.pin()["receipt"], self.pin().get("receipt_shown"), self.sent()), (was["receipt"], was.get("receipt_shown"), n))
+        self.shows()
+        self.assertEqual((self.told(self.served()), git("rev-parse", "HEAD", at=self.top)), (([self.at(1)], [], ["D1"]), head))
+
+    def test_an_answer_the_doc_kept_and_the_owner_then_gave_is_not_untaken(self):
+        self.commit("git answers", *self.PICK)
+        self.save(D1="A", D2="A")
+        self.assertEqual(self.held_pull()[2], ["D1"])
+        self.save(seq=2, D1="A", D3="A")
+        self.assertEqual(self.held_pull()[2], ["D1"])   # kept again: one line, the newer reason
+        self.keel("sheep", self.doc)
+        self.pin(receipt_shown=None)
+        self.shown = self.pin()["sha"]   # the page now shows git's answer, and the owner changes it
+        self.save(seq=3, D1="A")
+        self.assertEqual(self.held_pull(), ([self.at(3)], [], []))
+        self.shows()
+        self.assertEqual(self.answers()["D1"], "A")
+
+    def test_a_repeat_carries_what_no_page_has_shown(self):
+        """Another host took the Save in, so this pull adds nothing (held S1's save_the_doc_already_holds)."""
+        self.commit("taken elsewhere", *self.PICK)
+        self.keel("sheep", self.doc)
+        self.shown = self.pin()["sha"]
+        old = {"at": "2026-12-24T03:00:00-08:00", "saves": [], "what": "D2", "kept": ["D3 (git changed it)"], "priority": "low",
+               "refused": [{"saved": self.at(0), "why": "x"}]}
+        late = dict(old, saves=[self.at(30)], approved="2026-12-24", kept=[])
+        for seq, was, shown, want, what in ((1, old, None, ([self.at(1)], [self.at(0)], ["D3"]), "nothing new"),
+                                            (2, old, old, ([self.at(2)], [], []), "nothing new"),
+                                            (3, late, None, ([self.at(3), self.at(30)], [self.at(0)], []), "D2"),
+                                            (4, late, late, ([self.at(4), self.at(30)], [self.at(0)], []), "D2"),
+                                            (5, dict(late, saves=["2999-01-01T00:00:00Z"]), None, ([self.at(5)], [self.at(0)], []), "nothing new"),
+                                            (6, dict(late, saves=["2026-99-99T00:00:00Z"]), None, ([self.at(6)], [self.at(0)], []), "nothing new")):
+            self.pin(receipt=was, receipt_shown=shown)
+            self.save(seq=seq, D1="B")
+            head = git("rev-parse", "HEAD", at=self.top)
+            self.keel("sheep", "pull", self.doc, "--write")
+            got = self.served()
+            self.assertEqual((self.told(got), got["what"].split(" (")[0], got["priority"]), (want, what, "normal"), seq)
+            self.assertEqual((got.get("approved"), got), (None, self.pin()["receipt"]))   # the doc holds no approval
+            self.assertEqual(git("rev-parse", "HEAD", at=self.top), head)
+
+    def test_a_pass_that_read_before_a_pull_keeps_its_receipt(self):
+        """The Save was judged meanwhile: neither the lookout's late verdict nor a second pull's replaces that receipt."""
+        self.save(D1="B")
+        self.drain()
+        ev = {"doc": self.key, "space": self.pin()["space"]}
+        sv, words = self.pin()["saves"][0], []
+        late = {"at": "2026-12-24T12:00:00Z", "saves": [], "what": "nothing", "kept": [], "refused": [{"saved": self.at(1), "why": "late", "approve": True}]}
+        real = self.k.merge
+
+        def race(*a, **kw):   # another pull takes it in between this one's read and its write
+            if not words:
+                words.append(1)
+                self.keel("sheep", "pull", self.doc, "--write")
+                self.save(seq=2, D2="A")
+                self.keel("sheep", "pull", self.doc, "--write")
+                words.append(self.pin()["receipt"])
+            return real(*a, **kw)
+        with patch.object(self.k, "merge", race), contextlib.redirect_stdout(io.StringIO()), contextlib.suppress(self.k.Stop):
+            self.k.sheep_pull(self.doc, write=True)
+        self.assertEqual((self.pin()["receipt"], self.told()[0]), (words[1], [self.at(2)]))
+        Room.posts.clear()
+        self.k._approve_let_go(ev, sv, late, [dict(sv, why="late")])
+        self.assertEqual((self.pin()["receipt"], self.pin().get("refused_saves") or [], Room.posts), (words[1], [], []))
+        self.pin(saves=[sv], receipt_shown=None)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.k._approve_let_go(ev, sv, late)
+        self.assertEqual((self.told(), self.pin()["saves"], Room.posts), (([self.at(2)], [self.at(1)], []), [], ["live_push"]))
+        self.assertIsNone(self.pin()["receipt_shown"])   # a push reaches open tabs; no page has shown it
+
+    def approve(self, seq, seal=None):
+        """An Approve the page sent: sealed on the doc as it stands, else on SEAL."""
+        self.save(seq=seq)
+        Room.events[-1]["data"].update(items={}, approve=True, seal=seal or self.k.seal(self.doc.read_text()))
+
+    def feedback(self, seq, at=None):
+        self.save(seq=seq)
+        Room.events[-1]["data"].update(feedback="word %d" % seq, savedAt=self.at(at or seq))
+
+    def approvable(self):
+        text = self.doc.read_text().replace("# Deploy saves\n", "# Deploy saves\n\nStatus: answered — 3 of 3 decisions answered · handed over 2026-12-24\n")
+        self.doc.write_text(text.replace("➤ Answer:\n", "➤ Answer: A\n"))
+        self.commit("every decision answered")
+        self.keel("sheep", self.doc)
+        self.shown = self.pin()["sha"]
+
+    def test_a_later_approve_ends_an_older_refusal(self):
+        """No page said the first Approve was refused; the owner approved again, and the doc's pages say that alone."""
+        self.approvable()
+        self.approve(1, "old")
+        self.assertEqual(self.held_pull(), ([], [self.at(1)], []))
+        self.approve(2)
+        self.keel("sheep", "pull", self.doc, "--write")
+        date = self.k.approval_of(self.doc.read_text())
+        self.assertTrue(date)
+        self.assertEqual((self.told(self.served()), self.served()["approved"]), (([self.at(2)], [], []), date))
+        # both in one unshown receipt: the approval beside the refusal goes with it, so the next Save brings neither back
+        both = {"at": "2026-12-24T03:00:00-08:00", "saves": [self.at(2)], "what": "the approval of " + date, "kept": [], "approved": date,
+                "refused": [{"saved": self.at(1), "why": "the doc changed", "approve": True}, {"saved": self.at(0), "why": "x"}]}
+        self.pin(receipt=both, receipt_shown=None)
+        self.feedback(3)
+        self.keel("sheep", "pull", self.doc, "--write")
+        self.assertEqual(self.told(self.served()), ([self.at(3)], [self.at(0)], []))
+        # refused twice: the later reason alone
+        no = {"at": "2026-12-24T12:00:00Z", "saves": [], "what": "nothing", "kept": [], "refused": [{"saved": self.at(5), "why": "D2 is open", "approve": True}]}
+        old = dict(no, refused=[{"saved": self.at(4), "why": "the doc changed", "approve": True}])
+        self.assertEqual(self.k.receipt_after({"url": "u", "receipt": old}, no), no)
+        self.assertEqual(self.told(self.k.receipt_after({"url": "u", "receipt": old}, dict(no, saves=[self.at(5)], refused=[]))),
+                         ([self.at(5)], [self.at(4)], []))   # an ordinary Save is no verdict on it
+
+    def test_an_approval_edited_out_does_not_come_back(self):
+        """A Save stamped before the Approve arrives after it: the approval's word stays only while the doc holds it."""
+        self.approvable()
+        self.approve(9)
+        self.keel("sheep", "pull", self.doc, "--write")
+        date = self.k.approval_of(self.doc.read_text())
+        self.keel("sheep", self.doc)
+        self.shown = self.pin()["sha"]
+        self.feedback(10, at=5)
+        self.keel("sheep", "pull", self.doc, "--write")
+        self.assertEqual((self.served().get("approved"), self.told()[0]), (date, [self.at(5), self.at(9)]))
+        self.commit("the approval goes", " · approved " + date, "")
+        self.assertIsNone(self.k.approval_of(self.doc.read_text()))
+        self.keel("sheep", self.doc)
+        self.shown = self.pin()["sha"]
+        self.feedback(11, at=4)
+        self.keel("sheep", "pull", self.doc, "--write")
+        self.assertEqual((self.served().get("approved"), self.told()[0]), (None, [self.at(4), self.at(5), self.at(9)]))
+
+    def test_a_comment_that_answers_a_kept_item_ends_its_line(self):
+        self.commit("git answers", *self.PICK)
+        self.save(D1="A", D2="A")
+        self.assertEqual(self.held_pull()[2], ["D1"])
+        Room.threads = [{"id": "t1", "body": "A", "anchor": "D1", "created_at": "2099-12-24T10:20:00Z"}]
+        (T / "busy").touch()
+        self.keel("sheep", "pull", self.doc, "--write")
+        (T / "busy").unlink()
+        self.assertEqual((self.answers()["D1"], self.told()), ("A", ([self.at(1)], [], [])))
+
+    def test_an_older_saves_answer_leaves_the_newest_ones_kept_line(self):
+        self.commit("git answers", *self.PICK)
+        self.save(seq=5, D1="A", D3="A")
+        self.keel("sheep", "pull", self.doc, "--write")
+        self.keel("sheep", self.doc)
+        self.shown = self.pin()["sha"]
+        self.save(seq=6, D1="neither, C")
+        Room.events[-1]["data"]["savedAt"] = self.at(3)
+        self.keel("sheep", "pull", self.doc, "--write")
+        self.assertEqual((self.answers()["D1"], self.told(self.served())), ("neither, C", ([self.at(3), self.at(5)], [], ["D1"])))
+
+    def test_a_refusal_for_a_peers_page_repeats_nothing(self):
+        """The lookout's own refusal, where this host lost its page and the Routed: line names another host's."""
+        old = {"at": "2026-12-24T03:00:00-08:00", "saves": [], "what": "nothing", "kept": ["D3 (x)"], "refused": [{"saved": self.at(0), "why": "x"}]}
+        new = {"at": "2026-12-24T12:00:00Z", "saves": [], "what": "nothing", "kept": [], "refused": [{"saved": self.at(1), "why": "y"}]}
+        sv = {"seq": 1, "at": self.at(1), "data": {}}
+        for space, want in (("sp-peer", ([], [self.at(1)], [])), ("sp-lost", ([], [self.at(1), self.at(0)], ["D3"]))):
+            self.k.update_pin(self.key, lambda q: {"old_space": "sp-lost", "saves": [sv], "receipt": old})
+            self.k._approve_let_go({"doc": self.key, "space": space}, sv, new)
+            self.assertEqual(self.told(), want)
+
+    def test_a_page_another_host_deploys_repeats_no_old_receipt(self):
+        """Known here by the doc's Routed: line alone and pulled by plumbing, so no deploy here says what it has shown."""
+        self.route(self.pin()["space"])
+        self.commit("git answers", *self.PICK)
+        pins = T / "sheep" / "sheep.json"
+        clones = Path(os.environ["HOME"]) / "projects"
+        clones.mkdir(exist_ok=True)
+        (clones / self.name).symlink_to(self.top)
+        self.addCleanup((clones / self.name).unlink)
+        git("checkout", "-q", "--detach", at=self.top)
+        n = self.sent()
+        for seq, (stored, items, kept) in enumerate((({}, {"D1": "A"}, ["D1"]), (None, {"D2": "A"}, []), (None, {"D3": "B"}, []),
+                                                     # a page of this host's own was lost before the line named that one
+                                                     ({self.key: {"old_space": "sp-lost"}}, {"D1": "A"}, ["D1"]), (None, {}, [])), 1):
+            if stored is not None:
+                pins.write_text(json.dumps(stored))
+                Room.events = []
+            self.save(seq=seq, **items)
+            self.keel("sheep", "pull", self.key, "--write", "--plumb")
+            self.assertEqual((self.told(), self.sent()), (([self.at(seq)], [], kept), n))
+
+    def test_an_ahead_checkout_shows_its_own_receipt(self):
+        """The branch holds a commit origin lacks: the lookout leaves the page alone, and the checkout's deploy shows both."""
+        self.commit("git answers", *self.PICK)
+        self.save(D1="A")
+        self.held_pull()
+        self.doc.write_text(self.doc.read_text().replace("Typo here.", "Fixed here."))
+        git("commit", "-qam", "not pushed", at=self.top)
+        self.shows()
+        self.assertIn("Fixed here.", (T / "page.html").read_text())
+        self.pin(receipt_shown=None)
+        self.assertEqual((self.look(), self.pin()["sha"]), ([], git("rev-parse", "HEAD", at=self.top)))
+        self.shows()
+
+    def test_a_held_receipt_survives_a_lost_page(self):
+        self.commit("git answers", *self.PICK)
+        self.save(D1="A")
+        self.save(seq=2, D3="B\n\n- **D1 — Again?** x")
+        want, lost = self.held_pull(), self.pin()["space"]
+        self.save(seq=3, D3="B")
+        self.drain()
+        (T / ("lost-" + lost)).touch()
+        self.keel("sheep", self.doc, rc=1)
+        self.assertEqual((self.pin().get("space"), self.told()), (None, want))
+        self.assertIn("kept on the pin", self.keel("sheep", "pull", self.doc, "--write").stdout)
+        self.keel("sheep", self.doc)   # the new page, whose own address its next deploy adds
+        self.pin(receipt_shown=None)
+        self.shows()
+        self.assertEqual(self.told(self.served()), ([self.at(3)],) + want[1:])
+        self.assertNotIn(self.pin()["space"], (None, lost))
+
+    def test_adoption_joins_both_pins_receipts(self):
+        """Whichever page stays, what either pin still owed is on it, and what the page showed is not said again."""
+        def said(n, item):
+            return {"at": "2026-12-24T1%d:00:00-08:00" % n, "saves": [self.at(n)], "what": "D2", "kept": [item + " (git changed it)"],
+                    "refused": [{"saved": self.at(40 + n), "why": "x"}]}
+        one, two = said(1, "D1"), said(2, "D3")
+        page = {"space": "sp-1", "url": "u"}
+        both = ([self.at(2)], [self.at(42), self.at(41)], ["D3", "D1"])
+        for a, b in ((one, two), (two, one)):
+            self.assertEqual(self.told(self.k.receipt_joined(dict(page, receipt=a), dict(page, receipt=b))), both)
+        for mine, was, want in ((dict(page, receipt=two), dict(page, receipt=one, receipt_shown=one), self.told(two)),   # A's was shown
+                                (dict(page, receipt=two, receipt_shown=two), dict(page, receipt=one), self.told(one)),
+                                (dict(space="sp-peer", receipt=two), dict(page, receipt=one), self.told(one))):
+            self.assertEqual(self.told(self.k.adopt_carry(was, mine)["receipt"]), want)
+        self.assertEqual(self.told(self.k.receipt_joined(dict(page, receipt=one), dict(page, receipt=dict(two, what="D1, D2")))),
+                         both[:2] + (["D3"],))
+        # the page's own newest Save was taken and shown; the other pin's older Save was pulled an hour later
+        shown = dict(two, at="2026-12-24T09:00:00-08:00", refused=[])
+        got = self.k.receipt_joined(dict(page, receipt=shown, receipt_shown=shown), dict(page, receipt=dict(one, what="D1, D2", kept=["D2 (x)"], refused=[])))
+        self.assertEqual((self.told(got), got["what"]), (([self.at(1), self.at(2)], [], ["D3"]), "D2, D1"))
+        # an older Save of that receipt took D2: the one judged now was kept out of it, and says so
+        both_took = dict(shown, saves=[self.at(0), self.at(5)], what="D1, D2", kept=[])
+        got = self.k.receipt_after(dict(page, receipt=both_took, receipt_shown=both_took), dict(two, saves=[self.at(3)], what="D3", kept=["D2 (x)"], refused=[]))
+        self.assertEqual((self.told(got), got["what"]), (([self.at(0), self.at(3), self.at(5)], [], ["D2"]), "D1, D2, D3"))
+        # a refused Save with no time of its own hides behind no older Save's taken word
+        bare = {"at": "x", "saves": [], "what": "nothing", "kept": [], "refused": [{"saved": "", "why": "x"}]}
+        self.assertEqual(self.told(self.k.receipt_after(dict(page, receipt=dict(one, refused=[], kept=[])), bare)), ([], [""], []))
+        git("branch", "-f", "main", at=self.top)
+        self.commit("branch work", "Typo here.", "Fixed here.")
+        self.keel("sheep", self.doc)
+        git("branch", "-f", "main", "HEAD", at=self.top)
+        old, was = self.key, self.pin()
+        git("checkout", "-q", "main", at=self.top)
+        self.key = old.replace("@claude/ds:", "@main:")
+        sv = {"seq": 1, "at": self.at(1), "space": "sp-gone", "data": {"items": {"D1": "B"}, "savedAt": self.at(1)}}
+        lost = {k: v for k, v in was.items() if k not in ("space", "url", "sha")}
+        for theirs, own, space in ((dict(was, receipt=one, receipt_shown=one), dict(old_space="sp-own", receipt=two), was["space"]),
+                                   (dict(lost, old_space="sp-gone", held_sha=was["sha"], saves=[sv], receipt=one),
+                                    dict(space="sp-main", url="https://spacesheep.dev/@sam/sp-main", receipt=two, receipt_shown=two), "sp-main")):
+            self.k.update_pin(old, lambda q: theirs)
+            self.k.update_pin(self.key, lambda q: dict(own, repo_path=str(self.top)))
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.k.adopt_page(self.top, "main", "docs/ds.md", self.key, self.name)
+            pin = self.pin()
+            self.assertEqual((pin["space"], self.told(), self.k.pins()[old].get("receipt")),
+                             (space, both if own.get("receipt_shown") else self.told(two), None))
+            self.assertEqual(pin.get("receipt_shown"), own.get("receipt_shown") or one)
 
 
 if __name__ == "__main__":

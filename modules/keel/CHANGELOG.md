@@ -43,6 +43,12 @@
 - Requirement observation extents include every parser-owned line and emitted child, including a flag extending
   beyond a `page_parts` slice ending before a decision card. Observation preserves form HTML, ids and private records.
 
+- A pull's receipt no page has shown yet (its redeploy failed, or the page is lost) keeps its refusals and the answers
+  the doc kept until a deploy shows them: the next pull's receipt carries them, bar a Save it judges again or an item it
+  answers, and so does the pin that adopts the page. A pull or a lookout pass whose Saves another pull took meanwhile
+  leaves that pull's receipt. A later Approve's verdict ends an older refused one's line.
+  Until S16 the next deploy shows it; the lookout does not retry by itself (keel-deploy-saves S15).
+
 - Lost Saves keep handover held even without a spacesheep key or CLI. Pageless plumbing verifies origin's surviving
   branch and leases its push, so recovery cannot recreate a deleted branch (keel-deploy-saves S14 review fixes).
 

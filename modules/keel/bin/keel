@@ -17427,6 +17427,8 @@ def adopt_carry(was, mine):
         own = mine.get(k) or []
         if own:
             carry[k] = own + [r for r in was.get(k) or [] if r not in own]
+    if receipt_pending(mine):   # what WAS's page has shown stays what this page has shown
+        carry.update(receipt=receipt_joined(was, mine), receipt_shown=was.get("receipt_shown"))
     gone = list(dict.fromkeys(list(mine.get("let_go") or []) + list(was.get("let_go") or [])))[-20:]
     return dict(carry, let_go=gone) if gone else carry
 
@@ -17440,6 +17442,8 @@ def adopt_pins(top, key, old, every, how):
                           for q, k in ((was, old), (mine, key))))
     if lost and have:
         carry, have = {k: carry[k] for k in SAVE_LISTS + ("let_go",) if k in carry}, None
+        if receipt_pending(was):
+            carry["receipt"] = receipt_joined(mine, was)
         # what an earlier Save of the same page load wrote is no change of git's (fold_saves); a miss is that page's one record
         # the landed branch's word on an item stands unless main's own pull wrote it later
         t_was, t_mine = was.get("applied_at") or {}, mine.get("applied_at") or {}
@@ -19284,6 +19288,64 @@ def receipt_what(rep):
     return ", ".join(parts) or "nothing new (the doc already had it)"
 
 
+def receipt_pending(q):
+    """Pin Q's receipt while the page this host deploys still owes it, else {}. A page another host deploys (a pin with its
+    space alone, off a Routed: line) never tells this pin what it has shown, so nothing is owed there; a lost page's is."""
+    r = q.get("receipt") or {}
+    theirs = not q.get("url") and (q.get("space") or not q.get("old_space"))
+    return {} if theirs or q.get("receipt_shown") == r else r
+
+
+def receipt_after(q, new, answered=(), text=None):
+    """Receipt NEW for pin Q, with what Q's own says and no page has shown yet (keel-deploy-saves S15): each refusal whose
+    Save NEW does not judge, and each answer the doc kept, bar an item NEW names or that is now ANSWERED. Where Q's
+    receipt, shown or not, answers a Save newer than all of NEW's, its outcome stays too: the page's word follows the
+    newest Save, and its browser would read Sent again. A Save stamped later than NEW was written is a wrong clock's.
+    TEXT is the doc's own now, where the caller has it: an approval edited out of it since does not come back."""
+    was = q.get("receipt") or {}
+
+    def stamps(r):
+        return {s for s in [*(r.get("saves") or []), *(x.get("saved") for x in r.get("refused") or [])] if s}
+    judged, newest = stamps(new), max(stamps(was), default="")
+    sent = epoch(newest)   # None: a stamp that is no time, which sorts above every real one
+    newer = bool(judged) and newest > max(judged) and sent is not None and sent <= (epoch(new.get("at")) or 0)
+    old = was if newer else receipt_pending(q)
+    if not old:
+        return new
+    # `what` is one list for all WAS's Saves: an item in it is a newer Save's answer only where they are all newer
+    beaten = receipt_items(was) if newer and min(was.get("saves") or [""]) > max(judged) else ()
+    fresh = [k for k in new.get("kept") or [] if k.split(" ")[0] not in beaten]
+    # an older Save's answer (WAS is newer) is not the one the newest Save's browser gave
+    own = {k.split(" ")[0] for k in fresh} | (set() if newer else set(answered))
+    # one Approve's verdict stands on a page: a later one, or the approval beside it, ends an older refusal
+    again = old.get("approved") or not newer and (new.get("approved") or any(x.get("approve") for x in new.get("refused") or []))
+    owed = [x for x in old.get("refused") or [] if x.get("saved") not in judged and not (again and x.get("approve"))]
+    out = dict(new, refused=(new.get("refused") or []) + owed,
+               kept=fresh + [k for k in old.get("kept") or [] if k.split(" ")[0] not in own])
+    if newer:
+        said = [w for r in (was, new) if not (r.get("what") or "nothing").startswith("nothing") for w in r["what"].split(", ")]
+        out = dict(was, **dict(out, saves=sorted({*(was.get("saves") or []), *(new.get("saves") or [])}),
+                               what=", ".join(dict.fromkeys(said)) or new.get("what")))
+        if text and out.get("approved") and out["approved"] != approval_of(text):
+            del out["approved"]
+    return out
+
+
+def receipt_items(r):
+    """The D-items receipt R says were taken."""
+    return set(re.findall(r"\bD\d+\b", r.get("what") or ""))
+
+
+def receipt_joined(page, other):
+    """The receipt for the pin that keeps PAGE's page and takes OTHER's Saves (adoption): PAGE's own, with what OTHER's
+    pin still owed. The later of the two is the newer word."""
+    mine, owed = page.get("receipt"), receipt_pending(other)
+    if not (mine and owed):
+        return owed or mine
+    first, last = (page, owed) if (epoch(owed.get("at")) or 0) >= (epoch(mine.get("at")) or 0) else (other, mine)
+    return receipt_after(first, last, receipt_items(last))
+
+
 def receipt_html(r, shown=False):
     """The page's receipt block: the pin's last receipt as JSON in `data-receipt`, `{}` for none. Hidden, for the page's
     script to read, unless SHOWN: a Record's page has no such script, so a refused word's why stands there as a line."""
@@ -20345,7 +20407,8 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
     if bare and not holds and new_text == text:
         tip = git(top, "rev-parse", "HEAD" if p else loc["base"], check=False).stdout.strip()
         holds = tip if git(top, "show", "%s:%s" % (tip, rel), check=False).stdout == text else None
-    update_pin(key, lambda pin: dict(pin, saves=[s for s in pin.get("saves") or [] if at_room(s) not in done],
+    left = []   # the Saves this pull itself took off the pin: none where another pull judged them all since
+    update_pin(key, lambda pin: dict(pin, saves=[s for s in pin.get("saves") or [] if at_room(s) not in done or left.append(s)],
                                      applied=dict(pin.get("applied") or {}, **applied),
                                      applied_at=dict(pin.get("applied_at") or {}, **applied_at),
                                      taken=sorted(set(pin.get("taken") or []) | ids),
@@ -20376,7 +20439,13 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
         if settled:
             n_s = "a Save" if len(settled) == 1 else "%d Saves" % len(settled)
             receipt["what"] = NOTHING_NEW if new_text == text and not receipt.get("approved") else receipt["what"] + ", less %s the doc settles" % n_s
-        update_pin(key, lambda pin: dict(pin, receipt=receipt))
+        # that other pull's receipt stands (separate_saves lets each Save go with its own commit, before this)
+        if left or separate_saves:
+            # a page read off the Routed: line is another host's, which the stored pin does not say
+            line = {"space": pin.get("space")} if pin.get("from_line") else {}
+            receipt = update_pin(key, lambda q: dict(q, receipt=receipt_after(dict(q, **line), receipt, answers["items"], new_text)))["receipt"]
+        else:
+            receipt = (pins().get(key) or {}).get("receipt")
         if held_only or away:   # no page to show it on (or one about to be deleted): the doc's next page carries it
             print("  receipt: kept on the pin; the doc's next page shows it")
         else:
@@ -20400,6 +20469,9 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
                 print("  receipt: the page redeployed with it")
             except Exception as e:  # Stop (the CLI, the network) — the pull has done its part
                 print("  receipt: not redeployed (%s); the next deploy carries it" % e)
+    elif answers["items"]:   # comments alone write no receipt: one still owed stops saying their items were not taken
+        update_pin(key, lambda q: dict(q, receipt=dict(q["receipt"], kept=[
+            k for k in q["receipt"].get("kept") or [] if k.split(" ")[0] not in answers["items"]])) if receipt_pending(q) else q)
     if deploy_now and not saves and not settled and not away:   # comments alone, committed and pushed here: the page shows them now, as a Save's receipt does
         try:
             sheep(p, plain=True)
@@ -31542,13 +31614,21 @@ def _approve_recorded(ev, sv, dry):
 
 
 def _approve_let_go(ev, sv, receipt, words=()):
-    """Save SV leaves the pin, WORDS going to its `refused_saves`, and the page hears RECEIPT where the pin still has it."""
+    """Save SV leaves the pin, WORDS going to its `refused_saves`, and the page hears RECEIPT where the pin still has it:
+    a pull that took SV since this pass read it has said so, and its receipt stands."""
     page = pins().get(ev["doc"]) or {}
-    space, done = page.get("space"), (sv.get("seq"), sv.get("at"))
-    update_pin(ev["doc"], lambda p: dict(
-        p, saves=[s for s in p.get("saves") or [] if (s.get("seq"), s.get("at")) != done], receipt=receipt,
-        refused_saves=((p.get("refused_saves") or []) + list(words))[-10:]))
-    if space and space != page.get("old_space") and space not in (page.get("let_go") or []):
+    space, done, left = page.get("space"), (sv.get("seq"), sv.get("at")), []
+
+    def let(p):
+        saves = [s for s in p.get("saves") or [] if (s.get("seq"), s.get("at")) != done or left.append(s)]
+        if not left:
+            return p
+        # SV came from a page only the doc's Routed: line names (approve_events' rule): another host's
+        line = {"space": ev.get("space")} if not p.get("space") and ev.get("space") not in (p.get("old_space"), *(p.get("let_go") or [])) else {}
+        return dict(p, saves=saves, receipt=receipt_after(dict(p, **line), receipt, text=(ev.get("read") or {}).get("text")),
+                    refused_saves=((p.get("refused_saves") or []) + list(words))[-10:])
+    receipt = update_pin(ev["doc"], let).get("receipt")
+    if left and space and space != page.get("old_space") and space not in (page.get("let_go") or []):
         try:
             print("  receipt: %s" % push_receipt(Mcp(sheep_key()), space, receipt))
         except Exception as e:   # cq: broad-except Stop, or a truncated answer: the pin holds it, and the page's next deploy shows it
