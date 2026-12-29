@@ -6876,7 +6876,8 @@ def third_reader_count(rnd: dict, session: object, repo: object) -> None:
 def rebuild_count(own: dict, st: dict, repo: str, pilot: "bool | None") -> int:
     """The third readers no round may record, told to the trial once OWN's replacement, ruled in ST, is settled: its own and,
     where PILOT, the one at the code before it, in the order they read. A look that ran counts once, so a round may say it
-    again; an attempt said again after another look may count twice. PILOT None: nothing is settled. 0, `rebuild`'s exit."""
+    again; an attempt said again after another look may count twice. Without PILOT the one before it is told later, by its own
+    round. PILOT None: nothing is settled. 0, `rebuild`'s exit."""
     if pilot is None or not (own.get("folder") and own.get("tip")):
         return 0
     for project, head in ([(os.path.basename(repo), st["reviewed"])] if pilot else []) + [(os.path.basename(own["folder"]), own["tip"])]:
@@ -12561,11 +12562,12 @@ def split_landed(wt, st):
 
 
 def settle_open(path, wt):
-    """The line of a reservation that the state at PATH still owes, for a run that ended or went on without its answer."""
+    """The line of a reservation that the state at PATH still owes, for a run that ended or went on without its answer. What
+    `rebuild_count` is then owed, or None: the caller tells it last, once its own work is done and said, since it may wait."""
     st = load(path) or {}
     act, got = st.get("action"), st.get("reservation") or {}
     if act not in APPROACH_OPEN or act == "reserving" and not ancestor(wt, got["tip"], ref_tip(wt, round_ref(st["branch"])) or "HEAD"):
-        return   # nothing owed: no push of it is known to have landed
+        return None   # nothing owed: no push of it is known to have landed
     if act == "owed":
         settle_approach(path, st, st["outcome"], st["why"], st.get("candidate"))
     elif act == "rebuild":
@@ -12575,12 +12577,13 @@ def settle_open(path, wt):
                                     False: ("discarded", "the run went on without it"),
                                     None: ("lost", "it was sent, and origin did not say whether it stands")}[stands],
                         candidate_sizes(own) if own else None)
-        rebuild_count(own, st, where(wt)[2], stands is not False)   # no round is left to say what a promoted one's pilot had
+        return own, st, where(wt)[2], stands is not False   # no round is left to say what a promoted one's pilot had
     elif act == "splitting":
         landed = split_landed(wt, st)
         settle_approach(path, st, "split" if landed else "withheld", st["ruled"]["reason"] if landed else "the run went on without its split")
     else:
         settle_approach(path, st, "lost", "the run went on without it")
+    return None
 
 
 def _err_words(err):
@@ -12724,9 +12727,13 @@ def approach(a, session):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             return say("patch", "another call of approach is at work in this worktree", 4)
-        return approach_locked(a, session, (path, rec, branch, repo), mode, notes, say)
+        a.counts = None
+        code = approach_locked(a, session, (path, rec, branch, repo), mode, notes, say)
     finally:
         os.close(fd)
+    if a.counts:
+        rebuild_count(*a.counts)
+    return code
 
 
 def approach_reply(a, path, st, who, say):
@@ -12817,7 +12824,7 @@ def approach_locked(a, session, at, mode, notes, say):
     if (st.get("branch"), st.get("session")) == (branch, session) and promotion_sent(path):   # no patch on a head origin may have left
         return say("rebuild", st["ruled"]["reason"])
     if not kept:
-        settle_open(path, wt)   # a run that died, or one that went on without its judge: its line first
+        a.counts = settle_open(path, wt)   # a run that died, or one that went on without its judge: its line first
     if mode in EARLY_SILENT:
         return say("patch", "wharf-runs/diverge-early-mode %s asks no judge" % mode)
     # a kept reservation was made on the report and the brief saved beside it: this call's may be others
@@ -12971,7 +12978,7 @@ def rebuild_next(wt: str) -> "dict[str, str]":
             "promoted": "the replacement is on the branch as one commit: correct the final message file to it, then go on at "
                         "(c)'s fixes, (d) and (e) with that review as this round's and, for its `--verdicts`, the file this answer's "
                         "`verdicts` names: the same report, its paths the branch's own; `--third-reader` and third-reader in "
-                        "`--reviewers` go by that review's file. Where this answer has a `why`, "
+                        "`--reviewers` go by that review's file, and both are left out where it had none. Where this answer has a `why`, "
                         "the loop or its step ended meanwhile and no extra round comes with the replacement: fix and check once, and "
                         "where `round` or `cap` has none left for it, end there",
             "patch": "the branch is as it was: go on at (c)'s fixes with this round's own verdicts, not the replacement's"}
@@ -15861,8 +15868,9 @@ def main(argv, ruled=""):
         print("build-review: not ended: the record stays open, end it again once the log is writable%s" % give_back(
             path.parent / "landing-ready.json", taken), file=sys.stderr)
         return 2
+    counts = None
     if phase != ATTENDED:   # an early decision nobody came back to: a person's own loop beside the build is not its end
-        settle_open(path.with_name("approach.json"), a.worktree)
+        counts = settle_open(path.with_name("approach.json"), a.worktree)
     if phase == "build":
         sweep_copies(a.worktree, repo, path, session)
         # D2-C: the loop ended, so the durable record carries the preparation and origin's per-branch intent ref is
@@ -15897,6 +15905,8 @@ def main(argv, ruled=""):
               "relays the park as a D-item, and prints the line to end on" % (a.worktree, PARK_CEILING))
     if a.outcome == "held" and phase == "build":
         compare_build_red(a.worktree, d)
+    if counts:
+        rebuild_count(*counts)
     return 0
 
 

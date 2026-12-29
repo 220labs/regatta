@@ -393,8 +393,11 @@ class ClaudeRoadTests(unittest.TestCase):
                 self.trialled()
                 self.reviewed(self.wt, self.head, "shop", **dict(self.third("m-pilot"), items=[]))
                 self.standing(**self.third("m-new"))
-                with patch.object(self.br, "promotion_stands", return_value=stands):
+                early, sweep = [], self.br.sweep_copies
+                with patch.object(self.br, "promotion_stands", return_value=stands), \
+                        patch.object(self.br, "sweep_copies", lambda *a: (early.extend(self.told()), sweep(*a))):
                     self.call("end", "--outcome", "held", "--why", "origin did not answer")
+                self.assertEqual(early, [], "the trial is told last: it may wait")
                 self.assertEqual(([x["outcome"] for x in self.rows()], self.told()), ([outcome], keys))
 
     def test_an_s1_or_as_many_findings_drop_it_and_the_branch_is_untouched(self):

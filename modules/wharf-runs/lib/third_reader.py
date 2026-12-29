@@ -23,7 +23,7 @@ DEFAULT_TIMEOUT = 1500   # s of the reader's own turn, and the most it takes
 WALL_S = 1650            # s of the whole verb, its checks and its stop included: dispatch cuts a Bash call at 1800
 GRACE_S = 25             # s council has after SIGTERM to end agy and drop its box, before SIGKILL
 ARM_OVER_S = 90          # s council takes past its arm's timeout: agy's own 60, the copy and the record
-STATUS_S, HEADROOM_S, PLAN_S, CHECK_S = 90, 30, 120, 150   # s each question before the turn may take
+STATUS_S, HEADROOM_S, PLAN_S, CHECK_S, PICK_S = 90, 30, 120, 150, 60   # s each question before the turn may take
 REPORT_MAX = 60_000      # characters of a report: a longer one could fail the merge's model call, and the Claude pair with it
 THIRD_ROLE = "third-reader"
 PROMPT_ROLE = "code-review"
@@ -394,6 +394,24 @@ def _arm(out: str) -> Dict[str, Any]:
     return arm if isinstance(arm, dict) else {}
 
 
+def _same_login(br: Any, wt: str, owner: str) -> None:
+    """NotRun unless lighthouse's `account` picks one login for the copy WT and for its build's worktree OWNER. Council picks by
+    the copy's own path, and a tenant's glob on how a path ends (`*-site`) holds the build's repo and not the copy under it.
+    No `account`: council starts the one native login for any path."""
+    tool = br.park_tool("BUILD_REVIEW_ACCOUNT", br.core().tool("account"))
+    if not tool:
+        return
+    picks = []
+    for at in (owner, wt):
+        rc, out, _, cut = _run([str(tool), "pick", "--provider", THIRD_CLI, "--repo", at, "--json", "--cached", "--no-notes"],
+                               time.monotonic() + PICK_S)
+        if cut:
+            raise NotRun("refused", "account did not say in %d s which login %s takes" % (PICK_S, at))
+        picks.append((rc, _said(out).get("account")))
+    if picks[0] != picks[1]:
+        raise NotRun("refused", "the login picked for the replacement's copy is not the one its build's repo takes")
+
+
 def _ready(br: Any, wt: str, base: str, given: str, commit: str, deadline: float, owner: str = "") -> List[str]:
     """Council's read of COMMIT as its command, its timeout's value to come, once council's own check says ready. A reader
     council refuses there was never started, whatever word council has for it; a check that hangs or breaks is a failed
@@ -401,6 +419,8 @@ def _ready(br: Any, wt: str, base: str, given: str, commit: str, deadline: float
     council = br.park_tool("BUILD_REVIEW_COUNCIL", br.core().tool("council"))
     if not council:
         raise NotRun("skipped", "wharf's council is not installed here")
+    if owner:
+        _same_login(br, wt, owner)
     argv = [sys.executable, council, "read", "--home", wt, "--commit", commit, "--base", base, "--role", PROMPT_ROLE,
             "--arms", THIRD_CLI, "--json", *_intent(br, owner or wt, given), "--timeout"]
     rc, out, err, cut = _run([*argv, str(DEFAULT_TIMEOUT), "--check"], min(time.monotonic() + CHECK_S, deadline - GRACE_S - 5))

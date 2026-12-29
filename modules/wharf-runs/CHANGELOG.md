@@ -5,7 +5,8 @@
 - early-redesign S24 (2026-12-29): the third blind reader reads a replacement too. `build-review third-reader <copy> --as
   <worktree>` starts it beside the review `rebuild --finish` asks for, whose `next` gives the line, whatever round that review
   answers, since the whole diff is new code. All else is asked of the build: its session, its repo's scope, its own readers (a
-  vendor's build gets none), the trial's count and cap, the plan's two readers. The round of a promoted replacement keeps
+  vendor's build gets none), the trial's count and cap, the plan's two readers, and the login, which must be the one `account`
+  picks for the build's repo. The round of a promoted replacement keeps
   `third_reader` past round 1, and the trial is told of the look no round will record as the replacement settles, by `rebuild` or by
   the run's end: the dropped replacement's, or the one at the code it replaced (`tests/test_third_reader.py`, `tests/test_claude_road.py`).
 - hook-refresh-recorded (2026-12-29, logbook #7429): a node setup that writes wharf's `pre-push` into a builder's clone while

@@ -60,6 +60,9 @@ open(at + ".report", "w").write(os.environ.get("TR_REPORT") or json.dumps([dict(
 print(json.dumps(dict(run="/runs/1", arms=dict(antigravity=row))))
 sys.exit(row["state"] not in ("ready", "ok"))
 """)
+NONE = str(ROOT / "no-account")   # a host with no registry: account's own exit 4
+Path(NONE).write_text("#!/bin/sh\nexit 4\n")
+Path(NONE).chmod(0o755)
 CFG = ROOT / "cfg"
 (CFG / "wharf-runs").mkdir(parents=True)
 (CFG / "home").write_text(str(REPO) + "\n")
@@ -70,7 +73,7 @@ REG.write_text(json.dumps({"repos": {}, "scopes": {"harbour-nine": {"confidentia
 ENV = {k: v for k, v in os.environ.items() if "UNATTENDED" not in k and not k.startswith(("REGATTA_", "GIT_", "BUILD_REVIEW", "COUNCIL"))}
 ENV.update(HOME=str(ROOT), REGATTA_CONFIG=str(CFG), CLAUDE_REPOS_JSON=str(REG), CLAUDE_CODE_SESSION_ID="s1", DISPATCH_HOST="mast",
            GIT_CONFIG_GLOBAL=os.devnull, REVIEW_GATE_LOG=str(ROOT / "gate.jsonl"), BUILD_REVIEW_LOG=str(ROOT / "br.jsonl"),
-           BUILD_REVIEW_QUEUE=QUEUE, BUILD_REVIEW_HEADROOM=ROOM, BUILD_REVIEW_COUNCIL=ARM)
+           BUILD_REVIEW_QUEUE=QUEUE, BUILD_REVIEW_HEADROOM=ROOM, BUILD_REVIEW_COUNCIL=ARM, BUILD_REVIEW_ACCOUNT=NONE)
 
 
 def git(at, *args):
@@ -257,6 +260,16 @@ ok(calls[0][1:] == ["trial", "status", "--json", "--repo", str(OPEN)] and calls[
    and str(gd / "landing-brief.md") in calls[3], "  the trial asked of the build's repo, the read at home in the copy, by the build's saved brief: %r" % calls)
 rc, text = merged("copy", at=NEW, more=("--as", str(OPEN)))
 ok(rc == 0 and "the third's catch" in text and "1 from third-reader" in text, "  its finding stands in that review's merged list")
+PICK = ROOT / "account"   # a login by the path's last folder: the copy's own, or the build's with TR_ONE set
+PICK.write_text("#!%s\nimport json, os, sys\nat = sys.argv[sys.argv.index('--repo') + 1]\n"
+                "if os.environ.get('TR_NONE'):\n    sys.exit(4)\n"
+                "print(json.dumps(dict(account='acct-a' if os.environ.get('TR_ONE') or 'redesign' not in at else 'acct-b')))\n" % sys.executable)
+PICK.chmod(0o755)
+got, calls, _ = third("copy-login", "--as", str(OPEN), at=NEW, BUILD_REVIEW_ACCOUNT=str(PICK))
+ok((got["state"], "arm" in names(calls)) == ("refused", False) and "not the one its build's repo takes" in got["why"],
+   "a login its build's repo does not take (a tenant's glob on how a path ends): council is never asked: %r" % got["why"])
+for what, kw in (("one login for both", dict(TR_ONE="1")), ("no registry for either", dict(TR_NONE="1"))):
+    ok(third("copy-one", "--as", str(OPEN), at=NEW, BUILD_REVIEW_ACCOUNT=str(PICK), **kw)[0]["ran"] is True, "  %s: it starts" % what)
 ok(third("copy-bare", at=OPEN)[0]["state"] == "skipped", "the build's own second round takes none")
 for what, more in (("one whose review was not asked for", dict(said={"action": "spawn"})), ("one dropped or promoted", dict(action="settled")),
                    ("another commit than the one checked", dict(tip=HEAD)), ("another session's", dict(session="s0")),
