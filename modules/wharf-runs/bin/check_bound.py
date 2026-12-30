@@ -1,6 +1,6 @@
-"""check's time bound on one test file of a merge run; internal, never a second command.
+"""check's time bound on one test file of a build or merge run; internal, never a second command.
 
-  check_bound.py seconds <mark>              the bound the merge run's mark gives, nothing where none stands; `<s> ask`
+  check_bound.py seconds <mark>              the bound the run's mark gives, nothing where none stands; `<s> ask`
                                              where it holds only if check's own read of the road says CI
   check_bound.py watch <pid> <seconds> <log> <said> <word>   stops the file (process group <pid>) still running at the
                                              bound: exit 3, or 4 where a case had failed by
@@ -12,14 +12,17 @@ its session or turn works (mergeprompt's FILE_MARK, the bound and its own end in
 stops a file at the bound and leaves it to that CI. A session that merges main itself may bring the CI in, so where there
 was none its mark says `ask`, and holds only where check then finds one. No flag carries the bound, so no run leaves it
 out by accident: while the run works, every `--only` test file in its worktree is bounded, whoever calls (a person has
---local-why). Elsewhere no check finds a mark or has a bound.
+--local-why). A vendor's build or fix turn leaves a mark too, with a longer bound. Marks nest: each holds the one it
+replaced in `enclosing`, and the newest live merge's bound counts, else the newest live build's. Elsewhere no check finds
+a mark or has a bound.
 
 A mark whose launcher is gone counts for nothing. The launcher is told by its start, on Linux /proc's, which no clock step
 moves, else `ps`'s; where that does not read, when the mark is left or read (a loaded Mac, a sandbox without `ps`), it is
 not gone: the mark stands while its pid lives, up to five minutes past the mark's own end. Past that end (the clock
 jumped, a slow start) the bound is the smallest one, never none, and goes on for as long as the launcher still reads as
-the same process. A sandbox with a process space of its own cannot see it: there the mark stands while a merge is open,
-up to the same five minutes.
+the same process. A sandbox with a process space of its own cannot see it: there the mark stands while a merge is open
+or the mark explicitly names a build turn, up to the same five minutes. The build field never replaces the PID and
+start checks where the launcher is visible; an unseen launcher's death is known only at that deadline, as for a merge.
 
 watch sends TERM to the file's group and to its children in groups of their own, waits 10 s, and sends KILL. Then it
 writes <said>: the failing cases the file had printed before the stop, one a line, so a real failure still counts. A helper
@@ -77,12 +80,13 @@ def space() -> str:
         return ""
 
 
-def leave(mark: Path, bound: int, run_s: int, ask: bool = False) -> None:
-    """Leave MARK for a merge run of at most RUN_S seconds that this process waits on. ASK: no CI was the road before the
-    merge, which may bring one in, so check asks again."""
+def leave(mark: Path, bound: int, run_s: int, ask: bool = False, *, build: bool = False, scope: str = "", enclosing: str = "") -> None:
+    """Leave MARK for a run of at most RUN_S seconds that this process waits on. ASK: no CI was the road before the
+    merge, which may bring one in, so check asks again. BUILD: a turn needs no open merge in another PID namespace.
+    SCOPE and ENCLOSING are included before the one atomic replacement."""
     tmp = mark.with_name(".%s.%d" % (mark.name, os.getpid()))
     tmp.write_text(json.dumps({"seconds": bound, "until": time.time() + run_s, "pid": os.getpid(), "ask": ask,
-                               "start": began(os.getpid()), "space": space()}))
+                               "start": began(os.getpid()), "space": space(), "build": build, "scope": scope, "enclosing": enclosing}))
     tmp.replace(mark)
 
 
@@ -110,10 +114,17 @@ def same(start: str, now: str) -> bool:
     return abs(a - b) <= 1
 
 
-def seconds(mark: Path) -> int:
-    """MARK's bound in seconds, less where the merge run ends sooner; 0 where it does not stand."""
+def dead(row: dict) -> bool:
+    """Only a launcher provably dead in this namespace; an unread start or another namespace is no proof."""
+    if row.get("space") != space():
+        return False
+    pid, start = int(row.get("pid") or 0), str(row.get("start") or "")
+    return pid <= 1 or not runs(pid, "") or bool(start and (now := began(pid)) and not same(start, now))
+
+
+def _seconds(mark: Path, row: dict) -> int:
+    """One scope's bound with its own launcher and deadline checks; 0 where it does not stand."""
     try:
-        row = json.loads(mark.read_text())
         bound, left, pid = int(row["seconds"]), float(row["until"]) - time.time(), int(row["pid"])
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return 0
@@ -126,18 +137,35 @@ def seconds(mark: Path) -> int:
         now = began(pid) if start else ""
         if not same(start, now) if now else left <= -LATE_S:
             return 0
-    elif left <= -LATE_S or not (mark.parent.parent / "MERGE_HEAD").exists():
+    elif left <= -LATE_S or not (row.get("build") is True or (mark.parent.parent / "MERGE_HEAD").exists()):
         return 0
     left = float(row["until"]) - time.time()   # again: a slow ps took its time off it
     return max(1, min(bound, int(left - VERDICT_S)))
 
 
+def active(mark: Path) -> tuple:
+    """The newest live merge, else the newest live build, with that scope's bound and CI question."""
+    build = (0, {})
+    with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, RecursionError):
+        row = json.loads(mark.read_text())
+        while row:
+            if bound := _seconds(mark, row):
+                if row.get("build") is not True:
+                    return bound, row
+                if not build[0]:
+                    build = bound, row
+            row = json.loads(row.get("enclosing") or "{}")
+    return build
+
+
+def seconds(mark: Path) -> int:
+    """MARK's effective bound; a dead scope cannot hide its live enclosing build."""
+    return active(mark)[0]
+
+
 def asks(mark: Path) -> bool:
-    """Whether MARK was left on a no (leave's ASK)."""
-    try:
-        return bool(json.loads(mark.read_text()).get("ask"))
-    except (OSError, ValueError, AttributeError, RecursionError):
-        return False
+    """Whether the effective scope was left on a no (leave's ASK)."""
+    return bool(active(mark)[1].get("ask"))
 
 
 def children(tops: set[int]) -> set[int]:

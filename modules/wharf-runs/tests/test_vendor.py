@@ -4983,11 +4983,12 @@ class VendorEndTests(unittest.TestCase):
                   "a": SimpleNamespace(cli="codex", model="fixture", effort="high", origin=""), "wt": root,
                   "checkpoints": SimpleNamespace(during_turn=contextlib.nullcontext, trusted=lambda: None), "time": time,
                   "subprocess": subprocess, "deadline": time.monotonic() + 60, "remaining": lambda: 60,
+                  "gd": root, "file_bound": self.runner.file_bound, "BUILD_FILE_BOUND_S": self.runner.BUILD_FILE_BOUND_S,
                   "home": None, "usage": None, "thread": None, "free": False, "first_ask": lambda: True}
             for node in callbacks:
                 exec(textwrap.dedent(ast.get_source_segment(source, node)), ns)
             exec(textwrap.dedent(ast.get_source_segment(source, model_turn)), ns)
-            with patch.object(v, "limits_gate", return_value={}), \
+            with patch.object(v, "limits_gate", return_value={}), patch.object(v, "on_ci", return_value=False), \
                     patch.object(v, "fence", side_effect=v.Refused("pre-launch fence refusal")):
                 with self.assertRaisesRegex(v.Refused, "pre-launch"):
                     ns["model_turn"]("build")   # the actual vendorlib.turn refuses before its PID callback
@@ -5002,7 +5003,8 @@ class VendorEndTests(unittest.TestCase):
                 on_pid(123)
                 self.assertGreater(json.loads(record.read_text())["turn_started_at"], 0)
                 return {"conversation": "fixture-turn", "last_answer": "done"}
-            with patch.object(v, "limits_gate", return_value={}), patch.object(v.codex, "_pstart", return_value="fixture"), \
+            with patch.object(v, "limits_gate", return_value={}), patch.object(v, "on_ci", return_value=False), \
+                    patch.object(v.codex, "_pstart", return_value="fixture"), \
                     patch.object(v, "turn", side_effect=launched):
                 ns["model_turn"]("build")
                 ns["model_turn"]("fix")
@@ -6154,6 +6156,321 @@ class MacWall:
 
 sys.meta_path.insert(0, MacWall())
 '''
+
+
+class BuildFileBoundTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.runner = v.common.load_source("build_file_bound_runner", B / "run-vendor")
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(dir=T)
+        self.addCleanup(self.tmp.cleanup)
+        self.wt = Path(self.tmp.name)
+        v.git(self.wt, "init", "-q", "-b", "main")
+        self.gd = self.wt / ".git/claude"
+        self.gd.mkdir()
+        self.mark = self.gd / self.runner.FILE_MARK
+
+    def model_turn(self, action, ci=True, prompts=("build",)):
+        """The real build/fix wrapper with only the vendor and its launch callbacks replaced."""
+        import ast
+        import textwrap
+        source = (B / "run-vendor").read_text()
+        node = next(n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef) and n.name == "model_turn")
+        ns = dict(vars(self.runner), wt=self.wt, gd=self.gd, free=False, remaining=lambda: 3600,
+                  deadline=time.monotonic() + 3600, home=None, usage=None, thread=None, build_pid=None,
+                  state={"turns": 0, "conversation": None}, save_state=lambda: None, first_ask=lambda: True,
+                  a=SimpleNamespace(cli="codex", model="fixture", effort="high", origin=""),
+                  checkpoints=SimpleNamespace(during_turn=contextlib.nullcontext, trusted=lambda: None))
+        exec(textwrap.dedent(ast.get_source_segment(source, node)), ns)
+        with patch.object(v, "on_ci", return_value=ci) as road, patch.object(v, "limits_gate", return_value={}), \
+                patch.object(v, "role_prompt", side_effect=lambda role, prompt: prompt), \
+                patch.object(v, "turn", side_effect=action):
+            for prompt in prompts:
+                ns["model_turn"](prompt)
+            self.assertEqual(road.call_args_list, [unittest.mock.call(self.wt)] * len(prompts))
+
+    def finished(self):
+        return {"conversation": "fixture", "last_answer": "done"}
+
+    def test_an_unreadable_mark_is_replaced_and_leaves_with_its_scope(self):
+        import check_bound
+        for junk in (b"junk{", b"[]", b'"x"', b"\0\0", b"\xff\xfe", b""):
+            with self.subTest(junk=junk):
+                self.mark.write_bytes(junk)
+                with self.runner.file_bound(self.gd, 3600, True):
+                    self.assertEqual(check_bound.seconds(self.mark), self.runner.FILE_BOUND_S)
+                self.assertFalse(self.mark.exists())
+                self.mark.write_bytes(junk)
+                with self.runner.file_bound(self.gd, 3600, True, bound=1200, build=True):
+                    self.assertEqual(check_bound.seconds(self.mark), 1200)
+                self.assertFalse(self.mark.exists())
+
+    def test_build_and_fix_turns_hold_1200_seconds_only_during_the_turn(self):
+        def turn(*args, **kwargs):
+            row = json.loads(self.mark.read_text())
+            self.assertEqual(row["seconds"], 1200)
+            self.assertIs(row["ask"], False)
+            self.assertIs(row["build"], True)
+            return self.finished()
+        self.model_turn(turn, prompts=("build", "fix"))
+        self.assertFalse(self.mark.exists())
+        self.assertIn("does not stop the build from ending `done`", self.runner.FOREGROUND)
+
+    def test_a_raised_turn_removes_its_mark(self):
+        def turn(*args, **kwargs):
+            self.assertTrue(self.mark.exists())
+            raise v.Refused("fixture refusal")
+        with self.assertRaisesRegex(v.Refused, "fixture refusal"):
+            self.model_turn(turn)
+        self.assertFalse(self.mark.exists())
+
+    def test_no_ci_leaves_no_mark(self):
+        def turn(*args, **kwargs):
+            self.assertFalse(self.mark.exists())
+            return self.finished()
+        self.model_turn(turn, ci=False)
+        self.assertFalse(self.mark.exists())
+
+    def test_nested_merge_restores_the_build_mark_exactly_even_on_a_raise(self):
+        def turn(*args, **kwargs):
+            prior = self.mark.read_bytes()
+            for raises in (False, True):
+                try:
+                    with self.runner.file_bound(self.gd, 3600, True):
+                        self.assertEqual(json.loads(self.mark.read_text())["seconds"], 300)
+                        self.assertIs(json.loads(self.mark.read_text())["build"], False)
+                        if raises:
+                            raise RuntimeError("merge ended")
+                except RuntimeError:
+                    pass
+                self.assertEqual(self.mark.read_bytes(), prior)
+            return self.finished()
+        self.model_turn(turn)
+        self.assertFalse(self.mark.exists())
+
+    def test_build_namespace_fallback_preserves_deadline_and_local_liveness_checks(self):
+        import check_bound as cb
+        with self.runner.file_bound(self.gd, 3600, True, bound=1200, build=True):
+            row = json.loads(self.mark.read_text())
+            self.assertFalse((self.gd.parent / "MERGE_HEAD").exists())
+            self.assertEqual(cb.seconds(self.mark), 1200)
+            with patch.object(cb, "runs", return_value=False):
+                self.assertEqual(cb.seconds(self.mark), 0)   # a dead local launcher
+            row["start"] = "ticks original"
+            self.mark.write_text(json.dumps(row))
+            with patch.object(cb, "began", return_value="ticks reused"):
+                self.assertEqual(cb.seconds(self.mark), 0)   # a reused local PID
+            with patch.object(cb, "space", return_value="another namespace"), patch.object(cb, "runs") as runs:
+                self.assertEqual(cb.seconds(self.mark), 1200)
+                with patch.object(cb.time, "time", return_value=row["until"] + cb.LATE_S - 1):
+                    self.assertEqual(cb.seconds(self.mark), 1)
+                with patch.object(cb.time, "time", return_value=row["until"] + cb.LATE_S):
+                    self.assertEqual(cb.seconds(self.mark), 0)
+                self.assertFalse(runs.called)   # a foreign PID cannot prove the writer alive or dead
+            row.pop("build")
+            self.mark.write_text(json.dumps(row))
+            with patch.object(cb, "space", return_value="another namespace"):
+                self.assertEqual(cb.seconds(self.mark), 0)   # old marks still need an open merge
+                (self.gd.parent / "MERGE_HEAD").write_text("fixture merge\n")
+                self.assertEqual(cb.seconds(self.mark), 1200)
+        self.assertFalse(self.mark.exists())
+
+    def test_a_merge_ending_after_its_build_does_not_restore_the_build_mark(self):
+        import check_bound
+        with contextlib.ExitStack() as cleanup:
+            build = cleanup.enter_context(contextlib.ExitStack())
+            build.enter_context(self.runner.file_bound(self.gd, 3600, True, bound=1200, build=True))
+            cleanup.enter_context(self.runner.file_bound(self.gd, 3600, True))
+            self.assertEqual(check_bound.seconds(self.mark), 300)
+            build.close()
+            self.assertEqual(check_bound.seconds(self.mark), 300)
+        self.assertFalse(self.mark.exists())
+
+    @contextlib.contextmanager
+    def scope_child(self, ci=True, *, build=False, interrupt=False):
+        import ast
+        import select
+        source = (B / "run-vendor").read_text()
+        node = next(n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef) and n.name == "file_bound")
+        program = ("import contextlib, fcntl, json, os, sys\nfrom pathlib import Path\nfrom collections.abc import Iterator\n"
+                   "sys.path.insert(0, sys.argv[1])\nFILE_BOUND_S=300\nFILE_MARK=%r\n" % self.runner.FILE_MARK
+                   + ast.get_source_segment(source, node)
+                   + "\nfile_bound=contextlib.contextmanager(file_bound)\n"
+                   "mark=Path(sys.argv[2])/FILE_MARK\n"
+                   "if bool(int(sys.argv[5])):\n"
+                   "    import signal\n    from unittest.mock import patch\n    import check_bound as cb\n"
+                   "    replace=Path.replace\n"
+                   "    def publish(path, target):\n"
+                   "        if Path(target) != mark:\n            return replace(path, target)\n"
+                   "        before=cb.seconds(mark)\n        row=json.loads(path.read_text())\n"
+                   "        replace(path, target)\n        after=cb.seconds(mark)\n"
+                   "        with patch.object(cb, 'space', return_value='another namespace'):\n"
+                   "            foreign=cb.seconds(mark)\n"
+                   "        print(json.dumps(dict(before=before, after=after, foreign=foreign, "
+                   "complete=bool(row.get('scope') and row.get('enclosing')))), flush=True)\n"
+                   "        os.kill(os.getpid(), signal.SIGKILL)\n"
+                   "    Path.replace=publish\n"
+                   "with file_bound(Path(sys.argv[2]), 3600, bool(int(sys.argv[3])), ask=True, "
+                   "bound=1200 if int(sys.argv[4]) else FILE_BOUND_S, build=bool(int(sys.argv[4]))):\n"
+                   "    print('ready', flush=True)\n    sys.stdin.readline()\n")
+        with subprocess.Popen([sys.executable, "-c", program, str(B), str(self.gd), str(int(ci)), str(int(build)), str(int(interrupt))], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as child:
+            try:
+                self.assertTrue(select.select([child.stdout], [], [], 30)[0], "merge child did not enter")
+                line = child.stdout.readline()
+                if interrupt:
+                    child.publication = json.loads(line)
+                else:
+                    self.assertEqual(line, "ready\n")
+                yield child
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                child.wait(timeout=30)
+
+    def test_an_outliving_merge_in_another_process_keeps_its_bound(self):
+        import check_bound
+        with contextlib.ExitStack() as build:
+            build.enter_context(self.runner.file_bound(self.gd, 3600, True, bound=1200, build=True))
+            with self.scope_child() as child:
+                self.assertEqual(check_bound.seconds(self.mark), 300)
+                build.close()
+                self.assertEqual(check_bound.seconds(self.mark), 300)
+                out, err = child.communicate("end\n", timeout=30)
+                self.assertEqual(child.returncode, 0, out + err)
+        self.assertFalse(self.mark.exists())
+
+    def test_an_outliving_merge_keeps_priority_over_a_followup_build_turn(self):
+        import check_bound as cb
+        for merge_bound in (300, 1200):
+            for ci in (False, True):
+                with self.subTest(merge_bound=merge_bound, ci=ci), contextlib.ExitStack() as cleanup, \
+                        patch.object(self.runner, "FILE_BOUND_S", merge_bound):
+                    build = cleanup.enter_context(contextlib.ExitStack())
+                    build.enter_context(self.runner.file_bound(self.gd, 3600, True, bound=1200, build=True))
+                    merge = cleanup.enter_context(contextlib.ExitStack())
+                    merge.enter_context(self.runner.file_bound(self.gd, 3600, ci, ask=True, bound=merge_bound))
+                    (self.gd.parent / "MERGE_HEAD").write_text("fixture merge\n")
+                    build.close()
+
+                    def turn(*args, **kwargs):
+                        self.assertEqual(cb.seconds(self.mark), merge_bound)
+                        self.assertEqual(cb.asks(self.mark), not ci)
+                        with patch.object(cb, "space", return_value="another namespace"):
+                            self.assertEqual(cb.seconds(self.mark), merge_bound)
+                            self.assertEqual(cb.asks(self.mark), not ci)
+                        merge.close()
+                        (self.gd.parent / "MERGE_HEAD").unlink()
+                        with patch.object(cb, "space", return_value="another namespace"):
+                            self.assertEqual(cb.seconds(self.mark), 1200)
+                            self.assertIs(cb.asks(self.mark), False)
+                        return self.finished()
+
+                    self.model_turn(turn)
+                self.assertFalse(self.mark.exists())
+
+    def test_a_killed_nested_launcher_cannot_hide_its_live_build(self):
+        import check_bound as cb
+        for ci in (False, True):
+            with self.subTest(ci=ci), self.runner.file_bound(self.gd, 3600, True, bound=1200, build=True):
+                with self.scope_child(ci=ci) as child:
+                    self.assertEqual(cb.seconds(self.mark), 300)
+                    self.assertEqual(cb.asks(self.mark), not ci)
+                    child.kill()
+                    child.wait(timeout=30)
+                self.assertEqual(cb.seconds(self.mark), 1200)
+                self.assertIs(cb.asks(self.mark), False)
+                row = json.loads(self.mark.read_text())
+                parent = json.loads(row["enclosing"])
+                # Each surviving scope still supplies its own deadline, identity and CI question.
+                parent.update(until=time.time() + cb.VERDICT_S + 5, ask=True)
+                row["enclosing"] = json.dumps(parent)
+                self.mark.write_text(json.dumps(row))
+                self.assertTrue(1 <= cb.seconds(self.mark) <= 5)
+                self.assertIs(cb.asks(self.mark), True)
+                parent.update(start="ticks original")
+                row["enclosing"] = json.dumps(parent)
+                self.mark.write_text(json.dumps(row))
+                with patch.object(cb, "began", return_value="ticks reused"):
+                    self.assertEqual(cb.seconds(self.mark), 0)
+                parent.update(space="another namespace", until=time.time() - cb.LATE_S - 1)
+                row["enclosing"] = json.dumps(parent)
+                self.mark.write_text(json.dumps(row))
+                self.assertEqual(cb.seconds(self.mark), 0)
+            self.assertEqual(cb.seconds(self.mark), 0)
+            self.assertFalse(self.mark.exists())
+
+    def test_interrupted_publication_keeps_a_surviving_merge_visible_to_readers(self):
+        import check_bound as cb
+        with contextlib.ExitStack() as cleanup:
+            build = cleanup.enter_context(contextlib.ExitStack())
+            build.enter_context(self.runner.file_bound(self.gd, 3600, True, bound=1200, build=True))
+            cleanup.enter_context(self.runner.file_bound(self.gd, 3600, True))
+            (self.gd.parent / "MERGE_HEAD").write_text("fixture merge\n")
+            build.close()
+            with self.scope_child(build=True, interrupt=True) as child:
+                child.wait(timeout=30)
+                self.assertEqual(child.returncode, -int(signal.SIGKILL))
+                self.assertEqual(child.publication, dict(before=300, after=300, foreign=300, complete=True))
+            self.assertEqual(cb.seconds(self.mark), 300)
+            with patch.object(cb, "space", return_value="another namespace"):
+                self.assertEqual(cb.seconds(self.mark), 300)
+        self.assertFalse(self.mark.exists())
+
+    def test_normal_merge_completion_removes_a_killed_enclosing_build(self):
+        import check_bound as cb
+        with self.scope_child(build=True) as child:
+            with self.runner.file_bound(self.gd, 3600, True):
+                child.kill()
+                child.wait(timeout=30)
+                self.assertEqual(cb.seconds(self.mark), 300)
+            self.assertFalse(self.mark.exists())
+            self.assertEqual(cb.seconds(self.mark), 0)
+            self.assertFalse((self.gd.parent / "MERGE_HEAD").exists())
+            with patch.object(cb, "space", return_value="another namespace"):
+                self.assertEqual(cb.seconds(self.mark), 0)
+
+    def test_cleanup_preserves_unread_and_foreign_launcher_data_exactly(self):
+        import check_bound as cb
+        for foreign in (False, True):
+            with self.subTest(foreign=foreign), self.scope_child(build=True) as child:
+                row = json.loads(self.mark.read_text())
+                if foreign:
+                    row["space"] = "another namespace"
+                else:
+                    row.update(start="", until=time.time() - cb.LATE_S - 1)
+                self.mark.write_text(json.dumps(row, indent=2))   # preserve the original bytes as well as the fields
+                prior = self.mark.read_bytes()
+                with self.runner.file_bound(self.gd, 3600, True):
+                    pass
+                self.assertEqual(self.mark.read_bytes(), prior)
+                out, err = child.communicate("end\n", timeout=30)
+                self.assertEqual(child.returncode, 0, out + err)
+            self.assertFalse(self.mark.exists())
+
+    def test_check_only_stops_a_build_file_and_keeps_an_earlier_failure_red(self):
+        (self.wt / "AGENTS.md").write_text("- check: `true`\n")
+        tests = self.wt / "tests"
+        tests.mkdir()
+        script = tests / "test_slow.sh"
+        for foreign, red in ((False, False), (False, True), (True, False), (True, True)):
+            script.write_text(("echo 'FAIL earlier case'\n" if red else "") + "exec sleep 300\n")
+            def turn(*args, **kwargs):
+                if foreign:
+                    row = dict(json.loads(self.mark.read_text()), space="another namespace", pid=1)
+                    self.mark.write_text(json.dumps(row))
+                self.assertFalse((self.gd.parent / "MERGE_HEAD").exists())
+                r = cmd(B / "check", self.wt, "--only", "tests/test_slow.sh", "--out", self.wt / ("red" if red else "pending"),
+                        env=dict(os.environ, CHECK_PASS_TTL="0"), timeout=60)
+                self.assertEqual(r.returncode, 1 if red else 75, r.stdout + r.stderr)
+                self.assertIn("failing case printed before it" if red else "PENDING CI", r.stdout)
+                self.assertIn("earlier case" if red else "left to the PR's CI", r.stdout)
+                return self.finished()
+            with self.subTest(foreign=foreign, red=red), patch.object(self.runner, "BUILD_FILE_BOUND_S", 1):
+                self.model_turn(turn)
+            self.assertFalse(self.mark.exists())
 
 
 class VendorTests(EarlyRoadCases, unittest.TestCase):
@@ -10774,6 +11091,7 @@ sys.exit(m.main())
         count = self.root / "check-count"
         check.write_text('#!%s\n' % sys.executable +
                          'from pathlib import Path\nimport sys\n'
+                         'if sys.argv[-1] == "--road":\n    print("local")\n    sys.exit(0)\n'
                          'p = Path(__file__).with_name("check-count")\n'
                          'n = int(p.read_text()) + 1 if p.exists() else 1\np.write_text(str(n))\n'
                          'sys.exit(1 if n == 1 else 0)\n')
@@ -14366,7 +14684,8 @@ sys.exit(m.main())
     def test_a_check_road_merge_that_cannot_fetch_holds(self):
         # the check met a conflict and the launcher's own fetch then fails: a hold, as on main, never a `failed` build
         check = self.root / "check"
-        check.write_text("#!/bin/sh\nmkdir -p \"$4\"\ngit -C \"%s\" remote set-url origin \"%s/gone.git\"\n"
+        check.write_text("#!/bin/sh\ncase \"$2\" in --road) echo local; exit 0;; esac\n"
+                         "mkdir -p \"$4\"\ngit -C \"%s\" remote set-url origin \"%s/gone.git\"\n"
                          "echo 'FAILED merge of origin/main conflicted: g.py' > \"$4/summary\"; exit 1\n"
                          % (self.wt, self.root))
         check.chmod(0o755)
@@ -14525,7 +14844,7 @@ sys.exit(m.main())
 
     def moved_under_a_prepared_check(self, body):
         check = self.root / "check"
-        check.write_text("#!/bin/sh\nmkdir -p \"$4\"\n"
+        check.write_text("#!/bin/sh\ncase \"$2\" in --road) echo local; exit 0;; esac\nmkdir -p \"$4\"\n"
                          "if [ ! -f \"%s/moved\" ]; then touch \"%s/moved\"\n%s"
                          "  echo 'FAILED main moved; use /finish to rebase before CI' > \"$4/summary\"; exit 1; fi\nexit 0\n"
                          % (self.root, self.root, body))

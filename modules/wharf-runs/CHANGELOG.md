@@ -177,6 +177,10 @@
   whose source did not match counts as before. The early judge still reads every finding, one that only an extra reader
   raised marked `(raised by one extra reader alone)`, and `suspect --json` gives it 0 in `raised_by`
   (`tests/decide_cases.py`).
+- build-file-bound (2026-12-30, logbook #7456): a vendor build's or fix turn's `check --only` test file is stopped at 1,200
+  seconds where CI runs the suites, in a sandbox's own process space too, and left to that CI (`PENDING CI`). A merge inside
+  or across turns keeps its 300 seconds until it ends, then the build's bound stands again. A launcher that died is passed
+  over and cleaned up, and a merge cut by a reboot is still recovered when a build's mark wraps its own.
 - ci-wait-asks-less (2026-12-29): a wait on CI reads the check runs about every two minutes while no required check has
   ended or more than three jobs are left, then about every thirty seconds, each less a small random offset. Near the end
   commit statuses are read about every ninety seconds, the PR every five minutes, and all of them once more before a

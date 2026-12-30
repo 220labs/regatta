@@ -49,6 +49,8 @@ import planmerge
 import remedy   # queue-no-eat S14: the merge run's judge (D4-A)
 import common  # vendorlib's: already imported there, with the core's hooks on the path
 
+BUILD_FILE_BOUND_S = 1200   # a build or fix turn's one test file; a merge keeps FILE_BOUND_S
+
 
 class ForNow(v.Refused):
     """A refusal a wait fixes: dispatch says the cap's waiting words for it (exit 4)."""
@@ -416,7 +418,8 @@ def held_by(answer):
 # match costs one turn; a real hold, a closing line that ends the build, or a pending line naming a decision is never
 # continued, and a continuation that ends waiting again is judged as before.
 FOREGROUND = ("Run each suite or check you start in the foreground and wait for it to exit: never end a turn while a "
-              "command you started still runs. ")
+              "command you started still runs. A test file that ends `PENDING CI` is left to the pull request's CI, "
+              "is never run again, and does not stop the build from ending `done`. ")
 # keel-requirements S7 (D2-B, R13, R15): what a builder may drop and how it writes each cut — the same two sentences
 # as dispatch's build prompt, beside `keel step … done`, which rewrites a step's status note whole.
 BUILDER_CUT_RULE = (
@@ -1932,7 +1935,9 @@ def restart_merge(wt: Path, *, probe_branch=None) -> bool:
         owned = _restart_owner(lock, row, session, launcher, boot, merging=other is not None)
     if marks[bound] is not None:
         limit = json.loads(marks[bound])
-        if not isinstance(limit, dict) or limit.get("pid") != pid:
+        while isinstance(limit, dict) and limit.get("build") is True and limit.get("enclosing"):
+            limit = json.loads(limit["enclosing"])
+        if not isinstance(limit, dict) or (limit.get("build") is not True and limit.get("pid") != pid):
             if other is None:
                 return False
             raise RestartHeld("the file bound belongs to another launcher")
@@ -1970,8 +1975,7 @@ def restart_merge(wt: Path, *, probe_branch=None) -> bool:
             raise RestartHeld("owner.json changed during recovery")
         if identity is not None:
             _restart_stop(wt, row, boot, identity)
-        # Until the dead owner is gone there must still be a live or left mark to trigger the next fire.
-        # Claim the actual owner file as well: a writer outside owner_locked can replace it after the read.
+        # Fence the dead owner's removal against unlocked writers, before spending the trigger marks.
         if owned:
             _spend_merge_mark(owner, marks[owner])
             marks[owner] = None
@@ -2028,8 +2032,8 @@ def _drop_merge_owner(gd, owner, branch, live=False):
 
 
 @contextlib.contextmanager
-def file_bound(gd: Path, run_s: int, ci: bool, ask: bool = False) -> Iterator[None]:
-    """While a merge run of at most RUN_S seconds works in GD's worktree, bound each test file it runs through `check --only`
+def file_bound(gd: Path, run_s: int, ci: bool, ask: bool = False, *, bound: int = FILE_BOUND_S, build: bool = False) -> Iterator[None]:
+    """While a run of at most RUN_S seconds works in GD's worktree, bound each test file it runs through `check --only`
     (bin/check_bound.py reads FILE_MARK in GD), so one slow file never takes the run's hour (merge-run-slow-files,
     2026-12-22). Only where CI runs its suites: elsewhere that file has no other run. CI: that answer, as the prompt has it.
     ASK: the session merges main itself, which may bring a CI declaration in, so a no leaves a mark check asks again on."""
@@ -2037,13 +2041,40 @@ def file_bound(gd: Path, run_s: int, ci: bool, ask: bool = False) -> Iterator[No
         yield
         return
     import check_bound
-    mark = Path(gd) / FILE_MARK
-    check_bound.leave(mark, FILE_BOUND_S, run_s, ask=not ci)
+    mark, prior, scope = Path(gd) / FILE_MARK, "", os.urandom(16).hex()
+
+    def kept(text: str) -> str:
+        """TEXT's chain without this scope and those whose launcher is dead; what stays keeps its bytes."""
+        row = json.loads(text)
+        rest = kept(row["enclosing"]) if row.get("enclosing") else ""
+        if row.get("scope") == scope or check_bound.dead(row):
+            return rest
+        return text if row.get("enclosing", "") == rest else json.dumps(dict(row, enclosing=rest))
+
+    @contextlib.contextmanager
+    def locked() -> Iterator[None]:
+        fd = os.open(gd, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
+
     try:
+        with locked():
+            with contextlib.suppress(OSError, ValueError, RecursionError):   # an unreadable mark is replaced, never wrapped
+                prior = text if isinstance(json.loads(text := mark.read_text()), dict) else ""
+            check_bound.leave(mark, bound, run_s, ask=not ci, build=build, scope=scope, enclosing=prior)
         yield
     finally:
-        with contextlib.suppress(OSError):
-            mark.unlink()
+        with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, RecursionError), locked():
+            text = kept(mark.read_text())
+            if text:
+                tmp = mark.with_name(".%s.%d" % (mark.name, os.getpid()))
+                tmp.write_text(text)
+                tmp.replace(mark)
+            else:
+                mark.unlink(missing_ok=True)
 
 
 def merge_size_why(cli, model, why):
@@ -5217,7 +5248,8 @@ def run(a):
                 prompt = v.role_prompt({"site": "vendor.build", "fallback": "other"}, prompt)
             ident = v.limits_gate(a.cli, wt, first_ask())
             state["turns"] += 1
-            with checkpoints.during_turn():
+            ci = v.on_ci(wt)
+            with file_bound(gd, int(remaining()), ci, bound=BUILD_FILE_BOUND_S, build=True), checkpoints.during_turn():
                 try:
                     result = v.turn(a.cli, wt, prompt, model=a.model, effort=a.effort,
                                     conversation=state["conversation"], origin=a.origin, on_pid=build_pid,

@@ -1211,7 +1211,7 @@ every caller, attended, unattended, a vendor build or the lander, and `check` en
 | --- | --- |
 | a verdict | `DONE n/n` or `FAILED`, exit 0 or 1 (3 with a command CI does not run, `UNRUN`) |
 | no verdict: the `--ci-wait` window, a refused gh or push, no PR, a job GitHub never started, a run cancelled whole | `PENDING CI — <why>`, exit 75, neither a pass nor a red: run it again, the PR's CI goes on meanwhile |
-| a merge run's one test file, stopped at its time bound (below) | `PENDING CI — <file> …`, exit 75: left to the PR's CI, never run again there |
+| a vendor build's or a merge run's one test file, stopped at its time bound (below) | `PENDING CI — <file> …`, exit 75: left to the PR's CI, never run again there |
 | a checkout CI cannot judge yet: uncommitted work ("commit first"), no `claude/*` branch, no gh, a branch already landed, a launched or readied PR main moved past | `REFUSED`, exit 2, with what to do first |
 | `--local`, `--full`, `--fresh`, or `--only` of a command CI runs (a module's whole `tests/check.sh` included) | `REFUSED`; `--local-why TEXT`, a person's alone, runs it here with the reason logged |
 | `--only <test file>`, or a line command CI does not cover | runs here |
@@ -1231,6 +1231,8 @@ parent has ended is not found). The summary then ends `PENDING CI — <file> …
 Near the end of the merge run's own time the bound is shorter, so the run can still write its verdict. While the
 run works, every `--only <test file>` in its worktree has the bound, bar a person's `--local-why`; no other checkout has
 one, nor has a line command CI does not cover: no CI run stands behind it.
+A vendor's build or fix turn gives its test files a bound too, 20 minutes each (`BUILD_FILE_BOUND_S` in `bin/run-vendor`); a merge
+inside it keeps its own five.
 
 `check <worktree> --road` says which of the two a checkout is (`ci`, or `local — <why>`) and runs nothing. What does
 run here ends with whoever started it: `bin/check_owner.py` watches the session or program that called `check` (through

@@ -1951,12 +1951,104 @@ cutstart "$cut_boot"
 has "$T/out" "FAIL_CLASS=job:merge-left" "failed to keep the staged merge: refused"
 check "$(cfopen):$(cutgit write-tree):$(cutmarks)" "open:$cut_tree:$cut_before" "  nothing aborted or removed"
 cutgit update-ref -d refs/merge-runs
+# A merge outlives one build, then a follow-up build wraps its bound with another launcher PID.
+check "$(cutprobe "$cut_boot")" 0 "the plain preboot merge bound passes the recovery probe"
+python3 - "$B" "$cutdir" "$deadpid" "$cut_at" <<'PY'
+import contextlib, json, runpy, sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+rv = runpy.run_path(sys.argv[1] + "/run-vendor")
+import check_bound as cb
+state, pid, at = Path(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
+mark = state / rv["FILE_MARK"]
+mark.unlink()
+with patch.object(cb, "dead", return_value=False), patch.object(cb, "began", return_value="preboot"), \
+        patch.object(cb.time, "time", return_value=at), contextlib.ExitStack() as scopes:
+    build = scopes.enter_context(contextlib.ExitStack())
+    with patch.object(cb.os, "getpid", return_value=pid + 1):
+        build.enter_context(rv["file_bound"](state, 3600, True, bound=1200, build=True))
+    with patch.object(cb.os, "getpid", return_value=pid):
+        scopes.enter_context(rv["file_bound"](state, 3600, True))
+    build.close()
+    with patch.object(cb.os, "getpid", return_value=pid + 2):
+        scopes.enter_context(rv["file_bound"](state, 3600, True, bound=1200, build=True))
+    saved = mark.read_bytes()
+    row = json.loads(saved)
+    assert row["pid"] == pid + 2 and row["build"] is True
+    merge = json.loads(row["enclosing"])
+    assert merge["pid"] == pid and merge["build"] is False and not merge["enclosing"]
+mark.write_bytes(saved)   # a reboot leaves the real writer's surviving-merge layout
+PY
+check "$?" 0 "the real writer leaves the surviving merge inside the follow-up build's bound"
+cut_before=$(cutmarks)
+check "$(cutprobe "$cut_boot")" 0 "a follow-up build's PID does not block recovery of its preboot merge"
+check "$(cutmarks)" "$cut_before" "  the wrapped-bound probe changes no mark"
+cp "$cutdir/merge-run-file-bound" "$T/wrapped-bound"
+python3 - "$cutdir/merge-run-file-bound" <<'PY'
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1]); row = json.loads(p.read_text())
+merge = json.loads(row["enclosing"]); merge["pid"] += 1000
+row["enclosing"] = json.dumps(merge); p.write_text(json.dumps(row))
+PY
+cut_bad=$(cutmarks)
+check "$(cutprobe "$cut_boot")" 4 "an unrelated merge PID inside a build wrapper still refuses recovery"
+has "$T/cut-probe" "the file bound belongs to another launcher" "  the original ownership refusal remains"
+check "$(cutmarks)" "$cut_bad" "  refused wrapped-bound recovery preserves every mark"
+cp "$T/wrapped-bound" "$cutdir/merge-run-file-bound"
 cutstart "$cut_boot"
 cut_ref=$(cutrefs)
 has "$T/out" "rc=0" "resolved merge cut by restart: the start goes on"
 has "$T/out" "kept at refs/merge-runs/" "  says where the resolution was saved"
 check "$(cutgit show -s --format='%T %P' "$cut_ref")" "$cut_tree $HEAD_CF $cut_other" "  exactly the staged tree with both parents"
 check "$(cfopen):$(cutgit rev-parse HEAD):$(cutgit status --porcelain):$(cutmarks)" "none:$HEAD_CF::" "  clean at the marked tip, all marks gone"
+# The resolver restores a foreign build-only chain before judgment; reboot can interrupt that judgment too.
+cutgit merge -q --no-edit origin/main > /dev/null 2>&1
+echo "resolved before judgment restart" > "$T/s2-cf/clash.txt"; cutgit add clash.txt
+cutmark "$HEAD_CF"
+python3 - "$B" "$cutdir" "$cut_at" <<'PY'
+import contextlib, json, runpy, sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+rv = runpy.run_path(sys.argv[1] + "/run-vendor")
+import check_bound as cb
+state, at = Path(sys.argv[2]), int(sys.argv[3])
+mark = state / rv["FILE_MARK"]
+mark.unlink()
+with patch.object(cb, "began", return_value="preboot"), patch.object(cb.time, "time", return_value=at), \
+        contextlib.ExitStack() as builds:
+    with patch.object(cb, "space", return_value="another namespace"):
+        for _ in range(2):
+            builds.enter_context(rv["file_bound"](state, 3600, True, bound=1200, build=True))
+    saved = mark.read_bytes()
+    assert cb.dead(json.loads(saved)) is False   # this writer cannot prove a foreign launcher dead
+    with rv["file_bound"](state, 3600, True):
+        assert json.loads(mark.read_text())["build"] is False
+    assert mark.read_bytes() == saved   # the merge bound ended before judgment completed
+mark.write_bytes(saved)   # interruption leaves only the restored builds, with no merge scope
+PY
+check "$?" 0 "ending a merge bound restores the foreign build-only chain exactly before judgment"
+cp "$cutdir/merge-run-file-bound" "$T/build-only-bound"
+rm "$cutdir/merge-run-file-bound"
+check "$(cutprobe "$cut_boot")" 0 "an interrupted judgment with no bound passes the reboot probe"
+cp "$T/build-only-bound" "$cutdir/merge-run-file-bound"
+cut_before=$(cutmarks)
+check "$(cutprobe "$cut_boot")" 0 "the restored build-only chain does not block the same interrupted judgment"
+check "$(cutmarks)" "$cut_before" "  a build-only probe leaves all markers unchanged"
+cp "$cutdir/owner.json" "$T/build-only-owner"
+printf '{"session":"another","branch":"%s","seen":%s}' "$BR-s2cf" "$cut_at" > "$cutdir/owner.json"
+cut_bad=$(cutmarks)
+check "$(cutprobe "$cut_boot")" 4 "a build-only chain cannot excuse an unrelated merge owner"
+check "$(cutmarks)" "$cut_bad" "  the refused owner and the build-only chain stay unchanged"
+cp "$T/build-only-owner" "$cutdir/owner.json"
+cutstart "$cut_boot"
+has "$T/out" "rc=0" "reboot recovers interrupted judgment despite the restored build-only chain"
+check "$(cutkept clash.txt)" "$(printf '%s\n%s %s' 'resolved before judgment restart' "$HEAD_CF" "$cut_other")" \
+  "  the judged tree is kept with both merge parents before abort"
+check "$(cfopen):$(cutgit rev-parse HEAD):$(cutgit status --porcelain):$(cutmarks):$(cutrefs)" "none:$HEAD_CF:::$cut_ref" \
+  "  recovery clears the merge and build-only chain, leaving the clean marked tip"
 cutgit merge -q --no-edit origin/main > /dev/null 2>&1
 cutmark "$HEAD_CF"
 cut_text=$(cat "$T/s2-cf/clash.txt")
