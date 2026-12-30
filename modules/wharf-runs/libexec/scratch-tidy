@@ -201,7 +201,7 @@ OURS = re.compile(r"(?:%s)" % "|".join((
     r"wr-af|wr-aft|wr-coin|wr-disp|wr-pri|wr-ship|wr-ts)\." + RAND,
     r"node\." + RAND6,   # node.sh's before it was node-test; never a `node.config`
     r"(?:agy-proof|agy-build\.relaycase|linked-notes|scratch-tidy-case|test-remedy|voidgate)\." + RAND,
-    r"(?:council-test|fence-test|principal-test|comms-test|helm-issues-test|check-ci|idle-wait|"
+    r"(?:council-test|fence-test|principal-test|comms-test|helm-issues-test|check-ci|ci-wait-budget|idle-wait|"
     r"landing-case|core-finder|load-source|clone-drivers|ci-line|backlog-(?:bug-start|case|course|else|env|import|pass|plist|"
     r"road|size|snap|start|torn)|bug-writer|builder-star|comms-board|comms-board-import|comms-switch|doc-pages|doc-watch|gh-etag|ghgate|"
     r"imessage-(?:keys|rig|view)|issues-import|issues-writer|launched-by|machine-voice|memory-diff|pass-keep|pass-reads|"

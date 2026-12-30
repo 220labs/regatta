@@ -1,6 +1,8 @@
 """REST polling shapes for check_ci; no credentials or persistent cache."""
 import json
+import random
 import re
+from pathlib import Path
 from urllib.parse import urlencode
 
 
@@ -77,6 +79,19 @@ def record_reply(args, text, core):
         pass
 
 
+def call_words(args: tuple) -> str:
+    """The call a reason names: its program and first plain words (`gh pr create`, `gh api`, `git push`), never
+    an argument past them, so no URL, ref, sha, repository or token reaches ci-unavailable (ci-fallback-why,
+    2026-11-27: a bare "command refused" read the same for an outage and a bug). gh's verbs are two deep, git's one."""
+    prog = Path(str(args[0])).name if args else "?"
+    words = [prog]
+    for a in args[1:3 if prog == "gh" else 2]:
+        if not re.fullmatch(r"[a-z][a-z-]*", str(a)):
+            break
+        words.append(str(a))
+    return " ".join(words)
+
+
 def is_read(args):
     if args[:2] == ("gh", "api"):
         # Bare API calls here are GETs. Any explicit method must say GET; fields default to POST.
@@ -92,6 +107,8 @@ class Polls:
     def __init__(self, read):
         self.read = read
         self.cache = {}
+        self.statuses = {}   # complete commit-status snapshots by SHA, only reused by a pending wait
+        self.started_jobs = set()   # (repo, Actions job id) observed running, only for queue probes
         self.allowances = {}   # low-budget pauses by reset time; a header-less reply cannot erase one
 
     def allowance(self, h):
@@ -152,10 +169,63 @@ def bucket(state):
             "neutral": "skipping", "skipped": "skipping", "stale": "pending"}.get(state, "pending")
 
 
-def checks(polls, slug, sha, timeout=None):
+def checks(polls, slug, sha, timeout=None, *, required=None, status_interval=0.0, now=None):
     root = "repos/%s/commits/%s/" % (slug, sha)
     runs = polls.pages(root + "check-runs?filter=latest", "check_runs", timeout)
-    statuses = polls.pages(root + "status", "statuses", timeout)
+    cached = polls.statuses.get(root)
+    rows = check_rows(runs, cached[1] if cached else [])
+    names = required(rows) if required is not None else []
+    groups = [[r for r in rows if r["name"] == name] for name in names]
+    left, ended = progress(groups, rows)
+    # Slow polls read both endpoints: a status can turn red while check runs still run.
+    # Near completion only check runs need the faster cadence; terminal candidates refresh statuses too.
+    backlog = not ended or left > 3
+    terminal = (any(r["bucket"] in {"fail", "cancel", "skipping"} for g in groups for r in g)
+                or all(g and all(r["bucket"] != "pending" for r in g) for g in groups))
+    if cached is None or now is None or now() - cached[0] >= status_interval or terminal or backlog:
+        statuses = polls.pages(root + "status", "statuses", timeout)
+        rows = check_rows(runs, statuses)   # validate before publishing a whole snapshot
+        if now is not None:
+            polls.statuses[root] = (now(), statuses)
+    return rows
+
+
+def cadence(knob):
+    """A CI wait's timers in seconds, from check_ci's environment reader `knob`: check runs with a backlog, near
+    completion and in the window's last stretch, commit statuses near completion, the random offset, the PR."""
+    far, near = (knob("CHECK_CI_POLL", (seconds,))[0] for seconds in (120.0, 30.0))
+    status = knob("CHECK_CI_STATUS_PROBE", (90.0,))[0]   # plus at most one near-end poll before the read
+    return far, near, min(15.0, near), status, knob("CHECK_CI_JITTER", (10.0,))[0], min(300.0, 5 * far)
+
+
+def tail_start(began, deadline):
+    """When the window's last stretch begins: no read time seen so far says when the last job ends, so check runs are
+    read fast there whatever is left. A tenth of the window, three minutes at most: a short wait is started again and
+    joins the same CI run, and a fixed three minutes made it ask more than the sixty-second loop did."""
+    return deadline - min(180.0, (deadline - began) / 10)
+
+
+def next_check(last, interval, pause, fast, tail_at):
+    """When check runs are due: interval on, sooner in the window's last stretch, later on a low allowance."""
+    return max(last + pause, min(last + interval, max(last + fast, tail_at)))
+
+
+def wait_interval(names, rows, far, near, jitter):
+    """Wait about two minutes with a backlog, thirty seconds with at most three jobs left."""
+    groups = [[r for r in rows if r.get("name") == name] for name in names]
+    left, ended = progress(groups, rows)
+    interval = near if ended and left <= 3 else far
+    # Subtract a little delay: spreading waiters must not extend the two-minute detection bound.
+    return interval - random.uniform(0, min(jitter, interval / 6))
+
+
+def progress(groups, rows):
+    left = sum(not g for g in groups) + sum(r.get("bucket") == "pending" for r in rows)
+    ended = any(r.get("bucket") in {"pass", "fail", "cancel", "skipping"} for g in groups for r in g)
+    return left, ended
+
+
+def check_rows(runs, statuses):
     rows = []
     for r in runs:
         if not isinstance(r.get("name"), str) or not r["name"] or r.get("status") not in (

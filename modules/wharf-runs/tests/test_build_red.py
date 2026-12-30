@@ -897,7 +897,7 @@ ci.wait_checks(7, "checked-head", ["check"], True)
 
                 ci.wait_pause = pause
                 with patch.object(check_ci.time, "monotonic", side_effect=lambda: clock.now), \
-                        patch.object(check_ci, "POLL", interval), \
+                        patch.multiple(check_ci, POLL=interval, POLL_END=interval, POLL_TAIL=interval, POLL_JITTER=0), \
                         patch.object(ci_actions, "Actions"), patch.object(ci_capture, "observe", wraps=ci_capture.observe) as observed:
                     self.assertEqual(ci.wait_checks(7, "checked-head", ["check"], True), 0)
                 self.assertEqual(ci.deadline, 100)

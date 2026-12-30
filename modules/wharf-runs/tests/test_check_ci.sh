@@ -3,6 +3,7 @@
 # Optional case names: bash tests/test_check_ci.sh CheckCI.test_green
 set -eu
 export CHECK_CI_BIN="$(cd "$(dirname "$0")/../bin" && pwd)"
+python3 "$CHECK_CI_BIN/../tests/test_ci_wait_budget.py"
 python3 - "$@" <<'PY'
 from contextlib import nullcontext
 import json
@@ -1988,7 +1989,8 @@ sys.exit(int(os.environ.get('GATE_RC', '0')))
                     self.assertIn('(exit 1, auth', str(e))
 
     def test_rate_limit_pauses_and_wait_read_counts(self):
-        # ci-wait-calls: pending and absent checks cost two reads a minute and a PR read every fifth poll.
+        # ci-wait-calls: pending and absent checks cost two reads a minute, four times that in the
+        # window's last tenth, and a PR read every five minutes.
         m = self.ci_module()
         self.assertEqual((m.RATE_BACKOFF, m.POLL), ((60.0, 120.0, 300.0), 60.0))
         self.out.mkdir()
@@ -2006,9 +2008,10 @@ sys.exit(int(os.environ.get('GATE_RC', '0')))
                     ci.slug = 'example/checks'
                     with self.assertRaises(m.Deadline):
                         ci.wait(17, self.g('rev-parse', 'HEAD'), ['mac-tests', 'linux-tests'])
-                self.assertEqual(pauses, [60.0] * 11)
+                # the last tenth of the 11 minutes begins at 594 s; the PR's read at 600 s splits one pause
+                self.assertEqual(pauses, [60.0] * 9 + [54.0, 6.0, 9.0, 15.0, 15.0, 15.0, 6.0])
                 reads = [e for e in self.events() if e[:2] == ['gh', 'api']]
-                self.assertEqual(len(reads), 25)   # 11 checks + 11 statuses + PR at 0, 5 and 10 min
+                self.assertEqual(len(reads), 33)   # 15 checks + 15 statuses + PR at 0, 5 and 10 min
                 self.assertEqual(sum(e[2].endswith('/pulls/17') for e in reads), 3)
         # and the refusals' pauses: a rate limit's own (run()'s one wait for the read, the limit's 60 s with no reset
         # header, then patient()'s RATE_BACKOFF), a 5xx's BACKOFF
@@ -2046,7 +2049,7 @@ sys.exit(int(os.environ.get('GATE_RC', '0')))
                 return real_checks(*args, **kwargs)
             with patch.object(ci, 'checks', checks), self.assertRaises(m.Deadline):
                 ci.wait(17, self.g('rev-parse', 'HEAD'), ['mac-tests', 'linux-tests'])
-        self.assertEqual(reads, [0, 60, 180, 480, 600, 660, 720, 780, 840])
+        self.assertEqual(reads, [0, 60, 180, 480, 600, 660, 720, 780, *range(810, 900, 15)])
         self.assertEqual(tick[0], 900)
         self.assertFalse(any('rate_limit' in e[2] for e in self.events() if e[:2] == ['gh', 'api']))
 
@@ -2344,7 +2347,9 @@ sys.exit(int(os.environ.get('GATE_RC', '0')))
                 self.assertIn(303 if backoff else 311, reads, 'fresh checks follow a PR-only wakeup')
                 if confirmed and backoff:
                     self.assertEqual(heads, [0, 301, 602, 607], 'one fresh PR read, only to confirm the conflict')
-                self.assertTrue(all(b - a >= (300 if backoff else 60) for a, b in zip(reads, reads[1:])))
+                tail = minutes * 54   # the window's last stretch polls faster, but never past an allowance pause
+                self.assertTrue(all(b - a >= (300 if backoff else 60 if b < tail else 15)
+                                    for a, b in zip(reads, reads[1:])), reads)
                 self.assertEqual(ci.dirty_read, confirmed)
                 self.assertEqual(ci.existing_red, bucket == 'fail')
                 fetches = [e for e in self.events() if e[:2] == ['git', 'fetch']]
@@ -4083,10 +4088,8 @@ First step description.
     def test_pending_and_missing_contexts_wait(self):
         # Drive the poller's clock in process: pending exit 8 must be accepted and an absent
         # required context cannot turn green. No real minute-long sleeps or two-hour timeout.
-        import importlib.util
         from unittest.mock import patch
-        spec = importlib.util.spec_from_file_location('check_ci', B / 'check_ci.py')
-        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        m = self.ci_module()
         self.out.mkdir()
         for state in ({'pending_once': True}, {'missing': True}, {'no_checks': True}):
             self.set_state(pr=True, pushed=True, **state)
@@ -4105,10 +4108,8 @@ First step description.
                         self.assertEqual(json.loads(self.state.read_text())['polls'], 2)
 
     def test_no_checks_waits_through_startup(self):
-        import importlib.util
         from unittest.mock import patch
-        spec = importlib.util.spec_from_file_location('check_ci', B / 'check_ci.py')
-        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        m = self.ci_module()
         self.out.mkdir()
         for existing in (False, True):
             with self.subTest(existing=existing):
@@ -4116,7 +4117,7 @@ First step description.
                 tick = [0]
                 def sleep(seconds): tick[0] += seconds
                 clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime, time=time.time)
-                argv = ['check_ci.py', str(self.wt), str(self.out), '3', '0']
+                argv = ['check_ci.py', str(self.wt), str(self.out), '30', '0']
                 with patch.dict(os.environ, self.env, clear=True), patch.object(sys, 'argv', argv), \
                      patch.object(m, 'time', clock):
                     self.assertEqual(m.main(), 0)
@@ -5035,9 +5036,11 @@ First step description.
         from unittest.mock import patch
         spec = importlib.util.spec_from_file_location('check_ci', B / 'check_ci.py')
         m = importlib.util.module_from_spec(spec)
-        # setUp's short pause is for the real clock: on a fake one it would take a thousand calls to spend a window
+        # Keep the refusal/conflict cases on their original fixed clock schedule. Adaptive request counts and
+        # verdict latency are exercised separately with production defaults in test_ci_wait_budget.py.
         env = {k: x for k, x in self.env.items() if (k, x) not in (
             ('CHECK_CI_BACKOFF', '0.05'), ('CHECK_CI_POLL', '0.05'))}
+        env.update(CHECK_CI_POLL='60', CHECK_CI_STATUS_PROBE='0', CHECK_CI_JITTER='0')
         with patch.dict(os.environ, env, clear=True):
             spec.loader.exec_module(m)
         return m
@@ -5462,7 +5465,7 @@ First step description.
                             (('/usr/bin/git', '-C', '/x', 'fetch'), 'git'),
                             (('gh', 'https://example.invalid/x?token=abc'), 'gh')):
             with self.subTest(args=args):
-                self.assertEqual(m.call_words(args), words)
+                self.assertEqual(m.ghpoll.call_words(args), words)
 
     def test_internal_error_names_its_type_and_line(self):
         # a bug is no outage: its type and the line of ours that raised it, never "did not read"

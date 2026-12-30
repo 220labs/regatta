@@ -1177,6 +1177,15 @@ once per CI run, until the primary reset or at least 60 seconds for a secondary 
 requires it), within the existing CI deadline, then retries only a read once. Local green-reuse probes never
 wait. PR writes are never replayed, and captured headers and error bodies are not printed.
 
+While waiting, check runs poll about every two minutes with a backlog and every thirty seconds once up to three
+jobs remain and a required context has ended (a head with one required context keeps the two minutes). In the
+window's last tenth, three minutes at most, both check runs and statuses are read about every fifteen seconds. Unfinished sibling
+jobs count toward the backlog, including those behind an aggregate required context. Small random offsets spread
+callers; no sleep passes the wait's deadline.
+Near completion, commit statuses use a slower cadence and refresh before any terminal CI verdict. Routine PR
+probes run every five minutes, with a fresh head check before a verdict.
+Low-allowance backoff can extend check intervals until the reported reset.
+
 **No whole suite runs on this machine where the repo declares CI** (checks-ci-only, 2026-12-22; the owner: "all
 sessions should run any massive checks via CI by default, I shouldn't be telling that to anyone"). The rule holds for
 every caller, attended, unattended, a vendor build or the lander, and `check` ends one of these ways:
@@ -2087,8 +2096,9 @@ A refusal that clears by itself (a rate limit, an HTTP 5xx, the network) is wait
 out within the window, a rate limit at 60, 120, then 300 s, and counts as none of
 the four; so is a sign-in refused after a read of the same check was answered, for
 15 minutes at most and never one that names a missing permission (ci-wait-auth-blip,
-2026-12-24); the wait reads the checks at most once a minute, the PR about every five
-minutes and before a verdict, and the checks up to five minutes apart while a reply says
+2026-12-24); the wait reads the checks about every two minutes, every thirty seconds with few
+jobs left and every fifteen in the window's last tenth (ci-wait-asks-less, 2026-12-29), the PR about
+every five minutes and before a verdict, and the checks up to five minutes apart while a reply says
 under a tenth of GitHub's allowance is left (ci-wait-calls, 2026-12-26). run-vendor bounds the check's `--ci-wait` by what is
 left of the build's time cap, and a cap that ends inside the check ends the build
 `pending` with its work kept, never `failed`. Each input's watcher enforces its bound while CI waits; if no watcher

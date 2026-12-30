@@ -145,9 +145,8 @@ UNASK_TIMEOUT = _knob("CHECK_CI_UNASK_TIMEOUT", (15.0,))[0] or 15.0
 BACKOFF = _knob("CHECK_CI_BACKOFF", (15.0, 30.0, 60.0))
 RATE_BACKOFF = _knob("CHECK_CI_RATE_BACKOFF", (60.0, 120.0, 300.0))
 RATE_PAUSE_MAX = _knob("CHECK_CI_RATE_PAUSE_MAX", (float("inf"),))[0]   # the suites' cap on run()'s one wait
-# Seconds between checks from the first poll; routine PR reads happen every fifth poll (ci-wait-calls).
-POLL = _knob("CHECK_CI_POLL", (60.0,))[0]
-HEAD_PROBE = 300.0   # backoff must not stretch the routine head read past five minutes
+# The wait's cadence (ghpoll.cadence says each one); one knob pins the polls for clock-driven suites.
+POLL, POLL_END, POLL_TAIL, STATUS_PROBE, POLL_JITTER, HEAD_PROBE = ghpoll.cadence(_knob)
 # A hosted job queued this long with no runner never started (hosted-ci-never-blocks): GitHub's pool gives one a
 # runner in seconds. A self-hosted queue is our runners' own load and is waited for (the core's job_not_started).
 QUEUE_BOUND = _knob("CHECK_CI_QUEUE_BOUND", (600.0,))[0]
@@ -385,19 +384,6 @@ def refused_shape(e: BaseException) -> "str | None":
     return m[1] if m else None
 
 
-def call_words(args: tuple) -> str:
-    """The call a reason names: its program and first plain words (`gh pr create`, `gh api`, `git push`), never
-    an argument past them, so no URL, ref, sha, repository or token reaches ci-unavailable (ci-fallback-why,
-    2026-11-27: a bare "command refused" read the same for an outage and a bug). gh's verbs are two deep, git's one."""
-    prog = Path(str(args[0])).name if args else "?"
-    words = [prog]
-    for a in args[1:3 if prog == "gh" else 2]:
-        if not re.fullmatch(r"[a-z][a-z-]*", str(a)):
-            break
-        words.append(str(a))
-    return " ".join(words)
-
-
 # Fixed shapes for a refused gh call (vendor-pending-retry, 2026-12-05): rate limit before auth (GitHub's primary and
 # secondary rate limits answer HTTP 403), never a slice of stderr itself, which may hold a token, URL or scope name.
 GH_REFUSALS = (
@@ -442,8 +428,8 @@ def refused_why(args: tuple, returncode: int, stderr: object = "") -> str:
         status = AUTH_STATUS_RE.findall(str(stderr)) if shape == "auth" else ()
         if status:
             shape += ", HTTP " + status[-1]
-        return "command refused: %s (exit %d, %s)" % (call_words(args), returncode, shape)
-    return "command refused: %s (exit %d)" % (call_words(args), returncode)
+        return "command refused: %s (exit %d, %s)" % (ghpoll.call_words(args), returncode, shape)
+    return "command refused: %s (exit %d)" % (ghpoll.call_words(args), returncode)
 
 
 def refusal(args: tuple, returncode: int, stderr: object = "") -> Unavailable:
@@ -627,11 +613,11 @@ class CI:
             stdout, stderr = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             self.stop_local(proc)
-            raise Timeout("command could not answer: %s (timed out)" % call_words(args)) from None
+            raise Timeout("command could not answer: %s (timed out)" % ghpoll.call_words(args)) from None
         except OSError as e:
             if proc is not None and proc.returncode is None:
                 self.stop_local(proc)
-            raise Unavailable("command could not answer: %s (%s)" % (call_words(args), type(e).__name__)) from None
+            raise Unavailable("command could not answer: %s (%s)" % (ghpoll.call_words(args), type(e).__name__)) from None
         finally:
             if proc is not None and self.active_proc is proc:
                 self.active_proc = None
@@ -723,7 +709,7 @@ class CI:
         try:
             return json.loads(self.gh(*args, **kwargs))
         except ValueError:
-            raise Unavailable("CI response did not read: " + call_words(("gh",) + args)) from None
+            raise Unavailable("CI response did not read: " + ghpoll.call_words(("gh",) + args)) from None
 
     def rest_read(self, *args, **kwargs):
         p = self.run(*args, ok=(0, 1), **kwargs)
@@ -745,10 +731,12 @@ class CI:
         except (ValueError, KeyError, TypeError):
             raise Unavailable("CI response did not read: gh api") from None
 
-    def checks(self, number, timeout=None, head=None):
+    def checks(self, number, timeout=None, head=None, names=None):
         try:
             head = head or self.rest("pulls/%s" % number, timeout)["head"]["sha"]
-            return ghpoll.checks(self.polls, self.slug, head, timeout)
+            return ghpoll.checks(self.polls, self.slug, head, timeout,
+                                 required=(lambda rows: self.judged_names(names, rows)) if names is not None else None,
+                                 status_interval=STATUS_PROBE if names is not None else 0.0, now=time.monotonic)
         except (ValueError, KeyError, TypeError):
             raise Unavailable("CI response did not read: gh api") from None
 
@@ -775,6 +763,8 @@ class CI:
         m = RUN_RE.search(str(row.get("link") or ""))
         if not m or not hasattr(core, "job_not_started"):
             return ""
+        if queued and m[2] and (self.slug, m[2]) in self.polls.started_jobs:
+            return ""   # a job id already seen running cannot have never started; reruns get new ids
         bound = QUEUE_BOUND if queued else None
         try:
             if m[2]:
@@ -791,6 +781,8 @@ class CI:
                              else j.get("status") == "completed" and j.get("conclusion") not in GREEN)]
             whys = []
             for job in jobs:
+                if queued and m[2] and (job.get("status") == "in_progress" or job.get("steps")):
+                    self.polls.started_jobs.add((self.slug, m[2]))   # no reuse when judging a terminal red
                 notes = ()
                 if job.get("status") == "completed" and job.get("conclusion") in ("failure", "startup_failure") \
                         and not job.get("steps") and job.get("id"):
@@ -2162,14 +2154,13 @@ class CI:
             deadline = min(deadline, self.pending)   # --ci-pending: the window from check's start
         self.deadline = self.window_end = deadline
         print("check: CI PR #%s, head %s; waiting up to %s min" % (number, head[:12], self.minutes), flush=True)
-        poll = next_head_poll = 0
-        check_due = head_due = began
-        last_check = None
+        check_due, head_due, self.tail_at = began, began, ghpoll.tail_start(began, deadline)
+        last_check, interval = None, POLL
         probe_pending = False   # a PR observation not yet judged against fresh required contexts
         while time.monotonic() < deadline:
             # Reads are tried again after a timeout (patient); the unrun-cancel rerun write is tried once.
             # run() keeps each call inside the deadline, and a real red is returned after one try at the head.
-            probe_head = (poll >= next_head_poll or time.monotonic() >= head_due or
+            probe_head = (time.monotonic() >= head_due or
                           (not probe_pending and (self.dirty_since is not None or self.dirty_unsure) and
                            self.dirty_probed is not None and
                            time.monotonic() >= check_due and
@@ -2178,19 +2169,20 @@ class CI:
                 return self.moved_head()
             if probe_head:
                 probe_pending = True
-                head_due, next_head_poll = time.monotonic() + HEAD_PROBE, poll + 5
+                head_due = time.monotonic() + HEAD_PROBE
                 if self.pr_merge_state not in ("DIRTY",) + UNSURE_STATES:
                     self.dirty_since = None
                 if last_check is not None:
                     # A PR-only response can lower the allowance before the next checks read.
-                    check_due = max(check_due, self.next_check(last_check))
+                    check_due = max(check_due, self.next_check(last_check, interval))
             if time.monotonic() < check_due:
                 # Conflict confirmation needs this poll's absence of required contexts too.
                 # Wait for fresh checks without shortening their allowance backoff.
                 self.wait_pause(check_due, head_due, deadline)
                 continue
             # Empty REST lists mean no checks yet. Missing contexts wait; an unreadable response is unavailable.
-            rows = self.pend_going(self.patient(self.checks, number, head=head), head)
+            tail = time.monotonic() >= self.tail_at   # no names: every read there takes fresh statuses
+            rows = self.pend_going(self.patient(self.checks, number, head=head, names=None if tail else names), head)
             groups = [[r for r in rows if r.get("name") == n] for n in self.judged_names(names, rows)]
             # A required failure is already a red verdict, even with another context pending
             # or absent. Waiting for both would let a timeout erase it as no verdict.
@@ -2241,16 +2233,16 @@ class CI:
             probe_pending = False   # consume each PR observation once, including when checks are present
             if failed or (not reds and all(g and all(r.get("bucket") in TERMINAL for r in g) for g in groups)):
                 return self.wait_verdict(number, head, names, rows, groups, failed, finish)
-            poll += 1
             last_check = time.monotonic()
-            check_due = self.next_check(last_check)
+            interval = ghpoll.wait_interval(self.judged_names(names, rows), rows, POLL, POLL_END, POLL_JITTER)
+            check_due = self.next_check(last_check, interval)
             try:
                 import ci_capture
                 ci_capture.observe(self, number, head, names, rows, until=min(check_due, head_due))
             except Exception:  # cq: broad-silent capture is advisory, the check's normal verdict still runs
                 pass
             # Advisory work uses the existing pause, rather than postponing the next required checks read.
-            check_due = self.next_check(last_check)
+            check_due = self.next_check(last_check, interval)
             self.wait_pause(check_due, head_due, deadline)
         raise Deadline(WAIT_EXPIRED)
 
@@ -2287,9 +2279,9 @@ class CI:
         self.red_rows(failures)
         return self.failed("%d/%d CI checks passed" % (passed, len(names)))
 
-    def next_check(self, last_check: float) -> float:
-        """When the checks read after last_check is due: POLL on, or later while an allowance is low, up to its reset."""
-        return last_check + max(POLL, self.polls.pause(time.time(), time.monotonic() - last_check))
+    def next_check(self, last_check: float, interval: float) -> float:
+        pause = self.polls.pause(time.time(), time.monotonic() - last_check)
+        return ghpoll.next_check(last_check, interval, pause, POLL_TAIL, self.tail_at)
 
     def wait_pause(self, check_due, head_due, deadline):
         wake = min(check_due, head_due, deadline)
@@ -2300,7 +2292,7 @@ class CI:
         head lacking main's fetched tip. A head that holds main cannot conflict with it, so that DIRTY is the state
         before this push; and one probe alone may meet a stale DIRTY just as main moves on (a probe that reads
         otherwise, or a poll with a context, starts the count again: wait()). A state GitHub has not computed yet says
-        neither: it keeps a first probe's DIRTY and is read again a minute on, not at the next routine PR read."""
+        neither: it keeps a first probe's DIRTY and is read again at the next checks poll, not at the next routine PR read."""
         now = time.monotonic()
         if self.dirty_probed is not None and now - self.dirty_probed < DIRTY_PROBE:
             return
