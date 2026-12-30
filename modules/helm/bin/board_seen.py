@@ -17,6 +17,7 @@ import board_input
 HERE = Path(__file__).resolve().parent
 EVENT = "helm-seen"
 EVERY = 3300        # the page sends once an hour
+RETRY = 900         # a room that did not read costs its pass a request's timeout: not every pass
 PAGES = 50
 MOST = 200          # spells of one event: the page keeps no more (board_seen.js)
 OLD = 14 * 86400    # a spell waits in the browser's store until the next visit, no longer than this
@@ -50,8 +51,14 @@ def _owners(event):
     return board_input.default_owner_seen(frm.get("name") if isinstance(frm, dict) else None)
 
 
+def _keep(state, said):
+    tmp = state.with_name("%s.%d.tmp" % (state.name, os.getpid()))
+    tmp.write_text(json.dumps(said), encoding="utf-8")
+    tmp.replace(state)
+
+
 def drain(mcp, space, now=None):
-    """How many rows were written, at most once in EVERY seconds; never raises: the drain it runs in has answers to take. An event
+    """How many rows were written, at most once in EVERY seconds, RETRY after a read that failed; never raises: the drain it runs in has answers to take. An event
     is known by its own time: the room's positions start again when it is emptied. One read twice is a row twice, which one
     clock counts once."""
     now = time.time() if now is None else now
@@ -62,8 +69,10 @@ def drain(mcp, space, now=None):
             was = json.loads(state.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             was = {}
-        if now - was.get("read", 0) < EVERY:
+        if now - was.get("read", 0) < EVERY or now - was.get("tried", 0) < RETRY:
             return 0
+        folder.mkdir(parents=True, exist_ok=True)
+        _keep(state, dict(was, tried=now))   # before the read: a pass killed at its deadline tried too. `at` stays, so nothing is skipped
         after, upto, rows, unsure = 0, was.get("at", 0), [], False
         for _page in range(PAGES):
             got = mcp.call("live_events", {"uuid": space, "after": after, "wait_seconds": 0})
@@ -81,12 +90,9 @@ def drain(mcp, space, now=None):
             after = top
         if unsure:
             rows, upto = [], was.get("at", 0)
-        folder.mkdir(parents=True, exist_ok=True)
         with open(folder / time.strftime("board-%Y-%m.jsonl", time.localtime(now)), "a", encoding="utf-8") as out:
             out.writelines(json.dumps(r) + "\n" for r in rows)
-        tmp = state.with_name("%s.%d.tmp" % (state.name, os.getpid()))
-        tmp.write_text(json.dumps({"read": now, "at": upto}), encoding="utf-8")
-        tmp.replace(state)
+        _keep(state, {"read": now, "at": upto})
         return len(rows)
-    except Exception:   # noqa: BLE001  # cq: broad-except the board's answers never wait on its reading time: the next hour asks again
+    except Exception:   # noqa: BLE001  # cq: broad-except the board's answers never wait on its reading time: a later pass asks again
         return 0

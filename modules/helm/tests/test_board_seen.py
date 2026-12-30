@@ -114,7 +114,37 @@ class Cases(unittest.TestCase):
             def call(self, *_a):
                 raise RuntimeError("no")
         self.assertEqual(board_seen.drain(Bad(), "s", NOW), 0)
-        self.assertEqual((board_seen.drain(None, "s", NOW), self.rows(), list(self.dir.iterdir())), (0, [], []))
+        self.assertEqual((board_seen.drain(None, "s", NOW + 901), self.rows(), [f.name for f in self.dir.iterdir()]), (0, [], ["board-seen.json"]))
+
+    def test_a_failed_read_waits_and_loses_no_event(self):
+        def seen(at):
+            return {"name": "helm-seen", "at": at, "data": {"v": 1, "spells": [[at - 60, at - 1]]}}
+        room, now = Room(seen(NOW - 100)), NOW
+        self.assertEqual(board_seen.drain(room, "s", now), 1)
+        room = Room(seen(NOW - 100), seen(NOW + 1000), seen(NOW + 3700))
+
+        class Down(Room):
+            def call(self, _tool, _args):
+                self.calls += 1
+                raise RuntimeError("timed out")
+        down, now = Down(), NOW + 3600
+        for later in (0, 300, 600, 899):   # the passes of a quarter of an hour, one every five minutes
+            self.assertEqual(board_seen.drain(down, "s", now + later), 0)
+        self.assertEqual(down.calls, 1)
+        self.assertEqual(board_seen.drain(down, "s", now + 900), 0)
+        self.assertEqual(down.calls, 2)
+        self.assertEqual(board_seen.drain(room, "s", now + 1800), 2)   # what came before the outage and in it, once
+        self.assertEqual([r["end"] for r in self.rows()], [NOW - 101, NOW + 999, NOW + 3699])
+        self.assertEqual(board_seen.drain(room, "s", now + 1800 + 3300), 0)
+
+    def test_a_pass_killed_while_it_reads_has_tried(self):
+        class Kill(Room):
+            def call(self, _tool, _args):
+                raise KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            board_seen.drain(Kill(), "s", NOW)
+        room = Room()
+        self.assertEqual((board_seen.drain(room, "s", NOW + 300), room.calls), (0, 0))
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_the_page_counts_what_was_on_screen_and_touched(self):
