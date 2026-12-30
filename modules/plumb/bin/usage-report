@@ -261,8 +261,7 @@ def load_config():
     host = this_host()
     hcfg = dict(cfg.get("hosts", {}).get(host, {}))
     return {
-        "host": host,
-        "data": data_dir(cfg, host),
+        **record_config(cfg, host),
         # The report is written to local_reports, which scripts and /sextant read, and handed to
         # bin/publish with this scope ("data" or "vault"; empty: not published). Its place in the
         # share is local_reports' place under ~/projects (docs/drive-share.md).
@@ -272,8 +271,6 @@ def load_config():
         "render_after": hcfg.get("render_after", "07:05"),
         "pull": hcfg.get("pull", []),
         "push": hcfg.get("push", []),
-        # dispatch's records (the rotations, run records, logs): what `export` reads beside this host's day CSVs
-        "weekly": Path(os.environ.get("USAGE_WEEKLY") or HOME / "Library/Logs/claude-weekly"),
         "notify": hcfg.get("notify"),
         "claude_projects": Path(os.environ.get("USAGE_CC", HOME / ".claude/projects")),
         "archive": Path(os.environ.get("USAGE_ARCHIVE", HOME / "projects/transcripts")),
@@ -317,6 +314,20 @@ def data_dir(cfg=None, host=None):
     if nas and nas.parent.is_dir():
         return nas
     return common.LOG_DIR
+
+
+def record_config(cfg=None, host=None):
+    """Local record locations shared by export and reports, without loading accounts or report-render settings."""
+    if cfg is None:
+        try:
+            cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            if CONFIG.is_symlink():
+                raise
+            cfg = {}  # usage.json is optional; an unreadable configured source map is not
+    host = host or this_host()
+    return {"host": host, "data": data_dir(cfg, host),
+            "weekly": Path(os.environ.get("USAGE_WEEKLY") or HOME / "Library/Logs/claude-weekly")}
 
 
 def account_dirs():
@@ -2293,6 +2304,16 @@ def _push_copy(src, out, records, reg, taint_state, dry_run=False, host_aliases=
     return dropped, unread, rdrop, runread
 
 
+def fence_csv_sessions(rows, reads, blank=None, drop=None):
+    """The export's CSV row verdicts and session taint, shared with reports before their display filters."""
+    reg, fence = reads["reg"], reads["fence"]
+    hit = fence_hit(fence_words(reg), floor_parts(reg))
+    judged = fence_rows([dict(r) for r in rows], fence, blank=blank, parsed=reg)
+    hot = {r.get("session") for r, j in zip(rows, judged)
+           if r.get("session") and (j.get("project") == CONFIDENTIAL or hit(r.get("project")) or (drop is not None and drop(r)))}
+    return judged, hot
+
+
 def export_copy(src, out, blank, drop, reads, prior=None, taint=()):
     """This host's day CSVs as the export sends them, written under `out`/calls/ alone (trim reads nothing else of
     them; a row's account label is judged as its title is), each file without the rows the global report would fence
@@ -2361,13 +2382,11 @@ def export_copy(src, out, blank, drop, reads, prior=None, taint=()):
     # session-wide), and a session whose project holds a confidential word goes whole
     allrows = [r for _, _, rows in days for r in rows]
     rowday = [f.name for f, _, rows in days for _ in rows]
-    judged = fence_rows([dict(r) for r in allrows], fence, blank=blank, parsed=reg)
-    hot = {r.get("session") for r, j in zip(allrows, judged)
-           if r.get("session") and (j.get("project") == CONFIDENTIAL or hit(r.get("project")) or drop(r))}
+    judged, hot = fence_csv_sessions(allrows, reads, blank=blank, drop=drop)
     hot |= set(taint)
     kept = {}
     if prior is not None:
-        kept = {sid: set(ds) for sid, ds in (prior.get("held") or {}).items() if not set(ds) - {LOOSE_DAY} <= fresh}
+        kept = _retained_export_hot(prior.get("held"), fresh)
         prior["kept"] = sum(1 for sid in kept if sid not in hot)
         hot |= set(kept)
         prior["known"] = {r.get("session") for r in allrows if r.get("session")} - hot
@@ -3733,6 +3752,91 @@ def row_ok(judge, d):
     return not ctx or all(text_ok(t, ctx) for t in record_texts(d))
 
 
+@contextlib.contextmanager
+def report_row_fence(logs=None, extra_records=()):
+    """A shared report's row predicate: the export's whole-row judge plus the push's record-path fence, without
+    requiring local call sessions. Available records and CSVs, and the taint an export or a push retained, taint sessions
+    before any scoring or display window. One registry/peers snapshot; broken configuration and a proof source that stands
+    but does not open raise, unsafe rows drop. Codex rollouts are not read (export_build's codex_sessions): a report whose
+    rows may name a Codex session adds that taint itself."""
+    parsed = common.read_registry()
+    if parsed[0] is None or (common.overlay_installed(dangling_too=True) and not common.overlay_installed()):
+        raise ValueError("the usage fence needs a readable registry and overlay")
+    with peers_snapshot(parsed):
+        config = record_config()
+        # an export, or one host's folder in it, by any spelling: the holds stand beside the host folders
+        near = {Path(os.path.abspath(logs)), logs.resolve()} if logs is not None else set()
+        roots = {config["data"]} | ({logs} if logs is not None else set())
+        stores = {root: root / EXPORT_DIR for root in roots}
+        for p in sorted(near | {p.parent for p in near}):
+            if p.name == EXPORT_DIR and p.parent.resolve() != config["data"].resolve():
+                stores[p.parent] = p
+        # the export's embedded-path verdicts, read and never written: their keys carry the fence and disk prints
+        saved = {}
+        for store in stores.values():
+            for f in sorted(store.glob(".*.lines")):
+                saved.update(_read_export_lines(f))
+        keep = {}
+        judge = export_judge("", keep=keep, parsed=parsed, lines=(saved, {}), allow_host=False)
+        if judge is None:
+            raise ValueError("the usage fence cannot judge rows")
+        paths = path_fence(keep["fence"], parsed)
+        named, unread = set(), []
+        hot = record_taints(config, judge, named, unread=unread)
+        folders = {p for root in roots for p in (root, *_report_folders(root))}
+        if any(calls_unlisted(p) for p in folders):
+            raise ValueError("the usage fence cannot list a calls folder")
+        files = {p for root in roots for pattern in ("calls/*.csv", "*/calls/*.csv")
+                 for p in root.glob(pattern) if not p.name.startswith(".")}
+        rows, fresh = [], {}
+        for path in sorted(files):
+            try:
+                with path.open(newline="", encoding="utf-8") as fh:
+                    rows.extend(csv.DictReader(fh))
+                fresh.setdefault(path.parent.parent, set()).add(path.name)
+            except csv.Error as e:
+                raise ValueError("the usage fence cannot read a calls CSV") from e
+        # only the session taint is kept, so no display field is judged
+        _, csv_hot = fence_csv_sessions(rows, keep, blank=lambda v: False, drop=lambda r: not judge[0](r.get("project")))
+        hot |= csv_hot
+        hot |= _report_export_taints(stores, fresh)
+        pushed, pushed_pfx, pushed_short = _report_push_taints(folders)
+        named.update(r["session"] for r in rows if isinstance(r.get("session"), str) and r["session"])
+        copies = folders | {p for store in stores.values() for p in (store, *_report_folders(store))}
+        for root in sorted(copies):
+            sources = [(n, root / n) for n in (*records_publish.PUBLISH_RECORDS,
+                        "builder-rotation.jsonl", "finisher-rotation.jsonl")]
+            if root == logs:
+                sources.extend(extra_records)
+            hot |= record_taints({"weekly": root}, judge, named, sources=sources, unread=unread)
+        if unread:
+            raise ValueError("the usage fence cannot open a record that may prove a session confidential")
+        hot_short = {s for s in hot if len(s) == 8}
+
+        def tainted(s):
+            """This read's own taint, or a push's: its state holds digests, matched as fence_records matches them."""
+            return (_export_session_hot(s, hot, hot_short) or _in_sessions(s, pushed)
+                    or _in_prefixes(s, pushed_pfx if isinstance(s, str) and len(s) <= 8 else pushed_short))
+        hot_runs = {records_publish.run_mark(s) for s in hot | named if tainted(s)}
+
+        def allowed(d):
+            if not isinstance(d, dict):
+                return False
+            try:
+                if tainted(d.get("session")) or run_in(d, hot_runs):
+                    return False
+                for text in record_texts(d):
+                    if "\x00" in text:
+                        return False
+                    text.encode("utf-8")  # lone surrogates are unsafe even on Apple's Python 3.9
+                fields = [d.get(k) for k in ("primary", "repo", "worktree", "project")]
+                return (all(p is None or isinstance(p, str) for p in fields)
+                        and not paths(*(project_path(p) for p in fields if p)) and row_ok(judge, d))
+            except (OSError, ValueError, TypeError, RecursionError):
+                return False
+        yield allowed
+
+
 # The project labels a day CSV gives a session started outside any repo (trimlib's NON_REPO_PROJECTS): fence_rows
 # fences them while a scope is confidential, as it cannot tell where they ran, so such a session's rows stay home; but
 # that is no scope's own rule, so its branch-sessions rows leave no fenced marker, and trim reads its landing as
@@ -3840,13 +3944,23 @@ def bare_keys(judge, d):
     return [k for k in (getattr(judge, "by_base", None) or {}).get(proj, ()) if k != proj]
 
 
-def record_taints(c, judge, named=None):
+def _unopened(f, e):
+    """Whether the read of F that raised E says nothing of what F holds: a file that is simply not there does."""
+    return not isinstance(e, FileNotFoundError) or Path(f).is_symlink()
+
+
+def record_taints(c, judge, named=None, sources=None, unread=None):
     """The sessions record_taint fences across this host's record sources (rotations, loop/gate/branch-sessions logs,
     ops/intake/asks/gate/fence/evolve logs, and run records), read before any row is written, so a session a record
-    fences loses its day-CSV rows too. A source that does not read adds none. NAMED gains every session the rows name."""
+    fences loses its day-CSV rows too. SOURCES can supply named paths from an available log copy.
+    A source that does not read adds none; UNREAD gains each that stands and does not open. NAMED gains every session
+    the rows name."""
+    def missed(f, e):
+        if unread is not None and _unopened(f, e):
+            unread.append(f)
     wk, out = c["weekly"], set()
-    extras = records_publish.extra_record_sources(c.get("log") or common.LOG_DIR)
-    jsonl_files = [
+    extras = records_publish.extra_record_sources(c.get("log") or common.LOG_DIR) if sources is None else dict(sources)
+    jsonl_files = sources if sources is not None else [
         ("builder-rotation.jsonl", wk / "builder-rotation.jsonl"),
         ("finisher-rotation.jsonl", wk / "finisher-rotation.jsonl"),
         ("build-review.jsonl", c["data"] / "build-review.jsonl"),
@@ -3855,9 +3969,12 @@ def record_taints(c, judge, named=None):
         ("branch-sessions.jsonl", c["data"] / c["host"] / "branch-sessions.jsonl"),
     ] + [(n, p) for n, p in extras.items() if n not in records_publish.JSON_OBJECT_RECORDS and n != "fence.log"]
     for name, f in jsonl_files:
+        if name in records_publish.JSON_OBJECT_RECORDS or name == "fence.log":
+            continue
         try:
             lines = records_publish.record_lines(f.read_text(encoding="utf-8", errors="replace"))
-        except OSError:
+        except OSError as e:
+            missed(f, e)
             continue
         for line in lines:
             try:
@@ -3873,7 +3990,8 @@ def record_taints(c, judge, named=None):
     if fence_p is not None:
         try:
             flines = records_publish.record_lines(fence_p.read_text(encoding="utf-8", errors="replace"))
-        except OSError:
+        except OSError as e:
+            missed(fence_p, e)
             flines = []
         for line in flines:
             d = records_publish.parse_fence_line(line)
@@ -3889,11 +4007,21 @@ def record_taints(c, judge, named=None):
                     or cwd == "-"
                     or (isinstance(place, str) and place and not judge[0](place, walk=False))):
                 out.add(sess)
-    for f in sorted((wk / ("run-" + "seed-runs")).glob("*.json")):
+    # `runs` is a pulled or exported copy's name for them, so SOURCES' alone: the export's own reading never takes it
+    run_folders = (wk / ("run-" + "seed-runs"), *([wk / "runs"] if sources is not None else []))
+    for folder in run_folders if unread is not None else ():
+        try:   # Path.glob reads a folder that does not list as an empty one
+            os.scandir(folder).close()
+        except OSError as e:
+            missed(folder, e)
+    for f in sorted(p for folder in run_folders for p in folder.glob("*.json")):
         try:
             d = json.loads(f.read_text(encoding="utf-8"))
             sid = record_taint(judge, d)
-        except (OSError, ValueError, RecursionError):
+        except OSError as e:
+            missed(f, e)
+            continue
+        except (ValueError, RecursionError):
             continue
         if sid:
             out.add(sid)
@@ -4413,6 +4541,74 @@ def export_place(f, dst, scratch):
     tmp = scratch / (".%s.%d.%s" % (dst.parent.name, os.getpid(), dst.name))
     shutil.copy2(f, tmp)
     os.replace(tmp, dst)
+
+
+def _retained_export_hot(held, fresh=None):
+    """Export holds: retain every entry without a calls inventory, else only those with a day not freshly read.
+    RECORD_TAINT cannot be a fresh day; LOOSE_DAY alone never prevents release with an inventory."""
+    return {sid: set(days) for sid, days in (held or {}).items()
+            if fresh is None or not set(days) - {LOOSE_DAY} <= fresh}
+
+
+def _report_export_taints(stores, fresh):
+    """Read the available exports' holds without updating them; unread state refuses the report as it does export."""
+    hot = set()
+    for data, store in sorted(stores.items()):
+        try:
+            entries = list(store.iterdir())
+        except FileNotFoundError:
+            if store.is_symlink():
+                raise
+            continue
+        for path in sorted(entries):
+            if not (path.name.startswith(".") and path.name.endswith(".hot")):
+                continue
+            if path.is_symlink():
+                os.stat(path)   # a link to nothing raises: the export reads it as no holds
+            held = _read_export_hot(path)
+            host = path.name[1:-4]
+            src = data / host
+            inventory = (src / "calls").is_dir() or (store / host / "calls").is_dir()
+            hot.update(_retained_export_hot(held, fresh.get(src, set()) if inventory else None))
+    return hot
+
+
+def _report_folders(root):
+    """The folders in ROOT, one per host; none where it is not there. One that does not list raises, and so does a link
+    in it to nothing, which may be a host's folder."""
+    try:
+        with os.scandir(root) as entries:
+            found = list(entries)
+    except FileNotFoundError:
+        if root.is_symlink():
+            raise
+        return []
+    for e in found:
+        if e.is_symlink():
+            os.stat(e.path)
+    return [Path(e.path) for e in found if e.is_dir()]
+
+
+def _report_push_taints(folders):
+    """The taint a push retained in each folder's `.pushed-sessions`, as digests: (sessions, prefixes, short ids).
+    A state that stands and does not read refuses the report, as it refuses the push."""
+    hot, pfx, short = set(), set(), set()
+    for folder in sorted(folders):
+        sfile = folder / ".pushed-sessions"
+        try:
+            saved = json.loads(sfile.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            if sfile.is_symlink():
+                raise
+            continue
+        keys = ("hot", "csv_hot", "hot_pfx", "csv_hot_pfx", "short_hot")
+        held = {k: saved.get(k) or [] for k in keys} if isinstance(saved, dict) else {}
+        if not held or not all(isinstance(v, list) and all(isinstance(x, str) for x in v) for v in held.values()):
+            raise ValueError("a push's retained session state does not read")
+        hot.update(held["hot"], held["csv_hot"])
+        pfx.update(held["hot_pfx"], held["csv_hot_pfx"], held["short_hot"])
+        short.update(held["short_hot"])
+    return hot, pfx, short
 
 
 def _read_export_hot(hfile):

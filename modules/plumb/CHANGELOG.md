@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- `usage-report` (2026-12-30): report fences read the session taint a push retained (`.pushed-sessions`), and refuse where a
+  record, run folder or calls folder that may prove a session confidential stands but does not open. They reuse the
+  export's saved text verdicts. An export's holds are found by any spelling of its folder or of one host's in it, and a
+  host folder that links to nothing refuses the report. The export's own rules are unchanged.
+- `usage-report` (2026-12-30): reports rejudge exported `runs/*.json` and retain export session holds after source pruning.
+  Export and report share hold-release rules; unread retained state refuses output, and reports never rewrite it.
+- `usage-report` (2026-12-30): report fences now include session taint from available usage CSVs, sharing the export's
+  row and session calculation. Missing calls inventories remain supported; metadata blanking alone does not taint a session.
+- `usage-report` (2026-12-30): report fences include configured data, weekly rotation/run, core-log and dial records
+  outside the displayed logs. Reports and exports share the record-location resolver.
+- `usage-report` (2026-12-30): report fences collect session taint from available local and pulled records before
+  scoring. They reuse the export's full-session, short-session and gate-run matching without requiring local calls.
+- `usage-report` (2026-12-30): exposes `report_row_fence`, sharing the export judge and record-path fence with reports that
+  have no local call-session inventory; one registry and peer snapshot refuses broken config and drops unsafe rows.
 - `day-resources --fence KEY` (2026-12-29): each day keeps the key of the fence its sessions' titles were judged by; under another
   key a kept day's titles leave the file, and a reading that keeps its minutes takes no title nor scope from it.
 - The owner's time is one clock (2026-12-29, `docs/owner-time-2026-12-29.md`): the daily report's `active_min` counted typed
