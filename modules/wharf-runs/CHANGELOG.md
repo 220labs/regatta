@@ -46,6 +46,11 @@
   relay has its own time limit (600 s); one failed heartbeat no longer ends the broker; a body file may be a link inside
   the roots; a killed caller leaves no file behind.
   Dormant: nothing imports or starts it until S7 (`tests/test_ghrelay.py` runs it on a stand-in gh).
+- handed-landing-asks-login (2026-12-30): a vendor build's handed landing that the yard left to `/finish`, and that then found no
+  login with room, asks for login room before its next claim at that tip. It waits in the queue with the hold's words, where each
+  claim skipped the ask and was handed back `account-limits` (15 to 18 tries on four landings in one night). The first claim
+  at a tip, a new tip, and a landing whose last end there was anything else still go to the yard with no login asked
+  (`dispatch-queue`'s `yard_left`, `tests/test_claim_admission.py`).
 - scratch-tidy (2026-12-29): the loose-names case no longer makes two folders whose names differ by one capital letter, which
   a Mac's disk takes for one, and a case holds `pending-step.` to the fenced list.
 - blockquoted-stop-mark, quoted-mark-note-end (2026-12-30, logbook #7979, #6915): `handover._has_stop_mark()` now ignores

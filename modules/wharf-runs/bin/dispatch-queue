@@ -20958,6 +20958,17 @@ def builder_walk_here() -> bool:
     return os.path.lexists(common.CONFIG / "wharf-runs/builder-source") and not accounts_file().is_file()
 
 
+def yard_left(e):
+    """Whether landing E's last end recorded at the commit it runs at was a start that found no login with room: one the
+    yard left to /finish, whose usual reasons stand at that tip, so the next claim asks for room as any landing's does,
+    where each was claimed and handed back. A decline of the moment or the host (a fetch that failed, a road or switch off
+    there) waits for room too, a cost the ask takes. By the end's code and tip, never its words; a new tip, or another end
+    recorded at this one since, is the yard's to try again."""
+    tip = finish_at(e)
+    ends = [a for a in history_of(e) if a.get("tip") == tip and str(a.get("kind")).startswith(FINISH + ":")]
+    return bool(tip and ends) and ends[-1].get("code") == "account-limits"
+
+
 def admission_ask(e):
     """(repo, purpose, overdraw, bound, chrome, skip) of the fire's own walk for E, or None where the claim asks nothing first: a
     vendor arm off a builder row (its fire judges a home of its own, which no `account pick` here answers
@@ -20966,7 +20977,8 @@ def admission_ask(e):
     draw-override `claude`, where a fire whose pre-flight fails turns it to Claude at once, an agy build's on a spent
     plan among them: a landing review round's, and a codex build's on a spent plan, claim and wait as before), a login the fire takes by name (`--login-pin`, `--force`, a
     finish's carried login: `account limits` judges it at fire time), a vendor build's handed landing on a yard host (it lands
-    with no session, so no login; a yard that declines picks one at the start), or an entry no reader can judge."""
+    with no session, so no login; a yard that declines picks one at the start, and one that found none there asks from
+    then on: yard_left), or an entry no reader can judge."""
     args = e.get("args") if isinstance(e.get("args"), list) else []
     fin = e.get("kind") == FINISH
     cli = "claude" if fin else entry_provider(e)
@@ -20976,7 +20988,7 @@ def admission_ask(e):
         return (str(repo_path(e["repo"])), VENDOR_BUILDS[cli], False, False, False, ())
     if any(f == "--force" for f, _ in arg_items(args)) or (fin and _as_dict(e.get("finish")).get("login")):
         return None
-    if fin and "build_record" in e and _as_dict(e.get("finish")).get("by") == "handed" and yard_road():
+    if fin and "build_record" in e and _as_dict(e.get("finish")).get("by") == "handed" and not yard_left(e) and yard_road():
         return None
     acct = entry_account(e)
     if not isinstance(acct, str) or not isinstance(e.get("repo"), str):

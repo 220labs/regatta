@@ -5,6 +5,7 @@ its lift time, and the one line a day per cause. Run by test_queue.sh, beside it
 network or the caller's live config: a scratch config dir and HOME per case, an account stand-in. Every name is
 synthetic."""
 import contextlib
+import copy
 import datetime as dt
 import fcntl
 import importlib.machinery
@@ -19,7 +20,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 HOST = "laptop"
 # answers by ROOM_STATE; records its argv and the environment words the pick must (not) carry
@@ -194,6 +195,65 @@ class Admission(unittest.TestCase):
             self.q.admission_reset()
             self.assertEqual(ask(handed) is None, none, line)
             self.assertTrue(all(ask(e) for e in others), line)
+
+    def handed(self, **extra):
+        """A vendor build's handed landing as the ledger holds it, on a host whose landing-road says yard."""
+        if not isinstance(self.q.yard_road, Mock):   # the road's real reading: test_a_yards_landing_asks_no_login
+            p = patch.object(self.q, "yard_road", Mock(return_value=True))
+            p.start()
+            self.addCleanup(p.stop)
+        return self.queued("l", 1, **dict(dict(kind="finish", finish={"by": "handed"}, build_record={"cli": "codex"}, tip="a" * 40,
+                                               job_id="j", lease_n=0, history=[], step=1, step_since=0, needs=[]), **extra))
+
+    def handed_back(self, es, at, code="account-limits", cls="wait", why="no account may run this now"):
+        """ES's landing claimed and refused before its start through the real reducer, as the fire path writes both."""
+        q = self.q
+        self.assertEqual(q.apply_op(es, {"op": "claim", "key": "l", "host": HOST, "at": at}), (True, "claimed"))
+        word = SimpleNamespace(why=why, cls=cls, code=code, skip_hour=True, host_failure=False)
+        with patch.object(q, "now", lambda: at + 5), patch.object(q, "records", lambda: []):
+            op = q._refused_settle_op(word, "l", es["l"], HOST, {"claimed_by": HOST})[0]
+        self.assertEqual(q.apply_op(es, op), (True, "queued"))
+
+    def test_a_landing_the_yard_left_asks_for_room(self):
+        """Once a start at its tip found no login, the yard has left that tip to /finish: it waits as any landing does."""
+        q, t = self.q, 2_000_000_000
+        os.environ["ROOM_STATE"] = "full"
+        es = {"l": self.handed()}
+        self.assertIsNone(q.admission_ask(es["l"]), "the first claim at a tip is the yard's: no login asked")
+        self.assertEqual(self.claims([(self.store(), copy.deepcopy(es))], 3, 0, t)[0], ["l"])
+        self.assertEqual(self.picks(), [], "and none read")
+        self.handed_back(es, t)
+        self.assertEqual(q.admission_ask(es["l"]), q.admission_ask(self.entry(kind="finish", finish={"by": "handed"})), "as any landing")
+        for n in range(1, 4):   # each pass past the hour's skip, where each was a claim and an attempt
+            self.assertEqual(self.claims([(self.store(), es)], 3, 0, t + n * (q.SKIP + 60))[0], [], n)
+        self.assertEqual((es["l"]["state"], es["l"]["attempts"]), ("queued", 1), "not claimed, no attempt more")
+        with patch.object(q, "now", lambda: t + 4 * q.SKIP):
+            self.assertIn("no login here has room for a landing now (acct-a: week 91%", q.admission_hold("fleet:l", es["l"], HOST))
+        os.environ["ROOM_STATE"] = "room"
+        self.assertEqual(self.claims([(self.store(), copy.deepcopy(es))], 3, 0, t + 5 * q.SKIP)[0], ["l"], "a login has room")
+        os.environ["ROOM_STATE"] = "full"
+        es["l"]["tip"] = "b" * 40
+        self.assertIsNone(q.admission_ask(es["l"]), "a new tip is the yard's again")
+        self.assertEqual(self.claims([(self.store(), copy.deepcopy(es))], 3, 0, t + 6 * q.SKIP)[0], ["l"])
+        es["l"]["ran_tip"] = "a" * 40
+        self.assertIsNotNone(q.admission_ask(es["l"]), "judged at the commit it runs at")
+
+    def test_another_end_leaves_a_landing_the_yards(self):
+        """The recorded code and tip decide, never the refusal's words."""
+        q, t, words = self.q, 2_000_000_000, "no account may run this now"
+        for cls, code in (("wait", "run-cap"), ("wait", "queue-unread"), ("host", "never-started"), ("wait", "start-refused")):
+            es = {"l": self.handed()}
+            self.handed_back(es, t, code, cls, words)
+            self.assertIsNone(q.admission_ask(es["l"]), code)
+        es = {"l": self.handed()}
+        self.handed_back(es, t, why="other words")
+        self.assertIsNotNone(q.admission_ask(es["l"]), "its code, whatever it says")
+        self.handed_back(es, t + 2 * q.SKIP, "run-cap", why=words)
+        self.assertIsNone(q.admission_ask(es["l"]), "its last end at the tip, not any before it")
+        row = {"i": 0, "n": 1, "code": "account-limits", "cls": "wait", "tip": "a" * 40, "kind": "build:claude"}
+        self.assertIsNone(q.admission_ask(self.handed(history=[row])), "a build's own wait at that commit is no landing's")
+        self.assertIsNone(q.admission_ask(self.handed(history=[dict(row, kind="finish:claude", tip="")])), "no tip recorded")
+        self.assertIsNone(q.admission_ask(self.handed(history=None)))
 
     def test_the_pick_is_the_fires_walk(self):
         self.wait("room")
