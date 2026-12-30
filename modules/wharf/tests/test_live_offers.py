@@ -1,4 +1,4 @@
-"""checkpoint's second reading of a Bash command (docs/hook-guard-gaps-redo-2026-12-24.md, S2): the bound, and main's live
+"""checkpoint's second reading of a Bash command (docs/hook-guard-gaps-redo-2026-12-24.md, S2 and S3): the bound, and main's live
 check on each command shell_reader offers.
 
 The whole hook, main() on an event, in a scratch repo's worktree and in its main checkout. No command here is run."""
@@ -114,15 +114,34 @@ class Offers(unittest.TestCase):
             "docker exec c sh -c 'ls\ncat scripts/deploy.py'", "ls |& python3 -m py_compile scripts/deploy.py",
             "sudo cat /x", "flock -w 5 /tmp/l -c 'sudo reboot'"])   # limits 13 and 6
 
+    def test_the_held_substitutions_unattended(self):
+        self.refused([
+            'x="$(ssh host sudo reboot)"', 'echo "$(ssh host sudo reboot)"', "echo `sudo reboot`", "diff <(ssh host rm /x) y", f'git commit -m "$({D})"',   # gap 5
+            'echo "$(echo "$(sudo reboot)")"', "echo $((1 + $(sudo reboot)))", "((ls) && (sudo reboot))", "echo $((ls) | (reboot))", f'gh pr create --body "$({D})"',
+            'x=$(grep -c "in case it is in" f); out="$(sudo reboot)"', "[[ $(sudo reboot) =~ (x|y) ]] && ls", "cat x > >(sudo reboot)", 'echo "${x:-$(sudo reboot)}"',
+            "setsid bash -c `sudo reboot`", 'echo "$(timeout -k 5 60 sudo reboot)"', "echo $(cd /tmp && sudo reboot)", f"cd {OUT}; echo $(cd {REPO}; {D})",
+            f'x="$(sort {REPO}/scripts/deploy.py)"', f"diff <(sort scripts/deploy.py) y"])   # the plan's named addition: limit 9
+        self.assertFalse(owner().exists())
+        self.passed([
+            'x="$(ssh host uptime)"', 'echo "$(git log -1 -- scripts/deploy.py)"', "echo '$(sudo reboot)'", "echo '`sudo reboot`'", "pytest $(git ls-files scripts/deploy.py)",
+            f"git commit -m \"$(cat <<'EOF'\nDon't run `{D}` (or sudo reboot)\nit's $(sudo reboot)\nEOF\n)\"", "echo $((1 << 2)) # it's `sudo reboot`",
+            "gh pr create --title x --body \"$(cat <<'EOF'\n- scripts/deploy.py: a flag, --live-ok\nEOF\n)\"", 'x="`grep -c \\"a|reboot\\" f`"',
+            "diff <(cat scripts/deploy.py) y", 'ssh host "$(uptime)"', "x=$(cat a) y"])
+
+    def test_a_substitution_attended(self):
+        rows = ['ls "$(reboot)"', "ls `sudo reboot`", "x=${a:- $(sudo reboot)}", "[[ $(sudo reboot) =~ (x|y) ]] && ls"]
+        self.refused(rows, "main", cwd=REPO, unattended=False)
+        self.passed(['ls "$(cat reboot)"', "ls `grep sudo f`", "echo '$(reboot)'"], cwd=REPO, unattended=False)
+
     def test_what_main_denied_is_denied_with_the_reader_and_without(self):
         rows = [D, f"cd scripts && {D[:8]}deploy.py x", f"ls | {D}", f"bash -c '{D}'", "ssh host reboot", f"python3 {REPO}/scripts/deploy.py",
-                f"for x in 1; do {D}; done", f"x=$({D})", f"case $x in a) {D};; esac", "tool --live-ok"]
+                f"for x in 1; do {D}; done", f"x=$({D})", f"echo $(ls; {D})", f"python3 <({D})", f"case $x in a) {D};; esac", "tool --live-ok"]
         self.refused(rows)
         broken = mock.Mock(**{"offers.side_effect": RuntimeError, "over_bound.side_effect": RuntimeError})
         for reader in (None, broken):   # no file, a fault: the hook's own verdict, either way
             with mock.patch.object(c, "shell_reader", reader):
                 self.refused(rows)
-                self.passed(["ls |& sudo reboot", "ls"])
+                self.passed(["ls |& sudo reboot", "echo `sudo reboot`", "ls"])
 
     def test_attended_an_offer_is_a_live_write_like_mains_own(self):
         rows = ["ls |& reboot", "timeout 5 reboot", "ls; reboot", D]
@@ -219,6 +238,7 @@ ROWS = [   # the largest input of each family inside the bound (the design's bou
     "cd scripts\nbash " + EOF + ("eval eval eval eval eval python3 x.py " + "a/b " * 250 + NL) * 59 + "EOF" + NL + "git commit -am x",
     "sed 's/a/b/;" + " " * 2000 + "p' f", "$(" * 9 + "sudo reboot" + ")" * 9, "(" * 3000 + D + ")" * 3000,
     "echo `echo " + "\\`ls\\` " * 200 + "`", "echo " + "".join("\\" * (2 ** min(k, 6) - 1) + "`" for k in range(12)) + " x",
+    "x " + "$(tool a/b c/d) " * 130, "x " + "$(python3 x.py " * 6 + "a/b " * 1900 + ")" * 6, "cd scripts; x " + "`tool a/b` " * 130 + "a/b " * 700,
     "ssh host " * 400 + D, "sed 's/" + "[^,]*," * 40 + "x' f", "S='a" + NL + ('ssh h "$S"' + NL) * 10 + "'; ssh h \"$S\""]
 
 
@@ -259,7 +279,7 @@ class Times(unittest.TestCase):
         adapter = HERE.parents[1] / "lighthouse/hooks/vendor_hook.py"
         if not adapter.is_file():
             self.skipTest("no lighthouse beside this module")
-        slow = "cd " + "s/" * 480 + "; python3 x.py " + " ".join(f"d{k}/b" for k in range(190))   # the slowest of ROWS, a little less
+        slow = "cd " + "s/" * 400 + "; python3 x.py " + " ".join(f"d{k}/b" for k in range(230))   # the slowest of ROWS, in a path a Mac takes (1,024)
         event = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": "s", "cwd": str(TREE)}
         for command, want in ((slow, False), (f"{slow}; cd {TREE}; sudo reboot", True)):
             r = subprocess.run([sys.executable, str(adapter), "codex", "guards"], capture_output=True, text=True, timeout=60,

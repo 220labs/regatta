@@ -7,16 +7,23 @@
                   anything else, and the caller then keeps the verdict it already has.
 
 The grammar: words with quotes, `$'…'`, `$"…"`, `$x` and `${…}`; the operators `;` `&` `&&` `||` `|` `|&` and a line
-end; redirects and here-strings; `( … )`; the keywords if, then, elif, else, fi, while, until, for, do, done, `{`, `}`,
-`!`, time; `[[ … ]]`; comments.
-Outside it, so Unmodelled: a substitution of any kind (`$(…)`, `$((…))`, a backtick, `<(…)`, `>(…)`, zsh's `=(…)`), a
-here-document, `case`, a function, an array, a subscript that is not plain, `((…))`, `select`, `coproc`, zsh's
-`foreach`, `repeat` and `nocorrect`, an assignment that sets what a name runs (`functions[ls]=…`, `BASH_CMDS[ls]=…`) or
-switches one of zsh's options (`options[…]=…`), any mention of such a table where the shell evaluates text once more, a read
-too (`${commands[git]}`, `[[ -n ${options[k]} ]]`), a
-glob group, an escape in `$'…'` other than `\\n`, `\\t`, `\\\\` or a quote, a continued line inside a word or an operator,
-zsh's `>!`, a quote or group that never closes, groups or `${…}` nested past MAX_DEPTH, more than MAX_CMDS commands and
-groups (a keyword alone on its line or before a `(` counts too), more than MAX_CHARS characters.
+end; redirects and here-strings; `( … )`; the substitutions `$(…)`, a backtick pair, `<(…)` and `>(…)`, each with the
+commands inside read by this same grammar, and `$((…))` of plain names and numbers; the keywords if, then, elif, else, fi,
+while, until, for, do, done, `{`, `}`, `!`, time; `[[ … ]]`; comments.
+Outside it, so Unmodelled: any other `$((…))`, `${ x; }`, a `<(…)` inside a `${…}`, zsh's `=(…)`, a comment inside a `$(…)`
+that holds a quote or a bracket or ends in a backslash (bash 3.2 reads on past it), a backslash in a backtick pair inside a
+`${…}` but one before a backslash, a backtick, a `$` or a line end, one right behind a redirect's sign in any such pair, a bare `}` or
+a `$'…'` in a `$(…)` inside a `${…}`, a brace list that holds a quote, a range from a small letter to a capital one or back, or a `$` at
+an item's end, in a word with a `"$(…)"`, one that holds a blank, an operator, such a `$` or a `#` at an item's start in a word with a
+`<(…)`, four backslashes right behind a `$(` in a backtick pair, inside a substitution `"$$(`, `"$$[`, `$$"…"`, a `#` behind an escaped
+blank, and in an unquoted `${…}` there a `)` or a `#` behind a blank, a here-document, `case`, a function, an array, a subscript that is not plain, `((…))`, `select`, `coproc`, zsh's
+`foreach`, `repeat` and `nocorrect`, an assignment that sets what a name
+runs (`functions[ls]=…`, `BASH_CMDS[ls]=…`) or switches one of zsh's options (`options[…]=…`), any mention of such a table
+where the shell evaluates text once more, a read too (`${commands[git]}`, `[[ -n ${options[k]} ]]`), a glob group, an escape
+in `$'…'` other than `\\n`, `\\t`, `\\\\` or a quote, a continued line inside a word or an operator, zsh's `>!`, a quote, a
+group or a substitution that never closes, groups nested past MAX_DEPTH in one list of commands, `${…}` and substitutions
+nested past it, more than MAX_CMDS commands, groups and substitutions (a keyword alone on its line or before a `(` counts
+too), more than MAX_CHARS characters.
 
 A rarer spelling of a form it reads raises too, where reading on could go wrong: a brace list as the program, `{fd}> f` or
 `10> f`, zsh's `${(f)x}`, a `]]` with no blank before it, a quoted substitution the shell may run all the same, a
@@ -31,6 +38,7 @@ that is the keyword raises too (`time -o f x`: bash's posix mode and dash run x)
 between a capital and a small letter, either way, `{A..z}`) and zsh's `=x` in an argument or as a redirect's file (`a > =x`: zsh
 writes the file of the program x). A redirect with no command is a command with no words: zsh runs `cat` or its pager there.
 
+A substitution's output is not followed: its word holds a bare `$()` there, as the hook's own reading has it.
 A variable stays as typed and its value is not followed: a substitution in the value given to a variable that `typeset -i`,
 or in zsh any arithmetic (`$w[m=1]`, `[[ m=1 -eq 1 ]]`), made a number elsewhere is read as text, and so is one given to a
 variable the shell runs by itself later (`PS4` under `set -x`, `BASH_ENV`; zsh's `NULLCMD` names a program) and one in the
@@ -45,7 +53,7 @@ be half of a character of a later line).
 Nor does it follow a script on zsh's standard input past a line zsh refuses (`! ! a`): zsh goes on with the next, inside a quote too.
 
 It never says a command is safe: it reads what is there, and the hook's own check judges it
-(docs/hook-guard-gaps-redo-2026-12-24.md: the reader S1, the bound and the offers S2, with the limits by number).
+(docs/hook-guard-gaps-redo-2026-12-24.md: the reader S1, the bound and the offers S2, the substitutions S3, with the limits by number).
 """
 import os
 import re
@@ -70,6 +78,12 @@ REDIR_RE = re.compile(r"([0-9]*)(>>|>\||>&|<<<|<<|<&|<>|>|<)|(&>>|&>)")
 NUMERIC_GLOB_RE = re.compile(r"<[0-9]*-[0-9]*>")
 # a name's character is written as "none of ASCII's others": the same set as [\w\x80-\U0010ffff], which takes 8 ms to compile each time
 FD_NAME_RE = re.compile(r"\{[^\x00-/:-@\[-^`{-\x7f]+(?:\[.*)?\}", re.S)   # whatever the brackets hold: bash evaluates `{m[']$(x)']}>f`
+PROCESS_RE = re.compile(r"[0-9]*[<>]\(")   # `2>(x)` is one word: a `2` with a substitution behind it
+BACKTICK_RE = re.compile(r"`((?:[^`\\]|\\.)*)`", re.S)
+# numbers, plain names and brackets two deep, to the `))`: `$((a) | (b))` is a substitution that starts with a group
+_SUM = r"(?:[^()<>'\"\\`$\n;#{}\[\]]|[<>](?!\()|(?<=[\w$])#|\$(?=[\w#?])|\$\{#?\w+\}%s)*"
+SUM_RE = re.compile(r"\$\(\((" + _SUM % (r"|\(" + _SUM % (r"|\(" + _SUM % "" + r"\)") + r"\)") + r")\)\)")
+READ_RE = re.compile("\0\1*")   # a substitution that is read, as Scan.hold leaves it in the text
 ANSI_RE = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.S)
 ANSI_ESCAPES = {"n": "\n", "t": "\t", "\\": "\\", "'": "'", '"': '"'}
 # an assignment to zsh and a program to bash: `1=x`, and a name with a letter past ASCII. zsh takes marks and digits there that
@@ -155,6 +169,46 @@ NEW_LETTERS_RE = re.compile(r"\$\{!\w+[@*]\}|@[aA]\}")
 ASSIGNS_RE = re.compile(r"[\w\]]:?=")
 
 
+# zsh drops a redirect's sign, or the `&` of `2&`, that is glued to the word before it with one of a backtick pair's backslashes behind it
+REJOINED_RE = re.compile(r"""(?:[<>][0-9-]*|[0-9]&)\\[\\`$"]""")
+NAME_BEHIND_RE = re.compile(r"\$\(\\{4}")   # zsh takes one more level of backslashes off a program's name there
+UNIT_RE = re.compile(r"""\\.|`(?:[^`\\]|\\.)*`|[$<>]\(|[()]|\$(?=[,}])|[ \t\n;&|]|'[^']*'|"(?:[^"\\]|\\.)*"|\$?\{|\}|,|\.\.""", re.S)
+
+
+def splits(typed):
+    """Whether bash 3.2 takes the word `typed` apart otherwise than it stands: it opens the brace lists of the whole word before it reads
+    a `$(…)` in its double quotes or a `<(…)`. In the first a quote inside such a list pairs otherwise in each copy (`"$("{b" "x,"c d"}")"`
+    runs `b x` and `c d`), in the second a blank or an operator splits it (`<({ b ,c x; })` runs c), and in both a `$` at an item's
+    end joins what follows the list."""
+    lists, quoted, proc, inner = [], False, False, 0   # each open brace: is it a list's, its separators, holds it a quote, a blank
+    for m in UNIT_RE.finditer(typed):
+        unit, after = m[0], typed[m.end():m.end() + 1]
+        if inner or unit == "$(":   # it steps over an unquoted `$(…)`, as over a backtick pair
+            inner += (unit[-1] == "(") - (unit == ")")
+            continue
+        proc = proc or unit in ("<(", ">(")
+        quoted = quoted or (unit[0] == '"' and ("$(" in unit or "`" in unit))
+        if unit in ("{", "${"):
+            alone = after in tuple(" \t\n") and typed[max(m.start() - 1, 0)] in " \t\n"   # a group's, which is no list
+            lists.append([unit == "{" and not alone, "", bool(MIXED_RANGE_RE.match(typed, m.start())), after == "#"])
+        elif lists and unit == "}":
+            bare, marks, quote, blank = lists.pop()
+            if bare and ((quoted and quote and marks) or (proc and blank and "," in marks)):
+                return True
+            if lists:
+                lists[-1][2:] = lists[-1][2] or quote, lists[-1][3] or blank
+        elif lists and unit in (",", ".."):
+            lists[-1][1] += unit
+            lists[-1][3] = lists[-1][3] or after == "#"   # a comment in the copy that starts with it
+        elif lists and unit == "$":
+            lists[-1][2:] = True, True
+        elif lists and unit in tuple(" \t\n;&|"):
+            lists[-1][3] = True
+        elif lists and (unit[0] in "\"'" or unit == "\\'"):
+            lists[-1][2] = True
+    return False
+
+
 def set_tables(value):
     """Raises where text the shell may evaluate once more names a table of what names run, a plain read too (`${commands[git]}`),
     or `histchars` in pieces (`hist''chars=5`):
@@ -229,13 +283,19 @@ def hidden_program(typed):
     return "a program after a =" if bare[:1] in ("=", "$") and "=" in (typed[own.end():] if own else bare) else ""
 
 
-class Word:
-    """One word: where it stands in the text, and its value with the quotes taken off. A variable stays as typed;
-    `quoted` when any part of it was quoted, so that `\\if` is no keyword."""
-    __slots__ = ("start", "end", "value", "quoted")
+def lean(text):
+    """`text` with each substitution that was read as a bare `$()`: its commands are judged on their own."""
+    return READ_RE.sub("$()", text)
 
-    def __init__(self, start, end, value, quoted):
-        self.start, self.end, self.value, self.quoted = start, end, value, quoted
+
+class Word:
+    """One word: where it stands in the text, and its value with the quotes taken off. A variable stays as typed and a
+    substitution is `$()`; `subs` holds what each runs, in order, as something with `cmds` and the `text` they stand in.
+    `quoted` when any part of it was quoted, so that `\\if` is no keyword."""
+    __slots__ = ("start", "end", "value", "quoted", "subs")
+
+    def __init__(self, start, end, value, quoted, subs):
+        self.start, self.end, self.value, self.quoted, self.subs = start, end, value, quoted, subs
 
 
 class Cmd:
@@ -262,9 +322,11 @@ def timed(kw):
 
 
 class _List:
-    """The list of commands being read: the command under construction, its place in its pipe, the open groups."""
+    """The list of commands being read: the command under construction, its place in its pipe, the open groups. `cmds` holds
+    the commands and marks read, in the order they stand; `text`, once a substitution's list ends, the text they stand in."""
 
     def __init__(self, scan):
+        self.cmds, self.text = [], ""
         self.scan, self.cur, self.groups, self.under = scan, None, [], False   # under: inside a group that a `time` measures
         self.new_pipe()
 
@@ -281,6 +343,7 @@ class _List:
         cur, self.cur = self.cur, None
         if cur is not None and (cur.kw or cur.words or cur.assigns or cur.redirs):
             self.scan.add(cur)
+            self.cmds.append(cur)
 
     def end(self):
         """A `;`, `&`, `&&`, `||` or line end: the command ends, and its pipe with it."""
@@ -319,7 +382,7 @@ class _List:
         """Whether the `time` in `kw` is a program to bash 3.2: right after `if`, `elif`, `while`, `until` or `!`."""
         if "time" not in kw:
             return False
-        at, cmds = kw.index("time"), self.scan.cmds   # a group's start is a mark of its own, the last one kept
+        at, cmds = kw.index("time"), self.cmds   # a group's start is a mark of its own, the last one kept
         return kw[at - 1] in ("!", "elif") if at else bool(cmds) and cmds[-1].kw[-1:] in (["if"], ["while"], ["until"])
 
     def open_paren(self):
@@ -348,16 +411,21 @@ class _List:
 
 
 class Scan:
-    """One pass over shell text: `cmds` holds its commands and marks, in the order they stand."""
+    """One pass over shell text: `cmds` holds its commands and marks, in the order they stand, a substitution's on its Word.
+    In `text` a substitution that was read is blanked, at its own length, so that what judges a text again sees none of it.
+    `outer`: the Scan whose backtick pair holds this text, and `depth` how many substitutions and `${…}` are around it."""
 
-    def __init__(self, text):
+    def __init__(self, text, outer=None, depth=0):
         if len(text) > MAX_CHARS:
             raise Unmodelled("too long")
         if "\0" in text:
             raise Unmodelled("a NUL")   # bash drops it from a script it reads, so `z\0x` runs zx
         if HISTCHARS_RE.search(text):
             raise Unmodelled("a comment character of the text's own")
-        self.text, self.n, self.cmds, self.pipes, self.left = text, len(text), [], 0, MAX_CMDS
+        self.text, self.n, self.cmds, self.depth, self.subs = text, len(text), [], depth, []
+        self.pipes, self.left = (outer.pipes, outer.left) if outer else (0, MAX_CMDS)
+        self.braced = False   # inside a `${…}`, up to a `$(…)` in it
+        self.within = False   # inside a `$(…)` that a `${…}` holds: bash 3.2 ends the `${…}` at a bare `}` there, and drops the quotes of a `$'…'`
         self.kept = []   # where a quote keeps a `$` from the first reading
         self.ansis = []   # each `$'…'`: its start, its end and its value
         self.bare, self.out = -1, False   # where the word being read has its first `$x` with no braces, and whether one stands outside double quotes
@@ -370,15 +438,16 @@ class Scan:
         self.joined(i, j)
 
     def typed(self, i, j):
-        """The text from `i` to `j` as it stands and, where a `$'…'` stands in it, with the value of each in its place."""
+        """The text from `i` to `j` as it stands and, where a `$'…'` stands in it, with the value of each in its place. A substitution that was read is
+        an expansion like another (`$?`)."""
         at, end = bisect_left(self.ansis, (i,)), bisect_left(self.ansis, (j,))
         if at == end:
-            return [self.text[i:j]]
+            return [READ_RE.sub("$?", self.text[i:j])]
         out, k = [], i
         for start, stop, val in self.ansis[at:end]:
             out += self.text[k:start], val
             k = stop
-        return [self.text[i:j], "".join(out) + self.text[k:j]]
+        return [READ_RE.sub("$?", text) for text in (self.text[i:j], "".join(out) + self.text[k:j])]
 
     def joined(self, i, j):
         """Raises where a quote keeps a `$` for the second reading and a `{` with a blank, a `|` or a `(` stands behind it: bash 5.3
@@ -406,13 +475,14 @@ class Scan:
 
     def word(self, i):
         text, start, val, quoted, braces, stray = self.text, i, [], False, 0, False
-        self.bare, self.out = -1, False
+        self.bare, self.out, self.subs = -1, False, []
         while i < self.n and text[i] not in " \t\n;&|()":
             c = text[i]
             if c in "<>":
-                if text[i + 1:i + 2] == "(":
-                    raise Unmodelled("a substitution")
-                break
+                if text[i + 1:i + 2] != "(":
+                    break
+                i = self.sub(i, val, self.depth)
+                continue
             if c == "\\":
                 if i + 1 == self.n:
                     raise Unmodelled("a backslash ends the text")
@@ -420,6 +490,8 @@ class Scan:
                     if text[i + 2:i + 3] in ("", *" \t\n;&|)"):
                         break   # the word ends with its line
                     raise Unmodelled("a continued line inside a word")   # `2`, then `>f`; `x`, then `=1`
+                if self.depth and text[i + 1] in " \t" and text[i + 2:i + 3] == "#":
+                    raise Unmodelled("a # behind a blank in a substitution")   # a comment to bash 3.2 as it looks for the `)`
                 self.keep(i, i + 2)
                 val.append(text[i + 1])
                 i, quoted = i + 2, True
@@ -428,21 +500,26 @@ class Scan:
                 val.append(text[i + 1:j - 1])
                 i, quoted = j, True
             elif c == '"':
-                i, quoted = self.dquote(i + 1, val, 0), True
+                i, quoted = self.dquote(i + 1, val, self.depth), True
             elif c == "$":
                 quoted = quoted or text[i + 1:i + 2] in ("'", '"')
-                i = self.dollar(i, val, False, 0)
+                i = self.dollar(i, val, False, self.depth)
             elif c == "`":
-                raise Unmodelled("a substitution")
+                i = self.backtick(i, val, False, self.depth)
             else:
                 m = PLAIN_RE.match(text, i)
                 if MIXED_RANGE_RE.search(m[0]):
                     raise Unmodelled("a range that makes a quote")
+                if self.within and "}" in m[0]:
+                    raise Unmodelled("a } in a substitution in a ${")
                 for b in re.findall(r"[{}]", m[0]):
                     braces += 1 if b == "{" else -1
                     stray = stray or braces < 0
                 val.append(m[0])
                 i = m.end()
+        if self.subs and splits(text[start:i]):
+            raise Unmodelled("a brace list in a quoted substitution")
+        text = self.text   # what was read in it is blanked now
         takes = MODIFIED_RE.search(text, self.bare, i) if self.bare >= 0 else None
         if takes:
             tail = text[takes.end() - 1:i]
@@ -454,7 +531,50 @@ class Scan:
             raise Unmodelled("a } that opens nowhere")   # `{ x y} always { z; }`: zsh's group ends there
         if text.startswith("&>", i) and text[start:i].isdigit():
             raise Unmodelled("a digit before &>")   # a word to bash, the descriptor to zsh
-        return Word(start, i, "".join(val), quoted)
+        return Word(start, i, "".join(val), quoted, self.subs)
+
+    def spend(self, depth=0):
+        """Count one command, group or substitution against the caps."""
+        self.left -= 1
+        if self.left < 0:
+            raise Unmodelled("too many commands")
+        if depth > MAX_DEPTH:
+            raise Unmodelled("nested too deep")
+
+    def hold(self, sub, i, j, val):
+        """Keep `sub`, what the substitution from `i` to `j` runs, on the word being read, and blank its text."""
+        self.subs.append(sub)
+        val.append("$()")
+        self.text = self.text[:i] + "\0" + "\1" * (j - i - 1) + self.text[j:]
+        return j
+
+    def sub(self, i, val, depth):
+        """Past the `$(`, `<(` or `>(` at `i`: a list of commands in a shell of its own."""
+        self.spend(depth + 1)
+        around, kept, ansis = (self.bare, self.out, self.subs, self.depth, self.braced, self.within), len(self.kept), len(self.ansis)
+        self.depth, self.braced, self.within = depth + 1, False, self.within or self.braced
+        lst, j = self.commands(i + 2, True)
+        lst.text = self.text
+        self.bare, self.out, self.subs, self.depth, self.braced, self.within = around
+        del self.kept[kept:], self.ansis[ansis:]   # they are inside, and judged there
+        return self.hold(lst, i, j, val)
+
+    def backtick(self, i, val, dq, depth):
+        """Past the backtick pair at `i`, a text of its own once its backslashes are off: in double quotes that of a `\\"` too.
+        A line end goes with its backslash, before any comment is read."""
+        self.spend(depth + 1)
+        m = BACKTICK_RE.match(self.text, i)
+        if not m:
+            raise Unmodelled("a substitution never closes")
+        if self.braced and not re.fullmatch(r"(?:[^\\]|\\[\\`$\n])*", m[1]):   # bash 3.2 keeps or drops any other backslash, by the quotes around
+            raise Unmodelled("a backslash in a backtick pair in a ${")
+        if REJOINED_RE.search(m[1].replace("\\\n", "")):
+            raise Unmodelled("a backslash behind a redirect in a backtick pair")
+        if NAME_BEHIND_RE.search(m[1]) or NAME_BEHIND_RE.search(m[1].replace("\\\n", "")):
+            raise Unmodelled("backslashes behind a $( in a backtick pair")
+        inner = Scan(re.sub(r'\\([`\\$"\n])' if dq else r"\\([`\\$\n])", lambda e: e[1].strip("\n"), m[1]), self, depth + 1).parse()
+        self.pipes, self.left = inner.pipes, inner.left
+        return self.hold(inner, i, m.end(), val)
 
     def squote(self, i):
         """Past the single quote that opens at `i`."""
@@ -485,7 +605,7 @@ class Scan:
             elif c == "$":
                 i = self.dollar(i, val, True, depth)
             elif c == "`":
-                raise Unmodelled("a substitution")
+                i = self.backtick(i, val, True, depth)
             else:
                 m = DQ_PLAIN_RE.match(text, i)
                 val.append(m[0])
@@ -495,15 +615,24 @@ class Scan:
     def dollar(self, i, val, dq, depth):
         """Past the `$` at `i` and what it takes. `dq`: inside double quotes, where `$'` and `$"` are plain."""
         text, nxt = self.text, self.text[i + 1:i + 2]
+        if text.startswith("$((", i):
+            m = SUM_RE.match(text, i)
+            if not m:
+                raise Unmodelled("arithmetic")
+            self.spend()
+            set_tables("$" + m[1])   # `$((BASH_CMDS=5))`
+            return self.hold(_List(self), i, m.end(), val)
         if nxt == "(":
-            raise Unmodelled("a substitution")
+            return self.sub(i, val, depth)
         if nxt == "[":
             raise Unmodelled("arithmetic")
         if text.startswith("\\\n", i + 1):
             raise Unmodelled("a $ before a continued line")   # the shell joins the lines first: `$`, then `(x)`, runs x
         if nxt == "{":
+            held, self.braced = self.braced, True
             j = self.brace(i, dq, depth + 1)
-            val.append(text[i:j])
+            self.braced = held
+            val.append(lean(self.text[i:j]))
             return j
         m = BARE_INDEXED_RE.match(text, i)
         if m and not (DQ_INDEX_RE if dq else BARE_INDEX_RE).match(text, m.end()):
@@ -516,11 +645,15 @@ class Scan:
             raise Unmodelled("a flag with no name")
         if text.startswith("$${", i):
             raise Unmodelled("a $$ before a {")   # zsh reads `$${x # }` as one word
+        if self.depth and text.startswith(("$$(", "$$[") if dq else '$$"', i):   # outside a substitution they are read, as before one was
+            raise Unmodelled("a $$ in a substitution")   # bash 3.2 takes a `$(` there as it looks for the closing quote, and runs b for `$$"b"`
         if text.startswith("$$'", i) and not dq:
             raise Unmodelled("a $$ before a quote")   # zsh reads the `$'…'` there, where a `\\'` ends nothing
         if nxt in (",", "}") and not dq:
             raise Unmodelled("a $ at a brace list's edge")   # `{$,a}{x:…}` is a `${x:…}` to bash
         if nxt == "'" and not dq:
+            if self.within:
+                raise Unmodelled("a $'…' in a substitution in a ${")
             return self.ansi(i, val)
         if nxt == '"' and not dq:
             return i + 1   # `$"…"`: a plain double quote, read next
@@ -587,28 +720,46 @@ class Scan:
                 j = self.dquote(j + 1, [], depth)
             elif c == "$":
                 j = self.dollar(j, [], dq, depth)
-            elif c == "`" or (c in "<>" and text[j + 1:j + 2] == "("):   # `"${x#<(y)}"` runs y inside quotes too
+            elif c == "`":
+                j = self.backtick(j, [], dq, depth)
+            elif c in "<>" and text[j + 1:j + 2] == "(":   # `"${x#<(y)}"` runs y inside quotes too
                 raise Unmodelled("a substitution")
             elif c in "({" and not dq:
                 raise Unmodelled("a group in a ${")   # zsh runs y in `${x:-=(y)}`, and ends `${x:-{y}` one `}` later
             elif c in "<>({":
                 j += 1
             else:
-                j = BRACE_PLAIN_RE.match(text, j).end()
+                k = BRACE_PLAIN_RE.match(text, j).end()
+                if self.depth and not dq and (")" in text[j:k] or re.search(r"[ \t]#", text[j - 1:k])):
+                    raise Unmodelled("a ) or a # in a ${ in a substitution")   # bash 3.2 ends the `$(…)` at the one, and at the other reads a comment
+                j = k
         raise Unmodelled("a ${ never closes")
 
     # ---- commands ----------------------------------------------------------------------------------------------
     def parse(self):
-        i, lst = 0, _List(self)
+        self.cmds = self.commands(0, False)[0].cmds
+        return self
+
+    def commands(self, i, inside):
+        """The list of commands from `i` to the end of the text, or `inside` a substitution to its `)`, and where it ends."""
+        lst = _List(self)
         while True:
             i = self.blanks(i)
             if i >= self.n:
+                if inside:
+                    raise Unmodelled("a substitution never closes")
                 break
             c, two = self.text[i], self.text[i:i + 2]
-            redir = None if two in ("<(", ">(") else REDIR_RE.match(self.text, i)
+            if inside and c == ")" and not lst.groups:
+                i += 1
+                break
+            redir = None if PROCESS_RE.match(self.text, i) else REDIR_RE.match(self.text, i)
             if c == "#":
                 j = self.text.find("\n", i)
-                i = self.n if j < 0 else j
+                j = self.n if j < 0 else j
+                if inside and re.search(r"""['"()`}]|\\$""", self.text[i:j]):
+                    raise Unmodelled("a quote in a comment in a substitution")
+                i = j
             elif redir:
                 i = self.redirect(redir, lst.here())
             elif c in "\n;&|()":
@@ -618,7 +769,7 @@ class Scan:
         lst.end()
         if lst.groups:
             raise Unmodelled("a group never closes")
-        return self
+        return lst, i
 
     def operator(self, i, c, two, lst):
         if two in (";;", ";&"):
@@ -713,7 +864,7 @@ class Scan:
         if lead and not cmd.words and w.value[:1] == "-" and "time" in cmd.kw:
             raise Unmodelled("an option of the program time")   # bash 3.2 runs x in `if time -o f x`, zsh in `time time -o f x`, bash's posix mode and dash in any
         if lead and not named and not on:   # the program, behind a piped `time` too: zsh's keyword there
-            hidden = hidden_program(self.text[w.start:w.end])
+            hidden = hidden_program(lean(self.text[w.start:w.end]))
             if hidden:
                 raise Unmodelled(hidden)
             if ZSH_ASSIGN_RE.match(self.text, w.start, w.end):
@@ -768,7 +919,7 @@ class Scan:
             due = due and w.value == "!" and not w.quoted
 
     def add(self, cmd):
-        """Keep a command that is read whole; each counts against the cap, a keyword that stands alone too, a group's end
+        """Judge a command that is read whole; each counts against the cap, a keyword that stands alone too, a group's end
         with its start."""
         if cmd.kw[-1:] == ["for"]:
             head = cmd.words
@@ -784,10 +935,7 @@ class Scan:
                     self.again(w.start, w.end, listed)
             cmd.assigns, cmd.words = head, []
         if not (cmd.closed and cmd.kw[-1:] and cmd.kw[-1] in CLOSERS):
-            self.left -= 1
-            if self.left < 0:
-                raise Unmodelled("too many commands")
-        self.cmds.append(cmd)
+            self.spend()
 
 
 def scan(command):
@@ -813,7 +961,7 @@ WRAPPER_VALUES = {
     "ionice": {"-c", "-n", "-p", "-P", "-u", "--class", "--classdata", "--pid", "--pgid", "--uid"},
     "chrt": {"-T", "-P", "-D", "--sched-runtime", "--sched-period", "--sched-deadline"}}
 ENV_ASSIGN_RE = re.compile(r"[^=]+=", re.S)   # to env and sudo any word with a `=` past its start
-EXPANSIONS_RE = re.compile(r"\$(?:\w+|[@*#?$!-]|\{[^{}]*\})(?:\[[^][]*\])?")
+EXPANSIONS_RE = re.compile(r"\$(?:\w+|[@*#?$!-]|\{[^{}]*\}|\(\))(?:\[[^][]*\])?")
 
 # One command to judge. words: the program and its arguments, the quotes off; typed: the same as it stands in the text, to
 # its last word or redirect; here: the folder a literal `cd` left it in
@@ -860,17 +1008,30 @@ def program_at(words, typed):
 
 def offers(command, cwd):
     """The Offers of `command` as run in the folder `cwd`, a test and a `cd` left out. A wrapper's own name is never one. A `cd` to
-    a literal folder moves what follows, to the end of its `( … )`; any other leaves the folder, as the hook's own walk does."""
-    read, here, around, out = scan(command), cwd, [], []
+    a literal folder moves what follows, to the end of its `( … )` or its substitution; any other leaves the folder, as the
+    hook's own walk does. A substitution's commands come before the command that holds it, and start in its folder."""
+    out = []
+    _offered(scan(command), cwd, out)
+    return out
+
+
+def _offered(read, here, out):
+    """offers() of one list of commands, `read`, which starts in the folder `here`: each goes to `out`."""
+    around = []
     for cmd in read.cmds:
-        if cmd.kw[-1:] == ["("]:
+        mark, start = cmd.kw[-1:], here
+        if mark and (mark[0] == "(" or mark[0] in GROUPS):
             around.append(here)
-        elif cmd.kw[-1:] == [")"]:
-            here = around.pop()
+        elif mark and mark[0] in CLOSERS:
+            start = around.pop()   # where a redirect on the group runs its substitutions
+            here = start if mark[0] == ")" else here
+        for w in cmd.assigns + cmd.words + [w for _, _, w in cmd.redirs]:
+            for sub in w.subs:
+                _offered(sub, start, out)
         if not cmd.words or cmd.closed:
             continue
         words = [w.value for w in cmd.words]
-        i = program_at(words, [read.text[w.start:w.end] for w in cmd.words])
+        i = program_at(words, [lean(read.text[w.start:w.end]) for w in cmd.words])
         if i == len(words):
             continue
         if os.path.basename(words[i]) in ("cd", "pushd"):
@@ -879,8 +1040,7 @@ def offers(command, cwd):
                 here = os.path.normpath(os.path.join(here, os.path.expanduser(to)))
             continue
         end = max([cmd.words[-1].end] + [w.end for _, _, w in cmd.redirs])
-        out.append(Offer(words[i:], read.text[cmd.words[i].start:end], here))
-    return out
+        out.append(Offer(words[i:], lean(read.text[cmd.words[i].start:end]), here))
 
 
 # ---- the bound -----------------------------------------------------------------------------------------------------

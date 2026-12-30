@@ -226,6 +226,11 @@
 - `/finish` skips its review on a clean attended loop, this session's own included, as on a build's (attended-review-split S3);
   the finish line's kept `audit` answer is asked again once such a loop ends, and a skip's log line says whether it stood on one
   (`attended`).
+- The checkpoint hook's second reading takes in substitutions: each command inside a `$(…)`, a backtick pair, a `<(…)` or a `>(…)`, in
+  double quotes, a `${x:-…}`, a `[[ … ]]` or a redirect too, is judged as it would be alone, in the folder its holder stood in and by its
+  own `cd`, so an unattended ``echo `sudo reboot` `` is refused where a repo's live pattern names it. A program that is no plain reader
+  and names a live file there is refused with it (`diff <(sort F) y`). It only adds a refusal; a here-document or a `case` inside one leaves
+  the verdict as it was (hook-guard-gaps-redo S3; `tests/test_live_offers.py`).
 - The session start's Drive note names the confidential repos whose folders are not verified limited, a guard-listed one as
   a count (names-open S15; lighthouse's `drive-limits note` judges the names, `hooks/sync.py` prints it).
 - finish-evidence-redo S4 (2026-12-25): a tip `pr strays --accept-prepared` took on evidence another host's build left

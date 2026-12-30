@@ -1,5 +1,5 @@
 """shell_reader, the small reader of shell text the checkpoint hook asks beside its own reading, and the hook's bound
-(docs/hook-guard-gaps-redo-2026-12-24.md, S1 and S2).
+(docs/hook-guard-gaps-redo-2026-12-24.md, S1 to S3).
 
 Pure cases: a command in, the commands a shell would run out, or Unmodelled. Nothing is run, no disk, no network."""
 import sys
@@ -28,6 +28,11 @@ def why(command):
         return None
     except r.Unmodelled as e:
         return str(e)
+
+
+def runs(command):
+    """The commands offers() gives for `command`, each substitution's before the command that holds it."""
+    return [" ".join(o.words) for o in r.offers(command, "/s")]
 
 
 class Reader(unittest.TestCase):
@@ -73,24 +78,19 @@ class Reader(unittest.TestCase):
     def test_held_group_13_left_to_main(self):
         self.leaves([
             (f"cat <<EOF.x\nhi\nEOF.x\n{D}", "a here-document"),
-            ("x=${a:- $(sudo reboot)}", "a substitution"),
             (f"f() {{ echo '{D}'; }}; f | bash", "an array, a function or a glob group"),
             ("x=($(sudo reboot))", "an array, a function or a glob group"),
             (f'cmd=({D}); "${{cmd[@]}}"', "an array, a function or a glob group"),
             ("local cmd=(sudo apt)", "an array, a function or a glob group"),
             ("case $x in\n  reboot) sudo reboot ;;\nesac", "case"),
             ("cat scripts/deploy.py; case $x in a) ls;; esac | bash", "case"),
-            ("ssh host \"$(cat <<'EOF'\nls\nreboot\nEOF\n)\"", "a substitution"),
-            ("make x > >(tee log)", "a substitution"),
-            ("cat scripts/deploy.py 2> >(grep -v x >&2)", "a substitution")])
+            ("ssh host \"$(cat <<'EOF'\nls\nreboot\nEOF\n)\"", "a here-document")])
 
     def test_every_other_reason(self):
         self.leaves([
-            ("echo `ls`", "a substitution"), ('echo "`ls`"', "a substitution"), ("${x:-`ls`}", "a substitution"),
-            ('echo "$(ls)"', "a substitution"), ("diff <(ls) y", "a substitution"), ("echo a>(ls)", "a substitution"),
-            ("[[ -e <(sudo reboot) ]]", "a substitution"), ("[[ $(ls) ]]", "a substitution"), ("echo ${ ls; }", "a substitution"), ("echo ${|ls; }", "a substitution"),
+            ("echo ${ ls; }", "a substitution"), ("echo ${|ls; }", "a substitution"),
             ("cat ${(e):-'$(ls)'}", "a substitution"),
-            ("${x:-<(ls)}", "a substitution"), ('echo "${x#<(sudo reboot)}"', "a substitution"), ('echo "${x/b/>(ls)}"', "a substitution"), ("echo $((1+2))", "a substitution"), ("echo $[1+2]", "arithmetic"),
+            ("${x:-<(ls)}", "a substitution"), ('echo "${x#<(sudo reboot)}"', "a substitution"), ('echo "${x/b/>(ls)}"', "a substitution"), ("echo $[1+2]", "arithmetic"),
             ("((x++))", "arithmetic"), ("for ((;;)); do ls; done", "arithmetic"), ("cat <<-E\nx\nE", "a here-document"),
             ("ls ;; ls", "case"), ("esac", "esac"), ("function f { ls; }", "function"), ("select x in a; do ls; done", "select"),
             ("coproc ls", "coproc"), ("for x\nin a; do ls; done", "in"), ("ls @(a|b)", "an array, a function or a glob group"),
@@ -106,6 +106,76 @@ class Reader(unittest.TestCase):
             ("nice -n 10>f sudo x", "a descriptor of two digits"),
             ("for x do ls; done", "a for header"), ("for $x in a; do ls; done", "a for header"),
             ('echo "${x%\'}\'}"', "a single quote in a quoted ${"), ("echo $\\\n(ls)", "a $ before a continued line")])
+
+    def test_a_substitution(self):
+        self.reads([
+            ('a "$(x)" b$(y)c `z` ""', [["a", "$()", "b$()c", "$()", ""]]), ("a <(x) b>(y) 2>(z)", [["a", "$()", "b$()", "2$()"]]),
+            ("$(x) a", [["$()", "a"]]), ('a "${u:-$(x "}")}" ${u:-`x`}', [["a", "${u:-$()}", "${u:-$()}"]]), ("a $() $(<f) $( # c\n)", [["a", "$()", "$()", "$()"]]),
+            ("[[ -n $(x) && -e <(y) || $z == \"`w`\" ]] && b", [["[[", "-n", "$()", "-e", "$()", "$z", "==", "$()", "]]"], ["b"]]),
+            ("RANDOM=$(x) a >& \"$(y)\"", [["a"]]), ("for f in $(x); do a; done", [["a"]])])
+        for command, want in (
+                ("x=$(a; b | c) d", ["a", "b", "c", "d"]), ('a "$(b "$(c ")")")" e', ["c )", "b $()", "a $() e"]), ("a `b \\`c \\\\\\`d\\\\\\`\\``", ["d", "c $()", "b $()", "a $()"]),
+                ("a > >(b) 2> \"$(c)\"", ["b", "c", "a"]), ("{ a; } > >(b)", ["a", "b"]), ("[[ $(a) =~ (x|y) ]] && b", ["a", "b"]),
+                ("a $( (b) ) $( { c; } ) $(if d; then e; fi)", ["b", "c", "d", "e", "a $() $() $()"]), ("for x in $(a); do b; done", ["a", "b"]),
+                ("m=${u:-$(sudo a)} b", ["a", "b"]), ("a '$(b)' \\$(c", None), ("a '$(b)' '`c`' \"\\$(d)\" \"\\`e\\`\"", ["a $(b) `c` $(d) `e`"]),
+                ('x="`grep -c \\"a|reboot\\" f`"', ["grep -c a|reboot f"]), ('a `b \\"c d\\"`', ['b "c d"', "a $()"]), ("a $(b\\\n c)", ["b c", "a $()"]),
+                ("a $(b)$(c) && d", ["b", "c", "a $()$()", "d"]), ("a $(time b) $(! c)", ["b", "c", "a $() $()"])):
+            with self.subTest(command):
+                self.assertEqual(None if why(command) else runs(command), want)
+
+    def test_a_substitution_left_to_main(self):
+        self.leaves([
+            ("a $(b", "a substitution never closes"), ("a $(b # )", "a quote in a comment in a substitution"), ("a `b", "a substitution never closes"), ("a <(b; (c)", "a substitution never closes"),
+            ("a $(b # it's\n)", "a quote in a comment in a substitution"), ('a "$(b # \\\n)\nc)"', "a quote in a comment in a substitution"),
+            ("a <(b # x\\\\\n)\nc)", "a quote in a comment in a substitution"),   # bash 3.2 runs c, here and in the next five
+            *((x % r'`b \"d;c;\"`', "a backslash in a backtick pair in a ${") for x in (
+                'a "${x:-%s}"', 'a "${x%%%s}"', 'a "${x:-"%s"}"', 'a "${x:-${y:-%s}}"', 'a ${x:0:"%s"}')), ("a $(b))", "a stray )"), ("a $( { b )", "a stray )"), ("a $(b; (c)", "a substitution never closes"),
+            ("a $(case $x in b) c;; esac)", "case"), ("a `f() { b; }`", "an array, a function or a glob group"), ("a &>(b)", "a redirect with no target"), ("a >>(b)", "a redirect with no target"),
+            *((f'a "${{x:-"`{x}`"}}"', "a backslash in a backtick pair in a ${") for x in (r"b \;c;", r"b \|c", r"b \&c", r"b \'x';c;'y\'", r"x=1\ c", "x=1\\\tc", r"b;\(c\)", r"\! c", r"b 'a\.c'", r"b \\\;c")),   # and here
+            ("$(a)=x b", "a program after a ="), ("$(a)$'\\x41'", "an escape in $'…'"), ("m[$(a)]=1 b", "a subscript"), ("a $m[$(b)]", "a subscript"), ("a >& '$(b)'$(c)", "a quoted substitution the shell may run"),
+            ("[[ '$'$(a)'(b)' -eq 1 ]]", "a quoted substitution the shell may run"), ("[[ func$(a)tions[ls]=5 -eq 5 ]]", "a table of what names run")])
+        for command, want in ((r'a "${x:-$(e "`b \"d;c;\"`")}"', ["b d;c;", "e $()", "a ${x:-$()}"]), ("a $(b # \\x\n)", ["b", "a $()"]),   # the shells agree
+                              ("a `b # x\\\n'\nc #'`", ["b", "c", "a $()"]), ('a "`b # x\\\n\'\nc #\'`"', ["b", "c", "a $()"]), ("a `b # x\\\nc`", ["b", "a $()"]),
+                              ("a `'b\\\n' x`", ["b x", "a $()"]), ("a `b # x\\\\\nc`", ["b", "c", "a $()"]), ('a "${x:-"`b \\`c\\` \\$y \\\\\\\\\\\nd`"}"', ["c", "b $() $y \\d", 'a ${x:-"$()"}']),
+                              (r'a "${x:-`b`}`b \"d;c;\"`"', ["b", "b d;c;", "a ${x:-$()}$()"])):
+            self.assertEqual(runs(command), want, command)
+        self.assertEqual(runs("${u:-$(a '$(' \"it's\" '{ x; }')} b '$' >& ${v:-$(c 'functions[ls]')}"),   # what a substitution holds is no text of its holder
+                         ["a $( it's { x; }", "c functions[ls]", "${u:-$()} b $"])
+
+    def test_a_substitution_the_shells_read_apart(self):
+        """Where bash 3.2 or zsh runs a c, or gives b another argument, and a plain reading has neither."""
+        self.leaves([
+            *((c, "a $'…' in a substitution in a ${") for c in (
+                """a "${u:-$(b $'x;c;')}\"""", """v="${u:=$(b $'x\\nc')}\"""", """a "${u:-$(b; $(d $'x;c'))}\"""", """a "${u:-$(b <(d $'x;c'))}\"""")),
+            *((c, "a } in a substitution in a ${") for c in (
+                """a "${u:-$(b {} '"|c "')}\"""", """a "${u:-$({ b; } ; d '"|c "')}\"""", """a "${u:-$(b $(d {x,y}) '"|c "')}\"""")),
+            *((c, "a quote in a comment in a substitution") for c in ("a ${u:-$(b # } | c\n)}", "v=${u:-$(b # {w} & c\n)}")),
+            *((c, "a brace list in a quoted substitution") for c in (
+                """a "$(b "{x'"',";c;"}"\\')\"""", """a "$("{b" "x,"c d"}")\"""", """a "$("{b"; "x,"c d"}")\"""", """a "`b "{x'"',"\nc\n"}' `\"""", """a > "$("{b" "{x},"c d"}")\"""",
+                """a "$(b "{$,x}(c)")\"""", """a "$(b "{x,$}(c)")\"""", """a "`b "x{$,y}(c) z"`\"""", """a "$("{b`e # }`" "x,"c d"}")\"""",
+                """a "$("{b" "x,"c d"$(e {)}")\"""", """a "$(b "{a..Z}c #"'"`"'\\' )\"""", """a "$(b {'"{x\\',y'; c 'z\\'})\"""", "a <(b {#,x}'\nc\n')", "a <(b {x,#}'\nc\n')",
+                "a <({ e a,c x; })", "a >({ b ,c x; })", 'a "$(d <({ e a,c x; }))"', "a <({ b\n,c x; })")),
+            *((c, "backslashes behind a $( in a backtick pair") for c in (r"a `b $(\\\\c x)`", r'a "`b $(\\\\c x)`"', r"a `b $(d $(\\\\c x))`",
+                "a `b $(\\\n\\\\\\\\c x)`", "a `b $\\\n(\\\\\\\\c x)`")),
+            *((c, "a # behind a blank in a substitution") for c in ("a \"$(b \\ #'\n) $(c)')\"",)),
+            *((c, "a ) or a # in a ${ in a substitution") for c in ("""a "$(b ${z%)} '$(c)')\"""", "a \"$(b ${z% #} '\n) $(c)')\"", "a \"$(b ${z%\\ #} '\n) $(c)')\"")),
+            *((c, "a $$ in a substitution") for c in ("""a `b "$$[']" ']"; c #'`""", 'a $($$"c" x)', 'a <($$"c" x)', """a `b "$$(')" ')"; c #'`""", """a $(b "$$(')" ')"; c #')""")),
+            *((c, "a backslash behind a redirect in a backtick pair") for c in (
+                r"a `v=1>\\c`", r'a "`v=1>\\c y`"', r"a `b x<\\y`", r"a `b x>\$c d`", r"a `b x>\`c\` d`", r'a "`v=1>\"c\" y`"', r"a `v=1<1\\c y`", r"a `2&\\c`", "a `v=1>\\\n\\\\c`"))])
+        self.assertEqual([runs(c) for c in (
+            'a "${u:-$(b +%s)}"', """IFS=$'\\n' a $(b $'\\t') {}""", """a "$(b '{"x": "y", "z": 1}' "{\\"x\\": 1, \\"y\\": 2}" "{x,y}")\"""", 'a "${u:-$(b ${w:-x} "}")}"', r"a `b '\\$' >c 2>&1`")],
+            [["b +%s", "a ${u:-$()}"], ["b \t", "a $() {}"], ['b {"x": "y", "z": 1} {"x": 1, "y": 2} {x,y}', "a $()"], ["b ${w:-x} }", "a ${u:-$()}"], [r"b \$", "a $()"]])
+        for command, want in (("a <(b '{x, y}' f) <(c \"{print $1, $2}\" g) <(d {x,y})", ["b {x, y} f", "c {print $1, $2} g", "d {x,y}", "a $() $() $()"]),
+                              ('a "$$(b)" $$"c"', ["a $$(b) $$c"]), ("a <({ b ../x; c; }) <( { d x,y; e; } )", ["b ../x", "c", "d x,y", "e", "a $() $()"]),
+                              ('a <(b {"x","y"}; c)', ['b {x,y}', "c", "a $()"]), ("a <(b $(d {x,y} e; { f 1,2; }))", ["d {x,y} e", "f 1,2", "b $()", "a $()"]),
+                              (r'a "$(b "${f%)}" ${f%\)} \  # c' "\n)\"", [r"b ${f%)} ${f%\)}  ", "a $()"]), ('a $(b "$$ (c)")', ["b $$ (c)", "a $()"]), (r"a `b $(\\c)`", ["c", "b $()", "a $()"])):
+            self.assertEqual(runs(command), want, command)
+
+    def test_a_sum(self):
+        self.reads([("a $((1+2)) x$(( (n + ${m}) * 3 << 2 ))y \"$((16#ff & $#))\" $((n>1?2:3))", [["a", "$()", "x$()y", "$()", "$()"]]),
+                    ("i=$((i+1)); [[ $((i % 2)) -eq 0 ]] && b", [["[[", "$()", "-eq", "0", "]]"], ["b"]])])
+        self.leaves([(c, "arithmetic") for c in ("a $((b) | (c))", "a $((1 + $(b)))", "a $((`b`))", "a $((m['$(b)']))", "a $((1", "a $(((((1)))))", "a $((1\n+2))", "a $((1 <(b)))")])
+        self.leaves([("a $((BASH_CMDS=5)); 0", "a table of what names run")])
 
     def test_a_quoted_substitution_the_shell_runs(self):
         self.leaves([(c, "a quoted substitution the shell may run") for c in (
@@ -560,7 +630,13 @@ class Reader(unittest.TestCase):
             with self.subTest(opened):
                 self.assertIsNone(why(opened * n + "a" + closed * n))
                 self.assertEqual(why(opened * (n + 1) + "a" + closed * (n + 1)), "nested too deep")
-        for one, count in (("a; ", 1), ("(a); ", 2), ("{ a; }; ", 2)):   # a group counts beside the command it holds
+        for one, close in (("$(", ")"), ("<(", ")"), ('"$(', ')"'), ("${x:-$(", ")}")):   # with the `${…}` around them
+            deep = n // (2 if "{" in one else 1)
+            with self.subTest(one):
+                self.assertIsNone(why("a " + f"{one}a " * deep + close * deep))
+                self.assertEqual(why("a " + f"{one}a " * (deep + 1) + close * (deep + 1)), "nested too deep")
+        self.assertIsNone(why("a $( " + "( " * n + "a" + " )" * n + ")"))   # each list has its own groups
+        for one, count in (("a; ", 1), ("(a); ", 2), ("{ a; }; ", 2), ("$(a); ", 3), ("a `a`; ", 3), ("a $((1)); ", 2)):   # a group counts beside the command it holds
             with self.subTest(one):
                 self.assertIsNone(why(one * (k // count)))
                 self.assertEqual(why(one * (k // count + 1)), "too many commands")
@@ -592,6 +668,8 @@ AT_THE_CAPS = ["{" * 99000, "echo ${x" + "'a'$y" * 19900 + "}", "echo ${m[" + "$
                "\u00e9" * 97000 + "[1", 'a "$x' + "\u00e9" * 97000 + '\\\n"', "a ${" + "functions[" * 9900 + "}", "$u" + "$=x" * 32000, "a $" + "~" * 98000 + "x", "a $" + "#" * 98000 + "$", "a ${" + '"$' * 49000,
                "a >& '$" + "{" * 99000 + "'", "OPTIND=" + "\\$" * 49000, "for OPTIND in " + "'$' " * 24000 + "; do a; done", "[[ '$functions[" + "[a]" * 30000 + "' ]]",
                "[[ " + "a=$u " * 19000 + "]]", "a " + "${x:-" * 6 + "$'a'" * 24000 + "=[" + "}" * 6, "OPTIND=$u=[" + "'f'u'n'c't'" * 9000,
+               "a " + "$(b) " * 130 + "x" * 98000, "a " + "`b` " * 130 + "`" + "x" * 98000, "a $((" + "1" * 98000, "a $((" + "(1" * 49000, "a $((" + "(1)" * 32000, "a $((" + "$a" * 49000 + "))",
+               "a " + "${x:-$(b " * 3 + "'$'{" * 24000 + ")}" * 3, "a $(b #" + "x" * 98000, "a " + "<(" * 49000, "a $(" + "a<" * 49000,
                "OPTIND=$u=[" + "options" + "'" * 90000, "a " + "${x:-" * 6 + "$'a'" * 24000 + "snoitcnuf[" + "}" * 6, "a " + "${x:-" * 6 + ":g" * 45000 + "$snoitcnp[1]" + "}" * 6]
 
 
@@ -629,6 +707,20 @@ class Offers(unittest.TestCase):
                                        "$u =x y", "sudo ${u:-$v} =x y", '"$@" {x,y}', "timeout {5,x} y")])
         self.offers([("$TOP/x {a,b}", ["$TOP/x {a,b}"]), ("$u x", ["$u x"]), ("sudo $u=x y", ["y"]), ("env J='{\"a\":1,\"b\":2}' x", ["x"]),
                      ("a | time -p {y,b}", ["a"])])
+
+    def test_a_substitution_starts_in_its_holders_folder_and_keeps_its_own_cd(self):
+        for command, want in (
+                ("cd a; x $(cd /b; y; (cd c; z)) $(w) <(cd d; v); u", [("y", "/b"), ("z", "/b/c"), ("w", "/s/a"), ("v", "/s/a/d"), ("x $() $() $()", "/s/a"), ("u", "/s/a")]),
+                ("cd $(x); y", [("x", "/s"), ("y", "/s")]), ("cd a; { cd b; } > >(x); (cd c) > >(y); z", [("x", "/s/a"), ("y", "/s/a/b"), ("z", "/s/a/b")]),
+                ("a `cd b; x \\`cd c; y\\``", [("y", "/s/b/c"), ("x $()", "/s/b"), ("a $()", "/s")]),
+                ("for q in $(cd a; x); do cd b; y; done; z", [("x", "/s/a"), ("y", "/s/b"), ("z", "/s/b")])):
+            with self.subTest(command):
+                self.assertEqual([(" ".join(o.words), o.here) for o in r.offers(command, "/s")], want)
+        self.assertEqual([o.typed for o in r.offers("nice x \"$(sudo y 'b c' >f)\" >\"`z  1`\" 'd'", "/s")], ["y 'b c' >f", "z  1", "x \"$()\" >\"$()\" 'd'"])
+
+    def test_a_program_a_substitution_may_leave_out(self):
+        self.offers([("$(a) x", ["a", "$() x"]), ("$(a) {x,} y", ["a"]), ("$(a)/b x", ["a", "$()/b x"]), ("$(awk '{print $1, $2}' f)/x y", ["awk {print $1, $2} f", "$()/x y"]),
+                     ("sudo -u $(a) x", ["a", "x"])])
 
     def test_the_folder_a_cd_leaves_and_the_text_as_typed(self):
         for command, want in (
