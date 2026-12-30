@@ -5585,6 +5585,8 @@ class Loose(Case):
         for good in ("agy-build.x1y2z3a4", "codex-run-0123456789ab-x1y2z3a4", "merge-run.Ab12Cd", "vendor-turn.x1y2z3a4",
                      "remedy-judge.x1y2z3a4", "builder-chrome.x1y2z3a4", "node-test.Ab12Cd"):
             self.assertTrue(m.OURS.fullmatch(good) or m.AGENTS.fullmatch(good), good)
+        # a step's saved brief may hold any repository's text, so its folder is a tool's (fenced), not a suite's
+        self.assertTrue(m.AGENTS.fullmatch("pending-step.Ab12Cd") and not m.OURS.fullmatch("pending-step.Ab12Cd"))
         for agent_own in ("review-shop", "verify-round-2", "reviewer-x"):
             self.assertFalse(m.OURS.fullmatch(agent_own) or m.AGENTS.fullmatch(agent_own), agent_own)
 
@@ -5597,7 +5599,7 @@ class Loose(Case):
             "my-review-x", "systemd-private-1", "testXvendor.Ab12Cd", "tmpab12cd", "node.config", "node.socket", "node.modules",
             # plain words after a listed prefix are a person's or an agent's, never a random end
             "check-ci-patience", "held-park-unread", "keel-render-output", "crew-report-public", "run-vendor.config",
-            "landing-replay-review", "landing-replay-Review", "run-vendor.README", "pr-fix-review.md", "check-main-ab12cd34")]
+            "landing-replay-review", "landing-replay-Notice", "run-vendor.README", "pr-fix-review.md", "check-main-ab12cd34")]
         other = self.tmp / ("claude-%d" % UID) / "bundled-skills"
         other.mkdir()
         # unlisted entries are counted by lstat alone and never opened

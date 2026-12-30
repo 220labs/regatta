@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- scratch-tidy (2026-12-29): the loose-names case no longer makes two folders whose names differ by one capital letter, which
+  a Mac's disk takes for one, and a case holds `pending-step.` to the fenced list.
 - early-redesign S24 (2026-12-29): the third blind reader reads a replacement too. `build-review third-reader <copy> --as
   <worktree>` starts it beside the review `rebuild --finish` asks for, whose `next` gives the line, whatever round that review
   answers, since the whole diff is new code. All else is asked of the build: its session, its repo's scope, its own readers (a
