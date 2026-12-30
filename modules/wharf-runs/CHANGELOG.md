@@ -124,6 +124,9 @@
   `no-home`. A word is kept on its host before the push and sent first by the next call, so a host whose push fails reads
   `unsent`. `build-review round` sends the word once the round is recorded; one that fails is said on stderr and holds
   nothing. No reader starts on it yet: S3 does that (`tests/test_queue_trial.py`, `tests/test_build_review.sh`).
+- vendor-fetch-retry (2026-12-29): `run-vendor` asks origin again, up to three times in 8 s, when its fetch of main meets another
+  fetch of the same clone (`cannot lock ref`). Every worktree on a host shares that ref, and the lost race held a finished
+  build as a merge that did not go in, waiting for a Claude run while no login had room (`tests/test_vendor.py`).
 - node-scratch-tidy-redo S4 (2026-12-27, logbook #5934 [scratch-deep-worktree], #6233 [scratch-link-tmp-claude], #6234
   [scratch-link-tmp-git]): `scratch-tidy --apply` removes what the dry run says would go, for an attended caller alone and
   one run at a time a login. Before each folder it reads the held work, the folder itself, the processes and the session records again; it

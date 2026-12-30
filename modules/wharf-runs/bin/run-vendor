@@ -3401,11 +3401,31 @@ def _remedy_preflight(wt: Path) -> None:
         raise ex
 
 
+# git's words for a ref another fetch moved or holds: 2.51 to 2.53 name the cause alone (moved, then held)
+REF_RACE = ("cannot lock ref", "incorrect old value provided", "reference already exists")
+
+
+def fetch_main(wt: Path, main: str, delays: "tuple[float, ...]" = (0.5, 2, 5)) -> None:
+    """Origin's MAIN into its tracking ref, asked again when another fetch of this clone holds or moves that ref. Every
+    worktree on a host shares the ref, and git fails the slower of two fetches (`cannot lock ref ...: is at A but expected
+    B`): no fault of the branch's, yet it held a finished build as a merge that needs a Claude run (imessage-rig S4,
+    2026-12-29). Any other failure is raised at once. Quiet: v.git keeps the end of git's words, where a list of new tags
+    would push the race's out."""
+    for wait in (*delays, None):
+        try:
+            v.git(wt, "fetch", "-q", "origin", "+refs/heads/%s:refs/remotes/origin/%s" % (main, main))
+            return
+        except v.Refused as ex:
+            if wait is None or not any(words in str(ex) for words in REF_RACE):
+                raise
+        time.sleep(wait)
+
+
 def _remedy_fetch(wt: Path, branch: str, main: str) -> None:
     """Origin's MAIN, a blip of which refuses for now (it spends no remedy), and BRANCH's round ref for the end's PR
     comment: here, never at the end, where nothing slow may stand before the save."""
     try:
-        v.git(wt, "fetch", "origin", "+refs/heads/%s:refs/remotes/origin/%s" % (main, main))
+        fetch_main(wt, main)
     except v.Refused as ex:
         if str(ex).startswith("launcher stopped by signal"):
             raise
@@ -5845,7 +5865,7 @@ def run(a):
             keel's own rule (planmerge, plan-header-merge); any other goes to one merge run (merge_run, merge-hold-heal),
             which settles it or raises MergeHeld with its reason; then keel recounts the merged plan headers. The tree
             is never left mid-merge."""
-            v.git(wt, "fetch", "origin", "+refs/heads/%s:refs/remotes/origin/%s" % (main, main))
+            fetch_main(wt, main)
             before_merge = v.git(wt, "rev-parse", "HEAD")
             merging = v.git(wt, "rev-parse", "origin/" + main)   # the sha merged, read once: a fetch may move the name
             left = merge_left(wt)

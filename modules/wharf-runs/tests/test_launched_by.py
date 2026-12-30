@@ -1404,7 +1404,7 @@ class LaunchTests(unittest.TestCase):
                     state=state, state_lock=threading.Lock(), env={}, save_state=Mock(), turn_began=Mock(),
                     merge_owner=owner, first_ask=lambda: True, wt=root, gd=root / "git", branch="branch", main="main", record=root / "record",
                     dispatch_mode="default", remaining=lambda: 1000, merge_mode=lambda *a: "default",
-                    merge_left=lambda *a: None, git_id=Mock(side_effect=RuntimeError("conflict")),
+                    merge_left=lambda *a: None, fetch_main=lambda *a: None, git_id=Mock(side_effect=RuntimeError("conflict")),
                     unmerged=lambda *a: ["f"], planmerge=SimpleNamespace(settle=lambda *a: False),
                     MergeHeld=RuntimeError, MERGE_MODES=("default",), MERGE_FLOOR=0, MERGE_TIMEOUT=1000,
                     MERGE_MODEL="test", MERGE_EFFORT="high",

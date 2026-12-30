@@ -14221,6 +14221,44 @@ sys.exit(m.main())
         # park-prevention S2: the wrap's code is `merge`, never read from words a branch's topic may hold
         self.assertEqual(s.get("hold_code"), "merge", s["end_reason"])
 
+    def test_a_fetch_beside_another_fetch_is_asked_again(self):
+        # imessage-rig S4, 2026-12-29: another worktree's fetch moved origin/main under prepare's, git refused the ref
+        # (`cannot lock ref`), and a finished build was held as a merge for a Claude run no login had room for
+        launcher = v.common.load_source("vendor_fixture_fetch_beside", B / "run-vendor")
+        v.git(self.repo, "commit", "-q", "--allow-empty", "-m", "main moved")
+        v.git(self.repo, "push", "-q", "origin", "HEAD:main")
+        moved = v.git(self.repo, "rev-parse", "HEAD")
+        v.git(self.wt, "update-ref", "refs/remotes/origin/main", moved + "~1")
+        common = Path(v.git(self.wt, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+        lock = common / "refs/remotes/origin/main.lock"
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.touch()
+        waits = []
+        with patch.object(launcher.time, "sleep", lambda s: (waits.append(s), lock.unlink())):
+            launcher.fetch_main(self.wt, "main")
+        self.assertEqual(len(waits), 1)
+        self.assertEqual(v.git(self.wt, "rev-parse", "origin/main"), moved)
+        v.git(self.wt, "update-ref", "refs/remotes/origin/main", moved + "~1")
+        lock.touch()   # one that never clears is raised after the last wait
+        waits = []
+        with patch.object(launcher.time, "sleep", waits.append), \
+                self.assertRaisesRegex(v.Refused, "|".join(launcher.REF_RACE)):
+            launcher.fetch_main(self.wt, "main")
+        self.assertEqual(len(waits), 3)
+        lock.unlink()
+        # git 2.51 to 2.53 word the two shapes without `cannot lock ref`, whatever git this host has
+        for said in ("incorrect old value provided", "reference already exists"):
+            waits, answers = [], [v.Refused("git fetch failed: error: fetching ref refs/remotes/origin/main failed: " + said), ""]
+            with patch.object(launcher.time, "sleep", waits.append), patch.object(launcher.v, "git", side_effect=answers):
+                launcher.fetch_main(self.wt, "main")
+            self.assertEqual(waits, [0.5], said)
+        # any other failure is no race: raised at once
+        v.git(self.wt, "remote", "set-url", "origin", str(self.root / "gone.git"))
+        waits = []
+        with patch.object(launcher.time, "sleep", waits.append), self.assertRaises(v.Refused):
+            launcher.fetch_main(self.wt, "main")
+        self.assertEqual(waits, [])
+
     def test_header_only_start_merge_does_not_hold_without_driver(self, attrs=False):
         plan = """# Plan
 Status: answered — 0 of 0 decisions answered · action plan: 0 of 2 steps done
