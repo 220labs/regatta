@@ -5,10 +5,6 @@
 - `jev`: read the local non-Drive key copy (`regatta/jev.env`) ahead of a Drive-backed `regatta/.env` outside `claude-host`, keep `.env` first wherever it reads without Drive so rotated keys take effect, keep trying a Drive-backed `.env` while `jev.env` is absent, refuse symlinked or non-regular `jev.env`, and name `jev.env` on a 401/403 from the copy (jev-gates-split S8).
 - Worktree owner writes share a stable lock with checkpoint claims and interrupted merge cleanup.
 
-- A scope's pass has one road (evolve-any-node S3): the registry's `pass_road: queue` takes it off the yard rule, and only a
-  start with a claim on the week's entry runs it. `common.pass_road` reads the line, `weekly_host(…, claimed=True)` answers
-  for a claimed start, and `regatta check` gives each such scope a row: a word that is no road, a missing or unread
-  `aurora/pass-slot`, or a name the cycle store takes no job for is a fault. With no line nothing changes.
 - `common.AGENT_MARKS` and `agent_mark()` (2026-12-29): what an agent's shell carries, whichever agent, in one list; it was
   helm's `idea_capture.py`'s, and plumb's readers of a confidential scope now refuse on it too.
 - `run_context`: a record holds `remote_only`, which a sandboxed vendor turn's launcher stamps and no later stamp takes
@@ -622,6 +618,10 @@
   authentication, preserving F7's closed research door until withdrawal. The monthly turn checks public web
   access afterward. Vendor closures now cover every directory in the shared probe's `VAR_DB_PROBED`.
 
+- A scope's pass has one road (evolve-any-node S3): the registry's `pass_road: queue` takes it off the yard rule, and only a
+  start with a claim on the week's entry runs it. `common.pass_road` reads the line, `weekly_host(…, claimed=True)` answers
+  for a claimed start, and `regatta check` gives each such scope a row: a word that is no road, a missing or unread
+  `aurora/pass-slot`, or a name the cycle store takes no job for is a fault. With no line nothing changes.
 - one-sandbox S6: the vendor box composes a Codex arm's vendor wall from the builders' rows and the start probe's
   closures, pins approval policy never, and probes through `codex sandbox` as the arm user. Both walls keep the
   proxy and login withdrawal; a failed vendor or upstream-door probe can fall back to a freshly probed seatbelt.

@@ -3,9 +3,6 @@
 ## Unreleased
 
 
-- `clock` identifies a dispatch pass by its declared pass job name, preserving ordinary confidential builds and
-  their account checks even on the queue road. Branch topics containing `evolve` are ordinary arguments. Shell
-  comments do not become pass commands; quoted, escaped and word-internal `#` characters remain literal.
 - Running Antigravity builds pass their login's 5-hour soft bar and pace on later turns, reviews and merge runs.
   The login's own reading still enforces hard and weekly ceilings, locks, cooldowns and person holds. An owner's
   soft refusal yields only under the 5-hour hard ceiling the owner judges by, which now goes out with every login's bars;
@@ -106,9 +103,6 @@
 - agy-mac-user-site (2026-12-28): when a login moves HOME, the agy adapter pins the user base reported by PATH's
   `python3` under the original HOME, preserving macOS user packages and caller-supplied `PYTHONUSERBASE` values
   (`tests/test_agy.sh`).
-- `clock check` and `clock schedule` fail any job, Orca's or launchd's, that starts a pass of a scope on the queue road
-  (evolve-any-node S3): the week's entry is its clock. The `--account` rule of a confidential pass holds on the yard road
-  alone, and such a scope with no scheduled pass is no gap.
 - early-redesign S26 review fix (2026-12-28): eligibility reads every branch copy's Cap park answer before reserving
   the judge. A newer owner stop on origin overrides a stale local fix answer; conflicting or unreadable copies refuse
   too. The read takes no answer and grants no review (`tests/approach_cases.py`).
@@ -639,6 +633,12 @@
   overlapping another. An existing node's unit is rewritten at its next `dispatch`, boot (`yard-clone`) or `yard-node
   up`; a builder's by a `builder-host make` that meets no running pass, and until then `check` reports the old plist as
   drift, which leaves the builder its feature (`tests/test_systemd.sh`, `tests/test_builder_host.sh`).
+- `clock` identifies a dispatch pass by its declared pass job name, preserving ordinary confidential builds and
+  their account checks even on the queue road. Branch topics containing `evolve` are ordinary arguments. Shell
+  comments do not become pass commands; quoted, escaped and word-internal `#` characters remain literal.
+- `clock check` and `clock schedule` fail any job, Orca's or launchd's, that starts a pass of a scope on the queue road
+  (evolve-any-node S3): the week's entry is its clock. The `--account` rule of a confidential pass holds on the yard road
+  alone, and such a scope with no scheduled pass is no gap.
 - park-wakes-redo S18 (2026-12-27, docs/park-wakes-redo-2026-12-22.md): the park pass asks a queued job's scope skipper
   for a redo of the branch it waits on (`--after`) once that branch is proved dead: its job ended and its work is not on
   main. It asks once for each end of the branch, keeps the dependency and never starts the job (`holdcode`'s `after` row,

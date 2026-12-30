@@ -2,15 +2,6 @@
 
 ## Unreleased
 
-- Reopening a held week excludes the held receipts seen before that attempt, rather than every later hold of the
-  same upstream bytes. A fresh held receipt ends the new claim held; a session that records nothing still gets
-  a retry. The cycle store continues to name upstream bytes by their existing hash.
-- A reopened pass keeps its earlier whole receipt only after a successful session leaves no new record or drafts.
-  A failed session, refused push or unread vault origin gives the claim back for another try. A confidential pass
-  whose dream is recorded and whose Evolve drafts remain here waits for a ready pull request before a hand start
-  takes a claim, so repeated starts while it is held spend no tries.
-- Claim cancellation cases wait for the session or push readiness marker, with a bounded startup wait and an explicit
-  readiness assertion, before sending their signal; slow fixture startup no longer tests an earlier interruption.
 - `week-digest` replaces each closed `<pasted_content>` block with `[paste N chars]` in text output before cutting to
   `--max-chars` (keeping words around pastes and counting paste-only turns; an unclosed tag stays as it is; a block with an `id` ends at its own
   close tag, whatever tags the paste quotes), and judges
@@ -26,15 +17,6 @@
 - The suite passes when midnight comes while it runs (2026-12-28): `tests/check.sh` starts every suite in a fixed zone in which
   it is now midday, so the day and the week a case reads are the ones a tool reads later; `tests/midnight.sh` holds it for
   a day change and a week change. No tool picks its day differently.
-- `weekly-run --scope S --cycle C --claim ID` runs a pass under a claim on the week's entry (evolve-any-node S3), for a scope the
-  registry has on the queue road. The claim is asked again before anything is recorded, beaten every ten minutes, ended by
-  the week's proof (`complete`, `quiet`, `held`, `leaked`), and given back with the reason on every other way out, a
-  signal included. By hand `WEEKLY_ANY_HOST=1` puts and claims the entry itself or stops at `busy`, and `WEEKLY_AGAIN=1`
-  reopens an ended one. A confidential scope that names no login is refused there. The session gets `WEEKLY_CLAIM`.
-- A second pass started on the day a draft was held is recorded by `weekly-run` where its session drafted and stopped, on either road.
-- A vault-records scope is asked of `evolve where` whether it is ready, `scope-pass land --cycle` sends its receipt, and
-  `receipt` gives it a `sha256`. `scope-pass proof` and `receipt` take `--past WORD:SHA256`, a receipt to look past;
-  `evolve open`'s quiet line names the manifest's and the baseline's hashes.
 - The council's shell supervisor acknowledges durable owner transitions through private pipes; lost replies, EOF,
   cancellation and stale receipts close the channel and retain the recovery mark. No scheduled run uses it yet.
 - twin-green (2026-12-27): the evolve-schemas cases that run a module's verb by name skip, with a printed reason, where
@@ -641,6 +623,24 @@
   report (a Mac that pulls it keeps its copy until plumb's pull mirrors `trim/`).
   SKILL.md says trim has no section file (a by-hand `/aurora` never runs it) and no longer that the dream
   reads its report.
+- Reopening a held week excludes the held receipts seen before that attempt, rather than every later hold of the
+  same upstream bytes. A fresh held receipt ends the new claim held; a session that records nothing still gets
+  a retry. The cycle store continues to name upstream bytes by their existing hash.
+- A reopened pass keeps its earlier whole receipt only after a successful session leaves no new record or drafts.
+  A failed session, refused push or unread vault origin gives the claim back for another try. A confidential pass
+  whose dream is recorded and whose Evolve drafts remain here waits for a ready pull request before a hand start
+  takes a claim, so repeated starts while it is held spend no tries.
+- Claim cancellation cases wait for the session or push readiness marker, with a bounded startup wait and an explicit
+  readiness assertion, before sending their signal; slow fixture startup no longer tests an earlier interruption.
+- `weekly-run --scope S --cycle C --claim ID` runs a pass under a claim on the week's entry (evolve-any-node S3), for a scope the
+  registry has on the queue road. The claim is asked again before anything is recorded, beaten every ten minutes, ended by
+  the week's proof (`complete`, `quiet`, `held`, `leaked`), and given back with the reason on every other way out, a
+  signal included. By hand `WEEKLY_ANY_HOST=1` puts and claims the entry itself or stops at `busy`, and `WEEKLY_AGAIN=1`
+  reopens an ended one. A confidential scope that names no login is refused there. The session gets `WEEKLY_CLAIM`.
+- A second pass started on the day a draft was held is recorded by `weekly-run` where its session drafted and stopped, on either road.
+- A vault-records scope is asked of `evolve where` whether it is ready, `scope-pass land --cycle` sends its receipt, and
+  `receipt` gives it a `sha256`. `scope-pass proof` and `receipt` take `--past WORD:SHA256`, a receipt to look past;
+  `evolve open`'s quiet line names the manifest's and the baseline's hashes.
 - `scope-pass check --json`: `file` is the base name and an `error` names the scope's repos by its marker, so
   the object names nothing (the landing re-review, 2026-10-27). The bench rows survive a judge that does not answer.
 

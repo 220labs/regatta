@@ -14,7 +14,6 @@
   hook wrote once it is empty, takes the hook's line out of `info/exclude` where it hides no file in any worktree, names any copy
   of the owner's settings in the git dir, and removes `<git dir>/claude/worktree-states`. D3 (`remove_unpushed`, 7-day
   idle cleanup of never-pushed merged worktrees) stays unchanged.
-- The checkpoint hook refuses a hand-written file in `run-seed/queue-cycles`, where a one-host scope's week entries lie.
 - `scopes set SCOPE --shared-builders none` keeps every builder, Claude included, off shared nodes for a confidential scope;
   `--no-shared-builders` removes the key. `scopes check` names a value it does not know, and an installed core too old to
   judge the key refuses only where the key is set (builders-by-scope, 2026-12-29).
@@ -631,6 +630,7 @@
   .github/ci/line (check runs the local line)`, `.github/ci/line UNFILLED (…)` or `.github/ci/line unreadable (not
   UTF-8)` for a repo whose check.yml on origin/main runs on pull_request, and a `share.sh` of any encoding counts as
   present. The regressions alone: `test_ci_provider.sh --ci-line`.
+- The checkpoint hook refuses a hand-written file in `run-seed/queue-cycles`, where a one-host scope's week entries lie.
 - claim-lines-edges (2026-12-18): `pr ready` writes a fix's exact key-form claim it cannot resolve (the seed brief on
   no ref after a second curation, or a landing host with no `-raw`) into the body as it stands, in its newest-first
   place, for `ops land` to resolve through the lead's riders marker, instead of dropping every claim. Only the list
