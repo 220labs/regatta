@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 MODULE = Path(__file__).resolve().parents[1]
 ROOT = MODULE.parents[1]
@@ -127,6 +128,14 @@ class Cases(unittest.TestCase):
         # one event in the hour after it: the wheel's last turn at 7440 and a minute more, then a visit cut by a hidden tab
         self.assertEqual(later, [[10815, "helm-seen", {"v": 1, "spells": [[7215, 7500], [9000, 9285], [9600, 9900]]}]])
         self.assertEqual((count, kept), (3, True), "a send that failed keeps its spells for the next")
+
+    def test_the_board_carries_it_and_stands_without_it(self):
+        import helm_render
+        self.assertIn("ss.emit('helm-seen'", helm_render.board_page({}, "Board"))
+        with mock.patch.object(board_seen, "HERE", self.dir):
+            page = helm_render.board_page({}, "Board")
+        self.assertNotIn("helm-seen", page)
+        self.assertIn("window.HELM", page)
 
     def test_the_page_gets_the_script_and_no_way_out_of_it(self):
         self.assertIn("helm-seen", board_seen.script())

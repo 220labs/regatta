@@ -2543,13 +2543,15 @@ class McpStub(http.server.BaseHTTPRequestHandler):
         if m == "tools/call":
             name, args = req["params"].get("name"), req["params"].get("arguments") or {}
             if name == "live_events":
-                evs = [] if (args.get("after") or 0) >= 4 else [
+                evs = [] if (args.get("after") or 0) >= 5 else [
                     {"seq": 1, "name": "helm-action", "from": {"name": "Mallory"}, "data": {"v": 1, "id": "ev-mallory", "kind": "answer", "key": doc_key + "#D3", "hash": decs["D3"]["hash"], "text": "A"}},
                     {"seq": 2, "name": "helm-action", "from": {"name": "Sam"}, "data": {"v": 1, "id": "ev-room-d3", "kind": "answer", "key": doc_key + "#D3", "hash": decs["D3"]["hash"], "text": "A — alpha", "road": "board (signed)", "signed": True, "keys": 2, "took_ms": 1100, "corrections": 0, "at": 1700000120}},
                     # the owner under a short room name keel/owner-viewers lists (the S4 fix round's review, item 16)
                     {"seq": 3, "name": "helm-action", "from": {"name": "Sammy"}, "data": {"v": 1, "id": "ev-room-short", "kind": "bringback", "key": "pr:https://example.invalid/pr/9", "hash": "h9", "at": 1700000130}},
                     # S5's second landing review: a room hold drained hours late is refused, never replayed onto a released PR
                     {"seq": 4, "name": "helm-action", "from": {"name": "Sam"}, "data": {"v": 1, "id": "ev-room-hold-old", "kind": "hold", "key": "pr:https://github.com/o/demo/pull/7", "slug": "o/demo", "pr": 7, "at": 1700000140}},
+                    # how long the owner had the board on screen (board_seen.py): no action, a row in the owner's time
+                    {"seq": 5, "name": "helm-seen", "at": time.time() - 5, "from": {"name": "Sam"}, "data": {"v": 1, "spells": [[int(time.time()) - 600, int(time.time()) - 300]]}},
                 ]
                 out = {"events": evs}
             elif name == "live_push":
@@ -2567,6 +2569,8 @@ threading.Thread(target=mcp_srv.serve_forever, daemon=True).start()
 (root / "overview-space.txt").write_text("space-uuid-s4\n")
 os.environ["MEMO_SHEEP_MCP"] = "http://127.0.0.1:%d/mcp" % mcp_srv.server_address[1]
 os.environ["SPACESHEEP_KEY"] = "ss_live_test"
+seen_dir = root / "owner-time"
+os.environ["OWNER_TIME_DIR"] = str(seen_dir)
 real_lines = k._config_lines
 k._config_lines = lambda key, *a, **kw: ["Sammy"] if key == k.OWNER_VIEWERS_KEY else real_lines(key, *a, **kw)
 try:
@@ -2577,6 +2581,8 @@ try:
     assert res_room["ev-room-d3"]["state"] == "pushed", res_room["ev-room-d3"]
     room_log = subprocess.check_output(["git", "-C", str(orig), "log", "-1", "--format=%B", branch], text=True)
     assert "Saved-By: Sam" in room_log and "Board-Event: ev-room-d3" in room_log, room_log
+    spells = [json.loads(l) for f in seen_dir.glob("board-*.jsonl") for l in f.read_text().splitlines()]
+    assert [round(x["end"] - x["start"]) for x in spells] == [300], spells   # the same pass read the owner's time of the board
     # the room event asked for `board (signed)`: the drainer kept it as the room's, never the signed road's
     kept = [json.loads(l) for l in h.state_actions_file().read_text().splitlines() if l.strip()]
     assert [(x.get("road"), "kept_at" in x, "drained_at" in x) for x in kept if x.get("id") == "ev-room-d3"] == [("room", True, False), ("room", False, True)] and not any(x.get("signed") for x in kept if x.get("id") == "ev-room-d3"), kept

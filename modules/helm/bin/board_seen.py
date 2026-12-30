@@ -1,12 +1,12 @@
 """The Helm board's reading time: the page's part (board_seen.js) and the reader of what it sends.
 
-    script()             the page's part, for helm_render.board_page:   fill["BOARD_JS"] += "\\n" + board_seen.script()
-    drain(mcp, space)    the room's `helm-seen` events as rows, for the act drain, after its _room_actions(…)
+    script()             the page's part, at the end of helm_render.board_page's BOARD_JS
+    drain(mcp, space)    the room's `helm-seen` events as rows, read by the act drain once it has its answers
 
 A row is {"start", "end"} in `<log dir>/owner-time/board-<yyyy-mm>.jsonl` (or $OWNER_TIME_DIR), read by plumb's owner_sources.py.
 Only the owner's own are written, by the board's own judge of a viewer's name (board_input.default_owner_seen); while that cannot tell,
 nothing is, and the same events are asked for again. Whoever opens the page sends what they like, so an event is bounded in
-number, length and time. Not connected yet: the two lines above go into helm_render.py. The act drain reads actions by their event name, so these events are nothing to it."""
+number, length and time. The act drain reads actions by their event name, so these events are nothing to it."""
 import json
 import os
 import time

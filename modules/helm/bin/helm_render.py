@@ -48,6 +48,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import board_input  # noqa: E402
+import board_seen  # noqa: E402  the owner's reading time of the board, for the daily report
 import day_brief  # noqa: E402  the daily report's summary and resource numbers
 import day_ships  # noqa: E402  a landing's ship and step (the daily report)
 import dayview  # noqa: E402  the day report the board reads (S16)
@@ -174,6 +175,7 @@ def board_page(state, title, engine=None, backlog_doc=None, shell=False, figures
             "FIGURES": snapshot(figures),
             "RECEIPT": html.escape(json.dumps(rcpt or {}, ensure_ascii=False, sort_keys=True), quote=True),
             "STATE": snapshot(state)}
+    fill["BOARD_JS"] += "\n" + board_seen.script()   # "" where it does not read: the board goes on
     if shell:
         fill.update(ENGINE="", BACKLOG="", RECEIPT="", STATE="")
     return BOARD_SLOT.sub(lambda m: fill[m.group(1)], tpl)
@@ -9392,6 +9394,7 @@ def act_drain(root=None, deadline=None, verified=None):
                             seen_local.add(eid_s)   # the room may hold one id twice: once per pass (round 2's review, item 2)
                             room_at[eid_s] = _room_time(rev.get("at"), d)
                             raw_envs.append((d, False, rev["from"]))
+                    board_seen.drain(mcp, space)   # the answers are taken by now; it never raises
             except Exception as e:   # noqa: BLE001
                 print("helm act: live_events unreadable (%s)" % str(e)[:120], file=sys.stderr)
         if idea_proof_fallback:
