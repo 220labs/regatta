@@ -20,6 +20,7 @@ test_vendor
 test_vendor_promote
 test_claude_road
 test_vendor_mac
+test_remedy_mac
 test_hail
 test_clock
 test_canary_probe

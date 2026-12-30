@@ -4,11 +4,14 @@
 # (test_vendor.sh, every class, VendorTests included since vendor-linux pinned its builder wall to the Mac's answer)
 # runs all the rest; a Mac's whole line runs them twice, these cases only. ScratchParentTests' live case
 # (`codex sandbox`, where a Mac has codex) runs here too: a run's mkdir -p and git inside its scratch.
+# TEST_VENDOR_PART=1/2: test_vendor.sh runs the merge judge's cases (about 11 minutes) first in its last part alone, and
+# named cases read no part, so these calls run their own cases only. The judge's run once, in test_remedy_mac.sh.
 #   bash modules/wharf-runs/tests/test_vendor_mac.sh
 set -eu
 if [ "$(uname)" != Darwin ]; then echo "  --   skipped: RenderRelayTests' three Mac cases (sandbox-exec, Chrome, chrome-headless-shell) and the live Codex scratch case"; exit 0; fi
 D="$(cd "$(dirname "$0")" && pwd)"
 # the Codex case in /var/tmp: `:workspace` grants /tmp's writes, so its case of a refused write needs T elsewhere
+export TEST_VENDOR_PART=1/2
 TEST_VENDOR_TMPDIR=/var/tmp bash "$D/test_vendor.sh" ScratchParentTests.test_live_mkdir_p_and_git_in_the_scratch
 exec bash "$D/test_vendor.sh" \
   RenderRelayTests.test_the_wall_denies_a_pages_reads_past_the_roots \

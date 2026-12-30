@@ -307,7 +307,7 @@ mkdir -p "$T/share/modules/extra/tests"
 printf '#!/bin/sh\necho ran:uncovered\n' > "$T/share/modules/extra/tests/check.sh"
 TEST_OS=Darwin bash "$T/share/.github/ci/share.sh" macos > "$T/out" 2>&1
 check "$?" 0 "the Mac share executes the wired remainder"
-check "$(ran)" "$(printf '%s\n' test_harness_mac test_rc_hosts_mac test_vendor_mac uncovered | sort)" "the Mac share runs macos and an uncovered command, without Linux candidates"
+check "$(ran)" "$(printf '%s\n' test_harness_mac test_rc_hosts_mac test_remedy_mac test_vendor_mac uncovered | sort)" "the Mac share runs macos and an uncovered command, without Linux candidates"
 ran > "$T/covered"
 TEST_OS=Linux bash "$T/share/.github/ci/share.sh" rest > "$T/out" 2>&1
 check "$?" 0 "the twin's rest on Linux passes: macos leaves its suites to a Mac"
