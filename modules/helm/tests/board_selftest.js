@@ -1330,7 +1330,7 @@
       K.K.release(); k2('g'); k2('r'); var wasOpen = window.open;
       // the pictures' own file: named by key, read once for the day on screen, never by the poll
       var realFetch = window.fetch, asks = [], answer = null;
-      window.fetch = function (u) { if (String(u) !== 'figures.json') return realFetch.apply(window, arguments); asks.push(u); return new Promise(function (ok, no) { answer = function (m) { if (m) ok({ ok: true, json: function () { return Promise.resolve(m); } }); else no(new Error('offline')); }; }); };
+      window.fetch = function (u) { if (String(u) !== 'figures.json') return realFetch.apply(window, arguments); asks.push(u); return new Promise(function (ok, no) { answer = function (m) { if (!m) no(new Error('offline')); else if (typeof m === 'number') ok({ ok: false, status: m }); else ok({ ok: true, status: 200, json: function () { return Promise.resolve(m); } }); }; }); };
       var settle = function () { return new Promise(function (ok) { setTimeout(ok, 30); }); };
       var keyed = function (keys) { var d = dayFixture(); d.ships[0].figures = keys.map(function (k) { return { kind: 'diagram', key: k, caption: 'picture ' + k, url: '', w: 2400, h: 380 }; }); return d; };
       dayWith(keyed(['inlined']));
@@ -1348,7 +1348,7 @@
           [inlOk, blanks.length, noPress, asked1, asked2, shown.length, box && box.height, blankBox && blankBox.height].join(' | '));
         read('Reports: Export PDF opens its tab at once and writes the day only when the pictures have come', tabs === 1 && early === 0 && printed === 1, [tabs, early, printed].join(' | '));
         window.open = wasOpen;
-        dayWith(keyed(['never'])); var second = asks.length; answer(null);
+        dayWith(keyed(['never'])); var second = asks.length; answer(404);
         return settle().then(function () {
           var gone = !$('#main .rship img') && !!$('#main .rship .voy.solo');
           var next = clone(H.S()); next.as_of += 1; H.apply(next); k2('ArrowLeft'); k2('ArrowRight'); var quiet = asks.length;
@@ -1356,8 +1356,24 @@
           return settle().then(function () {
             read('Reports: with figures.json gone the card shows its course as with no picture and asks no more, until the state names a new key, whose read brings the old one too',
               second === 2 && gone && quiet === 2 && third === 3 && $$('#main .rship img').map(function (i) { return i.src; }).join() === [SVG, TALL].join(), [second, gone, quiet, third, $$('#main .rship img').length].join(' | '));
-            window.fetch = realFetch;
-            H.apply(baseDay);
+            // a read that failed is not an answer: nothing for a minute, then a render asks again, the card on its course all along
+            var now = Date.now, ahead = 0, log = [], on = []; Date.now = function () { return now() + ahead; };
+            var poll = function () { var s = clone(H.S()); s.as_of += 1; H.apply(s); log.push(asks.length - third); };
+            var course = function () { return !!$('#main .rship .voy.solo') && !$('#main .rship .fg-b'); };
+            dayWith(keyed(['shaky'])); log.push(asks.length - third); answer(null);
+            return settle().then(function () {
+              on.push(course()); poll(); ahead = 50000; poll(); ahead = 61000; poll(); on.push(course()); answer(503);
+              return settle();
+            }).then(function () {
+              on.push(course()); poll(); ahead = 122000; poll(); answer({ shaky: SVG });
+              return settle();
+            }).then(function () {
+              poll(); Date.now = now;
+              read('Reports: a read of figures.json that failed is asked again by a render a minute later, never sooner, and the card shows its course meanwhile',
+                log.join() === '1,1,1,2,2,3,3' && on.join() === 'true,true,true' && $$('#main .rship img').length === 1, [log.join(), on.join(), $$('#main .rship img').length].join(' | '));
+              window.fetch = realFetch;
+              H.apply(baseDay);
+            });
           });
         });
       });

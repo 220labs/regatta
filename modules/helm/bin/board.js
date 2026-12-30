@@ -2023,8 +2023,10 @@
   function rshipId(s) { return 'rs-' + hid(String(s.id == null ? s.name : s.id)); }
   /* The pictures themselves stay out of the polled state: a figure names one by its key. The map {key: data URI} is the
      figures-snapshot slot on a one-file page, else figures.json beside the page, read when the day on screen names a key the
-     map lacks and never by the poll. A key a read did not bring is asked once (FIG.asked): only a new key reads again */
-  var FIG = { map: null, asked: Object.create(null), busy: null, left: 0 };
+     map lacks and never by the poll. A key an answered read did not bring is gone: only a new key reads again. A read that
+     failed settles nothing (FIG.off, its time): the cards show their course, and a render a minute on asks again. One read
+     at a time, so a failure's minute holds for every key */
+  var FIG = { map: null, gone: Object.create(null), off: 0, busy: null, left: 0 };
   function figTake(m) { if (obj(m)) Object.keys(m).forEach(function (k) { if (typeof m[k] === 'string' && IMG_RE.test(m[k])) FIG.map[k] = m[k]; }); }
   function figSrc(f) {   // the picture's bytes; '' while a read may still bring them, null when there is none to show
     if (typeof f.src === 'string' && IMG_RE.test(f.src)) return f.src;
@@ -2033,18 +2035,25 @@
       try { figTake(JSON.parse(document.getElementById('figures-snapshot').textContent)); } catch (e) { /* no slot, or null in it: the file */ }
     }
     var k = str(f.key);
-    return !k ? null : FIG.map[k] || (FIG.asked[k] === 'gone' ? null : '');
+    return !k ? null : FIG.map[k] || (FIG.gone[k] || FIG.off ? null : '');
   }
   function figsOf(s) { return objs(s.figures).filter(function (f) { var x = figSrc(f); return x || (x === '' && !V.print); }).slice(0, 2); }   // paper waits for nothing: a picture is there or left out
   function figAsk(D) {
+    if (FIG.left || (FIG.off && Date.now() - FIG.off < 60000)) return;
     var want = [];
-    objs(D.ships).forEach(function (s) { objs(s.figures).forEach(function (f) { var k = str(f.key); if (figSrc(f) === '' && !FIG.asked[k]) { FIG.asked[k] = 'wait'; want.push(k); } }); });
+    objs(D.ships).forEach(function (s) { objs(s.figures).forEach(function (f) { var k = str(f.key); if (k && !figSrc(f) && !FIG.gone[k]) want.push(k); }); });
     if (!want.length) return;
     var stop = window.AbortController ? new AbortController() : null, t = setTimeout(function () { if (stop) stop.abort(); }, 20000);
-    FIG.left++;
-    FIG.busy = fetch('figures.json', { cache: 'no-cache', signal: stop ? stop.signal : undefined }).then(function (r) { return r.ok ? r.json() : null; }).then(figTake).catch(function () { /* offline, file:, no such file */ }).then(function () {
-      clearTimeout(t); FIG.left--;
-      want.forEach(function (k) { FIG.asked[k] = 'gone'; });
+    FIG.left = 1;
+    FIG.busy = fetch('figures.json', { cache: 'no-cache', signal: stop ? stop.signal : undefined }).then(function (r) {
+      if (r.status === 404) return null;   // no such file: an answer, as a map without the key is
+      if (!r.ok) throw new Error('figures.json: ' + r.status);
+      return r.json();
+    }).then(function (m) {
+      figTake(m); FIG.off = 0;
+      want.forEach(function (k) { FIG.gone[k] = 1; });
+    }).catch(function () { FIG.off = Date.now(); }).then(function () {
+      clearTimeout(t); FIG.left = 0;
       if (V.view === 'reports' && !V.print) render();
     });
   }
@@ -3383,13 +3392,13 @@
     var q = (V.view === 'decide' || V.view === 'skippers') && kdc && kdc.K && kdc.K.cur && kdc.K.cur();
     if (q && q.dataset && q.dataset.doc && q.dataset.n) touchMetric(q.dataset.doc, q.dataset.n, true);
   }, true);
-  addEventListener('beforeprint', paperOn);
-  addEventListener('afterprint', paperOff);
   addEventListener('resize', function () {
     if (Math.abs(innerWidth - lastW) > 40) { lastW = innerWidth; render(); }
     placeBoats();
     if (frameDoc && wideFrame() !== document.body.classList.contains('paned')) reframe();   // the pane or the inline frame, by width
   });
+  addEventListener('beforeprint', paperOn);
+  addEventListener('afterprint', paperOff);
 
   /* ── the poll: one fetch of state.json beside the page, every 30 s; a new snapshot is reconciled, never redrawn ── */
   function poll() {

@@ -4139,8 +4139,8 @@ check "$(python3 "$T/frame_failure.py" "$B" "$T/frames.py" "$T/state.json" "$T/f
 python3 "$T/frames.py" "$B" "$T/state.json" "$T/frames" "$TD/board_selftest.js" "$T/state-g8.json" "$T/state-s6.json" > "$T/frames.out" 2>&1 || { echo "  FAIL the browser harness exited with an error"; fails=$((fails+1)); }
 sed 's/^/  /' "$T/frames.out"
 n=$(grep -c '^FAIL' "$T/frames.out"); fails=$((fails+n))
-grep -q '^SKIP' "$T/frames.out" || check "$(grep -c '^ok' "$T/frames.out")" "1491" \
-  "every frame posted every read (97 per shell frame at 1440 and 921; 96 at 720; 90 at 390; 28 for reconcile; 64 per Decide frame; 4 for G8; 27 for round 2; 46 per S6 frame; 14 per pick-any frame; 60 per idea frame, both themes at 1440 and 390, light at 720)"
+grep -q '^SKIP' "$T/frames.out" || check "$(grep -c '^ok' "$T/frames.out")" "1494" \
+  "every frame posted every read (97 per shell frame at 1440 and 921; 96 at 720; 90 at 390; 28 for reconcile; 64 per Decide frame; 4 for G8; 27 for round 2; 47 per S6 frame; 14 per pick-any frame; 60 per idea frame, both themes at 1440 and 390, light at 720)"
 
 # report-truth (2026-11-25): the Reports days count every answer written into a doc in git (the owner's letter, a yolo
 # take, never a fenced doc's), every step a Course doc stamps done in the window, and plumb's usage rows for spend (a
