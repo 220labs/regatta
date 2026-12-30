@@ -1,8 +1,11 @@
 """The board's durable inbox (idea-start S3): the input a drain took in and still owes, and how far each source was read,
-replaced together in one file beside the persistent action log. No reader feeds it yet (S25 connects it).
+replaced together in one file beside the persistent action log. board_drain.py feeds it from helm_render's drain (S25).
 
     {"version": 1, "revision": n, "positions": {source: n},
      "work": {id: {"source", "at", "digest", "data"}}, "done": {id: {"source", "at", "digest", "outcome", "ended"}}}
+
+`cutover`, beside them, holds the ids drained before this host had an inbox and when each was drained (0: not known), frozen
+by the first write. A row in `work` may say `narrowed`, the writer's word for it, and `cutover`, that its id is one of those.
 
 A row a person settled (S28, board_settle.py) also says `by` whom, `why`, and the `range` it covers: [first, last], the
 last None where a gap has no known end.
@@ -16,6 +19,7 @@ import fcntl
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
 
@@ -42,6 +46,14 @@ class Uncertain(InboxError):
     """The write failed part-way: the old inbox stands or the new one. `replace(log, lambda s: None)` confirms which."""
 
 
+def actions_log():
+    """The persistent action log on this host, which the inbox stands beside."""
+    if os.environ.get("HELM_ACTIONS_FILE"):
+        return Path(os.environ["HELM_ACTIONS_FILE"])
+    base = Path(os.environ.get("HELM_STATE_DIR") or (Path(os.environ.get("HOME") or Path.home()) / ".local/state/helm"))
+    return base / "actions.jsonl"
+
+
 def path(log):
     return Path(log).with_suffix(".inbox.json")
 
@@ -52,7 +64,10 @@ def initialized(log):
 
 def digest(data):
     """What binds an id to its input: the canonical JSON's hash. Data JSON cannot hold (a NaN, a set) or nested past DEPTH
-    is Refused."""
+    is Refused. A backlog answer's `at` is left out: the page sends every waiting answer again with its next Save, under
+    that Save's time, and the same words under the same id are the same answer."""
+    if isinstance(data, dict) and data.get("type") == "backlog":
+        data = {k: v for k, v in data.items() if k != "at"}
     try:
         text = json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False)
     except (TypeError, ValueError, RecursionError) as e:
@@ -87,7 +102,9 @@ def _row(row, positions, own, opt=()):
     return (req <= keys <= req | set(opt) and row["source"] in positions
             and _place(row["at"]) and 0 < row["at"] <= positions[row["source"]]
             and _hex64(row["digest"])
-            and ("received_at" not in row or _recv_ok(row["received_at"])))
+            and ("received_at" not in row or _recv_ok(row["received_at"]))
+            and ("narrowed" not in row or _name(row["narrowed"]))
+            and ("cutover" not in row or row["cutover"] is True))
 
 
 def _hand(d):
@@ -105,11 +122,14 @@ def check(s):
         digests = s.get("digests")
         digests_ok = (digests is None if "digests" not in s else isinstance(digests, dict)
                       and all(k in s["positions"] and _hex64(v) for k, v in digests.items()))
-        ok = ({"version", "revision", "positions", "work", "done"} <= set(s) <= {"version", "revision", "positions", "work", "done", "digests"}
+        cut = s.get("cutover")
+        cut_ok = (cut is None if "cutover" not in s else isinstance(cut, dict)
+                  and all(_name(x) and (at == 0 or _recv_ok(at)) for x, at in cut.items()))
+        ok = ({"version", "revision", "positions", "work", "done"} <= set(s) <= {"version", "revision", "positions", "work", "done", "digests", "cutover"}
               and type(s["version"]) is int and s["version"] == VERSION and _place(s["revision"]) and s["revision"] > 0
               and all(isinstance(s[k], dict) and all(map(_name, s[k])) for k in ("positions", "work", "done"))
-              and all(map(_place, s["positions"].values())) and digests_ok and not set(s["work"]) & set(s["done"])
-              and all(_row(w, s["positions"], {"data"}, ("received_at",)) and isinstance(w["data"], dict) and w["digest"] == digest(w["data"])
+              and all(map(_place, s["positions"].values())) and digests_ok and cut_ok and not set(s["work"]) & set(s["done"])
+              and all(_row(w, s["positions"], {"data"}, ("received_at", "narrowed", "cutover")) and isinstance(w["data"], dict) and w["digest"] == digest(w["data"])
                       for w in s["work"].values())
               and all(_row(d, s["positions"], {"outcome", "ended"}, HAND) and _name(d["outcome"]) and _hand(d)
                       and type(d["ended"]) in (int, float) and d["ended"] >= 0 for d in s["done"].values()))
@@ -157,8 +177,12 @@ def _kept(old, new):
     old_d, new_d = old.get("digests") or {}, new.get("digests") or {}
     return (all(new["positions"].get(k, -1) >= v for k, v in old["positions"].items())
             and all(k in new_d and (new["positions"][k] > old["positions"][k] or new_d[k] == v) for k, v in old_d.items())
+            and (old["revision"] == 0 or new.get("cutover") == old.get("cutover"))
             and all(new["done"].get(k) == v for k, v in old["done"].items())
-            and all(k in ids and all(ids[k][f] == w[f] for f in ("source", "at", "digest")) for k, w in old["work"].items()))
+            and all(k in ids and all(ids[k][f] == w[f] for f in ("source", "at", "digest"))
+                    and (w.get("narrowed") is None or k in new["done"] or new["work"][k].get("narrowed") == w["narrowed"])
+                    and (not w.get("cutover") or k in new["done"] or new["work"][k].get("cutover") is True)
+                    for k, w in old["work"].items()))
 
 
 @contextlib.contextmanager
@@ -200,7 +224,7 @@ def replace(log, change):
 def take(s, source, start, end, items, prefix_digest=None):
     """In S, SOURCE read on from START through END, with ITEMS ({"id", "at", "data"}) the work found there. All or none:
     START must be where the last read ended, 0 for a source not read before. Returns the ids that are new. An id known
-    under the same data is a replay; under other data it is Refused, and the caller keys that input by its place.
+    under the same data is a replay, and the first one's stands; under other data it is Refused, and the caller keys that input by its place.
     Optional PREFIX_DIGEST binds the bytes read through END against silent truncation or rewrite."""
     if not _name(source) or not _place(start) or not _place(end) or end < start or s["positions"].get(source, 0) != start:
         raise Refused("board inbox: this read does not follow on from the last one; nothing written")
@@ -246,6 +270,57 @@ def take(s, source, start, end, items, prefix_digest=None):
     return list(new)
 
 
+def set_cutover(s, ids):
+    """In S (at revision 0 only), record IDS, {id: when it was drained before the upgrade}, once: backlog work taken in later
+    under one of them is marked cutover=True. Immutable once revision > 0."""
+    if s["revision"] != 0:
+        raise Refused("board inbox: cutover may only be set at revision 0; nothing written")
+    clean = {str(x): at if _recv_ok(at) else 0 for x, at in ids.items() if _name(str(x))}
+    if clean:
+        s["cutover"] = clean
+    return bool(clean)
+
+
+def mark_taken(s, idents):
+    """In S, mark each backlog row of IDENTS whose event is in the frozen list. Whichever read brought it in: a first read
+    cut short leaves the rest of the old events to a later one."""
+    cut = s.get("cutover") or {}
+    for ident in idents if cut else ():
+        w = s["work"].get(ident)
+        if w and w["data"].get("type") == "backlog" and w["data"]["id"] in cut:
+            mark_cutover(s, ident)
+
+
+def mark_cutover(s, ident):
+    """In S, mark pre-upgrade work IDENT as already drained before the inbox existed; dropped on settle."""
+    if ident in s["done"]:
+        return False
+    if ident not in s["work"]:
+        raise Refused("board inbox: no such work is outstanding; nothing written")
+    if s["work"][ident].get("cutover") is True:
+        return False
+    s["work"][ident]["cutover"] = True
+    return True
+
+
+def narrow(s, ident, outcome):
+    """In S, the work IDENT had its narrowing acknowledged by the writer as OUTCOME; document handling may still be owed.
+    False on a replay or settled work; another narrowing outcome for work already narrowed is Refused."""
+    if not _name(outcome):
+        raise Refused("board inbox: this narrowing outcome is invalid; nothing written")
+    if ident in s["done"]:
+        return False
+    if ident not in s["work"]:
+        raise Refused("board inbox: no such work is outstanding; nothing written")
+    cur = s["work"][ident].get("narrowed")
+    if cur is not None:
+        if cur == outcome:
+            return False
+        raise Refused("board inbox: work is already narrowed with another outcome; nothing written")
+    s["work"][ident]["narrowed"] = outcome
+    return True
+
+
 def settle(s, ident, outcome, now, hand=None):
     """In S, the work IDENT ended in OUTCOME, a short fixed word: its data goes, its id and digest stay. HAND holds the
     three fields of a row settled by a person. False on a replay, which keeps what the first one said; another outcome for
@@ -257,5 +332,7 @@ def settle(s, ident, outcome, now, hand=None):
     row = s["work"].pop(ident)
     row.pop("data")
     row.pop("received_at", None)
+    row.pop("narrowed", None)
+    row.pop("cutover", None)
     s["done"][ident] = dict(row, outcome=outcome, ended=now, **(hand or {}))
     return True

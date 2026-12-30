@@ -572,6 +572,54 @@ def cases(course):
             self.state = c.load()
             self.assertEqual(self.idea_row(i)["seen"], ["board:ev"])
 
+        def test_deliver_honours_plan_no_peer_peer_alias_and_far_alarm(self):
+            i, row = self.idea_page()
+            self.two_hosts()
+            event = self.entry(row["id"], SECRET, received=self.now)
+            # 1. PLAN_NO_PEER gives roadless without calling ssh
+            with patch.object(c.helmlib, "_common", return_value=self.core), patch.object(self.core, "CONFIG", self.laptop), \
+                    patch.object(self.core, "_host", "laptop"), patch.object(board.asklib, "_common", return_value=self.core), \
+                    patch.dict(os.environ, {"PLAN_NO_PEER": "1"}), \
+                    patch.object(board.asklib, "peer_ssh", side_effect=AssertionError("ssh was asked")):
+                self.assertEqual(board.deliver(event)["outcome"], "roadless")
+            # 2. asklib.peer_alias as the second road when regatta/fleet-ssh has no entry
+            (self.laptop / "regatta/fleet-ssh").unlink()
+            env = {"ASK_SSH": str(self.ssh), "SSH_ROAD": "up", "SSH_LOG": str(self.log),
+                   "SSH_CONFIG": str(self.common.CONFIG), "SSH_REPOS": str(self.root / "registry.json")}
+            with patch.object(c.helmlib, "_common", return_value=self.core), patch.object(self.core, "CONFIG", self.laptop), \
+                    patch.object(self.core, "_host", "laptop"), patch.dict(os.environ, env), \
+                    patch.object(board.asklib, "_common", return_value=self.core), \
+                    patch.object(board.asklib, "peer_hosts", return_value={"buildbox": "buildbox-fleet"}):
+                os.environ.pop("PLAN_NO_PEER", None)
+                self.assertEqual(board.deliver(event)["outcome"], "applied")
+            self.state = c.load()
+            self.assertEqual(self.idea_row(i)["seen"], ["board:ev"])
+            # 3. Far side ends itself via signal.alarm(WAIT) when blocked longer than WAIT, before client timeout
+            fifo = self.common.CONFIG / "state/helm/backlog-course.json"
+            saved = fifo.read_bytes()
+            fifo.unlink()
+            os.mkfifo(fifo)
+            self.addCleanup(lambda: (fifo.unlink(missing_ok=True), fifo.write_bytes(saved)))
+            run, rcs = subprocess.run, []
+
+            def wait_for_far_alarm(cmd, timeout, **kw):
+                if cmd[0] != str(self.ssh):
+                    return run(cmd, timeout=timeout, **kw)
+                r = run(cmd, timeout=15, **kw)
+                rcs.append(r.returncode)
+                return r
+            with patch.object(c.helmlib, "_common", return_value=self.core), patch.object(self.core, "CONFIG", self.laptop), \
+                    patch.object(self.core, "_host", "laptop"), patch.dict(os.environ, env), \
+                    patch.object(board.asklib, "_common", return_value=self.core), \
+                    patch.object(board.asklib, "peer_hosts", return_value={"buildbox": "buildbox-fleet"}), \
+                    patch.object(board.asklib, "PEER_CONNECT", 1), \
+                    patch.object(board.asklib.subprocess, "run", side_effect=wait_for_far_alarm):
+                os.environ.pop("PLAN_NO_PEER", None)
+                got = board.deliver(self.entry(row["id"], "hold", "ev-alarm"), deadline=time.time() + 2.8)
+            self.assertEqual((got["outcome"], got["settled"]), ("unanswered", False))
+            self.assertEqual(len(rcs), 1, rcs)
+            self.assertIn(rcs[0], (128 + int(signal.SIGALRM), -int(signal.SIGALRM)), rcs)
+
     for name in answer_cases.BORROWED:
         setattr(Board, name, getattr(course, name))
     return Board

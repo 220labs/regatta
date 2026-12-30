@@ -404,7 +404,7 @@ def ledger_stop(state, identity, key, taken, at):
     word, when, killed = taken.get("word"), taken.get("at"), taken.get("killed")
     kind, row = word if word in ("hold", "kill") else "ambiguous", state["ideas"][identity]
     if taken.get("why") == "unanswered for seven days" and number(when) and when > UNANSWERED + 1 and not number(killed) \
-            and row["state"] == "waiting" and "grant" not in row and row["published"] is None:
+            and not taken.get("earlier") and row["state"] == "waiting" and "grant" not in row and row["published"] is None:
         transition(state, identity, {"event": "published", "at": when - UNANSWERED - 1, "offer": row["offer"]})   # a second for rounding
         kind = "unanswered"
     if number(killed):

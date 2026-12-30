@@ -48,6 +48,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import board_drain  # noqa: E402  board inbox delivery and settlement (idea-start S25)
+import board_inbox  # noqa: E402
 import board_input  # noqa: E402
 import board_seen  # noqa: E402  the owner's reading time of the board, for the daily report
 import day_brief  # noqa: E402  the daily report's summary and resource numbers
@@ -5050,7 +5052,7 @@ def reports_view(prs, at, empty=False, covered=()):
         if ship_clean:
             ship_evs.append((repo_name(raw.get("repo")) or (repo_name(tasks[0].get("repo")) if tasks else ""), pid))
     bstate, seen_act, act_rows, idx = read_board_state(), set(), [], 0
-    for af in (state_actions_file(), cache_actions_file()):
+    for af in (state_actions_file(), cache_actions_file(), counted_actions_file()):
         for e in _jsonl(af):
             idx += 1
             eid = str(e.get("id") or "")
@@ -7273,10 +7275,7 @@ FEEDBACK_KEY_RE = re.compile(r"^([A-Za-z0-9._-]+)@(claude/[A-Za-z0-9._/-]+):([^#
 
 
 def state_actions_file():
-    if os.environ.get("HELM_ACTIONS_FILE"):
-        return Path(os.environ["HELM_ACTIONS_FILE"])
-    base = Path(os.environ.get("HELM_STATE_DIR") or (Path(os.environ.get("HOME") or Path.home()) / ".local/state/helm"))
-    return base / "actions.jsonl"
+    return board_inbox.actions_log()
 
 
 def state_drained_file():
@@ -7293,6 +7292,21 @@ def state_later_file():
 
 def cache_actions_file(root=None):
     return Path(root or cache_root()) / "actions.jsonl"
+
+
+def counted_actions_file():
+    """The shared board's backlog answers, once drained: read only to count them (`helm act --stats`, the day report). They
+    are never in the action log, whose every line the board's inbox takes in: a copy there could come back as an answer."""
+    return state_actions_file().with_suffix(".counted.jsonl")
+
+
+def count_room_answer(env, now):
+    """Keep a drained backlog answer from the room for the counts. A lost line costs a count, never the drain."""
+    line = json.dumps(dict(env, road="room", drained_at=now), sort_keys=True) + "\n"
+    try:
+        board_input._append_file(counted_actions_file(), line.encode("utf-8"))
+    except OSError as e:
+        print("helm act: a room answer is left out of the counts (%s)" % e, file=sys.stderr)
 
 
 def append_local_action(env, root=None, strict=False):
@@ -7559,8 +7573,15 @@ def _one_answer(k, accepted, items, bstate, doc_key, now, text):
 def _is_backlog(rel, branch):
     """Whether REL, a board key's own path however it is spelled, is the backlog's Course doc on BRANCH, its Course branch: a
     file at that path on any other branch is a doc like the rest, whose session takes its answers."""
-    import backlog_road
-    return os.path.normpath(rel) == board_input.BACKLOG_DOC and bool(backlog_road.BRANCH.fullmatch(branch))
+    return board_input.is_course(rel, branch)
+
+
+def _carried(receipt, data):
+    """Whether the backlog's page took the old answer DATA in: its RECEIPT says so, or origin's branch as last fetched."""
+    if isinstance(receipt, dict) and receipt.get("state") in ("pushed", "committed"):
+        return True
+    return any(data["id"] in (_board_events_on(top, data["branch"], data["rel"], complete=True) or {})
+               for top in helmlib.repo_tops().get(data["repo"]) or [])
 
 
 def _drain_top(k, tops, branch):
@@ -7990,13 +8011,12 @@ def _expand_envelopes(raw_list):
     return out
 
 
-def _settle_replayed(k, top, branch, rel):
+def _settle_replayed(k, top, branch, rel, refused=()):
     """True when this host's branch was ahead of origin only by board commits whose every `Board-Event` id origin holds
     already (this host's push failed, or two hosts drained one event and the other pushed first), and is now origin's
     again: those answers are on origin, so nothing is lost, and every later answer to the doc would otherwise be refused
-    "diverged" (round 2's review, item 14). Never under a worktree that has the branch out, whose files would go stale."""
-    if any(b == branch for _, b in k.worktrees(top)):
-        return False
+    "diverged" (round 2's review, item 14). REFUSED names events that no push owes: signed choices the drain refused for
+    their conflict. Never under a worktree that has the branch out, whose files would go stale."""
     git = ["git", "-C", str(top)]
     o_sha = subprocess.run(git + ["rev-parse", "-q", "--verify", "refs/remotes/origin/" + branch], capture_output=True, text=True).stdout.strip()
     l_sha = subprocess.run(git + ["rev-parse", "-q", "--verify", "refs/heads/" + branch], capture_output=True, text=True).stdout.strip()
@@ -8006,10 +8026,13 @@ def _settle_replayed(k, top, branch, rel):
     recs = [x.strip().partition("\x1f") for x in (r.stdout or "").split("\x1e") if x.strip()]
     if r.returncode or not recs:
         return False
+    trees = k.worktrees(top)   # asked only where there is something to settle; an empty list did not read
+    if not trees or any(b == branch for _, b in trees) or (hasattr(k, "_branch_wt") and k._branch_wt(top, branch)):
+        return False   # _branch_wt: one in the middle of a rebase of it too
     # where a replayed event's original sits: in the commits origin holds and this branch lacks, any doc's (two hosts that
     # drained two docs at once replay both: D6's item 1), read whole, as a busy branch buries them past any count (the D6
     # round's review); and the doc's own newest, where the replay repeats a commit both already share
-    have = set(_board_events_on(top, branch, rel))
+    have = set(_board_events_on(top, branch, rel)) | set(refused)
     r2 = subprocess.run(git + ["log", "--format=%B%x1e", "%s..%s" % (l_sha, o_sha)], capture_output=True, text=True)
     if r2.returncode:
         return False
@@ -8245,6 +8268,9 @@ BRANCH_NOWHERE_WHY = "the branch is gone from origin and every host for %d days:
 
 
 _DRAIN_DEADLINE = None
+_DRAIN_WORK = None
+_DRAIN_CONFLICTED = frozenset()   # signed choices refused for their conflict: a local commit of one is never pushed
+_DRAIN_CUTOVER = frozenset()   # ids drained before this host had an inbox: a local commit of one goes out with the next push
 
 
 def _drain_doc_saves(doc_key, items, bstate, now, deadline=None):
@@ -8268,6 +8294,7 @@ def _drain_doc_road(doc_key, items, bstate, now, deadline=None):
     import asklib
     if deadline is None:
         deadline = _DRAIN_DEADLINE
+    work_by_eid = _DRAIN_WORK
     k = _keel()
     if not k:
         return
@@ -8414,6 +8441,8 @@ def _drain_doc_road(doc_key, items, bstate, now, deadline=None):
                 r["path"] = str(top / rel)
             return r
         k.pin_row = _pin_row
+        if _is_backlog(rel, branch) and has_origin:   # past a branch left diverged keel writes onto origin and mends nothing
+            _settle_replayed(k, top, branch, rel, _DRAIN_CONFLICTED)
         try:
             loc = k.plumb_where(doc_key, deadline=deadline)
         except Exception as e1:   # noqa: BLE001 — a divergence of board commits origin holds already: settled, asked again (a keel before origin_only; today's writes past it)
@@ -8497,6 +8526,10 @@ def _drain_doc_road(doc_key, items, bstate, now, deadline=None):
                     _refuse(bstate, str(env["id"]), env.get("kind"), env.get("key"), doc_key, now, BRANCH_NOWHERE_WHY)
             return
         why = "diverged: answer where the doc is" if "have diverged" in str(e) else str(e)
+        if _is_backlog(rel, branch) and not (isinstance(e, k.Stop) and (
+                " is not on " in str(e) or "--plumb writes claude/* branches only" in str(e))):
+            _write_retry(remaining, why)
+            return
         for env, _, _, _, _, _, _ in remaining:
             eid = str(env["id"])
             bstate["receipts"][eid] = {"id": eid, "kind": env.get("kind"), "key": env.get("key"), "doc": doc_key,
@@ -8527,8 +8560,103 @@ def _drain_doc_road(doc_key, items, bstate, now, deadline=None):
     if on_origin is None:
         _write_retry(remaining, "the answer history could not be read; saved words wait for retry", False)
         return
+    ahead_local = {}
+    if _is_backlog(rel, branch) and has_origin and not loc.get("origin_only"):
+        ahead_local = board_drain.local_ahead_events(top, branch, timeout=hist_tmo)
+        if ahead_local is None:
+            _write_retry(remaining, "the local answer history could not be read; saved words wait for retry", False)
+            return
     _, parsed, _ = k.parse(loc["text"])
     _, dec_fields = helmlib.doc_decisions(k, loc["text"], {r[6] for r in remaining})
+    conflict_skip = set()
+    if _is_backlog(rel, branch):
+        by_it = {}
+        for row in remaining:
+            r_env, r_signed, _, _, _, _, r_item = row
+            r_eid = str(r_env["id"])
+            if not r_signed or r_env.get("kind") == "feedback" or r_eid in on_origin:
+                continue
+            if work_by_eid is not None and (work_by_eid.get(r_eid) or (None, {}))[1].get("narrowed") != "yes":
+                continue
+            by_it.setdefault(r_item, []).append(row)
+        for c_item, grp in by_it.items():
+            if len({str(r[0]["id"]) for r in grp}) < 2:
+                continue
+            c_it = next((i for i in parsed if i["id"] == c_item), None)
+            if not c_it:
+                continue
+            choices = {c for c in (board_drain.choice_of(c_it, str(r[0].get("text") or "").strip()) for r in grp) if c is not None}
+            if len(choices) > 1:
+                neid = str(max(grp, key=lambda r: _at(r[0]))[0]["id"])
+                recv = (work_by_eid.get(neid) or (None, {}))[1].get("received_at") if work_by_eid else None
+                same_item = [r for r in remaining if r[6] == c_item and r[0].get("kind") != "feedback"
+                             and str(r[0]["id"]) not in on_origin]   # another host's push meanwhile: pushed, below
+                stopped = board_drain.stop_conflict(doc_key, c_item, neid, received_at=recv, deadline=deadline)
+                if stopped:
+                    for r in same_item:
+                        reid = str(r[0]["id"])
+                        if work_by_eid is not None and (work_by_eid.get(reid) or (None, {}))[1].get("narrowed") in board_drain.STOP_OUTCOMES:
+                            continue
+                        _refuse(bstate, reid, r[0].get("kind"), r[0].get("key"), doc_key, now,
+                                board_drain.conflict_why(c_item, stopped))
+                        conflict_skip.add(reid)
+                else:
+                    _write_retry(same_item, "conflicting signed answers to %s; waiting for backlog writer" % c_item)
+                    conflict_skip.update(str(r[0]["id"]) for r in same_item)
+    if ahead_local:
+        auth_rem = {str(r[0]["id"]) for r in remaining if str(r[0]["id"]) not in conflict_skip and str(r[0]["id"]) not in on_origin}
+        unauth_ahead = set(ahead_local) - auth_rem - _DRAIN_CUTOVER
+        if unauth_ahead:
+            remaining = [r for r in remaining if str(r[0]["id"]) not in conflict_skip]
+            if not remaining:
+                return
+            o_loc = board_drain.origin_loc(top, branch, loc, timeout=hist_tmo)
+            if o_loc is None:
+                _write_retry(remaining, "unpushed local backlog commit awaits authorization; saved words wait for retry", False)
+                return
+            loc = o_loc
+            _, parsed, _ = k.parse(loc["text"])
+            _, dec_fields = helmlib.doc_decisions(k, loc["text"], {r[6] for r in remaining})
+        else:
+            push_only = [r for r in remaining if str(r[0]["id"]) in auth_rem and str(r[0]["id"]) in ahead_local]
+            if push_only:
+                ok_p, why_p = board_drain.push_local_branch(k, top, branch, tip_sha=loc["base"], origin_tip=loc.get("tip"), deadline=deadline)
+                if ok_p:
+                    loc = dict(loc, tip=loc["base"])   # origin's now, the lease of this pass's own push
+                    for env, *_ in push_only:
+                        eid = str(env["id"])
+                        rec = {"id": eid, "kind": env.get("kind"), "key": env.get("key"), "doc": doc_key,
+                               "status": "pushed", "state": "pushed", "sha": ahead_local[eid][:7],
+                               "steps": ["sent", "drained", "committed", "pushed"], "at": now}
+                        bstate["receipts"][eid] = rec
+                        bstate["receipts"][doc_key] = rec
+                        bstate["drained"][eid] = now
+                else:
+                    try:
+                        k.fetch(top, branch)
+                    except Exception:  # cq: broad-silent the network: origin's ref as it stands
+                        pass
+                    recheck = _board_events_on(top, branch, rel, complete=True, timeout=hist_tmo) or {}
+                    still = []
+                    for r in push_only:
+                        env = r[0]
+                        eid = str(env["id"])
+                        if eid in recheck:
+                            o_sha, o_state = recheck[eid]
+                            rec = {"id": eid, "kind": env.get("kind"), "key": env.get("key"), "doc": doc_key,
+                                   "status": o_state, "state": o_state, "sha": o_sha[:7],
+                                   "steps": ["sent", "drained", "committed", o_state], "at": now}
+                            bstate["receipts"][eid] = rec
+                            bstate["receipts"][doc_key] = rec
+                            bstate["drained"][eid] = now
+                        else:
+                            still.append(r)
+                    if still:
+                        _write_retry(still, "not pushed: %s" % (why_p or "push failed"), False)
+                pushed_set = {str(r[0]["id"]) for r in push_only}
+                remaining = [r for r in remaining if str(r[0]["id"]) not in pushed_set]
+                if not remaining:
+                    return
     accepted, accepted_map, accepted_viewers, others = [], {}, [], set()
     backlog, yields = _is_backlog(rel, branch), set()   # YIELDS: the (event, question) pairs that replace a room's answer on the backlog
     if backlog:
@@ -8542,6 +8670,8 @@ def _drain_doc_road(doc_key, items, bstate, now, deadline=None):
             return
     for env, signed, viewer, _, _, _, item_id in remaining:
         eid = str(env["id"])
+        if eid in conflict_skip:
+            continue
         if eid in on_origin:
             o_sha, o_state = on_origin[eid]
             rec = {"id": eid, "kind": env.get("kind"), "key": env.get("key"), "doc": doc_key,
@@ -8560,6 +8690,25 @@ def _drain_doc_road(doc_key, items, bstate, now, deadline=None):
         elif not it:
             why = "%s is not in %s" % (item_id, rel)
         elif not helmlib.doc_item_open(k, top, rel, loc["text"], it, ref=loc["base"], strict=True) and (eid, item_id) not in yields:
+            if (backlog and signed and work_by_eid is not None
+                    and (work_by_eid.get(eid) or (None, {}))[1].get("narrowed") == "yes"):
+                new_c, old_c = board_drain.choice_of(it, val), board_drain.choice_of(it, it.get("answer"))
+                if new_c and old_c and new_c != old_c:
+                    owner_box = board_drain.box_is_owner(k, top, loc["base"], item_id, it.get("answer"), timeout=hist_tmo)
+                    if owner_box is None:
+                        _write_retry([(env, signed, viewer, repo, branch, rel, item_id)],
+                                     "the standing answer's provenance could not be read; saved words wait for retry")
+                        continue
+                    if owner_box:
+                        recv = work_by_eid[eid][1].get("received_at")
+                        stopped = board_drain.stop_conflict(doc_key, item_id, eid, received_at=recv, deadline=deadline)
+                        if stopped:
+                            _refuse(bstate, eid, env.get("kind"), env.get("key"), doc_key, now,
+                                    board_drain.conflict_why(item_id, stopped))
+                        else:
+                            _write_retry([(env, signed, viewer, repo, branch, rel, item_id)],
+                                         "conflicting signed answers to %s; waiting for backlog writer" % item_id)
+                        continue
             why = _answered_why(top, loc["base"], rel, it)
         elif not env.get("hash") or re.fullmatch(r"k[0-9a-f]{15}", str(env.get("hash"))):
             why = "no item hash: open the doc and save again"
@@ -8644,13 +8793,13 @@ def _drain_doc_road(doc_key, items, bstate, now, deadline=None):
         history_read = on_after is not None or backlog
         on_after = on_after or {}
         # a push origin keeps refusing (a protected branch, a guard) is tried RETRY_MAX passes, then kept as the commit
-        # it is, "not pushed", as before the retry road (round 3)
+        # it is, "not pushed", as before the retry road (round 3); a backlog answer is tried for as long as it is owed
         tries = {a[0]: int((bstate["receipts"].get(a[0]) or {}).get("tries") or 0) for a in accepted}
         if lost:   # keel moved no branch here: one behind origin's follows it, unless a worktree has it out
             with contextlib.suppress(OSError, subprocess.TimeoutExpired):   # the next pass's plumb_where does as much
                 subprocess.run(["git", "-C", str(top), "fetch", "-q", ".", "refs/remotes/origin/%s:refs/heads/%s" % (branch, branch)],
                                stdin=subprocess.DEVNULL, capture_output=True, timeout=k.SERVE_NET_TIMEOUT)
-        elif history_read and max(tries.values() or [0]) < RETRY_MAX:
+        elif history_read and (_is_backlog(rel, branch) or max(tries.values() or [0]) < RETRY_MAX):
             # a commit made onto origin's tip past a diverged branch (keel's plumb_where) moved no local ref: nothing to drop
             retry = True if loc.get("origin_only") else _drop_local_commit(k, top, branch, sha, {a[0] for a in accepted} | set(on_after))
     for eid, env, *_ in accepted:
@@ -8679,6 +8828,13 @@ def _drain_doc_road(doc_key, items, bstate, now, deadline=None):
             # would read as taken while the doc never gets it, so it is refused, its words kept on the card (round 2)
             _refuse(bstate, eid, env.get("kind"), env.get("key"), doc_key, now,
                     "not pushed past this host's diverged branch (%s): answer again where the doc is" % (why_push or "")[:100])
+            continue
+        if _is_backlog(rel, branch) and not (pushed or no_origin):
+            bstate["receipts"][eid] = {"id": eid, "kind": env.get("kind"), "key": env.get("key"), "doc": doc_key,
+                                       "status": "retry", "state": "retry", "why": why_push or st_word, "sha": sha[:7],
+                                       "steps": ["sent", "drained", "committed", "retry"], "at": now,
+                                       **({"requeued": True} if (bstate["receipts"].get(eid) or {}).get("requeued") else {})}
+            bstate["receipts"][doc_key] = bstate["receipts"][eid]
             continue
         rec = {"id": eid, "kind": env.get("kind"), "key": env.get("key"), "doc": doc_key,
                "status": st_word, "state": st_word, "sha": sha[:7],
@@ -9484,25 +9640,87 @@ def act_drain(root=None, deadline=None, verified=None):
             bstate = drain_board_state(root_p, other)
         except BoardUnread as e:   # before the first write or act; the finally below has no state to save either
             return {"drained": 0, "receipts": {}, "lines": ["board state unread: %s; nothing drained" % e], "blocked": str(e)}
+        own = asklib.owner()
+        own_disp = helmlib.display(own)
+        allowed_viewers = {own.casefold(), own_disp.casefold()}
+        # the owner's own room name may be a short one that is neither (keel's owner_viewer: two on record): the names
+        # keel/owner-viewers lists count too, only when it lists any, as unset means "anyone" to keel and never here
+        # (the S4 fix round's review, item 16)
+        names, names_key = None, getattr(k, "OWNER_VIEWERS_KEY", None) if k else "keel/owner-viewers"
+        try:
+            got_names = k._config_lines(names_key) if k and names_key else None
+            listed = {k.viewer_name(n).casefold() for n in got_names or [] if n.strip()}
+            names = got_names
+        except Exception:   # noqa: BLE001 — an older keel: the owner's two spellings alone
+            listed = set()
+
+        def names_unread():
+            """Whether a list of the owner's names stands and this pass has not read it (keel did not load, or the one read
+            above failed), so who may answer is unknown, never a no. A keel that knows no such list has none."""
+            cfg = Path(os.environ.get("REGATTA_CONFIG") or Path.home() / ".config" / "regatta").expanduser()
+            try:
+                return names is None and bool(names_key) and durable.stands(cfg / names_key)
+            except (OSError, ValueError, durable.Unread):
+                return True
+
+        def owner_seen(v):
+            v = (v or "").strip() if isinstance(v, str) else ""
+            if not v:
+                return False
+            if v.casefold() in allowed_viewers:
+                return True
+            if listed and k.viewer_name(v).casefold() in listed:
+                return True
+            return None if names_unread() else False
+
+        mcp_box = [None]
+
+        def get_client():
+            if os.environ.get("PLAN_NO_DEPLOY") and not os.environ.get("MEMO_SHEEP_MCP"):
+                return None
+            if mcp_box[0] is None:
+                mcp_box[0] = _mcp(deadline)
+            return mcp_box[0]
+
+        state_log = state_actions_file()
         was_requeued = {}
         requeue_diverged(bstate, was_requeued)
         before_drained = set(bstate["drained"])
         capped = {k_: v.get("why") for k_, v in bstate["receipts"].items() if v.get("publisher_capped")}
+        try:
+            snap = board_drain.snapshot(state_log, cache_actions_file(root_p), root_p, get_client,
+                                        owner_seen=owner_seen, deadline=deadline, before_drained=bstate["drained"])
+        except board_inbox.Unread as e:
+            return {"drained": 0, "receipts": {}, "lines": ["board inbox unread: %s; nothing drained" % e], "blocked": "inbox unread"}
+        mcp, space, inbox_state = mcp_box[0], snap["space"], snap["inbox"]
+        old_work = {wid: w for wid, w in inbox_state["work"].items() if w.get("cutover") is True}
+        # the deliveries take the drain's share of a caller's deadline, as its docs do below
+        tell_by = _drain_by() if deadline is None else time.time() + max(0.0, deadline - time.time()) / DRAIN_SHARE
+        inbox_state, told = board_drain.deliver_pending(state_log, inbox_state, deadline=tell_by, now=time.time())
+        notes, notified = [], []
+        for wid in told["stopped"]:
+            data = old_work[wid]["data"]
+            eid = data["id"]
+            if _carried(bstate["receipts"].get(eid), data):   # its own page Save said it: nothing new to tell
+                continue
+            notes.append("%s: a stop from before the board had its inbox holds it now; answer again if it should go on" % data["key"])
+            if wid in told["delivered"]:
+                _refuse(bstate, eid, data["kind"], data["key"], data["doc"], time.time(),
+                        "a stop from before the upgrade holds this question; answer again if it should go on")
+                board_drain.receipt_fields(bstate["receipts"][eid], data, signed=data["signed"], backlog=True, owner=own_disp)
+                notified.append(eid)
+        if notified:   # their rows are settled in the inbox, so no later pass would say it
+            write_board_state(bstate, root_p)
+        if not snap["logs"]["sources"]:
+            notes.append("%s: backlog answers wait" % "; ".join(snap["logs"]["blocked"]))
         raw_envs = []
         seen_local, again_here, newest = set(), set(), {}
         waits, ended = {}, {}   # a room answer's copies in the log by id: the one that waits, and when one drained last
         idea_binds = idea_capture.parse_verified_bindings(verified)
-        idea_proof = idea_capture.load_proof_lookup(state_actions_file())
+        idea_proof = idea_capture.load_proof_lookup(state_log)
         idea_proof_fallback = {}
-        own = asklib.owner()
-        own_disp = helmlib.display(own)
-        for af in (state_actions_file(), cache_actions_file(root_p)):
-            if not af.is_file():
-                continue
-            try:
-                lines = board_input.read_lines(af)
-            except OSError:
-                continue
+        for af, bound_end in snap["log_bounds"]:
+            lines = board_drain.read_bounded_lines(af, bound_end)
             for l in lines:
                 try:
                     e = json.loads(l)
@@ -9564,31 +9782,37 @@ def act_drain(root=None, deadline=None, verified=None):
                 before_drained.add(eid)
         raw_envs = [t for t in raw_envs if str(t[0].get("id") or "") not in bstate["drained"]]
         room_at = {}   # a room event's id: the room's own time of it (S5's second landing review: a room hold's age)
-        space = board_space(root_p)
-        room_read = not space   # no board room here: the log is every road, and what it lacks is gone
-        if space and (not os.environ.get("PLAN_NO_DEPLOY") or os.environ.get("MEMO_SHEEP_MCP")):
-            try:
-                mcp = _mcp(deadline)
-                if mcp:
-                    read_st = {}
-                    room_evs, _ = _room_actions(mcp, space, hold=0, status=read_st)
-                    room_read = bool(read_st.get("complete"))
-                    for rev in room_evs:
-                        d = rev["data"]
-                        eid = str(d.get("id") or "")
-                        eid_s = eid.strip()
-                        if eid_s and eid not in bstate["drained"] and eid_s not in bstate["drained"] and eid not in seen_local and eid_s not in seen_local:
-                            proof = idea_proof(eid_s)
-                            if proof is not None and not idea_capture.matches_proof(d, proof):
-                                if str(d.get("kind") or "").strip() == "idea":
-                                    idea_proof_fallback.setdefault(eid_s, (d, False, rev["from"]))
-                                continue
-                            seen_local.add(eid_s)   # the room may hold one id twice: once per pass (round 2's review, item 2)
-                            room_at[eid_s] = _room_time(rev.get("at"), d)
-                            raw_envs.append((d, False, rev["from"]))
-                    board_seen.drain(mcp, space)   # the answers are taken by now; it never raises
-            except Exception as e:   # noqa: BLE001
-                print("helm act: live_events unreadable (%s)" % str(e)[:120], file=sys.stderr)
+        room_read = snap["room_read"]
+        seen_stranger, stranger_envs, stranger_at = set(), [], {}
+        for rev in snap["room_evs"]:
+            d = rev["data"]
+            eid = str(d.get("id") or "")
+            eid_s = eid.strip()
+            if not eid_s or eid in bstate["drained"] or eid_s in bstate["drained"] or eid in seen_local or eid_s in seen_local:
+                continue
+            rev_seen = owner_seen(rev["from"])
+            if rev_seen is None:
+                continue
+            if not rev_seen:
+                if eid_s not in seen_stranger:
+                    seen_stranger.add(eid_s)
+                    stranger_envs.append((d, False, rev["from"]))
+                    stranger_at[eid_s] = _room_time(rev.get("at"), d)
+                continue
+            proof = idea_proof(eid_s)
+            if proof is not None and not idea_capture.matches_proof(d, proof):
+                if str(d.get("kind") or "").strip() == "idea":
+                    idea_proof_fallback.setdefault(eid_s, (d, False, rev["from"]))
+                continue
+            seen_local.add(eid_s)   # the room may hold one id twice: once per pass (round 2's review, item 2)
+            room_at[eid_s] = _room_time(rev.get("at"), d)
+            raw_envs.append((d, False, rev["from"]))
+        for item in stranger_envs:
+            seid = str(item[0].get("id") or "").strip()
+            if seid and seid not in seen_local and seid not in bstate["drained"]:
+                raw_envs.append(item)
+        if mcp and space:
+            board_seen.drain(mcp, space)   # it never raises
         if idea_proof_fallback:
             seen_stripped = {s.strip() for s in seen_local}
             for eid_s, item in idea_proof_fallback.items():
@@ -9599,18 +9823,31 @@ def act_drain(root=None, deadline=None, verified=None):
         # a Save still in the room expands to the answers the log holds one by one: the log's copy, which comes first,
         # stands, whatever key another row gives its id
         envs = [t for t in envs if (row := str(t[0].get("id") or "").strip()) not in once and not once.add(row)]
+        # an answer the inbox could not take in this pass is not found by it: it goes back as it was, below
+        found_ids = {str(e.get("id") or "") for e, *_ in envs if snap["logs"]["sources"]
+                     or not board_drain.is_backlog_env(e, str(e.get("kind") or "").strip())} | {
+            w["data"]["id"] for w in inbox_state["work"].values() if w["data"].get("type") == "backlog"} | {
+            i[len("ev:"):] for i, d in inbox_state["done"].items() if i.startswith("ev:") and d["outcome"] in board_drain.ENDED}
         # a requeued answer is taken again only where this pass found its envelope (issue [requeue-diverged-gone])
-        settle_requeued(bstate, {str(t[0].get("id") or "") for t in envs}, room_read, was_requeued, time.time())
-        # one put back as it was (the room unread) is no drain of this pass: never said, written or pushed again (the
-        # review loop: every poll on a host that cannot read its room reported them)
+        settle_requeued(bstate, found_ids, bool(snap["logs"]["ok"]) and room_read, was_requeued, time.time())
+        # Restored refusals alone are old drains; a recovered settlement below is new work to save this pass.
         before_drained |= {e_ for e_ in was_requeued if e_ in bstate["drained"] and not bstate["receipts"].get(e_, {}).get("requeued")}
+        env_ids = {str(e.get("id") or "").strip() for e, *_ in envs}
+        for eid, receipt in list(bstate["receipts"].items()):
+            if not isinstance(receipt, dict) or receipt.get("id") != eid or not receipt.get("requeued") or eid in env_ids or eid in bstate["drained"]:
+                continue
+            # A saved receipt's `at` dates the drain; only `env_at` dates its answer.
+            env = dict(receipt, at=receipt.get("env_at"))
+            rec = board_drain.ended_receipt(inbox_state, env, time.time(), signed=bool(receipt.get("hash")), owner=own_disp)
+            if rec:
+                bstate["receipts"][eid], bstate["drained"][eid] = rec, time.time()
         # a snooze, done or bring-back applies in its own time's order, not the roads' (local first, then the room):
         # a room snooze older than a local bring-back in one pass never hides the card again (this landing's review)
         later_at = [i for i, t in enumerate(envs) if str(t[0].get("kind") or "").strip() in LATER_KINDS]
         for i, t in zip(later_at, sorted((envs[i] for i in later_at), key=lambda t: _at(t[0]))):
             envs[i] = t
         now = time.time()
-        by_doc = {}
+        by_doc, strangers = {}, []   # STRANGERS: backlog answers refused to a viewer who is not the owner
         _UNKEPT.clear()
 
         began = time.time()
@@ -9621,29 +9858,6 @@ def act_drain(root=None, deadline=None, verified=None):
                 return False
             now = time.time()
             return deadline - now < DRAIN_MIN_LEFT or now - began > max(0.0, deadline - began) / DRAIN_SHARE
-        allowed_viewers = {own.casefold(), own_disp.casefold()}
-        # the owner's own room name may be a short one that is neither (keel's owner_viewer: two on record): the names
-        # keel/owner-viewers lists count too, only when it lists any, as unset means "anyone" to keel and never here
-        # (the S4 fix round's review, item 16)
-        names, names_key = None, getattr(k, "OWNER_VIEWERS_KEY", None) if k else "keel/owner-viewers"
-        try:
-            names = k._config_lines(names_key) if k and names_key else None
-            listed = {k.viewer_name(n).casefold() for n in names or [] if n.strip()}
-        except Exception:   # noqa: BLE001 — an older keel: the owner's two spellings alone
-            listed = set()
-
-        def names_unread():
-            """Whether a list of the owner's names stands and this pass has not read it (keel did not load, or the one read
-            above failed), so who may answer is unknown, never a no. A keel that knows no such list has none."""
-            cfg = Path(os.environ.get("REGATTA_CONFIG") or Path.home() / ".config" / "regatta").expanduser()
-            try:
-                return names is None and bool(names_key) and durable.stands(cfg / names_key)
-            except (OSError, ValueError, durable.Unread):
-                return True
-
-        def owner_seen(v):
-            v = (v or "").strip()
-            return bool(v) and (v.casefold() in allowed_viewers or (bool(listed) and k.viewer_name(v).casefold() in listed))
         for env, signed, viewer in envs:
             eid = str(env.get("id") or "").strip()
             kind = str(env.get("kind") or "").strip()
@@ -9652,13 +9866,34 @@ def act_drain(root=None, deadline=None, verified=None):
                 continue
             if eid in bstate["drained"]:
                 continue
-            if not signed and eid in waits and not owner_seen(viewer) and names_unread():   # it passed as it was kept, and may no longer
-                if not (bstate["receipts"].get(eid) or {}).get("answer_retry"):
+            if board_drain.is_backlog_env(env, kind):
+                receipt = bstate["receipts"].get(eid) or {}
+                outcome = (inbox_state["done"].get("ev:" + eid) or {}).get("outcome")
+                if receipt.get("requeued") and outcome is not None and outcome not in board_drain.ENDED:
+                    _refuse(bstate, eid, kind, key, key.split("#")[0], now,
+                            "taken before the upgrade by another board cache; answer again")
+                ended_rec = board_drain.ended_receipt(inbox_state, env, now, signed=signed, owner=own_disp) if signed or owner_seen(viewer) else None
+                if ended_rec:
+                    bstate["receipts"][eid], bstate["drained"][eid] = ended_rec, now
+                    if not signed:   # the pass that ended before its receipt may not have counted it; a second line is read once
+                        count_room_answer(env, now)
+                elif not signed and owner_seen(viewer) is False and eid not in bstate["receipts"] \
+                        and now - stranger_at.get(eid, now) <= RECEIPT_DAYS * 86400 \
+                        and not {"ev:" + eid} & (set(inbox_state["work"]) | set(inbox_state["done"])):
+                    # said once and never marked drained: the owner's own answer may still come under this id
+                    bstate["receipts"][eid] = {"id": eid, "kind": kind, "key": key, "doc": key.split("#")[0], "status": "refused",
+                                               "state": "refused", "why": "viewer %r is not %s" % (viewer or "(none)", own_disp),
+                                               "steps": ["sent", "drained", "refused"], "at": now}
+                    strangers.append(eid)
+                continue
+            seen_v = True if signed else owner_seen(viewer)
+            if seen_v is None:
+                if eid in waits and not (bstate["receipts"].get(eid) or {}).get("answer_retry"):   # it passed as it was kept, and may no longer
                     bstate["receipts"][eid] = {"id": eid, "kind": kind, "key": key, "doc": key.split("#")[0], "status": "retry",
                                                "state": "retry", "why": "the list of the owner's names did not read; saved words wait for retry",
                                                "answer_wait": True, "answer_retry": True, "steps": ["sent", "drained", "retry"], "at": now}
                 continue
-            if not signed and not owner_seen(viewer):
+            if not seen_v:
                 bstate["receipts"][eid] = {"id": eid, "kind": kind, "key": key, "status": "refused", "state": "refused",
                                            "why": "viewer %r is not %s" % (viewer or "(none)", own_disp),
                                            "steps": ["sent", "drained", "refused"], "at": now}
@@ -9806,51 +10041,68 @@ def act_drain(root=None, deadline=None, verified=None):
                                            "why": "unsupported action %r" % kind,
                                            "steps": ["sent", "drained", "refused"], "at": now}
                 bstate["drained"][eid] = now
+        bl_by_doc, bl_work_by_eid = board_drain.backlog_envelopes(
+            inbox_state, snap["logs"]["ok"], snap["room"]["ok"], own_disp)
+        owned = {w["data"]["id"] for w in inbox_state["work"].values() if w["data"].get("type") == "backlog"}
+        cleared = False
+        for eid in owned:   # a stranger's refusal under the id of an answer the owner gave since, waiting or not
+            if eid not in bstate["drained"] and str((bstate["receipts"].get(eid) or {}).get("why") or "").startswith("viewer "):
+                del bstate["receipts"][eid]
+                cleared = True
+        for b_doc, b_items in bl_by_doc.items():
+            by_doc.setdefault(b_doc, []).extend(b_items)
+
         def checked(row):   # when a doc's answers were last refused; 0 where one was not, so no old wait holds up a new answer
             rcs = [bstate["receipts"].get(str(t[0]["id"])) for t in row[1]]
             return min(_at(r) if isinstance(r, dict) and r.get("answer_retry") else 0.0 for r in rcs)
         for doc_key, doc_items in sorted(by_doc.items(), key=checked):   # refused docs last, the longest unasked of them first
             if late():   # the poll's budget: the rest of the docs wait, undrained, for the next pass
                 break
-            global _DRAIN_DEADLINE
+            doc_bl_work = {str(r[0]["id"]): bl_work_by_eid[str(r[0]["id"])]
+                           for r in doc_items if str(r[0]["id"]) in bl_work_by_eid}
+            doc_bstate = (dict(bstate, drained={k_: v for k_, v in bstate["drained"].items() if k_ not in doc_bl_work},
+                               receipts=dict(bstate["receipts"])) if doc_bl_work else bstate)
+            global _DRAIN_DEADLINE, _DRAIN_WORK, _DRAIN_CUTOVER, _DRAIN_CONFLICTED
             prev_deadline, _DRAIN_DEADLINE = _DRAIN_DEADLINE, deadline
+            prev_work, _DRAIN_WORK = _DRAIN_WORK, doc_bl_work or None
+            prev_cut, _DRAIN_CUTOVER = _DRAIN_CUTOVER, frozenset(inbox_state.get("cutover") or ())
+            prev_conf, _DRAIN_CONFLICTED = _DRAIN_CONFLICTED, frozenset(
+                i[len("ev:"):] for i, d in inbox_state["done"].items() if d["outcome"] == "conflicted")
             try:
-                _drain_doc_saves(doc_key, doc_items, bstate, now)
+                _drain_doc_saves(doc_key, doc_items, doc_bstate, now)
             except (Exception, SystemExit) as e:   # noqa: BLE001 — a doc that will not read (a D-id twice) is refused, the rest drain
                 if isinstance(e, SystemExit) and not isinstance(e.code, str):
                     raise   # a signal's exit (ask poll's _poll_term), never the doc's failure (round 3)
                 for env in (r[0] for r in doc_items):
                     eid = str(env["id"])
-                    if eid not in bstate["drained"]:
-                        _refuse(bstate, eid, env.get("kind"), env.get("key"), doc_key, now,
+                    if eid not in doc_bstate["drained"]:
+                        _refuse(doc_bstate, eid, env.get("kind"), env.get("key"), doc_key, now,
                                 "the drain failed (%s): answer where the doc is" % type(e).__name__)
             finally:
                 _DRAIN_DEADLINE = prev_deadline
+                _DRAIN_WORK, _DRAIN_CUTOVER, _DRAIN_CONFLICTED = prev_work, prev_cut, prev_conf
+            if doc_bl_work:
+                new_inbox, _ = board_drain.settle_backlog(state_log, doc_bl_work, doc_bstate, now)
+                if new_inbox is not None:
+                    inbox_state = new_inbox
+                bstate["receipts"].update(doc_bstate["receipts"])
+                for beid in doc_bl_work:
+                    bstate["drained"].pop(beid, None)
+                bstate["drained"].update(doc_bstate["drained"])
             for env, signed, _, _, d_branch, d_rel, _ in doc_items:
                 rc = bstate["receipts"].get(str(env.get("id")))
-                if isinstance(rc, dict) and _at(env) > 0:   # the answer's own time: the doc line ranks one drain's rungs by it
-                    rc["env_at"] = _at(env)
-                if isinstance(rc, dict) and env.get("kind") in ("answer", "take") and str(env.get("text") or "").strip():
-                    # the words given, so every browser's board shows the answer beside its card, whatever this receipt
-                    # says (the owner, 2026-12-13: "I want to see reasonably recent version of answers I have already
-                    # provided"); a guarded repo's receipt never leaves the host (public_receipts)
-                    rc["text"] = str(env.get("text")).strip()[:300]
-                if isinstance(rc, dict) and env.get("kind") in ("answer", "take") and str(env.get("hash") or "").strip():
-                    # the item hash the answer was given on: the board reads it answered only on a card that still
-                    # carries that hash, never a question revised or asked again under the same Dn (issue [donemap-hash])
-                    # A room's answer on the backlog's Course doc carries none: a yes there grants nothing, so its card stays owed
-                    if signed or not _is_backlog(d_rel, d_branch):
-                        rc["hash"] = str(env.get("hash")).strip()[:64]
-                    elif rc.get("state") in ("pushed", "committed"):
-                        rc["why"] = "from the shared board: a hold or a kill counts, a yes needs %s's signed answer or a page Save" % own_disp
+                board_drain.receipt_fields(rc, env, signed=signed, backlog=_is_backlog(d_rel, d_branch), owner=own_disp)
                 if not signed and str(env.get("id")) in bstate["drained"]:
-                    append_local_action(dict(env, road="room", drained_at=now), root_p)
+                    if str(env.get("id")) in doc_bl_work:
+                        count_room_answer(env, now)
+                    else:
+                        append_local_action(dict(env, road="room", drained_at=now), root_p)
         new_ids = [eid for eid in bstate["drained"] if eid not in before_drained]
         # a receipt this pass wrote for an id it left undrained (a retry) is saved, published and said too (round 3)
         retried = [k_ for k_, v in bstate["receipts"].items() if isinstance(v, dict) and v.get("id") == k_
                    and ((v.get("state") == "retry" and v.get("at") == now) or v.get("publisher_pending") is True
                         or (v.get("publisher_capped") and v.get("why") != capped.get(k_)))]
-        if new_ids or retried:
+        if new_ids or retried or notified or strangers or cleared:
             write_board_state(bstate, root_p)
             before_drained = set(bstate["drained"])   # written: the finally below has nothing left to save
             if mcp and space:
@@ -9861,8 +10113,8 @@ def act_drain(root=None, deadline=None, verified=None):
                     print("helm act: live_push failed (%s)" % str(e)[:120], file=sys.stderr)
         lines = ["%s %s (%s): %s" % (eid, bstate["receipts"][eid].get("kind"), bstate["receipts"][eid].get("key"),
                                      bstate["receipts"][eid].get("status"))
-                 for eid in new_ids + retried if eid in bstate["receipts"]]
-        return {"drained": len(new_ids), "receipts": bstate["receipts"], "lines": lines}
+                 for eid in new_ids + retried + strangers if eid in bstate["receipts"]]
+        return {"drained": len(new_ids), "receipts": bstate["receipts"], "lines": lines + notes}
     finally:
         # an id marked drained (a hail sent) is written even when the pass ends in an error, so nothing is done twice
         if bstate is not None and set(bstate["drained"]) - before_drained:
@@ -10046,7 +10298,7 @@ def act_stats(root=None, as_json=False):
     decision) and G6 (corrections per 100 actions) over recorded board actions."""
     root_p = Path(root or cache_root())
     by_id = {}
-    for af in (state_actions_file(), cache_actions_file(root_p)):
+    for af in (state_actions_file(), cache_actions_file(root_p), counted_actions_file()):
         if not af.is_file():
             continue
         try:

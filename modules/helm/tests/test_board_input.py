@@ -36,8 +36,8 @@ import durable  # noqa: E402
 import helm_render as h  # noqa: E402
 import idea_capture as ic  # noqa: E402
 
-DOC_KEY = "demo@claude/laptop/2026-12-25-bl:docs/backlog/backlog.md"
-OTHER_DOC = "demo@claude/laptop/2026-12-25-bl:docs/other.md"
+DOC_KEY = "demo@claude/laptop/2026-12-25-backlog:docs/backlog/backlog.md"
+OTHER_DOC = "demo@claude/laptop/2026-12-25-backlog:docs/other.md"
 NOW = 1_800_000_000
 
 
@@ -87,10 +87,10 @@ class DocAloneAndClassifier(Base):
 
     def test_a_path_that_only_contains_the_backlog_path_is_unrelated(self):
         for rel in ("old-docs/backlog/backlog.md", "mydocs/backlog/backlog.md", "docs/backlog/backlog.md.bak.md"):
-            rec = bi.classify({"id": "p1", "kind": "answer", "key": "demo@claude/a:%s#D1" % rel, "text": "A"}, "signed", "log", 1)
+            rec = bi.classify({"id": "p1", "kind": "answer", "key": "demo@claude/a/2026-12-25-backlog:%s#D1" % rel, "text": "A"}, "signed", "log", 1)
             self.assertEqual([r["category"] for r in rec], ["unrelated"], rel)
         for rel in ("sub/docs/backlog/backlog.md", "./docs/backlog/backlog.md", "Docs/Backlog/backlog.md"):
-            rec = bi.classify({"id": "p2", "kind": "answer", "key": "demo@claude/a:%s#D1" % rel, "text": "A"}, "signed", "log", 1)
+            rec = bi.classify({"id": "p2", "kind": "answer", "key": "demo@claude/a/2026-12-25-backlog:%s#D1" % rel, "text": "A"}, "signed", "log", 1)
             self.assertEqual([r["category"] for r in rec], ["unresolved"], rel)
 
     def test_a_cut_raw_is_marked_and_keeps_the_names_it_hides(self):
@@ -141,9 +141,9 @@ class DocAloneAndClassifier(Base):
             ("doc_alone_no_key", {"id": "e2", "kind": "answer", "doc": DOC_KEY, "text": "hold"}, "invalid_key"),
             ("doc_alone_take", {"id": "e3", "kind": "take", "doc": DOC_KEY}, "invalid_key"),
             ("missing_item", {"id": "e4", "kind": "answer", "key": DOC_KEY, "text": "hold"}, "invalid_key"),
-            ("dotdot_key", {"id": "e5", "kind": "answer", "key": "demo@claude/a:../docs/backlog/backlog.md#D1", "text": "hold"}, "invalid_key"),
-            ("norm_path_key", {"id": "e6", "kind": "answer", "key": "demo@claude/a:./docs/backlog/backlog.md#D1", "text": "hold"}, "invalid_key"),
-            ("case_variant", {"id": "e7", "kind": "answer", "key": "demo@claude/a:Docs/Backlog/backlog.md#D1", "text": "hold"}, "invalid_key"),
+            ("dotdot_key", {"id": "e5", "kind": "answer", "key": "demo@claude/a/2026-12-25-backlog:../docs/backlog/backlog.md#D1", "text": "hold"}, "invalid_key"),
+            ("norm_path_key", {"id": "e6", "kind": "answer", "key": "demo@claude/a/2026-12-25-backlog:./docs/backlog/backlog.md#D1", "text": "hold"}, "invalid_key"),
+            ("case_variant", {"id": "e7", "kind": "answer", "key": "demo@claude/a/2026-12-25-backlog:Docs/Backlog/backlog.md#D1", "text": "hold"}, "invalid_key"),
             ("unsupported_kind", {"id": "e8", "kind": "stop", "key": DOC_KEY + "#D1", "text": "hold"}, "unsupported_kind"),
             ("hold_on_backlog", {"id": "e9", "kind": "hold", "key": DOC_KEY + "#D1"}, "unsupported_kind"),
             ("empty_id", {"id": "", "kind": "answer", "key": DOC_KEY + "#D1", "text": "hold"}, "invalid_id"),
@@ -889,11 +889,13 @@ class SnapshotsCorruptionTruncationAndPost(Base):
             with patch.object(mod, "__file__", str(fake)):
                 self.assertNotEqual(h._code_stamp(me), base, mod.__name__)
 
-    def test_new_reader_stays_disconnected_from_act_drain_until_s25(self):
+    def test_act_drain_snapshots_into_board_inbox(self):
         self.write_line(self.log, {"id": "d-1", "kind": "snooze", "key": "card-1", "at": NOW, "road": "board (signed)"})
         res = h.act_drain(root=self.cache_dir)
         self.assertEqual(res["drained"], 1)
-        self.assertFalse(inbox.path(self.log).exists())
+        self.assertTrue(inbox.path(self.log).exists())
+        state = inbox.load(self.log)
+        self.assertEqual(state["positions"]["log"], self.log.stat().st_size)
 
 
 

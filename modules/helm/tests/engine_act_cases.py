@@ -413,8 +413,16 @@ check(("tok-5" in st5["drained"], (st5["receipts"].get("tok-5") or {}).get("stat
       "  a drain killed inside a verb: marked before the verb, its outcome said unknown, never run again nor refused as a log line later")
 
 
+t0 = time.time()
+
+
 class Mcp:
     def call(self, name, args):
+        if name == "live_events":
+            after = args.get("after") or 0
+            evs = [{"seq": 1, "name": "helm-action", "at": t0, "from": {"name": owner}, "data": dict(press)},
+                   {"seq": 2, "name": "helm-action", "at": t0, "from": {"name": owner}, "data": dict(press2)}]
+            return {"events": [e for e in evs if e["seq"] > after], "next_after": max(after, 2)}
         return {}
 
 
@@ -423,20 +431,8 @@ owner = h.helmlib.display(asklib.owner())
 press = {"v": 1, "id": "press-1", "kind": "kick", "host": "node-1", "target": "fleet:tide-s4", "key": "engine:kick:node-1:fleet:tide-s4",
          "road": "board (signed)", "signed": True}
 press2 = dict(press, id="press-2", kind="cancel", key="engine:cancel:node-1:fleet:tide-s4")
-h.board_space = lambda root=None: "space-12345678"
+(CACHE / "overview-space.txt").write_text("space-12345678\n")
 h._mcp = lambda deadline=None: Mcp()
-
-
-def _room_actions(mcp, space, hold=0, status=None):
-    """Stands in for helm_render._room_actions with its signature: the two presses, the room read to its end
-    (`status['complete']`, which act_drain passes since its settle road reads it)."""
-    if status is not None:
-        status["complete"] = True
-    return ([{"seq": 1, "at": time.time(), "from": owner, "data": {k: v for k, v in press.items() if k not in ("road", "signed")}},
-             {"seq": 2, "at": time.time(), "from": owner, "data": {k: v for k, v in press2.items() if k not in ("road", "signed")}}], 2)
-
-
-h._room_actions = _room_actions
 os.environ["MEMO_SHEEP_MCP"] = "stub"
 LOG.write_text("")
 res = h.act_drain(root=CACHE)

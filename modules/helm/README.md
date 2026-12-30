@@ -22,7 +22,7 @@ question takes instead of a prompt nobody would answer, and the board that shows
 | `bin/scope_days.py`, `bin/scope_brief.py`, `bin/scope_page.py` | a confidential scope's daily report, whole: its landings by ship, finished ships with their docs' images, fixes, upkeep, decisions, tokens and time, in its document's `days`; the day's summary, written by a model on a login the scope may use, its words kept in the scope's `console/day/`; and `regatta helm report --scope NAME [--day YYYY-MM-DD] [--open]`, run inside the scope: the same report as one page, `console/report.html` |
 | `bin/scope_reports.py`, `bin/scope_job.py` | the scope's reports, backlog and weekly passes, read inside its anchor by bounded children; its own five-minute job on the scope's yard, else the configured primary laptop (`install.sh --plist-scope`, attended `--schedule-scope` or `--remove-scope`) |
 | `bin/idea_capture.py` | an idea said on the board, by `helm idea "<text>"` or in the VS Code extension's box (`helm idea --editor-act`): filed through `sparks drop`, started by nothing here, with its receipt and capture proof |
-| `bin/board_inbox.py`, `board_input.py`, `board_room.py`, `board_settle.py`, `durable.py` | the board's durable inbox (`board_inbox.py`), `regatta helm inbox` (`board_settle.py`: what it owes that no drain recovers, and a person's word that closes one record), checked persistent signed append, bounded log snapshots and raw envelope classifier (`board_input.py`, disconnected from `act_drain` until idea-start S25), the board's room read as evidence (`board_room.py`, disconnected likewise), and the strict read and whole replacement (`durable.py`) shared with the Backlog's Course state |
+| `bin/board_inbox.py`, `board_input.py`, `board_room.py`, `board_drain.py`, `board_settle.py`, `durable.py` | the board's durable inbox (`board_inbox.py`), `regatta helm inbox` (`board_settle.py`: what it owes that no drain recovers, and a person's word that closes one record), checked persistent signed append, bounded log snapshots and raw envelope classifier (`board_input.py`), the board's room read as evidence (`board_room.py`), inbox narrowing delivery and authoritative settlement before receipt pruning (`board_drain.py`, connected to `act_drain` in idea-start S25), and the strict read and whole replacement (`durable.py`) shared with the Backlog's Course state |
 | `bin/backlog.py`, `backlog_sources.py`, `backlog_ideas.py`, `backlog_idea_brief.py`, `backlog_answers.py`, `backlog_rows.py`, `backlog_board.py`, `backlog_road.py`, `backlog_course.py`, `backlog_start.py`, `backlog_bugs.py`, `backlog.js`, `backlog.css` | `regatta helm backlog`: the derived items, estimates and rank, the bugs' weekly line, the rolling Course branch and its words, the hourly starter; the board's read-only Backlog view, through an output field allowlist into `backlog.json` beside `state.json` |
 | `bin/issues.py` | `regatta helm issues setup`: sets up and checks the GitHub Issues and Project home for ships, steps and jobs (`--check` anywhere: the keys, the 11 labels, the Project, its `Status` and `Host` fields and `Ships` and `Steps` views, no auto-add filter taking `job`, the machine account's `WRITER` role and its token's `project` scope; `--create` under the owner's login creates them) |
 | `bin/issues_writer.py` | `regatta helm issues pass`: writes job issues under their step's issue, or their San Francisco day's where they implement no step, a step labelled with its newest job's state and closed once its doc on main reads it done, one comment of queue lines per job per pass, the job's queue state as one label (a person's labels kept), the issue closed at its entry's end and opened again at a re-put, a day's issue closed with its last job; a doc's ship above its steps, every step of the plan under it and blocked by the open or done steps its `after:` names, with a table edited every 15 minutes at most, closed once the doc on main reads built, measured or superseded; ships, steps and days on the Project with `Status` and `Host`; GitHub's limits waited out, a gone issue dropped or made anew, a refused write counted, a write whose answer was lost found by its marker; file/index cursors and quiet text, guarded repos skipped; on a host with no state the map is read back from the issues' markers and the log before anything is written; closed jobs leave the map after 60 days; on the issues host alone, once `helm/issues-armed` reads `yes`. `pass --dry-run` prints the writes on any host with no token; `issues report` reads delays and call counts from the writer's own record; `issues timer --plist\|--check\|--install\|--remove` (`bin/issues_timer.py`) is the 60-second job, for the issues host |
@@ -280,6 +280,9 @@ copies, and only the receipts are lost. On a host with one board cache, a torn c
 three, which drains the whole log again. The presses that waited run at the first drain after the mend, whatever their age;
 an idea waits 16 minutes and is then filed without its token capture proof, unless it is sent again under the same id.
 
+`actions.counted.jsonl` keeps the shared board's drained backlog answers for `helm act --stats` and the day report alone:
+no drain reads it, and losing it costs counts, never an answer.
+
 `actions.idea-proofs.json` holds one signed record per idea (`idea_capture.py`): what was filed, by which road, and
 whether a verified press stood behind it (road `board (signed)`), or an act from the editor's text box in a focused
 local window (road `editor (attended)`; plain `editor` for any other act), or a verified recording (road `board recording
@@ -291,11 +294,31 @@ say the idea again under a new id.
 digests against log truncation), the work still owed and the ids that are settled, in one file replaced whole. Its
 `.initialized` marker makes a missing file a loss. `board_input.py` checks and syncs persistent signed appends before
 `POST /action` succeeds (marking `actions.initialized`), snapshots persistent and cache logs through complete newline
-boundaries, and classifies signed and room envelopes before filtering; idea-start S25 connects `act_drain` to it. `board_room.py`
+boundaries, and classifies signed and room envelopes before filtering, all of it in each `act_drain` (idea-start S25). `board_room.py`
 reads the board's room from its oldest event and saves the events that follow on from the saved position. Where a read that
 came to the room's end shows a hole, a reset or anything else it cannot place, it reads the room again: a loss both reads
 show is recorded as a gap and passed, a reset closes the old source and opens a new one, and where the two disagree it saves
-nothing further and says so. An outstanding gap blocks the pass's `ok` until a person settles it. S25 connects it too.
+nothing further and says so. An outstanding gap blocks the pass's `ok` until a person settles it: no yes on the
+backlog is saved until then, while a stop still is. A yes committed on this host before the upgrade and never pushed goes
+out with the next Save, a stop's included.
+
+The first drain on a host that had none writes the inbox and freezes in it what the board had drained before. An old answer
+on the backlog goes to its writer once more, so that no stop is lost, but no page is saved for it again. Its saved receipt and
+the drain's lines name each question such a stop holds: answer it again if the idea should go on. A stop the page had taken in
+already keeps the receipt it has. A duplicate acknowledgement names it only where the writer confirms the stop still stands, and
+the row stays owed while the writer does not say. An old diverged refusal taken again by another cache whose
+inbox already settled it asks for the answer again, instead of waiting as sent.
+
+The page sends each waiting answer again with its next Save, under that Save's time: the same words under the same id are one
+answer, and the first one's row stands. Other words under the id are a conflict a person settles. A backlog answer from a viewer
+who is not the owner gets a refused receipt once and no drained mark, so the owner's own answer under that id still counts, and
+takes that receipt away while it waits. A
+commit that never left this host is dropped, and the branch is origin's again, once origin holds each of its answers or the board
+refused them as conflicting; never while a worktree has the branch out or is in the middle of a rebase of it.
+
+An inbox that is torn, or gone while its marker stands, stops the whole pass (`board inbox unread: …; nothing drained`).
+Restore `actions.inbox.json` from a backup. Never remove the marker to get past it: the next drain would then take every
+answer the board has drained as one from before the upgrade, and lose what was still owed.
 
 `regatta helm inbox [--json]`, on the host whose inbox it is, lists what no drain can recover (idea-start S28): a lost range
 of the room, an input that did not read, and an answer whose number names nothing at the backlog's writer. Each line gives

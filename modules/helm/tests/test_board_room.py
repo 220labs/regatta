@@ -30,7 +30,7 @@ import board_room as br  # noqa: E402
 import durable  # noqa: E402
 
 os.fsync = lambda fd: None   # no case here cuts the power: test_board_inbox.py holds the inbox to its syncs
-KEY = "demo@claude/laptop/2026-12-25-bl:docs/backlog/backlog.md#D1"
+KEY = "demo@claude/laptop/2026-12-25-backlog:docs/backlog/backlog.md#D1"
 SPACE = "space-s22-room"
 SRC = "room:" + SPACE
 CONFIG = T / "config/helm/board-space"
@@ -674,6 +674,7 @@ class CutAndMalformed(Case):
                 self.setUp()
                 r = self.take(Room([ev(1, "stop-1", **{"from": who})]))
                 self.assertEqual((r["ok"], self.places(), [x["from"] for x in r["retained"]]), (True, {SRC: 1}, [""]))
+                self.assertEqual([bool(x.get("viewer_unread")) for x in r["retained"]], [bool(taken)])
                 self.assertEqual([w["data"]["reason"] for w in r["inbox"]["work"].values()], ["viewer_unread"] * taken)
 
     def test_a_save_refused_whole_keeps_no_claim_of_its_items(self):
@@ -806,9 +807,6 @@ class SavesAndBinding(Case):
         br.take_room(self.log, self.cache, lambda: None)
         (self.cache / "overview-space.txt").unlink()
         self.assertEqual(self.take(Room())["blocked"], ["board room binding lost"])
-
-    def test_the_reader_stays_off_the_drain_until_s25(self):
-        self.assertNotIn("board_room", (MODULE / "bin/helm_render.py").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

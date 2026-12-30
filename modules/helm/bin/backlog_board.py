@@ -1,6 +1,6 @@
 """A board answer at the backlog's writer (idea-start S20): one event of the board's inbox, narrowed into the Course state
 on the backlog host before anything acknowledges it. `board_stop` is the writer's end; `deliver` (S24) reaches it from
-any host of the fleet, with no caller until S25. `stands` (S28) asks the same writer what stops stand, for `helm inbox`.
+any host of the fleet, called by board_drain.py (S25). `stands` (S28) asks the same writer what stops stand, for `helm inbox`.
 
 `board_stop` stops an idea or changes nothing. A listed yes passes, for the document's own commit alone may grant it. The question
 is known by its number and read by the writer's own lease: a clone's copy of the page may be an older one. The stop, the
@@ -24,6 +24,7 @@ VERSION = 1
 # what an event says, and no more: a title or options from another host's clone are refused. RECEIVED is when a host of
 # ours took it in (epoch s or ms), left out where only the viewer's word for it is known
 MUST = {"id": str, "doc": str, "item": str, "text": str, "signed": bool}
+MAY = ("received", "old")   # OLD, True alone: the board drained it before it had an inbox (S25), so its document handling is over
 WRITTEN = ("applied", "kept", "stale")   # on disk now: the row stopped; it waits for its note; a release came after it
 # "duplicate" was on disk already. "yes", "verify" (a room's yes), "silent" and "other" (another kind of item) stop nothing
 # and leave the document's own handling owed.
@@ -109,8 +110,17 @@ def _wait(state, key, word, at, event):
     answers.record(state, key, word, at, event=event)
 
 
-def judge(state, item, text, at, event, signed):
-    """Take one answer into STATE: (its outcome, the card it owes or None)."""
+def _unreadable(state, item, targets, text):
+    """Whether TEXT is a letter past A on a number that no lease and no row's offer holds, so nothing says what it picked."""
+    letter = text.strip().upper()
+    return len(letter) == 1 and letter in answers.LETTERS[1:] and not answers.lease_of(state, item) \
+        and not any(state["ideas"][n]["offer"] == item for n in targets)
+
+
+def judge(state, item, text, at, event, signed, old=False):
+    """Take one answer into STATE: (its outcome, the card it owes or None). An OLD letter that nothing can read any more was
+    acted on when it was given: it stops nothing now, where a new one would. Nor does an OLD yes beside another choice: the
+    board of its time settled which of the two stands."""
     if not text.strip():
         return "silent", None
     if any(r["id"] == item and not answers.key_of(k) for k, r in state["numbers"].items()):
@@ -121,7 +131,11 @@ def judge(state, item, text, at, event, signed):
         return "duplicate", None
     if not targets and not key:
         return "unassigned", None
+    if old and _unreadable(state, item, targets, text):
+        return "silent", None
     word, card = _word(state, item, targets, text), answers.UNPICKED
+    if old and word not in answers.STOPS:
+        return "yes" if signed else "verify", None
     if word not in answers.STOPS:
         second = [n for n in targets if signed and _other_choice(state, n, item, word)]
         if not second and not (signed and not targets and _other_waits(state, key, word)):
@@ -136,7 +150,7 @@ def judge(state, item, text, at, event, signed):
 
 
 def _reads(entry):
-    return (isinstance(entry, dict) and set(MUST) <= set(entry) <= set(MUST) | {"received"}
+    return (isinstance(entry, dict) and set(MUST) <= set(entry) <= set(MUST) | set(MAY) and entry.get("old", True) is True
             and all(type(entry[k]) is t for k, t in MUST.items()) and entry["id"] and entry["id"] == entry["id"].strip())
 
 
@@ -232,7 +246,8 @@ def board_stop(entry):
         with course.locked(wait=False):
             state, now = course.load(), time.time()
             outcome, card = ("unassigned", None) if not ours(state, entry["doc"]) else judge(
-                state, entry["item"], entry["text"], instant(entry.get("received"), now), event_of(entry["id"]), entry["signed"])
+                state, entry["item"], entry["text"], instant(entry.get("received"), now), event_of(entry["id"]), entry["signed"],
+                old=entry.get("old", False))
             if card:
                 course.save_card(state, entry["item"], card)
             if outcome in WRITTEN:
@@ -305,12 +320,13 @@ def _answer(v):
             and bool(v[1]) == (v[0] == "open") and all(isinstance(k, str) and answers.key_of(k) == k for k in v[1]))
 
 
-def stands(asks):
+def stands(asks, deadline=None):
     """(`standing`'s word for each of ASKS, [doc, item]; the keys of every idea among them that lacks a stop), read here or
     over ssh as `deliver` goes, or (None, []) where no whole answer to this very question came back. Page addresses, numbers
-    and note keys go out, no words of an input."""
+    and note keys go out, no words of an input. Past DEADLINE, an epoch, nothing is waited for."""
     ask = {"asks": [list(q) for q in asks]}
-    got = _reach("standing", ask, time.time() + WAIT)[0]
+    end = time.time() + WAIT
+    got = _reach("standing", ask, end if deadline is None else min(end, deadline))[0]
     if isinstance(got, str):
         got = last_word(got)
     said = got.get("stands") if isinstance(got, dict) else None

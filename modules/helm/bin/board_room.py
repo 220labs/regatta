@@ -1,6 +1,6 @@
 """The board's room read once a pass, as evidence (idea-start S22), and a second time where the first read came to the room's
 end and does not follow on from the saved position (S31). What the reads prove is saved by board_inbox with everything it
-owes in one replacement. Not connected to helm_render's drain yet (S25 connects it).
+owes in one replacement. board_drain.py connects it to helm_render's drain (S25).
 
 live_events answers {"events": [{seq, at, name, data, from, age_ms}], "next_after"}, up to 200 a page from the oldest it
 keeps. An empty page hands back the caller's own `after` (probed 2026-12-26), so an end proves nothing about the
@@ -345,9 +345,13 @@ def _retained(seen, owner_seen):
             if not board_input._depth_ok(e["data"]):
                 whole = whole and _foreign(e, owner_seen)
                 continue
-            row = json.dumps([_viewer(e) or "", _stripped(e["data"])], ensure_ascii=False)
+            who = _viewer(e)
+            row = json.dumps([who or "", _stripped(e["data"])], ensure_ascii=False)
             viewer, data = json.loads(row.encode("utf-8", "replace"))   # half an emoji is JSON, but no UTF-8
-            out.append({"seq": n, "at": e.get("at"), "from": viewer, "data": data})
+            item = {"seq": n, "at": e.get("at"), "from": viewer, "data": data}
+            if who is None:
+                item["viewer_unread"] = True
+            out.append(item)
     return out, whole
 
 
@@ -449,7 +453,11 @@ def take_room(log, root, client, *, owner_seen=None, deadline=None, pages=PAGES)
         if mcp is None:
             return fail("board room client missing")
         r, got = look(mcp.call, space, state, owner_seen=owner_seen, deadline=deadline, pages=pages), {}
-        state = replaced(lambda s: got.update(take(s, space, r, owner_seen=owner_seen)))
+
+        def apply_room(s):
+            got.update(take(s, space, r, owner_seen=owner_seen))
+            inbox.mark_taken(s, got.get("taken") or ())
+        state = replaced(apply_room)
     except RecursionError:   # an event nested past what this Python can write: raised in the change, before any write
         return fail(UNREAD)
     except inbox.Uncertain:

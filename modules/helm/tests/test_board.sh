@@ -1989,19 +1989,23 @@ try:
     # A room's claimed road cannot turn another viewer into the owner; listed short names can save.
     (fb_root / "overview-space.txt").write_text("space-feedback")
     k._config_lines = lambda key, *a, **kw: ["Sammy"] if key == k.OWNER_VIEWERS_KEY else old_lines(key, *a, **kw)
-    h._room_actions = lambda *a, **kw: ([
-        {"from": who, "data": {"id": eid, "kind": "feedback", "key": key, "text": text, "road": "board (signed)"}}
-        for who, eid, key, text in [
+    fb_events = [
+        {"seq": i + 1, "name": "helm-action", "from": {"name": who},
+         "data": {"id": eid, "kind": "feedback", "key": key, "text": text, "road": "board (signed)"}}
+        for i, (who, eid, key, text) in enumerate([
             ("Mallory", "fb-stranger", fb_key, "Never write this"),
             ("Sammy", "fb-room", fb_key, "More doc feedback"),
             ("Sammy", "fb-badpath", "demo@claude/test/feedback:../outside.md", "Invalid"),
             ("Sammy", "fb-itemkey", fb_key + "#D2", "Invalid"),
             ("Sammy", "fb-empty", fb_key, "  "),
-        ]], None)
+        ])]
     os.environ["MEMO_SHEEP_MCP"] = "stub"
     # act_drain only reads a room when an MCP client exists.
     class FeedbackMcp:
-        def call(self, *a):
+        def call(self, name, args):
+            if name == "live_events":
+                after = args.get("after") or 0
+                return {"events": [e for e in fb_events if e["seq"] > after], "next_after": max(after, len(fb_events))}
             return {}
     h._mcp = lambda *a: FeedbackMcp()
     rfb = h.act_drain(root=fb_root)["receipts"]
@@ -2543,7 +2547,8 @@ class McpStub(http.server.BaseHTTPRequestHandler):
         if m == "tools/call":
             name, args = req["params"].get("name"), req["params"].get("arguments") or {}
             if name == "live_events":
-                evs = [] if (args.get("after") or 0) >= 5 else [
+                after = args.get("after") or 0
+                all_evs = [
                     {"seq": 1, "name": "helm-action", "from": {"name": "Mallory"}, "data": {"v": 1, "id": "ev-mallory", "kind": "answer", "key": doc_key + "#D3", "hash": decs["D3"]["hash"], "text": "A"}},
                     {"seq": 2, "name": "helm-action", "from": {"name": "Sam"}, "data": {"v": 1, "id": "ev-room-d3", "kind": "answer", "key": doc_key + "#D3", "hash": decs["D3"]["hash"], "text": "A — alpha", "road": "board (signed)", "signed": True, "keys": 2, "took_ms": 1100, "corrections": 0, "at": 1700000120}},
                     # the owner under a short room name keel/owner-viewers lists (the S4 fix round's review, item 16)
@@ -2553,7 +2558,7 @@ class McpStub(http.server.BaseHTTPRequestHandler):
                     # how long the owner had the board on screen (board_seen.py): no action, a row in the owner's time
                     {"seq": 5, "name": "helm-seen", "at": time.time() - 5, "from": {"name": "Sam"}, "data": {"v": 1, "spells": [[int(time.time()) - 600, int(time.time()) - 300]]}},
                 ]
-                out = {"events": evs}
+                out = {"events": [e for e in all_evs if e["seq"] > after], "next_after": max(after, len(all_evs))}
             elif name == "live_push":
                 with open(mcp_log, "a") as f:
                     f.write(json.dumps(args) + "\n")
@@ -4902,6 +4907,8 @@ else echo "  SKIP the single-draft lifecycle: no node"; fi
 echo "the composer's start word (idea-entry S19)"
 if [ -f "$B/../../sextant/lib/startword.py" ] && command -v node >/dev/null 2>&1; then python3 "$TD/idea_word_cases.py" "$T" "$B" || fails=$((fails+1))
 else echo "  SKIP the start word's read-back: no sextant here, or no node"; fi
+echo "board inbox delivery before pruning (idea-start S25)"
+python3 "$TD/board_deliver_cases.py" "$T" "$B" || fails=$((fails+1))
 
 echo
 skipped=$(grep -q "^SKIP" "$T/frames.out" && echo " (the render cases skipped: $(sed -n "s/^SKIP //p" "$T/frames.out" | head -1))")

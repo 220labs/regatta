@@ -372,3 +372,9 @@ class Rows(unittest.TestCase):
                 self.assertRaises(rows.Refused, rows.check, self.s)
             self.s["ideas"][A][field] = 2000
             rows.check(self.s)
+
+    def test_ledger_stop_with_earlier_stops_is_not_read_as_unanswered_silence(self):
+        taken = {"word": "hold", "at": 1000 + 8 * DAY, "why": "unanswered for seven days", "earlier": ["board:e1"]}
+        rows.ledger_stop(self.s, A, "note-000000000001", taken, 1000 + 9 * DAY)
+        self.assertEqual((self.r["state"], self.r["stop"]["kind"], self.r["stop"]["at"]), ("held", "hold", 1000 + 8 * DAY))
+        self.assertIn("board:e1", self.r["seen"])

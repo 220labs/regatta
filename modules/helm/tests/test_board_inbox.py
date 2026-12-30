@@ -529,6 +529,48 @@ console.log(JSON.stringify(said));
             h.act_main(type("A", (), {})())
         self.assertIn("board-state.json does not read", out.getvalue())
 
+    def test_narrowed_marks_work_monotonically_and_settle_drops_it(self):
+        log = self.dir / "narrow-log.jsonl"
+        inbox.replace(log, lambda s: inbox.take(s, "log", 0, 10, [{"id": "ev:1", "at": 10, "data": {"id": "1"}}]))
+        st = inbox.replace(log, lambda s: self.assertTrue(inbox.narrow(s, "ev:1", "applied")))
+        self.assertEqual(st["work"]["ev:1"]["narrowed"], "applied")
+        self.assertEqual(inbox.load(log)["work"]["ev:1"]["narrowed"], "applied")
+        # idempotent replay; changing or dropping narrowed is refused
+        inbox.replace(log, lambda s: self.assertFalse(inbox.narrow(s, "ev:1", "applied")))
+        with self.assertRaises(inbox.Refused):
+            inbox.replace(log, lambda s: inbox.narrow(s, "ev:1", "yes"))
+        with self.assertRaises(inbox.Refused):
+            inbox.replace(log, lambda s: s["work"]["ev:1"].pop("narrowed"))
+        with self.assertRaises(inbox.Refused):
+            inbox.replace(log, lambda s: s["work"]["ev:1"].__setitem__("narrowed", ""))
+        st = inbox.replace(log, lambda s: self.assertTrue(inbox.settle(s, "ev:1", "refused", 200)))
+        self.assertNotIn("narrowed", st["done"]["ev:1"])
+        self.assertEqual(st["done"]["ev:1"]["outcome"], "refused")
+        inbox.replace(log, lambda s: self.assertFalse(inbox.narrow(s, "ev:1", "applied")))
+
+    def test_cutover_is_monotonic_and_dropped_on_settle(self):
+        log = self.dir / "cutover-log.jsonl"
+        st0 = inbox.replace(log, lambda s: self.assertTrue(inbox.set_cutover(s, {"ev-pre-2": 1798400000.5, "ev-pre-1": True})))
+        self.assertEqual(st0["cutover"], {"ev-pre-1": 0, "ev-pre-2": 1798400000.5})   # True is no time
+        with self.assertRaises(inbox.Refused):
+            inbox.replace(log, lambda s: inbox.set_cutover(s, {"ev-pre-3": 0}))
+        with self.assertRaises(inbox.Refused):
+            inbox.replace(log, lambda s: s["cutover"].update({"ev-pre-3": 0}))
+        with self.assertRaises(inbox.Refused):
+            inbox.replace(log, lambda s: s.pop("cutover"))
+        inbox.replace(log, lambda s: inbox.take(s, "log", 0, 10, [{"id": "ev:c1", "at": 10, "data": {"id": "c1"}}]))
+        st = inbox.replace(log, lambda s: self.assertTrue(inbox.mark_cutover(s, "ev:c1")))
+        self.assertTrue(st["work"]["ev:c1"]["cutover"])
+        inbox.replace(log, lambda s: self.assertFalse(inbox.mark_cutover(s, "ev:c1")))
+        with self.assertRaises(inbox.Refused):
+            inbox.replace(log, lambda s: s["work"]["ev:c1"].pop("cutover"))
+        with self.assertRaises(inbox.Refused):
+            inbox.replace(log, lambda s: s["work"]["ev:c1"].__setitem__("cutover", False))
+        st = inbox.replace(log, lambda s: self.assertTrue(inbox.settle(s, "ev:c1", "yes", 200)))
+        self.assertNotIn("cutover", st["done"]["ev:c1"])
+        self.assertEqual(st["cutover"], {"ev-pre-1": 0, "ev-pre-2": 1798400000.5})
+        inbox.replace(log, lambda s: self.assertFalse(inbox.mark_cutover(s, "ev:c1")))
+
 
 if __name__ == "__main__":
     unittest.main()

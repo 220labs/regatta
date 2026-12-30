@@ -3,6 +3,30 @@
 ## Unreleased
 
 
+- idea-start S25, the landing's review (2026-12-30): a waiting backlog answer the page sends again under a later time is a
+  replay, no conflict (`board_inbox.digest` leaves its `at` out). The owner's signed yes to words a room answer had written
+  already counts as the owner's when another choice comes. A local commit of a choice refused as conflicting, or of an answer
+  origin holds by another commit, no longer goes out with the Course pass or leaves the branch diverged
+  (`backlog_course.spent`). A viewer who is not the owner sees one refused receipt. The upgrade's notice goes only to the stop
+  that holds the question, never over a pushed receipt. One delivery that raises leaves its own row owed and stops no other
+  action, and deliveries take the drain's share of its deadline. After such a branch is dropped the Course pass reads on from
+  where the two part, a rebase of the branch in any worktree counts as having it out, the upgrade's notice is saved before the
+  pass goes on, and a room answer kept in the log is dated when it was kept.
+  An answer another host pushes while two others on its question conflict reads as pushed. A backlog answer from the shared
+  board counts in `helm act --stats` and the day report again, from `actions.counted.jsonl`, which the drain never reads. Two
+  conflicting answers older than a release are refused without the word "held". Cases: `tests/board_deliver_cases.py`.
+- idea-start S25 S2 follow-up (2026-12-30): a retry of an unpushed backlog Save proves that the validated commit descends
+  from the judged origin tip, then pushes that immutable commit with an exact lease on the tip. A deletion or rewind
+  between validation and push leaves the answer owed; moving the local branch cannot send unjudged work. Missing tips or
+  unread ancestry send nothing. The workflow drops two redundant exclusions already covered by `modules/helm/bin/` and
+  retains both leak-list entries. Cases: `tests/board_deliver_cases.py`.
+- idea-start S25 fix round (2026-12-30): upgrade stops keep a saved receipt naming their question, including a duplicate
+  acknowledgement after a lost reply where the writer confirms the stop still stands. A requeued diverged answer already
+  settled as pre-upgrade history by another cache asks for the answer again. Receipts recovered after a killed pass retain
+  the answer's time, words, signed item hash and shared-board warning, and recover a settled requeued room answer even after
+  its event is gone. The README names the old unpushed local commit that the next Save carries. Cases: `tests/board_deliver_cases.py`,
+  now also runnable alone through `check --only`.
+- idea-start S25 (2026-12-29): `helm_render.act_drain` now snapshots persistent and cache action logs (`board_input.take_logs`) and the bound room (`board_room.take_room`) into `board_inbox` before the general drain, delivers every un-narrowed backlog item to `backlog_board.deliver` (`board_drain.py`) before any backlog document Save, withholds backlog Saves while narrowing is unacknowledged and non-stop Saves while any source is incomplete or an unresolved blocker stands, stops conflicting signed choices instead of superseding them unseen, reconciles pre-upgrade history without replaying historical side effects, persists authoritative Save outcomes in `board_inbox` before writing `board-state.json` or pruning receipts, and keeps uncertain pushes, missing clones and retries past the display limit outstanding. The first write freezes what the board had drained and when (`cutover`): such an answer is told to the writer once more as `old`, a stop among them is named in the drain's lines, and none is saved to a page again. A file at the backlog doc's path on any other branch is a doc like the rest. Also settles S20's `backlog_rows.ledger_stop()` earlier-stops condition and S24's three remaining delivery regressions (`PLAN_NO_PEER`, `asklib.peer_alias`, far-side `WAIT` alarm). Cases: `tests/board_deliver_cases.py`, `tests/test_board_inbox.py`, `tests/backlog_board_cases.py`, `tests/backlog_row_cases.py`.
 - The owner's time on the board and in VS Code (2026-12-29, `docs/owner-time-2026-12-29.md`): the extension appends each
   spell its local window is focused and in use to `state/helm/vscode-time/`, times, a digest of the checkout and the worktree's name, never a path
   (`vscode/src/spells.ts`). `bin/board_seen.js` and `board_seen.py` do the same for the board on screen, one room event an

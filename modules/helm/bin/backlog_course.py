@@ -159,8 +159,22 @@ def git(repo, *args, data=None, env=None, optional=False):  # cq: git-wrapper a 
 
 
 def unchecked(repo, branch):
-    if "branch refs/heads/" + branch in git(repo, "worktree", "list", "--porcelain").splitlines():
+    if "branch refs/heads/" + branch in git(repo, "worktree", "list", "--porcelain").splitlines() or rebasing(repo, branch):
         raise Refused("helm backlog: the Course branch has a worktree; release it before publishing")
+
+
+def rebasing(repo, branch):
+    """Whether a worktree is in the middle of a rebase of BRANCH: its HEAD is detached, so git's list names no branch there."""
+    common = Path(repo, git(repo, "rev-parse", "--git-common-dir"))
+    for head in (h for d in ("rebase-merge", "rebase-apply") for h in (common / d, *common.glob("worktrees/*/" + d))):
+        try:
+            if (head / "head-name").read_text(encoding="utf-8", errors="replace").strip() == "refs/heads/" + branch:
+                return True
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as e:
+            raise Unread("helm backlog: a worktree's rebase record does not read; nothing written") from e
+    return False
 
 
 def commit(repo, branch, base, text, message):
@@ -1176,6 +1190,27 @@ def location(state, repo, now):
     return repo, branch
 
 
+def spent(repo, before, far):
+    """Whether every commit of BEFORE that origin's tip FAR lacks is a board's, each of its events one origin holds by another
+    commit or a signed choice refused for its conflict with another: nothing here is still to be sent."""
+    lines = (git(repo, "log", "--format=%x1e%H%n%B", "%s..%s" % (far, before), optional=True) or "").split("\x1e")
+    events = [set(re.findall(r"^Board-Event:[ \t]*(\S+)", rec, re.M)) for rec in lines if rec.strip()]
+    if not events or not all(events):
+        return False
+    have = set(re.findall(r"^Board-Event:[ \t]*(\S+)", git(repo, "log", "--format=%B", far, optional=True) or "", re.M))
+    return all(ids <= have for ids in events) or all(ids <= have | conflicted() for ids in events)
+
+
+def conflicted():
+    """The ids of the signed choices this host's board refused as conflicting; none where its inbox does not read."""
+    import board_inbox
+    try:
+        done = board_inbox.load(board_inbox.actions_log())["done"]
+    except board_inbox.InboxError:
+        return set()
+    return {i[len("ev:"):] for i, row in done.items() if i.startswith("ev:") and row["outcome"] == "conflicted"}
+
+
 def sync_branch(repo, branch, state, unpushed_ok=False):
     """Fast-forward the Course branch from origin before a pass or a word reads or commits.
     `unpushed_ok`: a branch origin has never seen (a first pass) is left as it is."""
@@ -1187,12 +1222,22 @@ def sync_branch(repo, branch, state, unpushed_ok=False):
         if origin_lacks(repo, head):
             return
         raise Refused("helm backlog: Course git operation refused; no build started")
-    far = git(repo, "rev-parse", remote)
+    far, last = git(repo, "rev-parse", remote), state.get("origin_tip")
+    if far != before and (not last or git(repo, "merge-base", "--is-ancestor", last, far, optional=True) is not None) \
+            and spent(repo, before, far):
+        # a push refused under a worktree left the board's commit here alone, and its answer went onto origin past it
+        git(repo, "update-ref", head, far, before)
+        before = far
+    cursor = state.get("cursor")
+    if far == before and cursor and git(repo, "merge-base", "--is-ancestor", cursor, far, optional=True) is None \
+            and spent(repo, cursor, far):
+        # read here before it was dropped, by the lines above or by the board's drain: read on from where the two part
+        state["cursor"] = git(repo, "merge-base", cursor, far)
+        save(state)
     if far == before or git(repo, "merge-base", "--is-ancestor", far, before, optional=True) is not None:
         # Origin behind the local tip: confirm it only when it moved on from the tip last confirmed,
         # never when it was rewound past it (a later replay on the rewound tip would read as moving
         # on); this pass's own push takes origin forward again (the landing's review, 2026-11-30).
-        last = state.get("origin_tip")
         if not last or git(repo, "merge-base", "--is-ancestor", last, far, optional=True) is not None:
             confirmed(state, far)
         return
@@ -1208,7 +1253,7 @@ def sync_branch(repo, branch, state, unpushed_ok=False):
     # force-push that replays read commits or drops a hold) would have its words read twice, and a
     # dropped hold lifted with no release (the landing's review, 2026-11-30).
     fork = git(repo, "merge-base", before, far, optional=True)
-    cursor, last = state.get("cursor"), state.get("origin_tip")
+    cursor = state.get("cursor")
     if not fork or not cursor or git(repo, "merge-base", "--is-ancestor", before, cursor, optional=True) is None \
             or not last or git(repo, "merge-base", "--is-ancestor", last, far, optional=True) is None:
         raise Refused("helm backlog: the Course branch diverged from origin; nothing written")

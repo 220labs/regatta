@@ -520,9 +520,17 @@ def cases(course):
 
         def test_of_two_answers_of_one_kind_the_newer_stands(self):
             (i, one), _ = self.two()
-            self.assertEqual(self.drain((one, "A", "e1", True), (one, "B", "e2", True)), {"e1": "refused", "e2": "pushed"})
+            self.assertEqual(self.drain((one, "A", "e1", False), (one, "B", "e2", False)), {"e1": "refused", "e2": "pushed"})
+            self.assertEqual(self.drain((one, "B", "e3", True), (one, "B", "e4", True)), {"e3": "refused", "e4": "pushed"})
             self.read()
             self.assertEqual(self.stands(i)[:2], ("go", "way:design"))
+
+        def test_two_signed_choices_that_differ_hold_the_idea(self):
+            (i, one), _ = self.two()
+            self.assertEqual(self.drain((one, "A", "e1", True), (one, "B", "e2", True)), {"e1": "refused", "e2": "refused"})
+            self.state = c.load()   # the writer's stop is on the disk, which reload() would write over
+            self.read()
+            self.assertEqual(self.stands(i)[0], "held")
 
         def test_a_steps_words_are_judged_as_the_course_reads_them(self):
             for action, room, wanted in (("approve", "= recommended", "hold"), ("approve", "A, as recommended", "approve"), ("approve", "looks good", "approve"),

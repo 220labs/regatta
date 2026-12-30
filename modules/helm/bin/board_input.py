@@ -1,5 +1,5 @@
 """Board envelope input: checked signed append, bounded log snapshots and one classifier for signed and room input
-(idea-start S21). Not connected to helm_render's drain yet (S25 connects it; board_room calls classify/take_classified for the room)."""
+(idea-start S21). board_drain.py connects it to helm_render's drain; board_room calls classify/take_classified for the room."""
 import base64
 import datetime as dt
 import fcntl
@@ -12,6 +12,7 @@ import posixpath
 import re
 import stat
 
+import backlog_road
 import board_inbox as inbox
 import durable
 
@@ -196,9 +197,18 @@ def _norm_at(v):
     return 0.0
 
 
+def is_course(rel, branch):
+    """Whether REL on BRANCH is the backlog's Course doc. A file at that path on any other branch is a doc like the rest."""
+    return posixpath.normpath(rel) == BACKLOG_DOC and bool(backlog_road.BRANCH.fullmatch(branch))
+
+
 def _mentions_backlog(val):
+    """Whether VAL names the backlog's doc or may mean to: only a whole key of another branch's file is known not to."""
     if val is None or val == "":
         return False
+    whole = _parse_doc_key(val.split("#", 1)[0]) if isinstance(val, str) else None
+    if whole and posixpath.normpath(whole[2]) == BACKLOG_DOC:
+        return is_course(whole[2], whole[1])
     s = val if isinstance(val, str) else str(val)
     if BACKLOG_RE.search(s.lower()):
         return True
@@ -423,7 +433,7 @@ def _classify_save(env, road, source, at, viewer, room_at, raw_text, pos_extra):
         return [_other("unrelated", base_id if base_ok else "", at, 0, road, viewer, env)]
     if doc_parts is None:
         return fail("invalid_save_doc") if is_bl else skip()
-    doc_is_bl = doc_parts[2] == BACKLOG_DOC
+    doc_is_bl = doc_parts[2] == BACKLOG_DOC and is_course(doc_parts[2], doc_parts[1])
     if raw_key not in (None, "") and (not isinstance(raw_key, str) or raw_key.strip() != doc_parts[3]):
         return fail("target_mismatch") if (is_bl or doc_is_bl) else skip()
     if not doc_is_bl and _mentions_backlog(raw_doc):
@@ -659,6 +669,7 @@ def snapshot_log(path, source, start=0, prefix_digest=None, *, persistent=True, 
         raw_road = val.get("road")
         road, viewer = ("signed", "") if raw_road == "board (signed)" else ("room", own_disp) if raw_road == "room" else ("local", own_disp)
         records.extend(classify(val, road, source, line_end, viewer=viewer, owner_seen=owner_seen,
+                                room_at=val.get("kept_at") if road == "room" else None,   # when it was kept, never "now"
                                 raw_text=text, strict_json=strict_ok, pos_extra=pos_extra))
     return {"ok": not trailing_incomplete, "reason": "incomplete trailing line" if trailing_incomplete else "",
             "source": source, "persistent": persistent, "absent": False, "truncated": False,
@@ -757,6 +768,7 @@ def take_logs(state_log, cache_log=None, *, owner_seen=None):
                     t, c = take_classified(s, sn["source"], sn["start"], sn["end"], sn["records"], prefix_digest=sn["digest"])
                     taken.extend(t)
                     conflicts.extend(c)
+                    inbox.mark_taken(s, t)
             try:
                 cur = inbox.replace(state_p, change)
             except inbox.Uncertain:

@@ -2740,11 +2740,12 @@ class RecoverWaitingAnswersS3(unittest.TestCase):
     def setUp(self):
         LandedAnswersS1.setUp(self)
         self.root, self.log = self.box / "board", self.box / "helm" / "actions.jsonl"
+        self.root.mkdir(parents=True, exist_ok=True)
+        (self.root / "overview-space.txt").write_text("space-landed-s3\n")
         self.room, self.pushed = [], []
         env = mock.patch.dict(os.environ, {"HELM_ACTIONS_FILE": str(self.log), "MEMO_SHEEP_MCP": "stand-in",
                                            "PLAN_CACHE_DIR": str(self.root)})
-        for p in (env, mock.patch.object(h, "board_space", return_value="room"),
-                  mock.patch.object(h, "_mcp", return_value=mock.Mock(call=self.call))):
+        for p in (env, mock.patch.object(h, "_mcp", return_value=mock.Mock(call=self.call))):
             p.start()
             self.addCleanup(p.stop)
 
@@ -2752,7 +2753,10 @@ class RecoverWaitingAnswersS3(unittest.TestCase):
         if name == "live_push":
             self.pushed.append(args["edits"][0]["html"])
             return {}
-        return {"events": [e for e in self.room if e["seq"] > args["after"]]}
+        after = args.get("after") or 0
+        evs = [e for e in self.room if e["seq"] > after]
+        top = max((e["seq"] for e in self.room), default=0)
+        return {"events": evs, "next_after": after if not evs and after >= top else top}
 
     def say(self, viewer="Sam", **data):
         self.room.append({"seq": len(self.room) + 1, "name": h.ACTION_EVENT, "from": {"name": viewer}, "at": "2026-12-24T01:00:00Z",
