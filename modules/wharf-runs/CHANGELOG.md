@@ -1072,6 +1072,10 @@
 - build-review (2026-12-30): recognize cap corrections after committed manual resolutions and compare conflict choices per hunk, so splitting or squashing mixed resolutions earns no fix credit (`tests/test_build_review.sh`).
 - coding-scope S13 (2026-12-30): `builder-host`'s registry fix line names the overlay's `repos.json` through
   `knowledge-commit overlay --open` instead of the layer's checkout name (`tests/test_builder_host.sh`).
+- orca-login-id (2026-12-30): the Orca service's login handover finds `loginwindow` on a real Mac. It looked with `ps -x`, which
+  lists by the real uid, and `loginwindow`'s is root's, so there was no login id and the handover never ran. It now reads
+  `ps -ax` and keeps the line whose effective uid is this user's; the stand-in `ps` hides `loginwindow` without `-a` as
+  macOS does, and a case runs the lookup on the system `ps` (`tests/orca-serve-agent.sh`). Reinstall the agent to take it.
 - `orca-serve-agent` and `clock canary check` (2026-12-30): on macOS, the LaunchAgent `orca-serve-agent` writes now runs
   a one-time login handover before `exec`ing `orca serve --supervise`: keyed on boot session UUID and `loginwindow` pid
   (stored under Library/Caches so it survives multi-day sessions) so it runs once per login session (never on a later

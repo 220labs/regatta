@@ -178,8 +178,22 @@ check "$rc" 0 "  plist still matches orca-serve-agent's own duplicate-agent chec
 # desktop line once $HO/quit-after polls happen after a quit signal), osascript logs and fails if
 # ever invoked (the LaunchAgent must never call Apple Events / trigger a TCC Automation prompt),
 # stub kill logs signals (never signals real pids), sleep logs, sysctl prints boot session UUID.
+# The stand-in ps lists loginwindow only with -a, as macOS does (its real uid is root's), and prints a uid
+# column when asked for one; $HO/other-login is another user's loginwindow line, uid column included.
 cat > "$HB/ps" <<'STUB'
 #!/bin/sh
+all=0 uidcol=0
+for a in "$@"; do
+  case "$a" in (-*a*) all=1 ;; (*uid=*) uidcol=1 ;; esac
+done
+show() {
+  [ -f "$1" ] || return 0
+  if [ -f "$HO_DIR/other-login" ] && [ "$all$uidcol" = 11 ]; then cat "$HO_DIR/other-login"; fi
+  LC_ALL=C awk -v all="$all" -v uidcol="$uidcol" -v uid="$(id -u)" '
+    $2 ~ /\/loginwindow$/ && !all { next }
+    uidcol { sub(/^ *[0-9]+/, "& " uid) }
+    { print }' "$1"
+}
 if [ -f "$HO_DIR/ps-fail" ]; then exit 1; fi
 if [ -f "$HO_DIR/quitting" ] && [ -f "$HO_DIR/quit-after" ]; then
   n=$(cat "$HO_DIR/polls" 2>/dev/null || echo 0)
@@ -187,11 +201,11 @@ if [ -f "$HO_DIR/quitting" ] && [ -f "$HO_DIR/quit-after" ]; then
   echo "$n" > "$HO_DIR/polls"
   lim=$(cat "$HO_DIR/quit-after")
   if [ "$n" -ge "$lim" ]; then
-    cat "$HO_DIR/ps.after" 2>/dev/null || true
+    show "$HO_DIR/ps.after"
     exit 0
   fi
 fi
-cat "$HO_DIR/ps.out" 2>/dev/null || true
+show "$HO_DIR/ps.out"
 STUB
 cat > "$HB/osascript" <<'STUB'
 #!/bin/sh
@@ -239,7 +253,7 @@ sys.exit(subprocess.run(pa).returncode)' "$HO/argv.json" "$HB/stub-orca"
 reset_ho() {
   rm -rf "$HO/usr" "$HO/tmp"
   mkdir -p "$HO/usr/Library/Caches" "$HO/tmp"
-  rm -f "$HO/calls" "$HO/quitting" "$HO/polls" "$HO/quit-after" "$HO/ps-fail" "$HO/sysctl-fail" "$HO/ps.out" "$HO/ps.after"
+  rm -f "$HO/calls" "$HO/quitting" "$HO/polls" "$HO/quit-after" "$HO/ps-fail" "$HO/sysctl-fail" "$HO/ps.out" "$HO/ps.after" "$HO/other-login"
   : > "$HO/calls"
   echo "11111111-2222-3333-4444-555555555555" > "$HO/bootsessionuuid"
 }
@@ -322,6 +336,12 @@ stamp_tmp="$HO/tmp/orca-serve-login.org.regatta.orca-serve"
 rc=1; if [ -f "$stamp_cache" ]; then rc=0; fi; check "$rc" 0 "  writes login stamp under Library/Caches"
 rc=1; if [ ! -e "$stamp_tmp" ]; then rc=0; fi; check "$rc" 0 "  does not write stamp into TMPDIR when Library/Caches is available"
 check "$(cat "$stamp_cache")" "11111111-2222-3333-4444-555555555555-120" "  stamp records bootsessionuuid and loginwindow pid"
+# Another user's loginwindow (fast user switching) listed first is never taken for this login's
+rm -f "$stamp_cache"
+printf '   99 %s /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow console\n' "$(($(id -u) + 1))" > "$HO/other-login"
+run_start; check $? 0 "another user logged in too: exits 0"
+check "$(cat "$stamp_cache")" "11111111-2222-3333-4444-555555555555-120" "  stamp records this user's loginwindow pid"
+rm -f "$HO/other-login"
 rm -f "$HO/tmp"/orca-serve-login.*
 : > "$HO/calls"
 printf '  120 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow console\n 4600 /Applications/Orca.app/Contents/MacOS/Orca\n' > "$HO/ps.out"
@@ -363,6 +383,14 @@ run_start; check $? 0 "after reboot (new bootsessionuuid): runs login handover a
 has "$(cat "$HO/calls")" "kill -TERM 4600" "  quits reopened desktop Orca after reboot"
 hasnt "$(cat "$HO/calls")" "osascript" "  never invokes osascript after reboot"
 check "$(cat "$stamp_cache")" "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE-120" "  updates stamp to new boot session"
+
+# On a real Mac whose console login is this user, the script's own lookup, with the system ps, finds loginwindow
+if [ "$(uname -s)" = Darwin ] && [ "$(stat -f %u /dev/console)" = "$(id -u)" ] && [ "$(id -u)" != 0 ]; then
+  lookup=$(sed -n 's/^  \(lw=.*\)$/\1/p' "$HO/script.sh")
+  lw=$(PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/sh -c "$lookup"'; printf %s "$lw"')
+  rc=1; case "$lw" in (""|*[!0-9]*) ;; (*) rc=0 ;; esac
+  check "$rc" 0 "the system ps: the startup script finds this login's loginwindow"
+fi
 
 # 7. ps fails -> fails safe (quits nothing, still execs service)
 reset_ho

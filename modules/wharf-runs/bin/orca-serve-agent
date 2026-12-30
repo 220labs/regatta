@@ -17,7 +17,9 @@
 # serve process runs, it sends polite `SIGTERM` to the desktop pid(s) (never `osascript`, which needs a
 # TCC Automation grant an unattended LaunchAgent lacks and can block on its prompt; never `SIGKILL`),
 # waits up to 15 s, and then `exec`s `orca serve --supervise`. It never touches Orca while serve already
-# serves, and never runs again on a later KeepAlive respawn in the same login session.
+# serves, and never runs again on a later KeepAlive respawn in the same login session. `loginwindow` runs with
+# root as its real uid and the user as its effective one, and `ps -x` lists by the real one, so it is looked up
+# with `ps -ax` and the `uid` column (the effective uid): without the `a` the handover never ran on a Mac.
 #
 # The LaunchAgent's label is config, read on the Mac the agent is installed on (the remote side for
 # HOST, this Mac for `here`), from ${REGATTA_CONFIG:-$HOME/.config/regatta}/wharf-runs/:
@@ -254,7 +256,7 @@ start_script_xml() {
 login_id=${ORCA_SERVE_LOGIN_ID:-}
 if [ -z "$login_id" ]; then
   boot=$(sysctl -n kern.bootsessionuuid 2>/dev/null | LC_ALL=C awk 'NR==1 && NF==1 && $1 ~ /^[A-Za-z0-9-]+$/ {print $1; exit}')
-  lw=$(ps -xww -o pid=,args= 2>/dev/null | LC_ALL=C awk '$2 ~ /(^|\/)loginwindow$/ && $1 ~ /^[0-9]+$/ {print $1; exit}')
+  lw=$(ps -axww -o pid=,uid=,args= 2>/dev/null | LC_ALL=C awk -v uid="$(id -u)" '$3 ~ /(^|\/)loginwindow$/ && $2 == uid && $1 ~ /^[0-9]+$/ {print $1; exit}')
   if [ -n "$boot" ] && [ -n "$lw" ]; then
     login_id="$boot-$lw"
   fi
