@@ -19,6 +19,7 @@ import scope_wall_cases as wall
 LIB = Path(__file__).resolve().parents[1] / "lib"
 sys.path.insert(0, str(LIB))
 import scope_arm as sa  # noqa: E402
+import scope_council as sc  # noqa: E402
 import scope_owner as so  # noqa: E402
 import scope_packet as sp  # noqa: E402
 
@@ -95,7 +96,7 @@ class Case(unittest.TestCase):
         return list(a.groups)[1]
 
     def gone(self, a):
-        self.assertEqual([g for g in a.groups if council.group_left(g)], [])
+        self.assertEqual([g for g in a.groups if sc.group_alive(g, council.group_left)], [])
 
     def worker(self, slot=1):
         return self.claim.record["workers"][str(slot)]
@@ -405,7 +406,7 @@ class Codex(Case):
         w, c = self.apart()
         a.groups[w] = so.read_birth(w)   # its wrapper was told of, and the record took nothing after
         a.kill()
-        self.assertEqual([g for g in (w, c) if council.group_left(g)], [])
+        self.assertEqual([g for g in (w, c) if sc.group_alive(g, council.group_left)], [])
         self.gone(a)
 
     def test_a_kill_ends_a_codex_whose_birth_was_not_read_at_first(self):
@@ -417,7 +418,7 @@ class Codex(Case):
             a.apart()
             self.assertIsNone(a.groups[c])
             a.kill()
-        self.assertEqual([g for g in (w, c) if council.group_left(g)], [])
+        self.assertEqual([g for g in (w, c) if sc.group_alive(g, council.group_left)], [])
         self.gone(a)
 
     def test_a_blank_answer_from_ps_hides_no_live_codex(self):
@@ -435,7 +436,7 @@ class Codex(Case):
         with mock.patch.object(fake, "_pstart", lambda p: blank.pop() if blank else real(p)):
             a.kill()
             self.assertEqual(a.settle()["state"], "stopped")
-        self.assertEqual([g for g in (w, c) if council.group_left(g)], [])
+        self.assertEqual([g for g in (w, c) if sc.group_alive(g, council.group_left)], [])
 
     def brief(self):
         """The grace no wait here can shorten, cut: each end of such an arm takes the whole of it."""

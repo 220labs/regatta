@@ -26,6 +26,7 @@ import select
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import types
@@ -36,6 +37,16 @@ import evolve_meta
 import evolve_people
 import scope_council
 from scope_council import Refused
+
+READER_WATCH = None   # S6 journals each detached reader before releasing its input gate
+READER_GATE = """import os, select, sys
+if not select.select([0], [], [], 15)[0] or os.read(0, 1) != b'G':
+    sys.exit(1)
+fd = os.open(os.devnull, os.O_RDONLY)
+os.dup2(fd, 0)
+os.close(fd)
+os.execv(sys.argv[1], sys.argv[1:])
+"""
 
 DAYS = 7
 # characters: a piece is cut, a file stops, one word check, and what is judged again on each side of two checks' edge
@@ -420,21 +431,35 @@ def read(ev, scope, tool, args, fine, scratch, wait):
     with tempfile.TemporaryFile(dir=scratch) as out, tempfile.TemporaryFile(dir=scratch) as err:   # files: no child left behind can hold a pipe open
         most, in_time = wait(READ), False
         try:
-            p = subprocess.Popen([str(path), *args, "--scope", scope], stdout=out, stderr=err,
-                                 stdin=subprocess.DEVNULL, cwd=scratch, start_new_session=True)
+            cmd = [str(path), *args, "--scope", scope]
+            p = subprocess.Popen(([sys.executable, "-c", READER_GATE] + cmd) if READER_WATCH else cmd,
+                                 stdout=out, stderr=err, stdin=subprocess.PIPE if READER_WATCH else subprocess.DEVNULL,
+                                 cwd=scratch, start_new_session=True)
         except OSError as e:
             return None, "%s did not start (%s)" % (tool, type(e).__name__)
         try:
+            if READER_WATCH:
+                READER_WATCH(p)
+                try:
+                    p.stdin.write(b"G")
+                    p.stdin.close()
+                except OSError:   # its gate gave up or was killed: this reader's gap, never the packet's end
+                    return None, "%s did not start" % tool
             in_time = ended(p, most)
         finally:   # before it is reaped: after that, its number may be another's
             try:
                 os.killpg(p.pid, signal.SIGKILL)
             except OSError:   # nobody left in it
                 pass
-        try:
-            rc = p.wait(timeout=10)
-        except subprocess.TimeoutExpired:   # stuck in the kernel
-            in_time = False
+            try:
+                rc = p.wait(timeout=10)
+            except subprocess.TimeoutExpired:   # stuck in the kernel: S6 retains its journaled identity
+                in_time = False
+            if p.stdin and not p.stdin.closed:
+                try:
+                    p.stdin.close()
+                except OSError:   # what it still held has no reader left
+                    pass
         if not in_time:
             return None, "%s did not end in time" % tool
         out.seek(0)

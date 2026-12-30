@@ -39,6 +39,8 @@ from scope_council import Refused  # noqa: E402
 
 MARK = "aurora-council"   # what says the worker and all it starts are unattended
 READY, ACK, ENDED = 60, 15, 5   # seconds: a worker to load, the owner to record a group, groups to be gone after the worker
+APART = 3   # seconds one read of harness's Codex record may take before it is asked again
+UNREAD = "harness's record of its Codex run does not read (status deadline)"
 CODEX, SPARE, LEAST = 1800, 60, 60   # harness's bound on an unattended turn; what a runner may take past its turn; the shortest turn
 PAPER = 200_000   # characters
 HEADINGS = ("Reconciled", "Deep lens", "Findings", "Dream", "Upstream", "Unread sources")
@@ -91,12 +93,16 @@ class Arm:
         self.dir = os.path.join(claim.scratch_root, "arms", str(self.slot))
         self.box, self.run = os.path.join(self.dir, "box"), secrets.token_hex(16)
         self.proc, self.said, self.buf, self.ready, self.stopping, self.killed, self.groups = None, True, b"", False, False, False, {}
+        self.released, self.late, self.start_until, self.start_why = False, False, None, None
+        self.probe = None   # S6 supplies an externally bounded status reader
+        self.asking, self.births = None, {}   # and then keeps Codex's record across its ticks, and the births its worker waits on
         self.job = {"run": self.run, "dir": self.dir, "entry": entry, "council": "%s:arms" % os.path.basename(
             claim.scratch_root), "anchor": packet["roster"]["anchor"], "others": packet["roster"]["sources"][1:],
             "packet": {k: packet[k] for k in ("dir", "files", "commit")}}
 
-    def start(self):
-        """The worker registered and told to go, or Refused with its slot recorded as ended."""
+    def launch(self):
+        """Record intent and spawn the worker without waiting for ready. Raises Refused before intent/dir; sets
+        start_why if spawning fails after intent is recorded."""
         entry = self.job["entry"]
         why = unproved(entry["user"], entry["wall"]) or self.over()
         if why:
@@ -114,21 +120,40 @@ class Arm:
             with open(os.open(os.path.join(self.dir, "worker.log"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as log:
                 self.proc = subprocess.Popen(self.argv + [os.path.join(self.dir, "job.json")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                              stderr=log, start_new_session=True, env=dict(env, **common.unattended_env(MARK)))
-            self.groups[self.proc.pid] = scope_owner.read_birth(self.proc.pid)
-            until = min(self.deadline, time.monotonic() + READY)
-            while not self.ready and self.pump(.1) and not self.over() and time.monotonic() < until:
-                pass
-            why = self.over() or (None if self.ready else "its worker did not start")
-            if not why:   # its handlers are in: recorded first, then asked once more whether to go at all
-                self.claim.register_worker(self.claim.token, self.slot, self.proc.pid, pgid=self.proc.pid, box=self.box)
-                why = self.over()
+            self.groups[self.proc.pid] = self.birth(self.proc.pid)
+            self.start_until = min(self.deadline, time.monotonic() + READY)
         except OSError as e:
-            why = "its worker could not be started: %s" % e.strerror
+            self.said = False
+            self.start_why = "its worker could not be started: %s" % e.strerror
+
+    def release(self):
+        """Register a ready worker and tell it to go; returns None on release, or why it was refused."""
+        why = self.over() or (
+            "its worker sent a malformed message" if self.stopping
+            else "its worker did not start" if (not self.ready or not self.said)
+            else None)
+        if not why:   # its handlers are in: recorded first, then asked once more whether to go at all
+            self.register(pgid=self.proc.pid, box=self.box)
+            why = self.over()
+        if not why and not self.tell(go=self.deadline - time.monotonic()):   # seconds: Python 3.9's clock on a Mac starts with its process
+            why = "its worker died before it was let go"
+        if not why:
+            self.released = True
+        return why
+
+    def start(self):
+        """The worker registered and told to go, or Refused with its slot recorded as ended."""
+        self.launch()
+        why = self.start_why
+        try:
+            if not why:
+                while not self.ready and self.pump(.1) and not self.over() and time.monotonic() < self.start_until:
+                    pass
+                why = self.release()
         except scope_owner.OwnerError:
             self.kill()
             raise
-        if why or not self.tell(go=self.deadline - time.monotonic()):   # seconds: Python 3.9's clock on a Mac starts with its process
-            why = why or "its worker died before it was let go"
+        if why:
             self.kill()
             self.settle(why)
             raise Refused(why)
@@ -136,6 +161,15 @@ class Arm:
     def over(self):
         return "stopped before it started" if self.cancelled() else (
             "no time left on the pass's clock" if time.monotonic() >= self.deadline else None)
+
+    def birth(self, pid, key="birth"):
+        return self.probe((key, pid), lambda: scope_owner.read_birth(pid), None) if self.probe else scope_owner.read_birth(pid)
+
+    def register(self, **kw):
+        if self.probe:
+            return scope_council.register_observed(self.claim, "register_worker", self.slot, self.proc.pid,
+                                                   birth=self.groups.get(self.proc.pid), **kw)
+        return self.claim.register_worker(self.claim.token, self.slot, self.proc.pid, **kw)
 
     def tell(self, **word):
         try:
@@ -145,32 +179,93 @@ class Arm:
         except (OSError, ValueError):   # it is gone, or its pipe is closed: its end says the rest
             return False
 
+    def consume(self):
+        """Read one available chunk from stdout and act on complete lines; False once EOF."""
+        if not self.said or not self.proc or not self.proc.stdout:
+            return False
+        got = os.read(self.proc.stdout.fileno(), 4096)
+        self.said = bool(got)
+        if not got and time.monotonic() >= self.deadline:
+            self.late = True
+        *lines, self.buf = (self.buf + got).split(b"\n")
+        for line in lines:
+            try:
+                word = json.loads(line)
+            except ValueError:
+                self.said = False
+                self.stop()
+                return False
+            if not isinstance(word, dict):
+                self.said = False
+                self.stop()
+                return False
+            self.ready = self.ready or "ready" in word
+            if "group" in word:
+                g = word["group"]
+                if type(g) is not int or g <= 0:
+                    self.said = False
+                    self.stop()
+                    return False
+                if self.probe:
+                    self.hear(g)
+                elif self.recorded(g) and not self.stopping and not self.over():
+                    self.tell(ack=g)   # it waits for this before it goes on
+        return self.said
+
     def pump(self, wait=0.0):
         """What the worker says within WAIT seconds, acted on; False once it has closed its pipe."""
-        if self.said and select.select([self.proc.stdout], [], [], max(0, wait))[0]:
-            got = os.read(self.proc.stdout.fileno(), 4096)
-            self.said = bool(got)
-            *lines, self.buf = (self.buf + got).split(b"\n")
-            for word in map(json.loads, lines):
-                self.ready = self.ready or "ready" in word
-                if "group" in word and self.recorded(word["group"]) and not self.stopping and not self.over():
-                    self.tell(ack=word["group"])   # it waits for this before it goes on
+        if self.said and self.proc and select.select([self.proc.stdout], [], [], max(0, wait))[0]:
+            return self.consume()
         return self.said
 
     def recorded(self, g):
         """Whether group G, started a moment ago, is on the owner's record. An arm that ended meanwhile took its box along, which
         the record refuses: G is kept here, for `settle`. Nor is one taken whose leader lives and gives no birth: a kill
         could not tell it from another later, so its worker, which gets no word back, ends it now."""
-        self.groups[g] = self.groups.get(g) or scope_owner.read_birth(g)
+        self.groups[g] = self.groups.get(g) or self.birth(g)
+        return self.taken(g) and (bool(self.groups[g]) or not alive(g))
+
+    def taken(self, g):
+        """Whether the owner's record took G's number."""
         if self.killed:   # a record that takes nothing must not stand between a kill and its signals
             return False
         try:
-            self.claim.register_worker(self.claim.token, self.slot, self.proc.pid, detached_groups=[g])
+            self.register(detached_groups=[g])
         except scope_owner.OwnerError:
             if os.path.lexists(self.box):
                 raise
             return False
-        return bool(self.groups[g]) or not alive(g)
+        return True
+
+    def hear(self, g):
+        """S6's `recorded`: G's number is on the record at once, and its worker's word back waits for `tend`."""
+        self.groups.setdefault(g, None)
+        ask = {"until": time.monotonic() + ACK - 2, "ack": False}   # the worker gives up at ACK
+        self.births[g] = ask   # first: a record that refuses G leaves it to be killed, by its birth
+        ask["ack"] = self.taken(g)
+
+    def tend(self):
+        """The births still owed, asked again across ticks: a loaded Mac's ps can be slow or answer blank, which must cost
+        no healthy arm. The worker hears back once G's birth is known, or G is gone; past its window it hears nothing. The
+        worker's own too: with none on the record, a recovery could not tell it from another that took its number."""
+        me = self.proc.pid if self.proc else None
+        if me in self.groups and not self.groups[me] and not self.killed and self.proc.poll() is None:
+            self.groups[me] = self.birth(me)
+            if self.groups[me] and self.released:
+                self.register(pgid=me, box=self.box)
+        for g, ask in list(self.births.items()):
+            self.groups[g] = self.groups[g] or self.birth(g)
+            if not self.groups[g] and alive(g) and time.monotonic() < ask["until"]:
+                continue
+            del self.births[g]
+            if ask["ack"] and (self.groups[g] or not alive(g)) and not self.stopping and not self.over():
+                self.tell(ack=g)   # it waits for this before it goes on
+
+    def unask(self):
+        """Forget a read of Codex's record under way: the next one starts now."""
+        if self.asking:
+            self.asking[0].close()
+            self.asking = None
 
     def stop(self):
         """Ask the worker to end what it started, then itself: council's own stop. Returns at once."""
@@ -206,8 +301,10 @@ class Arm:
         that cannot be read. A group whose leader is gone keeps its number for as long as it has a member."""
         if self.proc and g == self.proc.pid and self.proc.poll() is None:
             return True   # this process's own child, not reaped: its number cannot have gone to another
-        now = scope_owner.read_birth(g)
-        if now and self.groups[g]:
+        if not self.groups[g]:
+            return None if alive(g) else True
+        now = self.birth(g, "ours")   # a read of its own: one made before the kill was called for is no proof of now
+        if now:
             return now == self.groups[g]
         return None if alive(g) else True
 
@@ -215,20 +312,44 @@ class Arm:
         """The groups of this arm that still have a member, or may have."""
         if self.proc:
             self.proc.poll()   # reaped, or its group reads as there
-        return [g for g in self.groups if self.council.group_left(g) and self.ours(g) is not False]
+        def remains(g):
+            fn = lambda: scope_council.group_alive(g, self.council.group_left)   # noqa: E731
+            return self.probe(("alive", g), fn, True) if self.probe else fn()
+        out = [g for g in self.groups if remains(g) and self.ours(g) is not False]
+        if self.proc and self.proc.poll() is None and self.proc.pid not in out:
+            out.insert(0, self.proc.pid)
+        return out
 
     def apart(self):
         """Codex's own groups, from harness's record, for an arm that did not end well: its worker may not have told of them. Why
-        that is not known, or None."""
+        that is not known, or None. Under S6 the read is kept across ticks and this never waits: UNREAD until it is in, and
+        until one that began after the worker's end is."""
         if self.job["entry"]["harness"] != "codex" or not self.proc:
             return None
-        try:
+        known, since = {g for g, born in self.groups.items() if born}, True
+
+        def read():   # one whose birth read blank is asked again: harness's record has just proved whose it is
             found, more = codex_groups(self.job["council"])
-        except (Exception, SystemExit) as e:   # cq: broad-except a peer that does not load costs a word on the record, never the end
-            return "harness's record of its Codex run does not read (%s)" % type(e).__name__
-        for g in found:
-            if not self.groups.get(g):   # one whose birth read blank is asked again: harness's record has just proved whose it is
-                self.groups[g] = scope_owner.read_birth(g)
+            return [(g, None if g in known else scope_owner.read_birth(g)) for g in sorted(found)], more
+        if self.probe:
+            ended = self.proc.poll() is not None
+            self.asking = self.asking or (scope_council.Held(read, APART), ended)
+            done, got = self.asking[0].poll()
+            if not done:
+                return UNREAD
+            since, self.asking = self.asking[1] or not ended, None
+            if got is None:
+                return UNREAD
+        else:
+            try:
+                got = read()
+            except (Exception, SystemExit) as e:   # cq: broad-except a peer that does not load costs a word on the record, never the end
+                return "harness's record of its Codex run does not read (%s)" % type(e).__name__
+        found, more = got
+        for g, born in found:
+            self.groups[g] = self.groups.get(g) or born
+        if not since:
+            return UNREAD
         return "its Codex run may still start or go on" if more else None
 
     def finish(self, well=False):
@@ -245,6 +366,67 @@ class Arm:
                 self.slay()
             time.sleep(.1)
 
+    def close_pipes(self):
+        self.said = False   # a later kill reads no closed pipe
+        self.unask()
+        self.births = {}
+        if not self.proc:
+            return
+        for f in (self.proc.stdin, self.proc.stdout):
+            if f is None:
+                continue
+            try:
+                f.close()
+            except OSError:
+                pass
+
+    def finalize(self, left, unknown, why=None, stop_why=None, res=None, cleanup=True):
+        """Record this arm's terminal outcome after its groups were verified (non-blocking)."""
+        self.close_pipes()
+        left = list(left)
+        if self.proc and self.proc.poll() is None and self.proc.pid not in left:
+            left.insert(0, self.proc.pid)
+        got = {"slot": self.slot, "state": "failed", "why": "its worker ended with no result", "paper": None, "sha": None, "record": {}}
+        got.update(self.result() if res is None else res)
+        if left or self.stopping or self.late or got["state"] != "ok":
+            got.update(paper=None, sha=None)
+        if left or unknown:
+            got.update(state="uncertain", why="process groups %s may still run" % ", ".join(map(str, left)) if left else unknown)
+            if left and unknown:
+                got["why"] += "; " + unknown
+        elif why:
+            got.update(state="stopped" if self.cancelled() else "failed", why=why)
+        elif self.stopping or self.late:
+            got.update(state="stopped", why=got["why"] if got["state"] == "refused" else (stop_why or "stopped before it ended"))
+        if cleanup and got["state"] != "uncertain" and os.path.lexists(self.box):   # S6 cleans in a journaled child
+            self.council.fence.drop_box(self.box, shared=True)
+        for n, p in enumerate(sorted(glob.glob(glob.escape(self.box) + "*"))):   # the box, or one closed and not removed
+            try:
+                st = os.lstat(p)
+            except FileNotFoundError:
+                continue
+            self.claim.record_debt(self.claim.token, "arm-%s-%d" % (self.slot, n), "box", p, reason="not removed at the arm's end",
+                                   dev=st.st_dev, ino=st.st_ino, parent=self.dir)
+        pid = self.proc.pid if self.proc else None
+        if got["state"] == "uncertain" and pid is not None:
+            cur = self.claim.record["workers"].get(str(self.slot)) or {}
+            if cur.get("pid") is None:
+                birth = self.groups.get(pid)
+                if birth is None:   # do not re-probe a pid that may already be reaped/recycled
+                    prev_birth_fn = self.claim._birth_fn
+                    self.claim._birth_fn = lambda _p: None
+                    try:
+                        self.claim.register_worker(self.claim.token, self.slot, pid, pgid=pid, birth=None, box=self.box)
+                    finally:
+                        self.claim._birth_fn = prev_birth_fn
+                else:
+                    self.claim.register_worker(self.claim.token, self.slot, pid, pgid=pid, birth=birth, box=self.box)
+        self.claim.finish_worker(self.claim.token, self.slot,
+                                 state={"ok": "done", "stopped": "stopped", "uncertain": "uncertain"}.get(got["state"], "failed"),
+                                 outcome={k: got[k] for k in ("state", "why", "sha")},
+                                 detached_groups=[g for g in self.groups if g != pid])
+        return got
+
     def settle(self, why=None):
         """The arm's end on the owner's record, once `pump` said False or `kill` was called: {"slot", "state", "why", "paper"
         (its path, or None), "sha", "record"}. A paper only of an arm whose every recorded group is gone (a process that made
@@ -256,34 +438,10 @@ class Arm:
             except subprocess.TimeoutExpired:
                 self.kill()
             self.drain()
-            self.said = False   # a later kill reads no closed pipe
-            for f in (self.proc.stdin, self.proc.stdout):
-                try:
-                    f.close()
-                except OSError:
-                    pass
-        got = {"slot": self.slot, "state": "failed", "why": "its worker ended with no result", "paper": None, "sha": None, "record": {}}
-        got.update(self.result())
-        left, unknown = self.finish(got["state"] == "ok" and not self.stopping)
-        if left or self.stopping or got["state"] != "ok":
-            got.update(paper=None, sha=None)
-        if left or unknown:
-            got.update(state="uncertain", why="process groups %s may still run" % ", ".join(map(str, left)) if left else unknown)
-        elif why:
-            got.update(state="stopped" if self.cancelled() else "failed", why=why)
-        elif self.stopping:
-            got.update(state="stopped", why=got["why"] if got["state"] == "refused" else "stopped before it ended")
-        if got["state"] != "uncertain" and os.path.lexists(self.box):   # a worker that was killed dropped none
-            self.council.fence.drop_box(self.box, shared=True)
-        for n, p in enumerate(sorted(glob.glob(glob.escape(self.box) + "*"))):   # the box, or one closed and not removed
-            st = os.lstat(p)
-            self.claim.record_debt(self.claim.token, "arm-%s-%d" % (self.slot, n), "box", p, reason="not removed at the arm's end",
-                                   dev=st.st_dev, ino=st.st_ino, parent=self.dir)
-        self.claim.finish_worker(self.claim.token, self.slot,
-                                 state={"ok": "done", "stopped": "stopped", "uncertain": "uncertain"}.get(got["state"], "failed"),
-                                 outcome={k: got[k] for k in ("state", "why", "sha")},
-                                 detached_groups=[g for g in self.groups if g != self.proc.pid])
-        return got
+            self.close_pipes()
+        res = self.result()
+        left, unknown = self.finish(res.get("state") == "ok" and not self.stopping and not self.late)
+        return self.finalize(left, unknown, why=why, res=res)
 
     def result(self):
         """The worker's own result file, when it is of this very run and its paper is the one it names."""

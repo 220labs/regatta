@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- Council supervision keeps a status read that outlasts one slice (a group's birth or members, harness's Codex record)
+  across ticks, so a slow one no longer ends a healthy arm, marks a finished one uncertain or leaves a vendor CLI
+  running. A helper child that dies before its gate opens costs its own step, and a peer's print or leftover child
+  cannot hold up preparation. A refused fork at a box's cleanup and a packet reader whose gate is gone cost themselves alone, and a
+  `prepare` request makes the scratch root a fresh claim only reserved.
+- Council preparation waits for a release sent only after durable process registration and a fresh cancellation
+  and deadline check. EOF or an invalid release prevents collection. Cleanup verifies original and closed paths
+  with an error-reporting directory read; unreadable paths retain debt and mark the cleanup writer failed.
+- Council group termination remains uncertain when a descendant cannot be inspected, even with a zombie leader,
+  unless the group is independently proved gone. Bounded child calls preserve both pipe sources above their
+  remapping targets, including when the shell supervisor replies on descriptor 3.
+- Council scratch initialization runs in an acknowledged, journaled child, so a held shared ledger cannot block
+  deadline, TERM or request-EOF shutdown. Both lifecycle callers retain council's freshness checks and confirm
+  scratch identity in the owning parent; an interrupted creation keeps its reserved path for recovery.
+- Council supervision runs box removal in an acknowledged, journaled child and bounds process-status reads from
+  outside, reserving shutdown time within the pass cap. Detached packet readers register before release and retain
+  uncertain identities when their end cannot be verified. Timed-out cleanup keeps its box debt for recovery.
+- Council fixtures use system temp or `TEST_SCOPE_OWNER_TMPDIR` outside both homes and keep Wharf's run ledger
+  inside each case's scratch parent, restored and removed with the fixture; a runner's private `TMPDIR` can be in
+  its real login home. Dry-plan tests read the complete answer before checking its header.
+
+- `lib/scope_council.py`, `lib/scope_arm.py` and `lib/scope_supervisor.py` bound parallel council preparation, starts
+  and stops on one monotonic `WEEKLY_CAP` clock (council-pass-redo S6): packet preparation runs in its own bounded
+  session recorded as writer `prepare`, two or three `Arm` workers are pumped and stopped concurrently with two-stage
+  bounded escalation (`SIGTERM` then `SIGKILL`) below launchd's 20 s, late answers are never admitted, unreadable
+  process status persists `uncertain` durably and forbids further starts, and `scope_supervisor.serve` runs concurrent
+  lifecycle shutdown before marking `recovering` and releasing flock. No scheduled run starts a council yet.
 - `week-digest` replaces each closed `<pasted_content>` block with `[paste N chars]` in text output before cutting to
   `--max-chars` (keeping words around pastes and counting paste-only turns; an unclosed tag stays as it is; a block with an `id` ends at its own
   close tag, whatever tags the paste quotes), and judges

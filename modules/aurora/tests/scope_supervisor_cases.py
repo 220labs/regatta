@@ -202,6 +202,24 @@ sys.exit(s.serve(*sys.argv[1:4], int(sys.argv[4]), float(sys.argv[5])))
         p.stdin.close()
         self.retained(p)
 
+    def test_probe_through_supervisor_with_reply_on_fd_three(self):
+        p, tok, receipt = self.start('''import os, sys, time
+import scope_council as c, scope_supervisor as s
+os.dup2(1, 3)
+c.PROBE_SLICE = 5  # judge descriptor mapping independently of the production status-read timeout
+def run(ctx, _phase):
+    assert c.Reads()("k", lambda: 42, time.monotonic() + 5, None) == 42
+sys.exit(s.serve(*sys.argv[1:4], int(sys.argv[4]), float(sys.argv[5]), reply=3, lifecycle={"probe": run}))
+''')
+        self.request(p, tok, receipt, method="probe")
+        self.assertTrue(select.select([p.stdout], [], [], 15)[0])
+        answer = p.stdout.readline().decode().split()[:3]
+        if not answer:
+            p.wait(timeout=10)
+        self.assertEqual(answer, [tok, "1", "probe"], p.stderr.read().decode() if not answer else "")
+        p.stdin.close()
+        self.retained(p)
+
     def shell(self, body, **kw):
         """BODY in a group of its own, after the source; $1 the lib folder, $2 the anchor, $3 a scratch file."""
         env = dict(os.environ, AURORA_OWNER_STATE=str(self.state), COUNCIL_TMP=str(self.scratch_parent))
