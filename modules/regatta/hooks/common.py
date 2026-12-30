@@ -7736,6 +7736,18 @@ SESSION_CALLER_IDS = (("codex", "CODEX_THREAD_ID"), ("codex", "CODEX_SESSION_ID"
                       ("claude-code", "CLAUDE_CODE_SESSION_ID"))
 
 
+# What an agent's shell carries, whichever agent: Claude Code, Codex, Antigravity, Gemini. A person's terminal and a
+# launchd job carry none of them.
+AGENT_MARKS = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_SESSION_ID", "CODEX_SESSION_ID", "CODEX_THREAD_ID", "CODEX_CI", "AGY_SESSION_ID",
+               "AGY_CLI", "ANTIGRAVITY_CONVERSATION_ID", "GEMINI_SESSION_ID", "GEMINI_CLI", "GEMINI_CLI_HOME")
+
+
+def agent_mark(env=None):
+    """The first mark in ENV (this process's) that an agent's session started it, or None."""
+    env = os.environ if env is None else env
+    return next((n for n in AGENT_MARKS if env.get(n)), None)
+
+
 def session_launched_by(harness, sid, *, child_harness=None, child_id=None, subagent=False):
     """Sessionpipe's nearest launcher, never a subagent or the child itself (protocol §3)."""
     if subagent or not isinstance(harness, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,39}", harness):

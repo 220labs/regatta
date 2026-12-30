@@ -1386,8 +1386,8 @@ try:
           "the extension knows helm's words for an idea that may be filed", ic.DROP_UNKNOWN)
     hand = (Path(ROOT) / "modules/regatta/bin/hand").read_text(encoding="utf-8")
     shared = set(re.findall(r'"(\w+)"', re.search(r"^AGENT_MARKERS = \((.*?)\)", hand, re.M | re.S).group(1)))
-    check(len(shared) > 5 and shared <= set(ic.AGENT_MARKS), "every mark of an agent's shell that `hand` knows is known here",
-          shared - set(ic.AGENT_MARKS))
+    check(len(shared) > 5 and shared <= set(ic.helmlib._common().AGENT_MARKS), "every mark of an agent's shell that `hand` knows is known here",
+          shared - set(ic.helmlib._common().AGENT_MARKS))
 
     # 5. Torn or lost proof store fails closed without overwriting or dropping
     torn_log = WORK / "torn-state" / "actions.jsonl"

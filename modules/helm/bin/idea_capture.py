@@ -102,8 +102,6 @@ EDITOR_ACT_FIELDS = frozenset(("version", "id", "text", "at", "focused", "remote
 EDITOR_ACT_BYTES = 65536   # 4,000 characters, each a JSON escape pair at worst, with room
 EDITOR_ACT_FRESH = 120.0   # seconds from Enter in the text box to this process
 EDITOR_ID_RE = re.compile(r"editor-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
-AGENT_MARKS = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_SESSION_ID", "CODEX_SESSION_ID", "CODEX_THREAD_ID", "CODEX_CI", "AGY_SESSION_ID",
-               "AGY_CLI", "ANTIGRAVITY_CONVERSATION_ID", "GEMINI_SESSION_ID", "GEMINI_CLI", "GEMINI_CLI_HOME")   # an agent's shell is no editor's
 
 
 def _num(v: Any) -> bool:
@@ -1476,7 +1474,10 @@ def editor_unproven(act: Dict[str, Any], now: float, unattended: Optional[str]) 
     """Why ACT is no attended evidence, or None. Such an act still files: its start word only asks."""
     if unattended:
         return "an unattended caller"
-    mark = next((n for n in AGENT_MARKS if os.environ.get(n)), None)
+    try:
+        mark = helmlib._common().agent_mark()   # an agent's shell is no editor's
+    except (ImportError, AttributeError):
+        return "a regatta core that names no agents' marks"
     if mark:
         return "an agent's shell (%s)" % mark
     if act["remote"]:
