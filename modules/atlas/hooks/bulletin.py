@@ -16,17 +16,20 @@ Modes:
   (hook, stdin JSON)   UserPromptSubmit / SessionStart: print unseen, unexpired entries as
                        context — nothing at all when there is nothing new, so it costs no tokens
                        and, arriving at the user-message position, breaks no prompt-cache prefix.
-  --post WHY TEXT [--days N]   append one entry (default 7 days). One line, one write, O_APPEND:
-                       two sessions posting at once cannot corrupt the file.
+  --post WHY TEXT [--days N] [--once PREFIX]   append one entry (default 7 days). One line, one
+                       write, O_APPEND: two sessions posting at once cannot corrupt the file. With
+                       --once, nothing is added when an entry posted today has the same why and a
+                       text starting PREFIX (vault_commit's one push note per repo per day); the
+                       check runs under the append's lock, so two sessions ending at once add one.
   --list               print live entries;  --prune  drop expired ones (rewrites the file — only
                        from a skill or Aurora, never from the hook, so readers never race a writer).
 
 Besides the entries, the hook prints lines of its own, each once per session: the dream awaiting
 /embark; `⚓ Stood …`, one per doc whose recommendations stood by default in the last 7 days
 (the keel module's stood.jsonl, written by `keel stand --apply` — no banner, no mail); and
-`📂 Open: N post-mortems, M decision docs, K open docs — /keel open` while `keel open` finds any
+`📂 Open: N post-mortems, M decision docs, K open docs, J approved plans — /keel open` while `keel open` finds any
 (post-mortems not yet resolved and archived, docs with unanswered or unparseable D-items, docs
-marked `Status: open`; a kind with none is left out). The scan is one pass over every repo in the
+marked `Status: open`, plans on main approved with no step begun; a kind with none is left out). The scan is one pass over every repo in the
 projects folder (the core's `regatta/projects`), about a second, guarded by a marker written
 before it runs. Keel is an optional peer, found through the core (`common.tool`, G19): without
 it, or without the core, there is no Open line and nothing else changes.
@@ -98,12 +101,13 @@ def origin(cwd: str, session_id: str) -> str:
                                 text=True, timeout=5).stdout.strip()
         if common:
             name = Path(os.path.join(cwd, common)).resolve().parent.name
-    except Exception:
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
         pass
     return f"{name}/{session_id[:8]}"
 
 
-def post(why: str, text: str, days: int) -> str:
+def post(why: str, text: str, days: int, once: str = "") -> str:
+    """Append one entry and return it; "" when `once` is given and today already has its line."""
     why = " ".join(why.split())
     text = " ".join(text.split())
     if SEP.strip() in why or SEP.strip() in text:
@@ -117,8 +121,20 @@ def post(why: str, text: str, days: int) -> str:
     BULLETIN.parent.mkdir(parents=True, exist_ok=True)
     with open(BULLETIN, "a", encoding="utf-8") as f:  # one write, appended atomically
         fcntl.flock(f, fcntl.LOCK_EX)  # waits out a prune's read-then-rewrite, which would drop it
+        if once and posted_today(why, " ".join(once.split())):
+            return ""
         f.write(line)
     return line.rstrip("\n")
+
+
+def posted_today(why: str, prefix: str) -> bool:
+    """An entry dated today with this why and a text starting `prefix` (read under post's lock)."""
+    try:
+        lines = BULLETIN.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return False
+    day = today().isoformat()
+    return any((p := parse(l)) and p[0] == day and p[3] == why and p[4].startswith(prefix) for l in lines)
 
 
 def prune() -> int:
@@ -214,8 +230,9 @@ def open_docs():
         counts = mod.open_counts(mod.open_memos(root))
     except BaseException:
         return None
-    names = (("post-mortem", "post-mortem"), ("decisions", "decision doc"), ("open", "open doc"))
-    parts = [f"{counts[k]} {w}{'' if counts[k] == 1 else 's'}" for k, w in names if counts[k]]
+    names = (("post-mortem", "post-mortem"), ("decisions", "decision doc"), ("open", "open doc"),
+             ("approved", "approved plan"))   # an older keel counts no such kind
+    parts = [f"{counts[k]} {w}{'' if counts[k] == 1 else 's'}" for k, w in names if counts.get(k)]
     return f"📂 Open: {', '.join(parts)} — /keel open" if parts else None
 
 
@@ -224,12 +241,13 @@ STOOD_DAYS = 7
 
 def stood_lines(now=None):
     """`⚓ Stood <date>: <repo> <doc> (<branch>) — D1, D3 stood by default; open: D2.` for each doc a
-    stand took in the last STOOD_DAYS days, newest first, the latest stand per doc. Read from
+    stand took in the last STOOD_DAYS days, newest first: every item its stands took (`--now` takes one at a time),
+    the open ones as the latest left them. Read from
     keel's per-machine log (MEMO_STATE_DIR moves it: the tests). [] on any error."""
     import time
     now = now or time.time()
     d = Path(os.environ.get("MEMO_STATE_DIR") or Path.home() / ".local" / "state" / "memo")
-    latest = {}
+    latest, took = {}, {}
     try:
         for l in (d / "stood.jsonl").read_text().splitlines():
             try:
@@ -240,16 +258,17 @@ def stood_lines(now=None):
             if now - ts > STOOD_DAYS * 86400:
                 continue
             key = (r.get("primary") or r.get("repo"), r.get("branch"), r.get("doc"))
+            took.setdefault(key, []).extend(i for i in r.get("stood") or [] if i not in took.get(key, []))
             if key not in latest or ts >= latest[key][0]:
                 latest[key] = (ts, r)
     except OSError:
         return []
     out = []
-    for ts, r in sorted(latest.values(), key=lambda x: -x[0]):
+    for key, (ts, r) in sorted(latest.items(), key=lambda x: -x[1][0]):
         day = dt.datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
         still = r.get("open") or []
         out.append(f"⚓ Stood {day}: {r.get('repo')} {r.get('doc')} ({r.get('branch')}) — "
-                   f"{', '.join(r.get('stood') or [])} stood by default"
+                   f"{', '.join(i for i in took[key] if i not in (r.get('open') or []))} stood by default"
                    + (f"; open: {', '.join(still)}" if still else "")
                    + ". An answer in the box reverts one.")
     return out
@@ -325,19 +344,26 @@ def main() -> int:
         return 0
     if args[0] == "--post":
         days = DEFAULT_DAYS
+        once = ""
         if "--days" in args:
             i = args.index("--days")
             days = int(args[i + 1])
             args = args[:i] + args[i + 2:]
+        if "--once" in args:
+            i = args.index("--once")
+            once = args[i + 1] if i + 1 < len(args) else ""
+            args = args[:i] + args[i + 2:]
+            if not once.strip():
+                raise SystemExit("usage: bulletin.py --post WHY TEXT [--days N] [--once PREFIX]: PREFIX is empty")
         if len(args) < 3:
-            raise SystemExit("usage: bulletin.py --post WHY TEXT [--days N]")
-        print(post(args[1], " ".join(args[2:]), days))
+            raise SystemExit("usage: bulletin.py --post WHY TEXT [--days N] [--once PREFIX]")
+        print(post(args[1], " ".join(args[2:]), days, once) or "(posted today already)")
     elif args[0] == "--list":
         print("\n".join(live_lines()) or "(bulletin empty)")
     elif args[0] == "--prune":
         print(f"pruned {prune()} expired")
     else:
-        raise SystemExit("usage: bulletin.py [--post WHY TEXT [--days N] | --list | --prune]")
+        raise SystemExit("usage: bulletin.py [--post WHY TEXT [--days N] [--once PREFIX] | --list | --prune]")
     return 0
 
 

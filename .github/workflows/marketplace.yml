@@ -1,0 +1,90 @@
+# Release Regatta's helm VS Code extension (220labs.regatta) to the Visual Studio Marketplace.
+#
+# Triggered by `helloworld nightly` (gh workflow run marketplace.yml --repo 220labs/regatta --ref main)
+# or by hand on the public twin's `main`. Publishes by Visual Studio Marketplace Trusted Publishing
+# (OIDC, `vsce publish --oidc`) from the `marketplace` environment, whose GitHub deployment branch
+# policy allows `main` only — no PAT on any Mac or in repo secrets. In the private repo, and on any
+# other ref, both jobs are skipped.
+#
+# Two jobs, so only the publish step can mint the OIDC token: `npm ci` and the check run
+# dev-dependency code, which never gets `id-token: write`. The publish job has no checkout and no
+# npm cache; it downloads the build job's .vsix.
+#
+# @vscode/vsce 4.1.1 or later: 4.0.0's OIDC exchange POSTs `_apis/gallery/token` with no api-version,
+# and the Marketplace answers 400 "No api-version was supplied" (the sibling extension's first
+# Trusted Publishing run, 2026-12-13); 4.1.1 asks for `?api-version=7.2-preview.1` and sends
+# `Authorization: FederatedToken` (its out/oidc.js:52,56). It needs Node 22. The publish step names
+# the version by hand, the same one package-lock.json resolves for the build's `vsce package`;
+# modules/helm/tests/vsce_pin.py (a part of helm's check) holds the two together.
+name: marketplace
+on:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: marketplace-release
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.repository == '220labs/regatta' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: modules/helm/vscode/package-lock.json
+      - name: build, test and package
+        id: pkg
+        working-directory: modules/helm/vscode
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund --ignore-scripts
+          npm run check
+          version="$(node -p "require('./package.json').version")"
+          vsix="regatta-${version}.vsix"
+          [[ "$vsix" =~ ^regatta-[0-9A-Za-z.+-]+\.vsix$ ]]
+          test -f "$vsix"
+          echo "vsix=$vsix" >> "$GITHUB_OUTPUT"
+      - name: upload vsix
+        uses: actions/upload-artifact@v4
+        with:
+          name: vsix
+          path: modules/helm/vscode/${{ steps.pkg.outputs.vsix }}
+          if-no-files-found: error
+          retention-days: 1
+  publish:
+    needs: build
+    if: github.repository == '220labs/regatta' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: marketplace
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: download vsix
+        uses: actions/download-artifact@v4
+        with:
+          name: vsix
+          path: dist
+      - name: publish to Visual Studio Marketplace (OIDC)
+        env:
+          # No install scripts: vsce's dependencies arrive fresh here, beside the OIDC token.
+          npm_config_ignore_scripts: 'true'
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(dist/*.vsix)
+          if [ "${#files[@]}" -ne 1 ]; then
+            echo "::error::expected exactly one .vsix in dist/, got ${#files[@]}"
+            exit 1
+          fi
+          npx --yes @vscode/vsce@4.1.1 publish --oidc --packagePath "${files[0]}"

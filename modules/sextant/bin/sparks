@@ -14,6 +14,8 @@ how-to, launcher.c.in and install.sh beside it the launcher a stranger builds.
     sparks --inboxes                the inbox of this config and of each `also` config, one per line
     sparks related "<words>"        notes and proposals in the ideas pool that mention any word (no model)
     sparks acts [--days N]          the ideas pool's fresh `status: new` notes and the owner's open promises in meeting notes' `## Promises`, as JSON (no model; exit 3 on a Mac that does not read them)
+    sparks acts --key note-ID       that one note alone, its body whole (exit 5 when no such fresh note stands)
+    sparks drop --text | --audio [--source ROAD] [--start WHEN] [--dry-run] [--json]   drop an idea into the ideas inbox (dot-file, then rename)
 
 Reads the folder a Shortcut drops recordings into, transcribes each new one on this Mac, asks
 Claude to turn the transcript into a note, asks Claude again — read-only — which project and
@@ -31,13 +33,19 @@ device (the section "Apple Notes" below). With `"voice_memos"` (2026-10-16) it f
 recording of this Mac's Voice Memos library into its inbox — an Action Button set to Voice Memo,
 on a phone or a watch, is then the whole capture (the section "Voice Memos"); `"notify"` texts the
 owner when a recording arrives and when it is filed (the section "notify").
+`"intake": [{"command": ["<command>", "ideas"], "label": "ideas"}]` runs before the
+inbox is listed, on this config's host and under its lock. Each argv runs without a shell,
+for at most 60 seconds, with stdout and stderr in the Sparks log; a failure never stops the
+pass. Under the launcher these commands inherit its Full Disk Access, so configure only
+trusted commands that report counts, never private message text. No launcher rebuild is needed.
+`--dry-run` reports the planned intake without running it; `SPARKS_INTAKE` overrides the list as JSON.
 
 **This file is the mechanism; the content is not here.** Which folders and the prompts that
 shape and route the note come from a config file: $SPARKS_CONFIG, else `sextant/sparks.json` in the
 regatta config dir ($REGATTA_CONFIG, else ~/.config/regatta; an installer links it to a file in a
 private vault, never in this repo, 2026-09-18). Without a config it says so and exits; nothing here knows
 whose memos these are. Which model shapes and routes is one row each in `settings/models.json`
-(`sparks.shape`, `sparks.route`), read through `bin/gate` (docs/model-gate-2026-10-04.md);
+(`sparks.shape`, `sparks.route`, `sparks.propose`), read through `bin/gate` (docs/model-gate-2026-10-04.md);
 a `model` left in a config is ignored. Shaping off fails (the audio waits); routing off skips
 (the note goes to the inbox, unrouted).
 
@@ -47,7 +55,7 @@ a `model` left in a config is ignored. Shaping off fails (the audio waits); rout
       "archive": "~/audio-archive",            // outside every repo: audio is not text
       "prompt":  "memo-prompt.md",             // relative to the config file
       "language": "auto", "commit": true,
-      "host":    "studio",                     // the one Mac that runs it (iCloud reaches both)
+      "host":    "studio",                     // the one Mac that runs it (iCloud reaches both); none: a local inbox, any Mac
       "route":   true,                         // D18: file into projects, not only the inbox
       "launch":    "merge",                      // "merge" | "pr" — see Launch below
       "route_prompt": "memo-route.md",         // optional; the built-in one is generic
@@ -57,7 +65,7 @@ a `model` left in a config is ignored. Shaping off fails (the audio waits); rout
     }
 
 A second config can file one note per topic instead (the ideas pipeline,
-docs/record/ideas-pipeline-2026-10-02.md): `"split": "topics"` writes each `###` under `## Topics` as
+docs/sextant/ideas-pipeline-2026-10-02.md): `"split": "topics"` writes each `###` under `## Topics` as
 its own note with `status: new` and the `Tags:` line as frontmatter, and never routes;
 `"transcript": "archive"` keeps the verbatim text beside the archived audio, not in a note;
 `"publish": "vault"` hands what the pass wrote to the lighthouse module's `publish` (absent: a log
@@ -67,7 +75,7 @@ shared. `--session-start` runs the configs one after another in one detached chi
 A file one inbox already filed is archived, not filed again, by any other config whose state
 sits in the same directory and whose `"speaker"` is the same (filed_elsewhere, 2026-10-10).
 
-Redaction (docs/idea-redaction-2026-10-04.md): a split config with `"redact_approved":
+Redaction (docs/sextant/idea-redaction-2026-10-04.md): a split config with `"redact_approved":
 {"typesafe": "<the owner's quote>"}` sends the verbatim transcript, split into sentences, through
 bin/gate's `sparks.redact` row (Jev, threshold on the row) before Claude sees a word of it. A
 regex layer flags 7+ digit runs, e-mail addresses and key-shaped tokens as `secret` whatever the
@@ -136,7 +144,7 @@ commit), SPARKS_ROUTE, SPARKS_LAUNCH, SPARKS_PROJECTS, SPARKS_REPOS, SPARKS_HOST
 otherwise comes back as an invented "Bye." or "you"), SPARKS_FAKE_MERGE (tests: push to the remote's main instead of
 calling GitHub), SPARKS_SPLIT, SPARKS_WRITTEN, SPARKS_TRANSCRIPT, SPARKS_PUBLISH, PUBLISH_BIN, OSASCRIPT_BIN, SPARKS_RETRY_WAIT, SPARKS_NOTES (1: ask
 Apple Notes; only sextant-host sets it), SPARKS_VOICEMEMOS (a Voice Memos library folder; set, the
-real app is never started), SPARKS_VM_WAIT (seconds a pass waits for a recording being written; 90).
+real app is never started), SPARKS_VM_WAIT (seconds a pass waits for a recording being written; 90), SPARKS_ACCOUNT (account tool binary for login picking; default: account peer).
 
 Stdlib only, Python 3.9 compatible. Exits 0 unless a *setup* problem needs a human: an
 unreadable inbox or a missing tool is reported and skipped, never retried in a loop.
@@ -156,17 +164,198 @@ import sys
 import tempfile
 import time
 import unicodedata
-from importlib.machinery import SourceFileLoader
 from pathlib import Path, PurePosixPath
+from typing import Dict, Optional
 from urllib.parse import quote
 
 # The core (the regatta module) is found by lib/find_core.py: this checkout, else the config dir's
 # `home`, else the installed plugin — through a source shim __file__ is this file's own path.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import find_core  # noqa: E402
+import chainlib  # noqa: E402  bounded, signal-forwarding --chain supervisor
+import intake_home  # noqa: E402  the role's host rule
+import startword  # noqa: E402  start-word parser and drop helpers
+import capturelib  # noqa: E402  private source-to-note bindings, never start authority alone
+from types import SimpleNamespace  # noqa: E402  path-loaded peers need not be in sys.modules
+import proposelib  # noqa: E402  advisory proposals, validated and built by code
+from actslib import note_day, promise_lines, stable_rel  # noqa: E402  what `acts` reads out of a note
 sys.path.insert(0, find_core.hooks())
 import common  # noqa: E402  host name, the GitHub client, tool() and the config dir
-gate = SourceFileLoader("gate", str(Path(common.__file__).resolve().parent.parent / "bin" / "gate")).load_module()
+def _core_load(name, path):
+    """The core's load_source, or a first load's own steps on an older core that lacks it (installed plugins,
+    unpinned: code-quality S4's landing review)."""
+    if hasattr(common, "load_source"):
+        return common.load_source(name, path)
+    import importlib.machinery
+    import importlib.util
+    ld = importlib.machinery.SourceFileLoader(name, str(path))
+    mod = sys.modules[name] = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, ld))
+    ld.exec_module(mod)  # cq: path-load an older core has no load_source
+    return mod
+
+
+gate = _core_load("gate", str(Path(common.__file__).resolve().parent.parent / "bin" / "gate"))
+
+
+def _has_caller_login(env: Dict[str, str]) -> bool:
+    """True when the caller already set CLAUDE_CONFIG_DIR or a login token."""
+    if env.get("CLAUDE_CONFIG_DIR"):
+        return True
+    token_vars = getattr(
+        common,
+        "LOGIN_TOKEN_VARS",
+        ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"),
+    )
+    return any(env.get(k) for k in token_vars)
+
+
+def _account_bin() -> Optional[str]:
+    """Path to lighthouse's `account` CLI (SPARKS_ACCOUNT override, else common.tool)."""
+    if "SPARKS_ACCOUNT" in os.environ:
+        raw = os.environ["SPARKS_ACCOUNT"].strip()
+        return raw or None
+    found = common.tool("account")
+    return str(found) if found else None
+
+
+def _anchor_repo() -> Optional[str]:
+    """Repo path or registry key Sparks files into (vault/OUT git root, else knowledge repo)."""
+    out = CFG.get("out") if "CFG" in globals() else None
+    if out is not None:
+        p = Path(out).expanduser().resolve()
+        for d in (p, *p.parents):
+            if (d / ".git").exists():
+                return str(d)
+        return str(p)
+    repos_path = CFG.get("repos") if "CFG" in globals() else None
+    if not repos_path or not hasattr(common, "read_registry"):
+        return None
+    reg, torn = common.read_registry(repos_path)
+    if torn or not isinstance(reg, dict):
+        return None
+    repos = reg.get("repos") or {}
+    if not isinstance(repos, dict):
+        return None
+    for name, meta in repos.items():
+        if isinstance(meta, dict) and meta.get("knowledge"):
+            projects = CFG.get("projects")
+            if projects:
+                cand = Path(projects).expanduser() / name
+                if (cand / ".git").exists() or cand.exists():
+                    return str(cand.resolve())
+            return str(name)
+    return None
+
+
+def _repo_registry_unreadable() -> bool:
+    """True when the active repo registry exists on disk but fails to parse cleanly."""
+    if not hasattr(common, "registry_unreadable"):
+        return False
+    reg_path = CFG.get("repos") if "CFG" in globals() else common.repos_json()
+    if not reg_path:
+        return False
+    return bool(common.registry_unreadable(reg_path))
+
+
+def _parse_pick_result(returncode: int, stdout: str) -> Optional[str]:
+    """Interpret `account pick --json` output; return picked CLAUDE_CONFIG_DIR ('' for default) or None."""
+    if returncode == 3:
+        try:
+            err_data = json.loads(stdout)
+        except (ValueError, RecursionError):
+            err_data = None
+        skipped = err_data.get("skipped") if isinstance(err_data, dict) else None
+        if isinstance(skipped, list) and any(
+            isinstance(item, list) and len(item) >= 2 and (
+                item[0] == "registry" or "the registry does not read" in str(item[1])
+            )
+            for item in skipped
+        ):
+            stamp("account pick: repo registry unreadable (exit 3) — using the current Claude environment")
+        else:
+            stamp("account pick: no eligible account (exit 3) — using the current Claude environment")
+        return None
+    if returncode == 4:
+        stamp("account registry missing (exit 4) — using the current Claude environment")
+        return None
+    if returncode != 0:
+        stamp(f"account pick failed (exit {returncode}) — using the current Claude environment")
+        return None
+    try:
+        data = json.loads(stdout)
+    except (ValueError, RecursionError):
+        stamp("account pick returned unreadable output — using the current Claude environment")
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("account"), str) or not data["account"]:
+        stamp("account pick returned no account — using the current Claude environment")
+        return None
+    # Only `env` says which CLAUDE_CONFIG_DIR to set: the default row's is {} (the variable must stay
+    # unset, or Claude Code looks for a keychain entry tied to that dir and starts signed out), so an
+    # answer without it is no answer, never a `home` read as a dir.
+    pick_env = data.get("env")
+    if not isinstance(pick_env, dict):
+        stamp("account pick returned unreadable output — using the current Claude environment")
+        return None
+    cfg_dir = pick_env.get("CLAUDE_CONFIG_DIR")
+    if not cfg_dir:
+        return ""
+    if not isinstance(cfg_dir, str):
+        stamp("account pick returned unreadable output — using the current Claude environment")
+        return None
+    return os.path.expanduser(cfg_dir)
+
+
+def _pick_claude_dir() -> Optional[str]:
+    """Ask lighthouse's `account pick` for CLAUDE_CONFIG_DIR; None on fallback (after logging)."""
+    if _repo_registry_unreadable():
+        stamp("account pick: repo registry unreadable — using the current Claude environment")
+        return None
+    acct = _account_bin()
+    if not acct:
+        stamp("account tool not installed — using the current Claude environment")
+        return None
+    anchor = _anchor_repo()
+    cmd = [acct, "pick"] + (["--repo", anchor] if anchor else []) + ["--json"]
+    sub_env = None
+    reg_path = CFG.get("repos") if "CFG" in globals() else None
+    core_repos = common.repos_json() if hasattr(common, "repos_json") else None
+    if reg_path is not None:
+        reg_norm = os.path.normpath(os.path.expanduser(str(reg_path)))
+        core_norm = os.path.normpath(os.path.expanduser(str(core_repos))) if core_repos else None
+        if reg_norm != core_norm:
+            sub_env = dict(os.environ)
+            sub_env["CLAUDE_REPOS_JSON"] = str(reg_path)
+    elif core_repos is not None and "CLAUDE_REPOS_JSON" in os.environ:
+        sub_env = {k: v for k, v in os.environ.items() if k != "CLAUDE_REPOS_JSON"}
+    try:
+        r = subprocess.run(
+            cmd,
+            env=sub_env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        stamp("account tool unavailable — using the current Claude environment")
+        return None
+    return _parse_pick_result(r.returncode, r.stdout or "")
+
+
+def claude_env() -> Dict[str, str]:
+    """The env for sparks' own `claude -p`: keep a caller-supplied Claude home or login token;
+    otherwise pick a home via lighthouse's `account pick` and pass it through the gate's
+    claude_env (loading a token login's `.oauth-token`), or fall back on older cores / failure."""
+    env = dict(os.environ)
+    # An older core has no gate.claude_env to load a token row's `.oauth-token`: a picked home
+    # there would start signed out, so such a core keeps the inherited login and picks nothing.
+    if not hasattr(gate, "claude_env"):
+        return {k: v for k, v in env.items() if k != "CLAUDECODE"}
+    if not _has_caller_login(env):
+        picked = _pick_claude_dir()
+        if picked:
+            env["CLAUDE_CONFIG_DIR"] = picked
+    return gate.claude_env(env)
 
 HOME = Path.home()
 # The private values come through the config dir (the design's C3), never a literal here:
@@ -224,6 +413,7 @@ def load_config():
         "also": [(CONFIG.resolve().parent / a).expanduser() for a in (cfg.get("also") or [])],
         "split": split,
         "written": written,
+        "starts": cfg.get("starts") is True,
         "transcript": os.environ.get("SPARKS_TRANSCRIPT") or cfg.get("transcript") or "note",
         "publish": os.environ.get("SPARKS_PUBLISH", cfg.get("publish") or ""),
         "speaker": speaker,
@@ -237,6 +427,7 @@ def load_config():
         "apple_notes": cfg.get("apple_notes") if isinstance(cfg.get("apple_notes"), dict) else None,
         "voice_memos": cfg.get("voice_memos") if isinstance(cfg.get("voice_memos"), dict) else None,
         "notify": cfg.get("notify") if isinstance(cfg.get("notify"), dict) else None,
+        "intake": cfg.get("intake", []),
     }
 
 
@@ -248,7 +439,7 @@ VAD = os.environ.get("WHISPER_VAD", "")
 CLAUDE = os.environ.get("CLAUDE_BIN", "claude")
 # Optional peers, found through the core (G21, G34): None → a log line, the note still filed.
 PUBLISH = os.environ.get("PUBLISH_BIN") or common.tool("publish")
-AUDIO = {".m4a", ".mp3", ".wav", ".aiff", ".aifc", ".caf", ".mp4"}
+AUDIO = {".m4a", ".mp3", ".wav", ".aiff", ".aifc", ".caf", ".mp4", ".ogg"}  # .ogg: a Telegram voice note, as telegram-rig files it
 # Written ideas take the same path minus whisper (2026-10-07): a note goes to an inbox as text
 # (from Apple Notes, `"apple_notes"` below, or any file someone drops there), and its words are
 # the transcript. .rtf and .html go through textutil (part of macOS).
@@ -368,7 +559,9 @@ def save_state(state):
     else:  # a speaker taken off the config: a stale stamp would let a sibling match this inbox
         state.pop("_speaker", None)
     tmp = STATE.with_name(STATE.name + ".tmp")
-    tmp.write_text(json.dumps(state, indent=1, sort_keys=True))
+    with tmp.open("w") as fh:
+        os.fchmod(fh.fileno(), 0o600)
+        json.dump(state, fh, indent=1, sort_keys=True)
     os.replace(tmp, STATE)
 
 
@@ -461,8 +654,13 @@ def to_wav(src, dest):
 
 
 def transcribe(wav):
+    """`-mc 0` (2026-11-28): whisper feeds none of its own earlier text back as the next window's
+    prompt. With that context, one bad window seeds the next and the run locks into a loop — Recording
+    70 (a 2 h 51 min meeting) came back as its first few minutes and then "and, and, and…", Recording
+    74 (23 min) lost stretches to "I think I think…"; VAD was on for both. Rerun with -mc 0, 74 came
+    back loop-free at 20,025 bytes against 11,863."""
     vad = ["--vad", "-vm", VAD] if VAD and Path(VAD).is_file() else []
-    r = run([WHISPER, "-m", str(MODEL), "-l", CFG["language"], *vad, "-nt", "-np", str(wav)], timeout=3600)
+    r = run([WHISPER, "-m", str(MODEL), "-l", CFG["language"], *vad, "-mc", "0", "-nt", "-np", str(wav)], timeout=3600)
     if r.returncode != 0:
         return None, (r.stderr or r.stdout).strip()[:400]
     return " ".join(r.stdout.split()), None
@@ -562,7 +760,7 @@ def to_note(transcript, redacted=False, written=False):
     prompt = prompt.replace("{speaker}", CFG["speaker"] or "unknown")
     r = run([CLAUDE, "-p", prompt + transcript[:MAX_TRANSCRIPT],
              *flags, "--tools", "", "--allowedTools", "", "--output-format", "text",
-             *QUIET], timeout=900)
+             *QUIET], timeout=900, env=claude_env())
     if r.returncode != 0 or not r.stdout.strip():
         return None, (r.stderr or "empty reply").strip()[:400]
     return r.stdout.strip(), None
@@ -570,8 +768,8 @@ def to_note(transcript, redacted=False, written=False):
 
 # ---------------------------------------------------------------- redaction (idea-redaction E1)
 
-# The taxonomy is the only thing a marker shows. Same words as bench/redaction/run.py, whose
-# numbers (0 of 50 missed at p >= 0.3) are what the sparks.redact row's threshold rests on.
+# The taxonomy is the only thing a marker shows. Same words as bench/redaction/run.py (0 of 50 missed at p >= 0.3 in
+# the bench; the live sparks.redact row uses threshold 0.5, the owner's S2 answer of 2026-10-05).
 CATS = {
     "secret": "a credential, password, key, recovery code, or an account, card, passport, ID or case number, a phone number or e-mail",
     "money": "money tied to a person: salary, debts, savings, runway, an equity split, what they paid",
@@ -685,7 +883,10 @@ def definition():
             "other services and AI tools read. A sentence is SENSITIVE if it reveals any of: "
             + "; ".join(f"{k} ({v})" for k, v in CATS.items())
             + ". NOT sensitive: the idea itself, product prices, market sizes, generic business plans, "
-              "public figures, children mentioned only as a market. "
+              "public figures, children mentioned only as a market, a kind of credential named without its "
+              "value (\"we'd need an API key\"), the speakers' family mentioned without private facts "
+              "(no names with ages, schools, health or conflict), how a company works in general, the "
+              "speaker's employer included, as anyone working there may say in public (but not the speaker's own duties under an NDA or plans the employer has not announced). "
             + (f"The speakers ({people}) are not third parties; everyone else is. " if people else "")
             + "Judge each sentence with its neighbours as context.")
 
@@ -768,7 +969,7 @@ def front(text):
     fm = {}
     for line in m.group(1).splitlines():
         k, sep, v = line.partition(":")
-        if sep:
+        if sep and line[:1] not in (" ", "\t", "-"):  # a nested key is its block's, as in front_blocks()
             fm[k.strip()] = v.strip()
     return fm, text[m.end():]
 
@@ -835,11 +1036,12 @@ def sidecar_of(dest):
     return dest.with_name(dest.name + ".redactions.json")
 
 
-def write_sidecar(dest, original, when, key, text, red, notes):
+def write_sidecar(dest, original, when, key, text, red, notes, shape_span=None):
     """Beside the verbatim .txt, outside every repo; plain JSON (D3). Written once, at filing."""
     data = {"audio": dest.name, "original_name": original, "recorded": f"{when:%Y-%m-%d %H:%M}",
             "key": key, "config": str(CONFIG), "sentences": red["sentences"],
             "transcript_sha": hashlib.sha256(" ".join(text.split()).encode()).hexdigest()[:16],
+            **({"shape_span": list(shape_span)} if shape_span is not None else {}),
             "redacted": red["redacted"], "ids": red["ids"], "cost_usd": red["cost_usd"],
             "notes": {n.name: body_hash(n.read_text()) for n in notes}, "released": [],
             "filed": dt.datetime.now().isoformat(timespec="seconds")}
@@ -926,7 +1128,7 @@ def route(note, repos):
     prompt = prompt_text("route_prompt", ROUTE_PROMPT).replace("{candidates}", listing).replace("{source}", CFG["source"])
     prompt = prompt.replace("{{", "{").replace("}}", "}") + note
     r = run([CLAUDE, "-p", prompt, *flags, *ROUTE_TOOLS, "--output-format", "text",
-             *QUIET], cwd=str(CFG["projects"]), timeout=900)
+             *QUIET], cwd=str(CFG["projects"]), timeout=900, env=claude_env())
     if r.returncode != 0:
         return None, f"the routing call failed ({(r.stderr or '').strip()[:200]})"
     d = last_json(r.stdout)
@@ -1038,8 +1240,8 @@ def launch_git(name, meta, path, content, title, key, pending=False):
     parent = str(PurePosixPath(path).parent)
     if parent != "." and git(repo, "cat-file", "-t", f"{base}:{parent}").stdout.strip() != "tree":
         return None, f"{parent}/ does not exist on {name}'s {main}"
-    why = taken(repo, base, path)
-    if why:
+    word, ident, why = common.outbound_names(repo) if hasattr(common, "outbound_names") else (common.host_name(), {}, None)
+    if why := why or taken(repo, base, path):   # the word: what an open repo may call this host (older core: its name)
         return None, f"{why} ({name})"
 
     blob = run(["git", "-C", str(repo), "hash-object", "-w", "--stdin"], input=content).stdout.strip()
@@ -1052,12 +1254,12 @@ def launch_git(name, meta, path, content, title, key, pending=False):
         tree = git(repo, "write-tree", env=env).stdout.strip()
     msg = (f"Memo: {title}\n\nFiled by sparks from a {CFG['source']} (D18): {path}\n\n"
            "Co-Authored-By: Claude <noreply@anthropic.com>\n")
-    commit = run(["git", "-C", str(repo), "commit-tree", tree, "-p", base], input=msg).stdout.strip()
+    commit = run(["git", "-C", str(repo), "commit-tree", tree, "-p", base], input=msg, env={**os.environ, **ident}).stdout.strip()
     if not commit:
         return None, f"git commit-tree failed in {name}"
 
     tail = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", slug(title, dt.date.today()))[:40].strip("-") or key[:8]
-    branch = f"claude/{common.host_name()}/{dt.date.today():%Y-%m-%d}-memo-{tail}"
+    branch = f"claude/{word}/{dt.date.today():%Y-%m-%d}-memo-{tail}"
     if git(repo, "ls-remote", "--exit-code", "origin", f"refs/heads/{branch}", timeout=60).returncode == 0:
         branch += f"-{key[:6]}"
     push = git(repo, "push", "-q", "origin", f"{commit}:refs/heads/{branch}", timeout=120)
@@ -1074,7 +1276,7 @@ def launch_git(name, meta, path, content, title, key, pending=False):
         tok = common.token()
         if not slug_ or not tok:
             return {"state": "branch", "url": None, "branch": branch}, "no GitHub token or repo — the branch is pushed, no PR"
-        body = (f"A {CFG['source']}, filed by `sparks` (D18) from `{common.host_name()}`.\n\n"
+        body = (f"A {CFG['source']}, filed by `sparks` (D18) from `{word}`.\n\n"
                 f"Adds `{path}` and nothing else.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)")
         pr = common.open_pr(slug_, branch, main, f"Memo: {title}", body, tok)
         if not pr:
@@ -1087,7 +1289,8 @@ def launch_git(name, meta, path, content, title, key, pending=False):
             # where `base` has automerge.yml, up to 3 min for the automerge that launches it once
             # `check` passes — a token that is no admin is refused until then
             has_am = git(repo, "cat-file", "-e", f"{base}:{common.AUTOMERGE_YML}").returncode == 0
-            ok, why = common.merge_pr_waiting(slug_, pr["number"], tok, automerge=has_am)
+            # head: the commit pushed above, so a push onto the branch meanwhile is a 409, never merged (R11)
+            ok, why = common.merge_pr_waiting(slug_, pr["number"], tok, automerge=has_am, head=commit)
             state = "merged"  # or not: the read-back below decides, a lost reply included
             if not ok:
                 git(repo, "fetch", "-q", "origin", main, timeout=90)
@@ -1147,23 +1350,28 @@ def topics_of(note):
     return [(parts[i].strip(), parts[i + 1].strip()) for i in range(1, len(parts) - 1, 2)]
 
 
-def file_topics(title, note, when, head):
-    """`"split": "topics"`: one note per topic, written into the inbox; the paths."""
-    return [write_inbox(name, text) for name, text in topic_notes(title, note, when, head)]
+def file_topics(title, note, when, head, start_line=""):
+    """`"split": "topics"`: one note per topic, written into the inbox; the paths. Every
+    proposal call ends before the first write, so an interrupt leaves no topic filed alone."""
+    stamped = [(name, proposelib.stamp_note(text, candidates, env=claude_env))
+               for name, text in topic_notes(title, note, when, head, start_line=start_line)]
+    return [write_inbox(name, text) for name, text in stamped]
 
 
-def topic_notes(title, note, when, head):
+def topic_notes(title, note, when, head, start_line=""):
     """[(slug, text)]: one note per topic, `status: new`, tags lifted into frontmatter. A
     reply with no `## Topics` at all drifted from the shape and is filed whole, as one idea,
     rather than lost; an empty `## Topics` (an unintelligible recording) files nothing — the
     audio and its transcript are in the archive either way. A written note never reaches here
-    without a topic: ensure_topic gives it one first."""
+    without a topic: ensure_topic gives it one first. A memo of several notes stamps no `start:`."""
     topics = topics_of(note)
     m = re.search(r"^## Topics[ \t]*$", note, flags=re.M)
     if not topics and m and not note[m.end():].strip():
         return []
+    items = topics or [(title, note.strip())]
+    stamped = start_line if len(items) == 1 else ""
     files = []
-    for heading, body in topics or [(title, note.strip())]:
+    for heading, body in items:
         tags = []
         m = re.search(r"^Tags:[ \t]*(.*)$", body, flags=re.M | re.I)
         if m:
@@ -1183,14 +1391,14 @@ def topic_notes(title, note, when, head):
                     by = "unclear"
             by = f"by: {by}\n"
         files.append((slug(heading, when), (
-            f"---\n{head}{by}status: new\ntags: [{', '.join(tags)}]\nfrom: {json.dumps(title, ensure_ascii=False)}\n---\n\n"
+            f"---\n{head}{stamped}{by}status: new\ntags: [{', '.join(tags)}]\nfrom: {json.dumps(title, ensure_ascii=False)}\n---\n\n"
             f"# {heading}\n\n{body}\n{YOUR_NOTES}")))
     return files
 
 
 # The owner's own section, after the split so a `##` never ends a topic (the ideas README, 2026-10-03;
 # the first 20 notes were backfilled by hand, and the runner never added it until 2026-10-07).
-YOUR_NOTES = "\n## Your notes\n\n<!-- your thoughts, feedback, what to try first -->\n"
+YOUR_NOTES = proposelib.YOUR_NOTES
 
 
 # ---------------------------------------------------------------- one memo
@@ -1219,6 +1427,62 @@ def write_inbox(name, text):
     return out
 
 
+def start_word_templates() -> tuple:
+    """Configured start-word template tuple, or () when `sextant/start-word` is invalid (fail closed)."""
+    try:
+        return startword.load_templates(common)
+    except ValueError as exc:
+        msg = f"start-word config refused ({exc}) — start words disabled"
+        if "--background" in sys.argv:
+            stamp(msg, once="start-word")
+        else:
+            print(f"sparks: {msg}", file=sys.stderr)
+        return ()
+
+
+def extract_start(text: str, when: dt.datetime, written: bool, drop_meta: Optional[Dict[str, Optional[str]]]) -> tuple:
+    """Read the start word before shaping, cut the clause when parsed, and build `(shape_text, stamp, shape_span)`."""
+    if not text.strip():
+        return text, "", None
+    mode = "typed" if written else "spoken"
+    road = startword.capture_road(drop_meta, CFG["starts"])
+    explicit = drop_meta.get("start") if drop_meta else None
+    templates = start_word_templates()
+    # A dated start already past when this pass reads it (an Apple Note's mtime is its creation, a memo or a
+    # drop waits for the pass) is no time to start at: unparsed, so a tap decides (the landing review).
+    pass_now = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+    def past(w):
+        return isinstance(w, str) and w[:1].isdigit() and startword.is_normalized_when(w) and w < pass_now
+    try:
+        parsed = (startword.parse(text, templates=templates, now=when.replace(second=0, microsecond=0))
+                  if templates else None)
+        if parsed and parsed["found"] and past(parsed["when"]):
+            parsed.update(when="unparsed", rest=text, rest_span=None)  # as the parser leaves an unparsed hit
+        if explicit:
+            span = None
+            if parsed and parsed["found"] and parsed["when"] != "unparsed":
+                text = parsed["rest"]
+                span = parsed.get("rest_span")
+            return text, startword.format_stamp("unparsed" if past(explicit) else explicit, "clause", mode, road), span
+        if parsed and parsed["found"]:
+            return (
+                parsed["rest"],
+                startword.format_stamp(parsed["when"], parsed["strength"], mode, road),
+                parsed.get("rest_span"),
+            )
+    except ValueError as exc:  # the parser never holds a file in the inbox: no stamp, the text as it came
+        log(f"  start word not read ({str(exc)[:120]}): filed without a start")
+    return text, "", None
+
+
+def lost_start(path):
+    """The warning tail for a duplicate dropped with an explicit start: archived as a copy, its start
+    is not applied, and the pass says so rather than dropping it without a word (the landing review)."""
+    meta = startword.read_drop_meta(path)
+    start = meta.get("start") if meta else None
+    return f" — ⚠ its start ({start}) was not applied: those words were filed already" if start else ""
+
+
 def archive_copy(path, key):
     """A copy of something already filed goes to the archive; under redaction its name, which
     may hold a place, does not."""
@@ -1227,6 +1491,7 @@ def archive_copy(path, key):
         dest = ARCHIVE / (f"dup-{key}{path.suffix}" if CFG["redact"] else f"{path.stem}-{key}{path.suffix}")
     ARCHIVE.mkdir(parents=True, exist_ok=True)
     shutil.move(str(path), str(dest))
+    startword.cleanup_drop_meta(path)
 
 
 def process(path, state):
@@ -1242,34 +1507,38 @@ def process(path, state):
                 dest = ARCHIVE / f"{dest.stem}-{key}{dest.suffix}"
             ARCHIVE.mkdir(parents=True, exist_ok=True)
             shutil.move(str(path), str(dest))
+            startword.cleanup_drop_meta(path)
             state[key]["archived"] = True
             return f"✓ {path.name} → archived (its notes were filed on an earlier run)"
         # The same note saved twice: archive the copy, so the inbox empties. A byte-identical
         # recording still stays, logged as seen, as before 2026-10-10; a copy with other bytes
         # or one a sibling inbox filed is archived below.
         if path.suffix.lower() in TEXT:
+            lost = lost_start(path)
             archive_copy(path, key)
-            return f"✓ {path.name} → archived (the same note was filed on an earlier run)"
+            return f"✓ {path.name} → archived (the same note was filed on an earlier run){lost}"
         log(f"  seen already: {path.name}")
         return None
     other = None if key in state else filed_elsewhere(key)
     if other:  # the same file dropped in two inboxes: filed once, the copy archived beside its own inbox's
+        lost = lost_start(path)
         archive_copy(path, key)
         state[key] = {"file": path.name, "note": f"(filed by {other[0]}: {other[1]})", "archived": True}
-        return f"✓ {path.name} → archived (already filed from the {other[0]} inbox: {other[1]})"
+        return f"✓ {path.name} → archived (already filed from the {other[0]} inbox: {other[1]}){lost}"
     # R2: a launch recorded but never finished (a crash or timeout after the push) picks up on
     # the same repo and path, so a merged note is recognised, not filed a second time.
     pending = state.get(key, {}).get("landing")
     when = dt.datetime.fromtimestamp(path.stat().st_mtime)
     written = path.suffix.lower() in TEXT
+    drop_meta = startword.read_drop_meta(path)
     # The `same` key catches a copy whose bytes differ: New Recording 5 came in three times on
     # 2026-10-03 and -08 with three content hashes, re-saved by Voice Memos or iCloud. Audio is
     # keyed on its decoded samples, before Whisper — they matched bit for bit, while the words
     # drifted with the model and VAD (review 2026-10-10). A written note on its words, 5 or more.
     # A pending launch (R2) always goes on: it is this file's own record, never a duplicate.
-    wav = None
+    wav, input_sha = None, None
     if written:
-        text, err = read_text(path)
+        (text, err), input_sha = capturelib.from_copy(path, read_text)
         if text is None:
             return f"⚠ {path.name}: could not read the note ({err[:120]})"
         # A note may quote a filed note's marker; a Whisper transcript never can. Disarmed to round
@@ -1281,7 +1550,7 @@ def process(path, state):
         # recording at once (two inboxes of one speaker; two CI jobs on one Mac, whose TMPDIR is the
         # login's) wrote one path, and afconvert failed -48 or -54 in one of them (runner-interference, 2026-11-02)
         wav = Path(os.environ.get("TMPDIR", "/tmp")) / f"memo-{key}-{os.getpid()}.wav"
-        ok, err = to_wav(path, wav)
+        (ok, err), input_sha = capturelib.from_copy(path, lambda p: to_wav(p, wav))
         if not ok:
             wav.unlink(missing_ok=True)
             return f"⚠ {path.name}: could not convert audio ({err[:120]})"
@@ -1294,10 +1563,11 @@ def process(path, state):
                          and filed_notes(e)), None)
             other = ("this inbox", mine) if mine else filed_elsewhere(same)
             if other:  # filed already in another copy: archived, never transcribed or shaped again
+                lost = lost_start(path)
                 archive_copy(path, key)
                 src = other[0] if mine else f"the {other[0]} inbox"
                 state[key] = {"file": path.name, "note": f"(same as {src}: {other[1]})", "archived": True, "same": same}
-                return f"✓ {path.name} → archived (the same {'note' if written else 'recording'} was filed from {src}: {other[1]})"
+                return f"✓ {path.name} → archived (the same {'note' if written else 'recording'} was filed from {src}: {other[1]}){lost}"
         if wav:
             text, err = transcribe(wav)
             if text is None:
@@ -1305,20 +1575,22 @@ def process(path, state):
     finally:
         if wav:
             wav.unlink(missing_ok=True)
+    raw_text = text
+    shape_text, start_stamp, shape_span = extract_start(text, when, written, drop_meta)
     red = None
     if CFG["redact"]:  # fail closed at every step: the audio waits, Claude never sees the raw text
         if not CFG["split"]:
             return f"⚠ {path.name}: redaction is built for \"split\": \"topics\" configs — audio kept"
         try:
-            red = redact(text)
+            red = redact(shape_text)
         except gate.GateError as e:
             if time.time() - path.stat().st_mtime > 86400:
                 stamp(f"a recording has waited over a day for redaction ({str(e)[:200]})", once="redact-wait")
             return f"⚠ {path.name}: redaction failed ({str(e)[:300]}) — audio kept, will retry next run"
         stamp(f"redaction {key[:8]}: {red['sentences']} sentences, {len(red['ids'])} flagged, "
               f"${red['cost_usd']:.4f}")
-    shaped_from = red["redacted"] if red else text
-    note, err = (to_note(shaped_from, redacted=bool(red), written=written) if text.strip()
+    shaped_from = red["redacted"] if red else shape_text
+    note, err = (to_note(shaped_from, redacted=bool(red), written=written) if shape_text.strip()
                  else ("## Summary\nEmpty recording.\n\n## Topics\n\n## Bin\n- the whole recording", None))
     if note is None:
         return f"⚠ {path.name}: Claude failed ({err}) — audio kept, will retry next run"
@@ -1354,15 +1626,17 @@ def process(path, state):
             + ("" if written else f"size: {round(path.stat().st_size / 1_000_000, 1)} MB\n"))
     if red is not None:
         head += f"redactions: {'pending' if red['ids'] else 'none'}\n"
+    start_line = f"start: {start_stamp}\n" if start_stamp and shape_text.strip() else ""
+    note_head = head + start_line
     verbatim = f"<details><summary>Verbatim transcript</summary>\n\n{shaped_from}\n\n</details>\n"
 
     # D18: where does it belong? Any doubt, any failure → the inbox, with the reason on it.
     launched, where, reason = None, None, "routing is off" if not CFG["route"] else None
     if CFG["split"]:  # ideas never route: they have one home
-        outs = file_topics(title, note, when, head) if text.strip() else []
+        outs = file_topics(title, note, when, head, start_line=start_line) if shape_text.strip() else []
         if red is not None:  # before the state says "filed": a release needs it for every note
             try:
-                write_sidecar(dest, path.name, when, key, text, red, outs)
+                write_sidecar(dest, path.name, when, key, shape_text, red, outs, shape_span=shape_span)
             except OSError as e:  # notes whose originals are kept nowhere never go out (review, 2026-10-05)
                 for o in outs:
                     o.unlink(missing_ok=True)
@@ -1372,11 +1646,13 @@ def process(path, state):
         # Recorded before the archive step: if the move fails, the next run (every 15 min on
         # the always-on Mac) only retries the move instead of filing the same topics again as -2, -3.
         state[key] = {"file": path.name, "note": ", ".join(o.name for o in outs) or "(empty)",
-                      "archived": False, "dest": dest.name, "same": same}
+                      "archived": False, "dest": dest.name, "same": same,
+                      "capture": capturelib.remember(SimpleNamespace(**globals()), path, outs, raw_text, start_stamp, when, red,
+                                                     input_sha=input_sha, drop_meta=drop_meta)}
         save_state(state)
         result = (f"✓ {dest.name if red is not None else path.name} → {len(outs)} note(s)"
                   + "".join(f"\n    {o.name}" for o in outs))
-    elif CFG["route"] and not text.strip():
+    elif CFG["route"] and not shape_text.strip():
         reason = "an empty recording"
     elif CFG["route"]:
         repos = candidates()
@@ -1389,7 +1665,7 @@ def process(path, state):
             if repo:
                 where = f"{repo}/{rpath}"
                 body, _ = split_bin(note)
-                content = f"---\n{head}---\n\n# {title}\n\n{body}\n{verbatim if CFG['transcript'] == 'note' else ''}"
+                content = f"---\n{note_head}---\n\n# {title}\n\n{body}\n{verbatim if CFG['transcript'] == 'note' else ''}"
                 meta = repos[repo]
                 state[key] = {"landing": {"repo": repo, "path": rpath}}
                 save_state(state)
@@ -1406,7 +1682,7 @@ def process(path, state):
         _, binned = split_bin(note)
         link = f"\npr: {launched['url']}" if launched.get("url") else ""
         out = write_inbox(name, (
-            f"---\n{head}filed: {where}{link}\n---\n\n# {title}\n\n"
+            f"---\n{note_head}filed: {where}{link}\n---\n\n# {title}\n\n"
             f"Filed to `{where}`{' — ' + launched['url'] if launched.get('url') else ''}. This stub is for "
             f"Aurora's dream and /embark; the note and its transcript live there.\n\n"
             f"## Summary\n{summary_of(note)}\n\n## Bin\n{binned}\n"))
@@ -1417,18 +1693,20 @@ def process(path, state):
             extra = f"pr: {launched.get('url') or 'none — branch ' + launched.get('branch', '?')}\n"
         route_line = f"route: {where or 'none'} — not filed: {reason}\n" if CFG["route"] else ""
         keep = verbatim if CFG["transcript"] == "note" else ""
-        out = write_inbox(name, f"---\n{head}{route_line}{extra}---\n\n# {title}\n\n{note}\n\n{keep}")
+        out = write_inbox(name, f"---\n{note_head}{route_line}{extra}---\n\n# {title}\n\n{note}\n\n{keep}")
         result = f"✓ {path.name} → inbox/memos/{out.name}" + (f" (not filed: {reason})" if CFG["route"] else "")
 
     ARCHIVE.mkdir(parents=True, exist_ok=True)
     if CFG["transcript"] == "archive" and not written:  # D2 (ideas): the words stay with the audio,
         # not in git; a written note is its own words. Written before the move, named after the
         # whole audio name (talk.m4a, talk.mp3 differ)
-        dest.with_name(dest.name + ".txt").write_text(text + "\n")
+        dest.with_name(dest.name + ".txt").write_text(raw_text + "\n")
     shutil.move(str(path), str(dest))
+    startword.cleanup_drop_meta(path)
     if CFG["split"]:
         state[key] = {"file": path.name, "note": ", ".join(o.name for o in outs) or "(empty)",
-                      "at": dt.datetime.now().isoformat(timespec="seconds"), "same": same}
+                      "at": dt.datetime.now().isoformat(timespec="seconds"), "same": same,
+                      "capture": state[key].get("capture")}
         return result
     WROTE.append(out)
     filed = launched and launched["state"] in ("filed", "merged")
@@ -1636,7 +1914,7 @@ def from_notes(dry=False):
 
 # Spoken ideas recorded with Apple's own Voice Memos — the Action Button of an iPhone or an Apple
 # Watch Ultra set to Voice Memo: one press starts, one stops — reach this Mac through iCloud, into
-# its Voice Memos library, and each new one is copied into the inbox (docs/spark-capture-2026-10-16.md).
+# its Voice Memos library, and each new one is copied into the inbox (docs/record/spark-capture-2026-10-16.md).
 # It replaces a Shortcut (Record Audio → Save File to iCloud Drive) that held the audio in memory
 # until the save: on the watch the save runs on the paired phone ("Remote execution timed out"),
 # and a run that failed anywhere lost the recording outright (2026-10-15: 3–4 lost in one hour).
@@ -1787,7 +2065,9 @@ def from_voice_memos(dry=False):
 def save_seen(path, seen):
     """Atomic: a truncated file would make every recording since `since` look new."""
     tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_text(json.dumps(seen, indent=1, sort_keys=True))
+    with tmp.open("w") as fh:
+        os.fchmod(fh.fileno(), 0o600)
+        json.dump(seen, fh, indent=1, sort_keys=True)
     os.replace(tmp, path)
 
 
@@ -1826,6 +2106,9 @@ def take(rows, since, v, seen, settle, titles, out, made, path, dry):
         part = IN / f".{name}.part"  # a dot-file: no listing takes it half-copied
         try:
             shutil.copyfile(src, part)
+            audio_sha = capturelib.sha(part)
+            if audio_sha != capturelib.sha(src):
+                raise OSError("recording changed during import")
             os.utime(part, (when.timestamp(), when.timestamp()))  # `recorded:` is when it was recorded
             os.replace(part, IN / name)
         except OSError as e:
@@ -1833,6 +2116,7 @@ def take(rows, since, v, seen, settle, titles, out, made, path, dry):
             part.unlink(missing_ok=True)
             continue
         seen[rid] = name
+        seen.setdefault("_capture", {})[name] = dict(recording=rid, sha256=audio_sha)
         save_seen(path, seen)
         made.append((IN / name, title or name, secs, when))
         out.append(f"  copied from Voice Memos: {name}")
@@ -1930,6 +2214,201 @@ def audio_in_inbox():
                   key=lambda p: p.stat().st_mtime)
 
 
+# Signals that end a pass: each kills the intake group before the pass lock is released.
+INTAKE_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
+
+
+def intake_entries():
+    """The configured list, or None when SPARKS_INTAKE does not parse."""
+    try:
+        return json.loads(os.environ["SPARKS_INTAKE"]) if "SPARKS_INTAKE" in os.environ else CFG["intake"]
+    except ValueError:
+        return None
+
+
+def intake_valid(entry):
+    """(label, argv) for a runnable entry, else None."""
+    label = entry.get("label") if isinstance(entry, dict) else None
+    command = entry.get("command") if isinstance(entry, dict) else None
+    if (not isinstance(label, str) or not label.strip() or
+            not isinstance(command, list) or not command or not command[0] or
+            any(not isinstance(a, str) or "\0" in a for a in command)):
+        return None
+    try:
+        label.encode("utf-8")  # the log is UTF-8: a lone surrogate would stop the pass at report()
+        for a in command:  # and expanduser's pwd lookup of such a word would raise
+            a.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    # A leading tilde expands as notify's command does, so an argv under the home folder starts.
+    # os.path's expanduser leaves an unknown ~user word as it is (pathlib's raises), so such a
+    # word fails at exec as one entry, never the pass.
+    return " ".join(label.split())[:100], [os.path.expanduser(a) if a.startswith("~") else a for a in command]
+
+
+def intake_exec(command, fh, errors, mask):
+    """Fork worker: release the inherited pass lock before any potentially blocked exec."""
+    try:
+        for lock in LOCK:
+            os.close(lock.fileno())
+        try:
+            os.setpgid(0, 0)
+        except PermissionError:  # macOS may answer so while the parent's setpgid wins: the group stands, or shows within 0.5 ms
+            if not any(os.getpgrp() == os.getpid() or time.sleep(.001) for _ in range(1000)):  # sleep answers None
+                raise
+        for sig in INTAKE_SIGNALS:  # a signal the pass's caller ignored stays ignored (nohup)
+            if signal.getsignal(sig) is not signal.SIG_IGN:
+                signal.signal(sig, signal.SIG_DFL)
+        for sig in (signal.SIGPIPE, signal.SIGXFSZ):  # Python's own ignores, not the caller's
+            signal.signal(sig, signal.SIG_DFL)
+        null = os.open(os.devnull, os.O_RDONLY)
+        if null != 0:
+            os.dup2(null, 0)
+            os.close(null)
+        os.dup2(fh.fileno(), 1)
+        os.dup2(fh.fileno(), 2)
+        for fd in (0, 1, 2):  # dup2(fd, fd) preserves CLOEXEC when a caller closed a stream
+            os.set_inheritable(fd, True)
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        os.execvp(command[0], command)
+    except (OSError, ValueError) as exc:
+        # the errno travels too: the parent rebuilds the exact OSError subclass from it
+        os.write(errors, f"{type(exc).__name__}:{getattr(exc, 'errno', None) or ''}".encode())
+    finally:
+        os._exit(127)
+
+
+def intake_command(command, fh, timeout=60):
+    """One deadline for startup and execution; the supervisor never waits in an exec pipe."""
+    child, interrupted = None, None
+    deadline = time.monotonic() + timeout
+    errors, writer = os.pipe()  # CLOEXEC: successful exec closes the error writer
+    os.set_blocking(errors, False)
+    # A signal the pass inherited as ignored (nohup) is left so: the caller chose it.
+    signals = tuple(s for s in INTAKE_SIGNALS if signal.getsignal(s) is not signal.SIG_IGN)
+
+    def stop():
+        # macOS answers EPERM for a group whose members are all unreaped zombies.
+        try:
+            os.killpg(child, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            try:
+                os.kill(child, signal.SIGKILL)  # cancelled before its group was established
+            except (ProcessLookupError, PermissionError):
+                pass
+        try:
+            os.waitpid(child, os.WNOHANG)  # a kernel-stuck child may not reap yet
+        except ChildProcessError:
+            pass
+
+    def cancel(signum, _frame):
+        nonlocal interrupted
+        interrupted = signum
+        if child is not None:
+            for sig in signals:
+                signal.signal(sig, signal.SIG_IGN)
+            stop()
+            raise SystemExit(128 + signum)
+        # Only fork itself precedes knowing the PID; startup happens in that child.
+
+    previous = {sig: signal.signal(sig, cancel) for sig in signals}
+    # A pass started with SIGCHLD ignored would have the kernel reap the child, so waitpid
+    # raised ECHILD: no exit code, and the straggler kill below never ran.
+    chld = signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    mask = None
+    try:
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+        child = os.fork()
+        if child == 0:
+            os.close(errors)
+            intake_exec(command, fh, writer, mask)
+        os.close(writer)
+        writer = None
+        try:
+            os.setpgid(child, child)  # both sides establish the group before any exec
+        except (PermissionError, ProcessLookupError):
+            pass  # already exec'd or exited; the worker set its own group first
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        mask = None
+        if interrupted is not None:
+            cancel(interrupted, None)
+        while True:
+            left = deadline - time.monotonic()
+            pid, status = os.waitpid(child, os.WNOHANG)
+            if not pid and left <= 0:
+                stop()
+                raise subprocess.TimeoutExpired(command, timeout)
+            if pid:
+                try:
+                    os.killpg(child, signal.SIGKILL)  # a straggler must not outlive the leader
+                except (ProcessLookupError, PermissionError):
+                    pass
+                error = open(errors, "rb", 0, closefd=False).read(100)  # None where the other end closes late
+                if error:
+                    name, _, number = error.decode(errors="replace").partition(":")
+                    if number.isdigit():  # OSError(errno, …) is the errno's own subclass: NotADirectoryError…
+                        raise OSError(int(number), os.strerror(int(number)))
+                    raise ValueError() if name == "ValueError" else OSError()
+                return os.waitstatus_to_exitcode(status)
+            time.sleep(min(.02, left))
+    finally:
+        os.close(errors)
+        if writer is not None:
+            os.close(writer)
+        if mask is not None:
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+        signal.signal(signal.SIGCHLD, chld)
+        if interrupted is not None:
+            raise SystemExit(128 + interrupted)
+
+
+def intake(dry=False):
+    """Trusted argv from the private config, under this pass's lock and launcher's grants.
+    Stream output to disk, not memory; stop the process group on a timeout so a child cannot
+    keep importing after the pass resumes. Diagnostics never repeat command arguments."""
+    def report(message, fh=None):
+        line = f"{dt.datetime.now():%Y-%m-%d %H:%M} sparks intake: {message}"
+        print(line, file=fh, flush=True)
+
+    entries = intake_entries()
+    if dry:
+        if not isinstance(entries, list):
+            report("invalid intake list — a real pass skips it")
+            return
+        good = sum(1 for e in entries if intake_valid(e))
+        if len(entries) - good:
+            report(f"{len(entries) - good} invalid entry(ies) — a real pass skips them")
+        if good:
+            report(f"would run {good} configured command(s) (60 s each)")
+        return
+    try:
+        CFG["log"].parent.mkdir(parents=True, exist_ok=True)
+        with CFG["log"].open("a", encoding="utf-8") as fh:
+            if not isinstance(entries, list):
+                report("invalid intake list — skipped", fh)
+                return
+            for n, entry in enumerate(entries, 1):
+                valid = intake_valid(entry)
+                if not valid:
+                    report(f"entry {n}: invalid label or argv — skipped", fh)
+                    continue
+                label, command = valid
+                try:
+                    try:
+                        rc = intake_command(command, fh)
+                    except subprocess.TimeoutExpired:
+                        report(f"{label}: timed out after 60 s — pass continues", fh)
+                        continue
+                    if rc:
+                        report(f"{label}: exit {rc} — pass continues", fh)
+                except (OSError, ValueError) as exc:
+                    report(f"{label}: could not start ({type(exc).__name__}) — pass continues", fh)
+    except OSError as exc:
+        stamp(f"intake log unavailable ({type(exc).__name__}) — intake skipped, pass continues")
+
+
 def session_start():
     """The SessionStart hook: silent, instant, and it never touches iCloud itself — an
     unattended run can stall on a macOS permission dialog there (dream SKILL, 2026-09-16), so
@@ -1944,32 +2423,28 @@ def session_start():
         return 0
     CFG["log"].parent.mkdir(parents=True, exist_ok=True)
     with open(CFG["log"], "a") as fh:
-        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--chain"],
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--chain", *(["--dry-run"] if "--dry-run" in sys.argv else [])],
                          stdin=subprocess.DEVNULL, stdout=fh, stderr=fh, start_new_session=True,
                          cwd=str(HOME))
     return 0
 
 
 def chain():
-    """The detached child of --session-start: this config's pass, then each `also` config's,
-    one after another — never two whisper runs or two vault commits at once (review
-    2026-10-03: knowledge-commit takes no lock). Per-config locks alone let two chains from two
-    session starts interleave (B skips the config A holds and takes the next), so the whole chain
-    holds one lock too; a second chain exits, and the next session start picks up what is left."""
-    STATE.parent.mkdir(parents=True, exist_ok=True)
-    held = open(STATE.parent / "chain.lock", "w")
-    try:
-        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        return 0
-    for c in ([None] if IN else []) + CFG["also"]:
-        env = dict(os.environ, SPARKS_CONFIG=str(c)) if c else None
-        try:  # output goes straight to the log this child already writes to
-            subprocess.run([sys.executable, str(Path(__file__).resolve()), "--background"],
-                           env=env, cwd=str(HOME), timeout=3 * 3600)
-        except subprocess.TimeoutExpired:
-            stamp(f"{c or CONFIG}: a pass ran over 3 h — stopped, the next run retries")
-    return 0
+    """The detached child of --session-start and the launchd job's entry point: this config's
+    pass, then each `also` config's, one after another — never two whisper runs or two vault
+    commits at once (review 2026-10-03: knowledge-commit takes no lock). Per-config locks alone
+    let two chains from two session starts interleave (B skips the config A holds and takes the
+    next), so the whole chain holds one lock too; a second chain exits, and the next session
+    start picks up what is left."""
+    return chainlib.run_chain(
+        ([None] if IN else []) + CFG["also"],
+        Path(__file__).resolve(),
+        CONFIG,
+        STATE.parent / "chain.lock",
+        HOME,
+        stamp,
+        dry="--dry-run" in sys.argv,
+    )
 
 
 def route_only(note_path):
@@ -2008,11 +2483,11 @@ def pool_dirs():
     return list(dict.fromkeys(d for d, _host in pool_configs()))
 
 
-def pool_configs(present=True):
+def pool_configs(present=True, evidence=False):
     """[(notes folder, the `host` its config names, "" for any)] of the ideas pool, in pool_dirs' order:
     `acts` reads a pool where its config's pass runs, so one Mac cards a note (S6's landing review).
     `present` False keeps a folder this Mac lacks: acts_hosts asks which Mac reads, not what is here."""
-    dirs = [(OUT, CFG["host"])] if CFG["split"] and OUT else []
+    dirs = [(OUT, CFG["host"], CFG)] if CFG["split"] and OUT else []
     todo = ([] if os.environ.get("SPARKS_CONFIG") else [CONFIG.parent / "sextant.json"]) + CFG["also"]
     seen = set()
     while todo:
@@ -2025,9 +2500,9 @@ def pool_configs(present=True):
         except (OSError, ValueError):
             continue
         if cfg.get("split") == "topics" and cfg.get("notes"):
-            dirs.append((Path(cfg["notes"]).expanduser(), str(os.environ.get("SPARKS_HOST", cfg.get("host") or ""))))
+            dirs.append((Path(cfg["notes"]).expanduser(), str(os.environ.get("SPARKS_HOST", cfg.get("host") or "")), cfg))
         todo += [(c.resolve().parent / a).expanduser() for a in (cfg.get("also") or [])]
-    return [(d, h) for d, h in dirs if not present or d.is_dir()]
+    return [(d, h, cfg) if evidence else (d, h) for d, h, cfg in dirs if not present or d.is_dir()]
 
 
 def related(args):
@@ -2149,58 +2624,22 @@ def bad_args(argv):
 
 
 ACT_DAYS = 14   # a note older than this is no fresh ask (routed comments S6: G5's "within a day" needs no backlog)
-DAY_PREFIX_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})")
 ACTS_ELSEWHERE = 3   # `acts` on a Mac the pool's configs do not name: nothing read, nothing to close (keel reads it)
 ACTS_UNREAD = 4      # the registry does not read: nothing read, and keel closes no card on it (never 1: a crash)
-
-
-def note_day(p, fm=None):
-    """A note's day: its name's date prefix (sparks files `<yyyy-mm-dd>-<slug>.md`), else its front matter's
-    `date:`, else "" — never fresh. Never the mtime: a fresh clone or a checkout dates every old note today
-    (S6's landing review)."""
-    m = DAY_PREFIX_RE.match(p.name) or DAY_PREFIX_RE.match(str((fm or {}).get("date") or ""))
-    return m.group(1) if m else ""
-
-
-def promise_lines(text, owner=""):
-    """[(line number, the promise without its owner)]: the open promises of the `## Promises` section that
-    the owner made. navigate writes each as `- <owner>: <what>` (its notes prompt); a `[me]` line counts as
-    the owner's too. Only the line's own owner, its first word, counts: a `[them]` line that mentions
-    `[me]` is theirs. A ticked `- [x]` line is kept, not fresh. A note's `## Asks` is never read: an ask is a
-    question (routed comments judge, section 4)."""
-    who = r"\[me\]|me" + ("|" + re.escape(owner) if owner else "")
-    rx = re.compile(r"^\s*[-*+]\s+(?:\[([ xX])\]\s+)?\**(?:\[me\]\**\s*:?|(?:%s)\**\s*:)\**\s+(\S.*)$" % who, re.I)
-    out, inside = [], False
-    for n, line in enumerate(text.splitlines(), 1):
-        if re.match(r"^##\s", line):
-            inside = bool(re.match(r"^##\s+Promises\s*$", line))
-            continue
-        m = rx.match(line) if inside else None
-        if m and (m.group(1) or " ").strip().lower() != "x":
-            out.append((n, " ".join(m.group(2).split())))
-    return out
-
-
-def stable_rel(p):
-    """The note's path as every Mac reads it alike: `<repo folder>/<path in it>` inside a git checkout,
-    else `<folder>/<file>` — an id hashed from the absolute path differed per host (S6's landing review)."""
-    for d in p.parents:
-        if (d / ".git").exists():
-            return "%s/%s" % (d.name, p.relative_to(d))
-    return "%s/%s" % (p.parent.name, p.name)
+ACTS_MISSING = 5     # `acts --key`: no fresh note read here has that id (its words changed, it is no longer new, or the pool was not read)
 
 
 def acts_hosts():
-    """The Macs that read the acts: the hosts the ideas pool's configs name, else the root config's; empty
+    """The Macs that read the acts: the registry's role `intake`'s home, else the pool configs' hosts, else the root's; empty
     for any Mac (an install without a host). One host reads, so one host cards (S6's landing review)."""
     # every config, its folder here or not: a Mac without the pool's folder must not fall back to the root
     # config's host and read the promises beside the pool's own Mac (S6's landing review)
     hosts = {h.lower() for _d, h in pool_configs(present=False) if h}
-    return hosts or ({CFG["host"].lower()} if CFG["host"] else set())
+    return intake_home.named(common) or hosts or ({CFG["host"].lower()} if CFG["host"] else set())
 
 
 def acts(args):
-    """`sparks acts [--days N]`: the candidate acts a card may come of (routed comments S6, judge section
+    """`sparks acts [--days N] [--key note-ID]`: the candidate acts a card may come of (routed comments S6, judge section
     4), as one JSON list, no model: a `status: new` note of the ideas pool within the window (kind `note`),
     and each open promise the owner made under `## Promises` in a meeting note under a candidate repo's
     `docs/meetings/` (kind `promise`). Each carries its path, `rel` (the path as every Mac reads it), the
@@ -2212,8 +2651,15 @@ def acts(args):
     refusal), because the gate would else see it as `sparks`, which it does not guard. Read on the Mac the
     pool's configs name (acts_hosts); elsewhere nothing, exit ACTS_ELSEWHERE.
     Not read: a meeting note the router left in the vault's inbox. It has no repo for `go` to seed a run
-    in (the vault is no candidate), and the meeting configs deny the vault (S6's landing review, ruled)."""
-    days = ACT_DAYS
+    in (the vault is no candidate), and the meeting configs deny the vault (S6's landing review, ruled).
+    `--key` (idea-start S5) answers one note, behind the same fences, with its body whole: the id hashes that
+    body, so a reader can hash it again. No promise is read then. It alone adds `capture` (S13): private, `by:` only refuses."""
+    days, only = ACT_DAYS, None
+    if "--key" in args:
+        only = (args[args.index("--key") + 1:] or [""])[0]
+        if not re.fullmatch(r"note-[0-9a-f]{12}", only):
+            print("usage: sparks acts [--days N] [--key note-ID]", file=sys.stderr)
+            return 2
     if "--days" in args:
         i = args.index("--days")
         try:
@@ -2221,12 +2667,12 @@ def acts(args):
             if days < 1:
                 raise ValueError
         except (IndexError, ValueError):
-            print("usage: sparks acts [--days N]", file=sys.stderr)
+            print("usage: sparks acts [--days N] [--key note-ID]", file=sys.stderr)
             return 2
-    hosts = acts_hosts()
-    if hosts and common.host_name().lower() not in hosts:
-        print("sparks acts: the notes are read on %s" % ", ".join(sorted(hosts)), file=sys.stderr)
-        return ACTS_ELSEWHERE
+    shut, hosts = intake_home.closed(common), acts_hosts()
+    if shut or (hosts and common.host_name().lower() not in hosts):
+        print("sparks acts: %s" % (shut or "the notes are read on %s" % ", ".join(sorted(hosts))), file=sys.stderr)
+        return ACTS_UNREAD if shut else ACTS_ELSEWHERE
     reg, torn = common.read_registry(CFG["repos"]) if CFG["repos"] else (None, False)
     if torn:
         print("sparks acts: the registry does not read — nothing is read until it does", file=sys.stderr)
@@ -2235,34 +2681,49 @@ def acts(args):
     fenced = set()
     for sc in common.confidential_scopes(reg=reg or {}).values():
         fenced.update(common.scope_members(sc, repos))
+    homes = candidates(repos)  # the set filing validated against: a home published or gone since leaves no proposal
     since = time.strftime("%Y-%m-%d", time.localtime(time.time() - days * 86400))
     out, seen = [], {}
 
-    def item(kind, p, source, words, day, line=None):
+    def item(kind, p, source, words, day, line=None, start=None, proposal=None, capture=None):
         rel = stable_rel(p)
         key = (kind, rel, words)
         seen[key] = seen.get(key, 0) + 1   # the same words twice in one note: two ids, neither tied to a line number
-        h = hashlib.sha1(("%s\0%s\0%s\0%d" % (kind, rel, words, seen[key])).encode("utf-8")).hexdigest()[:12]
-        out.append({"kind": kind, "id": "%s-%s" % (kind, h), "path": str(p), "rel": rel, "source": source,
-                    "text": words[:1500], "day": day, **({"line": line} if line else {})})
+        ident = proposelib.act_id(kind, rel, words, seen[key])
+        if only and ident != only:
+            return
+        out.append({"kind": kind, "id": ident, "path": str(p), "rel": rel, "source": source,
+                    "text": words if only else words[:1500], "day": day, **({"line": line} if line else {}),
+                    **({"start": start} if start else {}), **({"proposal": proposal} if proposal else {}),
+                    **({"capture": capture()} if capture is not None and only else {})})
 
     if peer_state("sparks")[0] != "off":
         if REDACT_SOURCE_MISSING:
             print("sparks acts: %s/sextant/source is missing — no pool note is read (the guarded source a note "
                   "counts as; run your overlay's bootstrap.sh --config)" % common.CONFIG, file=sys.stderr)
         else:
-            for d in pool_dirs():
+            configured = {}
+            for d, _host, cfg in pool_configs(evidence=True):
+                configured.setdefault(d, []).append(cfg)
+            for d, configs in configured.items():
                 for p in sorted(d.glob("*.md")):
                     try:
-                        fm, body = front(p.read_text())
+                        raw = p.read_text()
+                        fm, body = front(raw)
                     except (OSError, UnicodeDecodeError):
                         continue
                     day = note_day(p, fm)
                     if fm.get("status") != "new" or not day or day < since:
                         continue
-                    item("note", p, REDACT_SOURCE, body.strip(), day)
+                    start_info = startword.parse_stamp(fm.get("start")) if fm.get("start") else None
+                    proposal = proposelib.read_proposal(fm.get("proposal", ""), body, homes)
+                    item("note", p, REDACT_SOURCE, body.strip(), day, start=start_info, proposal=proposal,
+                         capture=lambda: capturelib.inspect(SimpleNamespace(**globals()), p, configs, raw))
+    if only and not out:
+        print("sparks acts: no fresh note has that id", file=sys.stderr)
+        return ACTS_MISSING
     owner = common.config_line("regatta/owner") or ""
-    for name, meta in sorted(candidates(repos).items()):
+    for name, meta in sorted(homes.items()) if not only else ():
         if name in fenced or meta["knowledge"]:   # the vault's own notes are the ideas pool's business
             continue
         for p in sorted((meta["dir"] / "docs" / "meetings").glob("*.md")):
@@ -2279,7 +2740,27 @@ def acts(args):
     return 0
 
 
+def _drop_unattended() -> Optional[str]:
+    """Unattended marker for `sparks drop` (core markers, weekly jobs, dispatch/headless Claude)."""
+    marker = common.unattended_caller()
+    if marker:
+        return marker
+    for name in ("WEEKLY_RUN", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"):
+        if os.environ.get(name):
+            return f"{name}={os.environ[name]}"
+    if os.environ.get("CLAUDE_CODE_SESSION_ATTENDED") == "0":
+        return "CLAUDE_CODE_SESSION_ATTENDED=0"
+    return None
+
+
+def drop(args: list) -> int:
+    """`sparks drop --text | --audio [--source ROAD] [--start WHEN] [--dry-run] [--json]`."""
+    return startword.run_drop(args, CONFIG, CFG, AUDIO, _drop_unattended(), common.host_name)
+
+
 def main():
+    if sys.argv[1:2] == ["drop"]:    # capture verb: any host that reaches the inbox, before host/help checks
+        return drop(sys.argv[2:])
     if "-h" in sys.argv[1:] or "--help" in sys.argv[1:]:
         print(__doc__.split("\n\n")[2])
         return 0
@@ -2295,8 +2776,9 @@ def main():
         if IN:
             print(IN)
         return inboxes()
-    if "--session-start" not in sys.argv and CFG["host"] and CFG["host"] != common.host_name():
-        return 0  # the config names another Mac; iCloud brings the audio to both
+    if "--session-start" not in sys.argv and intake_home.elsewhere(  # each config of a chain asks for its own notes
+            common, CFG["host"], stamp, "--chain" not in sys.argv and CFG["route"] and not CFG["split"] and _repo_registry_unreadable()):
+        return 0  # another Mac's; iCloud brings the audio to both
     if "--route" in sys.argv:
         return route_only(sys.argv[sys.argv.index("--route") + 1])
     if "--session-start" in sys.argv:
@@ -2317,8 +2799,20 @@ def main():
     background = "--background" in sys.argv  # started by the hook: quiet unless there is work
     if background:
         sys.stdout.reconfigure(line_buffering=True)  # the log is a file: show progress as it happens
+    dry = "--dry-run" in sys.argv
+    # Any configured value but the empty default reaches intake(), so a wrong one ({}, null,
+    # false) is logged as invalid, as the same value in SPARKS_INTAKE is.
+    if CFG["intake"] != [] or "SPARKS_INTAKE" in os.environ:
+        planned = intake_entries()
+        # An empty list is no intake: it takes no lock, opens no log and says nothing.
+        if planned != []:
+            if not dry and not hold_lock():
+                stamp("another pass is filing — leaving it to that one") if background else \
+                    log("another sparks pass is filing — leaving it to that one")
+                return 0
+            intake(dry)
     signal.signal(signal.SIGALRM, on_alarm)
-    signal.alarm(20)  # a stat or listing stuck on a permission dialog ends here, lock not yet held
+    signal.alarm(20)  # bound the inbox probe too: a stat or listing can stall on a permission dialog
     try:
         present = IN.is_dir()
     except PermissionError:  # TCC can refuse the stat itself, not only the listing
@@ -2338,7 +2832,6 @@ def main():
         stamp(msg, once="unreadable") if background else print(f"sparks: {msg}")
         return 0
     signal.alarm(0)
-    dry = "--dry-run" in sys.argv
     if CFG["apple_notes"] and os.environ.get("SPARKS_NOTES") != "1":
         if background:  # the job, run by a sextant-host built before SPARKS_NOTES: nothing files
             stamp("apple_notes is set, but this sextant-host predates SPARKS_NOTES — Notes is not read "
@@ -2429,19 +2922,30 @@ def main():
     for l in done:
         print(l)
     n = sum(1 for l in done if l.startswith('✓'))
-    if filed:  # before the commit: the text is about the recording, not the vault's push
+    stamped = proposelib.stamped_keys(WROTE, front, stable_rel, startword.parse_stamp)
+    if filed and not stamped:  # before the commit: the text is about the recording, not the vault's push
         notify("filed", filed_message(filed, note_titles(WROTE)))
     for l in commit_publish(WROTE, f"{CFG['label']}: {len(WROTE)} note(s) from {n} recording(s)"
                             if CFG["split"] else f"{CFG['label']}: {n} note(s) from "
                             + ("its inbox" if CFG["written"] else "voice memos")):
         print(l)
+    if stamped:  # their card first, then the text, which goes out either way; the kick can wait minutes, so the commit is made
+        ready = proposelib.course_cards(stamped, run)
+        if filed:
+            notify("filed", filed_message(filed, note_titles(WROTE)) + ("" if ready else " · card pending"))
     return 0
 
 
-def commit_publish(files, message):
+def commit_publish(files, message, status=None):
     """The vault commit and the publish step for files this process wrote; one line each.
-    bin/redactions calls it too, for a release or a `done`."""
+    bin/redactions calls it too, for a release or a `done`. `status`, a dict when given, gets
+    `committed`: True when knowledge-commit exited 0, False when it ran and did not, None when no
+    commit was made (no files, `commit` off, atlas not installed, the notes in no git repo, or
+    knowledge-commit's exit 2, a usage or workflow refusal: each says so in its own line, and a re-run
+    would change nothing)."""
     out = []
+    if status is not None:
+        status["committed"] = None
     if files and CFG["commit"]:
         kc, vault = KNOWLEDGE_COMMIT or common.tool("knowledge-commit"), vault_name(files[0])
         if not kc:   # G34: atlas is an optional peer
@@ -2452,6 +2956,10 @@ def commit_publish(files, message):
             r = run([str(kc), vault, "-m", message, *[str(w) for w in files]], timeout=180)
             tail = (r.stdout + r.stderr).strip().splitlines()
             out.append(f"  vault commit: {tail[-1] if tail else 'exit ' + str(r.returncode)}")
+            if status is not None:
+                # exit 2 is knowledge-commit's usage or workflow refusal (a repo that is neither the layer nor
+                # the vault, a workflow repo): no re-run changes it, so it is no commit owed (review, 2026-12-13)
+                status["committed"] = None if r.returncode == 2 else r.returncode == 0
     if files and CFG["publish"] in ("vault", "data") and not PUBLISH:   # G21: lighthouse is optional
         out.append(f"  publish --{CFG['publish']}: lighthouse not installed (no publish) — the notes are filed, not copied")
     elif files and CFG["publish"] in ("vault", "data"):
@@ -2470,7 +2978,8 @@ def vault_name(path):
     """The name of the repo a written note sits in, which knowledge-commit takes (the vault's
     checkout folder), or None outside any repo."""
     for d in Path(path).resolve().parents:
-        if (d / ".git").exists():
+        mark = d / ".git"  # read without git: a git that fails now still leaves the commit owed
+        if mark.is_file() or (mark / "HEAD").exists():  # an empty `.git` folder is no repo
             return d.name
     return None
 
@@ -2479,5 +2988,8 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except Exception as e:  # a background job never dies loudly
+        if sys.argv[1:2] == ["drop"]:
+            print(f"sparks drop: {e}", file=sys.stderr)
+            sys.exit(1)
         print(f"sparks: {e}")
         sys.exit(0)

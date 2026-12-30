@@ -1,0 +1,9 @@
+# The limits `regatta limit` changes live (modules/regatta/libexec/limit; live-limits, 2026-11-01): a key, its shape, its
+# default here, and its trial read, run from this folder on a scratch config dir that holds only the value tried: it must
+# print the value back, as the key's own reader reads it, or the value is refused. A new limit adds its line, with a case.
+# the carried-item rule (docs/backlog-flow-2026-12-18.md S2, R5-R6): on, every owed or carried item in a reply names
+# `next:` fleet, desk, watch or owner with what moves it, and `ask?` fails the preflight and the Stop hook; off, the rule
+# before it (`checked:` or `not checked` on each item). Read by paste-paths at each reply holding an owed list; a value
+# that reads as neither is on, said on stderr.
+# bounds: on|off
+keel/owed-next  plain  on  bin/paste-paths --limit keel/owed-next

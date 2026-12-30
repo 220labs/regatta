@@ -1,0 +1,105 @@
+﻿2026-11-28T19:50:03.0396024Z Current runner version: '2.338.0'
+2026-11-28T19:50:03.0403113Z Runner name: 'runner-17'
+2026-11-28T19:50:03.0403897Z Runner group name: 'Default'
+2026-11-28T19:50:03.0404929Z Machine name: '1fecc80d82d9'
+2026-11-28T19:50:03.0408760Z ##[group]GITHUB_TOKEN Permissions
+2026-11-28T19:50:03.0412305Z Contents: read
+2026-11-28T19:50:03.0412943Z Metadata: read
+2026-11-28T19:50:03.0413522Z PullRequests: read
+2026-11-28T19:50:03.0414057Z Statuses: write
+2026-11-28T19:50:03.0414587Z ##[endgroup]
+2026-11-28T19:50:03.0418136Z Secret source: Actions
+2026-11-28T19:50:03.0419157Z Cache mode: write
+2026-11-28T19:50:03.0419782Z Prepare workflow directory
+2026-11-28T19:50:03.6090016Z Prepare all required actions
+2026-11-28T19:50:03.6156125Z Getting action download info
+2026-11-28T19:50:04.3944000Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-11-28T19:50:05.8976135Z Complete job name: trigger
+2026-11-28T19:50:06.3160525Z ##[group]Run actions/checkout@v4
+2026-11-28T19:50:06.3161989Z with:
+2026-11-28T19:50:06.3162680Z   ref: 07d52c1aa7d1b3428cd71779593bad359259e484
+2026-11-28T19:50:06.3163519Z   fetch-depth: 0
+2026-11-28T19:50:06.3164176Z   repository: acme/widget
+2026-11-28T19:50:06.3171010Z   token: ***
+2026-11-28T19:50:06.3171701Z   ssh-strict: true
+2026-11-28T19:50:06.3172328Z   ssh-user: git
+2026-11-28T19:50:06.3172978Z   persist-credentials: true
+2026-11-28T19:50:06.3173692Z   clean: true
+2026-11-28T19:50:06.3174346Z   sparse-checkout-cone-mode: true
+2026-11-28T19:50:06.3175177Z   fetch-tags: false
+2026-11-28T19:50:06.3175877Z   show-progress: true
+2026-11-28T19:50:06.3176570Z   lfs: false
+2026-11-28T19:50:06.3177199Z   submodules: false
+2026-11-28T19:50:06.3177859Z   set-safe-directory: true
+2026-11-28T19:50:06.3179069Z   allow-unsafe-pr-checkout: false
+2026-11-28T19:50:06.3180396Z ##[endgroup]
+2026-11-28T19:50:07.6060931Z Syncing repository: acme/widget
+2026-11-28T19:50:07.6063915Z ##[group]Getting Git version info
+2026-11-28T19:50:07.6065059Z Working directory is '/runner/actions-runner/_work/widget/widget'
+2026-11-28T19:50:07.6066859Z [command]/usr/bin/git version
+2026-11-28T19:50:07.6067579Z git version 2.53.0
+2026-11-28T19:50:07.6076834Z ##[endgroup]
+2026-11-28T19:50:07.6084164Z Temporarily overriding HOME='/runner/actions-runner/_work/_temp/00000000-0000-4000-8000-000000000002' before making global git config changes
+2026-11-28T19:50:07.6086876Z Adding repository directory to the temporary git global config as a safe directory
+2026-11-28T19:50:07.6089068Z [command]/usr/bin/git config --global --add safe.directory /runner/actions-runner/_work/widget/widget
+2026-11-28T19:50:07.6141455Z Deleting the contents of '/runner/actions-runner/_work/widget/widget'
+2026-11-28T19:50:07.6152512Z ##[group]Initializing the repository
+2026-11-28T19:50:07.6154255Z [fixture: 16 lines omitted]
+2026-11-28T19:50:07.7155350Z ##[endgroup]
+2026-11-28T19:50:07.7156763Z ##[group]Disabling automatic garbage collection
+2026-11-28T19:50:07.7169703Z [command]/usr/bin/git config --local gc.auto 0
+2026-11-28T19:50:07.8907179Z ##[endgroup]
+2026-11-28T19:50:07.9102602Z ##[group]Setting up auth
+2026-11-28T19:50:07.9151614Z [fixture: 7 lines omitted]
+2026-11-28T19:50:09.4162941Z ##[endgroup]
+2026-11-28T19:50:09.4191025Z ##[group]Fetching the repository
+2026-11-28T19:50:09.4193509Z [command]/usr/bin/git -c protocol.version=2 fetch --prune --no-recurse-submodules origin +refs/heads/*:refs/remotes/origin/* +refs/tags/*:refs/tags/*
+2026-11-28T19:50:37.8190537Z From https://github.com/acme/widget
+2026-11-28T19:50:37.8191983Z [fixture: 882 lines omitted]
+2026-11-28T19:50:39.0927709Z [command]/usr/bin/git rev-parse --verify --quiet 07d52c1aa7d1b3428cd71779593bad359259e484^{object}
+2026-11-28T19:50:39.1039323Z 07d52c1aa7d1b3428cd71779593bad359259e484
+2026-11-28T19:50:39.1143886Z ##[endgroup]
+2026-11-28T19:50:39.1179484Z ##[group]Determining the checkout info
+2026-11-28T19:50:39.1191757Z ##[endgroup]
+2026-11-28T19:50:39.1891675Z [command]/usr/bin/git sparse-checkout disable
+2026-11-28T19:50:39.1909159Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-11-28T19:50:39.1993649Z ##[group]Checking out the ref
+2026-11-28T19:50:39.1994228Z [command]/usr/bin/git checkout --progress --force 07d52c1aa7d1b3428cd71779593bad359259e484
+2026-11-28T19:50:40.2909883Z [fixture: 53 lines omitted]
+2026-11-28T19:50:41.8948753Z Note: switching to '07d52c1aa7d1b3428cd71779593bad359259e484'.
+2026-11-28T19:50:41.8949735Z [fixture: 16 lines omitted]
+2026-11-28T19:50:41.9045986Z HEAD is now at 07d52c1a a commit's subject
+2026-11-28T19:50:41.9048368Z ##[endgroup]
+2026-11-28T19:50:42.0040375Z [command]/usr/bin/git log -1 --format=%H
+2026-11-28T19:50:42.0919587Z 07d52c1aa7d1b3428cd71779593bad359259e484
+2026-11-28T19:50:42.2908459Z ##[group]Run set -u
+2026-11-28T19:50:42.2909079Z [36;1mset -u[0m
+2026-11-28T19:50:42.2909703Z [36;1mgreen() {   # <why> [<target url>]: check-linux success on this head; jq cuts the description to 140 characters[0m
+2026-11-28T19:50:42.2910291Z [36;1m  local code[0m
+2026-11-28T19:50:42.2939699Z [fixture: 116 lines omitted]
+2026-11-28T19:50:42.3043619Z [36;1mdone[0m
+2026-11-28T19:50:42.3044024Z [36;1mecho "check-linux: pipeline $id still not created after 90 s (last: ${state:-unread})"; exit 1[0m
+2026-11-28T19:50:42.3069100Z shell: /usr/bin/bash -e {0}
+2026-11-28T19:50:42.3069414Z env:
+2026-11-28T19:50:42.3072746Z   GH_TOKEN: ***
+2026-11-28T19:50:42.3073263Z   CIRCLECI_TOKEN: ***
+2026-11-28T19:50:42.3073523Z   ELSEWHERE: true
+2026-11-28T19:50:42.3073763Z   PROJECT: actions
+2026-11-28T19:50:42.3074016Z   REPO: acme/widget
+2026-11-28T19:50:42.3074299Z   SHA: 07d52c1aa7d1b3428cd71779593bad359259e484
+2026-11-28T19:50:42.3074785Z   BEFORE: 42ae941145a05db7481b24aa587a883b02e3ac4b
+2026-11-28T19:50:42.3075195Z   BRANCH: topic-2
+2026-11-28T19:50:42.3075543Z   BASE: main
+2026-11-28T19:50:42.3075879Z   RUN_URL: https://github.com/acme/widget/actions/runs/1002
+2026-11-28T19:50:42.3076365Z   ACTIONS_RUNS: https://github.com/acme/widget/actions/runs/
+2026-11-28T19:50:42.3076722Z ##[endgroup]
+2026-11-28T19:50:46.1884929Z check-linux: nothing carried from 42ae9411 (pending)
+2026-11-28T19:50:54.8891380Z RUN modules/helm/bin/stalls.py changed
+2026-11-28T19:51:08.7014865Z check-linux: on GitHub Actions: ["plugin", "regatta", "regatta-classes", "helloworld", "plumb", "keel", "wharf-runs-core", "wharf-runs-autofinish", "wharf-runs-dispatch-1", "wharf-runs-dispatch-2", "wharf-runs-dispatch-3", "wharf-runs-dispatch-4", "wharf-runs-pickup", "wharf-runs-jobs", "wharf-runs-landing", "wharf-runs-wharf", "wharf-runs-queue", "wharf-runs-tools", "wharf-runs-vendor", "wharf-runs-check-ci", "lighthouse", "wharf", "aurora", "atlas", "whatsapp-rig", "helm"]
+2026-11-28T19:51:08.7988035Z Post job cleanup.
+2026-11-28T19:51:09.6974537Z [fixture: 13 lines omitted]
+2026-11-28T19:51:12.1175476Z Evaluate and set job outputs
+2026-11-28T19:51:12.2021112Z Set output 'road'
+2026-11-28T19:51:12.2027770Z Set output 'ids'
+2026-11-28T19:51:12.2029824Z Cleaning up orphan processes
+2026-11-28T19:51:12.3187518Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/

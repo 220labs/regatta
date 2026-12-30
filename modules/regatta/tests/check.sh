@@ -5,27 +5,63 @@
 # its write through a config symlink, jev's key files, and the shim `regatta shim` makes, under every
 # way a caller loads a file (the design's P5), and the transcript reader's last main-chain call.
 # Scratch paths only (a copy of the module where a test writes); nothing under ~/.config or ~/.claude is written,
-# and the one read is the autofinish_exclude case's: the caller's config dir's `regatta/overlay` marker.
+# and the two reads, the autofinish_exclude case's and overlay_refs', are the caller's config dir's `regatta/overlay` marker.
 #   bash modules/regatta/tests/check.sh
 set -u
+. "$(dirname "${BASH_SOURCE[0]}")/lib/suite.sh"
 M="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT="$(cd "$M/../.." && pwd)"
 # the caller's config dir, read before the scratch one replaces it: the autofinish_exclude case names the overlay by it
 REAL_RC="${REGATTA_CONFIG:-}" REAL_HOME="$HOME"
-T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+T=$(mktemp -d); OC1=; OC2=; trap 'rm -rf "$T" ${OC1:+"$OC1"} ${OC2:+"$OC2"}' EXIT
+# the quality gate's binaries (ruff, shellcheck) where sync.py fetched them, read before the config dir moves
+QTOOLS="${QUALITY_TOOLS:-${REGATTA_CONFIG:-$HOME/.config/regatta}/tools}"
+# a leading ~ (a settings.json or launchd env passes it unexpanded) against the caller's HOME, before HOME moves
+case $QTOOLS in "~"|"~"/*) QTOOLS="$REAL_HOME${QTOOLS#\~}" ;; esac
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 for v in $(env | sed -n 's/^\(REGATTA[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(GATE_[A-Za-z0-9_]*\)=.*/\1/p; s/^\(DISPATCH_[A-Za-z0-9_]*\)=.*/\1/p; s/^\(AUTOFINISH_CALLER_UNATTENDED\)=.*/\1/p'); do unset "$v"; done
-unset GATE_TABLE JEV_ENV_FILE JEV_LOG TYPESAFE_API_KEY TYPESAFE_BASE_URL COST_RATIO SECRETS_DIR SECRETS_REPOS SECRETS_PROJECTS SECRETS_HOST
+unset GATE_TABLE JEV_ENV_FILE JEV_LOG TYPESAFE_API_KEY TYPESAFE_BASE_URL COST_RATIO SECRETS_DIR SECRETS_REPOS SECRETS_PROJECTS SECRETS_HOST GIT_SSH_COMMAND GIT_SSH
 # The interpreter itself, for the two cases that must not start any other process: python3 may be a
 # shim script (pyenv's is bash), and bash started in a removed cwd prints "shell-init: error retrieving
 # current directory" and, under an unavailable LC_ALL, "setlocale: LC_ALL: cannot change locale" on
 # Linux, into the output the case compares (CircleCI's Ubuntu VM, 2026-10-26). Resolved before HOME moves,
 # which a shim reads its versions from.
 PYBIN="$(python3 -c 'import sys; print(sys.executable)')"
-export HOME="$T/home" REGATTA_CONFIG="$T/config"; mkdir -p "$HOME" "$REGATTA_CONFIG"
+export HOME="$T/home" REGATTA_CONFIG="$T/config"; mkdir -p "$HOME" "$(cfg_own)"
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
 py() { python3 -I -c "import sys; sys.path.insert(0, '$M/hooks'); import common; $1"; }
 RG="$M/bin/regatta"
+
+python3 - "$M/hooks" "$T/owner-head" <<'PY'
+import sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import common
+state = Path(sys.argv[2])
+common.write_owner(state, "sess-a", "claude/test-a")
+assert common.save_owner_head(state, "sess-a", "claude/test-a", "a" * 40)
+assert common.read_owner_head(state, "sess-a", "claude/test-a") == "a" * 40
+assert common.read_owner_head(state, "sess-b", "claude/test-a") is None
+assert common.read_owner_head(state, "sess-a", "claude/test-b") is None
+assert not common.save_owner_head(state, "sess-b", "claude/test-a", "b" * 40)
+assert not common.save_owner_head(state, "sess-a", "claude/test-b", "b" * 40)
+assert not common.save_owner_head(state, "sess-a", "claude/test-a", "not a commit")
+assert common.read_owner_head(state, "sess-a", "claude/test-a") == "a" * 40
+(state / common.OWNER_FILE).unlink()
+assert not common.save_owner_head(state, "sess-a", "claude/test-a", "b" * 40)
+common.write_owner(state, "sess-b", "claude/test-a")
+assert common.save_owner_head(state, "sess-b", "claude/test-a", "b" * 40)
+assert common.read_owner_head(state, "sess-a", "claude/test-a") is None
+for bad in ("{torn", "[]", '{"session":"sess-b","branch":"claude/test-a","head":"bad"}'):
+    (state / common.OWNER_HEAD_FILE).write_text(bad)
+    assert common.read_owner_head(state, "sess-b", "claude/test-a") is None
+with patch.object(Path, "write_text", side_effect=OSError("unwritable")):
+    assert not common.save_owner_head(state, "sess-b", "claude/test-a", "b" * 40)
+(state / common.OWNER_HEAD_FILE).unlink()
+assert common.read_owner_head(state, "sess-b", "claude/test-a") is None
+PY
+check "$?" 0 "owned HEAD snapshots bind session and branch; missing, torn, foreign and unwritable proof stays unknown"
 
 echo "discovery"
 check "$(py 'print(common.regatta_root())')" "$ROOT" "the root is the checkout above the core"
@@ -54,6 +90,13 @@ check "$(SP 'print(common.scope_login("node"), common.scope_login("half"), commo
 check "$(SP 'print(common.scope_marker("node"))')" "confidential:$(printf node | shasum -a 256 | cut -c1-8)" "  scope_marker(): the first 8 hex of the name's sha256, no name (S5)"
 check "$(SP 'm = common.scope_marker; print(common.scope_of_marker(m("node")), common.scope_of_marker(m("half")), common.scope_of_marker("node"), common.scope_of_marker(None))')" \
   "node None None None" "  scope_of_marker(): a confidential scope by this registry; an open one, a bare name, none: None"
+mk="confidential:$(printf node | shasum -a 256 | cut -c1-8)"
+check "$(CLAUDE_REPOS_JSON="$T/sc.json" "$RG" scope-of "$mk"; echo " $?")" "node
+ 0" "  regatta scope-of <marker>: the scope's name by this registry, exit 0 (seed-from-scope)"
+check "$(CLAUDE_REPOS_JSON="$T/sc.json" "$RG" scope-of "$mk/0bench00 on studio")" "node" "    a whole Seeded-By value reads as its marker"
+CLAUDE_REPOS_JSON="$T/sc.json" "$RG" scope-of "confidential:$(printf half | shasum -a 256 | cut -c1-8)" 2>/dev/null; check "$?" 1 "    an open scope's marker: exit 1, no name"
+CLAUDE_REPOS_JSON="$T/sc.json" "$RG" scope-of node 2>/dev/null; check "$?" 2 "    a bare name is no marker: exit 2"
+head -c 30 "$T/sc.json" > "$T/sc-torn.json"; CLAUDE_REPOS_JSON="$T/sc-torn.json" "$RG" scope-of "$mk" 2>/dev/null; check "$?" 2 "    a torn registry: exit 2, never a guess"
 check "$(SP 'print([str(p.relative_to(common.PROJECTS)) for p in common.confidential_roots()])')" "['k', 'z-1']" "  confidential_roots(): each repo's checkout"
 check "$(SP 'print([p.name for p in common.login_dirs()])')" "['.claude', '.claude-w']" "  login_dirs(): ~/.claude and each row's dir that exists"
 out=$(SP 'print("\n".join(str(p) for p in common.scope_paths("node")))')
@@ -64,6 +107,27 @@ printf '%s\n' "$out" | grep -qx "$PJ/k"; check $? 0 "    the checkout by its pro
 printf '%s\n' "$out" | grep -qx "$PJ/transcripts/z-1"; check $? 0 "    the transcripts folder by the repo's name"
 printf '%s\n' "$out" | grep -qx "$HD/.claude-w/projects/$(printf '%s' "$WT" | sed 's/[^A-Za-z0-9]/-/g')"; check $? 0 "    a login's slug folder for the worktree (its transcripts and memory)"
 check "$(SP 'print(common.scope_paths("nope"), common.confidential_scopes(path="/no/such"))')" "[] {}" "  an unknown scope, an unreadable registry: empty, no error"
+# a git that gives no answer (out of time, or a repo it refuses) is not "no worktrees": they left every fence
+mkdir -p "$T/badgit"
+NG() { printf '#!/bin/sh\n%s\n' "$1" > "$T/badgit/git"; chmod +x "$T/badgit/git"; PATH="$T/badgit:$PATH" SP 'import subprocess as s; run = s.run
+s.run = lambda *a, **k: run(*a, **dict(k, timeout=0.5))   # the 10 s, shortened
+m, tree = common.scope_match("node"), "'"$WT"'"
+print(tree in map(str, common.scope_paths("node")), m(tree + "/x"), common.gather_fence()(tree + "/x"), m(str(common.PROJECTS / "o")))'; }
+check "$(NG 'exec sleep 3') / $(NG 'exit 128')" "True True fenced False / True True fenced False" \
+  "  a git that never answers, or refuses the repo: the worktree is still the scope's, and still fenced"
+# a worktree whose path is not UTF-8 (cr-s4-redo S1): git prints its raw bytes. APFS refuses such a name, so git's own
+# record of the tree says it and no folder is made
+git init -q "$PJ/odd"; git -C "$PJ/odd" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+git -C "$PJ/odd" worktree add -q "$PJ/odd-tree" -b w; printf '%s/odd-\377/.git\n' "$PJ" > "$PJ/odd/.git/worktrees/odd-tree/gitdir"
+printf '{"repos": {"odd": {}}, "scopes": {"far": {"file": "f", "repos": ["odd"], "confidential": true}}}\n' > "$T/oddtree.json"
+OT() { CLAUDE_REPOS_JSON="$T/oddtree.json" ACCOUNTS_FILE="$T/acc.json" py "$1" 2>&1 | tail -1; }
+check "$(OT 'print([ascii(p.name) for p in common.scope_paths("far") if p.name.startswith("odd-") and p.parent == common.PROJECTS])')" \
+  "[\"'odd-\\\\udcff'\"]" "  a worktree path that is not UTF-8 is read as it stands, never a traceback"
+check "$(OT 'm = common.scope_match("far"); print(m(str(common.PROJECTS / "odd-\udcff" / "x")), m(str(common.PROJECTS / "k")))')" \
+  "True False" "    and scope_match() still takes a path inside it, and no other repo's"
+git -C "$PJ/odd" worktree add -q "$PJ/far-"$'\342\200\250'"line" -b line
+check "$(OT 'print([ascii(p.name) for p in common.scope_paths("far") if p.name.startswith("far-") and p.parent.name == "projects"])')" \
+  "[\"'far-\\\\u2028line'\"]" "  a worktree path that holds a U+2028 is read whole"
 head -c 40 "$T/sc.json" > "$T/torn.json"; printf '{"repos": {"a": {}}, "scopes": {"x": {"repos": 5}, "y": 3}}\n' > "$T/odd.json"
 check "$(SP 'print(common.registry_unreadable(), common.registry_unreadable(path="/no/such"), common.registry_unreadable(path="'"$T/torn.json"'"))')" \
   "False False True" "  registry_unreadable(): a torn file is, a good one or none is not (the fence fails closed on it)"
@@ -85,6 +149,560 @@ except TypeError as e: print("raises", e)')" "raises scope 'node': \`repos\` is 
 check "$(SP 'print(common.scope_of_repo("k", reg={"scopes": {"odd": {"repos": "k"}, "node": {"repos": ["k"]}}})[0])')" "node" \
   "  an open scope's string is no member, never a raise (berth, usage-report, ops walk every scope; the sixth landing review)"
 mkdir -p "$T/nogit"
+cat > "$T/scope-sheep.py" <<'PY'
+import copy
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, sys.argv[1])
+import common
+
+scratch, projects = Path(sys.argv[2]), common.PROJECTS
+registry = scratch / "sheep.json"
+os.environ["CLAUDE_REPOS_JSON"] = str(registry)
+block = {"publish": "pages", "team": "t-work"}
+scope = {"repos": ["k", "z-*"], "confidential": True, "sheep": block}
+base = {"repos": {"k": {}}, "scopes": {"umbrella": {"repos": ["*"]}, "work": scope}}
+fails = 0
+
+def check(cond, label):
+    global fails
+    print(("  ok   " if cond else "  FAIL ") + "scope_sheep: " + label)
+    fails += not cond
+
+registry.write_text(json.dumps(base))
+for path in (projects / "k", projects / "k-tree"):
+    check(common.scope_sheep(path) == block, "checkout or linked worktree: " + str(path))
+here = os.getcwd()
+(scratch / "elsewhere").mkdir(exist_ok=True)
+(scratch / "elsewhere/k").write_text("an unrelated file named k")
+try:
+    os.chdir(projects)
+    check(common.scope_sheep("k") == block, "a relative spelling is read from the cwd: k in projects")
+    os.chdir(scratch / "elsewhere")
+    check(common.scope_sheep("k") is None, "a relative spelling is no registry key: a file k elsewhere is fenced")
+    os.chdir(projects / "k")
+    check(common.scope_sheep("memory/../memory/doc.md") is None, "a `..` spelling of a file not there yet: None (missing)")
+finally:
+    os.chdir(here)
+doc = projects / "k/memory/doc.md"
+doc.write_text("a doc")
+check(common.scope_sheep(doc) == block, "a file resolves through its git checkout")
+check(common.scope_sheep(projects / "k/memory/../memory/doc.md") == block, "  a `..` spelling is the file realpath opens: k's Team")
+check(common.scope_sheep(projects / "k/.claude/worktrees/topic") is None,
+      "a worktree spelling that does not exist: None (the file the OS opens is judged)")
+subprocess.run(["git", "init", "-q", str(projects / "z-unlisted")], check=True)
+check(common.scope_sheep(projects / "z-unlisted") is None,
+      "a confidential glob over a folder the registry does not name grants nothing (docs/sheep-scope-rule-2026-11-07.md)")
+check(common.scope_sheep(projects / "z-unlisted", reg=dict(base, repos={"k": {}, "z-unlisted": {}})) == block,
+      "  registered, the glob takes its key; an open umbrella hides no confidential scope")
+check(common.scope_sheep(scratch / "elsewhere/k") is None,
+      "a matching folder name alone grants nothing (an existing file k outside git)")
+for value in (None, "", "unknown"):
+    check(common.scope_sheep(value) is None, "no path or no matching scope: " + repr(value))
+for value in (None, {}, [], "pages", {"publish": "pages"}, {"team": "t-work"},
+              {"publish": "unknown", "team": "t-work"}, {"publish": [], "team": "t-work"},
+              {"publish": "pages", "team": ""}, {"publish": "pages", "team": " "},
+              {"publish": "pages", "team": 7}, {"publish": "pages", "team": "--other"}):
+    reg = copy.deepcopy(base)
+    reg["scopes"]["work"]["sheep"] = value
+    check(common.scope_sheep(projects / "k", reg=reg) is None, "invalid block: " + repr(value))
+reg = copy.deepcopy(base)
+del reg["scopes"]["work"]["sheep"]
+check(common.scope_sheep(projects / "k", reg=reg) is None, "absent block stays fenced")
+for flag in (False, "true", None):
+    reg = copy.deepcopy(base)
+    reg["scopes"]["work"]["confidential"] = flag
+    check(common.scope_sheep(projects / "k", reg=reg) is None, "only a real confidential true grants")
+reg = copy.deepcopy(base)
+reg["scopes"]["work"]["sheep"] = {"publish": "all", "team": "t-next"}
+check(common.scope_sheep(projects / "k", reg=reg) == reg["scopes"]["work"]["sheep"],
+      "all and another Team read as written")
+for entries in (["*"], [str(projects / "k")]):
+    reg = copy.deepcopy(base)
+    reg["scopes"]["second"] = {"repos": entries, "confidential": True}
+    check(common.scope_sheep(projects / "k", reg=reg) is None,
+          "two confidential takers, one without a block: fenced")
+    reg["scopes"]["second"]["sheep"] = block
+    reg["scopes"] = dict(reversed(list(reg["scopes"].items())))
+    check(common.scope_sheep(projects / "k", reg=reg) is None,
+          "two takers with the same block, reversed order: still fenced")
+alias = scratch / "sheep-alias"
+alias.symlink_to(projects / "k", target_is_directory=True)
+for entry in (str(projects / "k"), str(alias), str(projects / "z-*")):
+    reg = {"repos": {"z-unlisted": {}}, "scopes": {"work": dict(scope, repos=[entry])}}
+    target = projects / ("z-unlisted" if entry.endswith("z-*") else "k")
+    check(common.scope_sheep(target, reg=reg) == block, "absolute entry or glob: " + entry)
+check(common.scope_sheep(projects / "z-unlisted", reg={"scopes": {"work": dict(scope, repos=[str(projects / "z-*")])}}) is None,
+      "  an absolute glob over an unregistered folder: None")
+# A checkout linked into projects keeps its registry key, even though Git names its
+# physical path. Neither spelling may hide another confidential taker.
+physical = scratch / "physical"
+subprocess.run(["git", "init", "-q", str(physical)], check=True)
+(physical / "docs").mkdir()
+(physical / "docs/memo.md").write_text("a doc")
+linked = projects / "linked"
+linked.symlink_to(physical, target_is_directory=True)
+linked_scope = dict(scope, repos=["linked"])
+reg = {"scopes": {"work": linked_scope}}
+for target in (linked, linked / "docs", linked / "docs/memo.md"):
+    check(common.scope_sheep(target, reg=reg) == block,
+          "a symlinked checkout's key survives Git resolution: " + str(target))
+    for entries in (["*"], [str(physical)]):
+        reg = {"scopes": {"work": dict(linked_scope), "other": {
+            "repos": entries, "confidential": True,
+            "sheep": {"publish": "pages", "team": "t-other"}}}}
+        reg["scopes"]["work"].pop("sheep")
+        check(common.scope_sheep(target, reg=reg) is None,
+              "a symlink's unconfigured scope fences a second Team: " + str(entries))
+        reg["scopes"] = dict(reversed(list(reg["scopes"].items())))
+        check(common.scope_sheep(target, reg=reg) is None,
+              "the two symlink takers stay fenced in reversed order")
+    reg = {"scopes": {"work": linked_scope}}
+# `linked` is registered: a glob takes configured keys only, so `link*` meets the checkout through it
+for work_entries in (["linked"], ["link*"]):
+    for entries in (["*"], [str(physical)]):
+        reg = {"repos": {"linked": {}}, "scopes": {"work": {"repos": work_entries, "confidential": True}, "other": {
+            "repos": entries, "confidential": True,
+            "sheep": {"publish": "pages", "team": "t-other"}}}}
+        for resolved_target in (physical, physical / "docs", physical / "docs/memo.md"):
+            check(common.scope_sheep(resolved_target, reg=reg) is None,
+                  "resolved spelling of a symlinked checkout still meets %s: %s" % (work_entries, resolved_target.name))
+            rev = dict(reg, scopes=dict(reversed(list(reg["scopes"].items()))))
+            check(common.scope_sheep(resolved_target, reg=rev) is None,
+                  "  and stays fenced in reversed order: %s" % resolved_target.name)
+# A file link is judged by the file it resolves to (keel publishes that file): a doc in k linking
+# to confidential b's doc is b's file, b's Team when b has one, else None; never k's.
+other = projects / "b"
+subprocess.run(["git", "init", "-q", str(other)], check=True)
+(other / "docs").mkdir()
+(other / "docs/own.md").write_text("b's doc")
+link = projects / "k/memory/from-b.md"
+link.symlink_to(other / "docs/own.md")
+b_block = {"publish": "pages", "team": "t-b"}
+for b_scope in ({"repos": ["b"], "confidential": True, "sheep": b_block},
+                {"repos": ["b"], "confidential": True}):
+    want = b_scope.get("sheep")
+    reg = {"scopes": {"work": dict(scope), "bee": dict(b_scope)}}
+    check(common.scope_sheep(link, reg=reg) == want,
+          "a file link from k into b is b's file, never k's Team: " + str(sorted(b_scope)))
+    reg["scopes"] = dict(reversed(list(reg["scopes"].items())))
+    check(common.scope_sheep(link, reg=reg) == want, "  and in reversed order")
+reg = {"scopes": {"bee": {"repos": ["b"], "confidential": True, "sheep": b_block}}}
+check(common.scope_sheep(other / "docs/own.md", reg=reg) == b_block, "the link's target alone keeps its Team")
+# Every folder above a spelling is keyed too: a plain folder, a clone nested in b's folder and
+# b's submodule each meet b's scope, so a link to them from k is two takers, fenced.
+gitc = ["git", "-c", "user.name=t", "-c", "user.email=t", "-c", "protocol.file.allow=always"]
+(projects / "z-secret/docs").mkdir(parents=True)
+(projects / "z-secret/docs/m.md").write_text("a plain doc")
+nested = other / "nested"
+subprocess.run(["git", "init", "-q", str(nested)], check=True)
+(nested / "n.md").write_text("nested")
+lib = scratch / "lib-src"
+subprocess.run(["git", "init", "-q", str(lib)], check=True)
+(lib / "docs").mkdir()
+(lib / "docs/libdoc.md").write_text("lib")
+subprocess.run(gitc + ["-C", str(lib), "add", "-A"], check=True)
+subprocess.run(gitc + ["-C", str(lib), "commit", "-qm", "lib"], check=True)
+subprocess.run(gitc + ["-C", str(other), "submodule", "-q", "add", str(lib), "vendor/lib"],
+               check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+both = {"scopes": {"work": dict(scope), "bee": {"repos": ["b", "z-secret"], "confidential": True,
+                                                 "sheep": b_block}}}
+check(common.scope_sheep(projects / "z-secret/docs/m.md", reg=both) is None,
+      "a plain folder listed by one scope and globbed by another: fenced")
+for name, target in (("a nested clone", nested / "n.md"),
+                     ("a submodule", other / "vendor/lib/docs/libdoc.md")):
+    via = projects / ("k/memory/to-" + name.split()[-1] + ".md")
+    via.symlink_to(target)
+    check(common.scope_sheep(via, reg=both) is None, "a file link into " + name + " of b: fenced")
+# An ancestor key fences, never grants: content no scope takes by its own key reads None,
+# though its folder sits inside b (a submodule, a nested clone, a clone in b's worktree).
+reg = {"scopes": {"bee": {"repos": ["b"], "confidential": True, "sheep": b_block},
+                  "cee": {"repos": ["c"], "confidential": True}}}
+check(common.scope_sheep(other / "vendor/lib/docs/libdoc.md", reg=reg) is None,
+      "a submodule inside b is not b's: fenced")
+check(common.scope_sheep(nested / "n.md", reg=reg) is None, "a clone nested in b's folder: fenced")
+check(common.scope_sheep(other / "docs/own.md", reg=reg) == b_block, "b's own doc keeps b's Team")
+wt_clone = projects.joinpath("k", ".claude", "worktrees", "t", "ref", "c")
+subprocess.run(["git", "init", "-q", str(wt_clone)], check=True)
+(wt_clone / "s.md").write_text("c's text")
+check(common.scope_sheep(wt_clone / "s.md", reg=base) is None,
+      "a clone made inside k's worktree is not k: fenced")
+abs_wt_clone = physical.joinpath(".claude", "worktrees", "t", "ref", "c")
+subprocess.run(["git", "init", "-q", str(abs_wt_clone)], check=True)
+(abs_wt_clone / "s.md").write_text("c's text")
+check(common.scope_sheep(abs_wt_clone / "s.md",
+                         reg={"scopes": {"work": dict(scope, repos=[str(physical)])}}) is None,
+      "a clone made inside an absolute-entry repo's worktree is not that repo: fenced")
+dir_link = projects / "k/memory/to-b-docs"
+dir_link.symlink_to(other / "docs", target_is_directory=True)
+check(common.scope_sheep(dir_link / "own.md", reg=both) == b_block,
+      "a folder link from k into a subfolder of b is b's file: b's Team, never k's")
+here = os.getcwd()
+os.chdir(projects / "z-secret/docs")
+try:
+    check(common.scope_sheep("m.md", reg=both) is None,
+          "a relative spelling walks its folders too: fenced as the absolute one is")
+finally:
+    os.chdir(here)
+open_o = projects / "o"
+subprocess.run(gitc + ["init", "-q", str(open_o)], check=True)
+(open_o / "doc.md").write_text("o's text")
+subprocess.run(gitc + ["-C", str(open_o), "add", "-A"], check=True)
+subprocess.run(gitc + ["-C", str(open_o), "commit", "-qm", "o"], check=True)
+o_wt = projects.joinpath("k", ".claude", "worktrees", "ow")
+subprocess.run(gitc + ["-C", str(open_o), "worktree", "add", "-q", str(o_wt)], check=True,
+               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+check(common.scope_sheep(o_wt / "doc.md", reg=base) is None,
+      "another repo's worktree placed in k's worktrees is not k: fenced")
+o_kx = projects / "kx"
+subprocess.run(gitc + ["-C", str(open_o), "worktree", "add", "-q", str(o_kx)], check=True,
+               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+check(common.scope_sheep(o_kx / "doc.md", reg={"scopes": {"work": dict(scope, repos=["k", "k*"])}}) is None,
+      "an open repo's worktree at a folder a glob takes is not that key's repo: fenced")
+glob_clone = projects.joinpath("z-unlisted", "ref", "c")
+subprocess.run(["git", "init", "-q", str(glob_clone)], check=True)
+(glob_clone / "c.md").write_text("c's text")
+check(common.scope_sheep(glob_clone / "c.md", reg=base) is None,
+      "a clone nested in a glob member's checkout is not that member: fenced")
+subprocess.run(gitc + ["init", "-q", str(projects / "transcripts")], check=True)
+(projects / "transcripts/k").mkdir(parents=True, exist_ok=True)
+(projects / "transcripts/k/x.md").write_text("x")
+(projects / "transcripts/other").mkdir(parents=True, exist_ok=True)
+(projects / "transcripts/other/x.md").write_text("x")
+tee_block = {"publish": "pages", "team": "t-tee"}
+tee = {"repos": {"k": {}}, "scopes": {
+    "tee": {"repos": ["t*"], "confidential": True, "sheep": tee_block},
+    "work": {"repos": ["k"], "confidential": True}}}
+check(common.scope_sheep(projects / "transcripts/other/x.md", reg=tee) is None,
+      "transcripts stays fenced though a confidential glob takes it")
+subprocess.run(gitc + ["init", "-q", str(projects / "tax-archive")], check=True)
+(projects / "tax-archive/y.md").write_text("y")
+check(common.scope_sheep(projects / "tax-archive/y.md", reg=tee) is None,
+      "  (unregistered, tee's glob takes no folder: None)")
+tee_tax = dict(tee, repos={"k": {}, "tax-archive": {}})
+check(common.scope_sheep(projects / "tax-archive/y.md", reg=tee_tax) == tee_block,
+      "  (control: registered and unguarded, tee's glob grants it)")
+check(common.scope_sheep(projects / "tax-archive/y.md", reg=dict(tee_tax, guarded=["tax-archive"])) is None,
+      "a guarded repo stays fenced though a confidential glob takes it")
+check(common.scope_sheep(projects / "tax-archive/y.md", reg=dict(tee_tax, guarded=["Tax-Archive"])) is None,
+      "  the guarded name is matched case-folded")
+# A clone nested in a plain guarded folder, and a guarded repo linked into PROJECTS judged by its
+# resolved spelling (what keel passes), stay fenced too (the landing review's round 2).
+(projects / "films").mkdir(exist_ok=True)
+subprocess.run(gitc + ["init", "-q", str(projects / "films/reel")], check=True)
+(projects / "films/reel/r.md").write_text("r")
+fee_block = {"publish": "pages", "team": "t-fee"}
+fee = {"repos": {"films/reel": {}}, "scopes": {"fee": {"repos": ["films/*"], "confidential": True, "sheep": fee_block}}}
+check(common.scope_sheep(projects / "films/reel/r.md", reg=fee) == fee_block,
+      "  (control: an unguarded group's registered clone keeps its Team)")
+check(common.scope_sheep(projects / "films/reel/r.md", reg=dict(fee, repos={})) is None,
+      "  (unregistered, the group's glob takes nothing)")
+check(common.scope_sheep(projects / "films/reel/r.md", reg=dict(fee, guarded=["films"])) is None,
+      "a clone nested in a plain guarded folder stays fenced")
+vault_real = scratch / "vault-real"
+subprocess.run(gitc + ["init", "-q", str(vault_real)], check=True)
+(vault_real / "d.md").write_text("d")
+(projects / "_vlt").symlink_to(vault_real)
+vee_block = {"publish": "pages", "team": "t-vee"}
+vee = {"scopes": {"vee": {"repos": [str(vault_real)], "confidential": True, "sheep": vee_block}}}
+check(common.scope_sheep(vault_real / "d.md", reg=vee) == vee_block,
+      "  (control: unguarded, the resolved spelling keeps its Team)")
+check(common.scope_sheep(vault_real / "d.md", reg=dict(vee, guarded=["_vlt"])) is None,
+      "a guarded repo linked into PROJECTS stays fenced by its resolved spelling")
+real_config_read = common.config_read
+with patch.object(common, "config_read",
+                  lambda n: (None, "unreadable") if n == "regatta/guarded" else real_config_read(n)):
+    check(common.scope_sheep(projects / "films/reel/r.md", reg=fee) is None,
+          "a regatta/guarded that does not read fences everything")
+    with patch.object(common, "config_read",
+                      lambda n: (None, None) if n == "regatta/guarded" else real_config_read(n)), \
+         patch.object(common, "overlay_installed", return_value=True):
+        check(common.scope_sheep(projects / "films/reel/r.md", reg=fee) is None,
+              "  and so does one gone on an overlay host (sheep_gate's PRIVATE_UNREAD)")
+# round 3: an NFC guarded name nested below PROJECTS, a guarded link judged by its resolved spelling
+# when written in another case, and a second hard link to a guarded file
+import unicodedata
+cafe = unicodedata.normalize("NFC", "caf\u00e9")
+grp_reel = projects / "grp" / cafe / "reel"
+grp_reel.mkdir(parents=True)
+subprocess.run(gitc + ["init", "-q", str(grp_reel)], check=True)
+(grp_reel / "r.md").write_text("r")
+gee_block = {"publish": "pages", "team": "t-gee"}
+gee = {"repos": {"grp/%s/reel" % cafe: {}}, "scopes": {"gee": {"repos": ["grp/*/*"], "confidential": True, "sheep": gee_block}}}
+check(common.scope_sheep(grp_reel / "r.md", reg=gee) == gee_block, "  (control: an unguarded registered nested clone keeps its Team)")
+check(common.scope_sheep(grp_reel / "r.md", reg=dict(gee, guarded=[cafe])) is None,
+      "an NFC guarded name nested below PROJECTS fences it")
+store = scratch / "elsewhere/store"
+subprocess.run(gitc + ["init", "-q", str(store)], check=True)
+(store / "x.md").write_text("x")
+(projects / "Vault").symlink_to(store)
+see_block = {"publish": "pages", "team": "t-see"}
+see = {"scopes": {"see": {"repos": [str(store)], "confidential": True, "sheep": see_block}}}
+check(common.scope_sheep(store / "x.md", reg=see) == see_block, "  (control: unguarded, the store keeps its Team)")
+check(common.scope_sheep(store / "x.md", reg=dict(see, guarded=["Vault"])) is None,
+      "a guarded link written in capitals fences its resolved spelling")
+subprocess.run(gitc + ["init", "-q", str(projects / "conf")], check=True)
+(projects / "_hv").mkdir()
+(projects / "_hv/secret.md").write_text("s")
+os.link(projects / "_hv/secret.md", projects / "conf/linked.md")
+(projects / "conf/own.md").write_text("o")
+cee_block = {"publish": "pages", "team": "t-cee"}
+cee = {"scopes": {"cee": {"repos": ["conf"], "confidential": True, "sheep": cee_block}}}
+check(common.scope_sheep(projects / "conf/own.md", reg=cee) == cee_block, "  (control: conf's own doc keeps its Team)")
+check(common.scope_sheep(projects / "conf/linked.md", reg=cee) is None, "a second hard link is fenced")
+check(common.scope_sheep(projects / "transcripts/k/x.md", reg=tee) is None,
+      "a folder the fence gives to a second scope (k's transcripts) is two takers: fenced")
+check(common.scope_sheep(projects / "transcripts/K/x.md", reg=dict(tee, repos={"k": {}, "transcripts": {}})) is None,
+      "  a case-swapped transcript spelling, transcripts registered: fenced (APFS; on a case-sensitive disk the path is missing)")
+# the finish review (2026-11-09): each fence below had no case that failed when it was removed
+check(common.scope_sheep(projects / "transcripts/other/x.md", reg={"repos": {"transcripts": {}}, "scopes": {
+    "tee": {"repos": ["t*"], "confidential": True, "sheep": tee_block}}}) is None,
+      "transcripts registered and taken by one confidential glob alone: fenced (always guarded)")
+nfd_dir = projects / ("transcripts/cafe" + "\u0301")
+nfd_dir.mkdir(exist_ok=True)
+(nfd_dir / "x.md").write_text("x")
+nfc_reg = {"scopes": {
+    "tee": {"repos": ["t*"], "confidential": True, "sheep": tee_block},
+    "acc": {"repos": ["transcripts/caf\u00e9"], "confidential": True}}}
+check(common.scope_sheep(nfd_dir / "x.md", reg=nfc_reg) is None,
+      "  an NFD path against an NFC confidential key under transcripts: fenced")
+(scratch / "nogit").mkdir(exist_ok=True)
+(scratch / "nogit/doc.md").write_text("outside git")   # it exists, so the GIT_DIR case below reaches git
+# The landing review's round 3 and Argon's round 4: a link key grants only a named link to a checkout outside projects;
+# GIT_* and a hand-made or stale unpruned .git grant nothing; k's worktree nested in its worktree is k's.
+def _git(*a):
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+def _repo(p):
+    p.mkdir(parents=True, exist_ok=True); _git("init", "-q", str(p)); _git("-C", str(p), "commit", "-q", "--allow-empty", "-m", "i")
+    return p
+ob = _repo(projects / "ob"); (ob / "o.md").write_text("open")
+hold = projects / "z-hold"; hold.mkdir()
+(hold / "ln").symlink_to(ob, target_is_directory=True)
+check(common.scope_sheep(hold / "ln/o.md", reg=base) is None,
+      "a link to an open repo inside a folder a confidential glob takes: fenced (its link key is no grant)")
+check(common.scope_sheep(ob / "o.md", reg=base) is None, "  the open repo's doc by its own path: fenced")
+far = _repo(scratch / "far-repo"); (far / "f.md").write_text("far")
+(hold / "far").symlink_to(far, target_is_directory=True)
+check(common.scope_sheep(hold / "far/f.md", reg=base) is None,
+      "a link to a repo outside projects inside a glob's folder: fenced")
+(projects / "z-ali").symlink_to(ob, target_is_directory=True)
+check(common.scope_sheep(projects / "z-ali/o.md", reg={"scopes": {"work": dict(scope, repos=["k", "z-ali"])}}) == block,
+      "a projects/key link a confidential scope names, to an unregistered repo in projects: the scope's Team (its key)")
+check(common.scope_sheep(projects / "z-ali/o.md", reg={"repos": {"ob": {}}, "scopes": {"work": dict(scope, repos=["k", "z-ali"])}}) is None,
+      "  with the repo registered by its own key too, the keys disagree: fenced")
+check(common.scope_sheep(ob / "o.md", reg={"scopes": {"work": dict(scope, repos=["k", "z-ali"]),
+                                                       "other": {"repos": ["o*"], "confidential": True}}}) is None,
+      "  and another confidential glob that takes the checkout's own key fences it (the review's fence 6b)")
+check(common.scope_sheep(projects / "z-ali/o.md", reg={"scopes": {"work": dict(scope, repos=["k", "z-ali"]),
+                                                                 "other": {"repos": ["z-al*/*"], "confidential": True}}}) is None,
+      "  and so does one that takes the given spelling (6b)")
+check(common.scope_sheep(ob / "o.md", reg={"scopes": {"work": dict(scope, repos=["k", "z-ali"]),
+                                                       "other": {"repos": ["o?"], "confidential": True}}}) is None,
+      "  a glob that takes the checkout's own key and not the file's spelling fences it too (6b, the own half)")
+check(common.scope_sheep(ob / "o.md", reg={"scopes": {
+    "work": {"repos": ["z-ali"], "confidential": True},
+    "other": {"repos": ["ob"], "confidential": True, "sheep": {"publish": "pages", "team": "t-other"}}}}) is None,
+      "  and a confidential projects/key link to that repo fences a second scope on its own path")
+vrepo = _repo(scratch / "vrepo")
+(projects / "gl").symlink_to(vrepo, target_is_directory=True)
+_git("-C", str(vrepo), "worktree", "add", "-q", "-b", "vwt-br", str(scratch / "vwt"))
+(scratch / "vwt/v.md").write_text("v")
+v_block = {"publish": "pages", "team": "t-v"}
+v_reg = {"scopes": {"v": {"repos": [str(vrepo)], "confidential": True, "sheep": v_block}}}
+check(common.scope_sheep(scratch / "vwt/v.md", reg=v_reg) == v_block,
+      "  (control: a worktree outside projects of a repo a scope lists by path keeps its Team)")
+check(common.scope_sheep(scratch / "vwt/v.md", reg=dict(v_reg, guarded=["gl"])) is None,
+      "a guarded repo's worktree outside its guarded folder: fenced by its checkout")
+phys = _repo(scratch / "phys-repo"); (phys / "m.md").write_text("m")
+(projects / "lk").symlink_to(phys, target_is_directory=True)
+check(common.scope_sheep(projects / "lk/m.md", reg={"scopes": {"work": dict(scope, repos=["lk"])}}) == block,
+      "  a projects/key link a scope names, to a checkout outside projects: its Team")
+b_ext = scratch / "b-ext"
+# b has no commit yet (an unborn HEAD): before git 2.42 `worktree add -b` there fails, so the branch starts
+# at an empty-tree commit of its own and b's HEAD and index stay as the cases above left them
+_empty = subprocess.run(["git", "-C", str(other), "hash-object", "-t", "tree", "/dev/null"],
+                        check=True, capture_output=True, text=True).stdout.strip()
+_root = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(other), "commit-tree",
+                        _empty, "-m", "b-ext"], check=True, capture_output=True, text=True).stdout.strip()
+_git("-C", str(other), "worktree", "add", "-q", "-b", "b-ext-br", str(b_ext), _root)
+in_b_slug = _repo(Path.home().joinpath(".claude", "projects", common.project_slug(b_ext.resolve()), "sub"))
+(in_b_slug / "s.md").write_text("s")
+multi = {"repos": {"k": {}, "b": {}}, "scopes": {
+    "work": dict(scope), "bee": {"repos": ["b"], "confidential": True}}}
+slug_reg = {"repos": {"b": {}}, "scopes": {
+    "work": {"repos": [str(in_b_slug)], "confidential": True, "sheep": block},
+    "bee": {"repos": ["b"], "confidential": True}}}
+os.environ["GIT_DIR"] = str(projects / "k/.git/worktrees/k-tree")   # as git exports it to a hook in k-tree
+try:
+    check(common.scope_sheep(scratch / "nogit/doc.md", reg=base) is None,
+          "a caller's GIT_DIR (a hook in k's worktree) grants nothing outside git")
+    check(common.scope_sheep(projects / "k/memory/doc.md", reg=base) == block,
+          "  and changes no answer: k's own doc keeps its Team")
+    check(common.scope_sheep(projects / "k/memory/doc.md", reg=multi) == block,
+          "  nor poisons scope_paths on a multi-scope registry: k keeps its Team")
+    os.environ["GIT_DIR"] = str(open_o / ".git/worktrees/ow")
+    check(common.scope_sheep(in_b_slug / "s.md", reg=slug_reg) == block,
+          "  a repo a scope lists by its own path keeps that Team, though it sits in b's slug folder (configuration: scopes check)")
+finally:
+    del os.environ["GIT_DIR"]
+for name, make in (("link", lambda d: (d / ".git").symlink_to(projects / "k/.git", target_is_directory=True)),
+                   ("gitdir file", lambda d: (d / ".git").write_text("gitdir: %s\n" % (projects / "k/.git")))):
+    d = scratch / ("open-" + name.replace(" ", "-")); d.mkdir(); make(d); (d / "o.md").write_text("o")
+    check(common.scope_sheep(d / "o.md", reg=base) is None,
+          "a .git %s to k's .git in an open folder, no worktree git lists: fenced" % name)
+nested = projects.joinpath("k-tree", ".claude", "worktrees", "n")
+_git("-C", str(projects / "k-tree"), "worktree", "add", "-q", "-b", "n-nested", str(nested)); (nested / "n.md").write_text("n")
+check(common.scope_sheep(nested / "n.md", reg=base) == block, "k's worktree nested in k's worktree: k's Team")
+stale_wt = scratch / "stale-wt"
+_git("-C", str(projects / "k"), "worktree", "add", "-q", "-b", "stale-br", str(stale_wt))
+shutil.rmtree(stale_wt)
+_repo(stale_wt)
+kw_in_stale = stale_wt / "sub/kw"
+_git("-C", str(projects / "k"), "worktree", "add", "-q", "-b", "kw-stale-br", str(kw_in_stale))
+(kw_in_stale / "doc.md").write_text("d")
+check(common.scope_sheep(kw_in_stale / "doc.md", reg=base) == block,
+      "k's worktree below an unpruned stale worktree path is still k's: k's Team (git lists it)")
+(stale_wt / "s.md").write_text("s")
+check(common.scope_sheep(stale_wt / "s.md", reg=base) is None,
+      "  the other repo now at the stale path is no k: fenced")
+saved_home, saved_cwd = os.environ.get("HOME"), os.getcwd()
+(projects / "rel-h").symlink_to(projects, target_is_directory=True)
+gone_cwd = scratch / "gone-cwd"; gone_cwd.mkdir()
+tl = "~"
+try:
+    os.chdir(projects)
+    for bad_h in ("rel-h", "", str(projects)):
+        os.environ["HOME"] = bad_h
+        check(common.scope_sheep(tl + "/k/memory/doc.md", reg=base) is None,
+              "a tilde spelling is never expanded (HOME %r, where it would name k): None" % bad_h)
+    os.environ["HOME"] = saved_home
+    os.chdir(gone_cwd); gone_cwd.rmdir()
+    check(common.scope_sheep(projects / "k/memory/doc.md", reg=base) == block,
+          "an absolute path still resolves its Team when the caller's cwd is gone")
+finally:
+    os.environ["HOME"] = saved_home
+    os.chdir(saved_cwd)
+    (projects / "rel-h").unlink()
+check(common.scope_sheep_problem(None) is None and common.scope_sheep_problem("sheep") is None,
+      "scope_sheep_problem never raises on a non-dict scope")
+for bad_reg in ({"repos": [], "scopes": base["scopes"]}, {"repos": {}, "scopes": []}):
+    check(common.scope_sheep(projects / "k", reg=bad_reg) is None,
+          "malformed snapshot container is fenced")
+locked = projects / "k/locked"
+locked.mkdir()
+(locked / "x.md").write_text("x")
+locked.chmod(0)
+try:
+    check(os.geteuid() == 0 or common.scope_sheep(locked / "x.md", reg=base) is None,
+          "a path under an unreadable folder: None, never a raise")
+finally:
+    locked.chmod(0o755)
+# Globs judge configured keys only, never folders on disk (docs/sheep-scope-rule-2026-11-07.md): a
+# relative glob gives no Team to a repo outside PROJECTS, and a confidential `*` still fences a scope
+# that lists one by its path.
+r2 = scratch / "r2"
+p2 = r2 / "proj"
+w_repo = _repo(p2 / "work-repo"); (w_repo / "doc.md").write_text("w")
+other_blk = {"publish": "pages", "team": "t-other"}
+with patch.object(common, "PROJECTS", p2):
+    check(common.scope_sheep(w_repo / "doc.md", reg={"scopes": {
+        "sec": {"repos": ["work-repo"], "confidential": True, "sheep": block}}}) == block,
+          "  (control: a literal key under a moved PROJECTS grants)")
+    out_zig = _repo(r2 / "zigzag-open"); (out_zig / "doc.md").write_text("z")
+    out_team = _repo(r2.resolve() / "sub-var-dir/foo-team"); (out_team / "doc.md").write_text("t")
+    for rel_pat in ("*", "*zigzag*", "*-team", "?*", "[!x]*"):
+        r_out = {"scopes": {"sec": {"repos": ["work-repo", rel_pat], "confidential": True, "sheep": block}}}
+        check(common.scope_sheep(out_zig / "doc.md", reg=r_out) is None
+              and common.scope_sheep(out_team / "doc.md", reg=r_out) is None,
+              "relative glob %s never grants outside PROJECTS" % rel_pat)
+    ext = {"repos": [str(out_team)], "confidential": True, "sheep": other_blk}
+    check(common.scope_sheep(out_team / "doc.md", reg={"scopes": {
+        "ext": ext, "sec": {"repos": ["work-repo", "zz-*"], "confidential": True}}}) == other_blk,
+          "  (control: an absolute key outside PROJECTS keeps its Team beside an unrelated glob)")
+    check(common.scope_sheep(out_team / "doc.md", reg={"scopes": {
+        "ext": ext, "sec": {"repos": ["work-repo", "*-team"], "confidential": True}}}) is None,
+          "a relative glob whose * crosses / takes an absolute key too: two takers, fenced (entry_takes, as fenced_scopes reads it)")
+    check(common.scope_sheep(out_team / "doc.md", reg={"scopes": {
+        "ext": ext, "umb": {"repos": ["*"], "confidential": True}}}) is None,
+          "confidential * umbrella still fences an explicit outside-PROJECTS scope")
+shutil.rmtree(r2)
+# The review's fence 6a (2026-11-08): a `.git` link or `gitdir:` file pointing at k's .git makes git call a
+# folder k's, though `git worktree list` never names it; such a folder is someone else's, never k's.
+tb = {"publish": "pages", "team": "t-bee"}
+zs2 = projects / "z-sec2"; (zs2 / "docs").mkdir(parents=True); (zs2 / "docs/m.md").write_text("bee's secret")
+a_reg = {"repos": {"k": {}, "z-sec2": {}}, "scopes": {
+    "work": {"repos": ["k"], "confidential": True, "sheep": block},
+    "bee": {"repos": ["z-sec2"], "confidential": True, "sheep": tb}}}
+(zs2 / ".git").write_text("gitdir: %s\n" % (projects / "k/.git"))
+check(common.scope_sheep(zs2 / "docs/m.md", reg=a_reg) is None,
+      "another scope's registered folder with a gitdir: file to k's .git gets neither Team (6a)")
+gf = projects / "gfilms"; gf.mkdir(); (gf / "x.md").write_text("guarded")
+(gf / ".git").symlink_to(projects / "k/.git", target_is_directory=True)
+b_reg = {"repos": {"k": {}}, "scopes": {"work": {"repos": ["k"], "confidential": True, "sheep": block}}}
+check(common.scope_sheep(gf / "x.md", reg=b_reg) is None,
+      "an open folder with a .git link to k's .git is no k (6a: not a worktree git lists)")
+check(common.scope_sheep(gf / "x.md", reg=dict(b_reg, guarded=["gfilms"])) is None,
+      "  and a guarded one is fenced by its own folder too (6a)")
+gwt = projects / "gwt/topic"
+_git("-C", str(projects / "k"), "worktree", "add", "-q", "-b", "gwt-br", str(gwt)); (gwt / "w.md").write_text("w")
+check(common.scope_sheep(gwt / "w.md", reg=b_reg) == block, "  (control: k's worktree in an unguarded folder keeps k's Team)")
+check(common.scope_sheep(gwt / "w.md", reg=dict(b_reg, guarded=["gwt"])) is None,
+      "k's worktree placed inside a guarded folder: fenced by the file's folder (6a)")
+# the build review (2026-11-08): the guarded compare folds as the disk does, and git's text is read exactly
+check(common.scope_sheep(projects / "GWT/topic/w.md", reg=dict(b_reg, guarded=["gwt"])) is None
+      and common.scope_sheep(gwt / "w.md", reg=dict(b_reg, guarded=["GWT"])) is None,
+      "  another case of the guarded folder or of its listed name: fenced (folded, as APFS compares; on a case-sensitive disk the first path is missing)")
+(projects / "k/private").mkdir(); (projects / "k/private/x.md").write_text("p")
+check(common.scope_sheep(projects / "k/private/x.md", reg=b_reg) == block, "  (control: k's own unguarded folder keeps k's Team)")
+check(all(common.scope_sheep(projects / sp, reg=dict(b_reg, guarded=["k/private"])) is None
+          for sp in ("k/private/x.md", "k/PRIVATE/x.md", "K/private/x.md")),
+      "a guarded folder inside a member, in any case: fenced (the swapped cases on APFS; missing on a case-sensitive disk)")
+gx = projects / "gx"; gx.mkdir(); (gx / "secret.md").write_text("bee's")
+(gx / ".git").write_text("gitdir: %s\n" % (projects / "k/.git"))
+x_reg = {"repos": {"k": {}, "gx": {}}, "scopes": {"work": {"repos": ["k"], "confidential": True, "sheep": block},
+                                                 "bee": {"repos": ["gx"], "confidential": True, "sheep": tb}}}
+_git("-C", str(projects / "k"), "worktree", "add", "-q", "-b", "nl-br", str(scratch / ("w\nworktree " + str(gx))))
+check(common.scope_sheep(gx / "secret.md", reg=x_reg) is None,
+      "a worktree path holding a newline injects no listed worktree: bee's folder is never k's (git's -z list)")
+sp_dir = projects / "k "; sp_dir.mkdir(); (sp_dir / "s.md").write_text("bee's")
+(sp_dir / ".git").write_text("gitdir: %s\n" % (projects / "k/.git"))
+check(common.scope_sheep(sp_dir / "s.md", reg={"repos": {"k": {}, "k ": {}}, "scopes": {
+    "work": {"repos": ["k"], "confidential": True, "sheep": block},
+    "bee": {"repos": ["k "], "confidential": True, "sheep": tb}}}) is None,
+      "a folder named with a trailing space is not k: git's toplevel is read unstripped")
+got = common.scope_sheep(projects / "k", reg=base)
+check(got == block and got is not base["scopes"]["work"]["sheep"],
+      "the block is a copy, never the snapshot's own object")
+with patch.object(common, "read_registry", wraps=common.read_registry) as read:
+    check(common.scope_sheep(projects / "k") == block and read.call_count == 1,
+          "the unreadable verdict and membership use one snapshot")
+for content in ('{"scopes":', '<<<<<<< HEAD', '[]', '{"scopes": 7}',
+                '{"scopes": {"bad": {"confidential": true, "repos": "k"}}}'):
+    registry.write_text(content)
+    check(common.scope_sheep(projects / "k") is None, "torn or malformed registry: " + content)
+for g in ('"vault"', '["vault", 3]', '{"vault": true}'):
+    check(common.scope_sheep(projects / "k", reg=dict(base, guarded=json.loads(g))) is None,
+          "a registry guarded that is no list of names fences everything: " + g)
+check(common.scope_sheep(projects / "k", reg=dict(base, guarded=[])) == block, "an empty guarded list grants")
+registry.write_bytes(b"\xff")
+check(common.scope_sheep(projects / "k") is None, "invalid UTF-8 is fenced")
+registry.unlink()
+check(common.scope_sheep(projects / "k") is None, "missing registry is fenced")
+registry.symlink_to(scratch / "missing-sheep.json")
+check(common.scope_sheep(projects / "k") is None, "dangling registry link is fenced")
+check(common.scope_sheep(projects / "k", reg=base) == block,
+      "an explicit snapshot needs no second disk read")
+sys.exit(bool(fails))
+PY
+python3 -I "$T/scope-sheep.py" "$M/hooks" "$T" || fails=$((fails+1))
+
 printf '{"repos": {"k": {}}, "scopes": {}}\n' > "$T/no-scopes.json"
 check "$(cd "$PJ/k" && py 'print(common._same_repo("'"$PJ/k"'", "'"$T/nogit"'"), common._same_repo("'"$PJ/k"'", "'"$PJ/k"'"))')" "False True" \
   "_same_repo: a repo with no git checkout is no caller's own, though realpath(\"\") is the caller's cwd (the sixth landing review)"
@@ -223,6 +841,164 @@ out=$(CLAUDE_REPOS_JSON="$T/sc.json" "$RG" check 2>&1)
 echo "$out" | grep -q -- "--  registry: scope s2's berths name h9, which no repo is cloned on"; check $? 0 "regatta check: a berth no repo is cloned on is named"
 echo "$out" | grep -q -- "--  registry: scope s3's berths is a list of host names"; check $? 0 "  and berths that are no list"
 echo "$out" | grep -q -- "scope s1's berths"; check $? 1 "  a scope whose berths are all known hosts is not (its yard row is another line)"
+# once the registry drops the open repos' `hosts` (scope-hosts-readers), a berth is known by this host's config too
+# (the core's configured_hosts), never only by some repo's list: no false fault for a host every list dropped
+printf '{"repos": {"a": {}}, "scopes": {"s1": {"repos": ["a"], "berths": ["Studio", "node-x", "ghost"]}}}\n' > "$T/sc-bare.json"
+mkdir -p "$(cfg_own lighthouse)" "$(cfg_own wharf-runs)"
+printf 'studio\n' > "$(cfg_own lighthouse/hosts)"; printf 'node-x:cpu,\n  chrome\n' > "$(cfg_own wharf-runs/features)"
+out=$(CLAUDE_REPOS_JSON="$T/sc-bare.json" "$RG" check 2>&1)
+echo "$out" | grep -q -- "--  registry: scope s1's berths name ghost, which no repo is cloned on and no host list here names"; check $? 0 \
+  "regatta check: a berth no repo and no host list here names is still named"
+echo "$out" | grep -q -- "berths name .*[Ss]tudio\|berths name .*node-x"; check $? 1 \
+  "  a berth lighthouse/hosts or a features line names is known, case-blind, though no repo lists hosts"
+check "$(py 'print(sorted(common.configured_hosts()))')" "['node-x', 'studio']" \
+  "configured_hosts(): lighthouse/hosts and each features line's host, never a continuation line's word"
+rm -f "$(cfg_own lighthouse/hosts)" "$(cfg_own wharf-runs/features)"
+cat > "$T/clones.py" <<'PY2'
+import sys
+sys.path.insert(0, sys.argv[1]); import common
+reg = {"repos": {"open": {}, "berthed": {}, "closed": {}, "lone": {}, "stray": {}, "listed": {"hosts": ["Laptop"]},
+                 "web": {"hosts": []}},
+       "scopes": {"u": {"repos": ["open", "listed", "web"]}, "b": {"repos": ["berthed"], "berths": ["Node-A"]},
+                  "c": {"repos": ["closed"], "berths": []}, "solo": {"repos": ["lone"], "confidential": True}}}
+print(" ".join("%s=%s" % (k, common.repo_clones_on(k, reg, h)) for k, h in (
+    ("open", "anyhost"), ("berthed", "node-a"), ("berthed", "laptop"), ("closed", "laptop"), ("lone", "laptop"),
+    ("stray", "laptop"), ("listed", "laptop"), ("web", "laptop"))))
+PY2
+check "$(python3 -I "$T/clones.py" "$M/hooks")" \
+  "open=True berthed=True berthed=False closed=False lone=False stray=False listed=True web=False" \
+  "repo_clones_on(): an open scope with no berths, the fleet; inherited berths, case-blind; berths [] and a confidential scope without berths clone nothing; no scope, nowhere; explicit lists stand"
+cat > "$T/builders.py" <<'PY2'
+import sys
+sys.path.insert(0, sys.argv[1]); import common
+g = {"github": "o/x"}
+reg = {"repos": {"open": dict(g), "new": dict(g), "hidden": dict(g), "secret": dict(g), "listed": dict(g, hosts=["laptop"]),
+                 "named": dict(g, hosts=["Box-Codex"]), "web": dict(g, hosts=[]), "nogh": {}, "glob-a": dict(g),
+                 "berthed": dict(g), "stray": dict(g)},
+       "scopes": {"u": {"repos": ["open", "new", "hidden", "listed", "named", "web", "nogh", "glob-*"]},
+                  "b": {"repos": ["berthed"], "berths": ["box-codex", "laptop"]},
+                  "c": {"repos": ["secret", "hidden"], "confidential": True}}}
+print(" ".join(common.open_scope_repos(reg, "box-codex")))
+print(" ".join(common.open_scope_repos(reg, "box-antigravity")))
+abs_reg = {"repos": {"alpha": dict(g), "deep/beta": dict(g), "secret": dict(g), "nx/one": dict(g)},
+           "scopes": {"u": {"repos": ["*"]}, "o": {"repos": ["/owner/projects/alpha", "/owner/projects/deep/*"]},
+                      "c": {"repos": ["/owner/projects/secret", "/owner/projects/nx/*"], "confidential": True}}}
+# as root, whose projects folder is not the owner's: the confidential absolute entries still hide their repos
+print(" ".join(common.open_scope_repos(abs_reg, "box-codex", projects_dir="/root/projects")))
+print(" ".join(common.open_scope_repos(abs_reg, "box-codex", projects_dir="/owner/projects")))
+print(common.confidential_takes(abs_reg, "secret", "/owner/projects"), common.confidential_takes(abs_reg, "nx/one", "/root/projects"),
+      common.confidential_takes(abs_reg, "alpha", "/owner/projects"))
+del abs_reg["scopes"]["u"]
+print(" ".join(common.open_scope_repos(abs_reg, "box-codex", projects_dir="/owner/projects")))
+print(" ".join(common.open_scope_repos(abs_reg, "box-codex", projects_dir="/root/projects")) or "-")
+span = {"repos": {"alpha": dict(g), "secret": dict(g)},
+        "scopes": {"u": {"repos": ["*"]}, "c": {"repos": ["/owner/*"], "confidential": True}}}
+# a confidential glob spanning the owner's projects folder takes every repo there, as the owner's own process reads it
+print(" ".join(common.open_scope_repos(span, "box-codex", projects_dir="/owner/projects")) or "-")
+outside = {"repos": {"client-a": dict(g), "other": dict(g)},
+           "scopes": {"u": {"repos": ["*"]}, "c": {"repos": ["/srv/p/client-*"], "confidential": True}}}
+# an absolute glob outside the judged folder whose last part mixes text and a pattern still takes its keys
+print(" ".join(common.open_scope_repos(outside, "box-codex", projects_dir="/elsewhere/projects")))
+print(" ".join(common.open_scope_repos(reg, "box-codex", guarded=["Open", "new"])))
+wt = {"repos": {"foo": dict(g), "bar": dict(g)},
+      "scopes": {"u": {"repos": ["*"]}, "c": {"repos": ["/".join(["/owner/projects/foo", ".claude", "worktrees", "x"])],
+                                             "confidential": True}}}
+# a confidential entry naming a worktree takes its checkout's key, as repo_key folds it
+print(" ".join(common.open_scope_repos(wt, "box-codex", projects_dir="/owner/projects")))
+reg["scopes"]["c"]["repos"] = "secret"
+try:
+    common.open_scope_repos(reg, "box-codex")
+    print("no raise")
+except TypeError:
+    print("TypeError")
+PY2
+check "$(python3 -I "$T/builders.py" "$M/hooks")" "berthed glob-a named new open
+glob-a new open
+alpha deep/beta
+alpha deep/beta
+True True False
+alpha deep/beta
+-
+-
+other
+berthed glob-a named
+bar
+TypeError" \
+  "open_scope_repos(): every open scope's repo, a glob's and a new one's included; never a confidential scope's (an open one listing it too), a GitHub-only or remote-less one, or one whose own lists leave the builder out; a confidential absolute entry hides its repo whoever's projects folder reads it; an open one names its key in the owner's; a confidential glob spanning the owner's folder takes all; a torn confidential scope raises"
+echo "antigravity_confinement: the owner's routing confinement of its agy rows, as a builder's list reads it"
+cat > "$T/agyc.py" <<'PY2'
+import json, sys
+sys.path.insert(0, sys.argv[1]); import common
+for case in sys.argv[2:]:
+    acc, ten = json.loads(case)
+    try:
+        held = common.antigravity_confinement(acc, ten)
+    except ValueError as x:
+        held = "ValueError"
+    print(json.dumps(held), common.confinement_holds("nx/kids/start", held) if isinstance(held, list) else "-")
+PY2
+AGR='{"accounts": [{"label": "acct-g", "provider": "antigravity"}, {"label": "acct-c", "provider": "codex"}]}'
+agyc_out=$(python3 -I "$T/agyc.py" "$M/hooks" \
+  "[$AGR, {\"t\": {\"confined\": {\"acct-g\": [\"regatta\", \"./nx/*/\"]}}}]" \
+  "[$AGR, {\"t\": {\"confined\": {\"acct-g\": [\"regatta\", \"../up\"]}}}]" \
+  "[$AGR, {\"t\": {\"confined\": []}}]" \
+  "[$AGR, {\"t\": {\"confined\": {\"acct-g\": [\"a\"]}}, \"u\": {\"confine\": {\"acct-g\": [\"b\"]}}}]" \
+  "[$AGR, {\"t\": {\"confined\": {\"acct-x\": [\"a\"]}}}]" \
+  "[{\"accounts\": [{\"label\": \"acct-g\", \"provider\": \"antigravity\", \"enabled\": false}]}, {}]" \
+  "[null, {\"t\": {\"confined\": {\"acct-x\": [\"a\"]}}}]" \
+  "[null, null]" \
+  "[{\"rows\": []}, null]")
+check "$agyc_out" \
+'["nx/*", "regatta"] True
+[] False
+[] False
+[] False
+null -
+[] False
+["a"] False
+null -
+"ValueError" -' \
+  "antigravity_confinement(): a confined row's entries (normalised, a glob over a nested key); an entry with .. or a confined that is no object confines to nothing; two names of one label to nothing; an unconfined row narrows nothing; no enabled row, none; no accounts registry, every label's union; no rows list raises"
+echo "builder_tenancy_refusal: one shared rule for builder delivery and builder-host reporting"
+cat > "$T/btr.py" <<'PY2'
+import json, sys
+sys.path.insert(0, sys.argv[1]); import common
+g = {"github": "example-org/x"}
+reg = {"repos": {"regatta": dict(g), "open-a": dict(g), "vault-repo": dict(g), "secret-b": dict(g)},
+       "scopes": {"open": {"repos": ["regatta", "open-a", "vault-repo"]},
+                  "vault": {"repos": ["secret-b"], "confidential": True}}}
+reg_shut = {"repos": reg["repos"],
+            "scopes": {"open": {"repos": ["regatta", "open-a"]},
+                       "vault": {"repos": ["vault-repo", "secret-b"], "confidential": True}}}
+cases = [
+    # confined-only tenant entry on a Mac (not node_routing, not agy-routing): refused
+    ("acct-y", "box-antigravity", {"tenant-owner": {"repos": ["vault-repo"]}, "routing": {"confined": {"acct-y": ["*"]}}}, "vault-repo", reg, False, None, False, "other than the vault's owner"),
+    # agy-routing on a Mac is refused just like any non-owner tenant
+    ("acct-y", "box-antigravity", {"tenant-owner": {"repos": ["vault-repo"]}, "agy-routing": {"confined": {"acct-y": ["*"]}}}, "vault-repo", reg, False, None, False, "other than the vault's owner"),
+    # node_routing exempts agy-routing without repos/logins, never another entry or one holding repos/logins
+    ("acct-y", "box-antigravity", {"tenant-0a1b2c3d": {"repos": ["regatta"], "logins": [], "confined": {"acct-y": ["*"]}}, "agy-routing": {"confined": {"acct-y": ["*"]}}}, "", reg, True, "tenant-0a1b2c3d", False, None),
+    ("acct-y", "box-antigravity", {"agy-routing": {"repos": [], "logins": [], "confined": {"acct-y": ["*"]}}}, "", reg, True, None, False, None),
+    ("acct-y", "box-antigravity", {"agy-routing": {"repos": [], "logins": [], "confined": {"acct-y": ["secret-b"]}}}, "", reg, True, None, False, "no open-scope repo"),
+    ("acct-y", "box-antigravity", {"tenant-0a1b2c3d": {"repos": ["regatta"]}, "agy-routing": {"repos": ["secret-b"], "confined": {"acct-y": ["*"]}}}, "", reg, True, "tenant-0a1b2c3d", False, "other than the vault's owner"),
+    ("acct-y", "box-antigravity", {"tenant-0a1b2c3d": {"repos": ["regatta"]}, "routing": {"confined": {"acct-y": ["*"]}}}, "", reg, True, "tenant-0a1b2c3d", False, "other than the vault's owner"),
+    # owner-tenant confinement naming only the vault repo: open when vault-repo is open, refused when confidential
+    ("acct-y", "box-antigravity", {"tenant-owner": {"repos": ["vault-repo"], "confined": {"acct-y": ["vault-repo"]}}}, "vault-repo", reg, False, None, False, None),
+    ("acct-y", "box-antigravity", {"tenant-owner": {"repos": ["vault-repo"], "confined": {"acct-y": ["vault-repo"]}}}, "vault-repo", reg_shut, False, None, False, "no open-scope repo"),
+    # first-form confine in another tenant is not counted in tenant_members; in owner tenant it confines to nothing
+    ("acct-y", "box-antigravity", {"tenant-owner": {"repos": ["vault-repo"]}, "other": {"repos": ["open-a"], "confine": {"acct-y": ["*"]}}}, "vault-repo", reg, False, None, False, None),
+    ("acct-y", "box-antigravity", {"tenant-owner": {"repos": ["vault-repo"], "logins": ["acct-y"], "confine": {"acct-y": ["open-a"]}}}, "vault-repo", reg, False, None, False, "no open-scope repo"),
+    # unread tenancy and torn registry refuse
+    ("acct-y", "box-antigravity", None, "vault-repo", reg, False, None, True, "does not read"),
+    ("acct-y", "box-antigravity", {"tenant-owner": {"repos": ["vault-repo"], "confined": {"acct-y": ["*"]}}}, "vault-repo", "torn", False, None, False, "registry does not read"),
+]
+for label, host, ten, vault, r, nr, ot, un, want in cases:
+    rr = (lambda r=r: (None, True) if r == "torn" else (r, False))
+    got = common.builder_tenancy_refusal(label, host, ten, vault=vault, read_reg=rr, node_routing=nr, owner_tenant=ot, tenants_unread=un)
+    assert (got is None) if want is None else (want in (got or "")), (label, nr, got, want)
+print("ok")
+PY2
+check "$(python3 -I "$T/btr.py" "$M/hooks")" ok \
+  "builder_tenancy_refusal(): confined-only tenant refused (Mac), node agy-routing exempted, vault-repo confinement matches open_scope_repos, first-form confine rules, unread/torn fail closed"
 echo "the coins' scope rule (scope-rotation): scope_rotates, one rule both rotation fences ask"
 cat > "$T/rot.py" <<'PY2'
 import json, sys
@@ -257,11 +1033,94 @@ check "$(py 'print(common.LAPTOP)')" "laptop" "LAPTOP without config: a word, no
 mkdir -p "$T/config/regatta"; echo mybook > "$T/config/regatta/laptop"
 check "$(py 'print(common.LAPTOP)')" "mybook" "  the config file names it"
 check "$(REGATTA_LAPTOP=x py 'print(common.LAPTOP)')" "x" "  REGATTA_LAPTOP wins"
+# two laptops (docs/two-laptops-2026-11-19.md): regatta/laptops lists them, the first the primary
+check "$(py 'print(common.LAPTOPS, common.primary_laptop(), common.is_laptop("MyBook"))')" "('mybook',) mybook True" \
+  "LAPTOPS without regatta/laptops: LAPTOP alone, the primary"
+printf 'Mac-A\n\nmac-b\n' > "$T/config/regatta/laptops"
+check "$(py 'print(common.LAPTOPS, common.primary_laptop())')" "('mac-a', 'mac-b', 'mybook') mac-a" \
+  "  the key's lines, lower-case, the primary first; LAPTOP added last when it lacks it"
+printf 'mac-a\nmac-b\n' > "$T/config/regatta/laptops"; echo mac-b > "$T/config/regatta/laptop"
+check "$(py 'print(common.LAPTOP, common.LAPTOPS, common.is_laptop("MAC-B"), common.is_laptop("yard"), common.is_laptop(""))')" \
+  "mac-b ('mac-a', 'mac-b') True False False" "  on the second laptop: LAPTOP is itself, the set both, the yard none"
+check "$(REGATTA_LAPTOPS=a,b py 'print(common.LAPTOPS)')" "('a', 'b', 'mac-b')" "  REGATTA_LAPTOPS wins"
+echo mac-a > "$T/config/regatta/laptop"
+check "$(py 'common._host = "yard"; print(common.moved_reason({"to": "mac-b", "pending": True}, "claude/yard/2026-11-19-x"))' | grep -o 'On mac-b: /move --from-yard .x.')" \
+  "On mac-b: /move --from-yard 'x'" "  seen from the yard, a move waiting for the second laptop is finished there"
+check "$(py 'common._host = "yard"; print(common.moved_reason({"to": "mac-b"}, "claude/yard/2026-11-19-x"))' | grep -o 'or on [a-z-]*: /move --to-home')" \
+  "or on mac-b: /move --to-home" "  and a branch it took is sent back from that laptop"
+check "$(py 'common._host = "mac-b"; print(common.moved_reason({"to": "yard"}, "claude/mac-b/2026-11-19-x"))' | grep -o 'or /move --from-yard')" \
+  "or /move --from-yard" "  on the second laptop the way back is its own pull"
+rm -f "$T/config/regatta/laptops"; echo mybook > "$T/config/regatta/laptop"
 check "$(py 'print(common.COST_RATIO)')" "$(cd "$T" && pwd -P)/config/regatta/cost-ratio.json" "COST_RATIO's default is in the config dir, resolved"
 check "$(py 'print(common.tool("regatta"))')" "$M/bin/regatta" "tool() finds a module's bin/"
 check "$(py 'print(common.tool("common.py"))')" "$M/hooks/common.py" "  and its hooks/"
 check "$(py 'print(common.tool("nope"))')" "None" "  an absent tool is None"
 check "$(py 'print(common.tool("c*"), common.tool(""), common.tool("../bin"))')" "None None None" "  a pattern, an empty name or a path: None"
+
+echo "the forge (github-optional S1): none, git or github, one reader"
+FP="$(py "print(common.PROJECTS)")"; FG() { git -C "$1" -c user.email=t@t -c user.name=t "${@:2}"; }
+FWF() { mkdir -p "$1/.claude"; printf '{"checkpoint": true, "forge": "%s"}\n' "$2" > "$1/.claude/workflow.json"; }
+FR() { CLAUDE_REPOS_JSON="${FREG:-$T/no-registry.json}" py "print(*common.forge_read('$1'))"; }
+mkdir -p "$FP"; git init -q --bare "$T/bare.git"
+for r in f-none f-git f-gh f-ssh f-push f-alias f-wf f-reg f-odd f-bad; do
+  git init -q -b main "$FP/$r"; FG "$FP/$r" commit -q --allow-empty -m init
+done
+FG "$FP/f-git" remote add origin "$T/bare.git"
+FG "$FP/f-gh" remote add origin https://github.com/o/r.git
+FG "$FP/f-ssh" remote add origin github.com:o/r.git
+FG "$FP/f-push" remote add origin "$T/bare.git"; FG "$FP/f-push" remote set-url --push origin ssh://github.com/o/r
+FG "$FP/f-alias" remote add origin gh:o/r; FG "$FP/f-alias" config url.https://github.com/.insteadOf gh:
+check "$(FR "$FP/f-none")" "none detected" "detected: no origin is none"
+check "$(FR "$FP/f-git")" "git detected" "  any other origin is git"
+check "$(FR "$FP/f-gh") $(FR "$FP/f-ssh")" "github github-url github github-url" "  a github.com origin is github, https or scp-like ssh"
+check "$(FR "$FP/f-push")" "github github-url" "  a github.com push URL beside a plain fetch URL is github"
+check "$(FR "$FP/f-alias")" "github github-url" "  an insteadOf alias is judged by what it expands to"
+FG "$FP/f-gh" remote set-url origin https://github.com./o/r.git
+check "$(FR "$FP/f-gh")" "github github-url" "  the fully qualified github.com. is github (github-optional S4)"
+FG "$FP/f-gh" remote set-url origin https://notgithub.com.example/o/r.git
+check "$(FR "$FP/f-gh")" "git detected" "  a host that only contains the word is not github.com"
+printf 'Host gh-work\n  HostName github.com\nHost box\n  HostName box.example\n' > "$T/sshcfg"
+FG "$FP/f-alias" config --unset url.https://github.com/.insteadOf; FG "$FP/f-alias" remote set-url origin gh-work:o/r
+FG "$FP/f-alias" config core.sshCommand "ssh -F $T/sshcfg"
+check "$(FR "$FP/f-alias")" "github github-url" "  an ssh host alias is resolved (ssh -G, through core.sshCommand) to github.com"
+printf '#!/bin/sh\nexec ssh -F %s "$@"\n' "$T/sshcfg" > "$T/gitssh"; chmod +x "$T/gitssh"; FG "$FP/f-alias" config --unset core.sshCommand
+check "$(GIT_SSH="$T/gitssh" FR "$FP/f-alias")" "github github-url" "  …and through GIT_SSH, which git runs when neither is set"
+FG "$FP/f-alias" config core.sshCommand "ssh -F $T/sshcfg"
+FG "$FP/f-alias" remote set-url origin ssh://git@box:2222/o/r
+check "$(FR "$FP/f-alias")" "git detected" "  an alias to another host is git"
+FG "$FP/f-alias" config core.sshCommand "$T/no-such-ssh"
+check "$(FR "$FP/f-alias")" "github unreadable" "  an ssh that cannot resolve the host: github, the strictest"
+# main's committed copy, never the working tree
+FG "$FP/f-wf" remote add origin "$T/bare.git"; FWF "$FP/f-wf" none
+check "$(FR "$FP/f-wf")" "git detected" "workflow.json: an uncommitted forge is not read"
+FG "$FP/f-wf" add .claude/workflow.json; FG "$FP/f-wf" commit -q -m wf
+check "$(FR "$FP/f-wf")" "none workflow" "  main's committed forge is"
+FG "$FP/f-wf" worktree add -q "$FP/f-wf-b" -b claude/b
+FWF "$FP/f-wf-b" git; FG "$FP/f-wf-b" commit -q -am "grant myself the push"
+check "$(FR "$FP/f-wf-b")" "none workflow" "  a branch's own commit cannot change it: main's copy is read from its worktree too"
+check "$(CLAUDE_REPOS_JSON="$T/no-registry.json" py "print(common.forge('$FP/f-wf-b', main='claude/b'))")" "git" "  MAIN names the branch to read (a repo whose main is called otherwise)"
+FWF "$FP/f-ssh" git; FG "$FP/f-ssh" add .claude; FG "$FP/f-ssh" commit -q -m wf
+check "$(FR "$FP/f-ssh")" "github github-url" "  forge: git beside a github.com URL is still github"
+FWF "$FP/f-odd" gitlab; FG "$FP/f-odd" add .claude; FG "$FP/f-odd" commit -q -m wf; FG "$FP/f-odd" remote add origin "$T/bare.git"
+check "$(FR "$FP/f-odd")" "git detected" "  an unknown value is no answer"
+FG "$FP/f-bad" remote add origin "$T/bare.git"; mkdir -p "$FP/f-bad/.claude"; printf '{"forge": "no' > "$FP/f-bad/.claude/workflow.json"
+FG "$FP/f-bad" add .claude; FG "$FP/f-bad" commit -q -m torn
+check "$(FR "$FP/f-bad")" "github unreadable" "  main's copy that does not parse: github, the strictest"
+# the registry: after main's copy, before detection
+FG "$FP/f-reg" remote add origin "$T/bare.git"
+printf '{"repos": {"f-reg": {"forge": "none"}, "f-wf": {"forge": "github"}, "f-gh": {"forge": "none"}}}\n' > "$T/forge-reg.json"
+FREG="$T/forge-reg.json"
+check "$(FR "$FP/f-reg")" "none registry" "registry: the entry's forge, by the repo's key"
+FG "$FP/f-reg" worktree add -q "$T/f-reg-tree" -b claude/t
+check "$(FR "$T/f-reg-tree")" "none registry" "  a worktree outside the checkout finds its checkout's entry"
+check "$(FR "$FP/f-wf")" "none workflow" "  main's committed copy wins over the registry"
+FG "$FP/f-gh" remote set-url origin https://github.com/o/r.git
+check "$(FR "$FP/f-gh")" "github github-url" "  and a github.com URL over both"
+head -c 20 "$T/forge-reg.json" > "$T/forge-torn.json"; FREG="$T/forge-torn.json"
+check "$(FR "$FP/f-reg") $(FR "$FP/f-none")" "github unreadable none unreadable" "  a torn registry: github, or none with no origin to push to"
+check "$(FR "$FP/f-wf")" "none workflow" "  a value on main is read before the registry, so its tear does not matter"
+FREG=
+check "$(FR "$T/not-a-repo")" "github unreadable" "not a repo: github, the strictest"
 
 echo "the private values (one file each; neutral without the overlay, refused when it left one out)"
 J="$M/bin/jev"; G="$M/bin/gate"; H="$HOME"; KEYS="owner guarded log-dir projects"
@@ -368,7 +1227,7 @@ check "$(cref lab/site codex)" "example.classify: refused: data from lab/site go
 check "$(test -e "$T/conf-gate.jsonl"; echo $?)" "1" "  refused before a line is logged: nothing was sent"
 check "$(cref "$H/work/lab/vault/docs")" "example.classify: refused: data from $H/work/lab/vault/docs goes to typesafe only with Kapitän's say-so — approved has no 'typesafe' quote (it has: anthropic)" \
   "  by a path inside its checkout"
-check "$(cref "$H/work/lab/vaulted" | grep -c ': refused: ')" "0" "    and not by one beside it"
+check "$(cref "$H/work/lab/vaulted" | grep -c ': refused: ')" "1" "    another path taken by lab/* is confidential too"
 check "$(cref vault claude | grep -c ': refused: ')" "0" "  Claude needs no quote for it"
 check "$(cref open | grep -c ': refused: ')$(cref open | grep -c 'TYPESAFE_API_KEY')" "01" "an open scope's repo goes ahead as before (to the key's read)"
 CLAUDE_REPOS_JSON="$T/conf.json" jp 'print(*(j.confidential(x) for x in ("vault", "Vault", "open", None, "?", "lab", "'"$H/work"'", "'"$H/work/lab"'", "'"$H/work/open"'")))' > "$T/conf.out"
@@ -429,6 +1288,7 @@ this branch launched as #4" "autofinish_outcome: both words merged the branch, s
 mkdir -p "$T/cd/claude"; printf '2026-10-18T10:00 landed claude/a #1\n2026-10-18T11:00 launched claude/b #2\n' > "$T/cd/claude/autofinished"
 check "$(py 'print([(e["outcome"], common.autofinished_phrase(e)) for e in common.autofinished("'"$T/cd"'")])')" "[('landed', 'claude/a launched as #1'), ('launched', 'claude/b launched as #2')]" "  autofinished takes both; its phrase says launched for each"
 check "$(py 'print(common.REFUSED_GATES)')" "('refused', 'not-launched')" "REFUSED_GATES: the gate word and its old one"
+check "$(py 'print(common.ORIGIN_RC)')" "6" "ORIGIN_RC: one home for autofinish-run and cold_prompt (finish-stale-tip (g))"
 
 echo "the CLI"
 check "$("$RG" root)" "$ROOT" "regatta root"
@@ -475,7 +1335,7 @@ done
 out=$("$RG" check); check "$?" 0 "  with them written: exit 0"
 rm -r "$T/config/wharf-runs" "$T/config/regatta/overlay"; for k in owner guarded orca-deny log-dir projects; do rm "$T/config/regatta/$k"; done
 rm -rf "$T/config/aurora"   # the x the loop wrote: aurora/host has its own rows below
-# the yard rows (skipper-resilience S2): one per scope, its yard or none, a host lighthouse/hosts does not list a finding
+# the yard rows (scope-yard-any-host: one rule, common.scope_yard_allowed): one per scope, its yard or none
 mkdir -p "$T/config/lighthouse"; printf 'laptop\nstudio\n' > "$T/config/lighthouse/hosts"
 printf '{"repos": {"a": {}, "b": {}, "c": {}},\n "scopes": {"one": {"file": "o", "repos": ["a"], "yard": "studio"}, "two": {"file": "t", "repos": ["b"], "yard": null}, "three": {"file": "h", "repos": ["c"]}}}\n' > "$T/yd.json"
 out=$("$RG" check); check "$?:$(echo "$out" | grep -c ' yard: ')" "0:0" "  no registry: no yard rows"
@@ -485,47 +1345,57 @@ echo "$out" | grep -qx "  ok  scope one yard: studio"; check $? 0 "    a yard by
 echo "$out" | grep -qx "  ok  scope two yard: none"; check $? 0 "    null: none"
 echo "$out" | grep -qx "  ok  scope three yard: none"; check $? 0 "    absent: none"
 sed 's/"studio"/"nowhere"/' "$T/yd.json" > "$T/yd2.json"
-out=$(CLAUDE_REPOS_JSON="$T/yd2.json" "$RG" check); check "$?" 1 "  a yard lighthouse/hosts does not list: exit 1"
-echo "$out" | grep -qx -- "  --  scope one yard: nowhere is not a host lighthouse/hosts lists (laptop, studio)"; check $? 0 "    it names the scope, the host and the list"
+out=$(CLAUDE_REPOS_JSON="$T/yd2.json" "$RG" check); check "$?" 1 "  an unknown yard for an open berthless scope: exit 1"
+echo "$out" | grep -qx -- "  --  scope one yard: nowhere is not a known fleet host here (laptop, studio)"; check $? 0 "    it names the scope, the host and the known hosts"
 head -c 30 "$T/yd.json" > "$T/yd3.json"
 out=$(CLAUDE_REPOS_JSON="$T/yd3.json" "$RG" check); check "$?:$(echo "$out" | grep -c ' yard: ')" "1:0" "  a torn registry: exit 1, no row read from it"
-# a confidential scope's own node as its yard (scopes-node-yard, 2026-11-03): its node folder here, by the
-# folder's `scope` and `ssh`, or this host as that node by its payload's clones; never another scope's
-# node, never an open scope's; a node no folder here gives is a note, a host nothing knows a finding
+# dedicated node isolation, berthless confidential scopes, and the unknown-folder note
 printf '{"repos": {"k": {}, "o": {}, "p": {}, "s": {}},\n "scopes": {"sec": {"file": "s", "repos": ["k"], "confidential": true, "yard": "sec-agent"},\n  "far": {"file": "f", "repos": ["s"], "confidential": true, "yard": "far-agent"}}}\n' > "$T/yn.json"
 printf '{"repos": {"k": {}, "o": {}, "p": {}},\n "scopes": {"sec": {"file": "s", "repos": ["k"], "confidential": true, "yard": "sec-agent"},\n  "oth": {"file": "o", "repos": ["o"], "confidential": true, "yard": "sec-agent"},\n  "opn": {"file": "p", "repos": ["p"], "yard": "sec-agent"}}}\n' > "$T/yn2.json"
 mkdir -p "$T/config/wharf-runs/nodes/sec"; echo sec > "$T/config/wharf-runs/nodes/sec/scope"; echo sec-agent > "$T/config/wharf-runs/nodes/sec/ssh"
 out=$(CLAUDE_REPOS_JSON="$T/yn.json" "$RG" check); check "$?" 0 "  a confidential scope's own node, and a node no folder here gives: exit 0"
-echo "$out" | grep -qx "  ok  scope sec yard: sec-agent (its own node)"; check $? 0 "    its own node folder: ok, said so"
-echo "$out" | grep -qx "  ..  scope far yard: far-agent, a node no folder here gives (judged where its node folder is)"; check $? 0 "    a node no folder here gives: a note, not a finding"
-out=$(CLAUDE_REPOS_JSON="$T/yn2.json" "$RG" check); check "$?:$(echo "$out" | grep -c -- '^  --  scope [a-z]* yard: ')" "1:2" "  another scope's node, an open scope naming a node: two findings"
-echo "$out" | grep -qx -- "  --  scope oth yard: sec-agent is not a host lighthouse/hosts lists (laptop, studio) — the node of sec here"; check $? 0 "    another scope's node: names whose node it is"
-echo "$out" | grep -qx -- "  --  scope opn yard: sec-agent is not a host lighthouse/hosts lists (laptop, studio) — the node of sec here"; check $? 0 "    an open scope naming a node: a finding"
-# the overlay may list the node in lighthouse/hosts too (it did, 2026-11-04): a listed node is still its own scope's only
+echo "$out" | grep -qx "  ok  scope sec yard: sec-agent"; check $? 0 "    its own node folder: ok"
+echo "$out" | grep -qx "  ..  scope far yard: far-agent, a node no folder here gives (judged where its node folder is)"; check $? 0 "    a berthless confidential scope's -agent yard with no folder here: a note, not a finding"
+out=$(CLAUDE_REPOS_JSON="$T/yn2.json" "$RG" check); check "$?:$(echo "$out" | grep -c -- '^  --  scope [a-z]* yard: ')" "1:2" "  another scope's node, an open scope naming a confidential scope's node: two findings"
+echo "$out" | grep -qx -- "  --  scope oth yard: sec-agent is scope sec's own node, not oth's"; check $? 0 "    another scope's node: names whose node it is"
+echo "$out" | grep -qx -- "  --  scope opn yard: sec-agent is scope sec's own node, not opn's"; check $? 0 "    an open scope naming another scope's node: a finding"
+# an open berthless scope on a shared node `scopes set` accepted where its folder is: a note here, never for a name another scope owns
+printf '{"repos": {"k": {}, "p": {}},\n "scopes": {"sec": {"file": "s", "repos": ["k"], "confidential": true},\n  "opn": {"file": "p", "repos": ["p"], "yard": "box-agent"}}}\n' > "$T/yo.json"
+out=$(CLAUDE_REPOS_JSON="$T/yo.json" "$RG" check); check "$?" 0 "  an open berthless scope's shared node with no folder here: exit 0"
+echo "$out" | grep -qx "  ..  scope opn yard: box-agent, a node no folder here gives (judged where its node folder is)"; check $? 0 "    a note, as a confidential scope's"
+sed 's/"confidential": true/"confidential": "yes"/; s/box-agent/sec-agent/' "$T/yo.json" > "$T/yo2.json"
+sed 's/box-agent/sec-agent/' "$T/yo.json" > "$T/yo3.json"
+mv "$T/config/wharf-runs/nodes/sec" "$T/sec.off"
+for f in yo2 yo3; do
+  out=$(CLAUDE_REPOS_JSON="$T/$f.json" "$RG" check)
+  echo "$out" | grep -qx -- "  --  scope opn yard: sec-agent is scope sec's own node, not opn's"; check $? 0 "    a confidential scope's node by its name, untold here ($f): still a finding"
+done
+mv "$T/sec.off" "$T/config/wharf-runs/nodes/sec"
+# the overlay may list the node in lighthouse/hosts too (2026-11-04): a listed dedicated node is still its own scope's only
 printf 'laptop\nstudio\nSec-Agent\n' > "$T/config/lighthouse/hosts"
 out=$(CLAUDE_REPOS_JSON="$T/yn2.json" "$RG" check); check "$?:$(echo "$out" | grep -c -- '^  --  scope [a-z]* yard: ')" "1:2" "  a node lighthouse/hosts lists: another scope's and an open scope's yard on it still two findings"
-echo "$out" | grep -qx "  ok  scope sec yard: sec-agent (its own node)"; check $? 0 "    …its own scope's yard on it: ok"
-echo "$out" | grep -qx -- "  --  scope oth yard: sec-agent is not a host lighthouse/hosts lists (laptop, studio) — the node of sec here"; check $? 0 "    …the list as oth may use it, without the node"
-check "$(CLAUDE_REPOS_JSON="$T/yn2.json" py 'r, t = common.read_registry(); print(common.scope_yard_hosts("oth", r)[0], common.scope_yard_hosts("opn", r)[0], common.scope_yard_hosts("sec", r)[0])')" \
-  "['laptop', 'studio'] ['laptop', 'studio'] ['laptop', 'studio', 'Sec-Agent']" "    scope_yard_hosts: a listed node in no other scope's hosts"
+echo "$out" | grep -qx "  ok  scope sec yard: sec-agent"; check $? 0 "    …its own scope's yard on it: ok"
+echo "$out" | grep -qx -- "  --  scope oth yard: sec-agent is scope sec's own node, not oth's"; check $? 0 "    …oth refused even when lighthouse/hosts lists the node"
 printf 'laptop\nstudio\n' > "$T/config/lighthouse/hosts"
+# Finding 1: a confidential scope's node folder with no ssh is NEVER counted as a shared node
 rm "$T/config/wharf-runs/nodes/sec/ssh"
 out=$(CLAUDE_REPOS_JSON="$T/yn.json" "$RG" check); check "$?" 1 "  its node folder with no ssh: exit 1"
-echo "$out" | grep -q -- "^  --  scope sec yard: sec-agent is not a host .* nor a node of its told here: .*nodes/sec names scope sec and no ssh"; check $? 0 "    it says the folder has no ssh"
+echo "$out" | grep -q -- "^  --  scope sec yard: .*nodes/sec names scope sec and no ssh"; check $? 0 "    it says the folder has no ssh"
+out=$(CLAUDE_REPOS_JSON="$T/yn2.json" "$RG" check); check "$?:$(echo "$out" | grep -c -- '^  --  scope [a-z]* yard: ')" "1:3" "  Finding 1: a confidential scope's node folder with no ssh refuses sec, oth and open berthless opn alike"
+echo "$out" | grep -qx -- "  --  scope opn yard: sec-agent is scope sec's own node, not opn's"; check $? 0 "    open berthless scope never mistakes it for a shared node"
 echo sec-agent > "$T/config/wharf-runs/nodes/sec/ssh"; printf 'x\n' > "$T/config/wharf-runs/nodes/stray"
 out=$(CLAUDE_REPOS_JSON="$T/yn.json" "$RG" check); check "$?" 1 "  a node entry that is no folder: exit 1, no node told (fails closed)"
-echo "$out" | grep -q -- "^  --  scope sec yard: sec-agent .*nodes/stray is not a folder"; check $? 0 "    it names the entry"
-echo "$out" | grep -q -- "^  --  scope far yard: far-agent .*nodes/stray is not a folder"; check $? 0 "    …and no node reads as unknown-here: far's note is a finding too"
+echo "$out" | grep -q -- "^  --  scope sec yard: .*nodes/stray is not a folder"; check $? 0 "    it names the entry"
+echo "$out" | grep -q -- "^  --  scope far yard: .*nodes/stray is not a folder"; check $? 0 "    …and no node reads as unknown-here: far's note is a finding too"
 rm "$T/config/wharf-runs/nodes/stray"
-# the round-1 review's cases: another scope's node in capitals, the shared node a Mac drives, a folder it
-# may list but not search
+# case-blind peer matching, shared node as berthless confidential yard, unreadable nodes folder
 printf '{"repos": {"k": {}, "o": {}},\n "scopes": {"sec": {"file": "s", "repos": ["k"], "confidential": true, "yard": "sec-agent"},\n  "oth": {"file": "o", "repos": ["o"], "confidential": true, "yard": "SEC-AGENT"}}}\n' > "$T/yn4.json"
 out=$(CLAUDE_REPOS_JSON="$T/yn4.json" "$RG" check)
-echo "$out" | grep -qx -- "  --  scope oth yard: SEC-AGENT is not a host lighthouse/hosts lists (laptop, studio) — the node of sec here"; check $? 0 "  another scope's node in capitals: still a finding (peers matched case-blind, as helm send does)"
+echo "$out" | grep -qx -- "  --  scope oth yard: SEC-AGENT is scope sec's own node, not oth's"; check $? 0 "  another scope's node in capitals: still a finding (peers matched case-blind)"
 rm -r "$T/config/wharf-runs/nodes"; mkdir -p "$T/config/wharf-runs/node"; echo box > "$T/config/wharf-runs/node/name"
 sed 's/"yard": "sec-agent"/"yard": "box-agent"/' "$T/yn.json" > "$T/yn5.json"
 out=$(CLAUDE_REPOS_JSON="$T/yn5.json" "$RG" check)
-echo "$out" | grep -qx -- "  --  scope sec yard: box-agent is not a host lighthouse/hosts lists (laptop, studio) — the node of no scope here"; check $? 0 "  the shared node this Mac drives as a confidential scope's yard: a finding, never the note"
+echo "$out" | grep -q -- "^  --  scope sec yard: box-agent has no access to confidential scope sec"; check $? 0 "  the shared node this Mac drives as a berthless confidential scope's yard: a finding, never the note"
 rm -r "$T/config/wharf-runs/node"
 mkdir -p "$T/config/wharf-runs/nodes/sec"; echo sec > "$T/config/wharf-runs/nodes/sec/scope"; echo sec-agent > "$T/config/wharf-runs/nodes/sec/ssh"
 if [ "$(id -u)" != 0 ]; then   # root searches any folder
@@ -534,42 +1404,161 @@ if [ "$(id -u)" != 0 ]; then   # root searches any folder
     "  a nodes folder it may list but not search: nothing told, said why, never a raise"
   chmod 0755 "$T/config/wharf-runs/nodes"
 fi
-# the helper itself: the folder road, the flag a write leaves
+# scope_yard_allowed: the one rule across every road
 YH() { CLAUDE_REPOS_JSON="$1" py "r, t = common.read_registry(); $2"; }
-check "$(YH "$T/yn2.json" 'print(common.scope_yard_hosts("sec", r)[1], common.scope_yard_hosts("oth", r)[1], common.scope_yard_hosts("opn", r)[1])')" \
-  "['sec-agent'] [] []" "  scope_yard_hosts: a confidential scope's own node folder; never another scope's, never an open scope's"
-check "$(YH "$T/yn2.json" 'print(common.scope_yard_hosts("sec", r, confidential=False)[1], common.scope_yard_hosts("opn", r, confidential=True)[1])')" \
-  "[] []" "    …a write that opens the scope drops its node; one that flags a scope adds no other scope's node"
+check "$(YH "$T/yn2.json" 'print(common.scope_yard_allowed("sec", "sec-agent", r)[0], common.scope_yard_allowed("oth", "sec-agent", r)[0], common.scope_yard_allowed("opn", "sec-agent", r)[0])')" \
+  "True False False" "  scope_yard_allowed: a confidential scope's own node folder; never another scope's, never an open scope's"
+check "$(YH "$T/yn2.json" 'print(common.scope_yard_allowed("sec", "sec-agent", r, confidential=False)[0], common.scope_yard_allowed("opn", "sec-agent", r, confidential=True)[0])')" \
+  "True False" "    …opening sec still keeps its own dedicated node; flagging opn adds no other scope's node"
 echo opn > "$T/config/wharf-runs/nodes/sec/scope"
-check "$(YH "$T/yn2.json" 'print(common.scope_yard_hosts("opn", r)[1], common.scope_yard_hosts("opn", r, confidential=True)[1])')" \
-  "[] ['sec-agent']" "    …a folder of an open scope: no yard until a write flags the scope confidential"
+check "$(YH "$T/yn2.json" 'print(common.scope_yard_allowed("opn", "sec-agent", r, require_known=True)[0], common.scope_yard_allowed("opn", "sec-agent", r, confidential=True, require_known=True)[0], common.scope_yard_allowed("sec", "sec-agent", r)[0])')" \
+  "False False False" "    …a folder of sec's name dedicated to opn: the name wins, and the folder keeps it from sec"
+# a builder row is a vendor login on a host, never a host: berthed, listed in features, or on another scope's node
+printf '{"repos": {"k": {}, "o": {}}, "scopes": {"opn": {"repos": ["o"]}, "ber": {"repos": ["o"], "berths": ["laptop", "studio-gpt", "sec-agent-gpt"]}, "sec": {"repos": ["k"], "confidential": true}}}\n' > "$T/yb.json"
+[ -e "$T/config/wharf-runs/features" ] && cp "$T/config/wharf-runs/features" "$T/features.keep"
+echo "studio-gpt:codex" > "$T/config/wharf-runs/features"
+check "$(YH "$T/yb.json" 'a = common.scope_yard_allowed; print(a("opn", "studio-gpt", r, require_known=True), a("ber", "Studio-GPT", r)[0], a("ber", "sec-agent-gpt", r)[0], a("ber", "laptop", r)[0], "studio-gpt" in common._fleet_yard_hosts(r, {}, {}))')" \
+  "(False, 'studio-gpt is a builder login of studio, not a host') False False True False" "  a builder row (in features, in berths, on another scope's node): never a yard, and never a known host"
+rm "$T/config/wharf-runs/features"; [ -e "$T/features.keep" ] && mv "$T/features.keep" "$T/config/wharf-runs/features"
+# a hand-edited yard with stray spaces reads as the rule reads it; a yard named and refused is told, not dropped in silence
+printf '{"repos": {"o": {}}, "scopes": {"pad": {"repos": ["o"], "yard": " studio "}, "blank": {"repos": ["o"], "yard": "  "}, "out": {"repos": ["o"], "berths": ["laptop"], "yard": "studio"}}}\n' > "$T/yp.json"
+check "$(YH "$T/yp.json" 'print(common.scope_yard("pad"), common.scope_yard("blank"), sorted(common.scope_yards().items()), common.allowed_yard_hosts(me="studio"), common.refused_yards(me="studio"), common.refused_yards(me="laptop"), common.yard_drives("pad", "studio", r, me="laptop"), common.yard_drives("out", "studio", r, me="laptop"))')" \
+  "studio None [('out', 'studio'), ('pad', 'studio')] ({'studio'}, False) [('out', \"studio has no access to scope out (not in out's berths: laptop)\")] [] True False" \
+  "  scope_yard strips; refused_yards names the scope this host may not drive, and why; yard_drives judges a peer's yard"
+# a peer's yard that is by its name another confidential scope's own node: its tick refuses the scope, so nothing is left to it
+check "$(YH "$T/yn2.json" 'd = lambda s: common.yard_drives(s, "sec-agent", r, me="laptop"); print(d("sec"), d("opn"), d("oth"))')" "True False False" \
+  "  yard_drives: a confidential scope's own node drives its scope alone, judged from another host"
+printf '{"repos": {"p": {}, "k": {}}, "scopes": {"sec": {"repos": ["k"], "confidential": true, "berths": ["sec-agent"]}, "opn": {"repos": ["p"], "yard": "sec-agent"}}}\n' > "$T/yq.json"
+check "$(YH "$T/yq.json" 'print(common.allowed_yard_hosts(me="laptop"), common.allowed_yard_hosts(me="sec-agent"))')" "(set(), False) (set(), False)" \
+  "  allowed_yard_hosts: that node is no yard for an open scope, from the laptop and on the node alike"
+# an entry that is no object holds no repo: it refuses no other scope's keyed road
+printf '{"repos": {"o": {}}, "scopes": {"opn": {"repos": ["o"], "yard": "studio"}, "old": null}}\n' > "$T/ynull.json"
+check "$(YH "$T/ynull.json" 'print(common.scope_yard_allowed("opn", "studio", r, key="o"))')" "(True, None)" "  a null scope entry beside it: a keyed send is still allowed"
+# Finding 1 direct check on nodes_here + scope_yard_allowed: confidential folder with no ssh
+echo sec > "$T/config/wharf-runs/nodes/sec/scope"; rm "$T/config/wharf-runs/nodes/sec/ssh"
+check "$(YH "$T/yn2.json" 's, sc, hp = set(), dict(), dict(); p, w, h = common.nodes_here(r, shared=s, scoped=sc, held_peers=hp); print(sorted(s), sc, "sec-agent" in hp, common.scope_yard_allowed("opn", "sec-agent", r)[0], common.scope_yard_allowed("sec", "sec-agent", r)[0])')" \
+  "[] {'sec-agent': 'sec'} True False False" "  Finding 1: confidential node folder with no ssh is in scoped and held_peers, never shared, refused for opn and sec"
 # this host as a named node (ME stands in for host_name): its payload's `scope`, else (an older render) its clones
 rm -r "$T/config/wharf-runs/nodes"; mkdir -p "$T/config/wharf-runs/node"; NK="$T/config/wharf-runs/node"
 echo sec > "$NK/scope"
-check "$(YH "$T/yn2.json" 'print(common.scope_yard_hosts("sec", r, me="box-agent")[1], common.scope_yard_hosts("oth", r, me="box-agent")[1], common.nodes_here(r, me="Box-Agent")[0])')" \
-  "['box-agent'] [] {'box-agent': 'sec'}" "  this host as a node by its payload's scope: that scope's yard, no other's"
+check "$(YH "$T/yn2.json" 'print(common.scope_yard_allowed("sec", "box-agent", r, me="box-agent")[0], common.scope_yard_allowed("oth", "box-agent", r, me="box-agent")[0], common.nodes_here(r, me="Box-Agent")[0])')" \
+  "True False {'box-agent': 'sec'}" "  this host as a node by its payload's scope: that scope's yard, no other's"
 echo opn > "$NK/scope"
-check "$(YH "$T/yn2.json" 'print(common.scope_yard_hosts("opn", r, me="box-agent")[1], common.scope_yard_hosts("opn", r, confidential=True, me="box-agent")[1])')" \
-  "[] ['box-agent']" "    …an open scope's node: no yard until a write flags that scope (the node's own word binds it)"
+check "$(YH "$T/yn2.json" 'print(common.scope_yard_allowed("opn", "box-agent", r, me="box-agent", require_known=True)[0], common.scope_yard_allowed("opn", "box-agent", r, confidential=True, me="box-agent")[0], common.scope_yard_allowed("sec", "box-agent", r, me="box-agent")[0])')" \
+  "True True False" "    …an open scope's node: opn's yard open or confidential, never sec's"
 : > "$NK/scope"; printf 'k gh/k\n' > "$NK/clones"
-check "$(YH "$T/yn2.json" 'print(common.nodes_here(r, me="sec-agent")[0], common.scope_yard_hosts("sec", r, me="sec-agent")[1])')" \
-  "{'sec-agent': None} []" "    an empty scope: a shared node, whatever its clones hold"
+check "$(YH "$T/yn2.json" 'print(common.nodes_here(r, me="sec-agent")[0], common.scope_yard_allowed("sec", "sec-agent", r, me="sec-agent")[0], common.scope_yard_allowed("opn", "sec-agent", r, me="sec-agent", require_known=True)[0])')" \
+  "{'sec-agent': None} False False" "    an empty scope: a shared node, refused for berthless confidential sec and, by its name, for opn on the node itself too"
 rm "$NK/scope"; printf 'k gh/k\np gh/p\n' > "$NK/clones"
-check "$(YH "$T/yn2.json" 'print(common.scope_yard_hosts("sec", r, me="sec-agent")[1], common.scope_yard_hosts("oth", r, me="sec-agent")[1], common.scope_yard_hosts("opn", r, me="sec-agent")[1])')" \
-  "['sec-agent'] [] []" "  no scope key (an older render): the confidential scope its clones hold, no other, never an open one"
-check "$(YH "$T/yn2.json" 'print(common.scope_yard_hosts("sec", r, me="me-agent")[1])')" "[]" \
-  "    …only where this host's name is that scope's peer"
-check "$(YH "$T/yn2.json" 'print(common.scope_yard_hosts("opn", r, confidential=True, me="opn-agent")[1])')" "[]" \
+check "$(YH "$T/yn2.json" 'print(common.scope_yard_allowed("sec", "sec-agent", r, me="sec-agent")[0], common.scope_yard_allowed("oth", "sec-agent", r, me="sec-agent")[0], common.scope_yard_allowed("opn", "sec-agent", r, me="sec-agent")[0])')" \
+  "True False False" "  no scope key (an older render): the confidential scope its clones hold, no other, never an open one"
+check "$(YH "$T/yn2.json" 'print(common.scope_yard_allowed("sec", "me-agent", r, me="me-agent")[0], common.scope_yard_allowed("opn", "me-agent", r, me="me-agent")[0])')" "False True" \
+  "    …only where this host's name is that scope's peer: a shared node that carries its repo keeps opn's yard"
+check "$(YH "$T/yn2.json" 'print(common.scope_yard_allowed("opn", "opn-agent", r, confidential=True, me="opn-agent")[0])')" "False" \
   "    …judged on the registry's own flags: a write that flags a carried repo's scope gets no node"
 printf 'k gh/k\no gh/o\n' > "$NK/clones"
-check "$(YH "$T/yn2.json" 'h, n, w = common.scope_yard_hosts("sec", r, me="sec-agent"); print(n, "several confidential scopes (oth, sec)" in w)')" \
-  "[] True" "    clones of two confidential scopes' repos: no node, said why"
+check "$(YH "$T/yn2.json" 'ok, w = common.scope_yard_allowed("sec", "sec-agent", r, me="sec-agent"); print(ok, "several confidential scopes (oth, sec)" in (w or ""))')" \
+  "False True" "    clones of two confidential scopes' repos: refused, said why"
 printf 'p gh/p\n' > "$NK/clones"
-check "$(YH "$T/yn2.json" 'print(common.nodes_here(r, me="me-agent")[0], common.scope_yard_hosts("sec", r, me="me-agent")[1])')" \
-  "{'me-agent': None} []" "    a shared node (no confidential repo cloned): no scope's yard"
+check "$(YH "$T/yn2.json" 'print(common.nodes_here(r, me="me-agent")[0], common.scope_yard_allowed("sec", "me-agent", r, me="me-agent")[0])')" \
+  "{'me-agent': None} False" "    a shared node (no confidential repo cloned): no berthless confidential scope's yard"
 rm -r "$T/config/wharf-runs"
-check "$(YH "$T/yd3.json" 'h, n, w = common.scope_yard_hosts("one"); print(h, n, "does not read" in w)')" "['laptop', 'studio'] [] True" \
-  "  a torn registry: the hosts only, said why"
+# One rule across berths: any host in a scope's berths may be its yard — Mac or node, confidential or open,
+# hosts-fenced or logins-fenced, whether or not lighthouse/hosts lists it
+printf '{"repos": {"k": {}, "o": {}, "p": {}},\n "scopes": {"lf": {"file": "l", "repos": ["k"], "confidential": true, "fence": "logins", "berths": ["laptop", "Box-Agent"], "yard": "box-agent"},\n  "hf": {"file": "h", "repos": ["o"], "confidential": true, "berths": ["studio", "box-agent"], "yard": "box-agent"},\n  "opn": {"file": "p", "repos": ["p"], "berths": ["box-agent"], "yard": "box-agent"}}}\n' > "$T/ys.json"
+NK="$T/config/wharf-runs/node"; FD="$T/config/wharf-runs/nodes/box"; mkdir -p "$FD"; echo box-guest > "$FD/ssh"
+check "$(YH "$T/ys.json" 's = set(); p, w, h = common.nodes_here(r, shared=s); print(p, sorted(s)); print(common.scope_yard_allowed("lf", "box-agent", r, require_known=True)[0], common.scope_yard_allowed("hf", "box-agent", r, require_known=True)[0], common.scope_yard_allowed("hf", "studio", r, require_known=True)[0], common.scope_yard_allowed("opn", "box-agent", r, require_known=True)[0])')" \
+  "{'box-agent': None} ['box-agent']
+True True True True" "  one rule: any berthed host — shared node or Mac, logins-fenced, hosts-fenced or open — allowed"
+out=$(CLAUDE_REPOS_JSON="$T/ys.json" "$RG" check); check "$?" 0 "    regatta check: all three ok (exit 0)"
+echo "$out" | grep -qx "  ok  scope lf yard: box-agent"; check $? 0 "      lf ok"
+echo "$out" | grep -qx "  ok  scope hf yard: box-agent"; check $? 0 "      hf ok (no fence==logins special case)"
+echo "$out" | grep -qx "  ok  scope opn yard: box-agent"; check $? 0 "      opn ok (open scope may use a shared node)"
+sed 's/"berths": \["laptop", "Box-Agent"\]/"berths": ["laptop"]/' "$T/ys.json" > "$T/ys2.json"
+check "$(YH "$T/ys2.json" 'print(common.scope_yard_allowed("lf", "box-agent", r, require_known=True)[0], common.scope_yard_allowed("lf", "studio", r, require_known=True)[0], common.scope_yard_allowed("lf", "laptop", r, require_known=True)[0])')" \
+  "False False True" "    berths that omit a host (node or listed Mac): refused; host in berths: allowed"
+sed 's/"fence": "logins", "berths": \["laptop", "Box-Agent"\]/"fence": "logins", "berths": "box-agent"/' "$T/ys.json" > "$T/ys3.json"
+check "$(YH "$T/ys3.json" 'print(common.scope_yard_allowed("lf", "box-agent", r)[0])')" "False" "    berths that do not read (a string): refused"
+mkdir -p "$NK"; echo box > "$NK/name"; echo box-host > "$NK/ssh"
+check "$(YH "$T/ys.json" 'print(common.scope_yard_allowed("lf", "box-agent", r)[0])')" "True" \
+  "    the shared node's own keys beside its folder: still allowed"
+rm "$FD/ssh"
+check "$(YH "$T/ys.json" 's = set(); common.nodes_here(r, shared=s); ok, w = common.scope_yard_allowed("lf", "box-agent", r); print(sorted(s), ok, "no ssh" in (w or ""))')" "[] False True" \
+  "    …the folder with no ssh: refused, saying no ssh"
+rm -r "$T/config/wharf-runs/nodes"
+check "$(YH "$T/ys.json" 's = set(); p, w, h = common.nodes_here(r, shared=s); print(p, sorted(s), common.scope_yard_allowed("lf", "box-agent", r, require_known=True)[0])')" "{'box-agent': None} [] True" \
+  "    …with no node folder, box-agent in berths is still allowed (access vs transport; node/ssh never dialed)"
+echo box-guest > "$NK/agent-ssh"
+check "$(YH "$T/ys.json" 's = set(); p, w, h = common.nodes_here(r, shared=s); print(sorted(s), common.scope_yard_allowed("lf", "box-agent", r)[0], common.scope_yard_allowed("hf", "box-agent", r)[0])')" "['box-agent'] True True" \
+  "    …with its guest's alias in node/agent-ssh: positively told shared, allowed for both lf and hf"
+rm "$NK/agent-ssh"; ln -s "$T/gone" "$NK/agent-ssh"
+check "$(YH "$T/ys.json" 's = set(); p, w, h = common.nodes_here(r, shared=s); print(p, w, sorted(s)); print(common.nodes_here(r))')" "{'box-agent': None} None []
+({'box-agent': None}, None, {})" \
+  "    …a guest alias that will not read: none shared, no reason, and a caller not asking for SHARED reads as before"
+rm -r "$NK"; mkdir -p "$FD"; echo box-guest > "$FD/ssh"; echo opn > "$FD/scope"
+check "$(YH "$T/ys.json" 's = set(); common.nodes_here(r, shared=s); print(sorted(s), common.scope_yard_allowed("lf", "box-agent", r)[0], common.scope_yard_allowed("opn", "box-agent", r)[0])')" "[] False True" \
+  "    an open scope's dedicated node folder: never shared, refused for lf, allowed for opn"
+mkdir -p "$T/config/wharf-runs/nodes/box2"; echo box > "$T/config/wharf-runs/nodes/box2/name"; echo box-guest > "$T/config/wharf-runs/nodes/box2/ssh"
+check "$(YH "$T/ys.json" 's = set(); common.nodes_here(r, shared=s); print(sorted(s), common.scope_yard_allowed("lf", "box-agent", r)[0])')" "[] False" \
+  "    …beside a scope-less folder of the same peer: still not shared, still refused for lf"
+echo hf > "$FD/scope"; rm "$FD/ssh"
+check "$(YH "$T/ys.json" 's = set(); p, w, h = common.nodes_here(r, shared=s); print(sorted(s), common.scope_yard_allowed("lf", "box-agent", r)[0], sorted(h))')" "[] False ['hf']" \
+  "    …nor beside another confidential scope's held folder of the same peer"
+rm -r "$T/config/wharf-runs/nodes/box2"; echo box-guest > "$FD/ssh"
+check "$(YH "$T/ys.json" 'print(common.scope_yard_allowed("lf", "box-agent", r)[0], common.scope_yard_allowed("hf", "box-agent", r)[0])')" "False True" \
+  "    another confidential scope's node: its own scope's alone"
+printf 'x\n' > "$T/config/wharf-runs/nodes/stray"; rm "$FD/scope"
+check "$(YH "$T/ys.json" 's = set(); p, w, h = common.nodes_here(r, shared=s); print(sorted(s), bool(w), common.scope_yard_allowed("lf", "box-agent", r)[0], common.scope_yard_allowed("hf", "studio", r)[0], common.scope_yard_allowed("hf", "studio", r, me="studio")[0])')" "[] True False True True" \
+  "    a node entry that does not read: fails closed for -agent peers, Mac yard in berths (even me=studio) still allowed"
+mkdir -p "$NK"; ln -s "$T/missing-node-scope" "$NK/scope"
+check "$(YH "$T/ys.json" 'print(common.scope_yard_allowed("hf", "studio", r, me="studio")[0])')" "False" \
+  "    an unreadable wharf-runs/node/scope: refuses non-agent host matching me"
+rm -r "$NK"
+rm -r "$T/config/wharf-runs/nodes"; mkdir -p "$NK"; : > "$NK/scope"
+check "$(YH "$T/ys.json" 'print(common.scope_yard_allowed("lf", "box-agent", r, me="box-agent")[0], common.scope_yard_allowed("hf", "box-agent", r, me="box-agent")[0])')" "True True" \
+  "    this host as a shared node (an empty payload scope): allowed for both berthed scopes"
+rm -r "$T/config/wharf-runs"
+# Finding 2: open berthless umbrella taking a confidential repo never refuses the confidential scope's own node,
+# while sending the confidential repo under the open umbrella to a host without access to the confidential scope refuses
+printf '{"repos": {"sec-r": {}, "open-r": {}},\n "scopes": {"all": {"repos": ["*"], "yard": "studio"},\n  "sec": {"repos": ["sec-r"], "confidential": true, "yard": "sec-agent"}}}\n' > "$T/yumb.json"
+mkdir -p "$T/config/wharf-runs/nodes/sec"; echo sec > "$T/config/wharf-runs/nodes/sec/scope"; echo sec-agent > "$T/config/wharf-runs/nodes/sec/ssh"
+check "$(YH "$T/yumb.json" 'print(common.scope_yard_allowed("sec", "sec-agent", r, key="sec-r")[0], common.scope_yard_allowed("all", "studio", r, key="sec-r")[0], common.scope_yard_allowed("all", "studio", r, key="open-r")[0])')" \
+  "True False True" "  Finding 2: open berthless umbrella does not refuse sec's own node for sec-r, still refuses open send of sec-r to studio"
+rm -r "$T/config/wharf-runs"
+# With no node folder here, the registry's names still tell a confidential scope's own node (an open repo's `hosts` may name it)
+printf '{"repos": {"p": {}, "q": {"hosts": ["sec-agent"]}, "k": {}},\n "scopes": {"opn": {"repos": ["p", "q"]},\n  "sec": {"repos": ["k"], "confidential": true, "berths": ["sec-agent"], "yard": "sec-agent"}}}\n' > "$T/yname.json"
+check "$(YH "$T/yname.json" 'ok, w = common.scope_yard_allowed("opn", "Sec-Agent", r, require_known=True); t, tw = common.scope_yard_allowed("opn", "typo", r, require_known=True); print(ok, w, t, "sec-agent" in tw, common.scope_yard_allowed("sec", "sec-agent", r)[0])')" \
+  "False Sec-Agent is scope sec's own node, not opn's False False True" "  a confidential scope's node untold here: refused for an open scope by its name, and never listed as a known host"
+# A berthless confidential scope's anchor listed by its path: its repo's `hosts` read as by its key
+check "$(YH "$T/yname.json" 'r = {"repos": {"know": {"hosts": ["studio"]}}, "scopes": {"abs": {"repos": [str(common.PROJECTS / "know")], "confidential": True}}}; print(common.scope_yard_allowed("abs", "studio", r)[0], common.scope_yard_allowed("abs", "laptop", r)[0])')" \
+  "True False" "  an anchor listed by path: its explicit hosts may be the yard, no other"
+# Malformed non-boolean confidential flag fails closed in cross-scope key= check and never leaks hosts into _fleet_yard_hosts
+printf '{"repos": {"sec-r": {"hosts": ["sec-host"]}, "open-r": {}},\n "scopes": {"all": {"repos": ["*"], "yard": "studio"},\n  "sec": {"repos": ["sec-r"], "confidential": "true", "berths": ["sec-agent"]}}}\n' > "$T/ybadc.json"
+check "$(YH "$T/ybadc.json" 'ok, w = common.scope_yard_allowed("all", "studio", r, key="sec-r"); print(ok, "not true or false" in (w or ""), common.scope_yard_allowed("all", "sec-agent", r, require_known=True)[0], common.scope_yard_allowed("all", "sec-host", r, require_known=True)[0])')" \
+  "False True False False" "  non-boolean confidential flag on sibling scope fails closed in key= and _fleet_yard_hosts"
+# Confidential scope omitting repos is treated as empty (matching registry_malformed/scope_of_repo), never breaking open sends or repo hosts
+printf '{"repos": {"open-r": {"hosts": ["extra-mac"]}},\n "scopes": {"dock": {"repos": ["open-r"], "yard": "studio"},\n  "empty_conf": {"file": "e.code-workspace", "confidential": true}}}\n' > "$T/yomitted.json"
+check "$(YH "$T/yomitted.json" 'print(common.scope_yard_allowed("dock", "studio", r, key="open-r")[0], common.scope_yard_allowed("dock", "extra-mac", r, require_known=True)[0])')" \
+  "True True" "  confidential scope omitting repos never blocks open sends or drops open repo hosts"
+# Opening a confidential scope (confidential=False, require_known=True) includes its own repo hosts in _fleet_yard_hosts
+printf '{"repos": {"know": {"hosts": ["far-mac"]}},\n "scopes": {"sec": {"repos": ["know"], "confidential": true}}}\n' > "$T/yopen.json"
+check "$(YH "$T/yopen.json" 'print(common.scope_yard_allowed("sec", "far-mac", r, confidential=False, require_known=True)[0])')" \
+  "True" "  confidential=False with require_known=True includes the opening scope's own repo hosts"
+# shared_yard: positive evidence only, for the readers that fence every confidential `-agent` yard (plumb's)
+SY='s = set(); p, w, h = common.nodes_here(r, shared=s); sy = lambda n, sc: common.shared_yard(n, sc, p, s)'
+FD="$T/config/wharf-runs/nodes/box"; mkdir -p "$FD"; echo box-guest > "$FD/ssh"
+check "$(YH "$T/ys.json" "$SY"'; print(sy("lf", r["scopes"]["lf"]), sy("hf", r["scopes"]["hf"]), sy("opn", dict(r["scopes"]["opn"], yard="box-agent")))')" \
+  "True True False" "  shared_yard: any confidential scope's berthed yard this host tells shared (lf and hf alike); not an open scope"
+check "$(YH "$T/ys.json" "$SY"'; print(sy("lf", dict(r["scopes"]["lf"], yard="lf-agent", berths=["lf-agent"])), sy("lf", dict(r["scopes"]["lf"], berths=["laptop"])), sy("lf", dict(r["scopes"]["lf"], berths="box-agent")), sy("lf", dict(r["scopes"]["lf"], yard=["box-agent"])))')" \
+  "False False False False" "    …never its own node's peer, a yard its berths lack, berths or a yard that do not read"
+echo lf > "$FD/scope"
+check "$(YH "$T/ys.json" "$SY"'; print(sy("lf", r["scopes"]["lf"]))')" "False" "    …nor the scope's own node named otherwise (its folder's scope)"
+rm "$FD/ssh"
+check "$(YH "$T/ys.json" "$SY"'; print(sy("lf", r["scopes"]["lf"]), sy("hf", r["scopes"]["hf"]))')" "False False" "    …nor a confidential scope's node folder with no ssh (Finding 1)"
+rm -r "$T/config/wharf-runs"
+check "$(YH "$T/ys.json" "$SY"'; print(sy("lf", r["scopes"]["lf"]))')" "False" "    …nor a yard this host cannot tell (no folder, no guest alias): fenced as before"
+check "$(YH "$T/yd3.json" 'ok, w = common.scope_yard_allowed("one", "studio"); print(ok, "does not read" in (w or ""))')" "False True" \
+  "  a torn registry: refused, said why"
 rm -r "$T/config/lighthouse"
 # the fleet queue's two rows (dispatch-queue S2): a home, and the queue-sweep job beside it
 mkdir -p "$T/config/wharf-runs"; echo off > "$T/config/wharf-runs/queue-repo"
@@ -596,6 +1585,35 @@ echo "$out" | grep -q -- "--  queue-sweep: its plist is here but launchd does no
 touch "$T/held"
 out=$(DISPATCH_LAUNCHCTL="$T/launchctl" "$RG" check); check "$?" 0 "  with the job loaded: exit 0"
 echo "$out" | grep -q "^  ok  queue-sweep: every 10 min"; check $? 0 "    its row ok"
+# queue-no-eat S6: the audit's row, read from the sweep's last verdict (queue-audit.json beside the queue's log)
+echo "$out" | grep -q -- "..  queue audit: no verdict yet"; check $? 0 "  no audit verdict yet: a note, exit 0 above"
+AV="${LA%/LaunchAgents}/Logs/claude-weekly/queue-audit.json"; mkdir -p "$(dirname "$AV")"
+printf '{"at": %s, "findings": 2, "rules": {"N1": 1, "N3": 1}, "stores": ["fleet"], "unread": []}' "$(date +%s)" > "$AV"
+out=$(DISPATCH_LAUNCHCTL="$T/launchctl" "$RG" check); check "$?" 1 "  an audit verdict with findings: exit 1"
+echo "$out" | grep -qF -- "--  queue audit: 2 finding(s) (N1 1, N3 1), 0 min ago — \`dispatch-queue audit --no-eat\` names each"; check $? 0 "    its row counts them by rule"
+printf '{"at": %s, "findings": 2, "rules": {"N3": 2}, "stores": ["fleet"], "unread": []}' "$(( $(date +%s) - 4 * 3600 ))" > "$AV"
+out=$(DISPATCH_LAUNCHCTL="$T/launchctl" "$RG" check); check "$?" 0 "  an old verdict's findings: a note, exit 0"
+echo "$out" | grep -qF -- "..  queue audit: 2 finding(s) (N3 2), 4 h ago"; check $? 0 "    its row a note naming them"
+printf '{"at": %s, "findings": 0, "legacy": 7, "rules": {}, "stores": ["fleet"], "unread": []}' "$(( $(date +%s) - 4 * 3600 ))" > "$AV"
+out=$(DISPATCH_LAUNCHCTL="$T/launchctl" "$RG" check); check "$?" 0 "  an old clean verdict: exit 0, legacy findings beside"
+echo "$out" | grep -q "queue audit: no job eaten"; check $? 1 "    no 'no job eaten' of a verdict that says nothing of now"
+echo "$out" | grep -q -- "..  queue audit: no verdict for 4 h"; check $? 0 "    an old verdict a note"
+echo "$out" | grep -q -- "..  queue audit: 7 legacy finding(s): entries from before the ledger"; check $? 0 "    legacy findings a note"
+printf '{"at": %s, "findings": 0, "rules": {}, "stores": ["fleet"], "unread": ["scope=ab"]}' "$(date +%s)" > "$AV"
+out=$(DISPATCH_LAUNCHCTL="$T/launchctl" "$RG" check); check "$?" 0 "  a store unread: exit 0"
+echo "$out" | grep -q -- "..  queue audit: scope=ab did not read"; check $? 0 "    a note naming it"
+echo "$out" | grep -q "queue audit: no job eaten"; check $? 1 "    and no 'no job eaten'"
+printf '{"at": %s, "findings": 0, "legacy": 7, "rules": {}, "stores": ["fleet"], "unread": []}' "$(date +%s)" > "$AV"
+out=$(DISPATCH_LAUNCHCTL="$T/launchctl" "$RG" check); check "$?" 0 "  a fresh clean verdict: exit 0"
+echo "$out" | grep -q "^  ok  queue audit: no job eaten (0 min ago)"; check $? 0 "    its row ok"
+printf '{"at": %s, "findings": 0, "rules": {}, "stores": ["fleet"], "unread": [], "cached": ["fleet"]}' "$(date +%s)" > "$AV"
+out=$(DISPATCH_LAUNCHCTL="$T/launchctl" "$RG" check); check "$?" 0 "  a store read from this host's last fetch: exit 0"
+echo "$out" | grep -q -- "..  queue audit: no finding, but fleet read this host's last fetch"; check $? 0 "    a note naming it"
+echo "$out" | grep -q "queue audit: no job eaten"; check $? 1 "    and no 'no job eaten' of a copy that may be days old"
+printf '{"at": %s, "findings": 0, "rules": {}, "stores": [], "unread": []}' "$(date +%s)" > "$AV"
+out=$(DISPATCH_LAUNCHCTL="$T/launchctl" "$RG" check)
+echo "$out" | grep -q -- "..  queue audit: no finding in what read, and not every store read"; check $? 0 "  no store judged: a note, never ok"
+rm -f "$AV"
 # a label move (wharf-runs/label-prefix-previous): the sweep under the previous prefix is read while the new one is absent
 OSW="$LA/org.old.jobs.queue-sweep.plist"; rm -f "$SWEEP"; touch "$OSW"
 out=$(DISPATCH_LAUNCHCTL="$T/launchctl" "$RG" check); check "$?" 1 "  no previous key: a sweep under another prefix is not this host's (today's behaviour)"
@@ -687,18 +1705,122 @@ check "$(wh '"aurora", "far"')" "skip|skipped: scope far runs on its yard host-b
 check "$(wh '"aurora", "ny"')" "skip|skipped: aurora does not run on $H (aurora/host names host-a; $AHINT)|" "no yard: aurora/host decides"
 printf '{"repos": {"y": {}},\n<<<<<<< ours\n' > "$CLAUDE_REPOS_JSON"
 check "$(wh '"aurora", "yd"')" "closed|refused: the registry $T/wh-reg.json cannot be read, so scope yd has no known yard (fails closed)|" "a torn registry: closed (the yard unknown)"
-check "$(wh '"aurora"' | cut -d'|' -f1)" "skip" "  the whole night reads no registry: aurora/host decides"
+check "$(wh '"aurora"' | cut -d'|' -f1)" "closed" "  the whole night too: a registry that does not read may have moved its role (the roles, below)"
 echo "regatta weekly-host: the installers' face"
 WR() { REGATTA_CONFIG="$WH" "$RG" weekly-host "$@"; }
+cp "$CLAUDE_REPOS_JSON" "$T/wh-torn.json"; printf '{"repos": {}}\n' > "$CLAUDE_REPOS_JSON"
 echo "$H" > "$AH"; out=$(WR aurora); check "$?:$out" "0:" "run: exit 0, nothing said"
 echo host-a > "$AH"; out=$(WR sextant); check "$?:$out" "3:skipped: sextant does not run on $H (aurora/host names host-a; $SHINT)" "skip: exit 3, its line"
 : > "$AH"; out=$(WR aurora); check "$?:$out" "4:refused: aurora/host is empty: it names no host to run on" "refuse: exit 4 (never 1, a crash's code)"
-out=$(WR aurora --scope yd); check "$?" 5 "closed: exit 5"
+out=$(CLAUDE_REPOS_JSON="$T/wh-torn.json" WR aurora --scope yd); check "$?" 5 "closed: exit 5"
 rm "$AH"; rm "$WH/regatta/overlay"; echo host-a > "$SKH"
 out=$(WR aurora); check "$?:$out" "0:$NOTE" "a note is said before the verdict"
 WR >/dev/null 2>&1; check "$?" 2 "no job: a usage error, exit 2"
 WR aurora --scope >/dev/null 2>&1; check "$?" 2 "  --scope without a name: exit 2"
 unset CLAUDE_REPOS_JSON
+echo "the roles: the registry's line, home first (common.role_host)"
+RR="$T/roles.json"; export CLAUDE_REPOS_JSON="$RR"; rm -f "$SKH"; echo host-a > "$AH"
+roles() { printf '{"repos": {}, "roles": %s}\n' "$1" > "$RR"; }
+rh() { REGATTA_CONFIG="$WH" py "print('|'.join(str(x) for x in common.role_host('$1')))"; }
+roles '{}'; check "$(rh night)" "None|None|" "no line for the role: no verdict, the job's key decides"
+check "$(wh '"aurora"' | cut -d'|' -f1)" "skip" "  so aurora/host still does"
+printf '{"repos": {}}\n' > "$RR"; check "$(rh night)" "None|None|" "no roles at all: the same"
+roles "{\"night\": [\"$HU\", \"host-b\"], \"desk\": [\"host-b\", \"$H\"], \"rc\": [\"host-b\"]}"
+check "$(rh night)" "run|$H|" "the first of the list (in capitals): the home, run"
+check "$(wh '"aurora"')" "run||" "  the line beats aurora/host, which names another host"
+check "$(rh desk)" "standby|host-b|skipped: role desk runs on host-b, not on $H (a standby: its jobs stay loaded)" "a later one: standby, naming the home"
+check "$(rh rc)" "skip|host-b|skipped: role rc runs on host-b, not on $H" "on no list: skip"
+echo "$H" > "$AH"
+check "$(wh '"backlog"')" "skip|skipped: backlog does not run on $H (the registry's role desk names host-b; this one a standby: its job stays loaded)|" "the backlog follows the desk's line, though aurora/host names this host; a standby is a skip to a job"
+check "$(WR backlog >/dev/null; echo $?) $(WR sextant >/dev/null; echo $?)" "6 0" "  and exit 6 to an installer, which loads it"
+roles '{"night": ["host-b"]}'; check "$(wh '"sextant"')" "skip|skipped: sextant does not run on $H (the registry's role night names host-b; $SHINT)|" "a host on no list: skip, with the unschedule hint, though aurora/host names it"
+for bad in '[]' '"host-a"' '["host-a", 5]' '["a b"]' 'null'; do
+  roles "{\"night\": $bad}"; check "$(rh night | cut -d'|' -f1,2)" "closed|None" "a line that is no list of host names ($bad): closed, never the key"
+done
+roles '["night"]'; check "$(rh desk | cut -d'|' -f1)" "closed" "roles that are no table: every role closed"
+printf '{"repos": {},\n<<<<<<< ours\n' > "$RR"; check "$(rh intake)" "closed|None|refused: role intake is closed on $H: the registry $RR cannot be read" "a torn registry: closed"
+echo "the roles after a boot: closed until the registry's checkout has heard from origin"
+RO="$T/role-origin.git"; RC="$T/role-clone"; RS="$T/role-seed"
+rg() { git -c user.name=t -c user.email=t -c init.defaultBranch=main "$@"; }
+rg init -q --bare "$RO"; rg clone -q "$RO" "$RS" 2>/dev/null
+seed() { printf '{"repos": {}, "roles": {"night": ["%s"]}}\n' "$1" > "$RS/repos.json"; rg -C "$RS" add repos.json; rg -C "$RS" commit -q -m "$1"; rg -C "$RS" push -q origin HEAD:main; }
+seed "$H"; rg clone -q "$RO" "$RC"; ln -sf "$RC/repos.json" "$T/roles-link.json"; export CLAUDE_REPOS_JSON="$T/roles-link.json"
+stale() { REGATTA_BOOTED_AT="$1" rh night | sed 's/.*closed on [^:]*: //'; }
+NOW=$(date +%s); LATER=$((NOW + 1000))
+rg -C "$RC" fetch -q origin; check "$(stale $((NOW - 1000)))" "run|$H|" "fetched since the boot, through the config's link: run"
+check "$(stale "$LATER")" "this host has not fetched it since it booted" "no fetch since the boot: closed"
+check "$(REGATTA_BOOTED_AT="$LATER" wh '"aurora"' | cut -d'|' -f1)" "closed" "  and so is the night"
+touch -t 209901010000 "$RC/.git/FETCH_HEAD"; check "$(stale "$LATER")" "this host has not fetched it since it booted" "a FETCH_HEAD dated ahead vouches for no boot to come: closed"
+HEARD="$(REGATTA_CONFIG="$WH" py "print(common.LOG_DIR / 'registry-heard.json')")"; cp "$HEARD" "$T/heard.kept"
+printf '{"%s": 4070908800}\n' "$(git -C "$RC" rev-parse --show-toplevel)" > "$HEARD"
+check "$(stale "$LATER")" "this host has not fetched it since it booted" "  nor does a kept time dated ahead"
+printf '{"%s": 1%0400d}\n' "$(git -C "$RC" rev-parse --show-toplevel)" 0 > "$HEARD"
+check "$(stale "$LATER")" "this host has not fetched it since it booted" "  nor one too large for a float"; cp "$T/heard.kept" "$HEARD"
+REFLOG="$RC/.git/logs/refs/remotes/origin/main"; mkdir -p "${REFLOG%/*}"; [ ! -f "$REFLOG" ] || cp "$REFLOG" "$T/reflog.kept"
+printf '%040d %s t <t> 4070908800 +0000\tfetch\n' 0 "$(git -C "$RC" rev-parse origin/main)" > "$REFLOG"
+check "$(stale "$LATER")" "this host has not fetched it since it booted" "  nor a reflog entry dated ahead"
+rm "$REFLOG"; [ ! -f "$T/reflog.kept" ] || cp "$T/reflog.kept" "$REFLOG"; cp "$T/heard.kept" "$HEARD"
+sleep 1; BOOT=$(date +%s); rm -f "$RC/.git/FETCH_HEAD"; check "$(stale "$BOOT")" "this host has not fetched it since it booted" "a boot after main's last move, no fetch yet: closed"
+sleep 1; rg -C "$RC" fetch -q origin; check "$(stale "$BOOT")" "run|$H|" "  a fetch that moves nothing opens it"
+: > "$RC/.git/FETCH_HEAD"; check "$(stale "$BOOT")" "run|$H|" "  and it stays open for that boot once a later fetch fails or takes another branch"
+check "$(stale "$LATER")" "this host has not fetched it since it booted" "  the next boot closes it again"
+rg -C "$RC" remote set-url origin "$T/role-gone.git"; rg -C "$RC" fetch -q origin 2>/dev/null; sleep 1; BOOT=$(date +%s); : > "$RC/.git/FETCH_HEAD"
+check "$(stale "$BOOT")" "this host has not fetched it since it booted" "a failed fetch, its FETCH_HEAD emptied: closed"
+printf '%s\t\tbranch '"'claude/x'"' of %s\n' "$(git -C "$RC" rev-parse HEAD)" "$RO" > "$RC/.git/FETCH_HEAD"
+check "$(stale "$BOOT")" "this host has not fetched it since it booted" "a fetch of another branch alone: closed"
+rg -C "$RC" remote set-url origin "$RO"; seed host-b; rg -C "$RC" fetch -q origin
+check "$(stale $((NOW - 1000)))" "origin's main has another list for it, and this checkout is still to fast-forward" "fetched, the fast-forward still to come: the old list closed"
+rg -C "$RC" merge -q --ff-only origin/main; check "$(stale $((NOW - 1000)) | cut -d'|' -f1,2)" "skip|host-b" "  and fast-forwarded: the new home"
+printf '{"repos": {}}\n' > "$RS/repos.json"; rg -C "$RS" commit -qam none; rg -C "$RS" push -q origin HEAD:main; rg -C "$RC" pull -q --ff-only origin main
+check "$(stale "$LATER")" "None|None|" "no line here nor at origin's main: the key decides, whatever the boot"
+seed host-b; rg -C "$RC" fetch -q origin; echo "$H" > "$AH"
+check "$(stale "$LATER")" "origin's main has another list for it, and this checkout is still to fast-forward" "a role's first line, fetched and still to be fast-forwarded: closed"
+check "$(wh '"aurora"' | cut -d'|' -f1)" "closed" "  so the old key does not run the night beside the new home"
+out=$(REGATTA_CONFIG="$WH" "$RG" role --check); check "$?:$(echo "$out" | grep -c -- '--  refused: role night is closed')" "1:1" "  and role --check, unasked, names it: exit 1"
+check "$("$RG" check | grep -c -- '--  registry: role night is closed here')" 1 "  as does regatta check"
+rg -C "$RC" merge -q --ff-only origin/main; check "$(stale $((NOW - 1000)) | cut -d'|' -f1,2)" "skip|host-b" "  and fast-forwarded: the line decides"
+check "$(stale x)" "this host's boot time does not read" "a boot time that does not read: closed"
+# a daily job started at the boot (common.role_host_heard): the checkout fetched, the role asked again, for a bounded time
+heard() { REGATTA_BOOTED_AT="$1" REGATTA_CONFIG="$WH" py "
+import time; t = time.monotonic(); v = common.role_host_heard('night', $2, 0.2); print('|'.join(str(x) for x in v[:2]), 'slow' if time.monotonic() - t > 30 else 'soon')"; }
+sleep 1; BOOT=$(date +%s); rm -f "$RC/.git/FETCH_HEAD"; sleep 1
+check "$(stale "$BOOT" | cut -c1-13) $(heard "$BOOT" 60)" "this host has skip|host-b soon" "role_host_heard, closed since the boot: it fetches the checkout and the line decides"
+seed "$H"; rg -C "$RC" fetch -q origin; (sleep 1; rg -C "$RC" merge -q --ff-only origin/main) &
+check "$(heard "$BOOT" 60)" "run|$H soon" "  the fast-forward still to come: waited for"; wait
+rg -C "$RC" remote set-url origin "$T/role-gone.git"; sleep 1; BOOT=$(date +%s); : > "$RC/.git/FETCH_HEAD"
+check "$(heard "$BOOT" 1)" "closed|None soon" "  origin not answering: closed once the wait is out"
+rg -C "$RC" remote set-url origin "$RO"; seed host-b; rg -C "$RC" fetch -q origin; rg -C "$RC" merge -q --ff-only origin/main
+printf '{"repos": {}, "roles": {"night": []}}\n' > "$T/role-bad.json"
+check "$(CLAUDE_REPOS_JSON="$T/role-bad.json" heard "$BOOT" 60)" "closed|None soon" "  a line that does not read: closed at once, no wait mends it"
+rg -C "$RC" remote remove origin; check "$(stale "$LATER" | cut -d'|' -f1)" "skip" "a checkout with no origin: nothing to fetch, its own list stands"
+check "$(REGATTA_CONFIG="$WH" py 'import time; b = common.booted_at(); print(b is not None and 0 < b <= time.time())')" "True" "this host's boot time reads"
+export CLAUDE_REPOS_JSON="$RR"
+echo "regatta role: the roles' face, and each role's jobs as this host holds them"
+RL() { REGATTA_CONFIG="$WH" HOME="$T/role-user" DISPATCH_LAUNCHCTL="$T/role-lc" "$RG" role "$@"; }
+mkdir -p "$T/role-user/Library/LaunchAgents"; printf '#!/bin/sh\ncase "$2" in */held.*) exit 0 ;; esac\nexit 113\n' > "$T/role-lc"; chmod +x "$T/role-lc"
+job() { python3 -c 'import plistlib, sys; plistlib.dump({"Label": sys.argv[2], "ProgramArguments": sys.argv[3:]}, open(sys.argv[1], "wb"))' "$T/role-user/Library/LaunchAgents/$1.plist" "$@"; }
+printf '{"repos": {}}\n' > "$RR"; out=$(RL --check); check "$?:$(echo "$out" | grep -c 'no roles')" "0:1" "no roles in the registry: said, exit 0"
+roles "{\"publish\": [\"$H\", \"host-b\"], \"desk\": [\"host-b\", \"$H\"], \"rc\": [\"host-b\"], \"intake\": []}"
+check "$(for r in publish desk rc intake night; do RL $r > /dev/null; printf '%s ' $?; done)" "0 6 3 5 7 " "exit 0 home, 6 standby, 3 elsewhere, 5 closed, 7 no line"
+RL nope > /dev/null 2>&1; check "$?" 2 "a role no job asks for: a usage error"
+out=$(RL publish --check); check "$?:$(echo "$out" | grep -c -- '--    helloworld nightly: not loaded here')" "1:1" "--check on the home with no job loaded: exit 1"
+job idle.pub /opt/x/helloworld nightly; RL publish --check > /dev/null; check "$?" 1 "  a plist launchd does not hold is no job"
+job held.pub /opt/x/launcher /opt/x/helloworld nightly; out=$(RL publish --check); check "$?:$(echo "$out" | grep -c 'ok    helloworld nightly: held.pub')" "0:1" "  loaded, behind a launcher, under any label: exit 0"
+out=$(RL desk --check); check "$?:$(echo "$out" | grep -c '^  ..    ops sample: not loaded here')" "0:1" "  a standby with none: a note, exit 0"
+check "$(echo "$out" | grep -c '^  ..    ops judge: not loaded here')" 1 "  the weekly judge's job among the desk's (issue-loop S28)"
+RL intake --check > /dev/null; check "$?" 1 "  a line that does not read: exit 1"
+roles "{\"night\": [\"$H\"]}"; mkdir -p "$WH/wharf-runs"; printf '%s:aurora\n%s:sextant\n' "$H" "$H" > "$WH/wharf-runs/clock-jobs"
+RL night --check > /dev/null; check "$?" 1 "  the night's sessions declared to the clock on this host, tidy's own job missing: exit 1"
+job held.tidy /usr/bin/python3 /opt/x/tidy --scheduled; RL night --check > /dev/null; check "$?" 0 "  with it loaded: held"
+printf '%s:sextant\n' "$H" > "$WH/wharf-runs/clock-jobs"; job held.scope /opt/x/weekly-run aurora --scope pub
+out=$(RL night --check); check "$?:$(echo "$out" | grep -c -- '--    aurora: not loaded here')" "1:1" "  a scope's pass is not the night's aurora"
+rm -r "$WH/wharf-runs"
+echo "regatta check: the roles' rows"
+mkdir -p "$T/config/lighthouse" "$T/config/aurora"; printf 'laptop\nstudio\n' > "$T/config/lighthouse/hosts"; echo nowhere > "$T/config/aurora/host"
+roles '{"night": ["studio", "laptop"]}'; out=$("$RG" check); check "$(echo "$out" | grep -c -- '-- .*\(aurora/host\|registry: role\)')" 0 "a night's line naming the fleet: the key that disagrees is no finding"
+roles '{"night": ["nowhere"], "nigth": ["studio"], "rc": []}'; out=$("$RG" check); check "$?" 1 "a line's host, name or shape wrong: exit 1"
+check "$(echo "$out" | grep -c -- '--  registry: role night names nowhere\|--  registry: roles names nigth\|--  registry: role rc is closed here')" 3 "  each named"
+rm -r "$T/config/lighthouse" "$T/config/aurora"; unset CLAUDE_REPOS_JSON
 
 echo "the gate's table"
 G="$M/bin/gate"
@@ -986,12 +2108,54 @@ check "$out" "['codex']" "  --json carries the others beside Anthropic's entry"
 printf '%s\n' '{"providers": {"anthropic": {"ratio": 0.02, "week_ending": "2026-10-25", "plan": "Max 20x", "plan_usd_week": 46, "list_usd_week": 2300}}}' > "$T/ratio1.json"
 out=$(COST_RATIO="$T/ratio1.json" "$M/bin/cost" ratio)
 check "$out" 'Anthropic list × 0.0200, week ending 2026-10-25 (Max 20x $46.00 a week over $2,300 of list spend); other providers: pay-per-use, × 1' "  Anthropic alone: the one line as before (the overlay's cost test reads it)"
+printf '%s\n' '{"providers": {"anthropic": {"ratio": 0.0388, "week_ending": "2026-11-08", "plan": "Ultra", "plan_usd_week": 46, "list_usd_week": 1186.66,' \
+  '"weeks": [{"monday": "2026-11-02", "list_usd": 1186.66}]}}}' > "$T/ratio3.json"
+out=$(COST_RATIO="$T/ratio3.json" "$M/bin/cost" ratio)
+check "$out" 'Anthropic list × 0.0388, week ending 2026-11-08 (Ultra $46.00 a week over $1,187 of list spend, 1 week from 2026-11-02); other providers: pay-per-use, × 1' "  an entry listing its weeks: the plan and how many weeks the ratio rests on (Ultra from 2026-11-02)"
+printf '%s\n' '{"providers": {"anthropic": {"ratio": 0.0388, "week_ending": "2026-11-08", "plan": "Ultra", "plan_usd_week": 46, "list_usd_week": 1186.66, "weeks": 4}}}' > "$T/ratio4.json"
+out=$(COST_RATIO="$T/ratio4.json" "$M/bin/cost" ratio 2>&1; echo "rc=$?")
+check "$out" 'Anthropic list × 0.0388, week ending 2026-11-08 (Ultra $46.00 a week over $1,187 of list spend); other providers: pay-per-use, × 1
+rc=0' "  a hand-written weeks that is no list reads as none, never a traceback"
 printf '%s\n' '{"providers": {"anthropic": {"ratio": 0.02, "week_ending": "2026-10-25", "plan": "Max 20x", "plan_usd_week": 46, "list_usd_week": 2300},' \
   '"codex": {"ratio": 0.084, "plan_usd_week": "23x", "list_usd_week": null}, "Gemini": {"ratio": 0.05}}}' > "$T/ratio2.json"
 out=$(COST_RATIO="$T/ratio2.json" "$M/bin/cost" ratio 2>&1; echo "rc=$?")
 check "$(printf '%s\n' "$out" | grep -c '^codex: list × 0.084, measured ? (? \$? a week over a \$? bag at list)$')" "1" "  a hand-written field that is no number reads \$?, never a traceback"
 check "$(printf '%s\n' "$out" | grep -c '^Gemini: no usable ratio')" "1" "  a key --provider would not apply is listed as unusable, not with its ratio"
 check "$(printf '%s\n' "$out" | tail -1)" "rc=0" "  …and exits 0"
+
+echo "cost tokens prices Google models separately (no family's key stands in for another) and by the day spent"
+mkdir -p "$T/gprice/wharf-runs"
+printf 'in=5 out=10\n' > "$T/gprice/wharf-runs/argon-price"
+printf '{"providers": {}}\n' > "$T/gprice/ratio.json"
+gcost() { REGATTA_CONFIG="$T/gprice" COST_RATIO="$T/gprice/ratio.json" "$M/bin/cost" tokens "$@" 2>&1; }
+out=$(gcost --input 1000000 --output 0 --at 2026-12-01)
+check "$out" '$3.00 ($3.00 effective)' "  with argon-price alone, default Neon (Antigravity's own) reads its own row, never Argon's key"
+out=$(gcost --model gemini-4-argon-high --input 1000000 --output 0)
+check "$out" '$5.00 ($5.00 effective)' "  --model gemini-4-argon-high reads wharf-runs/argon-price"
+out=$(gcost --model gemini-4-argon-high --input 1000000 --output 0 --at 2026-12-01)
+check "$out" '$5.00 ($5.00 effective)' "  …a host key has no date: it wins whole after the step too"
+out=$(gcost --model gemini-3.8-flash --input 1000000 --output 0)
+check "$out" "tokens only" "  a Google model no Gemini 4 family names (3.8 Flash: no live site) has no price"
+out=$(gcost --model gemini-4-carbon-high --input 1000000 --output 1000000 --cache 1000000 --at 2026-11-30)
+check "$out" '$12 ($12 effective)' "  Carbon on 2026-11-30, the last day before the step: \$2 in, \$10 out, \$0.10 cache"
+out=$(gcost --model gemini-4-carbon-high --input 1000000 --output 1000000 --cache 1000000 --at 2026-12-01)
+check "$out" '$24 ($24 effective)' "  Carbon from 2026-12-01: \$4 in, \$20 out, \$0.20 cache (Google's step)"
+out=$(gcost --model gemini-4-carbon-high --input 1000000 --output 0 --at 2026-11-01)
+check "$out" "tokens only" "  a day before a family's first row (Carbon's 2026-11-10) prices nothing, never a guess"
+out=$(gcost --model gemini-4-neon-xhigh --input 1000000 --output 1000000 --cache 1000000 --at 2026-12-01)
+check "$out" '$18 ($18 effective)' "  Neon, any level: \$3 in, \$15 out, \$0.15 cache, no step"
+out=$(gcost --model gemini-4-hydrogen-high --input 1000000 --output 1000000 --cache 2000000 --at 2026-12-01)
+check "$out" '$9.15 ($9.15 effective)' "  Hydrogen: \$1.50 in, \$7.50 out, \$0.075 cache, no step"
+out=$(gcost --model gemini-4-hydrogen-high --input 1 --output 0 --at 2026-13-01; echo "rc=$?")
+check "$(printf '%s\n' "$out" | tail -1)" "rc=2" "  an --at that is no day is refused, never priced at today's row"
+printf 'in=3 out=15\n' > "$T/gprice/wharf-runs/carbon-price"
+out=$(gcost --model gemini-4-carbon-high --input 1000000 --output 0)
+check "$out" '$3.00 ($3.00 effective)' "  with wharf-runs/carbon-price set, Carbon reads its own rate over the row"
+printf 'in=7 out=15\n' > "$T/gprice/wharf-runs/neon-price"
+out=$(gcost --input 1000000 --output 0)
+check "$out" '$7.00 ($7.00 effective)' "  with wharf-runs/neon-price set, Neon reads its own rate; Hydrogen still its row"
+out=$(gcost --model gemini-4-hydrogen-high --input 1000000 --output 0)
+check "$out" '$1.50 ($1.50 effective)' "  …and Hydrogen, with no key of its own, reads its row"
 
 echo "cost lint (effective applies to Claude prices, not real money)"
 lintcase() {  # $1 line, $2 expected exit, $3 label
@@ -1025,6 +2189,29 @@ SECRETS_DIR="$T/nofolder" SECRETS_PROJECTS="$T/sp" SECRETS_REPOS=/dev/null SECRE
 cmp -s "$T/vault/q.env" "$T/q.before"; check $? 0 "  and nothing written until the link is back"
 SECRETS_DIR="$T/vlink" SECRETS_PROJECTS="$T/sp" SECRETS_REPOS=/dev/null SECRETS_HOST=h "$SC" check q --fix >/dev/null 2>&1
 grep -qx 'C=' "$T/vault/q.env"; check $? 0 "  with it back, --fix appends"
+# check names no line of a vault file but a key of the example's (secrets-paste-split S5): a value over several lines
+# reads as names, and each is part of a secret.
+mkdir -p "$T/sp/w"; printf 'A=\n# per-host\nB=\nD=\n' > "$T/sp/w/.env.example"; ln -s "$T/vault/w.env" "$T/sp/w/.env"
+wcheck() { SECRETS_DIR="$T/vlink" SECRETS_PROJECTS="$T/sp" SECRETS_REPOS=/dev/null SECRETS_HOST=h "$SC" check w 2>&1; }
+printf 'A=1\nW="QUJDREVG\nqz7Qo="\nJ=\047{\n  "qz7a": "b=c",\n  "qz7d": "e=f"\n}\047\n' > "$T/vault/w.env"; out=$(wcheck)
+check "$?" 0 "a vault file with a wrapped value and a JSON one: exit 0"
+echo "$out" | grep -qx -- "-- w: 5 names not in .env.example"; check $? 0 "  the names the example lacks are a count"
+echo "$out" | grep -E 'qz7|QUJD|b=c' >/dev/null; check $? 1 "  and none of their text is printed"
+echo "$out" | grep -qx -- "-- w.h.env: not on this host — B, D"; check $? 0 "  the per-host keys with no line: not on this host"
+printf 'A=1\n' > "$T/vault/w.env"; printf 'B=\nX=1\n' > "$T/vault/w.h.env"; out=$(wcheck)
+echo "$out" | grep -qx -- "-- w.h.env: empty on this host — B"; check $? 0 "  one there and empty: empty on this host"
+echo "$out" | grep -qx -- "-- w.h.env: not on this host — D"; check $? 0 "  beside one with no line"
+echo "$out" | grep -qx -- "-- w: 1 name not in .env.example"; check $? 0 "  one name of the host file's: counted"
+printf 'A=1\nqz7=\377\n' > "$T/vault/w.env"; out=$(wcheck)
+check "$? $out" "1 !! w.env: not UTF-8 text, so not read — look at it by hand" "a vault file that is not UTF-8: its fixed words, exit 1"
+printf '# caf\351\nA=\n' > "$T/sp/w/.env.example"; out=$(wcheck)
+check "$? $out" "1 !! w/.env.example: not UTF-8 text, so not read" "  an example that is not: the same, no traceback"
+printf '# caf\303\251\nA=\n' > "$T/sp/w/.env.example"
+out=$(LC_ALL=C PYTHONCOERCECLOCALE=0 python3 -X utf8=0 -c 'import importlib.machinery, importlib.util, pathlib, sys
+load = importlib.machinery.SourceFileLoader("sc", sys.argv[1])
+sc = importlib.util.module_from_spec(importlib.util.spec_from_loader("sc", load)); load.exec_module(sc)
+print(ascii(sc.parse_example(pathlib.Path(sys.argv[2]))[0][1]))' "$SC" "$T/sp/w/.env.example")
+check "$out" "['# caf\\xe9']" "  its comments are read as UTF-8 whatever the locale, as they are written to the vault file"
 
 echo "the plugin"
 if command -v claude >/dev/null; then
@@ -1082,41 +2269,51 @@ check "${PIPESTATUS[0]}" 0 "tests/classes.sh: the list covers every live path, c
 # suite clears its own environment and reads the tree, and is on autofinish_exclude beside classes.sh.
 bash "$M/tests/gate_sites.sh" | sed 's/^/  /'
 check "${PIPESTATUS[0]}" 0 "tests/gate_sites.sh: every call site a module names resolves under an empty config"
+# A token login's children get its token: the core's token_login_env, the gate, the fence's Claude arm and every
+# claude -p a module builds on a gate row (token-children); fake tokens and a stub Messages API in its own temp root
+python3 -I "$M/tests/token_children.py" "$M" "$ROOT" | sed 's/^/  /'
+check "${PIPESTATUS[0]}" 0 "tests/token_children.py: a run's child claude on a token login carries its token, a stray file never"
 bash "$M/tests/flare.sh" | sed 's/^/  /'
 check "${PIPESTATUS[0]}" 0 "tests/flare.sh: regatta flare files, retries and refuses as it says"
 bash "$M/tests/attribution.sh" | sed 's/^/  /'
 check "${PIPESTATUS[0]}" 0 "tests/attribution.sh: common.attribution resolves and regatta attribution appends as it says"
+bash "$M/tests/agy-kit.sh" | sed 's/^/  /'
+check "${PIPESTATUS[0]}" 0 "tests/agy-kit.sh: a signed release installs, checks, rolls back and leaves as it says, a bad one writes nothing, and a rehearsal catches what must not go out"
 bash "$M/tests/limit.sh" | sed 's/^/  /'
 check "${PIPESTATUS[0]}" 0 "tests/limit.sh: regatta limit sets, reads and refuses live limits, and every reader reads the live layer first"
+# The suites of bin/jev, gate, cost and secrets, the overlay's until coding-scope S5: each on a config dir and a HOME of
+# its own, no two writing one file, so they run side by side and are read in order.
+pids=
+for s in jev gate cost secrets; do
+  ( bash "$M/tests/$s.sh" > "$T/$s.log" 2>&1; echo $? > "$T/$s.rc" ) & pids="$pids $!"
+done
+wait $pids   # these four alone: a bare wait would wait on every job this suite still holds
+for s in jev gate cost secrets; do
+  sed 's/^/  /' "$T/$s.log"; check "$(cat "$T/$s.rc")" 0 "tests/$s.sh: bin/$s, on fixture config"
+done
 
 
 # Every module targets going public, and nothing forces it (the owner, 2026-10-23: "target every
 # module to go opensource. But not enforce it … swap a failure to a regular message, so that we
 # don't forget"). A tracked file under modules/ off `.helloworld/allowlist.txt` stays out of the twin
-# unseen otherwise (atlaslib.py was, B10), so this note names each; it never fails the check.
-# No `.helloworld/` (the public twin) or no git: skipped.
+# unseen otherwise (atlaslib.py was, B10), so this note names each; unrelated held files never fail the check.
+# Required references from listed code do fail: the public file set must stand on its own (twin-green).
+# No `.helloworld/` (the public twin): skipped. An unread inventory is a failure.
 notpublic() {
-  python3 -I - "$1" <<'PY'
-import os, subprocess, sys
-root = sys.argv[1]
-conf = os.path.join(root, ".helloworld", "allowlist.txt")
-if not os.path.isfile(conf):
-    print("SKIP no .helloworld/allowlist.txt in this tree (the public twin has none)")
-    sys.exit(0)
-try:
-    tracked = subprocess.run(["git", "-C", root, "ls-files", "-z", "--", "modules"], capture_output=True,
-                             check=True).stdout.decode("utf-8").split("\0")
-except (OSError, subprocess.CalledProcessError):
-    print("SKIP not a git checkout")
-    sys.exit(0)
-with open(conf, encoding="utf-8") as fh:
-    allow = {l.strip() for l in fh if l.strip() and not l.lstrip().startswith("#")}
-off = sorted({p for p in tracked if p} - allow)
-print("COUNT %d of %d module files not yet public" % (len(off), len({p for p in tracked if p})))
-for p in off:
-    print("OFF " + p)
-PY
+  python3 "$M/tests/public_files.py" "$1"
 }
+echo "a model asked by alias against the id that served (model-aliases)"
+FAM() { python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import common as c; print(eval(sys.argv[2]))' "$HOOKS_DIR_FAM" "$1" 2>&1; }
+HOOKS_DIR_FAM="$(cd "$(dirname "$0")/../hooks" && pwd)"
+check "$(FAM '[c.model_family(m) for m in ("opus", "claude-opus-5-6", "claude-opus-5-6[1m]", "claude-opus-5", "Sonnet")]')" \
+  "['opus', 'opus', 'opus', 'opus', 'sonnet']" "model_family(): an alias, a full id, a context suffix, an old id"
+check "$(FAM '[c.model_family(m) for m in ("opusx", "gpt-6.1-sol", "<synthetic>", "", None, 5)]')" "[None, None, None, None, None, None]" \
+  "  None for another vendor's model, a synthetic entry and no text"
+check "$(FAM '[c.same_family("opus", "claude-opus-9-9"), c.same_family("opus", "claude-sonnet-5-6"), c.same_family("gpt-6.1-sol", "gpt-6.1-sol"), c.same_family(None, None)]')" \
+  "[True, False, True, False]" "same_family(): by family for Claude, by text for the rest, never on nothing"
+check "$(FAM '[c.served_models({"modelUsage": {"claude-haiku-5-5": {}, "claude-opus-5-6[1m]": {}}}, "opus"), c.served_models({"modelUsage": {"claude-haiku-5-5": {}}}, "opus"), c.served_models({}, "opus"), c.served_models(None)]')" \
+  "[['claude-opus-5-6[1m]'], ['claude-haiku-5-5'], [], []]" "served_models(): the asked family's ids as written, every id where none is of it, [] where none is named"
+
 echo "transcript: the last main-chain call (one reader for cold_prompt, pickup, the harness adapter)"
 cat > "$T/tx.py" <<'PY'
 import json, os, sys
@@ -1200,6 +2397,11 @@ check "$(printf '%s' "/pickup 'claude/h/2026-11-01-seed' --fresh
 Picked up with /pickup (2026-11-01 10:00): claude/h/2026-11-01-seed.
 =====
 Moved from host-b with /move (2026-11-01 10:00): claude/h/x." | MS)" "pickup pickup pickup pickup " "a seed's pickup tab (its quoted prefill, raw and flat) and the orientation it sends"
+check "$(printf '%s' "reply with the single word ok
+=====
+Reply with the single word ready.
+=====
+Reply with the single word that fits best here" | MS)" "probe probe None " "a start's one-word probe, however it is spelled; a longer sentence stays the owner's"
 check "$(printf '%s' "Picked up with /pickup (2026-11-01 10:00): claude/h/2026-11-01-seed. Read its last commits, then say what is next. Then: let's add a rule that the digest never counts seeds" | MS)" "None " "  an orientation that carries the owner's --note (\`. Then: <note>\`) stays the owner's"
 check "$(printf '%s' "You are skipper · regatta, the skipper of scope regatta on host-a: you hold the leases
 =====
@@ -1228,7 +2430,11 @@ read first: docs/x.md, then fix the digest
 =====
 task: rename the file
 =====
-" | MS)" "None None None None None None None None None None None None None " "  an owner's prompt that only looks like one is the owner's (a typed /finish, a flag where the branch goes, a sentence naming the skipper, a typed /pickup, a quote mid-prompt, a sentence opening like an old brief frame, empty)"
+Why did this build stop? Fix the cause.
+
+A vendor build's builder (codex) could not commit or check its work on claude/h/x, so
+=====
+" | MS)" "None None None None None None None None None None None None None None " "  an owner's prompt that only looks like one is the owner's (a typed /finish, a flag where the branch goes, a sentence naming the skipper, a typed /pickup, a quote mid-prompt, a sentence opening like an old brief frame, a question above a pasted remedy prompt, empty)"
 
 echo "  each launcher's real prompt, rendered from its own template, reads as that launcher's"
 # a launcher that rewords its prompt breaks this, never the readers quietly (the landing review's ask, 2026-11-05)
@@ -1265,6 +2471,12 @@ def src(rel, pattern):
 
 def rendered():
     """(launcher, its real prompt, or None when its module is not in this tree)"""
+    mp = load("modules/wharf-runs/lib/mergeprompt.py", "tpl_merge_prompt")
+    for cli in ("claude", "codex", "antigravity"):
+        yield "dispatch merge " + cli, mp and mp.merge_prompt(
+            "merge-topic", cli, "main", "0123456789abcdef", b["name"], Path("/w/x"),
+            ["code.py"], ["bash tests/check.sh"], Path("/w/verdict"),
+            check=str(root / "modules/wharf-runs/bin/check"), idle_prefix="")
     af = load("modules/wharf-runs/bin/autofinish-run", "tpl_autofinish_run")
     yield "autofinish-run", af and af.finish_prompt(b["name"], by="handed", merge=True, sent_from="host-b")
     pk = load("modules/wharf-runs/bin/pickup", "tpl_pickup")
@@ -1273,14 +2485,21 @@ def rendered():
     yield "pickup cloud brief", pk and pk.cloud_brief(b, Path("/p/regatta"), "")
     hl = load("modules/wharf-runs/bin/hail", "tpl_hail")
     yield "hail", hl and hl.frame("report", "the check is green", None, "skipper · regatta")
+    yield "hail moved", hl and hl.frame("moved", "moved: peer took this doc's answer event for a fresh run", None, "the lookout on host-a")
     rc = load("modules/wharf-runs/bin/dispatch-rc", "tpl_dispatch_rc")
     yield "dispatch-rc nudge", rc and rc.NUDGE_FRAME % ("overloaded_error", "529")
+    # public-deps: optional — load answers None for a file that is not here, and no row is judged from it
     ck = load("modules/wharf-runs/bin/clock", "tpl_clock")
     yield "clock", ck and ck.PROMPT_HEAD + "\n\n    regatta check"
     sk = load("modules/helm/bin/skipperlib.py", "tpl_skipperlib")
     yield "skipper brief", sk and sk.BRIEF.format(holder=sk.holder("regatta"), scope="regatta", host="host-a",
-                                                  helm="helm", ask="ask", screen="skipper-regatta")
+                                                  helm="helm", ask="ask", screen="skipper-regatta", queue="dispatch-queue")
+    # read, not loaded: the head stands inside a function. The name's line is matched too, so a reworded head fails
+    sb = src("modules/wharf-runs/bin/run-vendor",
+             r'return \("%s\\n\\n"\s+"(A vendor build\'s builder \(%s\) could not commit or check its work on %s)')
+    yield "sandbox remedy run", sb and "merge-x\n\n" + sb
     yield "dispatch brief", src("modules/wharf-runs/bin/dispatch", r'prompt="(You are an unattended session [^$"]*)')
+    yield "evolve meta", src("modules/aurora/lib/evolve_meta.py", r'ASK = """([^\n]*)')
     yield "dispatch probe", src("modules/wharf-runs/bin/dispatch", r'probe_prompt="([^"]*)"')
 
 
@@ -1288,17 +2507,51 @@ got = [(name, text) for name, text in rendered() if text is not None]   # a modu
 print([name for name, text in got if not tx.machine_start(text)], len(got))
 PY
 n=0
-for f in wharf-runs/bin/autofinish-run:1 wharf-runs/bin/pickup:3 wharf-runs/bin/hail:1 wharf-runs/bin/dispatch-rc:1 \
-         wharf-runs/bin/clock:1 helm/bin/skipperlib.py:1 wharf-runs/bin/dispatch:2; do
+template_files=(wharf-runs/lib/mergeprompt.py:3 wharf-runs/bin/autofinish-run:1 wharf-runs/bin/pickup:3 wharf-runs/bin/hail:2 wharf-runs/bin/dispatch-rc:1
+                wharf-runs/bin/clock:1 helm/bin/skipperlib.py:1 wharf-runs/bin/dispatch:2 wharf-runs/bin/run-vendor:1
+                aurora/lib/evolve_meta.py:1)
+for f in "${template_files[@]}"; do
   [ -f "$ROOT/modules/${f%:*}" ] && n=$((n + ${f##*:}))
 done
 check "$(python3 "$T/tpl.py" "$M/hooks" "$ROOT" 2>&1 | tail -1)" "[] $n" \
-  "  autofinish-run's finish_prompt, pickup's orientation, move and cloud brief, hail's frame, dispatch-rc's nudge, clock's head, the skipper brief, dispatch's brief and probe"
+  "  merge prompts, autofinish-run's finish_prompt, pickup's orientation, move and cloud brief, hail's frames (a moved one too), dispatch-rc's nudge, clock's head, the skipper brief, dispatch's brief and probe, a sandbox remedy's, evolve meta's"
+if [ -f "$ROOT/.helloworld/allowlist.txt" ]; then
+  python3 - "$ROOT" "$T/template-twin" <<'PY'
+from pathlib import Path
+import shutil
+import sys
+
+root, twin = map(Path, sys.argv[1:])
+entries = [s.strip() for s in (root / ".helloworld/allowlist.txt").read_text().splitlines()
+           if s.strip() and not s.lstrip().startswith("#")]
+helper = "modules/wharf-runs/lib/mergeprompt.py"
+assert not (root / helper).is_file() or helper in entries, "the merge prompt helper must be public"
+for rel in entries:
+    src, dest = root / rel, twin / rel
+    if src.is_symlink():
+        raise ValueError("the public fixture never follows links: " + rel)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dest)
+PY
+  check "$?" 0 "  the template fixture contains exactly the allowlisted files"
+  public_n=0
+  for f in "${template_files[@]}"; do
+    [ -f "$T/template-twin/modules/${f%:*}" ] && public_n=$((public_n + ${f##*:}))
+  done
+  check "$(python3 -I "$T/tpl.py" "$T/template-twin/modules/regatta/hooks" "$T/template-twin" 2>&1 | tail -1)" "[] $public_n" \
+    "  the same real launcher templates render and classify in the public tree, without private imports"
+fi
 
 echo "module files not yet public (a note: every module targets the twin, none is forced)"
-out=$(notpublic "$ROOT")
+out=$(notpublic "$ROOT"); rc=$?
+case "$out" in
+  "SKIP "*) [ "$rc" = 0 ] && echo "  skip the public dependency audit: ${out#SKIP }" ;;
+  *) check "$rc" 0 "  every required public module dependency is listed" ;;
+esac
 printf '%s\n' "$out" | sed -n 's/^COUNT /  --   /p'
 printf '%s\n' "$out" | sed -n 's/^OFF /  --     /p'
+printf '%s\n' "$out" | sed -n -e 's/^BROKEN /  FAIL /p' -e 's/^OPTIONAL /  --   optional: /p'
+python3 "$M/tests/public_files_test.py"; check "$?" 0 "  public dependency audit regressions"
 L="$T/listed"; mkdir -p "$L/.helloworld" "$L/modules/m/bin"
 git init -q "$L"; for f in a b c; do : > "$L/modules/m/bin/$f"; done; : > "$L/top"
 git -C "$L" add -A
@@ -1319,6 +2572,14 @@ cat > "$SB/off" <<'EOF'
 #!/bin/sh
 echo '{"ok": true, "pro": true, "enabled": false}'
 EOF
+cat > "$SB/allowed" <<'EOF'
+#!/bin/sh
+echo '{"enabled": true, "allowed": true, "settings_url": "https://spacesheep.dev/settings/talk", "this_machine": false}'
+EOF
+cat > "$SB/notallowed" <<'EOF'
+#!/bin/sh
+echo '{"enabled": true, "allowed": false}'
+EOF
 cat > "$SB/broken" <<'EOF'
 #!/bin/sh
 echo "✗ not signed in" >&2; exit 3
@@ -1334,6 +2595,8 @@ check "$(shp "print(common.sheep_talk_refusal(common.sheep_plan('$SB/free')))")"
 check "$(wc -l < "$SB/calls" | tr -d ' ')" "1" "  the second read came from the cache, not the CLI"
 check "$(shp "print(common.sheep_plan(None, cached_only=True)['plan'])")" "free" "  a hook reads the cache only"
 check "$(shp "print(common.sheep_plan('$SB/off', refresh=True)['plan'], common.sheep_talk_refusal(common.sheep_plan('$SB/off'))[:20])")" "pro Talk is off for this" "Pro with Talk switched off: its own line, not the upgrade's"
+check "$(SHP_DIR="$T/sheep-al" shp "p = common.sheep_plan('$SB/allowed'); print(p['plan'], p['cap'], p['talk'])")" "pro 2000 True" "the CLI 1.38 answer (allowed, no pro): Talk on the plan reads as Pro, 2,000 a day"
+check "$(SHP_DIR="$T/sheep-na" shp "p = common.sheep_plan('$SB/notallowed'); print(p['plan'], p['cap'], p['talk'])")" "free 400 False" "  allowed false reads as Free"
 check "$(shp "p = common.sheep_plan('$SB/broken', refresh=True); print(p['plan'], p['cap'], p['error'])")" "pro 2000 ✗ not signed in" "a failed read after a good one: the plan stands (Pro keeps its cap), the CLI's words kept"
 check "$(SHP_DIR="$T/sheep-new" shp "p = common.sheep_plan('$SB/broken'); print(p['plan'], p['cap'], common.sheep_plan_words(p))")" "unknown 400 Free, as far as this Mac knows" "  a failed first read: unknown, budgeted as Free, and worded so"
 check "$(env -u REGATTA_SHEEP_DIR MEMO_SHEEP_BIN=/x python3 -I -c "import sys; sys.path.insert(0, '$M/hooks'); import common; print(common.sheep_dir())")" "None" "a stand-in CLI with no sheep dir of its own: nothing is read or written"
@@ -1349,11 +2612,11 @@ check "$before $(wc -l < "$SD/deploys.jsonl" | tr -d ' ') $(shp 'print(common.sh
 shp 'common.sheep_record("keel")'
 check "$(wc -l < "$SD/deploys.jsonl" | tr -d ' ') $(ls "$SD" | tr '\n' ' ')" "5 deploys.jsonl deploys.lock plan.json " "  the next append only appends; the prune left no temp file"
 check "$(shp "b = common.sheep_budget(common.sheep_plan('$SB/free', refresh=True)); print(b['cap'], b['machines'], b['helm_limit'], b['keel_warn'])")" "400 1 300 360" "Free on one machine (no sheep/machines, no lighthouse/hosts): helm stops at 300, keel warns at 360"
-mkdir -p "$REGATTA_CONFIG/lighthouse"; printf 'mac-a\nmac-b\n' > "$REGATTA_CONFIG/lighthouse/hosts"
+mkdir -p "$(cfg_own lighthouse)"; printf 'mac-a\nmac-b\n' > "$(cfg_own lighthouse/hosts)"
 check "$(shp "b = common.sheep_budget(common.sheep_plan('$SB/free')); print(b['machines'], b['helm_limit'], b['keel_warn'])")" "2 150 180" "  two hosts in lighthouse/hosts: two machines, 150 and 180 a Mac"
-mkdir -p "$REGATTA_CONFIG/sheep"; echo 1 > "$REGATTA_CONFIG/sheep/machines"
+mkdir -p "$(cfg_own sheep)"; echo 1 > "$(cfg_own sheep/machines)"
 check "$(SHP_PLAN=pro shp 'b = common.sheep_budget(common.sheep_plan(None)); print(b["cap"], b["helm_limit"], b["keel_warn"])')" "2000 1500 1800" "Pro with sheep/machines 1 (over the hosts list): 1,500 and 1,800"
-rm -rf "$REGATTA_CONFIG/sheep" "$REGATTA_CONFIG/lighthouse"
+rm -rf "$(cfg_own sheep)" "$(cfg_own lighthouse)"
 check "$(shp 'print(common.sheep_cap_refusal("deploy refused — rate_limited: 400 publishes per 24h (retry in 3600s)"), common.sheep_cap_refusal("space not found"))')" "True False" "a cap refusal is told from another failure"
 check "$(shp 'print([common.sheep_cap_refusal(t) for t in ("deploy refused — too many files (retry in 2400s)", "file size limit exceeded", "storage quota exceeded", "deploy refused — rate_limited: slow down (retry in 30s)", "daily limit of 24 hours reached", "too many publishes today")])')" \
   "[False, False, False, False, True, True]" "  a deploy's own limits and a bare rate limit are not the publish cap; publish or 24 h beside the word is"
@@ -1384,12 +2647,13 @@ check "$(REGATTA_DRIVE_ROOTS="$DB/drive" py "print(common.drive_backed('$DB/cfg/
 echo "G4: Drive-backed files a hook opens outside claude-host"
 G4="$T/g4"; GD="$G4/drive"; GHM="$G4/home"; GC="$G4/config"; GL="$G4/opens.log"
 mkdir -p "$GD/_secrets" "$GC/regatta" "$GC/lighthouse" "$GHM/.claude" "$GHM/.claude-work" "$GHM/.claude-lab" \
-  "$GHM/orca/pz"
+  "$GHM/.gemini" "$GHM/orca/pz"
 echo Owner > "$GC/regatta/owner"
 for r in acme-one app privy; do git init -q "$GHM/projects/$r"; done
-printf '{"accounts":[{"label":"work","home":"~/.claude-work"},{"label":"lab","home":"~/.claude-lab"},{"label":"main","home":"~/.claude","primary":true}]}\n' > "$GC/lighthouse/accounts.json"
+printf '{"accounts":[{"label":"work","home":"~/.claude-work"},{"label":"lab","home":"~/.claude-lab"},{"label":"main","home":"~/.claude","primary":true},{"label":"agy","provider":"antigravity","home":"%s/.gemini"}]}\n' "$GHM" > "$GC/lighthouse/accounts.json"
 printf '{"acme":{"repos":["acme-*"],"logins":["lab"]},"own":{"repos":["privy"],"logins":["main"]}}\n' > "$GD/tenants.json"
-printf '{"logins":{"work":{"email":"z@example.com"}},"share":{"design":[{"email":"pat@example.com"}]}}\n' > "$GD/logins.json"
+printf '{"logins":{"work":{"email":"z@example.com"},"agy":{"email":"pat@example.com"}},"share":{"design":[{"email":"pat@example.com"}]}}\n' > "$GD/logins.json"
+printf '{"at":1800000000,"limits":{"plan":"Google AI Pro","five_hour":10,"five_hour_resets":1800018000,"seven_day":20,"seven_day_resets":1800604800,"locked":[],"kinds":["five_hour","seven_day"],"email":"pat@example.com"}}\n' > "$GHM/.gemini/usage-probe.json"
 printf '{"lab":{"week_max":95},"acct-ghost":{"week_max":50}}\n' > "$GD/budgets.json"   # a label no row has: KnownLabels reads the logins key
 for f in tenants logins budgets; do ln -s "$GD/$f.json" "$GC/lighthouse/$f.json"; cp "$GD/$f.json" "$GC/lighthouse/.$f.json.last"; done
 printf '{"oauthAccount":{"accountUuid":"u-z","emailAddress":"z@example.com"}}\n' > "$GHM/orca/pz/.claude.json"
@@ -1417,9 +2681,24 @@ if [ -f "$LH/hooks/account_guard.py" ]; then
   g4n=$((g4n+1)); [ -s "$GL" ] && g4c=$((g4c+1))
   mv "$G4/budgets.held" "$GC/lighthouse/.budgets.json.last"
   out=$(echo "{\"cwd\":\"$GHM/projects/acme-one\"}" | g4 1 python3 "$LH/hooks/account_guard.py")
-  check "$(opened)" "budgets.json at modules/lighthouse/bin/account:$(grep -n 'got = json.loads(BUDGETS.read_text())' "$LH/bin/account" | head -1 | cut -d: -f1);tenants.json at modules/lighthouse/bin/account:$(grep -n 'got = json.loads(TENANTS.read_text())' "$LH/bin/account" | cut -d: -f1);" \
+  launch_line=$(grep -nF 'proc = subprocess.Popen([sys.executable, "-I", "-c", reader' "$LH/bin/account" | cut -d: -f1)
+  check "$(opened)" "budgets.json at modules/lighthouse/bin/account:$launch_line;tenants.json at modules/lighthouse/bin/account:$launch_line;" \
     "  control: under claude-host bin/account opens the link, and the audit names its line"
+  out=$(g4 0 python3 "$LH/bin/account" pick --provider antigravity --repo "$GHM/projects/app" --json --cached)
+  check "$(echo "$out" | grep -c '"email": "pat@example.com"') $(opened)" "1 " "  account pick --provider antigravity --cached (vendor_refusal): email from the logins copy, no open"
+  g4n=$((g4n+1)); [ -s "$GL" ] && g4c=$((g4c+1))
+  out=$(g4 1 python3 "$LH/bin/account" pick --provider antigravity --repo "$GHM/projects/app" --json --cached)
+  check "$(opened | grep -c 'logins.json at modules/lighthouse/bin/account:')" 1 "  control: under claude-host account pick opens logins.json and refreshes its copy"
 else echo "  --   lighthouse is not here: its readers skipped"; fi
+if [ -f "$LH/bin/account-tokens" ]; then
+  tokens_email() { g4 "$1" python3 -c 'import sys; sys.path.insert(0, sys.argv[2]); import common; print(bool(common.load_source("g4_tokens", sys.argv[1]).row_email({"label": "work"})))' "$LH/bin/account-tokens" "$M/hooks"; }
+  out=$(tokens_email 0)
+  check "$out $(opened)" "True " "  account-tokens expected email: from the logins copy outside claude-host, no open"
+  g4n=$((g4n+1)); [ -s "$GL" ] && g4c=$((g4c+1))
+  out=$(tokens_email 1)
+  check "$out $(opened | grep -c 'logins.json at modules/lighthouse/bin/account:')" "True 1" \
+    "  control: under claude-host account-tokens reuses account's bounded logins reader"
+fi
 if [ -f "$LH/hooks/design_route.py" ]; then
   out=$(g4 0 python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; print(L("dr", sys.argv[1]).load_module().share_list())' "$LH/hooks/design_route.py")
   check "$out $(opened)" "[('pat@example.com', 'view')] " "  design_route's share list: from the logins file's copy, no open"
@@ -1438,9 +2717,19 @@ if [ -f "$WH" ]; then
   out=$(sn 1)
   check "$(opened | grep -c '_secrets/app.env at modules/regatta/bin/secrets:')" 1 "  control: under claude-host it runs, and the audit names bin/secrets' line"
 fi
+if [ -f "$LH/bin/drive-limits" ]; then
+  ln -s "$GD" "$GC/lighthouse/drive"   # publish's Drive destination, a link into the stand-in drive
+  out=$(g4 0 python3 "$LH/bin/drive-limits" ensure; echo "rc=$?")
+  check "$(echo "$out" | tail -1) $(opened)" "rc=0 " "  drive-limits ensure (sync.py starts it): judges the Drive key by its link, no open"
+  g4n=$((g4n+1)); [ -s "$GL" ] && g4c=$((g4c+1))
+  rm -f "$GC/lighthouse/drive"
+fi
 check "$g4c" 0 "  G4: of $g4n hook readers, the number that opened a Drive-backed file (target 0)"
 
 echo "session names: <verb>-<topic>, fitted to regatta/session-name-max (the owner, 2026-11-01)"
+check "$(py 'print(common.session_launched_by("claude-code", "Parent._:-9"))')" "claude-code:Parent._:-9" "launcher: protocol id characters"
+check "$(py 'print(common.session_launched_by("codex", "x" * 128) != "", common.session_launched_by("codex", "x" * 129) == "")')" "True True" "launcher: 128 character limit"
+check "$(py 'print(common.session_launched_by("codex", "a/b"), common.session_launched_by("codex", "id", subagent=True), common.session_launched_by("codex", "id", child_harness="codex", child_id="id"), sep="|")')" "||" "launcher: invalid id, subagent and self are absent"
 sn() { py "print(common.session_name($1))"; }
 check "$(sn '"build", "queue-s8-kick"')" "build-queue-s8-kick" "a short topic: the verb, then the topic"
 check "$(sn '"build", "principal-council-fences"')" "build-principal-council" "  past 27: whole words go from the end"
@@ -1449,19 +2738,187 @@ check "$(sn '"work", "claude/host/2026-11-01-session-names", lead=True')" "work-
 check "$(sn '"build", "build-review"')" "build-build-review" "  without --lead a topic's first word stays a word (a topic named build-review)"
 check "$(sn '"work", "build-review", lead=True')" "work-build-review" "  --lead takes only the \"<verb> · \" form: a slug's first word is a topic's"
 check "$(sn '"work", "finish · finish-stale-tip", lead=True')" "finish-stale-tip" "  a topic that repeats its verb says it once"
+check "$(sn '"work", "fix · bl-bug-12-drain", lead=True')|$("$RG" session-name --verbs | grep -c '^fix ')" "fix-bl-bug-12-drain|1" \
+  "  fix is a verb (the issue loop's S6): a bug's run, its brief's Issue: line"
 check "$(sn '"design", "supercalifragilisticexpialidocious"')" "design-supercalifragilisticexpialidocious" "  one word too long stays whole: the cap is soft, a cut word names nothing"
-mkdir -p "$REGATTA_CONFIG/regatta"; echo 40 > "$REGATTA_CONFIG/regatta/session-name-max"
+mkdir -p "$(cfg_own regatta)"; echo 40 > "$(cfg_own regatta/session-name-max)"
 check "$(sn '"build", "principal-council-fences"')" "build-principal-council-fences" "  the cap is the config key's"
-echo 5 > "$REGATTA_CONFIG/regatta/session-name-max"
+echo 5 > "$(cfg_own regatta/session-name-max)"
 check "$(sn '"build", "principal-council-fences"' 2>&1)" "regatta/session-name-max: '5' is no whole number of at least 12; using 27
 build-principal-council" "  a key below 12 or not a number: one line and the default, never an error"
-rm -f "$REGATTA_CONFIG/regatta/session-name-max"
+rm -f "$(cfg_own regatta/session-name-max)"
 check "$("$RG" session-name --lead work "finish · x")|$("$RG" session-name build a b c)" "finish-x|build-a-b-c" "  the CLI: regatta session-name [--lead] VERB TOPIC…"
 check "$("$RG" session-name --verbs | head -1 | cut -c1-14)" "build   a buil" "  --verbs lists each verb with what it names"
 check "$(py 'print(common.autofinish_window({}, "claude/h/2026-11-01-vendor-hooks-names"))')" "finish-vendor-hooks-names" \
   "autofinish_window: a record without a window reads as the session dispatch names"
 check "$(py 'print(common.autofinish_window({}, "claude/h/2026-11-01-finish-stale-tip"))')" "finish-stale-tip" \
   "  the same call dispatch makes, so a topic finish-x is finish-x, never finish-finish-x"
+
+# Records-moved-from's path scope (logbook moved-trailer-scope): one reader for crew-report, the decisions corpus and
+# keel. The scope means what git's pathspec means for those paths: `git show --diff-filter=A -- <scope>` of the commit
+# lists the files moved_scope calls moved.
+mkdir -p "$T/mv/docs/record" "$T/mv/docs/step" "$T/mv/docs2" "$T/mv/bin"
+for f in docs/record/a.md docs/step/own.md docs/b.md docs2/c.md bin/x; do echo "$f" > "$T/mv/$f"; done
+git -C "$T/mv" init -q && git -C "$T/mv" add -A \
+  && git -C "$T/mv" -c user.name=t -c user.email=t@t commit -qm $'move\n\nRecords-moved-from: the old repo -- docs/ :!docs/step/'
+if python3 - "$M/hooks" "$T/mv" <<'PY'
+import subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import common
+repo = sys.argv[2]
+added = ["bin/x", "docs/b.md", "docs/record/a.md", "docs/step/own.md", "docs2/c.md"]
+def ms(msg):
+    t = common.moved_scope(msg)
+    return None if t is None else [p for p in added if t(p)]
+assert ms("plain\n\nCo-Authored-By: x") is None, "no trailer: no move"
+assert ms("m\n\nRecords-moved-from: the old repo") == added, "no scope: every added file (the first form)"
+assert ms("m\n\nRecords-moved-from: the old repo -- docs/ :!docs/step/") == ["docs/b.md", "docs/record/a.md"], "include less exclude"
+assert ms("m\n\nRecords-moved-from: x -- docs") == ["docs/b.md", "docs/record/a.md", "docs/step/own.md"], "docs is docs/, never docs2/"
+assert ms("m\n\nRecords-moved-from: x -- :^docs/step") == ["bin/x", "docs/b.md", "docs/record/a.md", "docs2/c.md"], "excludes alone"
+assert ms("m\n\nRecords-moved-from: x -- docs/record/a.md ./bin/x") == ["bin/x", "docs/record/a.md"], "a file, ./"
+assert ms("m\n\nRecords-moved-from: x -- docs/*.md") == added, "a glob does not read: every file"
+assert ms("m\n\nRecords-moved-from: x -- :(icase)docs") == added, "other magic does not read: every file"
+assert ms("m\n\nRecords-moved-from: x -- docs2\nRecords-moved-from: y -- bin") == ["bin/x", "docs2/c.md"], "two lines: the union"
+assert ms("m\n\nnot at a line start Records-moved-from: x") is None, "the trailer starts its line"
+assert ms("m\n\nquoted:\n\nRecords-moved-from: x -- docs\n\nmore.\n\nCo-Authored-By: x") is None, "a body line is no trailer"
+assert ms("m\n\nRecords-moved-from: x -- /docs/") == added, "an absolute path does not read: every file"
+assert ms("m\n\nRecords-moved-from: x -- ../docs") == added, "a path out of the repo does not read: every file"
+assert ms("m\n\nRecords-moved-from: x -- docs/ :!") == added, "an empty exclude does not read: every file"
+assert ms("m\n\nRecords-moved-from: x -- docs/./record") == ["docs/record/a.md"], "a middle ./ is git's literal path"
+msg =subprocess.run(["git", "-C", repo, "log", "-1", "--format=%B"], capture_output=True, text=True).stdout
+scope = msg.split("Records-moved-from: the old repo -- ", 1)[1].split()
+via_git = subprocess.run(["git", "-C", repo, "show", "--diff-filter=A", "--name-only", "--format=", "HEAD", "--"] + scope,
+                         capture_output=True, text=True).stdout.split()
+assert sorted(via_git) == ms(msg), (via_git, ms(msg))
+PY
+then echo "  ok   moved_scope: no trailer, the first form, include and exclude, globs, magic and paths out of the repo read as every file, the trailer block alone, git's own pathspec agrees"
+else echo "  FAIL moved_scope (see the assertion above)"; fails=$((fails+1)); fi
+
+# coding-deps-test (2026-11-11): the owner said three times not to put new regatta dependencies in the overlay.
+# Every reference a module makes into it today is counted, with its reason, in tests/overlay_refs.txt; a new
+# one fails here until a reviewed line allows it. The overlay's name is a private word, read from the caller's
+# marker (the second read of the caller's config dir); without one the name kind is skipped, as on the twin.
+echo "no module gains a new reference into the overlay (overlay_refs)"
+OR="$M/tests/overlay_refs.py"
+# rc and stderr read with the verdict: a crash (rc 1) or an input that does not read (rc 2) is never a pass
+rc_real="${REAL_RC:-$REAL_HOME/.config/regatta}"
+lb="$rc_real/wharf-runs/launcher-bin"
+mk="$rc_real/regatta/overlay"
+# the name kind is the private repo's: on the twin (no .helloworld/) a stranger's overlay is never judged by this list
+if { [ -e "$lb" ] || [ -L "$lb" ] || [ -e "$mk" ] || [ -L "$mk" ]; } && [ -d "$ROOT/.helloworld" ]; then want="rc=0"; else want="overlay_refs: no overlay named here: the name kind is not checked
+rc=0"; fi
+check "$(REGATTA_CONFIG="$rc_real" python3 "$OR" "$ROOT" 2>&1; echo "rc=$?")" "$want" \
+  "  today's references are the allow-list's, each with its reason (else: <kind> <file>: found, allowed)"
+mkdir -p "$T/or/modules/m/bin" "$T/or/modules/m/tests" "$T/or/modules/m/hooks"
+# the stand-in name is spelt apart: the lint must find it whole, and this file holds only its halves
+on="ovl""ay-ck"
+printf 'x = common.overlay_root()\n# common.overlay_root() in a comment\n' > "$T/or/modules/m/bin/tool"
+printf 'p = "/srv/projects/%s/settings/a.json"\n' "$on" > "$T/or/modules/m/hooks/h.py"
+printf 'root = common.overlay_root()  # a case, not code\ncfg / "regatta" / "overlay"\n' > "$T/or/modules/m/tests/t.sh"
+printf 'root modules/m/bin/tool 1 — a stand-in\nname modules/m/hooks/h.py 1 — a stand-in\nname modules/gone/x 1 — a private file the twin lacks\n' > "$T/or/allow.txt"
+check "$(python3 "$OR" "$T/or" --allow "$T/or/allow.txt" --name "$on"; echo "rc=$?")" "rc=0" \
+  "  the allowed counts pass; a # line, a tests/ file's code and an absent file's line (the twin) are not counted"
+mkdir "$T/or/.helloworld"
+check "$(python3 "$OR" "$T/or" --allow "$T/or/allow.txt" --name "$on"; echo "rc=$?")" "name modules/gone/x: 0 found, 1 allowed — a stale line: lower its count
+rc=3" "  in the private repo (a .helloworld/ beside) an absent file's line is stale, so it pre-allows no later file"
+rmdir "$T/or/.helloworld"
+printf 'y = common.legacy_root()\nz = getattr(common, "overlay_root", None)()\n' >> "$T/or/modules/m/bin/tool"
+printf 'q = CONFIG / "regatta" / "overlay"\nr = os.path.join(c, "regatta", "overlay")\ns = overlay("settings", "n.json")\n' > "$T/or/modules/m/hooks/new.py"
+printf 'see %s/rules and projects/%s\n' "$on" "$on" > "$T/or/modules/m/README.md"
+check "$(python3 "$OR" "$T/or" --allow "$T/or/allow.txt" --name "$on"; echo "rc=$?")" \
+"marker modules/m/hooks/new.py: 2 found, 0 allowed — a new reference into the overlay: remove it, or add the reviewed line with its reason
+name modules/m/README.md: 2 found, 0 allowed — a new reference into the overlay: remove it, or add the reviewed line with its reason
+root modules/m/bin/tool: 3 found, 1 allowed — a new reference into the overlay: remove it, or add the reviewed line with its reason
+root modules/m/hooks/new.py: 1 found, 0 allowed — a new reference into the overlay: remove it, or add the reviewed line with its reason
+rc=3" "  a new call, a getattr and a wrapper's call, the marker joined or as arguments, and the name in a doc each fail"
+mkdir -p "$T/or2/modules/m/bin"; ln -s "../../../../$on/bin/x" "$T/or2/modules/m/bin/linked"
+printf 'x = common.overlay_root()\n# caf\351\n' > "$T/or2/modules/m/bin/latin"; printf 'if atlaslib.overlay(): pass\n"""the overlay(s) it keeps"""\n' > "$T/or2/modules/m/bin/qual"
+: > "$T/or2/allow.txt"
+check "$(python3 "$OR" "$T/or2" --allow "$T/or2/allow.txt" --name "$on" | cut -d: -f1 | tr '\n' ';'; echo "rc=${PIPESTATUS[0]}")" \
+  "name modules/m/bin/linked;root modules/m/bin/latin;root modules/m/bin/qual;rc=3" \
+  "  a dangling link judged by the path it holds, a file not UTF-8 read whole, a qualified wrapper call counted (prose's overlay(s) not)"
+mkdir "$T/or2/.helloworld"
+check "$(REGATTA_CONFIG="$T/or2cfg" python3 "$OR" "$T/or2" --allow "$T/or2/allow.txt" 2>&1 | grep -c '^name ')" "0" \
+  "  no flags: the config dir's marker, absent here, so the name kind is skipped"
+mkdir -p "$T/or2cfg/regatta" "$T/or2hm/.config/regatta/regatta"; printf '/srv/projects/%s\n' "$on" > "$T/or2cfg/regatta/overlay"
+cp "$T/or2cfg/regatta/overlay" "$T/or2hm/.config/regatta/regatta/overlay"
+check "$(REGATTA_CONFIG="$T/or2cfg" python3 "$OR" "$T/or2" --allow "$T/or2/allow.txt" 2>&1 | grep -c '^name modules/m/bin/linked')" "1" \
+  "  …and the config dir's marker, when it has one, names the overlay"
+mkdir -p "$T/or2cfg/wharf-runs"
+printf '/srv/projects/regatta-overlay\n' > "$T/or2cfg/regatta/overlay"
+printf '/srv/projects/%s/bin\n' "$on" > "$T/or2cfg/wharf-runs/launcher-bin"
+check "$(REGATTA_CONFIG="$T/or2cfg" python3 "$OR" "$T/or2" --allow "$T/or2/allow.txt" 2>&1 | grep -c '^name modules/m/bin/linked')" "1" \
+  "  …with wharf-runs/launcher-bin set, a flipped overlay marker still judges the launcher repo's word (coding-scope S2)"
+rm -f "$T/or2cfg/regatta/overlay"
+check "$(REGATTA_CONFIG="$T/or2cfg" python3 "$OR" "$T/or2" --allow "$T/or2/allow.txt" 2>&1 | grep -c '^name modules/m/bin/linked')" "1" \
+  "  …and wharf-runs/launcher-bin alone works with no overlay marker"
+printf '/srv/projects/regatta-overlay\n' > "$T/or2cfg/regatta/overlay"
+check "$(REGATTA_CONFIG="$T/or2cfg" python3 "$OR" "$T/or2" --allow "$T/or2/allow.txt" --marker "$T/or2cfg/regatta/overlay" 2>&1 | grep -c '^name modules/m/bin/linked')" "0" \
+  "  …explicit --marker still overrides wharf-runs/launcher-bin"
+printf 'bin\n' > "$T/or2cfg/wharf-runs/launcher-bin"
+check "$(REGATTA_CONFIG="$T/or2cfg" python3 "$OR" "$T/or2" --allow "$T/or2/allow.txt" >/dev/null 2>&1; echo $?)" "2" \
+  "  …a launcher-bin with no parent repo name exits 2 rather than falling back to the marker"
+printf '/bin\n' > "$T/or2cfg/wharf-runs/launcher-bin"
+check "$(REGATTA_CONFIG="$T/or2cfg" python3 "$OR" "$T/or2" --allow "$T/or2/allow.txt" >/dev/null 2>&1; echo $?)" "2" \
+  "  …a root /bin launcher-bin exits 2 too"
+printf '\n\n' > "$T/or2cfg/wharf-runs/launcher-bin"
+check "$(REGATTA_CONFIG="$T/or2cfg" python3 "$OR" "$T/or2" --allow "$T/or2/allow.txt" >/dev/null 2>&1; echo $?)" "2" \
+  "  …a blank launcher-bin exits 2 too"
+rm -f "$T/or2cfg/wharf-runs/launcher-bin"
+printf '/srv/projects/%s\n' "$on" > "$T/or2cfg/regatta/overlay"
+check "$(REGATTA_CONFIG= HOME="$T/or2hm" python3 "$OR" "$T/or2" --allow "$T/or2/allow.txt" 2>&1 | grep -c '^name modules/m/bin/linked')" "1" \
+  "  …with REGATTA_CONFIG unset, the home folder's config dir, as the core's CONFIG"
+rmdir "$T/or2/.helloworld"
+check "$(REGATTA_CONFIG="$T/or2cfg" python3 "$OR" "$T/or2" --allow "$T/or2/allow.txt" 2>&1 | grep -c '^name \|no overlay named here')" "1" \
+  "  the public twin (no .helloworld/): the name kind skipped, its list being this owner's, whatever the marker says"
+mkdir -p "$T/or3/modules/m/bin"; git init -q "$T/or3"; printf 'w = common.overlay_root()\n' > "$T/or3/modules/m/bin/new"; : > "$T/or3/allow.txt"
+check "$(python3 "$OR" "$T/or3" --allow "$T/or3/allow.txt" --name "$on" | cut -d: -f1)" "root modules/m/bin/new" \
+  "  in a git checkout, a file not yet added is judged too"
+printf 'root modules/m/bin/tool 4 — a stand-in\nroot modules/m/bin/tool 1 — twice\nmarker modules/m/hooks/new.py one — no count\n' > "$T/or/allow2.txt"
+check "$(python3 "$OR" "$T/or" --allow "$T/or/allow2.txt" 2>&1 | grep -c 'listed twice\|not `<kind>\|stale line')" "3" \
+  "  a line listed twice, one that does not read and a count above today's are each named"
+check "$(python3 "$OR" "$T/or" --allow "$T/or/allow.txt" 2>&1 >/dev/null)" "overlay_refs: no overlay named here: the name kind is not checked" \
+  "  no marker and no --name: the name kind is skipped with one line, never a pass that read it"
+mkdir "$T/or/.helloworld" "$T/or/mkdir"; printf '\n\n' > "$T/or/mkblank"; printf '\377\376/x\n' > "$T/or/mkbad"; ln -s "$T/or/none" "$T/or/mkdead"
+check "$(for k in mkdir mkblank mkbad mkdead; do python3 "$OR" "$T/or" --allow "$T/or/allow.txt" --marker "$T/or/$k" >/dev/null 2>&1; printf '%s ' $?; done)" "2 2 2 2 " \
+  "  a marker that is a folder, blank, undecodable or a dangling link: exit 2, never read as no overlay"
+printf '\377\376\n' > "$T/or/allow3.txt"
+check "$(python3 "$OR" "$T/or" --allow "$T/or/allow3.txt" --name "$on" 2>/dev/null; echo "rc=$?")" "rc=2" "  an allow-list that does not read: exit 2"
+
+echo "common.launcher_bin and common.launcher_repo (coding-scope S2)"
+mkdir -p "$T/lb-cfg/regatta" "$T/lb-cfg/wharf-runs" "$T/lb-src"
+printf 'owner\n' > "$T/lb-cfg/regatta/owner"; printf 'g\n' > "$T/lb-cfg/regatta/guarded"
+: > "$T/lb-cfg/regatta/orca-deny"; printf '%s/logs\n' "$T" > "$T/lb-cfg/regatta/log-dir"; printf '%s/proj\n' "$T" > "$T/lb-cfg/regatta/projects"
+cat > "$T/lb-src/claude-host.c" <<'CFILE'
+/* comment: /srv/projects/comment-only/bin/dispatch */
+// line comment: /srv/projects/line-only/bin/dispatch
+static const char *fmt1 = "%s/projects/layer-box/bin/%s";
+static const char *fmt2 = "%s/projects/layer-box/bin/rc-hosts";
+static const char *fmt3 = "must live under projects/layer-box/bin\n";
+static const char *errf = "bad: projects/%s/bin";
+static const char quote = '"';
+CFILE
+cat > "$T/lb-src/ambig.c" <<'CFILE'
+static const char *a = "%s/projects/one/bin/%s";
+static const char *b = "%s/projects/two/bin/%s";
+CFILE
+cat > "$T/lb-check.py" <<'PY'
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import common
+print("none:", common.launcher_bin())
+(common.CONFIG / "regatta/overlay").write_text("/srv/projects/old-layer\n")
+print("fallback:", common.launcher_bin())
+(common.CONFIG / "wharf-runs/launcher-bin").write_text("/srv/projects/old-layer/bin\n")
+(common.CONFIG / "regatta/overlay").write_text("/srv/projects/regatta-overlay\n")
+print("key:", common.launcher_bin())
+print("repo:", common.launcher_repo(sys.argv[2]))
+print("ambig:", common.launcher_repo(sys.argv[3]))
+print("missing:", common.launcher_repo(sys.argv[3] + ".gone"))
+PY
+check "$(REGATTA_CONFIG="$T/lb-cfg" python3 "$T/lb-check.py" "$M/hooks" "$T/lb-src/claude-host.c" "$T/lb-src/ambig.c" | tr '\n' '|')" \
+  "none: None|fallback: /srv/projects/old-layer/bin|key: /srv/projects/old-layer/bin|repo: layer-box|ambig: None|missing: None|" \
+  "  launcher_bin reads wharf-runs/launcher-bin over regatta/overlay; launcher_repo parses C string literals only"
 
 # 2026-10-25: a block of test_helm.sh run in a shell whose HOME was the real one emptied the build
 # Mac's run records. A suite's recursive or glob delete under HOME goes
@@ -1498,6 +2955,187 @@ check "$([ "$r" -ne 0 ] && echo refused)|$(ls "$T/own")|$(ls "$T/away")" "refuse
 check "$( (eval "$defs"; T="$T/own"; rm_own "$T//" 2>/dev/null || echo refused-double) )|$(ls "$T/own")" "refused-double|keep" \
   "  …nor \$T itself, spelled with a double slash"
 
+# 2026-11-12: test_vendor.py, run by itself as a node's agy builder, took that login's live config dir from its
+# caller and left wharf-runs/features reading `laptop:codex` and wharf-runs/only `codex`; the host claimed no agy
+# build for about 31 h (builder-config-leak). A suite makes its own config dir, or refuses one outside its temp root.
+echo "a suite writes wharf-runs/ keys only into a config dir of its own (builder-config-leak)"
+out=$(find "$ROOT/modules" -path '*/tests/*' \( -name '*.sh' -o -name '*.py' \) -type f ! -path "$M/tests/check.sh" -print0 \
+      | xargs -0 python3 "$M/tests/own_config.py" lint | sed "s#$ROOT/##")
+check "$out" "" "  no suite writes a wharf-runs/ key into a config dir it never makes (else: <file>: why)"
+mkdir -p "$T/oc"
+printf 'printf x > "$REGATTA_CONFIG/wharf-runs/only"\n' > "$T/oc/a.sh"
+printf 'export HOME="$T/h" REGATTA_CONFIG="$T/config"\nprintf x > "$REGATTA_CONFIG/wharf-runs/only"\n' > "$T/oc/b.sh"
+printf 'REGATTA_CONFIG="$T/c" dispatch --cap\nprintf x > "${REGATTA_CONFIG}/wharf-runs/only"\n' > "$T/oc/c.sh"
+printf '. ./config_fixture.sh; fixture_config "$T/config"\nprintf x > "$REGATTA_CONFIG"/wharf-runs/only\n' > "$T/oc/d.sh"
+printf 'import os\np = Path(os.environ["REGATTA_CONFIG"]) / "wharf-runs" / "only"\n' > "$T/oc/e.py"
+printf 'import os\nown_config.own(T, "x.sh")\np = Path(os.environ.get("REGATTA_CONFIG")) / "wharf-runs/only"\n' > "$T/oc/f.py"
+printf 'REGATTA_CONFIG="$T/c"\nprintf x > "$REGATTA_CONFIG/wharf-runs/only"\n' > "$T/oc/g.sh"
+ln -s "$T/oc/no-such" "$T/oc/h.sh"
+check "$(python3 "$M/tests/own_config.py" lint "$T"/oc/*.sh "$T"/oc/*.py | sed "s#$T/oc/##; s#:.*##" | tr '\n' ' ')" "a.sh c.sh g.sh h.sh e.py " \
+  "  the lint: a write into a handed dir, a one-command prefix, an unexported assignment, an unreadable file and a python read flagged; an export, a fixture and the guard not"
+cp "$T/oc/e.py" "$T/oc/overlay_refs.py"
+check "$(python3 "$M/tests/own_config.py" lint "$M/tests/overlay_refs.py" "$T/oc/overlay_refs.py" | sed "s#$T/oc/##; s#:.*##")" "overlay_refs.py" \
+  "  …and only the sibling read-only linter overlay_refs.py is skipped, never another file of that name"
+rm -f "$T/oc/overlay_refs.py"
+# every python suite that takes its config dir from its caller, run by itself with a live-looking dir outside its
+# temp root: refused (exit 2) before its first write, the dir as it was
+mkdir -p "$T/oc/live/wharf-runs"; printf 'node-x-antigravity:agy\n' > "$T/oc/live/wharf-runs/features"
+find "$ROOT/modules" -path '*/tests/*' -name '*.py' -type f -print0 | xargs -0 python3 "$M/tests/own_config.py" inherits > "$T/oc/inherits"
+while IFS= read -r f; do
+  fr=${f#"$ROOT/"}
+  out=$(REGATTA_CONFIG="$T/oc/live" HOME="$T/oc/h" CODEX_HOME="$T/oc/codex" python3 "$f" "$T/oc/arg" "$T/oc/root" "$T/oc/arg" 2>&1); r=$?
+  check "$r|$(printf '%s' "$out" | grep -c 'refused — REGATTA_CONFIG=')|$(cd "$T/oc/live" && find . -type f | tr '\n' ' ')" \
+        "2|1|./wharf-runs/features " "  $fr, run by itself with a live config dir: refused, nothing written"
+done < "$T/oc/inherits"
+for s in wharf-runs/tests/test_vendor.py wharf-runs/tests/test_queue_keeps.py plumb/tests/trim_argon.py; do
+  case "$s:$([ -f "$ROOT/modules/$s" ] && echo here)" in
+    plumb/*:) echo "  --   $s is not in this checkout (private)";;
+    *) check "$(grep -cx "$ROOT/modules/$s" "$T/oc/inherits")" "1" "  …$s is among them";;
+  esac
+done
+# …and lets each runner's own layout through: a change to own_config.py alone runs only this suite (check_scope reads a
+# tests/ change as its module's own), so the roots test_vendor.sh, test_queue.sh and trim.sh make are judged here
+OC1=$(mktemp -d "${TMPDIR:-/tmp}/oc-vendor.XXXXXX"); OC2=$(mktemp -d)   # outside $T, so the EXIT trap names them too
+for r in "$OC1" "$OC2" "$T/oc/nested"; do
+  mkdir -p "$r"; rr=$(cd "$r" && pwd -P)
+  check "$(HOME="$r/home" REGATTA_CONFIG="$r/config" CODEX_HOME="$r/codex" python3 -c 'import sys; sys.path.insert(0, sys.argv[1])
+import own_config as o; o.own(sys.argv[2], "x.sh", extra=("CODEX_HOME",)); o.own(sys.argv[3], "x.sh"); print("passed")' "$M/tests" "$r" "$rr" 2>&1)" \
+        "passed" "  the guard lets a runner's own layout through (root $r, HOME, REGATTA_CONFIG and CODEX_HOME inside it)"
+  case "$r" in "$T"/*) ;; *) rm -rf "$r";; esac
+done
+check "$(python3 -c 'import os, sys; sys.path.insert(0, sys.argv[1]); import own_config as o
+h = o.real_home(); ok = {"REGATTA_CONFIG": h + "/x/c", "HOME": h + "/x/h"}
+print(len(o.problems("/", ok)), len(o.problems(os.path.dirname(h), ok)), len(o.problems(h + "/.config/regatta/t", ok)),
+      len(o.problems(h + "/.config", ok)), o.problems(h + "/x", ok), len(o.problems(h + "/x", {"HOME": h + "/x/h"})),
+      len(o.problems(h + "/x", dict(ok, HOME=h + "/y"))), len(o.problems(h + "/x", dict(ok, CODEX_HOME=h + "/y"), o.NAMES + ("CODEX_HOME",))))
+o.real_home = lambda: None   # a uid with no passwd entry: the names alone judge
+print(o.problems(h + "/x", ok), len(o.problems(h + "/x", dict(ok, HOME=h + "/y"))), len(o.problems("/", ok)))' "$M/tests" | tr '\n' ' ')" "1 1 1 1 [] 1 1 1 [] 1 1 " \
+  "  the guard: a root of /, one holding the login's home, inside or holding its live config refused; an unset name, HOME or CODEX_HOME outside refused; with no passwd entry the names judge"
+# a root spelled in another case is the same folder on a case-insensitive volume (a Mac's default): still refused
+cased=$(python3 -c 'import os, sys; sys.path.insert(0, sys.argv[1]); import own_config as o
+h = o.real_home(); u = h.swapcase()
+if h is None or not os.path.isdir(u) or os.path.realpath(u) == h: print("case-sensitive")
+else: print(len(o.problems(u, {"REGATTA_CONFIG": u + "/.config/regatta", "HOME": u + "/fake"})))' "$M/tests")
+case "$cased" in case-sensitive) echo "  --   this volume is case-sensitive: the case-spelling case does not apply";;
+  *) check "$cased" "1" "  the guard: a root naming this login's home in another case is refused";; esac
+
+# 2026-11-15: three runs of test_helm.sh's S7 block, extracted and run outside the suite, appended its
+# `yardhost:yard-alias` to a node login's live wharf-runs/ssh (builder-config-leak). A suite's write into its
+# config dir goes through cfg_own, which refuses a REGATTA_CONFIG outside the suite's own $T and is absent from a block
+# run outside, as rm_own is for deletes (suite-config-writes).
+echo "a suite writes into its config dir only through its cfg_own (suite-config-writes)"
+out=$(find "$ROOT/modules" -path '*/tests/*' -name '*.sh' -type f -print0 \
+      | xargs -0 python3 "$M/tests/own_config.py" writes 2>&1 | sed "s#$ROOT/##")
+check "$out" "" "  no suite writes into \$REGATTA_CONFIG (or a variable built from it) but through cfg_own (else: <file>:<line>)"
+defs=$(grep -rh --include='*.sh' '^cfg_own() ' "$ROOT/modules" /dev/null < /dev/null | sort -u)
+check "$(printf '%s\n' "$defs" | grep -c '^cfg_own() ')|$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import own_config; print(own_config.CFG_OWN == sys.argv[2])' "$M/tests" "$defs")" "1|True" \
+  "  every suite's cfg_own is the same line, own_config.py's"
+mkdir -p "$T/cw"; printf '%s\n' "$defs" > "$T/cw/config_fixture.sh"
+cat > "$T/cw/w.sh" <<'EOF'
+. "$(dirname "$0")/config_fixture.sh"
+printf 'x\n' > "$REGATTA_CONFIG/wharf-runs/ssh"
+echo y >> "${REGATTA_CONFIG}/wharf-runs/ssh" 2>&1
+mkdir -p "$REGATTA_CONFIG"/a "$T/b"
+cp "$T/src" "$REGATTA_CONFIG/a/b"
+K="$REGATTA_CONFIG/k"; echo > "$K"
+C="$REGATTA_CONFIG"; D="$C/x"; rm -f "$D"
+printf 'z' | tee -a "$REGATTA_CONFIG/log" >/dev/null
+sed -i.bak 's/a/b/' "$REGATTA_CONFIG/f"
+out=$(echo x > "$REGATTA_CONFIG/in-subst"; cat "$T/x")
+touch \
+  "$REGATTA_CONFIG/continued"
+mv "$REGATTA_CONFIG/a" "$T/moved-away"
+cp "$REGATTA_CONFIG/a" "$T/keep"; cat "$REGATTA_CONFIG/a" > "$T/read"
+printf x > "$(cfg_own a)"; G="$(cfg_own k)"; echo > "$G"; mkdir -p "$(cfg_own)"/{c,d}
+# echo > "$REGATTA_CONFIG/a"
+cat > "$T/stub" <<'STUB'
+echo x > "$REGATTA_CONFIG/a"
+STUB
+check "$(cat "$T/x")" "x > $REGATTA_CONFIG/a" "a quoted case"
+sh -c 'echo x > "$REGATTA_CONFIG/a"'; REGATTA_CONFIG="$T/c" tool > "$T/out" 2>&1
+EOF
+check "$(python3 "$M/tests/own_config.py" writes "$T/cw/w.sh" | sed "s#$T/cw/##" | cut -d: -f2 | tr '\n' ' ')" "2 3 4 5 6 7 8 9 10 11 13 " \
+  "  the lint: a redirect, a tee, mkdir, cp's target, rm and sed -i, through a variable or two, in \$( ), a continued line and mv's source flagged; a read, cfg_own, a comment, a heredoc, quotes not"
+printf 'mkdir -p "$(cfg_own a)"\n' > "$T/cw/nodef.sh"
+mkdir -p "$T/cw/bare"; printf 'fixture_config() { :; }\n' > "$T/cw/bare/config_fixture.sh"
+printf '. "$(dirname "$0")/config_fixture.sh"\nmkdir -p "$(cfg_own a)"\n' > "$T/cw/bare/f.sh"
+check "$(python3 "$M/tests/own_config.py" writes "$T/cw/nodef.sh" "$T/cw/bare/f.sh" | sed "s#$T/cw/##" | tr '\n' ';')" \
+  "nodef.sh:1: calls cfg_own and never defines it (own_config.CFG_OWN, or a config_fixture.sh that does);bare/f.sh:2: calls cfg_own and never defines it (own_config.CFG_OWN, or a config_fixture.sh that does);" \
+  "  …and a suite that calls cfg_own without its line, or sources a fixture beside it that lacks it"
+# the shapes a review found hid a later write: a here-string, a shift in \$(( )), <<\EOF with an apostrophe, a
+# \$( ) argument before the target; and an unreadable suite beside a hit is a hit of its own, never an empty list
+cat > "$T/cw/lx.sh" <<'EOF'
+. "$(dirname "$0")/config_fixture.sh"
+read -r x <<< foo
+n=$((1<<n))
+cat > "$T/q" <<\Q
+it's
+Q
+mkdir -p "$(cfg_own a)" "$REGATTA_CONFIG/b"
+cp $(echo src) "$REGATTA_CONFIG/c"
+(( n = 1<<n ))
+echo x >| "$REGATTA_CONFIG/d"
+exec 3<> "$REGATTA_CONFIG/e"
+cp "$T/a" "$REGATTA_CONFIG/k1" 2>/dev/null
+cp "$T/a" "$REGATTA_CONFIG/k2" < /dev/null
+ln -sf "$T/a" "$REGATTA_CONFIG/k3" >/dev/null 2>&1 || true
+echo a >& "$REGATTA_CONFIG/r5"
+x=${y:-'}'}
+x=`mkdir -p "$REGATTA_CONFIG/b"`
+cat < "$REGATTA_CONFIG/read" 2>&1 >&2
+EOF
+: > "$T/cw/locked.sh"; chmod 000 "$T/cw/locked.sh"
+lx=$(python3 "$M/tests/own_config.py" writes "$T/cw/lx.sh" "$T/cw/locked.sh" 2>&1 | sed "s#$T/cw/##" | cut -d: -f1,2 | tr '\n' ' ')
+chmod 644 "$T/cw/locked.sh"
+case "$lx" in *"locked.sh:0"*) lk=1;; *) lk=0;; esac
+[ "$(id -u)" = 0 ] && lk=1   # root reads a mode-000 file
+check "$(printf '%s' "$lx" | sed 's/locked.sh:0 //')|$lk" "lx.sh:7 lx.sh:8 lx.sh:10 lx.sh:11 lx.sh:12 lx.sh:13 lx.sh:14 lx.sh:15 lx.sh:17 |1" \
+  "  …past a here-string, a shift (in \$(( )) or a bare (( ))), a <<\\EOF body, a \$( ) argument and a quoted } in \${ }; >|, <>, >&file, a backtick's command and cp's target before a redirect are writes; an unreadable suite is a hit"
+# the helper itself: the path under its $T, else a line on stderr, exit 1 and a path no write can take, root's included
+# this login's home as cfg_own spells it (~user, passwd's pw_dir unresolved): a realpath would not match a home through a link
+mkdir -p "$T/cw/t"; rh=$(u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u"; case "$h" in ("~"*) ;; (*) printf '%s' "$h";; esac;; esac)
+co() { ( eval "$defs"; T=$1 REGATTA_CONFIG=$2; shift 2; o=$(cfg_own "$@" 2>"$CW_ERR"); echo "$?:$o:$(grep -c '^cfg_own: refused' "$CW_ERR")" ); }
+CW_ERR="$T/cw/err"
+check "$(co "$T/cw/t" "$T/cw/t/config" wharf-runs/ssh)" "0:$T/cw/t/config/wharf-runs/ssh:0" "  cfg_own: a key under the suite's own \$T"
+check "$(co "$T/cw/t" "$T/cw/t/config")" "0:$T/cw/t/config:0" "  …and the dir itself"
+for bad in "$T/cw/t|$T/cw/live|k" "|$T/cw/t/config|k" "/|/config|k" "$T/cw/t|$T/cw/t|k" "$T/cw/t|$T/cw/t//c|k" \
+           "$T/cw/t|$T/cw/t/c|../../live/k" "$T/cw/t|$T/cw/t/c|/k" "$T/cw/nope|$T/cw/nope/c|k"; do
+  IFS='|' read -r bt bc br <<< "$bad"
+  check "$(co "$bt" "$bc" "$br")" "1:/dev/null/refused:1" "  cfg_own refuses T [$bt], REGATTA_CONFIG [$bc], key [$br]"
+done
+if [ -n "$rh" ] && [ "$(dirname "$rh")" != / ]; then
+  check "$(co "$(dirname "$rh")" "$(dirname "$rh")/x/config" k)" "1:/dev/null/refused:1" "  …and a \$T that holds this login's own home"
+fi
+if [ -n "$rh" ] && [ -d "$rh/.config" ]; then
+  check "$(co "$rh/.config" "$rh/.config/regatta" k)" "1:/dev/null/refused:1" "  …and a \$T that holds its live config dir, not its home"
+fi
+check "$( (id() { return 1; }; HOME="$T/cw/t/home" co "$T/cw/t" "$T/cw/t/config" k) )" "0:$T/cw/t/config/k:0" \
+  "  …and with no user name (a uid with no passwd entry) the names alone judge, HOME under \$T or not"
+check "$( (id() { [ "${1-}" = -un ] && echo "acct x; touch $T/cw/pwned" || command id "$@"; }; co "$T/cw/t" "$T/cw/t/config" k); [ -e "$T/cw/pwned" ] && echo " ran")" \
+  "0:$T/cw/t/config/k:0" "  …and a user name that is no plain name is never run as code (the names alone judge)"
+( : > /dev/null/refused/k ) 2>/dev/null; check "$?" "1" "  a write under /dev/null/refused fails"
+# the case the leak was: test_helm.sh's S7 block, extracted and run in a shell whose REGATTA_CONFIG is a login's live dir
+S7B=$(sed -n '/^echo "helm send (skipper-resilience S7)/,/^LP="\$S7\/plans"/{p;/^LP=/q;}' "$ROOT/modules/helm/tests/test_helm.sh")
+check "$(printf '%s\n' "$S7B" | grep -c 'cfg_own wharf-runs/ssh')" "1" "  test_helm.sh's S7 block still writes its yard alias (else: the cases below read another block)"
+s7run() {   # <T> <REGATTA_CONFIG> [define]: the block in a fresh bash, HOME a scratch one; the live file's lines after
+  mkdir -p "$2/wharf-runs" "$T/cw/s7home"; printf 'buildbox:real-alias\n' > "$2/wharf-runs/ssh"
+  { [ -n "${3:-}" ] && printf '%s\n' "$defs"; printf 'T=%q\n%s\n' "$1" "$S7B"; } > "$T/cw/s7.sh"
+  env -i PATH="$PATH" HOME="$T/cw/s7home" REGATTA_CONFIG="$2" bash "$T/cw/s7.sh" > "$T/cw/s7.out" 2>&1
+  tr '\n' ' ' < "$2/wharf-runs/ssh"
+}
+mkdir -p "$T/cw/sess"
+# whether the block met cfg_own, not how often: since c4bfd7b7 (every suite's config dir through cfg_own) it calls it twice
+check "$(s7run "$T/cw/sess" "$T/cw/live7")|$(grep -q 'cfg_own: command not found' "$T/cw/s7.out" && echo 1 || echo 0)" "buildbox:real-alias |1" \
+  "  S7's block run outside the suite, its live-looking config dir outside the session's \$T: nothing written"
+check "$(s7run "$T/cw/sess" "$T/cw/live7" define)|$(grep -q '^cfg_own: refused wharf-runs/ssh' "$T/cw/s7.out" && echo 1 || echo 0)" "buildbox:real-alias |1" \
+  "  …nor with the suite's cfg_own defined: refused"
+check "$(s7run "$T/cw/sess" "$T/cw/sess/config" define)" "buildbox:real-alias yardhost:yard-alias " \
+  "  …and with its config dir under \$T, as inside the suite, the line is written"
+for fx in helm wharf-runs; do   # a pasted fixture line with no T: refused, and REGATTA_CONFIG left naming no dir, never the caller's
+  check "$(env -u T REGATTA_CONFIG="$T/cw/live7" bash -c '. "$1"; fixture_config "$T/config"; echo "$?|$REGATTA_CONFIG"' _ "$ROOT/modules/$fx/tests/config_fixture.sh" 2>/dev/null)|$(ls "$T/cw/live7" | tr '\n' ' ')" \
+    "1|/dev/null/refused|wharf-runs " "  $fx's fixture_config pasted without its T: refused, REGATTA_CONFIG names no dir, the live one untouched"
+done
+
 echo "TODO.md: this repo's items and their citations (wharf's todo-md lint; todo-ids, 2026-10-31)"
 # The core's suite runs on any change under modules/ and on a root Markdown file (wharf-runs' check scope),
 # so TODO.md and the code citing its items are judged here. A docs-only branch reaches no suite: the check
@@ -1508,9 +3146,764 @@ if [ -f "$ROOT/modules/wharf/bin/todo-md" ]; then
   out=$(python3 "$ROOT/modules/wharf/bin/todo-md" lint "$ROOT" $b 2>&1); r=$?
   check "$r" 0 "todo-md lint: every item has an id, every citation names one ($(echo "$out" | tail -1))"
   [ "$r" -eq 0 ] || echo "$out" | grep FAIL
+  # a branch that grows a list over its cap: said in the log, never failed (ev26-todo-stale)
+  echo "$out" | grep '^  NOTE ' || :
 else
   echo "  --   wharf absent: TODO.md not judged"
 fi
+
+echo "core finder parity: every lib/find_core.py and lib/core_path.py matches templates/find_core.py (code-quality S6)"
+TPL="$M/templates/find_core.py"
+check "$([ -f "$TPL" ] && echo yes || echo no)" "yes" "  the canonical template modules/regatta/templates/find_core.py exists"
+fc_diff=""
+fc_count=0
+for fc in "$ROOT"/modules/*/lib/find_core.py "$ROOT"/modules/*/lib/core_path.py; do
+  [ -f "$fc" ] || continue
+  fc_count=$((fc_count + 1))
+  cmp -s "$TPL" "$fc" || fc_diff="${fc_diff}${fc#"$ROOT/"} "
+done
+check "$fc_diff" "" "  all $fc_count find_core.py and core_path.py copies match templates/find_core.py byte-for-byte"
+check "$([ "$fc_count" -ge 1 ] && echo yes || echo no)" "yes" "  at least one module copy checked"
+# a differing copy is caught; helm_render.py's prepend compiles cleanly; --suite-lib resolves suite.sh
+mkdir -p "$T/fc/m/lib"; cp "$TPL" "$T/fc/m/lib/find_core.py"; printf '# drift\n' >> "$T/fc/m/lib/find_core.py"
+check "$(cmp -s "$TPL" "$T/fc/m/lib/find_core.py" && echo same || echo drift)" "drift" "  a differing copy is detected"
+check "$(python3 - "$TPL" <<'PY'
+import sys
+src = "__file__ = '/peer/probe/lib/find_core.py'\n" + open(sys.argv[1]).read()
+compile(src, "peer.py", "exec")
+print("ok")
+PY
+)" "ok" "  templates/find_core.py compiles with a prepended __file__ (helm_render peer probe)"
+python3 -I "$M/tests/core_finder.py" "$TPL"
+check "$?" 0 "  core finder keeps accepted layouts, precedence, malformed registry handling and missing-core contracts"
+
+echo "shared suite library: isolated plugin copy finds tests/lib/suite.sh (code-quality S6)"
+# Copy one module alone (no modules/regatta beside it) and verify its suite still finds suite.sh via
+# REGATTA_HOME, via REGATTA_CONFIG/home, and via installed_plugins.json, and exits 2 when no core is configured.
+if [ -d "$ROOT/modules/atlas" ]; then
+  ISO="$T/iso-mod"
+  mkdir -p "$ISO"
+  cp -R "$ROOT/modules/atlas" "$ISO/atlas"
+  # 1. via REGATTA_HOME
+  out=$(REGATTA_HOME="$ROOT" REGATTA_CONFIG="$T/iso-empty-cfg" CLAUDE_CONFIG_DIR="$T/iso-empty-cc" bash "$ISO/atlas/tests/routine.sh" 2>&1); rc=$?
+  check "$rc" 0 "  isolated plugin copy finds suite.sh via REGATTA_HOME (atlas/tests/routine.sh)"
+  # 2. via REGATTA_CONFIG/home
+  mkdir -p "$T/iso-cfg-home"; printf '%s\n' "$ROOT" > "$T/iso-cfg-home/home"
+  out=$(env -u REGATTA_HOME REGATTA_CONFIG="$T/iso-cfg-home" CLAUDE_CONFIG_DIR="$T/iso-empty-cc" bash "$ISO/atlas/tests/routine.sh" 2>&1); rc=$?
+  check "$rc" 0 "  isolated plugin copy finds suite.sh via REGATTA_CONFIG/home"
+  # 3. via installed_plugins.json (installPath pointing directly at modules/regatta)
+  mkdir -p "$T/iso-cc/plugins"
+  python3 -c 'import json, sys; json.dump({"plugins": {"regatta@regatta": [{"installPath": sys.argv[1]}]}}, open(sys.argv[2], "w"))' "$M" "$T/iso-cc/plugins/installed_plugins.json"
+  out=$(env -u REGATTA_HOME REGATTA_CONFIG="$T/iso-empty-cfg" CLAUDE_CONFIG_DIR="$T/iso-cc" bash "$ISO/atlas/tests/routine.sh" 2>&1); rc=$?
+  check "$rc" 0 "  isolated plugin copy finds suite.sh via installed_plugins.json"
+  # 4. no core configured at all -> exits 2 cleanly
+  out=$(env -u REGATTA_HOME REGATTA_CONFIG="$T/iso-empty-cfg" CLAUDE_CONFIG_DIR="$T/iso-empty-cc" HOME="$T/iso-empty-u" bash "$ISO/atlas/tests/routine.sh" 2>&1); rc=$?
+  check "$rc" 2 "  isolated plugin copy with no core configured exits 2"
+  # 5. wharf-runs config_fixture.sh sourced after suite.sh and env scrub (isolated copy): does not re-run core_path.py
+  if [ -f "$ROOT/modules/wharf-runs/tests/config_fixture.sh" ]; then
+    ISOW="$T/iso-wr/wharf-runs"
+    mkdir -p "$ISOW/lib" "$ISOW/tests"
+    cp "$ROOT/modules/wharf-runs/lib/core_path.py" "$ISOW/lib/"
+    cp "$ROOT/modules/wharf-runs/tests/config_fixture.sh" "$ISOW/tests/"
+    cat > "$ISOW/tests/probe.sh" <<'EOF'
+#!/usr/bin/env bash
+set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+unset REGATTA_HOME CLAUDE_CONFIG_DIR
+export HOME="$T/u" REGATTA_CONFIG="$T/empty"
+. "$(dirname "$0")/config_fixture.sh"
+type sedi >/dev/null 2>&1 && type dateat >/dev/null 2>&1 && echo ok
+EOF
+    out=$(REGATTA_HOME="$ROOT" REGATTA_CONFIG="$T/iso-empty-cfg" CLAUDE_CONFIG_DIR="$T/iso-empty-cc" bash "$ISOW/tests/probe.sh" 2>&1); rc=$?
+    check "$rc:$out" "0:ok" "  isolated wharf-runs copy: config_fixture.sh skips core_path.py when suite.sh already sourced"
+    out=$(env -u REGATTA_HOME REGATTA_CONFIG="$T/iso-cfg-home" CLAUDE_CONFIG_DIR="$T/iso-empty-cc" bash -c 'T=$(mktemp -d); trap '\''rm -rf "$T"'\'' EXIT; . "$1"; fixture_config "$T/config"; type dateat >/dev/null && echo ok' _ "$ISOW/tests/config_fixture.sh" 2>&1); rc=$?
+    check "$rc:$out" "0:ok" "  isolated wharf-runs copy: config_fixture.sh finds suite.sh via REGATTA_CONFIG/home when sourced first"
+  fi
+else
+  echo "  --   atlas absent: isolated plugin copy check uses a synthetic module"
+  ISO="$T/iso-syn/mod"
+  mkdir -p "$ISO/lib" "$ISO/tests"
+  cp "$TPL" "$ISO/lib/find_core.py"
+  cat > "$ISO/tests/s.sh" <<'EOF'
+#!/usr/bin/env bash
+set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
+fails=0; check 1 1 ok; [ "$fails" -eq 0 ]
+EOF
+  out=$(REGATTA_HOME="$ROOT" REGATTA_CONFIG="$T/iso-empty-cfg" CLAUDE_CONFIG_DIR="$T/iso-empty-cc" bash "$ISO/tests/s.sh" 2>&1); rc=$?
+  check "$rc" 0 "  isolated synthetic module finds suite.sh via REGATTA_HOME"
+fi
+echo "shared suite library: a call whose arguments broke fails, never a bare ok (issue [keel-check-empty-ok])"
+# Run in a child bash so the probe's own FAIL lines count there, not here.
+printf 'x\n' > "$T/se-file"
+out=$(bash -c 'fails=0; . "$1"; check a a "same"; check "" "" ""; check "" "" "empty both, described"; has "$2" "" "empty needle"; has "$2" x ""; has "$2" x "found"; check "" "" "x" "shifted"; has "$2" "" x "shifted"; echo "fails=$fails"' _ "$M/tests/lib/suite.sh" "$T/se-file" 2>&1)
+check "$(printf '%s\n' "$out" | grep -c '^  ok ') $(printf '%s\n' "$out" | grep -c '^  FAIL') $(printf '%s\n' "$out" | tail -1)" "3 5 fails=5" "  check with no description, has with no needle or description, either with four words (a two-word expansion shifted them): FAIL; a described empty match still ok"
+# a suite's own copy keeps the guard by starting with broke (issue [suite-local-helpers]); --first: (label, got, want)
+out=$(bash -c 'fails=0; . "$1"; mine() { broke --first check "$@" && { fails=$((fails+1)); return; }; [ "$2" = "$3" ] && echo "  ok   $1"; }; mine "label" a a; mine "" a a; mine label a; check --first x "--first is data"; echo "fails=$fails"' _ "$M/tests/lib/suite.sh" 2>&1)
+check "$(printf '%s\n' "$out" | grep -c '^  ok ') $(printf '%s\n' "$out" | grep -c '^  FAIL') $(printf '%s\n' "$out" | tail -1)" "1 3 fails=3" "  a suite's own copy through broke --first: an empty label and two words FAIL, counted its own way; a got of --first is data"
+check "$(printf '%s\n' "$out" | grep -c 'FAIL (check: no description)') $(printf '%s\n' "$out" | grep -c 'FAIL (check: got 2 arguments, wants 3)') $(printf '%s\n' "$out" | grep -c 'FAIL --first is data: expected')" "1 1 1" "  each broken call's line names its rule"
+echo "every suite's own check, has, hasnt or lacks starts with the shared guard, broke (issue [suite-local-helpers])"
+# (the lint's own fixtures below start each line with `|`, so this file's scan never reads them as copies)
+out=$(find "$ROOT/modules" \( -path '*/tests/*' -o -path '*/bench/*' \) -name '*.sh' -print0 | xargs -0 python3 "$M/tests/suite_helpers.py" 2>&1 | sed "s#$ROOT/##")   # 2>&1: a crash is no pass
+check "$out" "" "  no suite's own check, has, hasnt, lacks or assert_has skips broke, nor calls it unloaded (else: <file>:<line>: <name>, to start its body with broke)"
+sed 's/^|//' > "$T/sh1.sh" <<'EOF'
+|has() { case "$1" in *"$2"*) echo ok;; esac; }
+|check() {
+|  broke check "$@" && { fails=$((fails+1)); return; }
+|}
+|has() { broke check "$@" && { fails=$((fails+1)); return; }; }
+|has() { x; }   # broke: a predicate
+|has() { [ -z "${QUIET:-}" ] || return 0; broke has "$@" && { rc=1; return; }; }
+|lacks() { broke has "$@" && { rc=1; return; }; }
+|hasnt() { broke hasnt "$@" && return; }
+|function check { x; }
+|check()
+|{ broke --first check "$@" && { failed+=("b"); return; }; }
+|has()
+|{
+|  y
+|}
+EOF
+sed 's/^|//' > "$T/sh2.sh" <<'EOF'
+|. "$_SL"
+|hasnt() {   # a comment after the brace
+|  broke hasnt "$@" && { fails=$((fails+1)); return; }
+|}
+|check()
+|x "it broke R1's window"
+|hasnt() { broke hasnt "$@" && { local x=1; return; }; }
+|lacks() { broke lacks "$@" && { echo "a=b"; return; }; }
+|check() ( broke check "$@" && { fails=1; exit; } )
+|has() {
+|  # the guard
+|
+|  broke has "$@" && { fails=$((fails+1)); return; }
+|}
+EOF
+check "$(python3 "$M/tests/suite_helpers.py" "$T/sh1.sh" "$T/sh2.sh" "$T/no-such.sh" | sed "s#$T/##" | tr '\n' ';')" \
+  "sh1.sh:1: has;sh1.sh:5: has;sh1.sh:8: lacks;sh1.sh:9: hasnt;sh1.sh:10: check;sh1.sh:13: has;sh1.sh: calls broke, loads no suite.sh;sh2.sh:7: hasnt;sh2.sh:8: lacks;sh2.sh:9: check;no-such.sh: unreadable (No such file or directory);" \
+  "  the lint: no broke, another name's broke, one that counts nothing (no brace, a local, an echo), a function, next-line or subshell form without it, a file calling broke unloaded, an unreadable file flagged; the next line, a marker, a quiet return, --first, a comment before broke or after the brace, a bare call and the word in text pass"
+
+echo "the vendor box: tests/vendorbox_cases.py (the launcher every vendor turn composes through)"
+PYTHONPYCACHEPREFIX="$T/pycache" python3 "$M/tests/vendorbox_cases.py" || fails=$((fails+1))
+echo "quality: the code-quality gate's hard rules over the tree (wharf's quality --whole --base auto; code-quality S2, S3)"
+# The check line's `quality . --base auto` is a `line-<n>` id, which runs in the Macs' share only (share.sh), so
+# this case is how the Linux share, which runs this suite as `regatta`, reaches the trap lint, bash -n, ruff over
+# the tree and shellcheck's ratchet on the change (S3; a missing binary fails where linux-tools.sh ran, LINUX_TOOLS=1,
+# and prints SKIP anywhere else).
+if [ -f "$ROOT/modules/wharf/bin/quality" ]; then
+  out=$(QUALITY_TOOLS="$QTOOLS" python3 "$ROOT/modules/wharf/bin/quality" "$ROOT" --whole --base auto 2>&1); r=$?
+  check "$r" 0 "quality --whole --base auto: no unmarked trap-lint hit, every marker well formed, bash -n, ruff and shellcheck pass ($(echo "$out" | tail -1))"
+  printf '%s\n' "$out" | grep '^WAIVER shellcheck ' || true
+  [ "$r" -eq 0 ] || echo "$out" | grep '^FAIL'
+  # the call proved: the same command over a tree holding one unmarked hit fails, naming it (the shape spelled
+  # through a variable, so this file holds no hit of its own)
+  mkdir -p "$T/qw/modules/x/bin"; sd=sed
+  printf '#!/usr/bin/env bash\n%s -i %s s/a/b/ f\n' "$sd" "''" > "$T/qw/modules/x/bin/t.sh"
+  # the ceiling keeps git from walking up into a checkout that holds $T (the empty-.git trap's mirror)
+  out=$(GIT_CEILING_DIRECTORIES="$T" QUALITY_TOOLS="$QTOOLS" python3 "$ROOT/modules/wharf/bin/quality" "$T/qw" --whole 2>&1); r=$?
+  check "$r:$(echo "$out" | grep -c '^FAIL lint sed-i modules/x/bin/t.sh:2')" "1:1" "  …and the same call fails a tree holding an unmarked hit"
+else
+  echo "  --   wharf absent: the quality gate not run"
+fi
+
+# A host may be named after a confidential scope: what names it in an open repo asks host_word (scope-host-names)
+echo "host_word: this host in a branch, an attribution line and a commit's identity (scope-host-names)"
+check "$(python3 -I "$M/tests/host_word.py" rule "$M/hooks" 2>&1)" "ok" \
+  "  a neutral stand-in in an open repo, the host's own name in a scope's, nothing on a torn registry"
+check "$(python3 -I "$M/tests/host_word.py" roads "$ROOT" 2>&1)" "" "  no module line names a branch by the real host (else: <file>:<line>)"
+mkdir -p "$T/hw/modules/x/bin"
+cat > "$T/hw/modules/x/bin/t" <<'PY'
+b = "claude/%s/%s" % (common.host_name(), day)
+t = f"claude/{common.host_name()}/x"
+PY
+check "$(python3 -I "$M/tests/host_word.py" roads "$T/hw" | cut -d: -f1,2 | tr '\n' ' ')" "modules/x/bin/t:1 modules/x/bin/t:2 " "    and the scan sees both spellings"
+printf '{"scopes": {"zeta": {"confidential": true, "repos": []}}}\n' > "$T/hw/reg.json"; printf '{"scopes":' > "$T/hw/torn.json"
+check "$(CLAUDE_REPOS_JSON="$T/hw/reg.json" "$RG" host-word "$T/hw" zeta-agent) $(CLAUDE_REPOS_JSON="$T/hw/reg.json" "$RG" host-word "$T/hw" studio)" "node studio" \
+  "  regatta host-word <repo> <host>: the word, for a shell caller"
+check "$(CLAUDE_REPOS_JSON="$T/hw/reg.json" "$RG" host-word --own "$T/hw" zeta-agent | sed 's/-x[0-9a-f]\{8\}$/ marked/') $(CLAUDE_REPOS_JSON="$T/hw/reg.json" "$RG" host-word --own "$T/hw" studio)" \
+  "node marked studio" "    --own: the stand-in marked as that host's"
+out=$(CLAUDE_REPOS_JSON="$T/hw/torn.json" "$RG" host-word "$T/hw" studio 2>"$T/hw/err"); r=$?
+check "$r $out" "1 " "    a torn registry: exit 1, no word"
+check "$(grep -c 'registry cannot be read' "$T/hw/err")" 1 "    and why"
+git init -q "$T/hw/repo"
+CI() { CLAUDE_REPOS_JSON="$T/hw/$1.json" GIT_AUTHOR_NAME=t GIT_COMMITTER_NAME="$2" GIT_AUTHOR_EMAIL=t GIT_COMMITTER_EMAIL=t "$RG" commit-identity "$T/hw/repo" 2>/dev/null; }
+check "$(CI reg zeta-agent | cut -d= -f1 | tr '\n' ' ')$(CI reg zeta-agent | grep -c '=node')" "GIT_AUTHOR_EMAIL GIT_AUTHOR_NAME GIT_COMMITTER_EMAIL GIT_COMMITTER_NAME 4" \
+  "  regatta commit-identity <repo>: a stand-in's four settings where git's own name a scope"
+out=$(CI reg t); r=$?; check "$r $out" "0 " "    nothing where they name none"
+out=$(CI torn t); r=$?; check "$r $out" "1 " "    a torn registry: exit 1"
+
+# Python 3.15 removed load_module(); common.load_source is the one loader of a peer's file, and a file that runs
+# without the core keeps a copy that must stay its body (code-quality S4)
+echo "load_source: the core's loader of a peer's file, and its copies (code-quality S4)"
+check "$(python3 -I "$M/tests/load_source.py" copies "$ROOT" 2>&1)" "" \
+  "  every _load_source copy is load_source's body; no code outside the suites calls load_module (else: <file>:<line>)"
+check "$(python3 -I "$M/tests/load_source.py" probe "$M/hooks" 2>&1)" "ok" \
+  "  load_source keeps load_module's facts: the attributes, the entry, a reload, a second path, a failed load"
+python3 - "$M/hooks/common.py" "$T/ls" <<'PY'
+import os, sys
+core, root = sys.argv[1], sys.argv[2]
+text = open(core).read()
+start = text.index("def load_source(name, path):")
+end = text.index("    return sys.modules[name]\n", start) + len("    return sys.modules[name]\n")
+fn = text[start:end].replace("def load_source(", "def _load_source(", 1)
+for d in ("modules/regatta/hooks", "modules/x/bin", "modules/x/tests"):
+    os.makedirs(os.path.join(root, d), exist_ok=True)
+open(os.path.join(root, "modules/regatta/hooks/common.py"), "w").write(text)
+call = 'm = SourceFileLoader("a", "b").load_' + 'module()'
+open(os.path.join(root, "modules/x/bin/same"), "w").write("#!/usr/bin/env python3\n" + fn)
+open(os.path.join(root, "modules/x/bin/drift"), "w").write("#!/usr/bin/env python3\n" + fn.replace("sys.modules.pop(name, None)", "pass"))
+open(os.path.join(root, "modules/x/bin/sig"), "w").write("#!/usr/bin/env python3\n" + fn.replace("(name, path):", "(name, path, extra=None):", 1))
+open(os.path.join(root, "modules/x/bin/old.sh"), "w").write("#!/bin/sh\npython3 -c '%s'\n# %s\n" % (call, call))
+open(os.path.join(root, "modules/x/tests/t.py"), "w").write(call + "\n")
+PY
+check "$(python3 -I "$M/tests/load_source.py" copies "$T/ls" | sed 's/: .*//' | tr '\n' ' ')" \
+  "modules/x/bin/drift:2 modules/x/bin/old.sh:2 modules/x/bin/sig:2 " \
+  "  …and names a drifted body, a changed signature and a shell's call; not an equal copy, a comment or a suite"
+
+echo "mirror_transcripts: the transcript mirror's one reader for whole transcripts"
+python3 -I - "$M/hooks" "$T/mirror-tx" > "$T/mirror-tx.out" 2>&1 <<'PY'
+import json, os, sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import common
+top = Path(sys.argv[2]).resolve() / "transcripts"
+def put(rel, age=0, cwd=None):
+    f = top / rel
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("{}\n[1]\n" + (json.dumps({"cwd": cwd}) + "\n" if cwd else ""))
+    os.utime(f, (time.time() - age,) * 2)
+put("peer-a/.claude/projects/-Users-zed-projects-open-app/live.jsonl")
+put("peer-a/.claude-b/projects/-Users-zed-projects-open-app--claude-worktrees-t/wt.jsonl")
+put("peer-a/.claude/projects/-Users-zed-projects-open-app-x/sibling.jsonl")
+put("peer-a/.claude/projects/-Users-zed-projects-grp-inner/nested.jsonl")
+put("peer-a/.claude/projects/-Users-zed-projects-open-app/old.jsonl", 9 * 86400)
+put("peer-a/projects/transcripts/open-app/arch.jsonl")
+put("peer-a/projects/transcripts/inner/arch2.jsonl")
+put("peer-a/projects/transcripts/twin/arch3.jsonl")   # two keys' last part, one of them that name itself: neither's
+home = "/".join(["", "Users", "zed", "projects", ""])   # an archived file's own cwd tells what its folder's name cannot
+put("peer-a/projects/transcripts/twin/by-cwd.jsonl", cwd="/".join([home + "one/twin", ".claude", "worktrees", "t"]))
+put("peer-a/projects/transcripts/open-app/in-sub.jsonl", cwd=home + "open-app/docs")
+put("peer-a/projects/transcripts/open-app/clone.jsonl", cwd="/tmp/open-app")
+put("peer-a/projects/transcripts/open-app/deeper.jsonl", cwd=home + "scratch/open-app")
+put("peer-a/projects/transcripts/other/nested-in.jsonl", cwd=home + "open-app/vendor/other")   # another checkout inside it
+put("peer-a/projects/transcripts/inner/slug.jsonl", cwd=home + "grp/inner/docs")   # grp-inner has the same slug
+put("peer-a/projects/transcripts/t/gone-wt.jsonl", cwd="/".join([home + "sealed", ".claude", "worktrees", "t"]))   # sealed's own, by a folder that does not say so
+put("peer-a/projects/transcripts/open-app/in-sealed.jsonl", cwd=home + "sealed/vendor/open-app")
+sealed = lambda *at: "/".join(["", *at, ".claude", "worktrees", "t"])   # a removed worktree of a confidential repo, wherever it stood
+put("peer-a/projects/transcripts/t/srv-wt.jsonl", cwd=sealed("srv", "ci", "projects", "sealed"))
+put("peer-a/projects/transcripts/t/deep-wt.jsonl", cwd=sealed("Users", "zed", "work", "projects", "sealed"))
+put("peer-a/projects/transcripts/t/below-wt.jsonl", cwd=sealed("Users", "zed", "projects", "umb", "hidden"))   # the scope's entry is below the key umb
+put("peer-a/projects/transcripts/t/abs-wt.jsonl", cwd=sealed("opt", "vault-x"))   # an absolute member, in no projects folder
+put("peer-a/projects/transcripts/t/work-wt.jsonl", cwd=sealed("Users", "zed", "work", "sealed"))   # in no projects folder: by its name
+put("peer-a/projects/transcripts/scratch-p/scratch.jsonl", cwd="/scratch/-Users-zed-projects-sealed/id/scratch-p")
+put("peer-a/projects/transcripts/t/late-wt.jsonl", cwd=sealed("Users", "zed", "projects", "sealed"))
+put("peer-a/projects/transcripts/t/torn-wt.jsonl", cwd=home + "open-app")
+torn = top / "peer-a/projects/transcripts/t/torn-wt.jsonl"
+torn.write_text(json.dumps({"cwd": sealed("Users", "zed", "projects", "sealed"), "x": "y"})[:-3] + "\n" + torn.read_text())   # began in sealed, its line cut
+late = top / "peer-a/projects/transcripts/t/late-wt.jsonl"
+late.write_text("{}\n" * 80 + late.read_text())   # its first cwd far down
+put("peer-a/projects/transcripts/open-app/same-name.jsonl", cwd=home + "open-app/open-app")   # a package folder named after its repo
+put("peer-a/projects/transcripts/umb/umb-docs.jsonl", cwd=home + "umb/docs")
+put("a-first/projects/transcripts/twin/early.jsonl")   # sorts before peer-a, whose live copies are still read first
+put("peer-a/.claude/projects/-Users-zed-projects-sealed/s.jsonl")
+put("peer-a/projects/transcripts/sealed/s2.jsonl")
+put("peer-a/.claude/projects/-Users-zed-work-q/odd.jsonl")
+put("peer-a/.claude/projects/-private-tmp-c-501--Users-zed-projects-open-app--claude-worktrees-t-id-scratch-p/probe.jsonl")
+put("peer-a/.claude/projects/-Users-zed--claude-projects--Users-zed-projects-open-app-memory/login.jsonl")
+put("node-b/.claude/projects/-home-ci-projects-open-app/linux.jsonl")
+put("node-b/.claude/projects/-root-projects-open-app/root.jsonl")
+put("node-b/.claude/projects/-srv-ci-projects-open-app/srv.jsonl")   # a home kept elsewhere reaches no repo
+(top / "empty-c").mkdir()
+(top / "linked").symlink_to(top / "peer-a")
+(top / "node-b/.claude/projects/-home-ci-projects-ln").symlink_to(top / "peer-a/.claude/projects/-Users-zed-projects-open-app")
+common.MIRROR_DIR = top
+reg = {"repos": {"open-app": {}, "grp-inner": {}, "grp/inner": {}, "sealed": {}, "one/twin": {}, "twin": {}, "umb": {}},
+       "scopes": {"qz": {"repos": ["sealed", "umb/hidden", "/opt/vault-x"], "confidential": True}}}
+files, fenced, hosts = common.mirror_transcripts(time.time() - 7 * 86400, reg=reg)
+got = sorted((f.stem, h, r) for f, h, r in files)
+want = [("arch", "peer-a", "open-app"), ("by-cwd", "peer-a", "one/twin"), ("clone", "peer-a", ""), ("deeper", "peer-a", "scratch/open-app"),
+        ("early", "a-first", ""), ("nested-in", "peer-a", "open-app/vendor/other"), ("slug", "peer-a", "grp/inner"), ("in-sub", "peer-a", "open-app"), ("same-name", "peer-a", "open-app"), ("umb-docs", "peer-a", "umb"), ("arch2", "peer-a", "grp/inner"), ("arch3", "peer-a", ""), ("linux", "node-b", "open-app"),
+        ("live", "peer-a", "open-app"), ("login", "peer-a", ""), ("nested", "peer-a", "grp-inner"), ("probe", "peer-a", ""), ("root", "node-b", "open-app"),
+        ("sibling", "peer-a", "open-app-x"), ("srv", "node-b", ""), ("wt", "peer-a", "open-app")]
+assert got == sorted(want), got
+assert (fenced, hosts) == (12, ["a-first", "node-b", "peer-a"]), (fenced, hosts)
+order = [f.stem for f, h, r in files]
+assert order.index("nested") < order.index("early"), order   # any host's live copy before any host's archive
+assert order.index("nested") < order.index("arch2"), order   # a live copy before the archive's
+loads = json.loads
+def deep(s, *a, **kw):
+    raise RecursionError   # a line nested past the parser's depth: a cwd that could not be read is fenced, never the run's end
+json.loads = deep
+got = common.mirror_transcripts(reg=reg)
+assert "clone" not in {f.stem for f, h, r in got[0]} and "arch" in {f.stem for f, h, r in got[0]}, got
+assert ("clone", "open-app") in {(f.stem, r) for f, h, r in common.mirror_transcripts(reg={**reg, "scopes": {}})[0]}   # no scope to hide
+json.loads = loads
+import builtins
+real_open = builtins.open
+def shut(p, *a, **kw):
+    if str(p).endswith("gone-wt.jsonl"):
+        raise OSError("unreadable for a moment")
+    return real_open(p, *a, **kw)
+builtins.open = shut
+got = common.mirror_transcripts(reg=reg)
+builtins.open = real_open
+assert "gone-wt" not in {f.stem for f, h, r in got[0]}, got
+real = Path.stat
+def gone(self, **kw):
+    if self.name == "live.jsonl":
+        raise FileNotFoundError(str(self))
+    return real(self, **kw)
+Path.stat = gone   # the pull removes one file between the listing and its stat: the rest of its folder still counts
+left = {f.stem for f, h, r in common.mirror_transcripts(reg=reg)[0]}
+Path.stat = real
+assert "live" not in left and "old" in left, left
+common.read_registry = lambda path=None: (None, True)
+assert common.mirror_transcripts() == ([], 35, ["a-first", "node-b", "peer-a"]), common.mirror_transcripts()   # torn: all fenced
+common.read_registry, common.overlay_installed = lambda path=None: (None, False), lambda *a: True
+assert common.mirror_transcripts()[:2] == ([], 35), common.mirror_transcripts()   # no registry beside an overlay: as torn
+common.MIRROR_DIR = top.parent / "link"
+common.MIRROR_DIR.symlink_to(top)
+assert common.mirror_transcripts(reg=reg) == ([], 0, [])
+common.MIRROR_DIR = top / "nowhere"
+assert common.mirror_transcripts(reg=reg) == ([], 0, [])
+print("ok")
+PY
+check "$(cat "$T/mirror-tx.out")" "ok" \
+  "mirror_transcripts: another user's slug, a worktree, a Linux home, root's and the archive read as their repo; a sibling, a home elsewhere, a scratch folder, a confidential scope, a torn registry and a link not"
+
+echo "gh-etag: common.api's GETs of an open repo are conditional on the last ETag, a 304 free of the REST limit"
+check "$(python3 -I "$M/tests/gh_etag.py" "$M/hooks" 2>&1)" "ok" \
+  "  a 304 reads as the kept body; a change, no ETag, a POST, a token, a spoilt file, a sealed repo, the off switches"
+
+python3 -I "$M/tests/gh_calls_test.py"
+check "$?" 0 "gh-calls: counted and free replies, private paths, concurrent writers, retention and read-only report"
+
+echo "repo_action_guard: action refusal parity, override notices and unchanged gather_fence (names-open S19)"
+check "$(python3 -I "$M/tests/repo_action_guard.py" "$M/hooks" 2>&1)" "ok" \
+  "  config and registry guards, guarded child keys, aliases, 28 address layouts, torn/missing after import, override notices, gather_fence"
+
+echo "machine-voice: a POST that speaks on GitHub goes out as the registry's machine account where this host holds it"
+check "$(python3 -I "$M/tests/machine_voice.py" "$M/hooks" 2>&1)" "ok" \
+  "  comments, issues and reviews speak as the machine; a chosen token, other calls, GH_TOKEN, a refusal, no login keep theirs"
+
+echo "nolookup: walk, a realpath that stops at the NAS root (vendor-nas-write-guard-redo S2, S5)"
+check "$(python3 -I "$M/tests/nolookup_walk.py" "$M/hooks" 2>&1)" "ok" \
+  "  seeded paths by both spellings: 0 lookups under the root, the real path's text, main's answers, under/fold wrappers; loops, home, long chains, cost"
+
+echo "run_context: a session's record, read through the caller's ancestors, never its environment (vendor-github-parity-redo S9)"
+check "$(python3 -I "$M/tests/run_context.py" "$M/hooks" 2>&1)" "ok" \
+  "  probe a2's texts on a stand-in session; reused pid, torn, open, link, sweep, ps -A, override, crash; keys; the core's gate drop"
+echo "start_key: whose repository a session's start folder is in, read once at the stamp (vendor-github-parity-redo S14)"
+check "$(python3 -I "$M/tests/start_key.py" "$M/hooks" 2>&1)" "ok" \
+  "  probe k1's and k4's layouts on a real git, the run's own moves after the stamp, GIT_DIR, a sleeping and an absent git"
+echo "jev_named: one function names a source from a path, a key or nothing (jev-gates-split S4)"
+check "$(python3 -I "$M/tests/jev_named.py" "$M" 2>&1)" "ok" \
+  "  real-git fixtures for rows 01-52, readlink mount bound, NUL/unencodable rejection, symlink loops, peer paths"
+echo "jev_refusal: one guarded/confidential judge for ask, state paths and vet (jev-gates-split S5)"
+check "$(python3 -I "$M/tests/jev_refusal.py" 2>&1)" "ok" \
+  "  all 52 shapes against main, with and without a registry; vendor exceptions, carry controls and source labels"
+echo "gh_core: every module tool that starts gh imports the core, which drops the gate at import, or is named (R4)"
+check "$(python3 -I "$M/tests/gh_core.py" "$ROOT" 2>&1)" "ok" \
+  "  each tool starting gh without the core in its text is named with why; no stale row"
+mkdir -p "$T/ghc/modules/x/bin"
+printf '#!/usr/bin/env python3\nimport os, subprocess\nsubprocess.run([os.environ.get("X_GH") or "gh", "pr", "list"])\n' > "$T/ghc/modules/x/bin/t"
+printf '#!/bin/bash\n# gh here is a comment\nif true; then gh pr view 1; fi\n' > "$T/ghc/modules/x/bin/u"
+printf '#!/usr/bin/env python3\nimport subprocess\nhit("gh")\nsubprocess.run(["git", "status"])\n' > "$T/ghc/modules/x/bin/v"
+check "$(python3 -I "$M/tests/gh_core.py" "$T/ghc" 2>&1 | grep -o '^modules/x/bin/[a-z]* ' | tr '\n' '|')" \
+  "modules/x/bin/t |modules/x/bin/u |" \
+  "  …and fails a new tool that starts gh without the core (an or-\"gh\" default, a shell line), never a word named"
+
+# One sandbox (S9): a seatbelt profile, proxy, or vendor CLI turn composed outside vendorbox.py and fence.py fails
+echo "vendorbox_lint: one turn-box composition in vendorbox.py and fence.py (one-sandbox S9)"
+vl_out=$(python3 -I "$M/tests/vendorbox_lint.py" "$ROOT" 2>&1); vl_rc=$?
+check "$vl_rc:$vl_out" "0:" \
+  "  no seatbelt profile, proxy or vendor CLI start is composed outside vendorbox.py and fence.py; callers route through vendorbox and adapters keep argv/stream code (else: <file>:<line>: <what>)"
+python3 - "$T/vl" "$T/vla" <<'PY'
+import os, sys
+
+vl, vla = sys.argv[1], sys.argv[2]
+for d in ("modules/regatta/hooks", "modules/wharf-runs/bin/harness_adapters", "modules/wharf-runs/node", "modules/wharf/bin", "modules/x/bin", "modules/x/tests"):
+    os.makedirs(os.path.join(vl, d), exist_ok=True)
+open(os.path.join(vl, "modules/regatta/hooks/fence.py"), "w").write('P = "(version 1) (deny default)"\nclass Proxy:\n    def do_CONNECT(self): pass\n')
+open(os.path.join(vl, "modules/regatta/hooks/vendorbox.py"), "w").write('fence.wrap()\n')
+open(os.path.join(vl, "modules/wharf-runs/bin/renderrelay.py"), "w").write('import vendorbox\nSANDBOX_EXEC = "/usr/bin/sandbox-exec"\np = f.profile("/tmp/w")\nsubprocess.run([SANDBOX_EXEC, "-p", p, "chrome"])\n')
+open(os.path.join(vl, "modules/wharf-runs/node/node-up.py"), "w").write('import tempfile\ndef codex_probe():\n    return tempfile.TemporaryDirectory(prefix="vendor-turn.")\n')
+open(os.path.join(vl, "modules/wharf-runs/bin/harness_adapters/agy.py"), "w").write('import subprocess, vendorbox\nvendorbox.Box(0).run()\ndef _argv(): return []\nEV = ("step_update", "result")\ndef sandbox_probe(): subprocess.run(["agy", "--input-format", "stream-json"])\n')
+open(os.path.join(vl, "modules/wharf-runs/bin/harness_adapters/codex.py"), "w").write('import subprocess, vendorbox\nb = vendorbox.Box(0); b.run(); b.seatbelt(); b.wrap()\ndef _argv(): return []\nEV = "turn.completed"\ndef _add_usage(): pass\ndef _wrap_run(box):\n    if box: return subprocess.run(["codex", "exec", "x"])\n')
+open(os.path.join(vl, "modules/wharf-runs/bin/vendorlib.py"), "w").write('import vendorbox\nvendorbox.Box(0).run()\n')
+open(os.path.join(vl, "modules/wharf-runs/bin/agybuild.py"), "w").write('import vendorbox\nvendorbox.Box(0).run()\n')
+open(os.path.join(vl, "modules/wharf-runs/bin/harness_adapters/orca.py"), "w").write('import vendorbox\nvendorbox.Box(0).command()\n')
+open(os.path.join(vl, "modules/wharf/bin/council"), "w").write('#!/usr/bin/env python3\nimport subprocess, vendorbox\nb = vendorbox.Box(0); b.seatbelt(); b.wrap(); vendorbox.listing()\ndef run_cli(argv): return subprocess.run(["codex", "exec", "x"])\n')
+open(os.path.join(vl, "modules/x/bin/ok.py"), "w").write('"""(version 1) (deny default)"""\nimport subprocess\n# sandbox-exec -f x\nsubprocess.run(["claude", "-p", "--tools", "", "hi"])\n')
+open(os.path.join(vl, "modules/x/tests/t.py"), "w").write('P = "(version 1) (deny default)"\n')
+open(os.path.join(vl, "modules/x/bin/sbpl.py"), "w").write('P = "(version 1)\\n(deny default)\\n"\n')
+open(os.path.join(vl, "modules/x/bin/wrap.py"), "w").write('fence.write_profile("/tmp/p", "")\n')
+open(os.path.join(vl, "modules/x/bin/prof.py"), "w").write('fence.profile("/tmp/w")\n')
+open(os.path.join(vl, "modules/x/bin/proxy.py"), "w").write('class Proxy:\n    def do_CONNECT(self): pass\n')
+open(os.path.join(vl, "modules/x/bin/turn_codex.py"), "w").write('import subprocess\nsubprocess.run(["codex", "exec", "hi"])\n')
+open(os.path.join(vl, "modules/x/bin/turn_agy.py"), "w").write('import subprocess\nsubprocess.run(["agy", "--input-format", "stream-json"])\n')
+open(os.path.join(vl, "modules/x/bin/turn_claude.py"), "w").write('import subprocess\nsubprocess.run(["claude", "-p", "--tools", "Bash", "hi"])\n')
+open(os.path.join(vl, "modules/x/bin/scratch.py"), "w").write('import tempfile\ntempfile.mkdtemp(prefix="vendor-turn.")\n')
+open(os.path.join(vl, "modules/x/bin/var.py"), "w").write('import subprocess\ndef go():\n    argv = ["codex", "exec"] + ["hi"]\n    subprocess.Popen(argv)\n')
+open(os.path.join(vl, "modules/x/bin/alias.py"), "w").write('import subprocess as sp\nfrom subprocess import run\nsp.run(["claude", "--print", "--tools", "Bash", "hi"])\nrun(args=["codex", "review"])\n')
+open(os.path.join(vl, "modules/x/bin/door.py"), "w").write('import socketserver\nclass Door(socketserver.StreamRequestHandler):\n    def handle(self):\n        if self.rfile.readline().split()[0] == b"CONNECT":\n            pass\n')
+open(os.path.join(vl, "modules/x/bin/sbx.py"), "w").write('SBX = "/usr/bin/sandbox-exec"\n')
+open(os.path.join(vl, "modules/x/bin/toolless.py"), "w").write('import subprocess\nsubprocess.run(["claude", "-p", "--tools", "", "x"])\nsubprocess.run(["claude", "-p", "--tools", "Bash", "--append-system-prompt", "", "x"])\n')
+open(os.path.join(vl, "modules/x/bin/esc.py"), "w").write('import re\nR = re.compile("\\d+")  # claude\n')
+open(os.path.join(vl, "modules/x/bin/bad.py"), "wb").write(b'import subprocess  # \xff\n')
+open(os.path.join(vl, "modules/x/bin/helper.py"), "w").write('import subprocess\ndef run(cmd, **kw):\n    return subprocess.run(cmd, **kw)\nrun(["codex", "exec", "hi"])\n')
+open(os.path.join(vl, "modules/x/bin/tools2.py"), "w").write('import subprocess\nNONE = ""\nsubprocess.run(["claude", "-p", "--tools", "", "--tools", "Bash", "x"])\nsubprocess.run(["claude", "-p", "--tools", NONE, "--allowedTools", NONE, "x"])\n')
+open(os.path.join(vl, "modules/x/bin/broker.py"), "w").write('# see vendorbox\nimport renderrelay as rr\nrr.Broker(1)\n')
+open(os.path.join(vl, "modules/x/bin/sh_turn.sh"), "w").write('#!/bin/sh\n# sandbox-exec -f p x\nsandbox-exec -f p x\ncodex exec hi\ncodex -m o3 exec hi\nclaude -p --tools "" x\n')
+
+for d in ("modules/regatta/hooks", "modules/wharf-runs/bin/harness_adapters", "modules/wharf/bin"):
+    os.makedirs(os.path.join(vla, d), exist_ok=True)
+open(os.path.join(vla, "modules/regatta/hooks/fence.py"), "w").write("")
+open(os.path.join(vla, "modules/regatta/hooks/vendorbox.py"), "w").write('FLAGS = ["--input-format"]\n')
+open(os.path.join(vla, "modules/wharf-runs/bin/harness_adapters/codex.py"), "w").write("import vendorbox\n")
+open(os.path.join(vla, "modules/wharf-runs/bin/harness_adapters/agy.py"), "w").write("import vendorbox\n")
+open(os.path.join(vla, "modules/wharf-runs/bin/vendorlib.py"), "w").write("import subprocess as sp, vendorbox\nB = vendorbox.Box\ndef turn(argv): return sp.run(argv)\n")
+open(os.path.join(vla, "modules/wharf/bin/council"), "w").write("#!/usr/bin/env python3\nimport vendorbox\n# vendorbox.Box seatbelt wrap listing\n")
+PY
+vl_syn=$(python3 -I "$M/tests/vendorbox_lint.py" "$T/vl" 2>&1); vl_syn_rc=$?
+check "$vl_syn_rc:$(printf '%s\n' "$vl_syn" | sed 's/: .*//' | tr '\n' ' ')" \
+  "1:modules/wharf-runs/bin/harness_adapters/agy.py:5 modules/wharf-runs/bin/harness_adapters/codex.py:7 modules/wharf/bin/council:4 modules/x/bin/alias.py:3 modules/x/bin/alias.py:4 modules/x/bin/bad.py:1 modules/x/bin/broker.py:3 modules/x/bin/door.py:4 modules/x/bin/helper.py:4 modules/x/bin/prof.py:1 modules/x/bin/proxy.py:1 modules/x/bin/proxy.py:2 modules/x/bin/sbpl.py:1 modules/x/bin/sbx.py:1 modules/x/bin/scratch.py:2 modules/x/bin/sh_turn.sh:3 modules/x/bin/sh_turn.sh:4 modules/x/bin/sh_turn.sh:5 modules/x/bin/toolless.py:3 modules/x/bin/tools2.py:3 modules/x/bin/turn_agy.py:2 modules/x/bin/turn_claude.py:2 modules/x/bin/turn_codex.py:2 modules/x/bin/var.py:4 modules/x/bin/wrap.py:1 " \
+  "  …and flags seatbelt profiles, fence/proxy calls (a socketserver CONNECT too), temp scratch, vendor turns through a variable argv, an import alias or a module's own wrapper, a second --tools, a sandbox-exec name, shell starts, a Broker beside a comment and an undecodable file; not renderrelay, docstrings, comments, toolless probes (a Name's \"\" too), an escape warning or tests; the dropped exemptions (run_cli, _wrap_run, sandbox_probe) fail"
+vla_syn=$(python3 -I "$M/tests/vendorbox_lint.py" "$T/vla" 2>&1); vla_syn_rc=$?
+check "$vla_syn_rc:$(printf '%s\n' "$vla_syn" | sed 's/: .*//' | tr '\n' ' ')" \
+  "1:modules/regatta/hooks/vendorbox.py:1 modules/wharf-runs/bin/harness_adapters/agy.py:1 modules/wharf-runs/bin/harness_adapters/agy.py:1 modules/wharf-runs/bin/harness_adapters/codex.py:1 modules/wharf-runs/bin/harness_adapters/codex.py:1 modules/wharf-runs/bin/vendorlib.py:1 modules/wharf/bin/council:1 " \
+  "  …and fails when adapter CLI flags leak into vendorbox, adapters drop argv/stream code, or a caller names vendorbox only in comments or never calls Box"
+rm -rf "$T/vl" "$T/vla"
+
+echo "in_place_ignored: a .gitignore with a negation rule is judged against main's tree (evolve-in-place-followups)"
+# 220labs' home ignores dreams/ and evolve/ beside `!.env.example`; every such repo had read as writing main in place.
+cat > "$T/ipi.py" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import common
+neg = "dreams/\nevolve/\n!.env.example\n"
+keep = "dreams/*\nevolve/\n!dreams/keep.md\n"
+under = lambda files: (lambda e: [f for f in files if f.startswith(e.rstrip("/") + "/")])
+print(sorted(common.in_place_ignored(neg, ["dreams", "evolve"])),
+      sorted(common.in_place_ignored(neg, ["dreams", "evolve"], tree=under([".env.example"]))),
+      sorted(common.in_place_ignored(keep, ["dreams", "evolve"], tree=under(["dreams/keep.md"]))),
+      sorted(common.in_place_ignored(keep, ["dreams", "evolve"], tree=under(["dreams/x.md"]))),
+      sorted(common.in_place_ignored(neg, ["dreams", "evolve"], tree=lambda e: None)))
+PY
+check "$(python3 -I "$T/ipi.py" "$M/hooks" 2>&1)" "[] ['dreams', 'evolve'] ['evolve'] ['dreams', 'evolve'] []" \
+  "  no tree: none; a negation off the entries: both; a tracked un-ignored record: not its entry; ignored files only: both; unread: none"
+rm -f "$T/ipi.py"
+
+echo "cgroup: cpu.max reader and suite worker pool bounds (ci-solid R16)"
+python3 -B "$M/tests/test_cgroup.py" || fails=$((fails+1))
+cat > "$T/cg_cases.py" <<'PY'
+import os, subprocess, sys, tempfile
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import cgroup
+
+real_affinity_cpus = cgroup.affinity_cpus
+cgroup.affinity_cpus = lambda: None  # These cases isolate quota; test_cgroup.py covers affinity.
+with tempfile.TemporaryDirectory() as tmp:
+    t = Path(tmp)
+    # Missing directory or file -> None, pool_jobs returns default
+    assert cgroup.cgroup_cpus(t / "missing") is None
+    assert cgroup.pool_jobs(6, t / "missing") == 6
+    assert cgroup.pool_jobs(0, t / "missing") == 1
+
+    # Uncapped ("max") and malformed values -> None, default kept
+    for raw in ("max 100000\n", "", "bad\n", "0 100000\n", "-100 100000\n",
+                "100000 0\n", "100000\n", "100000 100000 extra\n"):
+        (t / "cpu.max").write_text(raw)
+        assert cgroup.cgroup_cpus(t) is None, raw
+        assert cgroup.pool_jobs(6, t) == 6, raw
+
+    # Integer, fractional (ceil), sub-1 (floor at 1), non-standard period, and default cap
+    for raw, want_cpus, default, want_jobs in (
+        ("200000 100000\n", 2.0, 6, 2),
+        ("200000 100000\n", 2.0, 1, 1),
+        ("250000 100000\n", 2.5, 6, 3),
+        ("50000 100000\n", 0.5, 6, 1),
+        ("800000 100000\n", 8.0, 6, 6),
+        ("50000 20000\n", 2.5, 4, 3),
+    ):
+        (t / "cpu.max").write_text(raw)
+        assert abs(cgroup.cgroup_cpus(t) - want_cpus) < 1e-9, raw
+        assert cgroup.pool_jobs(default, t) == want_jobs, (raw, default)
+
+    # Nested cgroup chain via /proc/self/cgroup: tightest ancestor wins
+    root = t / "cg"
+    leaf = root / "user.slice" / "app.slice" / "job.service"
+    leaf.mkdir(parents=True)
+    proc = t / "proc_cgroup"
+    proc.write_text("0::/user.slice/app.slice/job.service\n")
+    (root / "user.slice" / "cpu.max").write_text("max 100000\n")
+    (root / "user.slice" / "app.slice" / "cpu.max").write_text("200000 100000\n")
+    assert cgroup.pool_jobs(8, root, proc) == 2   # leaf missing cpu.max, parent slice caps at 2
+    (leaf / "cpu.max").write_text("max 100000\n")
+    assert cgroup.pool_jobs(8, root, proc) == 2   # leaf uncapped, parent slice still caps at 2
+    (leaf / "cpu.max").write_text("300000 100000\n")
+    assert cgroup.pool_jobs(8, root, proc) == 2   # parent tighter than leaf
+    (leaf / "cpu.max").write_text("150000 100000\n")
+    assert cgroup.pool_jobs(8, root, proc) == 2   # ceil(1.5) == 2, leaf tighter than parent
+    # outside the namespace root: no quota is read, not a sibling's nor the root's
+    (root / "job.scope").mkdir()
+    (root / "job.scope" / "cpu.max").write_text("100000 100000\n")
+    (root / "cpu.max").write_text("100000 100000\n")
+    proc.write_text("0::/../../job.scope\n")
+    assert cgroup.pool_jobs(6, root, proc) == 6
+    (root / "cpu.max").unlink()
+
+    # CLI and REGATTA_CGROUP_DIR
+    (t / "cpu.max").write_text("250000 100000\n")
+    env = dict(os.environ, REGATTA_CGROUP_DIR=str(t))
+    out = subprocess.check_output([sys.executable, "-I", str(Path(sys.argv[1]) / "cgroup.py"), "6"], env=env, text=True)
+    assert out.strip() == str(min(3, real_affinity_cpus() or 3)), out
+    for bad_args in ([], ["0"], ["abc"], ["6", "7"]):
+        r = subprocess.run([sys.executable, "-I", str(Path(sys.argv[1]) / "cgroup.py")] + bad_args,
+                           env=env, capture_output=True, text=True)
+        assert r.returncode == 2, (bad_args, r)
+print("ok")
+PY
+check "$(python3 -I "$T/cg_cases.py" "$M/hooks" 2>&1)" "ok" \
+  "  cgroup_cpus, pool_jobs, nested ancestor chains, malformed cpu.max and CLI"
+rm -f "$T/cg_cases.py"
+if [ -f "$ROOT/modules/helm/lib/find_core.py" ] && [ -f "$ROOT/modules/wharf-runs/lib/core_path.py" ]; then
+  mkdir -p "$T/cg2"; printf '200000 100000\n' > "$T/cg2/cpu.max"
+  cg_want=$(python3 -c 'import os; print(min(2, len(os.sched_getaffinity(0))) if hasattr(os, "sched_getaffinity") else 2)')
+  for mod in helm keel lighthouse; do
+    check "$(REGATTA_CGROUP_DIR="$T/cg2" python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import find_core; sys.path.insert(0, find_core.hooks()); import cgroup; print(cgroup.pool_jobs(8), cgroup.pool_jobs(4), cgroup.pool_jobs(6))' "$ROOT/modules/$mod/lib")" \
+      "$cg_want $cg_want $cg_want" "  $mod's find_core loads cgroup.pool_jobs within quota and affinity"
+  done
+  check "$(REGATTA_CGROUP_DIR="$T/cg2" python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import core_path; sys.path.insert(0, core_path.hooks()); import cgroup; print(cgroup.pool_jobs(6))' "$ROOT/modules/wharf-runs/lib")" \
+    "$cg_want" "  wharf-runs core_path loads cgroup.pool_jobs within quota and affinity"
+  for spec in "helm:HELM_CHECK_JOBS" "keel:KEEL_CHECK_JOBS" "lighthouse:LIGHTHOUSE_CHECK_JOBS"; do
+    mod="${spec%%:*}"; var="${spec#*:}"
+    grep -q 'cgroup\.pool_jobs(' "$ROOT/modules/$mod/tests/check.sh"; rc=$?
+    check "$rc:$(env "$var=0" bash "$ROOT/modules/$mod/tests/check.sh" >/dev/null 2>&1; echo $?)" "0:2" \
+      "  $mod/tests/check.sh uses cgroup.pool_jobs and rejects $var=0"
+  done
+  # a leading zero or a count `[` cannot read left the side loop spinning (ci-solid's fix-round review): refused at once
+  for spec in "helm:HELM_CHECK_JOBS" "keel:KEEL_CHECK_JOBS"; do
+    mod="${spec%%:*}"; var="${spec#*:}"
+    # bounded from outside (no `timeout` on a Mac): a regression would run the suite's parts, or spin
+    check "$(python3 "$M/tests/jobs_refusal.py" "$ROOT/modules/$mod/tests/check.sh" "$var")" "2:True 2:True 2:True" \
+      "  $mod/tests/check.sh refuses $var of 00, 01 and twenty digits before any part runs"
+  done
+  check "$(grep -c 'cgroup\.pool_jobs(6)' "$ROOT/modules/wharf-runs/tests/test_vendor.sh")" "1" \
+    "  wharf-runs/tests/test_vendor.sh uses cgroup.pool_jobs(6)"
+fi
+
+echo "pass_slot: one rule names a weekly pass's cycle"
+python3 "$M/tests/pass_slot_cases.py" > "$T/pass-slot.out" 2>&1; rc=$?; check "$rc" 0 "tests/pass_slot_cases.py: $(tail -1 "$T/pass-slot.out")"
+[ "$rc" = 0 ] || cat "$T/pass-slot.out"
+
+echo "size_split: code vs test path classifier and scaled cap helpers"
+python3 -I - "$M/hooks" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import size_split
+
+assert size_split.CODE_RATIO == 1.5
+assert size_split.TEST_RATIO == 4
+
+test_paths = (
+    "tests/smoke.py",
+    "./tests/a.sh",
+    "modules/wharf/tests/check.sh",
+    "a/tests/fixtures/data.json",
+    "test_foo.py",
+    "src/test_helper.sh",
+    "a/b_test.py",
+    "scripts/run_test.sh",
+    "web/app.test.js",
+    "ui/view.test.ts",
+)
+code_paths = (
+    "docs/tests-guide.md",
+    "test_utils/helper.py",
+    "testing/a.py",
+    "docs/test-notes.md",
+    "modules/regatta/tests",
+    "CHANGELOG.md",
+    "src/app.py",
+    "foo_test.js",
+    "bar.test.py",
+)
+for p in test_paths:
+    assert size_split.is_test_path(p), f"expected test path: {p}"
+for p in code_paths:
+    assert not size_split.is_test_path(p), f"expected code path: {p}"
+
+assert size_split.split_counts({"src/a.py": 10, "docs/tests-guide.md": 5, "tests/test_a.py": 20, "b_test.sh": 7}) == (15, 27)
+assert size_split.split_counts([("x.py", 3), ("a.test.ts", 9)]) == (3, 9)
+
+assert size_split.scaled_caps(100) == (150, 400)
+assert size_split.scaled_caps(1000) == (1500, 4000)
+assert size_split.scaled_caps(51) == (76.5, 204)
+assert size_split.fmt_cap(150.0) == "150"
+assert size_split.fmt_cap(76.5) == "76.5"
+
+assert size_split.within_cap(149, 399, 100)
+assert not size_split.within_cap(150, 0, 100)
+assert not size_split.within_cap(0, 400, 100)
+assert size_split.at_or_over_cap(150, 0, 100)
+assert not size_split.at_or_over_cap(1499, 3999, 1000)
+assert size_split.at_or_over_cap(1500, 0, 1000)
+assert size_split.at_or_over_cap(0, 4000, 1000)
+
+assert size_split.breaches(150, 400, 100, strict=True) == []
+assert size_split.breaches(151, 400, 100, strict=True) == [("code", 151, 150)]
+assert size_split.breaches(150, 401, 100, strict=True) == [("test", 401, 400)]
+assert size_split.breaches(150, 400, 100, strict=False) == [("code", 150, 150), ("test", 400, 400)]
+
+raw_text = b"10\t2\tsrc/a.py\0003\t1\tdocs/tests-guide.md\00025\t5\ttests/a.py\000"
+assert size_split.numstat_split(raw_text) == ((13, 25), ["src/a.py", "docs/tests-guide.md", "tests/a.py"], False)
+assert size_split.numstat_split(raw_text, changed=True) == ((16, 30), ["src/a.py", "docs/tests-guide.md", "tests/a.py"], False)
+raw_bin = raw_text + b"-\t-\tblob.dat\000"
+assert size_split.numstat_split(raw_bin) == ((13, 25), ["src/a.py", "docs/tests-guide.md", "tests/a.py", "blob.dat"], True)
+assert size_split.numstat_split(raw_bin, changed=True) is None
+PY
+check "$?" 0 "  size_split unit cases"
+
+echo "subject_mark and subject_of (issue-loop S29)"
+python3 - "$M/hooks" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import common
+
+sha_a = "a" * 40
+sha_b = "0123456789abcdef" * 2 + "01234567"
+
+samples = [
+    {"kind": "queue", "store": "fleet", "job_id": "job-123", "qid": "fleet:app--work--retry",
+     "repo": "org/app", "branch": "claude/host-a/2026-12-20-work--retry", "tip": sha_a},
+    {"kind": "breaker", "store": "fleet", "breaker": "host-a|build:claude"},
+    {"kind": "breaker", "store": "fleet", "breaker": "*|arm:codex"},
+    {"kind": "step", "repo": "org/app", "branch": "claude/host-a/2026-12-20-s29", "tip": sha_b, "job_id": "job-456"},
+    {"kind": "step", "repo": "org/app", "branch": "claude/host-a/2026-12-20-s29", "tip": sha_b},
+    {"kind": "landing", "repo": "org/app", "branch": "claude/host-a/2026-12-20-s29", "tip": sha_a},
+    {"kind": "landing", "branch": "claude/host-a/2026-12-20-s29", "tip": sha_a},
+    {"kind": "ask", "repo": "org/app", "branch": "claude/host-a/2026-12-20-s29", "ask_head": sha_a,
+     "ref": "docs/plan-2026-12-20.md#D3", "hash": "0123456789abcdef"},
+]
+for rec in samples:
+    mark = common.subject_mark(rec)
+    assert mark.startswith("<!-- regatta-subject: {") and mark.endswith("} -->"), mark
+    want = dict(rec, v=1)
+    got = common.subject_of("Lead line\n\n%s\n" % mark)
+    assert got == want, (got, want)
+    assert common.subject_of("Lead line\r\n\r\n%s\r\n" % mark) == want
+    assert common.subject_mark(got) == mark
+
+# Absent fields and non-40-hex tips/ask_heads are left out, never guessed.
+no_tip = common.subject_mark({"kind": "queue", "store": "fleet", "qid": "fleet:app--t", "repo": "org/app",
+                              "branch": "claude/host-a/2026-12-20-t", "tip": None, "job_id": ""})
+assert common.subject_of(no_tip) == {"v": 1, "kind": "queue", "store": "fleet", "qid": "fleet:app--t",
+                                     "repo": "org/app", "branch": "claude/host-a/2026-12-20-t"}
+for bad_sha in ("", "tip0", "HEAD", "A" * 40, "g" * 40, "a" * 39, "a" * 41):
+    m = common.subject_mark({"kind": "landing", "branch": "claude/host-a/2026-12-20-t", "tip": bad_sha})
+    assert common.subject_of(m) == {"v": 1, "kind": "landing", "branch": "claude/host-a/2026-12-20-t"}, bad_sha
+    m2 = common.subject_mark({"kind": "ask", "repo": "app", "branch": "claude/host-a/2026-12-20-t",
+                              "ask_head": bad_sha, "ref": "docs/d.md#D1", "hash": "1234567890abcdef"})
+    assert "ask_head" not in common.subject_of(m2), bad_sha
+
+# HTML comment terminators, Unicode line separators and @mentions inside values stay escaped and decode clean.
+tricky = {"kind": "breaker", "store": "fleet", "breaker": "host-a-->b--!>|<c>@user\u2028\u2029\x85"}
+tmark = common.subject_mark(tricky)
+assert "-->" not in tmark[:-4] and "--!>" not in tmark and "@" not in tmark and "\u2028" not in tmark, tmark
+assert common.subject_of(tmark) == dict(tricky, v=1)
+
+# Quoted markers in untrusted prose are neutralized by unmark_subject so the real subject line wins.
+quoted = common.unmark_subject("prose quoting\n" + common.subject_mark(samples[0]))
+assert common.subject_of(quoted) is None
+combined = quoted + "\n\n" + common.subject_mark(samples[1])
+assert common.subject_of(combined) == dict(samples[1], v=1)
+
+# Writer refuses bad inputs without raising.
+for bad_in in (None, "x", [], {}, {"kind": "unknown", "branch": "b"}, {"kind": "step"},
+               {"kind": "step", "branch": "b", "extra": "x"}, {"kind": "step", "branch": 123},
+               {"kind": "step", "branch": "a\nb"}, {"kind": "step", "v": 2, "branch": "b"},
+               {"kind": "step", "v": True, "branch": "b"}, {"kind": "breaker", "store": "fleet"}):
+    assert common.subject_mark(bad_in) == "", bad_in
+
+# Reader refuses none, two lines, malformed lines, bad JSON, duplicate keys, bad SHAs and unknown versions.
+m1 = common.subject_mark(samples[0])
+m2 = common.subject_mark(samples[1])
+for bad_txt in (
+    None, "", "plain issue body with no marker",
+    m1 + "\n" + m2,
+    m1 + " " + m2,
+    m1 + "\n<!-- regatta-subject: {broken -->",
+    "prefix " + m1,
+    m1 + " suffix",
+    "<!-- regatta-subject: not-json -->",
+    "<!-- regatta-subject: [] -->",
+    '<!-- regatta-subject: {"v": 2, "kind": "step", "branch": "b"} -->',
+    '<!-- regatta-subject: {"v": true, "kind": "step", "branch": "b"} -->',
+    '<!-- regatta-subject: {"v": "1", "kind": "step", "branch": "b"} -->',
+    '<!-- regatta-subject: {"kind": "step", "branch": "b"} -->',
+    '<!-- regatta-subject: {"v": 1, "kind": "unknown", "branch": "b"} -->',
+    '<!-- regatta-subject: {"v": 1, "kind": "step"} -->',
+    '<!-- regatta-subject: {"v": 1, "kind": "step", "branch": "b", "extra": "x"} -->',
+    '<!-- regatta-subject: {"v": 1, "kind": "step", "branch": ""} -->',
+    '<!-- regatta-subject: {"v": 1, "kind": "step", "branch": 7} -->',
+    '<!-- regatta-subject: {"v": 1, "kind": "step", "branch": "a\\nb"} -->',
+    '<!-- regatta-subject: {"v": 1, "kind": "step", "branch": "b", "tip": "not40hex"} -->',
+    '<!-- regatta-subject: {"v": 2, "v": 1, "kind": "step", "branch": "b"} -->',
+    '<!-- regatta-subject: {"v": 1, "kind": "breaker", "store": "fleet", "breaker": "a-->b"} -->',
+    '<!-- regatta-subject: {"v": 1, "kind": "breaker", "store": "fleet", "breaker": "a--!>b"} -->',
+    "prefix\u2028" + m1,
+    "prefix\x0b" + m1,
+    "<!-- regatta-subject: " + ("[" * 2000) + ("]" * 2000) + " -->",
+):
+    assert common.subject_of(bad_txt) is None, bad_txt
+PY
+check "$?" 0 "  subject_mark, subject_of and unmark_subject unit cases"
+
+echo "topic notes: tests/topic_notes.py (issue-loop S34), its cases and the three races of two writers side by side"
+tn_pids=""; tn_n=0
+for part in "Subjects Topics Settles" Interleavings.test_a_join_while_the_last_clear_closes \
+    Interleavings.test_a_back_races_a_clear Interleavings.test_both_clear_at_once; do
+  tn_log="${part%% *}"; tn_log="tn-${tn_log##*.}.log"
+  # shellcheck disable=SC2086  # a part is one or more case names
+  python3 -I "$M/tests/topic_notes.py" "$ROOT/modules" $part > "$T/$tn_log" 2>&1 &
+  tn_pids="$tn_pids $!:$tn_log"
+done
+for pid in $tn_pids; do
+  wait "${pid%%:*}"; rc=$?
+  check "$rc" 0 "  topic_notes.py, ${pid#*:}"
+  [ "$rc" = 0 ] || tail -40 "$T/${pid#*:}" | sed 's/^/    /'
+  tn_n=$((tn_n + $(sed -n 's/^Ran \([0-9]*\) test.*/\1/p' "$T/${pid#*:}" | grep . || echo 0)))
+done
+check "$tn_n" "$(grep -c '^    def test_' "$M/tests/topic_notes.py")" "  every case of topic_notes.py is in one part"
+
+# AGENTS.md loads into every session here and again after each compaction, so its size is a cost every turn pays;
+# it held 27,070 bytes before agents-md-cap (2026-12-13) moved the long lists into docs/contract/. A bullet that grows
+# past the cap moves its detail to a doc and keeps a pointer. The public twin has no AGENTS.md: skipped there.
+AGENTS_MD_MAX=20000
+echo "AGENTS.md stays within $AGENTS_MD_MAX bytes (loaded into every session)"
+if [ -f "$ROOT/AGENTS.md" ]; then
+  n=$(wc -c < "$ROOT/AGENTS.md" | tr -d ' ')
+  check "$([ "$n" -le "$AGENTS_MD_MAX" ] && echo within || echo "$n bytes")" "within" \
+    "  AGENTS.md: $n of $AGENTS_MD_MAX bytes (over: move a bullet's detail to docs/, keep a pointer)"
+else
+  echo "  skip no AGENTS.md here (the public twin)"
+fi
+
+echo "hand: a step handed to the owner, run under a pty and watched (tests/hand.py)"
+mkdir -p "$T/hand-case" && python3 "$M/tests/hand.py" "$M/bin/hand" "$T/hand-case" || fails=$((fails+1))
+
+echo "secrets paste: the owner's read, under a pty (tests/secrets_paste.py)"
+mkdir -p "$T/paste-case" && python3 "$M/tests/secrets_paste.py" "$M/bin/secrets" "$T/paste-case" || fails=$((fails+1))
+echo "secrets paste --hand: the step a session makes, and the owner's run of it (tests/secrets_hand.py)"
+mkdir -p "$T/hand-paste" && python3 "$M/tests/secrets_hand.py" "$M/bin/secrets" "$T/hand-paste" || fails=$((fails+1))
+out=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1] + "/hooks"); import common
+a, b = (common.load_source("paste_" + n, "%s/bin/%s" % (sys.argv[1], n)).AGENT_MARKERS for n in ("hand", "secrets"))
+print(bool(a) and a == b)' "$M")
+check "$out" True "  the markers of an agent's shell: secrets and hand hold the same"
 
 echo "the council's fence: tests/fence.sh (its own scratch HOME)"
 bash "$M/tests/fence.sh" || fails=$((fails+1))

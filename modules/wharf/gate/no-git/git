@@ -1,0 +1,3 @@
+#!/bin/sh
+# The git a gh finds in the gate's remote-only mode (gh.py): no repository, no remote and no key set, whatever is asked.
+[ "$1" = remote ] || exit 1

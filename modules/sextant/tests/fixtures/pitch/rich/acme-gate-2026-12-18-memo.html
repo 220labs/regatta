@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="generator" content="pitch memo">
+<title>Acme Gate: the pilot says ship it (sample document)</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;600;700;800&display=swap">
+<style>
+:root { --ink: #10222B; --muted: #4C5F68; --accent: #0A6F66; --paper: #FFFFFF; --raised: #F4F7F5; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --ink: #F2F2F2; --muted: #B4B4B4; --accent: #8AB4F8; --paper: #151515; --raised: #232323; }
+}
+:root[data-theme="dark"] { --ink: #F2F2F2; --muted: #B4B4B4; --accent: #8AB4F8; --paper: #151515; --raised: #232323; }
+body { margin: 0; background: var(--paper); color: var(--ink); font-family: 'Source Sans 3', Arial, sans-serif; font-size: 18px; line-height: 1.55; }
+main { max-width: 760px; margin: 0 auto; padding: 32px 16px 64px; overflow-wrap: break-word; }
+h1 { font-size: 34px; line-height: 1.15; margin: 0 0 24px; }
+h2 { font-size: 24px; line-height: 1.25; margin: 40px 0 12px; }
+h3 { font-size: 20px; margin: 28px 0 8px; }
+h4, h5, h6 { font-size: 18px; margin: 24px 0 8px; }
+a { color: var(--accent); }
+blockquote { margin: 16px 0; padding: 0 0 0 16px; border-left: 4px solid var(--accent); color: var(--muted); }
+table { display: block; overflow-x: auto; border-collapse: collapse; font-size: 16px; margin: 16px 0; }
+th, td { text-align: left; vertical-align: top; padding: 8px; border-bottom: 1px solid var(--muted); }
+pre { background: var(--raised); padding: 12px 16px; overflow-x: auto; }
+code { font-family: ui-monospace, Menlo, monospace; font-size: 16px; }
+hr { border: 0; border-top: 1px solid var(--muted); margin: 32px 0; }
+figure.fig { margin: 24px 0; }
+.fig img { max-width: 100%; height: auto; }
+figcaption { color: var(--muted); margin-top: 8px; }
+.fig.mmd .dk { display: none; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .fig.mmd .lt { display: none; }
+  :root:not([data-theme="light"]) .fig.mmd .dk { display: inline; }
+}
+:root[data-theme="dark"] .fig.mmd .lt { display: none; }
+:root[data-theme="dark"] .fig.mmd .dk { display: inline; }
+</style>
+</head>
+<body>
+<main>
+<h1>Acme Gate: the pilot says ship it (sample document)</h1>
+<p>Acme Gate is a fictional request gate; every number here is a sample.</p>
+<p>The pilot replayed 412 requests. The gate blocked 9, all known bad, and passed 403. The replay took 41 s.
+Median latency fell from 180 ms to 95 ms. Errors fell from 3.1% to 0.4%.</p>
+<p>Across the four teams the gate cut review time: Payments 38%, Search 27%, Mail 19%, Maps 12%.</p>
+<table>
+<thead><tr><th>Team</th><th>Review time saved (%)</th></tr></thead>
+<tbody>
+<tr><td>Payments</td><td>38</td></tr>
+<tr><td>Search</td><td>27</td></tr>
+<tr><td>Mail</td><td>19</td></tr>
+<tr><td>Maps</td><td>12</td></tr>
+</tbody>
+</table>
+<figure class="fig"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA4MDAgNDAwIiB3aWR0aD0iODAwIiBoZWlnaHQ9IjQwMCI+CiAgPHRpdGxlPkEgcmVxdWVzdCBwYXNzZXMgdGhlIGdhdGU8L3RpdGxlPgogIDxkZWZzPjxtYXJrZXIgaWQ9ImYtYXJyb3ciIG1hcmtlcldpZHRoPSIxMCIgbWFya2VySGVpZ2h0PSIxMCIgcmVmWD0iOCIgcmVmWT0iNSIgb3JpZW50PSJhdXRvIj48cGF0aCBkPSJNMCwwIEwxMCw1IEwwLDEwIHoiIGZpbGw9IiM0QzVGNjgiIC8+PC9tYXJrZXI+PC9kZWZzPgogIDxnPjxyZWN0IHg9IjIwIiB5PSIxNDAiIHdpZHRoPSIyMjAiIGhlaWdodD0iMTIwIiByeD0iMTIiIGZpbGw9IiNEOEY1RjAiIC8+PHRleHQgeD0iMTMwIiB5PSIyMTAiIGZvbnQtc2l6ZT0iMzAiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGZpbGw9IiMxMDIyMkIiPlJlcXVlc3Q8L3RleHQ+PC9nPgogIDxnPjxyZWN0IHg9IjI5MCIgeT0iMTQwIiB3aWR0aD0iMjIwIiBoZWlnaHQ9IjEyMCIgcng9IjEyIiBmaWxsPSIjMEE2RjY2IiAvPjx0ZXh0IHg9IjQwMCIgeT0iMjEwIiBmb250LXNpemU9IjMwIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmaWxsPSIjRkZGRkZGIj5HYXRlPC90ZXh0PjwvZz4KICA8Zz48cmVjdCB4PSI1NjAiIHk9IjE0MCIgd2lkdGg9IjIyMCIgaGVpZ2h0PSIxMjAiIHJ4PSIxMiIgZmlsbD0iI0Q4RjVGMCIgLz48dGV4dCB4PSI2NzAiIHk9IjIxMCIgZm9udC1zaXplPSIzMCIgdGV4dC1hbmNob3I9Im1pZGRsZSIgZmlsbD0iIzEwMjIyQiI+U2VydmljZTwvdGV4dD48L2c+CiAgPGxpbmUgeDE9IjI0MCIgeTE9IjIwMCIgeDI9IjI4OCIgeTI9IjIwMCIgc3Ryb2tlPSIjNEM1RjY4IiBzdHJva2Utd2lkdGg9IjQiIG1hcmtlci1lbmQ9InVybCgjZi1hcnJvdykiIC8+CiAgPGxpbmUgeDE9IjUxMCIgeTE9IjIwMCIgeDI9IjU1OCIgeTI9IjIwMCIgc3Ryb2tlPSIjNEM1RjY4IiBzdHJva2Utd2lkdGg9IjQiIG1hcmtlci1lbmQ9InVybCgjZi1hcnJvdykiIC8+Cjwvc3ZnPg==" alt="How a request passes the gate"><figcaption>How a request passes the gate</figcaption></figure>
+<table>
+<thead><tr><th>Option</th><th>Cost</th><th>Ready</th></tr></thead>
+<tbody>
+<tr><td>A: ship the gate</td><td>$4K</td><td>2 weeks</td></tr>
+<tr><td>B: extend the pilot</td><td>$1K</td><td>6 weeks</td></tr>
+<tr><td>C: do nothing</td><td>$0</td><td>now</td></tr>
+</tbody>
+</table>
+<p>The plan: pilot done in week 1, review in week 2, ship in week 4, all teams by week 8.</p>
+<p>The console lists each blocked request with the rule that blocked it.</p>
+<p>Read the guide at https://example.org/acme-gate/guide.</p>
+</main>
+</body>
+</html>

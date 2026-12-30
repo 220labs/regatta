@@ -1,0 +1,7 @@
+{
+  "name": "drive-rig",
+  "version": "0.1.0",
+  "description": "Who has a Google Drive file, sharing it with named people and taking it back, read back from Drive each time, with no browser; and the /drive skill.",
+  "author": {"name": "220 Labs"},
+  "dependencies": ["regatta", "comms", "lighthouse"]
+}

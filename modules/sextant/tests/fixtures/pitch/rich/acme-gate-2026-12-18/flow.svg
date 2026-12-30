@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 400" width="800" height="400">
+  <title>A request passes the gate</title>
+  <defs><marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#4C5F68"/></marker></defs>
+  <g><rect x="20" y="140" width="220" height="120" rx="12" fill="#D8F5F0"/><text x="130" y="210" font-size="30" text-anchor="middle" fill="#10222B">Request</text></g>
+  <g><rect x="290" y="140" width="220" height="120" rx="12" fill="#0A6F66"/><text x="400" y="210" font-size="30" text-anchor="middle" fill="#FFFFFF">Gate</text></g>
+  <g><rect x="560" y="140" width="220" height="120" rx="12" fill="#D8F5F0"/><text x="670" y="210" font-size="30" text-anchor="middle" fill="#10222B">Service</text></g>
+  <line x1="240" y1="200" x2="288" y2="200" stroke="#4C5F68" stroke-width="4" marker-end="url(#arrow)"/>
+  <line x1="510" y1="200" x2="558" y2="200" stroke="#4C5F68" stroke-width="4" marker-end="url(#arrow)"/>
+</svg>

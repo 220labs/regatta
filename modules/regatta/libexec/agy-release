@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""regatta agy-release — the files of an Antigravity kit release, from one published revision, ready to sign. Stdlib, Python 3.9.
+
+    regatta agy-release REV VERSION OUT [--reader] [--repo DIR]
+
+REV is a commit of the public repository (DIR, by default the current one) and OUT a folder that is not there yet. It gets the
+regular files the revision's own modules/regatta/templates/agy/release.txt lists, read from Git's objects and never from
+the checkout, with --reader those of release-reader.txt beside it too (the Messages reader, a release of its own: D1 of the kit's
+design), then `VERSION` and `SHA256SUMS`. A listed path that is missing, a link or no plain name refuses the
+release. The same revision and version give the same bytes. It signs nothing: it prints the command that does, for whoever holds
+the release key. bin/agy-kit verifies and installs the result.
+Exit 0 made, 2 refused.
+"""
+import argparse
+import hashlib
+import re
+import shlex
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))  # cq: path-load a core tool finds the core beside itself
+import common  # noqa: E402
+
+LIST = "modules/regatta/templates/agy/release.txt"
+READER_LIST = "modules/regatta/templates/agy/release-reader.txt"
+PLAIN = re.compile(r"(?:[A-Za-z0-9_][A-Za-z0-9._-]*/)*[A-Za-z0-9_][A-Za-z0-9._-]*")   # bin/agy-kit LISTED's path
+
+
+class Refused(Exception):
+    pass
+
+
+def git(repo: str, *args: str) -> bytes:  # cq: git-wrapper common's reader, its None made a refusal
+    out = common._git_out(repo, *args, binary=True, env=common._git_clean_env())
+    if out is None:
+        raise Refused(f"git {next(a for a in args if not a.startswith('-'))} did not answer in {repo}")
+    return out
+
+
+def blob(repo: str, rev: str, path: str) -> bytes:
+    """PATH's bytes in REV, a regular file there."""
+    kind = git(repo, "--literal-pathspecs", "ls-tree", "--full-tree", rev, "--", path).split(None, 3)[:2]
+    if len(kind) != 2 or kind[0] not in (b"100644", b"100755") or kind[1] != b"blob":
+        raise Refused(f"{path} is no regular file in {rev[:12]}")
+    return git(repo, "cat-file", "blob", f"{rev}:{path}")
+
+
+def build(repo: str, name: str, version: str, out: Path, reader: bool) -> None:
+    if not re.fullmatch(r"(?:0|[1-9][0-9]{0,3})(?:\.(?:0|[1-9][0-9]{0,3})){2}", version):
+        raise Refused("a version is three numbers: 1.0.0")
+    rev = git(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{name}^{{commit}}").decode().strip()
+    lists = (LIST, READER_LIST) if reader else (LIST,)
+    listed = [x for part in lists for x in blob(repo, rev, part).decode().splitlines() if x and not x.startswith("#")]
+    if len({x.lower() for x in listed}) != len(listed) or not all(PLAIN.fullmatch(x) for x in listed):
+        raise Refused(f"{' or '.join(lists)} names a path twice, or one that is no plain relative path")
+    files = {p: blob(repo, rev, p) for p in listed}
+    files["VERSION"] = f"{version}\n".encode()
+    files["SHA256SUMS"] = "".join(f"{hashlib.sha256(files[p]).hexdigest()}  {p}\n" for p in sorted(files)).encode()
+    out.mkdir()   # there already: refused, never added to
+    for p, data in files.items():
+        (out / p).parent.mkdir(parents=True, exist_ok=True)
+        (out / p).write_bytes(data)
+    print(f"release {version} of {rev}, with{'' if reader else 'out'} the Messages reader: {len(files)} files in {out}\n"
+          f"sign it: ssh-keygen -Y sign -n agy-kit -f <the release key> {shlex.quote(str(out / 'SHA256SUMS'))}")
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(prog="regatta agy-release", description="The files of an Antigravity kit release, ready to sign.")
+    p.add_argument("rev")
+    p.add_argument("version")
+    p.add_argument("out")
+    p.add_argument("--reader", action="store_true", help="with the Messages reader")
+    p.add_argument("--repo", default=".")
+    a = p.parse_args()
+    try:
+        build(a.repo, a.rev, a.version, Path(a.out), a.reader)
+    except (Refused, OSError) as e:
+        print(f"agy-release: {e}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
