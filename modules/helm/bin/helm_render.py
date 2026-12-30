@@ -5173,7 +5173,7 @@ def reports_view(prs, at, empty=False, covered=()):
                     row.pop(k_own, None)
     try:
         day_brief.attach(days, _fence_key(reg, conf), lambda v: scrub(_scalar(fence.scrub(v) if fence else "")), lambda ts: _hhmm(ts, tz),
-                         lambda: _blocked(_reader_safe(doc_records, [], t_from - 7 * 86400, fence, covered)))
+                         lambda: _blocked(_reader_safe(doc_records, [], t_from - 7 * 86400, fence, covered)), fence)
     except Exception as e:   # noqa: BLE001  # cq: broad-except a kept summary that will not read costs itself, never the landings
         print("helm board: the day summaries did not read (%s)" % type(e).__name__, file=sys.stderr)
     return days
@@ -5284,7 +5284,7 @@ REPORTS_CHILD_MAX = 3 * REPORTS_CHILD_S   # ...and never past this: a hung child
 REPORTS_OLD = 7200      # a copy served past this age is named in the board's output
 REPORTS_GUESS = 60      # a build's seconds where no kept copy says (its first, or after a torn copy)
 REPORTS_KILL_GRACE = 2.0   # a stale-key child's group is given this long after SIGTERM, then SIGKILL
-REPORTS_V = 3   # the kept copy's shape: bump it with any change to what reports_view returns, so no copy built by older code
+REPORTS_V = 4   # the kept copy's shape: bump it with any change to what reports_view returns, so no copy built by older code
                 # is served after a landing (as LIVE_V for the usage cache)
 
 

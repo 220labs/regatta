@@ -46,6 +46,7 @@
           { metric: 'Pages opened per lookup', today: '2', target: '1', measured: '1' }, { metric: 'Harbours covered', today: '12', target: '140', measured: null },
           { metric: 'Stale tables a week', today: '5', target: '0', measured: null }, { metric: 'Support asks a month', today: '7', target: '2', measured: null }] }],
       resources: {
+        // counted before 2026-12-29: no parts, so it renders as it did; timeFixture() is one counted since
         attention: { state: 'ok', why: '', active_min: 312, messages: 148, sessions: 21, switches: 63, longest_focus_min: 41,
           interruptions: { total: 97, paste: 40, handback: 31, permission: 11, ask: 14, login: 1, repeat: 0 }, predictable: 9 },
         infra: { state: 'ok', why: '', usd: 14.2, rows: [{ name: 'CI machines', usd: 9.1, detail: '212 machine-hours, 14 machines' },
@@ -68,11 +69,22 @@
       stopped: [row, null], blocked: [{ id: x, repo: x, ship: x, step: x, title: x, why: x, url: js }],
       ships: [{ id: x, figures: [{ src: 'https://example.invalid/a.png', caption: x }, { src: 'data:image/svg+xml;utf8,<svg onload="window.__pwned=3">', caption: x }, { src: 'data:text/html;base64,AAAA', caption: x }, { src: SVG + '" onerror="window.__pwned=4', caption: x }, { src: x }],
         timeline: [{ step: x, title: x, at: 1793000000 }, { step: x, title: x, at: x }, null], started: x, name: x, url: js, repo: x, brings: x, steps: [x, x], days: x, prs: x, cost: x, decisions: x, impact: [{ metric: x, today: x, target: x, measured: x, chart: { was: x, target: 4, landed: x, unit: x } }, { metric: x, today: x, target: x, measured: x, chart: { was: 9, target: 4, landed: 5, unit: x } }, null] }, null],
-      resources: { attention: { state: 'partial', why: x, active_min: 5, messages: x, sessions: x, switches: x, interruptions: { total: 2, '__proto__x': 2 } },
+      resources: { attention: { state: 'partial', why: x, misses: x, parts: { typing: { min: x, state: x, why: x }, reading: { min: 3, state: 'partial', why: x }, pages: x, overhead: { min: x } },
+        top: [{ title: x, url: js, min: 2 }, { title: x, url: 'vscode://anthropic.claude-code/open?session="onmouseover="x', min: 2 }, { title: { toString: 1 }, min: 3 }, null], other_min: x, confidential_min: x, active_min: 5, messages: x, sessions: x, switches: x, interruptions: { total: 2, '__proto__x': 2 } },
         infra: { state: 'ok', why: x, usd: 3, rows: [{ name: x, usd: x, detail: x }] }, tokens: { state: 'partial', why: x, vendors: [{ vendor: x, name: x, tokens: x, eff: 1, state: x }] } },
       groups: [{ id: x, name: x, url: js, repo: x, done: x, of: x, finished: x, steps: [{ step: x, title: x, t: x, prs: [{ what: x, url: js }] }] }],
       fixes: [row], upkeep: [row], orphans: [row, { what: 'plain', url: 'http://example.invalid/plain' }]
     };
+  }
+
+  /* the owner's time as day_brief's owner_time hands it over since 2026-12-29 */
+  function timeFixture() {
+    var url = 'vscode://anthropic.claude-code/open?session=0a1b2c3d-0000-4000-8000-00000000000', part = function (n, state, why) { return { min: n, state: state || 'ok', why: why || '' }; };
+    return { state: 'partial', why: 'one Mac did not answer', active_min: 552, messages: 148, sessions: 21, switches: 63, interruptions: { total: 97, paste: 40, handback: 31, permission: 11, ask: 14, login: 1 },
+      misses: 'the Helm board’s log starts later; decks say nothing of who reads them',
+      parts: { typing: part(138), reading: part(302, 'partial', 'one Mac did not answer'), pages: part(72), recordings: part(null, 'unread', 'no memo folder'), vscode: part(40), overhead: part(64) },
+      top: [{ title: 'Tide tables: read every harbour once a day', url: url + '1', min: 118 }, { title: 'Harbour lights on the chart, with the moon’s phase beside each high water', url: url + '2', min: 74 },
+        { title: 'A crew rota that knows the tides', url: null, min: 61 }, { title: 'Buoys: the first map', url: url + '4', min: 32 }], other_min: 221, confidential_min: 46 };
   }
 
   function shell() {
@@ -1228,6 +1240,24 @@
       /No summary yet for this day\./.test(empty) && noCard && noShips && noFolds && /Nothing has landed so far/.test(quietEmpty) && /Nothing landed in this window/.test(empty) && emptyTiles.split('not collected yet').length === 4 && !/\$0|\b0 m\b/.test(emptyTiles) &&
       /unread\s*no transcript read/.test(unreadTiles) && unreadTiles.split('not collected yet').length >= 3 && !/\$0/.test(unreadTiles),
       [emptyTiles, unreadTiles, quietEmpty].join(' | '));
+    var spent = timeFixture(), resT = dayFixture().resources; resT.attention = spent;
+    dayWith({ resources: resT });
+    var tp = $('#main [data-k="tparts"]'), bar = tp && $('.split', tp), ts = $('#main [data-k="tsess"]'), flex = bar ? $$('i', bar).map(function (i) { return parseFloat(i.style.flexGrow); }) : [];
+    var tTile = txt($('#main [data-k="res-time"]')), tKeys = tp ? $$('.sk1', tp).map(txt) : [], tRows = ts ? $$('.ts', ts).map(txt) : [], tLinks = ts ? $$('a', ts) : [], tSide = sideways();
+    dispatchEvent(new Event('beforeprint'));
+    var inkT = txt($('#main [data-k="res-time"]')) === tTile, inkRows = $$('#main [data-k="tsess"] .ts').length, inkLinks = $$('#main [data-k="tsess"] a').length;
+    dispatchEvent(new Event('afterprint'));
+    read('Reports: the owner\'s time is one bar by part that sums to the day, an unread part said so, the overhead said to be of the same minutes, reading said to be assumed, what is not seen in small, and the longest sessions with their links, plain names on paper',
+      /at least\s*9 h 12 m/.test(tTile) && flex.length === 4 && Math.abs(flex.reduce(function (a, b) { return a + b; }, 0) - 1) < 0.001 && flex[1] > flex[0] && flex[0] > flex[2] &&
+      tKeys.length === 6 && /^typing\s*2 h 18 m$/.test(tKeys[0]) && /^reading\s*≥ 5 h 2 m$/.test(tKeys[1]) && /^recordings\s*unread$/.test(tKeys[3]) && /^of which overhead.*1 h 4 m$/.test(tKeys[5]) && $$('.sw', tp)[3].className === 'sw sh3' && $$('.sw', tp)[5].className === 'sw none' &&
+      /assumed.*not measured/.test(txt(tp)) && /Not seen: the Helm board/.test(tTile) && /97 distractions/.test(tTile) &&
+      tRows.length === 6 && /1 h 58 m$/.test(tRows[0]) && /^other sessions\s*3 h 41 m$/.test(tRows[4]) && /^confidential scopes\s*46 m$/.test(tRows[5]) && tLinks.length === 3 && tLinks.every(function (a) { return /^vscode:\/\/anthropic\.claude-code\/open\?session=[\w-]+$/.test(a.getAttribute('href')); }) &&
+      inkT && inkRows === 6 && inkLinks === 0 && tSide,
+      [tTile.slice(0, 300), flex.join(), tKeys.join(' / '), tRows.join(' / '), tLinks.length, inkT, inkRows, inkLinks, tSide].join(' | '));
+    spent.parts.recordings = { min: 0, state: 'ok' }; spent.parts.overhead = { min: 0 }; spent.top = []; spent.misses = ''; dayWith({ resources: resT });
+    var bareT = [$$('#main [data-k="tparts"] .sk1').length, !$('#main [data-k="tsess"]'), !$('#main [data-k="tmiss"]')];
+    dayWith({ resources: dayFixture().resources }); bareT.push(!$('#main [data-k="tparts"], #main [data-k="tsess"], #main [data-k="tmiss"]'), /about\s*5 h 12 m/.test(txt($('#main [data-k="res-time"]'))));
+    read('Reports: a source with nothing that day is left out, a day with no session named lists none, and a day counted before the parts shows its total and distractions as it did', bareT.join() === '4,true,true,true,true', bareT.join());
     dayWith({}, ['brief', 'resources', 'ships', 'groups', 'fixes', 'upkeep', 'orphans']);
     unfold('landed'); unfold('finished');
     var oldTxt = txt($('#main .lists'));
@@ -1242,7 +1272,7 @@
     var view = $('#main .vbody:not([hidden])'), bt = txt($('#main')), hrefs = [].slice.call(view.querySelectorAll('a[href]')).map(function (a) { return a.getAttribute('href'); });
     var said = bt.split('<img src=x').length - 1;
     read('Reports: a hostile string in every field is printed as text, only an https address is linked, and only a picture\'s own bytes make an image',
-      !view.querySelector('img') && !$('#main [onerror], #main [onmouseover], #main [onload]') && !window.__pwned && said >= 30 && hrefs.every(function (h2) { return !/^\s*(javascript|data|http):/i.test(h2); }) && sideways(),
+      !view.querySelector('img') && !$('#main [onerror], #main [onmouseover], #main [onload]') && !window.__pwned && said >= 30 && hrefs.every(function (h2) { return !/^\s*(javascript|data|http|vscode):/i.test(h2); }) && sideways(),
       [said, !!view.querySelector('img'), window.__pwned, hrefs.join(' ').slice(0, 200), document.documentElement.scrollWidth + '/' + w].join(' | '));
     H.apply(baseDay);
 

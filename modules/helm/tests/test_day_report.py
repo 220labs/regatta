@@ -405,6 +405,65 @@ class Brief(unittest.TestCase):
             B.attach([ended], "k", str, lambda ts: "12:00")
             self.assertEqual([(ended["resources"][k]["state"], ended["resources"][k]["why"]) for k in ("infra", "tokens")], [(state, why), ("unread", "y")])
 
+    def attention(self, **kw):
+        """The owner's time as plumb's day-resources writes it: `sealed` is a confidential scope, and named."""
+        link = "vscode://anthropic.claude-code/open?session="
+        return dict({"state": "partial", "why": "scope sealed did not read", "active_min": 300, "messages": 9, "sessions": 4, "switches": 3, "longest_focus_min": 7,
+                     "interruptions": {"total": 5, "paste": 5}, "predictable": 1, "misses": "no log of sealed", "left_out": ["sealed"],
+                     "parts": {"typing": {"min": 100, "state": "ok", "why": "", "misses": ""}, "reading": {"min": 200, "state": "partial", "why": "sealed", "misses": ""},
+                               "pages": {"min": None, "state": "unread", "why": "x", "misses": ""}, "overhead": {"min": 20, "state": "ok", "why": "", "misses": ""}},
+                     "by_scope": [{"scope": "red", "min": 200, "overhead": 5}, {"scope": "sealed", "min": 60, "overhead": 0}, {"scope": None, "min": 40, "overhead": 15}],
+                     "by_session_top": [{"title": "Read the tides", "url": link + "a-1", "scope": "red", "min": 90}, {"title": "The sealed door", "url": link + "a-2", "scope": "red", "min": 50},
+                                        {"title": "A quiet name", "url": link + "a-3", "scope": "sealed", "min": 45}, {"title": None, "url": None, "scope": None, "min": 30},
+                                        {"title": "A bad  link", "url": "javascript:x", "scope": None, "min": 10}],
+                     "clock_span": [1, 2]}, **kw)
+
+    def spent(self, att, fence, clean=lambda v: v.replace("sealed", "<scope>")):
+        d = dict(self.days[0], ends=time.time() - DAY)
+        B._save(B._resources_file(), {"days": {d["date"]: {"at": time.time(), "attention": att}}})
+        B.attach([d], "k", clean, lambda ts: "12:00", fence=fence)
+        return d["resources"]["attention"]
+
+    def test_no_confidential_name_reaches_the_page_with_the_owners_time(self):
+        fence = mock.Mock(torn=False, blind=False, conf={"sealed": {}}, scrub=lambda t: t.replace("sealed", "<scope>"))
+        got = self.spent(self.attention(), fence)
+        self.assertNotIn("sealed", json.dumps(got))
+        self.assertEqual(got["top"], [{"title": "Read the tides", "url": "vscode://anthropic.claude-code/open?session=a-1", "min": 90}, {"title": "A bad link", "url": None, "min": 10}])
+        # a title that names one goes with its link; its minutes stay, and with the confidential line all of it sums to the day
+        self.assertEqual((got["confidential_min"], got["other_min"]), (60, 140))
+        self.assertNotIn("a-2", json.dumps(got))
+        self.assertNotIn("a-3", json.dumps(got))
+        self.assertEqual((got["why"], got["misses"], got["parts"]["reading"]["why"]), ("scope <scope> did not read", "no log of <scope>", "<scope>"))
+        self.assertEqual({k: v["min"] for k, v in got["parts"].items()}, {"typing": 100, "reading": 200, "pages": None, "overhead": 20})
+        # a scope no registry flags is no confidential line, and no name either: the day's other minutes
+        self.assertEqual(self.spent(self.attention(by_scope=[{"scope": "red", "min": 300, "overhead": 0}]), fence)["confidential_min"], 0)
+
+    def test_an_unread_fence_names_no_session(self):
+        for fence in (None, mock.Mock(torn=True, blind=False, conf={}), mock.Mock(torn=False, blind=True, conf={})):
+            got = self.spent(self.attention(), fence, clean=lambda _v: "")
+            self.assertEqual((got["active_min"], got["why"], [k for k in ("top", "other_min", "confidential_min") if k in got]), (300, "", []))
+            self.assertNotIn("sealed", json.dumps(got))
+
+    def test_a_day_counted_the_old_way_is_as_it_was_and_no_usual_for_a_new_one(self):
+        old = {k: v for k, v in self.attention(why="", state="ok").items() if k not in ("misses", "left_out", "parts", "by_scope", "by_session_top", "clock_span")}
+        self.assertEqual(self.spent(old, mock.Mock(torn=False, blind=False, conf={})), old)
+        for d in self.days:
+            d["resources"] = {"attention": dict(old, active_min=60), "infra": None, "tokens": None}
+        self.days[5]["resources"] = {"attention": dict(self.attention(), active_min=600), "infra": None, "tokens": None}
+        self.assertNotIn("minutes of attention", B.usual(self.days, 5))
+        self.assertEqual(B.usual(self.days, 4)["minutes of attention"], 60)
+
+    def test_the_model_reads_the_owners_time_as_totals_alone(self):
+        for d in self.days:
+            d["ends"] = d.get("ends") or time.time() - DAY
+        B._save(B._resources_file(), {"days": {d["date"]: {"at": time.time(), "attention": self.attention()} for d in self.days}})
+        B.put_resources(self.days, lambda ts: "12:00")   # as the job calls it: no fence, no words
+        self.assertNotIn("sealed", json.dumps([d["resources"] for d in self.days]))
+        doc = B.packet(self.days, 6, {"delta"}, {})[0]
+        self.assertEqual((doc["figures"]["minutes of attention"], doc["figures"]["interruptions"]), (300, 5))
+        for word in ("sealed", "Read the tides", "vscode", "a-1", "by_scope"):
+            self.assertNotIn(word, json.dumps(doc))
+
     def test_another_repos_steps_stay_out_of_the_packet(self):
         rows = [row("#1", title="own work", ship="p", steps=["a"]), dict(row("#2", title="their step", ship="p", steps=["b"]), repo="tenant")]
         meta = {"name": "Plan", "url": None, "repo": "delta", "done": 2, "of": 2}

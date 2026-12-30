@@ -2142,9 +2142,9 @@
     return (n / u[0]).toFixed(u[0] > 1 && n / u[0] < 10 ? 1 : 0) + u[1];
   }
   /* a split bar and its key: PARTS [{name, n, words, note}] in the collector's own order, so a part keeps its shade from day
-     to day; a part with no number is in the key alone */
+     to day (a list that leaves parts out gives each its own, SH); a part with no number is in the key alone */
   function splitHTML(parts) {
-    var tot = parts.reduce(function (a, p) { return a + (p.n > 0 ? p.n : 0); }, 0), sh = function (i) { return ' sh' + Math.min(i, 4); };
+    var tot = parts.reduce(function (a, p) { return a + (p.n > 0 ? p.n : 0); }, 0), sh = function (i) { var own = parts[i].sh; return own === '' ? ' none' : ' sh' + Math.min(own === undefined ? i : own, 4); };
     return (tot ? '<div class="split">' + parts.map(function (p, i) { return p.n > 0 ? '<i class="' + sh(i).trim() + '" style="flex:' + (p.n / tot).toFixed(4) + '" title="' + p.name + '"></i>' : ''; }).join('') + '</div>' : '') +
       '<div class="skey">' + parts.map(function (p, i) { return '<div class="sk1"' + (p.tip ? ' title="' + esc(p.tip) + '"' : '') + '><i class="sw' + sh(i) + '"></i><span>' + p.name + (p.note ? ' <span class="dim">' + p.note + '</span>' : '') + '</span><b>' + p.words + '</b></div>'; }).join('') + '</div>';
   }
@@ -2159,6 +2159,32 @@
       (b ? b.more : p && why ? '<div class="sm">' + esc(why) + '</div>' : '') + '</div>';
   }
   var DISTRACT = { paste: 'paste', handback: 'hand-back', permission: 'permission prompt', ask: 'ask', login: 'login', repeat: 'repeat' };
+  var TIME = [['typing', 'typing'], ['reading', 'reading'], ['pages', 'pages'], ['recordings', 'recordings'], ['vscode', 'VS Code']];
+  /* where the owner's minutes came from: one bar whose parts sum to the day, then the overhead, which is no part of its own
+     but some of the same minutes. A day counted before 2026-12-29 has no parts and shows none */
+  function timeParts(a) {
+    var P = obj(a.parts) ? a.parts : null, O = P && obj(P.overhead) ? num(P.overhead.min) : null;
+    if (!P) return '';
+    var rows = TIME.map(function (t, i) {
+      var p = obj(P[t[0]]) ? P[t[0]] : null, n = p ? num(p.min) : null, read = p && p.state !== 'unread' && n !== null;
+      if (read && !n && p.state === 'ok') return null;
+      return { name: t[1], sh: i, n: read ? n : null, tip: p ? str(p.why) : '', words: read ? (p.state === 'partial' ? '≥ ' : '') + mins(n) : '<span class="notyet">unread</span>' };
+    }).filter(Boolean);
+    if (O) rows.push({ name: 'of which overhead', sh: '', n: null, note: 'shared', tip: 'what no one session took, spread evenly over them', words: mins(O) });
+    return '<div class="tparts" data-k="tparts">' + splitHTML(rows) + '<div class="sm">Reading time is assumed from each reply’s length, not measured.</div>' +
+      (str(a.misses) ? '<div class="sm" data-k="tmiss">Not seen: ' + esc(a.misses) + '.</div>' : '') + '</div>';
+  }
+  /* the day's longest sessions. The link opens one in VS Code on the Mac that ran it, so on paper it is a plain name */
+  function sessionsHTML(a) {
+    var top = objs(a.top).filter(function (s) { return str(s.title) && num(s.min) !== null; });
+    var row = function (what, m, cls) { return '<div class="ts' + (cls || '') + '"><span>' + what + '</span><b>' + mins(m) + '</b></div>'; };
+    var rest = [['other sessions', a.other_min], ['confidential scopes', a.confidential_min]].filter(function (x) { return num(x[1]) > 0; });
+    if (!top.length) return '';   // the rest of nothing named is the whole day, which the tile says
+    return '<div class="tsess" data-hue="gold" data-k="tsess"><div class="fl">The longest sessions</div>' + top.map(function (s) {
+      var t = esc(s.title), at = /^vscode:\/\/anthropic\.claude-code\/open\?session=[\w-]{1,80}$/.test(str(s.url)) && !V.print ? s.url : '';
+      return row(at ? '<a href="' + esc(at) + '" title="opens in VS Code, on the Mac that ran it">' + t + '</a>' : t, s.min);
+    }).join('') + rest.map(function (x) { return row(x[0], x[1], ' dim'); }).join('') + '</div>';
+  }
   function timeBody(a) {
     var m = num(a.active_min);
     if (m === null) return null;
@@ -2169,7 +2195,7 @@
     var parts = known.filter(function (k) { return num(I[k]) > 0; }).map(function (k) { return { name: DISTRACT[k] + (I[k] === 1 ? '' : 's'), n: I[k], words: I[k] }; });
     Object.keys(I).forEach(function (k) { if (k !== 'total' && known.indexOf(k) < 0 && num(I[k]) > 0) left += I[k]; });
     if (left) parts.push({ name: 'other', n: left, words: left });
-    return { lead: 'about', big: mins(m), more: '<div class="sm">' + line + '</div><div class="sm distract">' + (total === null ? 'distractions ' + NOTYET : '<b>' + total + '</b> ' + (total === 1 ? 'distraction' : 'distractions')) + '</div>' + (total !== null && parts.length ? splitHTML(parts) : '') };
+    return { lead: 'about', big: mins(m), more: '<div class="sm">' + line + '</div>' + timeParts(a) + '<div class="sm distract">' + (total === null ? 'distractions ' + NOTYET : '<b>' + total + '</b> ' + (total === 1 ? 'distraction' : 'distractions')) + '</div>' + (total !== null && parts.length ? splitHTML(parts) : '') };
   }
   function tokenBody(t) {
     var vs = objs(t.vendors), eff = vs.filter(function (v) { return num(v.eff) !== null; });
@@ -2186,8 +2212,8 @@
     return { big: dollars(i.usd), more: splitHTML(objs(i.rows).map(function (r) { return { name: esc(r.name), n: num(r.usd), note: '', tip: str(r.detail), words: num(r.usd) === null ? NOTYET : dollars(r.usd) }; })) };
   }
   function resourcesHTML(D) {
-    var R = obj(D.resources) ? D.resources : {};
-    return '<section class="took" data-k="rres"><div class="gh"><h2 class="lbl">What it took</h2></div><div class="tiles res" data-k="rtiles">' + resTile('time', 'Your time', 'gold', R.attention, timeBody) + resTile('tokens', 'Tokens', 'violet', R.tokens, tokenBody) + resTile('infra', 'Infra', 'teal', R.infra, infraBody) + '</div></section>';
+    var R = obj(D.resources) ? D.resources : {}, ran = obj(R.attention) && R.attention.state !== 'unread' ? sessionsHTML(R.attention) : '';
+    return '<section class="took" data-k="rres"><div class="gh"><h2 class="lbl">What it took</h2></div><div class="tiles res' + (ran ? ' ran' : '') + '" data-k="rtiles">' + resTile('time', 'Your time', 'gold', R.attention, timeBody) + resTile('tokens', 'Tokens', 'violet', R.tokens, tokenBody) + resTile('infra', 'Infra', 'teal', R.infra, infraBody) + ran + '</div></section>';
   }
 
   /* ── the long lists, one line each: its count, its share as a bar, and its rows behind a click ── */

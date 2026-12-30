@@ -174,11 +174,14 @@ def floors(day):
 
 
 def sources(day):
-    """({a figure's name: what is in it}, {its name: what did not read}): infra's rows (one of $0 changes nothing), and
-    whether a vendor's figure has the other machines in it."""
+    """({a figure's name: what is in it}, {its name: what did not read}): infra's rows (one of $0 changes nothing), whether
+    a vendor's figure has the other machines in it, and which way the owner's minutes were counted."""
     infra, tok = ((day.get("resources") or {}).get(k) or {} for k in ("infra", "tokens"))
     rows = infra.get("rows") or ()
     held, unread = {"infra dollars": {r.get("name") for r in rows if r.get("usd")}}, {"infra dollars": {r.get("name") for r in rows if r.get("usd") is None}}
+    # the owner's time was typed messages alone until 2026-12-29: several times less, so neither count is the other's usual
+    whole = bool(((day.get("resources") or {}).get("attention") or {}).get("parts"))
+    held["minutes of attention"], unread["minutes of attention"] = {whole}, {not whole}
     for v in tok.get("vendors") or ():
         (unread if v.get("alone") else held)["%s tokens (millions)" % v.get("name")] = {"the other machines"}
     return held, unread
@@ -233,8 +236,48 @@ def counted(days, i):
 
 # ── what the board's pass reads ──
 
-def put_resources(days, clock):
-    """What day-resources last wrote, on DAYS: each one's three parts and each finished ship's spend."""
+COUNTS = ("active_min", "messages", "sessions", "switches", "longest_focus_min", "predictable")   # of the owner's day: numbers alone
+SOURCES = ("typing", "reading", "pages", "recordings", "vscode", "overhead")   # one clock's minutes; overhead is of the others'
+SHOWN = 6   # a day's sessions by name
+OPENS = re.compile(r"vscode://anthropic\.claude-code/open\?session=[\w-]{1,80}")
+
+
+def _number(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def owner_time(att, clean=None, fence=None):
+    """plumb's `attention` part as the board may hold it, field by field: another person reads the board, and the kept file
+    names confidential scopes. A session keeps its title and link only where the fence lets the whole title through;
+    any other's minutes are under `other_min`. Confidential scopes are one number together. No FENCE: no session, no such number.
+    No CLEAN: no words at all, what the job's packet is built from. A day counted before 2026-12-29 has no `parts`."""
+    say = clean or (lambda _t: "")
+    n = {k: _number(att.get(k)) for k in COUNTS}
+    cuts = att.get("interruptions") if isinstance(att.get("interruptions"), dict) else {}
+    out = dict(n, state=att.get("state"), why=say(str(att.get("why") or "")), interruptions={k: v for k, v in cuts.items() if _number(v) is not None})
+    parts = att.get("parts")
+    if not isinstance(parts, dict):
+        return out
+    out.update(misses=say(str(att.get("misses") or "")), parts={
+        k: {"min": _number(p.get("min")), "state": p.get("state"), "why": say(str(p.get("why") or ""))} for k, p in parts.items() if k in SOURCES and isinstance(p, dict)})
+    if not clean or fence is None or fence.torn or fence.blind or n["active_min"] is None or not isinstance(att.get("by_session_top"), list):
+        return out
+
+    def rows(key):
+        return [r for r in att.get(key) or () if isinstance(r, dict) and _number(r.get("min"))]
+    out["confidential_min"] = sum(r["min"] for r in rows("by_scope") if r.get("scope") in fence.conf)
+    out["top"] = []
+    for r in rows("by_session_top"):
+        title = " ".join(str(r.get("title") or "").split())
+        if title and r.get("scope") not in fence.conf and fence.scrub(title) == title and len(out["top"]) < SHOWN:
+            out["top"].append({"title": clean(title), "url": r["url"] if OPENS.fullmatch(str(r.get("url"))) else None, "min": r["min"]})
+    out["other_min"] = max(0, n["active_min"] - out["confidential_min"] - sum(r["min"] for r in out["top"]))
+    return out
+
+
+def put_resources(days, clock, clean=None, fence=None):
+    """What day-resources last wrote, on DAYS: each one's three parts (the owner's time through owner_time) and each finished
+    ship's spend."""
     res = _json(_resources_file()) or {}
     costs = res.get("ships") if isinstance(res.get("ships"), dict) else {}
     for s in (s for d in days for s in d["ships"]):
@@ -243,6 +286,8 @@ def put_resources(days, clock):
     for d in days:
         got = res.get(d["date"])
         d["resources"] = {k: got.get(k) for k in ("attention", "infra", "tokens")} if isinstance(got, dict) else None
+        if d["resources"] and isinstance(got.get("attention"), dict):
+            d["resources"]["attention"] = owner_time(got["attention"], clean, fence)
         at = got.get("at") or 0 if isinstance(got, dict) else 0
         if d["resources"] and at < min(d["ends"], time.time() - OLD):   # read while the day still ran, and not since: a floor
             for part in (p for p in d["resources"].values() if isinstance(p, dict) and p.get("state") in ("ok", "partial")):
@@ -286,11 +331,11 @@ def put_blocked(days, fence_key, clean, wide=None):
                 path.unlink(missing_ok=True)
 
 
-def attach(days, fence_key, clean, clock, wide=None):
+def attach(days, fence_key, clean, clock, wide=None, fence=None):
     """Put what is kept on DAYS: resources, the summary, each finished ship's line and the kind of each landing on no
     ship. FENCE_KEY: the fence the rows were built under; a summary written under another is not shown (a repo made
-    confidential since may be in its words). CLEAN scrubs a line, CLOCK(ts) gives a shown time; WIDE: put_blocked."""
-    put_resources(days, clock)
+    confidential since may be in its words). CLEAN scrubs a line, CLOCK(ts) gives a shown time; WIDE: put_blocked; FENCE: owner_time."""
+    put_resources(days, clock, clean, fence)
     put_blocked(days, fence_key, clean, wide)
     put_figures(days, fence_key, clean)
     kept = _json(_root() / KEPT) or {}
@@ -353,8 +398,8 @@ def _drawn(fence_key=None):
 
 def put_figures(days, fence_key, clean):
     """What the job drew, on each finished ship: the picture's words, size and key (pictures() holds the image); the newest
-    days' first, up to FIGURES_MAX in all. Pictures drawn under another fence leave the disk, their cached copies too: a
-    repo made confidential since may be in them."""
+    days' first, up to FIGURES_MAX in all. Pictures drawn under another fence leave helm's own disk, `day-figures`
+    too: a repo made confidential since may be in them. keel's diagram cache, which drew a doc's Mermaid, keeps its copies."""
     kept, left, was = _drawn(fence_key), FIGURES_MAX, _json(_root() / FIGURES)
     if was is not None and not (isinstance(was, dict) and was.get("fence") == fence_key):
         (_root() / FIGURES).unlink(missing_ok=True)

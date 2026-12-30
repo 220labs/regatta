@@ -5,8 +5,13 @@
 - The owner's time on the board and in VS Code (2026-12-29, `docs/owner-time-2026-12-29.md`): the extension appends each
   spell its local window is focused and in use to `state/helm/vscode-time/`, times, a digest of the checkout and the worktree's name, never a path
   (`vscode/src/spells.ts`). `bin/board_seen.js` and `board_seen.py` do the same for the board on screen, one room event an
-  hour, the owner's own alone and bounded in number, length and time; two lines in `helm_render.py`, named in the module, still have to
-  load them. Cases: `tests/test_board_seen.py`. `idea_capture.py` takes its list of agents' marks from the core.
+  hour, the owner's own alone and bounded in number, length and time; `helm_render.py` loads the page's part and drains the
+  events once it has the pass's answers. Cases: `tests/test_board_seen.py`. `idea_capture.py` takes its list of agents' marks from the core.
+  The daily report shows the day's time as one bar by part, with the overhead said to be some of the same minutes, that
+  reading is assumed and not measured, what no log saw, and the longest sessions with their links. `day_brief.owner_time`
+  hands the board these fields alone: a session whose title or scope is confidential loses title and link, its minutes under
+  "other sessions" or, for a confidential scope, in the one line "confidential scopes"; the model's packet holds totals. A day
+  counted the old way renders as it did and is no usual figure for a new one.
 - A question's card leaves out the receipt keel writes over a saved page note (keel-save-notes S1).
 
 - idea-start S32 (2026-12-29): on the backlog's Course doc a room's yes gives way, on an idea and on a step, to a signed
@@ -44,7 +49,8 @@
   dots per project, and a finished ship's card has its pictures, its goal bars and its steps on a timeline. A picture opens
   large on a click. The pictures are in `figures.json`, read once by key, so the state the page polls stays small.
   Export PDF prints the report alone, on A4 or Letter. No paragraph of a pull request, picture or caption that names a
-  confidential scope is read or shown, and a changed fence removes every picture drawn before it.
+  confidential scope is read or shown, and a changed fence removes every picture helm drew before it; keel's diagram cache,
+  which drew a doc's Mermaid, keeps its copies.
 - Backlog Course reads (2026-12-28): failed Git reads stop publication and keep page Saves pending for retry,
   preserving holds, answer authors and Open feedback. Missing documents and root parents remain empty; pruned
   dropped commits hold no pass. Releases dated beyond the clock allowance cover no later hold, including stored
