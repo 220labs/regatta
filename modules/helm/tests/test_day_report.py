@@ -368,7 +368,7 @@ class Brief(unittest.TestCase):
         common = mock.Mock(__file__=__file__)
         gate = common.load_source.return_value
         gate.resolve.return_value = {"model": "m"}
-        gate._picked_dir = lambda repo: "" if repo == "delta" else None
+        gate._picked_dir = gate._finish_dir = lambda repo: "" if repo == "delta" else None
         self.days[5]["landed"] = [dict(r, repo="elsewhere") for r in self.days[5]["landed"]]   # no login of its own: the days before still get theirs
         (root / "overview-reports.json").write_text(json.dumps({"sig": "s", "days": self.days}))
 
@@ -584,7 +584,7 @@ class Brief(unittest.TestCase):
 
     def test_a_fence_set_while_a_day_is_prepared_holds_before_the_model(self):
         root = Path(self.t.name)
-        gate = mock.Mock(_picked_dir=lambda _repo: "")
+        gate = mock.Mock(_finish_dir=lambda _repo: "")
         common = mock.Mock(__file__=__file__)
         common.load_source.return_value = gate
         for at in ("draw", "bodies"):
@@ -628,7 +628,7 @@ class Brief(unittest.TestCase):
         self.assertEqual([c[0][:3] for c in fake.figures.call_args_list], [(top, "docs/tide.md", "words")])
         self.assertEqual(json.loads((Path(self.t.name) / B.FIGURES).read_text()), {"fence": "k", "ships": {"doc:delta:docs/tide.md": [{"src": "data:x"}]}})
 
-    def _run(self, logins, answer, code=0):
+    def _run(self, logins, answer, code=0, late=None):
         """The job over a stand-in claude that keeps what it was sent."""
         root = Path(self.t.name)
         claude = root / "claude"
@@ -640,7 +640,7 @@ class Brief(unittest.TestCase):
 
         def load(name, path):
             gate = real(name, path)
-            gate._picked_dir = lambda repo: logins.get(repo)
+            gate._picked_dir, gate._finish_dir = logins.get, (late or logins).get
             return gate
         with mock.patch.dict(os.environ, {"CLAUDE_BIN": str(claude)}), mock.patch.object(helmlib._common(), "load_source", load), \
                 mock.patch.object(B, "collect", lambda *_a: None), mock.patch.object(B, "CALLS", 1):
@@ -660,6 +660,21 @@ class Brief(unittest.TestCase):
 
     def test_no_login_with_room_makes_no_call(self):
         self.assertIsNone(self._run({}, self.GOOD))
+
+    def test_the_landings_ceiling_is_this_jobs_own_road(self):
+        self.days[6]["orphans"] = [dict(repo="delta", what="#1", title="open work"), dict(repo="tenant", what="#2", title="their secret")]
+        self.days[6]["landed"].append(dict(repo="tenant", what="#2"))
+        sent = self._run({}, self.GOOD, late={"delta": "", "tenant": "/logins/t"})
+        self.assertIn("open work", sent)
+        self.assertNotIn("their secret", sent)   # a repo of another login stays out on this road too
+
+    def test_a_scopes_own_job_never_asks_for_the_landings_ceiling(self):
+        root, gate = Path(self.t.name), mock.Mock(_picked_dir=lambda _repo: None)
+        with mock.patch.object(helmlib._common(), "load_source", return_value=gate), mock.patch.object(B, "ask") as ask, \
+                contextlib.redirect_stdout(io.StringIO()) as said:
+            B.summaries(root, self.days, "k", lambda: False, lambda *_a: False)
+        self.assertEqual((gate._finish_dir.called, ask.called), (False, False))
+        self.assertIn("no login has room", said.getvalue())
 
     def test_a_failed_call_waits(self):
         self._run({"delta": ""}, self.GOOD, code=1)

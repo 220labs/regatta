@@ -898,14 +898,18 @@ def _routes(src, reg, common):
     return []   # an owner/name no key's github is: another owner's same-named repo is no route to that key
 
 
-def _pick_one(tool, route, deadline=None):
-    """One route's answer, cached: the picked CLAUDE_CONFIG_DIR, "" for the default dir, None for no answer. Every wait
-    ends by DEADLINE (a monotonic time; default PICK_TIMEOUT from now), the route's lock included, so callers queued
+# account's words for a login let past its set bars in its last hours ("Its drain line"): a landing's go on to 99% of the week
+_LIFTED = re.compile(r"\b(?:drain|lend) line\b")
+
+
+def _pick_one(tool, route, deadline=None, finish=False):
+    """One route's answer, cached: the picked CLAUDE_CONFIG_DIR, "" for the default dir, None for no answer. FINISH: a pick
+    that says no login has room (exit 3, never a pick that hung or broke) is asked again as a landing. Every wait ends by DEADLINE (a monotonic time; default PICK_TIMEOUT from now), the route's lock included, so callers queued
     behind a hung pick stop at their own deadline. A pick that hung for half of PICK_TIMEOUT or more is cached as no
     answer, so the callers after it return at once for PICK_TTL; one the walk's deadline cut shorter is not."""
     if deadline is None:
         deadline = time.monotonic() + PICK_TIMEOUT
-    key = (tool, route)
+    key = (tool, route, finish)
     hit = _PICKS.get(key)
     if hit and time.monotonic() - hit[0] < PICK_TTL:
         return hit[1]
@@ -924,7 +928,15 @@ def _pick_one(tool, route, deadline=None):
         cmd = [tool, "pick", "--cached", "--provider", "claude", "--json", "--repo", route]
         try:
             p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+            late = finish and p.returncode == 3
+            if late:
+                timeout = max(0.1, deadline - time.monotonic())
+                with _jev_module().common.finish_pick_env() as (env, fds):
+                    p = subprocess.run([*cmd, "--for", "finish"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout,
+                                       env=env, pass_fds=fds)
             data = json.loads(p.stdout) if p.returncode == 0 else None
+            if late and isinstance(data, dict) and _LIFTED.search(str(data.get("reason"))):
+                data = None
         except subprocess.TimeoutExpired:
             if timeout >= PICK_TIMEOUT / 2:
                 _PICKS[key] = (time.monotonic(), None)
@@ -942,7 +954,7 @@ def _pick_one(tool, route, deadline=None):
         lock.release()
 
 
-def _picked_dir(repo):
+def _picked_dir(repo, finish=False):
     """CLAUDE_CONFIG_DIR of the login the walk picks for REPO (a source, or a list of them) — lighthouse's `account
     pick --cached --provider claude --repo <route>` per route (_routes), the answer taken only where every route
     gives the same — "" for the default dir (the pick's `env` is {}: the variable stays unset), or None: no route,
@@ -966,11 +978,19 @@ def _picked_dir(repo):
     for i, r in enumerate(routes):
         if deadline - time.monotonic() <= 0:
             return None
-        got = _pick_one(tool, r, deadline)
+        got = _pick_one(tool, r, deadline, finish)
         if got is None or (i and got != first):
             return None
         first = got
     return first
+
+
+def _finish_dir(repo):
+    """_picked_dir, and where that finds no login with room, one under the bars a landing has (lighthouse's account,
+    "Finish ceiling"): `week_finish_hard_max`, and for another tenant's repo `week_lend_finish_hard_max`. Never past them
+    (_LIFTED), and the tenancy holds. For a site whose owner said it may spend that band, asked by name in the site's own
+    code; no other caller of this gate gets it."""
+    return _picked_dir(repo, finish=True)
 
 
 def claude_env(env=None, repo=None):

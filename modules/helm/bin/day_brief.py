@@ -702,13 +702,15 @@ def _run(root, sig, fence_key):
         draw(days, sig, fence_key)
     except Exception as e:   # noqa: BLE001  # cq: broad-except a picture that will not draw costs itself, never the summary
         print("no pictures: %s" % type(e).__name__)
-    return summaries(root, days, fence_key, lambda: _moved(sig), _hides)
+    return summaries(root, days, fence_key, lambda: _moved(sig), _hides, late=True)
 
 
-def summaries(root, days, fence_key, moved, hides, route=lambda repo: repo, cwd=None, env=None, only=None):
+def summaries(root, days, fence_key, moved, hides, route=lambda repo: repo, cwd=None, env=None, only=None, late=False):
     """The model's words for the DAYS that are due, kept in ROOT. MOVED(): whether the fence or the week they were read under
     is gone, asked before each call; HIDES(): the judge of raw text (_hides). A scope's own job (scope_brief) brings both, and
-    says how the login walk knows a repo (ROUTE), the call's folder and environment (CWD, ENV) and one day alone (ONLY, its date)."""
+    says how the login walk knows a repo (ROUTE), the call's folder and environment (CWD, ENV) and one day alone (ONLY, its date).
+    LATE: the board's own job alone may take a login past its usual week ceiling (the owner, 2026-12-29), or the last days of
+    a week have no summary; a scope's logins keep theirs."""
     common = helmlib._common()
     try:
         gate = common.load_source("helm_gate", str(Path(common.__file__).resolve().parents[1] / "bin" / "gate"))
@@ -727,7 +729,9 @@ def summaries(root, days, fence_key, moved, hides, route=lambda repo: repo, cwd=
 
     def login_of(repo):   # the login the walk picks for a repo: a tenant's repo has its own, and none other may read it
         if repo not in picked:
-            picked[repo] = gate._picked_dir(route(repo)) if hasattr(gate, "_picked_dir") and route(repo) else None
+            # LATE: where no login is under its usual week ceiling, one under a landing's; an older core has the usual pick alone
+            pick = (late and getattr(gate, "_finish_dir", None)) or getattr(gate, "_picked_dir", None)
+            picked[repo] = pick(route(repo)) if pick and route(repo) else None
         return picked[repo]
     for i in reversed(range(len(days))):
         d = days[i]

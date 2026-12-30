@@ -330,6 +330,26 @@ if PICK_LOG.exists():
     PICK_LOG.unlink()
 gate.claude_env({}, repo="alpha"), gate.claude_env({}, repo="alpha")
 check(len(routes()), 1, "  two children in a row: one pick serves both (PICK_TTL)")
+# a landing's bars are read by _finish_dir alone, and only after a pick that said no login has room
+late_stub = T / "bin" / "account-late"
+late_stub.write_text("#!/usr/bin/env python3\nimport importlib.util, json, os, sys\n"
+                     "s = importlib.util.spec_from_file_location('common', %r)\nc = importlib.util.module_from_spec(s)\ns.loader.exec_module(c)\n"
+                     "ok = 'finish' in sys.argv and c.consume_finish_pick()\n"
+                     "print(json.dumps(dict(%r, reason=os.environ['LATE_WHY']) if ok else {'account': None}))\n"
+                     "sys.exit(0 if ok else int(os.environ['LATE_RC']))\n"
+                     % (str(Path(gate._jev_module().common.__file__)), to(TOKEN_HOME)))
+os.chmod(late_stub, 0o755)
+os.environ.update(GATE_ACCOUNT=str(late_stub), LATE_RC="3", LATE_WHY="week 72% < 90% (finish ceiling)")
+gate._PICKS.clear()
+check([gate._picked_dir("alpha"), gate._finish_dir("alpha"), gate._picked_dir("alpha"), "CLAUDE_CONFIG_DIR" in gate.claude_env({}, repo="alpha")],
+      [None, str(TOKEN_HOME), None, False], "  no login with room: _finish_dir asks as a landing; a plain pick and claude_env never do")
+gate._PICKS.clear()
+os.environ["LATE_RC"] = "1"
+check(gate._finish_dir("alpha"), None, "  a pick that broke is no word on room: the landing's bars are not read")
+gate._PICKS.clear()
+os.environ.update(LATE_RC="3", LATE_WHY="week 95% < 97.5% (drain line 97.5%: 1.0 h to its reset, over the static 90% finish ceiling)")
+check(gate._finish_dir("alpha"), None, "  a login let past a landing's ceiling in its last hours is not taken")
+os.environ.pop("LATE_RC"), os.environ.pop("LATE_WHY")
 os.environ["GATE_ACCOUNT"] = ""
 gate._PICKS.clear()
 check("CLAUDE_CONFIG_DIR" in gate.claude_env({}, repo="alpha"), False, "  GATE_ACCOUNT empty: no pick")

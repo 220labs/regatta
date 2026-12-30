@@ -94,6 +94,8 @@
   judges the entry itself (`tests/host_word.py`). `repo_name_guard()` withholds a path through a loop on every Python, and
   so does wharf's `scopes`. An entry that cannot be judged (a folder this login may not search, a NUL) ends in
   `HostWordError`.
+- `gate._finish_dir` (2026-12-29): the login walk, and where it says no login has room the walk under a landing's week
+  bars, for a site that asks by that name; every other call on a gate keeps the usual ones (`tests/token_children.py`).
 - `bin/agy-kit messages on|off` (agy-kit S8, 2026-12-25): a kit release may bring a Messages reader, off until a person turns it on. The kit builds and signs an app of
   its own for it on that Mac, the one thing given Full Disk Access; the launcher `imessage-rig` opens it and gets no text back. `agy-release --reader` makes
   such a release (`templates/agy/release-reader.txt`), and `agy-rehearse` turns the reader on in both homes. Built and tested with stand-ins on Linux; no Mac has built the app yet.

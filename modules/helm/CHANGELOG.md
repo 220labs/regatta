@@ -105,6 +105,10 @@
   at any height. A held Return presses a composer button once, an answer in the press's own second is shown, an idea that may be filed offers
   no second send, and a page back from a full store never writes over another tab's words.
 - The Engine executor's test guard refuses standalone calls even with an invalid bin argument, before importing the executor or writing fixtures.
+- The daily report's summary is written in the last days of a week too (the owner, 2026-12-29): where no login is under its
+  usual week ceiling, `day_brief.py`, and no other job, takes one under the bars a landing has: a login's finish
+  ceiling, and its finish lend bar for another tenant's repo (`gate._finish_dir`), never past them in a login's last
+  hours. The tenancy holds as before, and a scope's own report keeps the usual ceiling. Cases: `tests/test_day_report.py`.
 - idea-start S4 (2026-12-28): the Course page, the backlog's JSON and the board's cached copy show an idea by its row alone
   (`backlog_answers.show`): its state, reason, time, amount and the questions it owes. A timed wait, a standing Go and a run
   owe none. A cached backlog is brought to the rows as they stand when it is written and when it is read
