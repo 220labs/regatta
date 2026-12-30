@@ -159,20 +159,7 @@ def authorize(common, council, harness, req, anchor, others):
     tool = council.account_tool()
     if not tool:
         raise Refused("lighthouse's account is not installed here: no login can be proved")
-    # by its main checkout too: a worktree standing elsewhere carries its own folder's name, which no list holds
-    given, repo_of = [anchor] + others, council.jev().repo_of
-    roots = {p: harness.repo_root(p) for p in given}   # asked once: a second ask could go unanswered
-    for p in given:   # git's silence is not "no repo", though the core's own fence reads it so
-        if not roots[p] and common.file_checkout(os.path.join(p, "x")):
-            raise Refused("git does not answer in %s: it cannot be judged" % p)
-    judged = list(dict.fromkeys(given + [roots[p] or p for p in given]))
-    names = list(dict.fromkeys(repo_of(p) or p for p in judged))
-    scopes = council.judge_scope(*names, *judged).scopes   # a scope's allowlist is for a council the owner starts
-    reg, torn = common.read_registry()   # one read for every path: one torn between two would read as no scopes
-    if torn:
-        raise Refused("the scope registry does not read: no weekly council until it does")
-    if scopes or any(common.fenced_scopes(p, reg or {}) for p in judged):
-        raise Refused("a source is guarded or in a confidential scope: no weekly council reads it")
+    paths, names = judged(common, council, harness, [anchor] + others)
     commit = council.git(anchor, "rev-parse", "--verify", "HEAD^{commit}")
     adapters, entries = harness.adapters(), []
     for slot, (h, model) in enumerate(req["entries"], 1):
@@ -193,11 +180,30 @@ def authorize(common, council, harness, req, anchor, others):
         effort, account = (req["effort"], req["account"]) if own else (None, None)
         entries.append({
             "slot": slot, "harness": h, "row": row, "user": user, "wall": rec.get("wall"),
-            "arm": settings(council, tool, judged, adapter, h, model, row.get("effort") if h == "codex" else None, None),
-            "pen": settings(council, tool, judged, adapter, h, model, effort, account)})
+            "arm": settings(council, tool, paths, adapter, h, model, row.get("effort") if h == "codex" else None, None),
+            "pen": settings(council, tool, paths, adapter, h, model, effort, account)})
     if not any(e["arm"]["effective"]["account"] for e in entries):
         raise Refused("no model has a login with room now: " + "; ".join(e["arm"]["why"] for e in entries))
     return {"harness": req["harness"], "anchor": anchor, "commit": commit, "sources": [anchor] + others, "entries": entries}
+
+
+def judged(common, council, harness, given):
+    """(every path GIVEN is judged by, their repos' names), or Refused where one may reach no vendor. S5 asks again at a start."""
+    # by its main checkout too: a worktree standing elsewhere carries its own folder's name, which no list holds
+    repo_of = council.jev().repo_of
+    roots = {p: harness.repo_root(p) for p in given}   # asked once: a second ask could go unanswered
+    for p in given:   # git's silence is not "no repo", though the core's own fence reads it so
+        if not roots[p] and common.file_checkout(os.path.join(p, "x")):
+            raise Refused("git does not answer in %s: it cannot be judged" % p)
+    paths = list(dict.fromkeys(given + [roots[p] or p for p in given]))
+    names = list(dict.fromkeys(repo_of(p) or p for p in paths))
+    scopes = council.judge_scope(*names, *paths).scopes   # a scope's allowlist is for a council the owner starts
+    reg, torn = common.read_registry()   # one read for every path: one torn between two would read as no scopes
+    if torn:
+        raise Refused("the scope registry does not read: no weekly council until it does")
+    if scopes or any(common.fenced_scopes(p, reg or {}) for p in paths):
+        raise Refused("a source is guarded or in a confidential scope: no weekly council reads it")
+    return paths, names
 
 
 def login_for(council, tool, harness, paths, prefer=None):

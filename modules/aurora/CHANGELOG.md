@@ -556,6 +556,10 @@
   count, never silently (TODO.md [embark-on-helm] (2), (12)); the parts both views share are read once. New `bin/evolve
   probes`: the answer surface end to end, zero tokens, every night after the tend on its own fixture;
   `--doc` and `--board` never read or name a confidential scope's doc.
+- One arm of the weekly council can run on its own: a worker, on the owner's record before it is let go, asks the plan's
+  gates again, runs one model once in wharf's fenced box and leaves its checked answer beside the box, as the only paper.
+  A stop, a lost owner or a killed worker ends it, and a box that stays is a debt on the record. An arm with a macOS user of
+  its own and Codex's vendor wall are refused until they are proved. No scheduled run starts an arm yet.
 - `week-digest` intake made trustworthy (evolve S1): the fence is judged from the path before any file is opened (a
   confidential transcript is counted by name and never read, so its prompt count is no longer printed); the window
   is each prompt's own time, not its file's modification time; every login dir's transcripts are read (the core's
