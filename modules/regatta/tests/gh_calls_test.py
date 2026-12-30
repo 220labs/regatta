@@ -103,6 +103,19 @@ class Calls(unittest.TestCase):
         self.assertEqual(read.call_count, 1)
         self.assertEqual(self.rows()[0][4:6], (0, 1))
 
+    def test_page_refreshes_unknown_then_changed_continuation(self):
+        f = self.directory / "etag.json"
+        f.parent.mkdir(mode=0o700)
+        f.write_text(json.dumps(dict(etag='"old"', body='[]')))
+        path = "/repos/o/r/issues?page=1"
+        link = '<https://api.github.com/repos/o/r/issues?page=2>; rel="next"'
+        replies = [(200, {"ETag": '"one"'}, b'[1]'), (304, {"Link": link}, b""), (304, {}, b"")]
+        with patch.object(common, "_etag_file", return_value=str(f)), self.replies(replies) as reads:
+            for expected in ("", link, link):
+                self.assertEqual(common.api_page(path, "key", 5), (200, [1], expected))
+            self.assertEqual([c.args[0].get_header("If-none-match") for c in reads.call_args_list],
+                             [None, '"one"', '"one"'])
+
     def test_redirect_chain_records_each_reply_once(self):
         path = "/repos/old-owner/old-repo/pulls/127?head=hidden-query"
         second = common.API + "/repos/new-owner/new-repo/pulls/127?head=hidden-query"

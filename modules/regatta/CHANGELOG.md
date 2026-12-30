@@ -102,6 +102,10 @@
   Such a repo's name showed before. The predicate is the one a torn list gives, so a tool that asks it for leave
   (`github-repo`) refuses there too. A list of registry keys, or of folders above them, reads as before; a ghq layout's
   `github.com/<owner>/<name>` is listed by registering that key. `common.guard_kinds()` says what each line is.
+- `common.api_page` reads one page of a repo's GET with its pagination link, which the kept answer holds too, repeated
+  `Link` fields combined on a 200 and a 304 alike. It refuses redirects, so a transferred repository's data is never
+  cached under its former name, and an optional deadline bounds each request after the cache lookups and across retries.
+  An ordinary `common.api` GET still follows a redirect, but its answer is no longer kept.
 - The model table gains navigate's four rows (`navigate.fast`, `.research`, `.notes`, `.brief`), each `skip` when off.
 - `bin/agy-kit` and `libexec/agy-release` (agy-kit S6, 2026-12-24): the small Antigravity kit, installed on one person's Mac from
   a signed release. It verifies the whole release before writing, stages it, refuses one that does not start, switches by one link and keeps the one before

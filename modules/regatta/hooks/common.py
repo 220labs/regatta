@@ -5822,10 +5822,10 @@ def _etag_read(f):
         return None
 
 
-def _etag_write(f, etag, raw):
+def _etag_write(f, etag, raw, link=None):
     tmp = None
     try:
-        text = json.dumps({"etag": etag, "body": raw.decode("utf-8")})
+        text = json.dumps({"etag": etag, "body": raw.decode("utf-8"), "link": link})
         d = os.path.dirname(f)
         os.makedirs(d, mode=0o700, exist_ok=True)   # private repos' bodies: this user's alone
         if stat.S_IMODE(os.stat(d).st_mode) & 0o077:
@@ -5931,13 +5931,29 @@ def _gh_urlopen(request, timeout):
     opener = urllib.request.OpenerDirector()
     opener.addheaders = base.addheaders[:]
     for handler in base.handlers:
+        if getattr(request, "repo_page", False) and isinstance(handler, urllib.request.HTTPRedirectHandler):
+            continue  # a transferred repo's destination has not passed the caller's fence
         # Each handler's parent must be this opener for redirects; leave the shared opener untouched.
         opener.add_handler(copy.copy(handler))
     opener.add_handler(_GhReplyObserver())
     return opener.open(request, timeout=timeout)
 
 
-def api(method, path, body=None, tok=None, timeout=15, _plain=False):
+def _page_link(headers, default=""):
+    """Repeated Link fields form one list, including when a 304 updates the kept continuation."""
+    values = headers.get_all("Link") if hasattr(headers, "get_all") else [headers.get("Link")]
+    values = [v for v in values or [] if v is not None]
+    return ", ".join(values) if values else default
+
+
+def api_page(path, tok, timeout, deadline=None):
+    """One repo GET without redirects, returning (status, body, Link), including on a cached 304."""
+    page = {}
+    status, body = api("GET", path, tok=tok, timeout=timeout, _page=page, _deadline=deadline)
+    return status, body, page.get("link", "")
+
+
+def api(method, path, body=None, tok=None, timeout=15, _plain=False, _page=None, _deadline=None):
     """One request. Returns (status, decoded JSON or None); status 0 means it never got an
     answer (no token, offline, timeout). A GET of an open repo is conditional on its last
     answer's ETag (gh-etag): a 304 comes back as 200 with the kept body, free of the rate limit. A POST
@@ -5946,7 +5962,7 @@ def api(method, path, body=None, tok=None, timeout=15, _plain=False):
     if not _plain:
         voice = _voice_route(method, path, tok)
         if voice:
-            st, got = api(method, path, body, voice, timeout, _plain=True)
+            st, got = api(method, path, body, voice, timeout, _plain=True, _deadline=_deadline)
             if st not in (401, 403, 404, 429):
                 return st, got
     tok = tok or token()
@@ -5957,16 +5973,30 @@ def api(method, path, body=None, tok=None, timeout=15, _plain=False):
                "Content-Type": "application/json", "User-Agent": "atlas-hooks"}
     f = _etag_file(path, tok) if method == "GET" and body is None else None
     kept = _etag_read(f) if f and not _plain else None   # _plain: no condition sent, the fresh 200 still kept
+    if _page is not None and kept and not isinstance(kept.get("link"), str):
+        kept = None  # older or ordinary GET: unknown continuation and redirect history
     if kept:
         headers["If-None-Match"] = kept["etag"]
     req = urllib.request.Request(API + path, data=data, method=method, headers=headers)
+    req.repo_page = _page is not None
     try:
+        if _deadline is not None:
+            # Cache and registry lookups may outlive the caller's wait; retries share its original deadline.
+            timeout = min(timeout, _deadline - time.monotonic())
+            if timeout <= 0:
+                return 0, None
         with _gh_urlopen(req, timeout) as r:
+            if getattr(r, "url", req.full_url) != req.full_url:
+                if _page is not None:
+                    return 0, None
+                f = None  # the destination cannot borrow the original repo's cache eligibility
+            if _page is not None:
+                _page["link"] = _page_link(r.headers)
             raw = r.read()
             got = json.loads(raw) if raw else None   # a body that does not parse is never kept
             etag = r.headers.get("ETag") if f and r.status == 200 and getattr(r, "headers", None) else None
             if etag and _ETAG_TAG.fullmatch(etag):
-                _etag_write(f, etag, raw)
+                _etag_write(f, etag, raw, _page["link"] if _page is not None else None)
             elif f and kept:
                 with contextlib.suppress(OSError):
                     os.remove(f)   # an answer with no usable ETag leaves nothing to be conditional on
@@ -5975,6 +6005,10 @@ def api(method, path, body=None, tok=None, timeout=15, _plain=False):
         if e.code == 304 and kept:
             try:
                 got = json.loads(kept["body"]) if kept["body"] else None
+                if _page is not None:
+                    _page["link"] = _page_link(e.headers, kept["link"]) if e.headers else kept["link"]
+                    if _page["link"] != kept["link"]:
+                        _etag_write(f, kept["etag"], kept["body"].encode("utf-8"), _page["link"])
                 with contextlib.suppress(OSError):
                     os.utime(f)   # still current: the prune keeps it
                 return 200, got
@@ -5984,7 +6018,7 @@ def api(method, path, body=None, tok=None, timeout=15, _plain=False):
             # the drop worked (a folder this caller cannot write would otherwise send the same ETag again)
             with contextlib.suppress(OSError):
                 os.remove(f)
-            return api(method, path, body, tok, timeout, _plain=True)
+            return api(method, path, body, tok, timeout, _plain=True, _page=_page, _deadline=_deadline)
         try:
             return e.code, json.loads(e.read() or b"null")
         except Exception:

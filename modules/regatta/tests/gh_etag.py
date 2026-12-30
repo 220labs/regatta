@@ -67,6 +67,12 @@ class H(http.server.BaseHTTPRequestHandler):
 
     def _answer(self):
         STATE["seen"].append((self.command, self.path, self.headers.get("If-None-Match")))
+        if self.path.startswith("/repos/o/r/moved"):
+            self.send_response(301)
+            self.send_header("Location", common.API + B)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.command == "GET" and not STATE["noetag"] and self.headers.get("If-None-Match") == STATE["etag"]:
             self.send_response(304)
             self.send_header("ETag", STATE["etag"])
@@ -155,6 +161,10 @@ def main():
     common.api("GET", "/user", tok="t1")
     common.api("GET", "/user", tok="t1")
     check((last()[2], len(files())), (None, n), "a path off /repos/: never cached")
+
+    for _ in range(2):
+        check(common.api("GET", "/repos/o/r/moved/1", tok="t1"), (200, {"n": 2}), "a redirected GET reads the answer")
+    check((last()[2], len(files())), (None, n), "  and it is never kept under the path that was asked")
 
     spoil(A, "{not json")
     k = len(STATE["seen"])
