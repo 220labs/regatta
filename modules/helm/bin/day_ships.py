@@ -209,13 +209,26 @@ def blocked_rows(records):
             for r in records for s in r["steps"] if s["status"] == "blocked"]
 
 
-def finished_card(r, ended, prs, cost, branches=()):
+def timeline(r, at):
+    """R's steps in the order they landed, AT(step) its time."""
+    return sorted(({"step": s["id"], "title": s["title"], "at": at(s)} for s in r["steps"] if at(s)), key=lambda x: x["at"])
+
+
+def _charted(goals):
+    try:
+        import day_figures
+        return [dict(g, chart=day_figures.chart(g)) for g in goals]
+    except Exception:   # noqa: BLE001  # cq: broad-except a goal that will not chart is shown in its words
+        return goals
+
+
+def finished_card(r, ended, prs, cost, branches=(), steps_at=()):
     """The full-width card of a ship every step of which is done: R its record, ENDED its last step's time. BRANCHES: the
-    landed ones beside its steps' own; the day job prices them all on every machine (day_brief.collect)."""
+    landed ones beside its steps' own; the day job prices them all on every machine (day_brief.collect). STEPS_AT: timeline()."""
     days = (ended - r["started"]) / 86400 if r.get("started") and ended > r["started"] else None
     return {"id": r["sid"], "name": r["name"], "url": r.get("url"), "repo": r["repo"], "brings": r["brings"] or r["verdict"],
             "steps": [len(r["steps"]), len(r["steps"])], "days": round(days, 1) if days is not None else None,
-            "prs": prs, "cost": round(cost, 4) if cost else None, "decisions": r["decisions"], "impact": r["impact"],
+            "prs": prs, "cost": round(cost, 4) if cost else None, "decisions": r["decisions"], "impact": _charted(r["impact"]), "timeline": list(steps_at),
             "started": r.get("started"), "repos": [r["repo"]],
             "branches": [[r["repo"], b] for b in sorted({s["branch"] for s in r["steps"] if s["branch"]} | set(branches))]}
 
@@ -228,6 +241,8 @@ def plan_card(sid, meta, tasks, repo_of):
             "brings": helmlib.clip("; ".join(plain(t.get("title"), 90) for t in tasks if t.get("title")), 260),
             "steps": [len(tasks), len(tasks)], "days": round((max(at) - min(at)) / 86400, 1) if at else None,
             "prs": len({t["branch"] for t in tasks if t.get("branch")}), "cost": round(cost, 4) if cost else None, "decisions": None, "impact": [],
+            "timeline": sorted(({"step": str(t.get("id") or ""), "title": plain(t.get("title"), 120), "at": float(t.get("built_at") or t.get("ended") or t.get("updated"))}
+                                for t in tasks if isinstance(t.get("built_at") or t.get("ended") or t.get("updated"), (int, float))), key=lambda x: x["at"]),
             "started": min(at) if at else None, "repos": sorted({repo_of(t) for t in tasks} - {""}),
             "branches": [list(x) for x in sorted({(repo_of(t), t["branch"]) for t in tasks if t.get("branch")})]}
 

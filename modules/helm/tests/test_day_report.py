@@ -5,6 +5,7 @@ import io
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -117,6 +118,27 @@ class Join(unittest.TestCase):
         self.assertEqual((card["steps"], card["days"], card["prs"], card["cost"], card["decisions"]), ([1, 1], 2.5, 4, None, 2))
 
 
+class Card(unittest.TestCase):
+    def test_a_finished_ship_carries_its_timeline(self):
+        r = record([step(1, stamp="done 2026-11-03"), step(2, stamp="done 2026-11-02"), step(3, "done", "done")])
+        at = S.timeline(r, lambda s: s["stamp"])
+        self.assertEqual([(x["step"], x["at"]) for x in at], [("S2", NOW + 2 * DAY), ("S1", NOW + 3 * DAY)])   # by landing, an undated one left out
+        self.assertEqual(S.finished_card(r, NOW + 3 * DAY, 2, 0, (), at)["timeline"], at)
+        card = S.plan_card("p", {"name": "n", "url": None, "repo": "delta"}, [{"id": 2, "title": "b", "built_at": 9}, {"id": 1, "title": "a", "updated": 5}, {"id": 3}], lambda t: "delta")
+        self.assertEqual([(x["step"], x["at"]) for x in card["timeline"]], [("1", 5.0), ("2", 9.0)])
+
+    def test_a_fork_is_read_by_its_own_name(self):
+        with tempfile.TemporaryDirectory() as t:
+            subprocess.run(["git", "init", "-q", t], check=True)
+            for url, slug in (("https://github.com/o/fork.git", "o/fork"), ("git@" + "github.com:o/fork", "o/fork"), ("https://github.com.example.invalid/o/x", None), ("work-alias:o/fork.git", None)):
+                subprocess.run(["git", "-C", t, "config", "remote.origin.url", url], check=True)
+                self.assertEqual(helmlib.origin_slug(t), slug, url)
+                run = mock.Mock(return_value=mock.Mock(returncode=0, stdout="[]"))
+                with mock.patch.object(helmlib, "origin_slug", lambda _t, slug=slug: slug), mock.patch.object(subprocess, "run", run):
+                    helmlib._gh_prs(t, "all", 5)
+                self.assertEqual("--repo" in run.call_args[0][0], bool(slug))
+
+
 class Merged(unittest.TestCase):
     """merged_since on a stand-in gh: pages by update time, kept, and never a short list for a whole one."""
 
@@ -224,7 +246,9 @@ class Brief(unittest.TestCase):
                             blocked=[{"ship": "Tide", "step": "S2", "title": "t", "why": "waits on a key"}])
         B.attach(self.days, "k", str, lambda ts: "12:00")
         b = self.days[6]["brief"]
-        self.assertEqual((b["state"], b["model"], b["achievements"]), ("ok", None, ["Tide is finished: a table"]))
+        self.assertEqual((b["state"], b["model"], b["headline"]), ("ok", None, ""))
+        self.assertEqual(b["achievements"], [{"text": "Tide is finished: a table", "repo": None, "big": True, "refs": [{"label": "Tide", "url": None, "kind": "ship", "id": "x"}]}])
+        self.assertEqual([x["refs"] for x in b["issues"]], [[], []])   # neither has a page to open
         self.assertEqual([x["blocker"] for x in b["issues"]], [False, True])
         self.assertIsNone(self.days[6]["resources"])
 
@@ -245,7 +269,8 @@ class Brief(unittest.TestCase):
         days, steps = build(8, [blocked("S9")])
         self.assertEqual(steps, [[], ["S2", "S3"], ["S9"]])   # S9 is blocked since the day ended: not that day's
         self.assertEqual(days[6]["blocked"][0], {"id": "doc:Tide", "ship": "<s> Tide", "repo": "delta", "step": "S2", "title": "<s> S2", "why": "waits on a <s> key"})
-        self.assertIn({"text": "<s> Tide S2 is blocked: waits on a <s> key", "blocker": True}, days[6]["brief"]["issues"])
+        self.assertIn(("<s> Tide S2 is blocked: waits on a <s> key", True, ["S2 · <s> Tide"]),
+                      [(x["text"], x["blocker"], [r["label"] for r in x["refs"]]) for x in days[6]["brief"]["issues"]])
         self.assertEqual([b["ship"] for b in B.packet(days, 6, {"delta"})[0]["blocked_steps"]], ["<s> Tide"])   # another login's repo stays out
         self.assertEqual(build(8, [blocked("S9")], ships=[{"id": "doc:Tide", "name": "sealed Tide", "repo": "delta", "brings": ""},
                                                              {"id": "doc:other", "name": "Ebb", "repo": "else", "brings": ""}])[1][1], ["S3"])   # it finished that day, not its namesake
@@ -282,7 +307,16 @@ class Brief(unittest.TestCase):
         self.assertEqual(d["ships"][0]["about"], "old")
         self.assertEqual(([r["what"] for r in d["fixes"]], [r["what"] for r in d["orphans"]], d["ships"][0]["brings"]), (["#1"], ["#2"], "new"))
         self.assertNotIn("why", d["fixes"][0])
-        self.assertEqual((d["brief"]["achievements"], d["brief"]["issues"]), (["<s> door"], [{"text": "<s>", "blocker": True}]))
+        self.assertEqual((d["brief"]["achievements"], d["brief"]["issues"]), ([{"text": "<s> door", "refs": []}], [{"text": "<s>", "blocker": True, "refs": []}]))   # kept before SHAPE 2
+        ref = {"label": "sealed ship", "url": "https://example.invalid/s", "kind": "ship", "id": "x"}
+        out.update(headline="A sealed day", achievements=[{"text": "sealed door", "repo": "delta", "big": True, "refs": [ref]}])
+        (Path(self.t.name) / B.KEPT).write_text(json.dumps(kept))
+        (Path(self.t.name) / B.FIGURES).write_text(json.dumps({"x": [{"kind": "diagram", "src": "data:a", "caption": "c", "url": None}, {"kind": "shot", "src": "d" * B.FIGURES_MAX}]}))
+        self.days[0]["ships"][0]["url"] = "https://example.invalid/s"
+        B.attach(self.days, "k", lambda v: v.replace("sealed", "<s>"), lambda ts: "12:00")
+        self.assertEqual((d["brief"]["headline"], d["brief"]["achievements"]),
+                         ("A <s> day", [{"text": "<s> door", "repo": "delta", "big": True, "refs": [dict(ref, label="<s> ship")]}]))
+        self.assertEqual([(f["kind"], f["url"]) for f in d["ships"][0]["figures"]], [("diagram", "https://example.invalid/s")])   # the second passes the page's bound
 
     def test_a_figure_read_in_part_is_high_or_nothing(self):
         for n, d in enumerate(self.days):
@@ -329,7 +363,7 @@ class Brief(unittest.TestCase):
 
         def ask(_gate, _row, _login, doc):
             asked.append(doc)
-            return {"achievements": ["a"], "issues": [], "anomalies": [], "ships": [], "others": [{"n": n["n"], "kind": "upkeep"} for n in doc["no_ship"]]}, ["m"]
+            return {"headline": "h", "achievements": [], "issues": [], "anomalies": [], "ships": [], "others": [{"n": n["n"], "kind": "upkeep"} for n in doc["no_ship"]]}, ["m"]
         with mock.patch.object(B.helmlib, "_common", lambda: common), mock.patch.object(B, "collect", collect), mock.patch.object(B, "ask", ask), \
                 mock.patch.object(B.os, "nice", lambda _n: 0), contextlib.redirect_stdout(io.StringIO()):
             B._run(root, "s", "k")
@@ -382,23 +416,65 @@ class Brief(unittest.TestCase):
         d, end = self.days[0], self.days[0]["ends"]
         self.assertTrue(B.due(d, None, "a", end - 10, end))
         self.assertFalse(B.due(d, {"failed": end}, "a", end + 10, end))
-        early = {"at": end - 10, "digest": "a", "out": {}}
+        early = {"at": end - 10, "v": B.SHAPE, "digest": "a", "out": {}}
+        self.assertTrue(B.due(d, {"at": end + B.SETTLE, "digest": "a", "out": {"x": 1}}, "a", end + 9 * DAY, end))   # kept under an older shape
         self.assertTrue(B.due(d, dict(early, out={"x": 1}), "a", end + B.SETTLE, end))
         self.assertFalse(B.due(d, dict(early, out={"x": 1}), "b", end + 10, end))
-        self.assertFalse(B.due(d, {"at": end + B.SETTLE, "digest": "a", "out": {"x": 1}}, "b", end + 9 * DAY, end))
+        self.assertFalse(B.due(d, {"at": end + B.SETTLE, "v": B.SHAPE, "digest": "a", "out": {"x": 1}}, "b", end + 9 * DAY, end))
         t = self.days[6]
-        self.assertFalse(B.due(t, {"at": NOW, "digest": "a", "out": {"x": 1}}, "b", NOW + B.TODAY_EVERY - 1, 0))
-        self.assertTrue(B.due(t, {"at": NOW, "digest": "a", "out": {"x": 1}}, "b", NOW + B.TODAY_EVERY, 0))
-        self.assertFalse(B.due(t, {"at": NOW, "digest": "a", "out": {"x": 1}}, "a", NOW + B.TODAY_EVERY, 0))
+        self.assertFalse(B.due(t, {"at": NOW, "v": B.SHAPE, "digest": "a", "out": {"x": 1}}, "b", NOW + B.TODAY_EVERY - 1, 0))
+        self.assertTrue(B.due(t, {"at": NOW, "v": B.SHAPE, "digest": "a", "out": {"x": 1}}, "b", NOW + B.TODAY_EVERY, 0))
+        self.assertFalse(B.due(t, {"at": NOW, "v": B.SHAPE, "digest": "a", "out": {"x": 1}}, "a", NOW + B.TODAY_EVERY, 0))
         self.assertFalse(B.due(day("2026-11-01", 0), None, "a", NOW, NOW))
 
     def test_the_answer_is_checked(self):
-        got = {"achievements": ["a", 3, " "], "issues": [{"text": "t", "blocker": "yes"}, "x"], "anomalies": [],
-               "ships": [{"n": 0, "brings": "b"}, {"n": 7, "brings": "c"}, {"n": True, "brings": "d"}], "others": [{"n": 1, "kind": "fix"}]}
-        self.assertEqual(B.shape(got, ["x"], ["delta #1", "delta #2"]), {"achievements": ["a"], "anomalies": [], "issues": [{"text": "t", "blocker": False}],
-                                                                     "ships": {"x": "b"}, "kinds": {"delta #2": "fix"}})
+        def ref(n, kind="pr"):
+            return {"label": "#%d" % n, "url": "https://example.invalid/%d" % n, "kind": kind}
+        items = {1: {"key": "x", "ref": ref(1, "ship"), "repo": "delta", "more": [ref(8), ref(9), ref(10)]}, 2: {"key": "delta #2", "ref": ref(2), "repo": "delta"},
+                 3: {"key": None, "ref": dict(ref(3), url="javascript:x"), "repo": "echo"}}
+        got = {"headline": "One  day", "achievements": [{"text": "small", "big": False, "sources": [3, 2]}, 3, {"text": " "}] + [{"text": "a%d" % n, "big": True, "sources": [1, 77, True, "2"]} for n in range(4)],
+               "issues": [{"text": "t", "blocker": "yes", "sources": "2"}, "x"], "anomalies": [{"text": "odd", "sources": []}],
+               "ships": [{"n": 1, "brings": "b"}, {"n": 2, "brings": "c"}, {"n": True, "brings": "d"}], "others": [{"n": 2, "kind": "fix"}, {"n": 1, "kind": "fix"}, {"n": 3, "kind": "fix"}]}
+        out = B.shape(got, items)
+        self.assertEqual([(a["text"], a["big"], a["repo"]) for a in out["achievements"]],
+                         [("a0", True, "delta"), ("a1", True, "delta"), ("a2", True, "delta"), ("small", False, "echo"), ("a3", False, "delta")])
+        self.assertEqual([r["label"] for r in out["achievements"][0]["refs"]], ["#1", "#8", "#9"])   # the ship, then what landed on it
+        self.assertEqual([r["label"] for r in out["achievements"][3]["refs"]], ["#2"])   # an address that is none is no pointer
+        self.assertEqual((out["headline"], out["issues"], out["anomalies"]), ("One day", [{"text": "t", "refs": [], "blocker": False}], [{"text": "odd", "refs": []}]))
+        self.assertEqual((out["ships"], out["kinds"]), ({"x": "b"}, {"delta #2": "fix"}))
         with self.assertRaises(ValueError):
-            B.shape({"achievements": []}, [], [])
+            B.shape({"achievements": []}, {})
+
+    def test_what_a_pull_request_says(self):
+        body = "**Do this now**, on the machine:\n\n```bash\nrun it\n```\n\n## What\n\n| a | b |\n\nThe **search** can write to [a new index](https://example.invalid/x), and `read` it in shadow.\n\nCheck: CI green on everything that there is to check.\n\n- short"
+        self.assertEqual(B.blurb(body), "The search can write to a new index, and read it in shadow.")
+        self.assertLessEqual(len(B.blurb("word " * 400)), B.SAID)
+        self.assertEqual(B.blurb(None), "")
+
+    def test_the_days_words_are_asked_once_a_repo(self):
+        d = day("2026-11-01")
+        d["landed"] = [dict(row("#1"), url="https://github.com/o/delta/pull/1"), dict(row("#2"), url="https://github.com/o/delta/pull/2"),
+                       dict(row("#3"), repo="tenant", url="https://github.com/o/tenant/pull/3")]
+        run = mock.Mock(return_value=mock.Mock(returncode=0, stdout=json.dumps([{"url": "https://github.com/o/delta/pull/1", "body": "It now opens a door for everyone who asks for it."}])))
+        with mock.patch.dict(os.environ, {"PLAN_NO_GH": ""}), mock.patch.object(B.subprocess, "run", run), mock.patch.object(B.helmlib, "_common"):
+            self.assertEqual(B.bodies(d, {"delta"}), {"https://github.com/o/delta/pull/1": "It now opens a door for everyone who asks for it."})
+        self.assertEqual([c[0][0][4] for c in run.call_args_list], ["o/delta"])
+        self.days[0].update(landed=d["landed"], orphans=[dict(d["landed"][0], title="A door")])
+        doc, items = B.packet(self.days, 0, {"delta"}, {"https://github.com/o/delta/pull/1": "said"})
+        self.assertEqual((doc["projects"], doc["no_ship"]), ({"delta": 2}, [{"n": 1, "repo": "delta", "title": "A door", "said": "said"}]))
+        self.assertEqual(items[1]["ref"], {"label": "#1", "url": "https://github.com/o/delta/pull/1", "kind": "pr"})
+
+    def test_pictures_are_drawn_from_a_ships_own_doc(self):
+        top = Path(self.t.name) / "delta"
+        (top / "docs").mkdir(parents=True)
+        (top / "docs/tide.md").write_text("words")
+        self.days[0]["ships"] = [{"id": i, "url": None} for i in ("doc:delta:docs/tide.md", "doc:delta:docs/gone.md", "doc:closed:docs/tide.md", "plan-1")]
+        fake = mock.Mock(figures=mock.Mock(return_value=[{"src": "data:x"}]))
+        with mock.patch.dict(sys.modules, {"day_figures": fake}), mock.patch.object(B.helmlib, "repo_tops", lambda: {"delta": [top], "closed": [top]}), \
+                mock.patch.object(B.helmlib, "guarded", lambda n: n == "closed"):
+            B.draw(self.days)
+        self.assertEqual([c[0][:3] for c in fake.figures.call_args_list], [(top, "docs/tide.md", "words")])
+        self.assertEqual(json.loads((Path(self.t.name) / B.FIGURES).read_text()), {"doc:delta:docs/tide.md": [{"src": "data:x"}]})
 
     def _run(self, logins, answer, code=0):
         """The job over a stand-in claude that keeps what it was sent."""
@@ -419,7 +495,7 @@ class Brief(unittest.TestCase):
             B.run("s", "k")
         return (root / "sent").read_text() if (root / "sent").exists() else None
 
-    GOOD = {"achievements": ["done"], "issues": [], "anomalies": [], "ships": [], "others": []}
+    GOOD = {"headline": "h", "achievements": [{"text": "done", "big": False, "sources": []}], "issues": [], "anomalies": [], "ships": [], "others": []}
 
     def test_a_repo_of_another_login_is_never_sent(self):
         self.days[6]["orphans"] = [dict(repo="delta", what="#1", title="open work"), dict(repo="tenant", what="#2", title="their secret")]
@@ -428,7 +504,7 @@ class Brief(unittest.TestCase):
         self.assertIn("open work", sent)
         self.assertNotIn("their secret", sent)
         kept = json.loads((Path(self.t.name) / B.KEPT).read_text())
-        self.assertEqual((kept["fence"], kept["days"]["2026-11-07"]["out"]["achievements"]), ("k", ["done"]))
+        self.assertEqual((kept["fence"], kept["days"]["2026-11-07"]["out"]["achievements"][0]["text"]), ("k", "done"))
 
     def test_no_login_with_room_makes_no_call(self):
         self.assertIsNone(self._run({}, self.GOOD))

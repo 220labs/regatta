@@ -4899,7 +4899,7 @@ def reports_view(prs, at, empty=False, covered=()):
         doc_s = "…" if str(rel or "").lstrip().startswith(("/", "~/")) else scrub(_scalar(rel if shown is None else shown))
         # a pick's cut fits a set of all 26 letters (`A + B + … + Z`, 101 characters): main's 16 cut a set mid-letter; a
         # prose pick (a ship event's recommendation, passed as pick and text) is cut like its text, so it shows once
-        days[wi]["events"].append({"_t": float(ts), "t": _hhmm(ts, tz), "who": who, "doc": doc_s,
+        days[wi]["events"].append({"_t": float(ts), "t": _hhmm(ts, tz), "who": who, "doc": doc_s, "url": _reader_safe(_answer_url, None, rshort, rel, rtops) if shown in (None, rel) and doc_s != "…" else None,
                                    "d": item.lstrip("Dd") or "1", "q": scrub(_scalar(q or ask_titles.get((rshort, rel, item)) or Path(doc_s).name)),
                                    "pick": scrub(_scalar(pk[:104] if _canon_pick(pk) else pk[:80])), "text": scrub(_scalar(str(txt)[:80]))})
 
@@ -5067,7 +5067,7 @@ def reports_view(prs, at, empty=False, covered=()):
         r, ids = index.find(repo, branch)
         return (r["name"], r["sid"], ", ".join(ids), ids) if r else (None, None, "", [])
     seen_pr, still_open, by_url = set(), set(), {}   # by_url: two clones of one GitHub repo count a PR once
-    merged_br = set()
+    merged_br, open_url = set(), {}   # OPEN_URL: where a landing that stopped still waits
     ended, whole_week = set(), {}   # the PRs GitHub dates outside a window, and the repos whose merges since t_from are all read: until when
     for name, tops in sorted(rtops.items()):
         if any(_repo_fenced(name, common, conf, t, reg=reg) for t in (tops or [None])) or any(helmlib.guarded(str(t)) for t in tops):
@@ -5082,6 +5082,7 @@ def reports_view(prs, at, empty=False, covered=()):
             st_u, num_s = str(p.get("state") or "").upper(), str(p.get("number"))
             if st_u == "OPEN":
                 still_open.add((name, num_s))
+                open_url[(name, p.get("headRefName") or "")] = p.get("url")
             mt = helmlib._iso_ts(p.get("mergedAt")) if st_u == "MERGED" else None
             wi_m, br = win_of(mt), p.get("headRefName") or ""
             sname, sid, step, ids = ship_of(name, br) if mt is not None else (None, None, "", [])
@@ -5151,9 +5152,9 @@ def reports_view(prs, at, empty=False, covered=()):
             wi_h = win_of(ts_h)
             if wi_h is not None and (short, br) not in merged_br:
                 why = re.sub(r"^.*?(?:⚠\s*)?step \d+ — ", "", day_ships.plain(why, 400))   # the gate's own number says nothing to a reader
-                days[wi_h]["stopped"].append({"_t": ts_h, "what": scrub(_scalar(session_topic({"branch": br}))), "repo": _scalar(short),
+                days[wi_h]["stopped"].append({"_t": ts_h, "url": open_url.get((short, br)), "what": scrub(_scalar(session_topic({"branch": br}))), "repo": _scalar(short),
                                               "why": scrub(_scalar(helmlib.clip(fence.scrub(why) if fence else "", 220))), "t": _hhmm(ts_h, tz)})
-    days[-1]["blocked"] = day_ships.blocked_rows(records) if records else None   # None: the docs did not read
+    days[-1]["blocked"] = _blocked(records) if records else None   # None: the docs did not read
     if prs and not any(prs.values()):   # GitHub answered for no repo: the landings are the lander's log alone
         for d in days:
             d["prs_unread"] = True
@@ -5168,7 +5169,7 @@ def reports_view(prs, at, empty=False, covered=()):
                     row.pop(k_own, None)
     try:
         day_brief.attach(days, _fence_key(reg, conf), lambda v: scrub(_scalar(fence.scrub(v) if fence else "")), lambda ts: _hhmm(ts, tz),
-                         lambda: day_ships.blocked_rows(_reader_safe(doc_records, [], t_from - 7 * 86400, fence, covered)))
+                         lambda: _blocked(_reader_safe(doc_records, [], t_from - 7 * 86400, fence, covered)))
     except Exception as e:   # noqa: BLE001  # cq: broad-except a kept summary that will not read costs itself, never the landings
         print("helm board: the day summaries did not read (%s)" % type(e).__name__, file=sys.stderr)
     return days
@@ -5180,6 +5181,12 @@ def _fence_key(reg, conf):
 
 
 SHIP_COST_DAYS = 45   # how far back a finished ship's whole cost is read
+
+
+def _answer_url(repo, rel, tops):
+    """The page of the doc an answer went to, else its file on GitHub."""
+    rel = _rel_in_repo(repo, rel, tops)
+    return _doc_url({"repo": repo, "rel": rel, "sid": "doc:%s:%s" % (repo, rel)}) if repo and rel and not rel.startswith(("/", "~")) else None
 
 
 def _day_ships_safe(days, *args):
@@ -5210,7 +5217,8 @@ def _day_ships(days, index, plan_ships, whole, step_at, ship_prs, ship_brs, ship
             wi = win_of(end)
             if wi is not None:
                 prs = max(len(ship_prs.get(sid) or ()), len({s["branch"] for s in r["steps"] if s["branch"]}))
-                days[wi]["ships"].append(day_ships.finished_card(r, end, prs, ship_cost.get(sid), ship_brs.get(sid) or ()))
+                days[wi]["ships"].append(day_ships.finished_card(r, end, prs, ship_cost.get(sid), ship_brs.get(sid) or (),
+                                                                 day_ships.timeline(r, lambda s, sid=sid: step_at.get((sid, s["id"]), s["stamp"]))))
                 days[wi]["ships_done"] += 1
                 days[wi]["ship_names"][sid] = r["name"]
     for d, stamped in zip(days, left):
@@ -5219,12 +5227,23 @@ def _day_ships(days, index, plan_ships, whole, step_at, ship_prs, ship_brs, ship
             sorted(d["landed"], key=lambda x: -x["_t"]), index, plan_ships, stamped, lambda ts: dt.datetime.fromtimestamp(ts, tz).strftime("%b %d"))
 
 
+_BRANCHES = {}   # {checkout: (read at, its branch)}
+
+
+def _blocked(records):
+    """The blocked steps of RECORDS, each with its ship's page."""
+    at = {r["sid"]: r for r in records}
+    return [dict(b, url=_reader_safe(_doc_url, None, at[b["id"]])) for b in day_ships.blocked_rows(records)]
+
+
 def _doc_url(r):
     """A Course doc's page, else its file on GitHub; none where the fence rewrote its path."""
     top = next(iter(helmlib.repo_tops().get(r["repo"]) or ()), None)
     if top is None or r["sid"] != "doc:%s:%s" % (r["repo"], r["rel"]):
         return None
-    branch, slug = _checkout_branch(top), _github_slug(r["repo"])
+    if top not in _BRANCHES or time.time() - _BRANCHES[top][0] > 60:   # a week's answers ask for a few hundred docs of a dozen checkouts
+        _BRANCHES[top] = (time.time(), _checkout_branch(top))
+    branch, slug = _BRANCHES[top][1], _github_slug(r["repo"])
     return _page(r["repo"], branch, r["rel"]).get("url") or ("https://github.com/%s/blob/%s/%s" % (slug, branch, r["rel"]) if slug else None)
 
 
@@ -5260,7 +5279,7 @@ REPORTS_CHILD_MAX = 3 * REPORTS_CHILD_S   # ...and never past this: a hung child
 REPORTS_OLD = 7200      # a copy served past this age is named in the board's output
 REPORTS_GUESS = 60      # a build's seconds where no kept copy says (its first, or after a torn copy)
 REPORTS_KILL_GRACE = 2.0   # a stale-key child's group is given this long after SIGTERM, then SIGKILL
-REPORTS_V = 2   # the kept copy's shape: bump it with any change to what reports_view returns, so no copy built by older code
+REPORTS_V = 3   # the kept copy's shape: bump it with any change to what reports_view returns, so no copy built by older code
                 # is served after a landing (as LIVE_V for the usage cache)
 
 

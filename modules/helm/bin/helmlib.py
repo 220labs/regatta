@@ -1752,9 +1752,22 @@ def pr_cache_path(top):
     return pr_cache_dir() / ("%s-%s.json" % (top.name, hashlib.sha1(str(top).encode()).hexdigest()[:8]))
 
 
+def origin_slug(top):
+    """`owner/name` of the GitHub repo TOP's origin names, as its config spells it; None for another host or an alias."""
+    import subprocess
+    try:
+        url = subprocess.run(["git", "-C", str(top), "config", "--get", "remote.origin.url"], capture_output=True, text=True, timeout=15).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    m = re.search(r"(?:^|[/@.])github\.com[:/]+([\w.-]+/[\w.-]+?)(?:\.git)?/?\s*$", url)
+    return m.group(1) if m else None
+
+
 def _gh_prs(top, state, limit):
     import subprocess
-    r = subprocess.run([os.environ.get("HELM_GH") or "gh", "pr", "list", "--state", state, "--limit", str(limit),
+    # the origin by name: in a fork's clone gh reads the parent's pull requests, and the fork's own landings never showed
+    slug = origin_slug(top)
+    r = subprocess.run([os.environ.get("HELM_GH") or "gh", "pr", "list", *(["--repo", slug] if slug else []), "--state", state, "--limit", str(limit),
                         "--json", PR_FIELDS], cwd=str(top), capture_output=True, text=True, timeout=60)
     if r.returncode:
         raise RuntimeError((r.stderr.strip().splitlines() or ["exit %d" % r.returncode])[-1][:160])
