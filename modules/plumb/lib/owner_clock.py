@@ -18,7 +18,7 @@ An OWNER is ("session", id) or ("overhead", scope name or None). Times are epoch
 Where a reply is laid: with the owner about when it came (a sign within `gap` before it), in the first free time after
 it that holds it, so before the next run where it fits and after it where not. Else it waited for the owner: just before
 the run they came back with, back to its own time at the earliest, or after that run's start where it does not fit. Laid
-at its own hour it would put an agent's night into the owner's.
+at its own hour it would put an agent's night into the owner's. With no sign of them after it yet it is not laid at all: it waits.
 """
 import bisect
 
@@ -121,7 +121,9 @@ def read(replies, held, signs, gap, wpm):
             continue
         i = bisect.bisect_right(starts, at)
         about = i > 0 and at - ends[i - 1] <= gap
-        back = None if about or i == len(starts) else starts[i]
+        if not about and i == len(starts):
+            continue
+        back = None if about else starts[i]
         laid = free.before(at, back, need) if back is not None else None
         out.append((laid or free.after(at if back is None else back, need)) + ("reading", ("session", session)))
     return out

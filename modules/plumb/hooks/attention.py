@@ -99,7 +99,12 @@ def _log_dir():
         return Path.home() / ".local" / "state" / "regatta" / "attention"
 
 
-LOG_DIR = _log_dir()
+def __getattr__(name):
+    """LOG_DIR, on first use: a prompt's event forks before the core is loaded, so the prompt does not wait for it."""
+    if name != "LOG_DIR":
+        raise AttributeError(name)
+    return globals().setdefault(name, _log_dir())
+
 
 # The class: channel → (where its records come from, its kinds). `predictable` = the owner took the
 # pick offered, the waste the weekly dream turns into a default (DESIGN.md, number 6).
@@ -180,10 +185,11 @@ def _confidential(*paths, about=""):
         return True
 
 
-def record(event, type_="", tool="", detail="", session="", cwd="", now=None, about=""):
+def record(event, type_="", tool="", detail="", session="", cwd="", now=None, about="", agent=False):
     """Append one line to the log. For writers other than the hook (bin/asklib.py: event "Relay",
     type_ one of RELAY_KINDS, detail the question, session the asking run's). ABOUT: another folder the
-    detail is about, judged and never written (one not on this host: no words, where a confidential scope exists). Judging runs git and can stall. Never raises."""
+    detail is about, judged and never written (one not on this host: no words, where a confidential scope exists). Judging runs git and can stall.
+    AGENT: a subagent's, in its session's name. Never raises."""
     try:
         now = now or dt.datetime.now().astimezone()
         cwd = cwd or os.getcwd()
@@ -191,9 +197,10 @@ def record(event, type_="", tool="", detail="", session="", cwd="", now=None, ab
             detail = CONFIDENTIAL
         row = {"ts": now.isoformat(timespec="seconds"), "event": event, "type": type_ or "", "tool": tool or "",
                "detail": (detail or "")[:300], "session": (session or "")[:8], "cwd": cwd,
-               "login": Path(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude").name}
-        LOG_DIR.mkdir(parents=True, exist_ok=True)
-        with open(LOG_DIR / ("%s.jsonl" % now.strftime("%Y-%m")), "a", encoding="utf-8") as fh:
+               "login": Path(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude").name, **({"agent": True} if agent else {})}
+        logs = globals().get("LOG_DIR") or __getattr__("LOG_DIR")
+        logs.mkdir(parents=True, exist_ok=True)
+        with open(logs / ("%s.jsonl" % now.strftime("%Y-%m")), "a", encoding="utf-8") as fh:
             fh.write(json.dumps(row) + "\n")
         return True
     except Exception:
@@ -229,12 +236,13 @@ def owner_time(data, now):
     held = sorted({s for p in (data.get("cwd"), os.environ.get("CLAUDE_PROJECT_DIR")) if p for s in scopes(p)})
     if not held or not data.get("session_id"):
         return
+    import md_words
     import owner_sources
     import owner_transcripts
     import transcript
     text = owner_transcripts.INJECTED.sub("", str(data.get("prompt") or "")).strip()
     row = {"at": now.timestamp(), "event": event, "session": owner_transcripts.digest(data["session_id"]), "scope": held[0],
-           "words": owner_transcripts.load("crew-report").md_words(str(data.get("last_assistant_message") or "")) if event == "reply" else 0,
+           "words": md_words.md_words(str(data.get("last_assistant_message") or "")) if event == "reply" else 0,
            "typed": event == "answer" or event == "prompt" and bool(text) and transcript.machine_start(text) in (None, "weekly")}
     folder = owner_sources.folder(core)
     folder.mkdir(parents=True, exist_ok=True)
@@ -277,7 +285,7 @@ def main():
                 return
         record(ev, data.get("notification_type"), data.get("tool_name"),
                detail(data.get("tool_input")) or data.get("message") or "", data.get("session_id") or "",
-               data.get("cwd"), now=now)
+               data.get("cwd"), now=now, agent=bool(data.get("agent_id")))
 
 
 if __name__ == "__main__":
