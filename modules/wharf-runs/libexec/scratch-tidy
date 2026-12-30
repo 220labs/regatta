@@ -201,7 +201,7 @@ OURS = re.compile(r"(?:%s)" % "|".join((
     r"wr-af|wr-aft|wr-coin|wr-disp|wr-pri|wr-ship|wr-ts)\." + RAND,
     r"node\." + RAND6,   # node.sh's before it was node-test; never a `node.config`
     r"(?:agy-proof|agy-build\.relaycase|linked-notes|scratch-tidy-case|test-remedy|voidgate)\." + RAND,
-    r"(?:council-test|fence-test|principal-test|comms-test|helm-issues-test|check-ci|ci-wait-budget|idle-wait|"
+    r"(?:council-test|fence-test|principal-test|comms-test|helm-issues-test|approach-cases|check-ci|ci-wait-budget|idle-wait|"
     r"landing-case|core-finder|load-source|clone-drivers|ci-line|backlog-(?:bug-start|case|course|else|env|import|pass|plist|"
     r"road|size|snap|start|torn)|bug-writer|builder-star|comms-board|comms-board-import|comms-switch|doc-pages|doc-watch|gh-etag|ghgate|"
     r"imessage-(?:keys|rig|view)|issues-import|issues-writer|launched-by|machine-voice|memory-diff|pass-keep|pass-reads|"
@@ -214,7 +214,7 @@ OURS = re.compile(r"(?:%s)" % "|".join((
 AGENTS = re.compile(r"(?:%s)" % "|".join((
     r"(?:merge-files|merge-run|base-merge|check-index|run-vendor|vendor-turn|agy-turn|agy-build|agy-tmp|codex-arm|oc-vendor|"
     r"merge-judge|remedy|remedy-judge|remedy-judge-git|remedy-turn|regatta-render|builder-chrome|"
-    r"dispatch-tier|dispatch-raise|dispatch-peer|seed-index|restore-index|remedy-size|intent-bundle|intent-import|"
+    r"dispatch-tier|dispatch-raise|dispatch-peer|seed-index|restore-index|remedy-size|intent-bundle|intent-import|pending-step|"
     r"queue-write|landing-bundle|landing-import|answerapply|dry-merge|judged-tree|screen-name)\." + RAND,
     r"(?:landing-replay|quality-sc|quality-ruff)-" + RAND,
     r"(?:harness-research|vendor-links|vendor-index|sync-wt|sync-idx|pr-round|pr-restack|stalecopy|codex-worker|"
