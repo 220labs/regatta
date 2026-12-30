@@ -113,10 +113,11 @@ def third(tag, *args, at=OPEN, **env):
 
 def merged(tag, phase="build", at=OPEN, more=()):
     """The merge of the two Claude readers' reports with TAG's receipt."""
-    (ROOT / "rev.md").write_text("tr.py:9 — [S2] the reviewer's catch\nverdict: WRONG\nevidence: e\nfix: f\n")
-    (ROOT / "cr.json").write_text(json.dumps([{"file": "tr.py", "line": 30, "summary": "the code reviewer's catch"}]))
+    rev, cr = ROOT / ("rev-%s.md" % tag), ROOT / ("cr-%s.json" % tag)   # its own: the cases run four at a time
+    rev.write_text("tr.py:9 — [S2] the reviewer's catch\nverdict: WRONG\nevidence: e\nfix: f\n")
+    cr.write_text(json.dumps([{"file": "tr.py", "line": 30, "summary": "the code reviewer's catch"}]))
     p = subprocess.run([sys.executable, GATE, "merge", "--repo", str(at), *more, "--base", "main", "--phase", phase, "--no-model", "--no-shadow",
-                        "--reviewer", str(ROOT / "rev.md"), "--code-review", str(ROOT / "cr.json"),
+                        "--reviewer", str(rev), "--code-review", str(cr),
                         "--third-reader", str(ROOT / ("r-%s.json" % tag))],
                        env=dict(ENV, REVIEW_GATE_LOG=str(ROOT / ("g-%s.jsonl" % tag))), capture_output=True, text=True, check=False)
     return p.returncode, p.stdout
