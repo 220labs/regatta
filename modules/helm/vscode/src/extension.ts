@@ -9,6 +9,7 @@ import * as vscode from 'vscode';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { watchPresence } from './presence';
+import { watchSpells } from './spells';
 import { HelmNote } from './regatta';
 import { RegattaHandle, activateRegatta } from './regattaView';
 import { apiOf, expandHome, hasMembers, sameNotes } from './util';
@@ -48,6 +49,9 @@ export function activate(context: vscode.ExtensionContext): RegattaApi {
     const config = expandHome(process.env.REGATTA_CONFIG || path.join(os.homedir(), '.config', 'regatta'), os.homedir());
     context.subscriptions.push(watchPresence(path.join(config, 'state', 'helm', 'presence'),
       () => vscode.window.state, (f) => vscode.window.onDidChangeWindowState(f), (s) => log?.warn(s), config));
+    context.subscriptions.push(watchSpells(path.join(config, 'state', 'helm', 'vscode-time'),
+      () => vscode.window.state, () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '',
+      (f) => vscode.window.onDidChangeWindowState(f), (s) => log?.warn(s), config));
   }
 
   let notes: ReadonlyMap<string, HelmNote> = new Map();
