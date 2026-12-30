@@ -2,10 +2,22 @@
 
 ## Unreleased
 
+- `tend --mirror --receivers` names every peer berth as `lane unavailable — not sent to` when the lane lookup
+  times out or fails, alongside its failure reason and local-host verdict.
+
 - mirror-push-split S22 (D3-A): `lib/mirror_send.py` (`passed_over`) cuts `auto_mode_rules` attachments and
   `api-request*` rows unjudged by the text path fence and keeps them off the stage even when they carry a `cwd`,
   while still judging their `cwd`s as any other; a cleanly decoded session left with zero kept `cwd` lines now
   withdraws with `"no kept cwd"` (leaving zero stage files).
+- mirror-push-split S24 (2026-12-29): `tend`'s `mirror_to()` now parses one destination per line
+  (`[berth=][user@]ssh_host:<path>` ending in `wharf/transcripts`, stripping a leading `~/` once, refusing `~` / `~user`,
+  skipping this host without a word, failing the run on a bad line or duplicate label without stopping other lines, and
+  failing closed on an unreadable/dangling/empty/note-first file); `tend --mirror --receivers` judges open berths
+  (`common.open_berths`), `dispatch host --json` lanes (`on`, `off`/`off:<host>`/`retired`, `offline` cached copy,
+  failing closed on `held`/`bad`/unlisted/`unreadable`/no-answer) and the push list without sending, printing each peer
+  berth, any refused line, and `this host: a berth` / `this host: no berth` (left out, the run failed, where unreadable
+  node config hides it).
+
 - Retired the landed-worktree VS Code lock indicator (the owner, 2026-12-28): removed `hooks/folder_locks.py`,
   `branches.worktree_states`, session-start indicator spawning and folder-settings copying in `hooks/sync.py`, and
   `OWNED_ELSEWHERE` (`git.branchProtection`) in `bin/scopes`, whose `write` keeps the owner's own entries there and drops the

@@ -17,6 +17,10 @@
   tend --mirror --counts        read-only 8-day window judgment via openplace and mirror_send: post-fence
                                 send share, lines cut, bytes after cuts and withdrawal reasons, with
                                 or without wharf/transcript-mirror-to; stages, sends and saves nothing
+  tend --mirror --receivers     read-only receiver judgment via the core's open_berths, `dispatch host --json`
+                                and wharf/transcript-mirror-to (one line per peer berth, any refused line,
+                                and `this host: a berth` / `this host: no berth`), with or without the key;
+                                sends nothing
 
 Why (docs/record/aurora-sequence-2026-10-04.md E1, E2): sync.py tends only the repo a session
 opens plus the two knowledge repos, so a repo nobody opens keeps its dead worktrees forever —
@@ -96,7 +100,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, NamedTuple, Optional
 
 MOD = Path(__file__).resolve().parent.parent  # this module, wharf: sync.py is its hook (B6)
 sys.path.insert(0, str(MOD / "lib"))
@@ -117,14 +121,23 @@ REFUSED = ("! [rejected]", "Note about fast-forwards", "(non-fast-forward)", "(f
 def stale_push(line):
     """A line reporting a push that origin refused because the branch is behind it."""
     return "push of " in line and " failed: " in line and any(r in line for r in REFUSED)
-OPTIONS = ("--dry-run", "--list", "--mirror", "--counts")
+OPTIONS = ("--dry-run", "--list", "--mirror", "--counts", "--receivers")
 MIRROR_KEY = "wharf/transcript-mirror"
 MIRROR_TO_KEY = "wharf/transcript-mirror-to"
 MIRROR_TIMEOUT = float(os.environ.get("TEND_MIRROR_TIMEOUT") or 1800)
+LANE_TIMEOUT = float(os.environ.get("TEND_LANE_TIMEOUT") or 60)
 MIRROR_WINDOW_SECS = 8 * 86400
 # an ssh destination, never an option: a word of letters, digits, `.`, `_` and `-`, a user@ before it allowed
 DEST_RE = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9._-]*@)?([A-Za-z0-9][A-Za-z0-9._-]*)$")
+BERTH_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$")
 PUSH_PATH_RE = re.compile(r"^[A-Za-z0-9._/~-]+$")
+
+
+class MirrorDest(NamedTuple):
+    """One parsed destination of wharf/transcript-mirror-to: berth label, ssh target, and normalized path."""
+    berth: str
+    ssh_host: str
+    path: str
 
 
 class _ScanRefused(Exception):
@@ -176,9 +189,54 @@ def _host_label(raw_host: str) -> str:
     return re.sub(r"[^a-z0-9-]", "-", host).strip("-")
 
 
-def mirror_to() -> tuple[bool, Optional[str], Optional[str]]:
-    """(present, destination, problem) from wharf/transcript-mirror-to: one ssh destination ending in
-    wharf/transcripts, never this host. Any standing or dangling key selects the push road without falling back."""
+def _parse_push_path(rpath: str) -> Optional[str]:
+    """Normalize a push destination path ending in wharf/transcripts; strip a leading `~/` once, refuse `~` / `~user`."""
+    if not rpath or rpath.startswith(":") or "//" in rpath or not PUSH_PATH_RE.match(rpath):
+        return None
+    if rpath.startswith("~/"):
+        body = rpath[2:]
+    elif rpath.startswith("~"):
+        return None
+    else:
+        body = rpath
+    clean = body[:-1] if body.endswith("/") else body
+    parts = clean.split("/")
+    if not clean or clean.startswith("-") or "~" in clean or ".." in parts or parts[-2:] != ["wharf", "transcripts"]:
+        return None
+    return clean
+
+
+def _parse_push_line(p: Path, word: str) -> tuple[Optional[MirrorDest], Optional[str]]:
+    """Parse one `[<berth>=][user@]<ssh host>:<path>` entry of wharf/transcript-mirror-to."""
+    if len(word.split()) > 1 or ":" not in word:
+        return None, f"{p}: {word!r} is no push destination ([<berth>=]<host>:<path> ending in wharf/transcripts)"
+    lhs, rpath = word.split(":", 1)
+    if "=" in lhs:
+        raw_berth, ssh_host = lhs.split("=", 1)
+        if not BERTH_RE.match(raw_berth):
+            return None, f"{p}: {raw_berth!r} is no berth name"
+        if not DEST_RE.match(ssh_host):
+            return None, f"{p}: {ssh_host!r} is no ssh destination"
+        label = raw_berth.lower()
+    else:
+        ssh_host = lhs
+        m = DEST_RE.match(ssh_host)
+        if not m:
+            return None, f"{p}: {ssh_host!r} is no ssh destination"
+        label = _host_label(m.group(1))
+        if not label:
+            return None, f"{p}: {ssh_host!r} names no host label"
+    clean = _parse_push_path(rpath)
+    if clean is None:
+        return None, (f"{p}: path {rpath!r} must be a plain path (optional leading `~/`, no `..`, `//`, `~user` or "
+                      "inner `~`) ending in wharf/transcripts")
+    return MirrorDest(label, ssh_host, clean), None
+
+
+def mirror_to() -> tuple[bool, list[MirrorDest], list[str], Optional[str]]:
+    """(present, entries, problems, fatal) from wharf/transcript-mirror-to: one `[<berth>=][user@]<ssh host>:<path>`
+    per line ending in wharf/transcripts. Own host is skipped without a word; a bad line or duplicate label is in
+    PROBLEMS without stopping other lines; FATAL (unreadable, dangling, NAS, note-first, empty) refuses every send."""
     try:
         import nolookup
         walk = getattr(nolookup, "walk", None)
@@ -186,43 +244,173 @@ def mirror_to() -> tuple[bool, Optional[str], Optional[str]]:
         walk = None
     p = common.CONFIG / MIRROR_TO_KEY
     if walk and walk(str(p))[0] != str(p):
-        return True, None, f"{p} leads to the network root"
+        return True, [], [], f"{p} leads to the network root"
     lines, why = common.config_read(MIRROR_TO_KEY)
     if why:
-        return True, None, f"{p} {why}"
+        return True, [], [], f"{p} {why}"
     if lines is None:
         if p.is_symlink():
-            return True, None, f"{p} is a dangling link"
-        return False, None, None
-    entries: list[str] = []
-    for n, line in enumerate(lines):
+            return True, [], [], f"{p} is a dangling link"
+        return False, [], [], None
+    me = common.host_name()
+    entries: list[MirrorDest] = []
+    problems: list[str] = []
+    labels: set[str] = set()
+    saw_entry = False
+    for line in lines:
         if line.split() and line.split()[0].startswith(("#", "(")):
-            if not entries and not any(l.split("#", 1)[0].strip() for l in lines[:n]):
-                return True, None, f"{p} opens with a note — no destination read"
+            if not saw_entry:
+                return True, [], [], f"{p} opens with a note — no destination read"
             break
         word = line.split("#", 1)[0].strip()
-        if word:
-            entries.append(word)
-    if not entries:
-        return True, None, f"{p} is empty — expected one destination ending in wharf/transcripts"
-    if len(entries) > 1:
-        return True, None, f"{p} names {len(entries)} destinations — expected one"
-    word = entries[0]
-    if len(word.split()) > 1 or ":" not in word:
-        return True, None, f"{p}: {word!r} is no push destination (<host>:<path> ending in wharf/transcripts)"
-    ssh_host, rpath = word.split(":", 1)
-    m = DEST_RE.match(ssh_host)
-    if not m:
-        return True, None, f"{p}: {ssh_host!r} is no ssh destination"
-    label = _host_label(m.group(1))
-    if not label or label == common.host_name():
-        return True, None, f"{p}: destination {ssh_host!r} is this host ({common.host_name()})"
-    clean = rpath[:-1] if rpath.endswith("/") else rpath
-    parts = clean.split("/")
-    if (not clean or rpath.startswith(":") or "//" in rpath or "~" in clean[1:]
-            or not PUSH_PATH_RE.match(rpath) or ".." in parts or parts[-2:] != ["wharf", "transcripts"]):
-        return True, None, f"{p}: path {rpath!r} must be a plain path (no `..`, `//` or inner `~`) ending in wharf/transcripts"
-    return True, f"{ssh_host}:{clean}", None
+        if not word:
+            continue
+        saw_entry = True
+        dest, err = _parse_push_line(p, word)
+        if err:
+            problems.append(err)
+            continue
+        assert dest is not None
+        if dest.berth == me:
+            continue
+        if dest.berth in labels:
+            problems.append(f"{p}: {dest.berth} named twice — kept first")
+            continue
+        labels.add(dest.berth)
+        entries.append(dest)
+    if not saw_entry:
+        return True, [], [], f"{p} is empty — expected at least one destination ending in wharf/transcripts"
+    return True, entries, problems, None
+
+
+def _read_lanes() -> tuple[Optional[dict[str, Any]], Optional[str]]:
+    """Read fleet host lanes from `dispatch host --json` (60 s cap). Returns (data, None) on success, (None, None)
+    when dispatch or a queue home is absent without an overlay (berth rule alone decides), or (None, why) on any
+    unread/bad answer."""
+    env_disp = os.environ.get("TEND_DISPATCH")
+    if env_disp is not None:
+        cmd = shlex.split(env_disp)
+    else:
+        found = common.tool("dispatch")
+        cmd = [str(found)] if found is not None else []
+    if not cmd:
+        if _overlay_installed():
+            return None, "dispatch not found beside an overlay"
+        return None, None
+    try:
+        r = subprocess.run(cmd + ["host", "--json"], stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, errors="replace", timeout=LANE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return None, f"no answer within {LANE_TIMEOUT:g} s"
+    except OSError as exc:
+        return None, f"could not run dispatch: {_no_path(exc)}"
+    try:
+        data = json.loads(r.stdout) if r.stdout.strip() else None
+    except (ValueError, RecursionError):
+        data = None
+    if isinstance(data, dict) and data.get("unreadable"):
+        return None, f"unreadable ({data['unreadable']})"
+    if r.returncode != 0:
+        tail = (r.stderr or r.stdout).strip().splitlines()
+        msg = tail[-1][:160] if tail else "no output"
+        return None, f"exit {r.returncode}: {msg}"
+    if not isinstance(data, dict):
+        return None, "returned no JSON object"
+    hosts = data.get("hosts")
+    bad = data.get("bad", [])
+    retired = data.get("retired", [])
+    if (not isinstance(hosts, dict) or not isinstance(bad, list) or not all(isinstance(x, str) for x in bad)
+            or not isinstance(retired, list) or not all(isinstance(x, str) for x in retired)):
+        return None, "returned malformed host lanes"
+    if data.get("home") is not True:   # no fleet queue: every `on` there is a default, no switch was read
+        why = common.config_read("wharf-runs/queue-repo")[1]   # dispatch reads a damaged key as none
+        if why:
+            return None, f"unreadable (wharf-runs/queue-repo {why})"
+        return (None, "have no queue home (wharf-runs/queue-repo)") if _overlay_installed() else (None, None)
+    return data, None
+
+
+def _lane_state(berth: str, hosts_map: dict[str, Any], bad_set: set[str],
+                retired_set: set[str]) -> tuple[str, Optional[str]]:
+    """Classify BERTH's `builds` lane as ('on', None), ('off', detail), or ('fail', detail)."""
+    if berth in bad_set:
+        return "fail", "bad"
+    if berth in retired_set:
+        return "off", "retired"
+    if berth not in hosts_map:
+        return "fail", "unlisted"
+    row = hosts_map[berth]
+    builds = row.get("builds") if isinstance(row, dict) else None
+    if builds == "on":
+        return "on", None
+    if builds == "off":
+        return "off", None
+    if isinstance(builds, str) and builds.startswith("off:"):
+        return "off", builds
+    return "fail", str(builds) if builds is not None else "missing"
+
+
+def mirror_receivers(
+    to_state: Optional[tuple[bool, list[MirrorDest], list[str], Optional[str]]] = None,
+) -> tuple[bool, list[MirrorDest], list[str], Optional[bool]]:
+    """(failed, receivers, lines, this_is_berth): judge every open berth against `dispatch host --json` and
+    wharf/transcript-mirror-to. Sends nothing; works with or without the push key. Where the core cannot tell every
+    node, the berths it can tell are judged, the run fails, and this host's line stands only where it is a berth."""
+    if not hasattr(common, "open_berths"):
+        return True, [], ["WARN mirror: the regatta core predates open_berths — update the regatta plugin; nothing sent"], None
+    berths, bwhy = common.open_berths()
+    if bwhy and not berths:
+        return True, [], [f"WARN mirror: {bwhy}"], None
+    me = common.host_name()
+    berths_set = set(berths)
+    this_is_berth = True if me in berths_set else None if bwhy else False
+    self_lines = [] if this_is_berth is None else ["this host: a berth" if this_is_berth else "this host: no berth"]
+    untold = [f"WARN mirror: {bwhy}"] if bwhy else []
+    _, entries, problems, fatal = to_state if to_state is not None else mirror_to()
+    peer_berths = [b for b in berths if b != me]
+    if fatal:
+        return True, [], [*untold, f"WARN mirror: {fatal}",
+                          *(f"WARN mirror {b}: push list unread — not sent to" for b in peer_berths),
+                          *self_lines], this_is_berth
+    lines = untold + [f"WARN mirror: {p}" for p in problems]
+    failed = bool(lines)
+    dest_by_berth = {d.berth: d for d in entries}
+    receivers: list[MirrorDest] = []
+    lane_data, lane_why = _read_lanes()
+    if lane_why:
+        failed = True
+        lines.append(f"WARN mirror: lane switches {lane_why} — nothing sent")
+        lines.extend(f"WARN mirror {b}: lane unavailable — not sent to" for b in peer_berths)
+    else:
+        if lane_data is not None and lane_data.get("offline"):
+            lines.append(f"mirror: lane switches offline ({lane_data['offline']}) — using last copy")
+        hosts_map = ({k.lower(): v for k, v in lane_data["hosts"].items() if isinstance(k, str)}
+                     if lane_data is not None else {})
+        bad_set = {x.lower() for x in lane_data.get("bad", [])} if lane_data is not None else set()
+        retired_set = {x.lower() for x in lane_data.get("retired", [])} if lane_data is not None else set()
+        for b in peer_berths:
+            state, detail = ("on", None) if lane_data is None else _lane_state(b, hosts_map, bad_set, retired_set)
+            if state == "on":
+                if b in dest_by_berth:
+                    d = dest_by_berth[b]
+                    receivers.append(d)
+                    lines.append(f"mirror {b}: receives by {d.ssh_host} ({d.path})")
+                else:
+                    lines.append(f"mirror {b}: no road")
+            elif state == "off":
+                tag = f" ({detail})" if detail else ""
+                lines.append(f"mirror {b}: lane off{tag}")
+            else:
+                failed = True
+                lines.append(f"WARN mirror {b}: lane {detail} — not sent to")
+    for d in entries:
+        if d.berth not in berths_set:
+            failed = True
+            told = not (bwhy and d.berth.endswith("-" + common.NODE_ROLE))
+            lines.append(f"WARN mirror {d.berth}: " + ("refused by berth rule — not an open berth" if told
+                                                      else "cannot be told an open berth — not sent to"))
+    lines.extend(self_lines)
+    return failed, receivers, lines, this_is_berth
 
 
 def _read_json_checked(path: Path, absent: Any, required: bool,
@@ -1110,8 +1298,13 @@ def main():
         sys.exit(f"tend: unknown option {bad[0]}\n" + __doc__.split("\n\n")[0])
     dry = "--dry-run" in args
     counts = "--counts" in args
+    receivers_mode = "--receivers" in args
     if counts and "--mirror" not in args:
         sys.exit("tend: --counts requires --mirror")
+    if receivers_mode and "--mirror" not in args:
+        sys.exit("tend: --receivers requires --mirror")
+    if counts and receivers_mode:
+        sys.exit("tend: --counts and --receivers cannot be combined")
     # a SIGTERM (launchd's stop, a timeout) ends every mode; a hangup or Ctrl-C only the mirror's, as SystemExit would kill
     # the sync.py a bare tend waits on, which a hangup to tend alone lets finish. One already ignored (nohup) stays so.
     signal.signal(signal.SIGTERM, _stop)
@@ -1123,15 +1316,30 @@ def main():
             sys.exit("tend: --mirror takes no checkout and no --list")
         if counts:
             failed, lines = mirror_counts()
+        elif receivers_mode:
+            failed, _, lines, _ = mirror_receivers()
         else:
-            push_present, _, push_problem = mirror_to()
+            push_present, push_entries, push_problems, push_fatal = mirror_to()
             if push_present:
-                if push_problem:
-                    failed, lines = True, [f"WARN mirror: {push_problem}"]
+                if push_fatal:
+                    failed, lines = True, [f"WARN mirror: {push_fatal}"]
                 elif dry:
-                    failed, lines = mirror_stage()
+                    warn_lines = [f"WARN mirror: {p}" for p in push_problems]
+                    if push_entries:
+                        st_failed, st_lines = mirror_stage()
+                        failed, lines = bool(push_problems) or st_failed, warn_lines + st_lines
+                    else:
+                        failed, lines = bool(push_problems), warn_lines
                 else:
-                    failed, lines = True, ["WARN mirror: push transfer is not built yet — run with --dry-run or --counts"]
+                    warn_lines = [f"WARN mirror: {p}" for p in push_problems]
+                    if not push_entries and not push_problems:
+                        failed, lines = False, []
+                    elif not push_entries:
+                        failed, lines = True, warn_lines
+                    else:
+                        failed, lines = True, warn_lines + [
+                            "WARN mirror: push transfer is not built yet — run with --dry-run, --counts or --receivers"
+                        ]
             else:
                 failed, lines = mirror(dry)
         if lines:
@@ -1141,9 +1349,10 @@ def main():
         # a bare tend's first step: a WARN line at most, never a failed tend (the header); when the push key
         # stands, bare tend skips pushing and does not read the pull list (mirror-push-split S2, R6)
         try:
-            push_present, _, push_problem = mirror_to()
+            push_present, _, push_problems, push_fatal = mirror_to()
             if push_present:
-                lines = [f"WARN mirror: {push_problem}"] if push_problem else []
+                warns = [push_fatal] if push_fatal else push_problems
+                lines = [f"WARN mirror: {w}" for w in warns]
             else:
                 lines = mirror(dry)[1]
         except Exception as exc:   # whatever the mirror meets, the repos are still tended

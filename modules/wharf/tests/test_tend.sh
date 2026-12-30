@@ -694,6 +694,8 @@ assert not (S2 / "rsync.hit").exists()
 for valid_to in (
     "peer-a:.config/regatta/wharf/transcripts\n",
     "user@peer-b:/srv/u/wharf/transcripts/\n",
+    "peer-a:wharf/transcripts\npeer-b:" + "~" + "/.config/regatta/wharf/transcripts\n",
+    "peer-a=peer-a-alias:" + "~" + "/.config/regatta/wharf/transcripts\n",
     "peer-a:wharf/transcripts\n#\nweekly\nhost\n",
 ):
     MIRROR_TO.write_text(valid_to)
@@ -701,6 +703,14 @@ for valid_to in (
     assert r_dry.returncode == 0 and "mirror counts:" in r_dry.stdout, (valid_to, r_dry)
     r_bare = run_tend("--mirror", extra_env=cli_env)
     assert r_bare.returncode == 1 and "not built yet" in (r_bare.stdout + r_bare.stderr), (valid_to, r_bare)
+    assert not (S2 / "rsync.hit").exists()
+# Own line alone (R16): sends nothing and is no error.
+for self_only in ("here:.config/regatta/wharf/transcripts\n", "Here.example:wharf/transcripts\n"):
+    MIRROR_TO.write_text(self_only)
+    r_dry = run_tend("--mirror", "--dry-run", extra_env=cli_env)
+    r_bare = run_tend("--mirror", extra_env=cli_env)
+    assert r_dry.returncode == 0 and r_dry.stdout == "", (self_only, r_dry)
+    assert r_bare.returncode == 0 and r_bare.stdout == "", (self_only, r_bare)
     assert not (S2 / "rsync.hit").exists()
 MIRROR_PULL.write_text("peer-a\n")
 r_tend = run_tend(extra_env=cli_env)
@@ -711,12 +721,11 @@ assert not (S2 / "rsync.hit").exists() and not (CFG / "wharf" / "transcripts").e
 for bad_to in (
     "",
     "#\npeer-a:wharf/transcripts\n",
-    "peer-a:wharf/transcripts\npeer-b:wharf/transcripts\n",
     "peer-a\n",
     "peer-a::wharf/transcripts\n",
     "-oProxyCommand=x:wharf/transcripts\n",
-    "here:.config/regatta/wharf/transcripts\n",
-    "Here.example:wharf/transcripts\n",
+    "peer-a:~\n",
+    "peer-a:~other/wharf/transcripts\n",
     "peer-a:.config/regatta/wharf/other\n",
     "peer-a:mywharf/transcripts\n",
     "peer-a:wharf/transcripts/sub\n",
@@ -1740,5 +1749,302 @@ if os.geteuid() != 0:
     finally:
         (p_ro / "projects").chmod(0o755)
 print("  ok   S5: symlinked layers, unreadable quoted folder and read-only parent dir handled safely (confidential folders still pruned)")
+PY
+
+echo "mirror-push-split S24: receivers, mirror_to list, dispatch lanes and --mirror --receivers"
+S24="$T/s24"
+mkdir -p "$S24/cfg/regatta" "$S24/cfg/wharf" "$S24/cfg/wharf-runs/nodes/box" "$S24/cfg/lighthouse" "$S24/u/projects"
+echo here > "$S24/cfg/wharf-runs/host"
+echo Owner > "$S24/cfg/regatta/owner"
+: > "$S24/cfg/regatta/guarded"
+echo "$S24/logs" > "$S24/cfg/regatta/log-dir"
+echo "$S24/u/projects" > "$S24/cfg/regatta/projects"
+echo sec > "$S24/cfg/wharf-runs/nodes/box/scope"
+echo box-ssh > "$S24/cfg/wharf-runs/nodes/box/ssh"
+printf 'here\npeer-a\npeer-b\npeer-off\npeer-ret\npeer-noroad\nbox-agent\n' > "$S24/cfg/lighthouse/hosts"
+env -u CLAUDE_REPOS_JSON -u ACCOUNTS_FILE -u ACCOUNT_ORCA_FILE -u REGATTA_PROJECTS -u REGATTA_CONFIG -u TEND_DISPATCH \
+  -u REGATTA_HOME -u CLAUDE_CONFIG_DIR HOME="$S24/u" REGATTA_CONFIG="$S24/cfg" REGATTA_PROJECTS="$S24/u/projects" \
+  python3 - "$M/bin/tend" "$S24" "$M" "$M/../regatta" <<'PY' || fails=$((fails+1))
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+
+TEND_PATH, S24, WHARF_MOD, REGATTA_MOD = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4])
+CFG = S24 / "cfg"
+REG = CFG / "wharf" / "repos.json"
+MIRROR_TO = CFG / "wharf" / "transcript-mirror-to"
+MIRROR_PULL = CFG / "wharf" / "transcript-mirror"
+STUB_JSON = S24 / "lanes.json"
+STUB_RC = S24 / "lanes.rc"
+DISP = S24 / "dispatch-stub"
+DISP.write_text(
+    "#!/bin/sh\n"
+    '[ "$1" = host ] && [ "$2" = --json ] || { echo "bad args: $*" >&2; exit 2; }\n'
+    f'cat "{STUB_JSON}"\n'
+    f'exit "$(cat "{STUB_RC}")"\n'
+)
+DISP.chmod(0o755)
+
+REG.write_text(json.dumps({
+    "repos": {"open-r": {}, "sec-r": {}},
+    "scopes": {
+        "opn": {"repos": ["open-r"]},
+        "sec": {"repos": ["sec-r"], "confidential": True, "berths": ["sec-agent", "box-agent"]},
+    },
+}))
+
+def set_lanes(payload, rc=0):
+    STUB_JSON.write_text(json.dumps(payload) if isinstance(payload, dict) else str(payload))
+    STUB_RC.write_text(str(rc))
+
+def run_tend(*args, env_over=None):
+    env = dict(os.environ, TEND_DISPATCH=str(DISP))
+    if env_over:
+        for k, v in env_over.items():
+            if v is None:
+                env.pop(k, None)
+            else:
+                env[k] = v
+    return subprocess.run([sys.executable, str(TEND_PATH), *args], capture_output=True, text=True, env=env)
+
+all_on = {
+    "home": True, "unreadable": None, "offline": None, "bad": [], "retired": ["peer-ret"],
+    "hosts": {
+        "here": {"builds": "off", "finishes": "on"},   # own lane off must not affect `this host: a berth`
+        "peer-a": {"builds": "on", "finishes": "on"},
+        "peer-b": {"builds": "on", "finishes": "on"},
+        "peer-off": {"builds": "off", "finishes": "on"},
+        "peer-noroad": {"builds": "on", "finishes": "on"},
+    },
+}
+set_lanes(all_on)
+
+# 1. Option rejections.
+for bad_args in (("--receivers",), ("--mirror", "--receivers", "--counts"),
+                 ("--mirror", "--receivers", "--list"), ("--mirror", "--receivers", str(S24))):
+    r = run_tend(*bad_args)
+    assert r.returncode != 0, (bad_args, r)
+
+# 2. Without push key, ignores broken pull list, reports no road / lane off / retired and `this host: a berth`.
+MIRROR_PULL.write_text("-oBadOption\n")
+r = run_tend("--mirror", "--receivers")
+assert r.returncode == 0, r
+lines = r.stdout.splitlines()
+assert "mirror peer-a: no road" in lines, lines
+assert "mirror peer-b: no road" in lines, lines
+assert "mirror peer-noroad: no road" in lines, lines
+assert "mirror peer-off: lane off" in lines, lines
+assert "mirror peer-ret: lane off (retired)" in lines, lines
+assert lines[-1] == "this host: a berth", lines
+assert not any("here:" in l for l in lines), lines
+MIRROR_PULL.unlink()
+print("  ok   S24: --receivers without push key, option rejections, no road / lane off / retired, own lane off still a berth")
+
+# 3. Alias with berth named, ~/ path cut once, own line skipped, note ends list, off:<host> lane.
+all_on_offhost = json.loads(json.dumps(all_on))
+all_on_offhost["hosts"]["peer-off"]["builds"] = "off:parent"
+set_lanes(all_on_offhost)
+MIRROR_TO.write_text(
+    "here:" + "~" + "/.config/regatta/wharf/transcripts\n"
+    "Here=here-alias:wharf/transcripts\n"
+    "peer-a=user@peer-a-alias:" + "~" + "/.config/regatta/wharf/transcripts/\n"
+    "peer-b:" + "~" + "/wharf/transcripts\n"
+    "peer-off:wharf/transcripts\n"
+    "(\nignored-after-note\n"
+    "ghost:wharf/transcripts\n"
+)
+r = run_tend("--mirror", "--receivers")
+assert r.returncode == 0, r
+lines = r.stdout.splitlines()
+assert "mirror peer-a: receives by user@peer-a-alias (.config/regatta/wharf/transcripts)" in lines, lines
+assert "mirror peer-b: receives by peer-b (wharf/transcripts)" in lines, lines
+assert "mirror peer-off: lane off (off:parent)" in lines, lines
+assert "mirror peer-noroad: no road" in lines, lines
+assert "mirror peer-ret: lane off (retired)" in lines, lines
+assert not any("ghost" in l or "ignored-after-note" in l or "mirror here:" in l for l in lines), lines
+assert lines[-1] == "this host: a berth", lines
+print("  ok   S24: alias with berth named, ~/ cut once, own line skipped, note ends list, off:<host>")
+
+# 4. Own line alone: valid, no error.
+MIRROR_TO.write_text("here:" + "~" + "/.config/regatta/wharf/transcripts\n#\nnote\n")
+r = run_tend("--mirror", "--receivers")
+assert r.returncode == 0 and "WARN" not in r.stdout and r.stdout.splitlines()[-1] == "this host: a berth", r
+
+# 5. Invented host, confidential scope's node (named and folder-bound), alias without berth named, bad line beside good, duplicate label.
+set_lanes(all_on)
+MIRROR_TO.write_text(
+    "peer-a=peer-a-alias:" + "~" + "/.config/regatta/wharf/transcripts\n"
+    "peer-a:wharf/transcripts\n"
+    "peer-a-alias:wharf/transcripts\n"
+    "ghost:wharf/transcripts\n"
+    "sec-agent:wharf/transcripts\n"
+    "box-agent:wharf/transcripts\n"
+    "bad-no-colon\n"
+    "peer-b:~other/wharf/transcripts\n"
+    "peer-b:~/~/wharf/transcripts\n"
+    "peer-b:-bad/wharf/transcripts\n"
+    "peer-b:wharf/transcripts\n"
+)
+r = run_tend("--mirror", "--receivers")
+assert r.returncode == 1, r
+out = r.stdout
+assert "mirror peer-a: receives by peer-a-alias (.config/regatta/wharf/transcripts)" in out, out
+assert "mirror peer-b: receives by peer-b (wharf/transcripts)" in out, out
+assert "peer-a named twice" in out, out
+assert "WARN mirror peer-a-alias: refused by berth rule" in out, out
+assert "WARN mirror ghost: refused by berth rule" in out, out
+assert "WARN mirror sec-agent: refused by berth rule" in out, out
+assert "WARN mirror box-agent: refused by berth rule" in out, out
+assert "bad-no-colon" in out and "~other/wharf/transcripts" in out, out
+assert out.splitlines()[-1] == "this host: a berth", out
+print("  ok   S24: invented host, confidential nodes, alias without berth, bad lines beside good, duplicate label")
+
+# 6. Alias without berth named leaves real berth as `no road`.
+MIRROR_TO.write_text("peer-a-alias:wharf/transcripts\n")
+r = run_tend("--mirror", "--receivers")
+assert r.returncode == 1 and "mirror peer-a: no road" in r.stdout and "WARN mirror peer-a-alias: refused by berth rule" in r.stdout, r
+
+# 7. Fatal file errors (opens with note, empty, dangling link) refuse every send, still print `this host`.
+for content in ("#\nnote\npeer-a:wharf/transcripts\n", "(\nnote\n", "   \n"):
+    MIRROR_TO.write_text(content)
+    r = run_tend("--mirror", "--receivers")
+    assert r.returncode == 1 and "WARN mirror:" in r.stdout and "receives by" not in r.stdout and r.stdout.splitlines()[-1] == "this host: a berth", (content, r)
+    for peer in ("peer-a", "peer-b", "peer-noroad", "peer-off", "peer-ret"):
+        assert r.stdout.splitlines().count(f"WARN mirror {peer}: push list unread — not sent to") == 1, (content, r)
+MIRROR_TO.unlink()
+MIRROR_TO.symlink_to(S24 / "no-target")
+r = run_tend("--mirror", "--receivers")
+assert r.returncode == 1 and "dangling" in r.stdout and "receives by" not in r.stdout, r
+MIRROR_TO.unlink()
+
+# 8. Lane states: held, bad, unlisted, unreadable (exit 4), no answer (exit 1 / bad JSON), offline (used, exit 0).
+MIRROR_TO.write_text("peer-a:wharf/transcripts\npeer-b:wharf/transcripts\n")
+lanes_prob = json.loads(json.dumps(all_on))
+lanes_prob["hosts"]["peer-a"]["builds"] = "held"
+lanes_prob["bad"] = ["peer-b"]
+del lanes_prob["hosts"]["peer-noroad"]
+set_lanes(lanes_prob)
+r = run_tend("--mirror", "--receivers")
+assert r.returncode == 1, r
+assert "WARN mirror peer-a: lane held — not sent to" in r.stdout, r.stdout
+assert "WARN mirror peer-b: lane bad — not sent to" in r.stdout, r.stdout
+assert "WARN mirror peer-noroad: lane unlisted — not sent to" in r.stdout, r.stdout
+assert "receives by" not in r.stdout, r.stdout
+
+def assert_lanes_unavailable(result):
+    lines = result.stdout.splitlines()
+    assert result.returncode == 1 and "receives by" not in result.stdout, result
+    for peer in ("peer-a", "peer-b", "peer-noroad", "peer-off", "peer-ret"):
+        assert lines.count(f"WARN mirror {peer}: lane unavailable — not sent to") == 1, lines
+    assert lines[-1] == "this host: a berth", lines
+    assert not any("mirror here:" in line for line in lines), lines
+
+set_lanes({"home": True, "unreadable": "torn switches.json", "offline": None, "bad": [], "retired": [], "hosts": {}}, rc=4)
+r = run_tend("--mirror", "--receivers")
+assert r.returncode == 1 and "unreadable (torn switches.json)" in r.stdout and "receives by" not in r.stdout, r
+assert_lanes_unavailable(r)
+
+r = run_tend("--mirror", "--receivers", env_over={
+    "TEND_DISPATCH": shlex.join([sys.executable, "-c", "import time; time.sleep(5)"]),
+    "TEND_LANE_TIMEOUT": "0.1",
+})
+assert "no answer within 0.1 s" in r.stdout, r
+assert_lanes_unavailable(r)
+
+set_lanes("not json", rc=1)
+r = run_tend("--mirror", "--receivers")
+assert r.returncode == 1 and "lane switches exit 1" in r.stdout and "receives by" not in r.stdout, r
+assert_lanes_unavailable(r)
+
+lanes_off = json.loads(json.dumps(all_on))
+lanes_off["offline"] = "hosts ref unreachable"
+set_lanes(lanes_off, rc=0)
+r = run_tend("--mirror", "--receivers")
+assert r.returncode == 0 and "offline (hosts ref unreachable)" in r.stdout, r
+assert "mirror peer-a: receives by peer-a (wharf/transcripts)" in r.stdout, r.stdout
+assert "mirror peer-b: receives by peer-b (wharf/transcripts)" in r.stdout, r.stdout
+print("  ok   S24: lane held/bad/unlisted/unreadable/timeout/no-answer fail closed with peer verdicts; offline uses last copy")
+
+# 8b. No queue home: no switch was read, so the berth rule alone decides without an overlay and the run fails beside one.
+no_home = json.loads(json.dumps(all_on))
+no_home["home"] = False
+no_home["retired"] = []
+no_home["hosts"] = {"peer-a": {"builds": "on", "finishes": "on"}}
+set_lanes(no_home)
+r = run_tend("--mirror", "--receivers")
+assert r.returncode == 0 and "mirror peer-b: receives by peer-b (wharf/transcripts)" in r.stdout and "WARN" not in r.stdout, r
+(CFG / "regatta" / "overlay").write_text(str(S24 / "ov") + "\n")
+r = run_tend("--mirror", "--receivers")
+assert "no queue home" in r.stdout, r
+assert_lanes_unavailable(r)
+(CFG / "regatta" / "overlay").unlink()
+print("  ok   S24: no queue home: the berth rule alone, or a failed run beside an overlay")
+
+# 9. Running as a confidential scope's own node: `this host: no berth`.
+(CFG / "wharf-runs" / "host").write_text("sec-agent\n")
+set_lanes(all_on)
+r = run_tend("--mirror", "--receivers")
+assert r.stdout.splitlines()[-1] == "this host: no berth", r
+(CFG / "wharf-runs" / "host").write_text("here\n")
+
+# 9b. A node folder, or this host's own node config, that does not read: said, failed, the rest still judged.
+OTH = CFG / "wharf-runs" / "nodes" / "oth"
+OTH.mkdir()
+(OTH / "ssh").write_bytes(b"\xff\n")
+MIRROR_TO.write_text("peer-a:wharf/transcripts\nshr-agent:wharf/transcripts\nghost:wharf/transcripts\n")
+r = run_tend("--mirror", "--receivers")
+lines = r.stdout.splitlines()
+assert r.returncode == 1 and "cannot all be told" in lines[0], r
+assert "mirror peer-a: receives by peer-a (wharf/transcripts)" in lines, lines
+assert "WARN mirror shr-agent: cannot be told an open berth — not sent to" in lines, lines
+assert "WARN mirror ghost: refused by berth rule — not an open berth" in lines, lines
+assert lines[-1] == "this host: a berth", lines
+MIRROR_TO.unlink()
+r = run_tend("--mirror", "--receivers")
+assert r.returncode == 1 and "cannot all be told" in r.stdout, r
+shutil.rmtree(OTH)
+OWN = CFG / "wharf-runs" / "node"
+OWN.mkdir()
+(OWN / "scope").write_bytes(b"\xff\n")
+r = run_tend("--mirror", "--receivers")
+assert r.returncode == 1 and "cannot all be told" in r.stdout and "this host:" not in r.stdout, r
+assert "mirror peer-a: no road" in r.stdout, r
+shutil.rmtree(OWN)
+MIRROR_TO.write_text("peer-a:wharf/transcripts\npeer-b:wharf/transcripts\n")
+print("  ok   S24: unreadable node config is said and fails the run; told berths still judged; this host's line only when known")
+
+# 10. Torn registry and missing registry beside overlay fail closed and never print `this host: a berth`.
+REG_GOOD = REG.read_text()
+REG.write_text("{torn")
+r = run_tend("--mirror", "--receivers")
+assert r.returncode == 1 and "does not read" in r.stdout and "this host:" not in r.stdout, r
+REG.unlink()
+(CFG / "regatta" / "overlay").write_text(str(S24 / "ov") + "\n")
+r = run_tend("--mirror", "--receivers")
+assert r.returncode == 1 and "missing beside an overlay" in r.stdout and "this host:" not in r.stdout, r
+(CFG / "regatta" / "overlay").unlink()
+REG.write_text(REG_GOOD)
+
+# 11. Real peer-absent check (copy of regatta + wharf without wharf-runs): without overlay berth rule alone decides; with overlay fails closed.
+SOLO = S24 / "solo"
+shutil.copytree(REGATTA_MOD, SOLO / "modules" / "regatta")
+shutil.copytree(WHARF_MOD, SOLO / "modules" / "wharf")
+(CFG / "home").write_text(str(SOLO) + "\n")
+r = subprocess.run([sys.executable, str(SOLO / "modules" / "wharf" / "bin" / "tend"), "--mirror", "--receivers"],
+                   capture_output=True, text=True,
+                   env={k: v for k, v in os.environ.items() if k != "TEND_DISPATCH"})
+assert r.returncode == 0 and "mirror peer-a: receives by peer-a (wharf/transcripts)" in r.stdout and "mirror peer-off: no road" in r.stdout, r
+(CFG / "regatta" / "overlay").write_text(str(S24 / "ov") + "\n")
+r = subprocess.run([sys.executable, str(SOLO / "modules" / "wharf" / "bin" / "tend"), "--mirror", "--receivers"],
+                   capture_output=True, text=True,
+                   env={k: v for k, v in os.environ.items() if k != "TEND_DISPATCH"})
+assert r.returncode == 1 and "dispatch not found beside an overlay" in r.stdout and "receives by" not in r.stdout, r
+(CFG / "regatta" / "overlay").unlink()
+(CFG / "home").unlink()
+print("  ok   S24: torn/missing registry, this host no berth, peer-absent dispatch with and without overlay")
 PY
 [ "$fails" = 0 ] && echo "all ok" || { echo "$fails FAILED"; exit 1; }
