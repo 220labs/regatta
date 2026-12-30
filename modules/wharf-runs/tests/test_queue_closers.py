@@ -1890,9 +1890,7 @@ class QueueClosers(unittest.TestCase):
                         patch.object(self.q.common.json, "loads", side_effect=decode), \
                         patch.object(ask.helmlib, "guard_unread", return_value=True), \
                         patch.object(ask, "issue_note", wraps=ask.issue_note) as note:
-                    if injected:
-                        with self.assertRaises(RecursionError):
-                            self.q.common.read_registry()
+                    self.assertEqual(self.q.common.read_registry(), (None, True))
                     self.q.card("queue-failed", qid, entry, "private failure", say=False)
                     note.assert_called_once()
                     text = "\n".join(note.call_args[0])

@@ -762,7 +762,7 @@ def read_registry(path=None):
         if not p or not _lstat_there(p):
             return None, False   # a dangling link reads below and fails: unreadable (its target moved)
         d = json.loads(p.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None, True
     ok = isinstance(d, dict) and isinstance(d.get("repos") or {}, dict) and isinstance(d.get("scopes") or {}, dict)
     # a confidential scope whose `repos` is no list reads as no members, which is open: torn, here, so every
@@ -4580,7 +4580,7 @@ def _checkout_of(path):
     exactly (the sixth review's first pass: one rule here dropped a bare-layout repo's checkout from the fence)."""
     try:
         r = subprocess.run(["git", "-C", str(path), "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                           capture_output=True, text=True, timeout=10)
+                           capture_output=True, text=True, timeout=10, env=_git_clean_env())
     except (OSError, subprocess.TimeoutExpired):
         return None
     return os.path.dirname(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None

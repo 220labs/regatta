@@ -17,6 +17,8 @@
   builder. `vendorcheckpoint` accepts a hooks change in a turn only where that `pre-push` alone changed, to recorded bytes, as
   the builder's own regular file with mode 0755; with no record, or one a builder could write, the build is held as before.
   A node starts to benefit after its next `builder-host make` (`tests/test_vendor.py`, `tests/test_builder_host.sh`).
+- Keep queue-card redaction and deduplication coverage when the core reports recursive registry JSON as unreadable
+  instead of raising the decoder exception (jev-gates-split S5 integration).
 - `shared_builders: none` (builders-by-scope, first slice, 2026-12-29) holds at claims, typed dispatches, landers and vendor
   reviewer picks, with one refusal sentence; a named peer is refused before any ssh. Unpinned work, a landing among it,
   waits for an allowed berth, never parked by this, aged by the unclaimed clock or charged a landing try; a claim's start

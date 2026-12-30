@@ -6,11 +6,20 @@
   helm's `idea_capture.py`'s, and plumb's readers of a confidential scope now refuse on it too.
 - `run_context`: a record holds `remote_only`, which a sandboxed vendor turn's launcher stamps and no later stamp takes
   back; the read gives `roots`, the folders such a call may read files under (vendor-github-parity-redo S6).
+- Known open sources pass a confidential scope whose member list is absent, null or empty; null is a valid empty
+  list, with vendor and allowlist exceptions preserved (jev-gates-split S5 review).
 - `common.shared_builders_refusal` (builders-by-scope, first slice, 2026-12-29): one placement rule for every builder on a
   confidential scope's work. `shared_builders: none`, and any value it does not know, refuses shared nodes; the scope's own
   yard and dedicated node stay open, and a missing key keeps the placement there was. Sharing counts another scope's local
   fallback and its unregistered glob members (`_glob_uncovered`, bounded, failing towards shared), and a peer inventory that
   does not read keeps this node's own evidence (`test_shared_builders.py`).
+- Preserve resolved guarded paths when source naming fails, bound absolute-scope lookups outside the caller,
+  and treat registry decoder recursion as unreadable while keeping vendor exemptions (jev-gates-split S5 review).
+- Jev and the model gate share `jev.refusal()` over every source name and path, preserving guarded checks for
+  every vendor and confidential checks outside Anthropic or a council allowlist. The CLI judges its state path
+  through the same rule; both request logs keep `named()`'s label (jev-gates-split S5).
+  A folder below what an absolute scope entry takes is held at any depth, a plain file's own name meets no glob, a cwd's
+  confidential half is judged by its repo's name and never the folder's, as is its login route, a hook's `GIT_DIR` misleads no checkout read, and `..` out of a guarded folder leaves it.
 - twin-green (2026-12-27): the existing off-allowlist note fails on public sources' missing module imports and literal
   file dependencies. Optional references carry a printed reason at the guarded use; unrelated held files remain notes.
   Skip decorators prove presence from their condition alone; function defaults execute before a skip, and a handler

@@ -53,8 +53,8 @@ Policy (the owner, 2026-10-02; E5 of the record above):
   without it) goes only with the owner's say-so for that use: ask() refuses unless `approved`
   quotes it ("<owner>, <date>: send the inbox subjects"); the quote is logged. The owner is the
   one regatta/owner names, as for the core's closing lines. A confidential scope's repo is guarded
-  the same way, and so is an unknown source while a scope is confidential (confidential(), the
-  stopgap of 2026-10-26).
+  the same way, and so is an unknown source while a scope is confidential. named() and refusal()
+  judge every source name and path; confidential() remains the council's older membership reader.
   The source is the `source` argument, else the git repo the caller runs in; the CLI also checks
   the --state file's path (symlinks resolved). A caller sending data gathered across repos (a
   corpus, a session sweep) passes source=<that item's repo> on every call: the cwd default only
@@ -77,6 +77,7 @@ import errno
 import os
 import socket
 import stat
+import subprocess
 import sys
 import time
 import urllib.error
@@ -1104,13 +1105,19 @@ def _source_checkout(real, proj_real, repos):
     return top, main, unread
 
 
+def _failed_named(given, walk, names=()):
+    """An unread checkout loses its identity, never the path evidence already resolved."""
+    evidence = {given, walk.real, *names} | {p for hop in walk.links for p in hop}
+    return Named(None, (), tuple(sorted(p for p in evidence if p)), True, None, False)
+
+
 def _missing_named(given, walk, repos, proj_real):
     """Spelling claims plus the existing holders of this resolver trace, never a second naming walk."""
     folded = os.path.normpath(given)
     if _proj_rel(folded, proj_real) == "" or _proj_rel(walk.real, proj_real) == "":
-        return Named(None, (), (given,), True, None, False)
+        return _failed_named(given, walk)
     base = _peer_named(given, repos, common.PROJECTS.name, _proj_rel(folded, proj_real))
-    if base.unknown: return base
+    if base.unknown: return _failed_named(given, walk, base.names)
     names = set(base.names) | {walk.real}
     # The resolved missing suffix may have entered PROJECTS through any link in the chain.
     rel = _proj_rel(walk.real, proj_real)
@@ -1119,9 +1126,9 @@ def _missing_named(given, walk, repos, proj_real):
         names.update(target.names)
     _, main, unread = _source_checkout(walk.real, proj_real, repos)
     if unread or _collect_walk(walk, proj_real, repos, names, include_top=main is None):
-        return Named(None, (), (given,), True, None, False)
+        return _failed_named(given, walk, names)
     if main and _collect_names(main, proj_real, repos, names, include_self=True):
-        return Named(None, (), (given,), True, None, False)
+        return _failed_named(given, walk, names)
     return Named(base.label, () if walk.clear_keys else base.keys, tuple(sorted(names)), False, None, False)
 
 
@@ -1152,26 +1159,26 @@ def named(source, reg=None, from_cwd=False):
     probe = given.rstrip("/") or "/"
     proj_real = _real(str(common.PROJECTS)) or str(common.PROJECTS)
     walk = _walk_path(probe, proj_real)
-    if walk.unread: return Named(None, (), (given,), True, None, False)
+    if walk.unread: return _failed_named(given, walk)
     if walk.missing:
-        return _UNKNOWN if from_cwd else _missing_named(given, walk, repos, proj_real)
+        return _failed_named(given, walk) if from_cwd else _missing_named(given, walk, repos, proj_real)
     real = walk.real
     real_rel = _proj_rel(real, proj_real)
     given_rel = _proj_rel(os.path.normpath(given), proj_real)
     if not real.strip("/") or real_rel == "" or given_rel == "":   # main folds .. as text (R10)
-        return Named(None, (), tuple(sorted({given, real})), True, None, False)
+        return _failed_named(given, walk)
     under_proj = bool(real_rel)
     top, main, unread = _source_checkout(real, proj_real, repos)
-    if unread: return Named(None, (), (given,), True, None, False)
-    if from_cwd and repo_of(real) is None: return _UNKNOWN
+    if unread: return _failed_named(given, walk)
+    if from_cwd and repo_of(real) is None: return _failed_named(given, walk)
     keys = tuple(sorted(k for k in repos if _key_resolves_to(k, main, proj_real))) if main else ()
     names = {given, real, *keys}
     if given_rel: names.add(given_rel)
     if real_rel: names.add(real_rel)
     if _collect_walk(walk, proj_real, repos, names, include_top=main is None):
-        return Named(None, (), (given,), True, None, False)
+        return _failed_named(given, walk, names)
     if main and _collect_names(main, proj_real, repos, names, include_self=True):
-        return Named(None, (), (given,), True, None, False)
+        return _failed_named(given, walk, names)
     ro = repo_of((_split_wt(real) or (real,))[0])
     if ro: names.add(ro)
     mrel = _proj_rel(main, proj_real) if main else None
@@ -1194,6 +1201,115 @@ def named(source, reg=None, from_cwd=False):
              (given_rel if os.path.isdir(real) else os.path.dirname(given_rel) or given_rel) if given_rel else
              (real_rel if os.path.isdir(real) else (os.path.dirname(real_rel) or real_rel)) if under_proj else _bn(real))
     return Named(label, keys, tuple(sorted(n for n in names if n)), False, main, under_proj)
+
+
+def _source_claims(source, from_cwd=False):
+    """Upward containment belongs to the source alone, never to its holders or an outside basename.
+    Keep main's textual .. and agent-worktree folds beside named()'s physical path evidence."""
+    if source is None: return set()
+    raw = os.fsdecode(os.fspath(source)).rstrip("/") or "/"
+    if not isinstance(source, os.PathLike) and not (raw.startswith(("/", "./", "../", "~/")) or raw in (".", "..", "~")):
+        return {raw.casefold()}
+    path = os.path.expanduser(raw)
+    if not path.startswith("/"): path = os.path.join(os.getcwd(), path)
+    claims = {common.repo_key(path), os.path.normpath(path)}
+    if from_cwd: claims.add(repo_of(path))
+    # a relative Path's text is a claim too, as main read it; "." would claim PROJECTS itself
+    if isinstance(source, os.PathLike) and not raw.startswith("/") and raw != ".": claims.add(raw)
+    return {s.casefold() for s in claims if s}
+
+
+def refusal(n, vendor, allowlisted=False, source=None, reg=None, torn=False, from_cwd=False):
+    """None, 'guarded' or 'confidential' for Named N. SOURCE is its original input, needed for
+    source-only upward containment. REG and TORN are one read_registry snapshot (_judged).
+    No registration fence yet. Quotes are checked by the caller, per vendor."""
+    names = set(n.names)
+    if isinstance(source, (str, os.PathLike)): names.add(os.fsdecode(source))
+    guarded = {s.casefold() for s in GUARDED}
+    # a spelling with .. is judged folded: the resolved path and each link hop stand in the names beside it
+    spelt = {os.path.normpath(s) if ".." in s.split("/") else s for s in names}
+    if any("/" + g.strip("/") + "/" in "/" + s.casefold().strip("/") + "/" for s in spelt for g in guarded):
+        return "guarded"
+    if vendor == "anthropic" or allowlisted: return None
+    if reg is None and not torn: reg, torn = common.read_registry()
+    if torn: return "confidential"
+    reg = reg or {}
+    scopes = common.confidential_scopes(reg=reg)
+    if not scopes: return None
+    if n.unknown: return "confidential"
+    args = (names, n.names, source, reg, scopes, from_cwd)
+    if any(e.startswith("/") for sc in scopes.values() for e in sc.get("repos") or []):
+        try: return _bounded_confidential(*args)
+        except (OSError, ValueError, RecursionError): return "confidential"
+    return _confidential_refusal(*args)
+
+
+def _bounded_confidential(names, paths, source, reg, scopes, from_cwd, timeout=2):
+    """Bound absolute-entry lookups outside the worker; unread/stalled workers are confidential."""
+    import signal
+    args = [sorted(names), paths, os.fsdecode(source) if source is not None else None, reg, scopes, from_cwd]
+    code = """import importlib.util, importlib.machinery, json, sys
+s = importlib.util.spec_from_file_location('jev', sys.argv[1], loader=importlib.machinery.SourceFileLoader('jev', sys.argv[1]))
+m = importlib.util.module_from_spec(s); s.loader.exec_module(m)  # cq: path-load isolated worker loads adjacent policy before shared helpers exist
+args, projects, pathlike = json.load(sys.stdin)
+m.common.PROJECTS = m.common.Path(projects)
+if pathlike: args[2] = m.common.Path(args[2])
+print(m._confidential_refusal(*args) or 'open')
+"""
+    data = json.dumps([args, str(common.PROJECTS), isinstance(source, os.PathLike)]).encode()
+    p = subprocess.Popen([sys.executable, "-I", "-c", code, os.path.join(HERE, "jev")],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    try:
+        out, _ = p.communicate(data, timeout=timeout)
+        return None if p.returncode == 0 and out == b"open\n" else "confidential"
+    except (subprocess.TimeoutExpired, OSError):
+        try: os.killpg(p.pid, signal.SIGKILL)
+        except OSError: pass
+        p.poll()   # WNOHANG; Popen retains a live child for later nonblocking reaping
+        return "confidential"
+    finally:
+        p.stdin.close()
+        p.stdout.close()
+
+
+def _confidential_refusal(names, paths, source, reg, scopes, from_cwd):
+    names = set(names)
+    try:
+        claims = _source_claims(source, from_cwd)
+        if "." in claims: return "confidential"  # PROJECTS, including its agent worktrees
+        folded = {s.casefold() for s in names}
+        # main's leaf rule asks an explicit source's own basename: no glob does (a file's name is no repo), and no cwd
+        if source is not None and not from_cwd: folded.add(_bn(os.fsdecode(os.fspath(source))).casefold())
+        # a plain file's name is no repo's, unless a folder above it bears it too
+        files = {_bn(p) for p in paths if p.startswith("/") and os.path.isfile(p)}
+        globbed = names - (files - {d for p in paths for d in os.path.dirname(p).split("/")})
+        for sc in scopes.values():
+            keys = [k.casefold() for k in common.scope_members(sc, reg.get("repos") or {})]
+            if any(nm == k or nm.startswith(k + "/") or nm == k.rsplit("/", 1)[-1]
+                   for nm in folded for k in keys):
+                return "confidential"
+            if any(k.startswith(u.rstrip("/") + "/") for k in keys for u in claims):
+                return "confidential"
+            if any(common.entry_takes(e, nm) or common.entry_takes(e.casefold(), nm.casefold())
+                   for e in sc.get("repos") or [] if isinstance(e, str) for nm in globbed):
+                return "confidential"
+        # Scope entries need not appear in repos. Ask the core's path fence of the path and every folder
+        # above it, on the same parse, as council_scope does. Only actual confidential scopes count.
+        for path in paths:
+            if not path.startswith("/"): continue
+            if any(s in scopes for s in common.fenced_above(path, reg)):
+                return "confidential"
+    except Exception:  # cq: broad-except a scope walk that fails never proves a source open
+        return "confidential"
+    return None
+
+
+def _judged(source, vendor, allowlisted=False, from_cwd=False):
+    """Name and judge with one registry read; named() alone deliberately does not report a tear."""
+    reg, torn = common.read_registry()
+    n = named(source, reg=reg or {}, from_cwd=from_cwd)
+    return n, refusal(n, vendor, allowlisted, source=source, reg=reg or {}, torn=torn, from_cwd=from_cwd)
 
 
 def _tokens(x):
@@ -1300,17 +1416,20 @@ def ask(state, questions, model="jev-latest", key=None, timeout=60, attempts=5,
     errs, _ = check(questions, state)
     if errs:
         raise JevError("refused before calling: " + "; ".join(errs))
-    if not source:
-        source = repo_of(os.getcwd())
+    from_cwd = not source
+    if from_cwd:
+        source = os.getcwd()
+    n, held = _judged(source, "typesafe", from_cwd=from_cwd)
+    if from_cwd:
         if caller != "jev-cli":
             print("jev: no source given; assuming the cwd's repo, %s — pass source= when the "
-                  "data comes from elsewhere" % source, file=sys.stderr)
-    if (source in GUARDED or confidential(source)) and not (approved or "").strip():
+                  "data comes from elsewhere" % n.label, file=sys.stderr)
+    if held and not (approved or "").strip():
         raise JevError("refused: data from %s goes to TypeSafe only with %s's say-so — ask, "
-                       "then pass approved=\"%s, <date>: <what>\"" % (source, WHO, QUOTE_BY))
+                       "then pass approved=\"%s, <date>: <what>\"" % ((n.label if from_cwd else None) or source, WHO, QUOTE_BY))
     rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "host": socket.gethostname().split(".")[0],
            "caller": caller or os.path.basename(sys.argv[0]),
-           "source": source, "model_asked": model, "questions": len(questions)}
+           "source": n.label, "model_asked": model, "questions": len(questions)}
     if approved:
         rec["approved"] = approved
     t0 = time.time()
@@ -1384,13 +1503,14 @@ def main(argv=None):
             return 1 if errs else 0
         if state is None:
             raise JevError("ask needs --state")
-        source = a.source or repo_of(os.getcwd())
-        if a.state != "-" and (repo_of(a.state) in GUARDED or confidential(os.path.abspath(a.state))):
-            source = repo_of(a.state)
         if a.dry_run:
             print(json.dumps({"model": a.model, "state": state, "questions": questions},
                              ensure_ascii=False, indent=1))
             return 0
+        source = a.source
+        if a.state != "-":
+            path = a.state if os.path.isabs(a.state) else os.path.join(os.getcwd(), a.state)
+            if _judged(path, "typesafe")[1]: source = path
         r = ask(state, questions, model=a.model, source=source, approved=a.approved, caller="jev-cli")
         print(json.dumps(r, ensure_ascii=False, indent=1))
         return 0

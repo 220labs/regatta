@@ -1227,7 +1227,7 @@ check "$(cref lab/site codex)" "example.classify: refused: data from lab/site go
 check "$(test -e "$T/conf-gate.jsonl"; echo $?)" "1" "  refused before a line is logged: nothing was sent"
 check "$(cref "$H/work/lab/vault/docs")" "example.classify: refused: data from $H/work/lab/vault/docs goes to typesafe only with Kapitän's say-so — approved has no 'typesafe' quote (it has: anthropic)" \
   "  by a path inside its checkout"
-check "$(cref "$H/work/lab/vaulted" | grep -c ': refused: ')" "0" "    and not by one beside it"
+check "$(cref "$H/work/lab/vaulted" | grep -c ': refused: ')" "1" "    another path taken by lab/* is confidential too"
 check "$(cref vault claude | grep -c ': refused: ')" "0" "  Claude needs no quote for it"
 check "$(cref open | grep -c ': refused: ')$(cref open | grep -c 'TYPESAFE_API_KEY')" "01" "an open scope's repo goes ahead as before (to the key's read)"
 CLAUDE_REPOS_JSON="$T/conf.json" jp 'print(*(j.confidential(x) for x in ("vault", "Vault", "open", None, "?", "lab", "'"$H/work"'", "'"$H/work/lab"'", "'"$H/work/open"'")))' > "$T/conf.out"
@@ -3501,6 +3501,9 @@ check "$(python3 -I "$M/tests/start_key.py" "$M/hooks" 2>&1)" "ok" \
 echo "jev_named: one function names a source from a path, a key or nothing (jev-gates-split S4)"
 check "$(python3 -I "$M/tests/jev_named.py" "$M" 2>&1)" "ok" \
   "  real-git fixtures for rows 01-52, readlink mount bound, NUL/unencodable rejection, symlink loops, peer paths"
+echo "jev_refusal: one guarded/confidential judge for ask, state paths and vet (jev-gates-split S5)"
+check "$(python3 -I "$M/tests/jev_refusal.py" 2>&1)" "ok" \
+  "  all 52 shapes against main, with and without a registry; vendor exceptions, carry controls and source labels"
 echo "gh_core: every module tool that starts gh imports the core, which drops the gate at import, or is named (R4)"
 check "$(python3 -I "$M/tests/gh_core.py" "$ROOT" 2>&1)" "ok" \
   "  each tool starting gh without the core in its text is named with why; no stale row"
