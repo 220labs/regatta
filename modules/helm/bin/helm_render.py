@@ -135,10 +135,11 @@ ENGINE_FILES = ("engine.css", "engine_adapter.js", "engine.js")
 BOARD_SLOT = re.compile(r"\{\{(TITLE|FOUNDATION|DECISION_CSS|DECISION_JS|BOARD_CSS|BOARD_JS|STATE|ENGINE_CSS|ENGINE_JS|ENGINE|BACKLOG_CSS|BACKLOG_JS|BACKLOG|RECEIPT|FIGURES)\}\}")
 
 
-def board_page(state, title, engine=None, backlog_doc=None, shell=False, figures=None):
+def board_page(state, title, engine=None, backlog_doc=None, shell=False, receipts=None, figures=None):
     """The board: board.html with board.css, board_voice.js, board_idea.js, board.js, the Engine room's files, keel's foundation, the first snapshot
     and the Engine room's first document inlined (null when the caller has none: the page says unread). `shell`: the
-    page with every snapshot left out, what overview() hashes to tell a new page from new data (BOARD_DATA). `figures`:
+    page with every snapshot left out, what overview() hashes to tell a new page from new data (BOARD_DATA). RECEIPTS: a page
+    of another reader (scope_page) gives its own, {} for none; the shared board's never stand in for them. `figures`:
     the daily report's pictures ({key: image}), for a page with no figures.json beside it."""
     k = _keel()
     try:
@@ -163,7 +164,7 @@ def board_page(state, title, engine=None, backlog_doc=None, shell=False, figures
     except Exception as e:  # noqa: BLE001 — a bad byte too: the view goes, never the board
         print("helm: backlog view files unreadable (%s); view skipped" % type(e).__name__, file=sys.stderr)
         bcss = bjs = ""
-    rcpt = (state.get("receipts") if isinstance(state, dict) else None) or public_receipts(read_receipts())
+    rcpt = receipts if receipts is not None else (state.get("receipts") if isinstance(state, dict) else None) or public_receipts(read_receipts())
     fill = {"TITLE": html.escape(title), "FOUNDATION": head, "DECISION_CSS": dcss, "DECISION_JS": djs,
             "BOARD_CSS": css.replace("</", "<\\/"),
             "BOARD_JS": (vjs + "\n" + ijs + "\n" + js).replace("</script", "<\\/script"),
@@ -2586,7 +2587,8 @@ def _doc_git(d):
     """(toplevel, path relative to it) of the doc D's checkout, or (None, None) where git cannot say."""
     try:
         p = Path(d).resolve()
-        r = subprocess.run(["git", "-C", str(p.parent), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+        # by its folder, never `-C`: a command line is read by every login, and a doc's folder may be named for its topic
+        r = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=str(p.parent), capture_output=True, text=True)
         if r.returncode != 0 or not r.stdout.strip():
             return None, None
         top = Path(r.stdout.strip()).resolve()
@@ -3624,6 +3626,22 @@ def _ship_private(pub_cards, raw, at, into):
 SCOPE_ONLY = ("_ship", "_cwd", "_sibs")
 
 
+TASK_KEPT = ("id", "title", "status", "cost", "started", "built_at", "ended", "updated", "branch", "seeded_branch", "doc")
+
+
+def _report_tasks(st):
+    """Ship ST's tasks as a scope's private reports read them (scope_doc, scope_page), each with its folder and its ship,
+    whose own folder says whose its topic is. A task's doc comes from the plan as written: state() names no guarded
+    step's, and every step of a confidential scope is one."""
+    if st.get("standing_asks"):
+        return []
+    held = (helmlib.load_plan(st.get("id")) or {}).get("tasks") or {}
+    docs = {k: str(t["doc"]) for k, t in held.items() if isinstance(t, dict) and t.get("doc")}
+    return [dict({k: t.get(k) for k in TASK_KEPT}, _cwd=t.get("repo") or st.get("repo"), repo=t.get("repo") or st.get("repo"), doc=docs.get(t.get("id")),
+                 ship=st.get("id"), ship_repo=st.get("repo"), topic=st.get("topic"), skipper_record=bool(st.get("skipper_record")))
+            for t in st["tasks"]]
+
+
 def overview_state(scope_take=None):
     """The shared board's state. SCOPE_TAKE (scope_doc's, `helm board --scope`): called once with a deep copy of every
     card after key_cards and before strip_guarded, ties numbered as the shared page numbers them, the owner's column,
@@ -3657,11 +3675,8 @@ def overview_state(scope_take=None):
         try:
             # Private reports span seven windows, independently of shared-board fencing and retention.
             st = helmlib.state(pid, at) if scope_take is not None else None
-            if st is not None and not st.get("standing_asks"):
-                report_tasks.extend(dict({k: t.get(k) for k in ("id", "title", "status", "cost", "built_at", "updated")},
-                                         _cwd=t.get("repo") or st.get("repo"), repo=t.get("repo") or st.get("repo"),
-                                         skipper_record=bool(st.get("skipper_record")))
-                                    for t in st["tasks"])
+            if st is not None:
+                report_tasks.extend(_report_tasks(st))
             if helmlib.adopted_fenced(raw_plan):
                 continue   # ships-default R7: confidential adopted ships stay off the shared board
             ended = (raw_plan.get("adopted") or {}).get("ended") if isinstance(raw_plan.get("adopted"), dict) else None
@@ -4323,20 +4338,46 @@ def _blob_held(top, blob, k, cache, used):
     return cache[key]
 
 
-def _docs_first_held(top, rels, cache, used):
+KEEP_S = 5   # how often a long parse of the answers is written down
+
+
+class _AnswerWalk:
+    """One git_answers pass's progress. keep(): the parses so far, written at most every KEEP_S (NOW: whatever the time), so
+    a pass cut short goes on from there. unsure: each read git would not answer, for a caller that must know."""
+
+    def __init__(self, cache, seen, unsure=None):
+        self.cache, self.seen, self.unsure = cache, seen, [] if unsure is None else unsure
+        self.n, self.at = len(cache), time.monotonic()
+
+    def keep(self, now=False):
+        if len(self.cache) == self.n or not (now or time.monotonic() - self.at >= KEEP_S):   # nothing new to keep, or too soon
+            return
+        try:
+            _write(_answers_cache(), json.dumps(dict(self.cache, _seen=self.seen or [], _seen_v=SEEN_KEY)))
+        except OSError:
+            pass   # cq: silent-handler the next keep, or the pass's end, writes them
+        self.n, self.at = len(self.cache), time.monotonic()
+
+
+def _docs_first_held(top, rels, cache, used, walk):
     """{rel: {(item, answer squashed): ([author times of the commits that brought it in], [of those that took it out])}}
     over each doc's whole history on every ref, no --since, in one log per checkout: an answer a curated landing re-adds
     was made at its branch commit, before the landing. A commit brings an answer in where its parent's copy lacked it:
     a rebased commit keeps its old author time and only carries what its new base held, so holding alone dates nothing.
     Each path's own history only: `--follow` walks one lineage and guesses copies, so it missed a branch's commits and
     read other docs (a probe, 2026-11-26); a doc moved before the window keeps its window time. Each copy's items are
-    cached by its blob id, never a read git would not answer. {} when git will not read."""
+    cached by its blob id, never a read git would not answer. The paths go by stdin: a command line is read by every
+    login of the host, and a confidential scope's report reads its docs here too. {} when git will not read."""
     try:
         r = subprocess.run(["git", "-C", str(top), "-c", "core.quotepath=off", "log", "--exclude=refs/stash", "--all",
-                            "--no-renames", "--no-abbrev", "--format=%x01%at", "--raw", "--"] + sorted(rels),
+                            "--no-renames", "--no-abbrev", "--format=%x01%at", "--raw", "--stdin"],
+                           input="--\n" + "".join(x + "\n" for x in sorted(rels)),
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
     except (OSError, subprocess.SubprocessError):
+        walk.unsure.append("history")
         return {}
+    if r.returncode:
+        walk.unsure.append("history")
     k, out = _keel(), {}
     for block in r.stdout.split("\x01")[1:]:
         lines = [ln for ln in block.splitlines() if ln.strip()]
@@ -4350,7 +4391,9 @@ def _docs_first_held(top, rels, cache, used):
             if len(fields) < 5 or path not in rels:
                 continue
             old, new = _blob_held(top, fields[2], k, cache, used), _blob_held(top, fields[3], k, cache, used)
+            walk.keep()
             if old is None or new is None:   # git would not say: this commit dates nothing this pass
+                walk.unsure.append("blob")
                 continue
             old, new = {tuple(x) for x in old}, {tuple(x) for x in new}
             for ia in new - old:
@@ -4375,7 +4418,7 @@ def _new_answers(k, new, old):
     return out
 
 
-def _window_answers(k, name, top, since, fence, cache, used, first, held_in):
+def _window_answers(k, name, top, since, fence, cache, used, first, held_in, walk):
     """Fold one checkout's answers in the commits since SINCE into FIRST; False when the fence tore."""
     # no -G: keel's D10 shape types the answer below an unchanged `➤ Answer:` line, which a pickaxe never lists; the
     # per-commit cache keeps the cost to one parse pair per commit and doc. -M follows a doc's move, so a doc filed
@@ -4386,7 +4429,10 @@ def _window_answers(k, name, top, since, fence, cache, used, first, held_in):
                             "--", ANSWER_GLOB], capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=60)
     except (OSError, subprocess.SubprocessError):
+        walk.unsure.append("log")
         return True
+    if r.returncode:
+        walk.unsure.append("log")
     for block in r.stdout.split("\x01")[1:]:
         head, _, rest = block.partition("\x02")
         body, _, rest = rest.partition("\x03")
@@ -4416,9 +4462,11 @@ def _window_answers(k, name, top, since, fence, cache, used, first, held_in):
             if key not in cache:
                 new, old = _git_show(top, sha, rel), (_git_show(top, sha + "^", old_rel) if old_rel else "")
                 if new is None or old is None:   # git would not say: no answers this pass, and none cached for good
+                    walk.unsure.append("show")
                     continue
                 cache[key] = [[i, a, t, "auto" if who == "you" and (agent or _SESSION_MARK.search(a)) else who, pk]
                               for i, a, t, who, pk in _new_answers(k, _doc_answers(k, new), _doc_answers(k, old))]
+                walk.keep()
             used[key] = cache[key]
             for item, ans, title, who, pick in cache[key]:
                 if not _counted_item(rel, title):
@@ -4462,7 +4510,7 @@ def _replay_seen(seen_before, since, fence, open_tops, first, gone):
     return True
 
 
-def _redate(since, open_tops, held_in, cache, used, first, gone):
+def _redate(since, open_tops, held_in, cache, used, first, gone, walk):
     """Date each answer by the first commit on any ref of any checkout of its name that brought it in after the newest
     that took it out; drop one so dated before SINCE, or one GONE holds (made before the window, seen by a pass before)
     that no commit took out since: a curated landing re-adds the branch's answers in one commit, and the window's log
@@ -4471,7 +4519,7 @@ def _redate(since, open_tops, held_in, cache, used, first, gone):
     for name, rels in sorted(held_in.items()):
         moves = {}
         for top in open_tops.get(name) or ():
-            for rel, got in _docs_first_held(top, rels, cache, used).items():
+            for rel, got in _docs_first_held(top, rels, cache, used, walk).items():
                 for ia, (ins, outs) in got.items():
                     m = moves.setdefault((rel, ia), ([], []))
                     m[0].extend(ins)
@@ -4493,13 +4541,28 @@ def _redate(since, open_tops, held_in, cache, used, first, gone):
                 first[k_a] = (ts0,) + first[k_a][1:]
 
 
-def git_answers(since, fence):
+def _open_tops():
+    """{repo name: [checkout]} of this Mac's unguarded checkouts: every checkout of a name, since a private repo and its
+    twin can share one."""
+    out = {}
+    for name, tops in sorted(helmlib.repo_tops().items()):
+        if helmlib.guarded(name):
+            continue
+        for top in tops:
+            if not helmlib.guarded(str(top)):
+                out.setdefault(name, []).append(top)
+    return out
+
+
+def git_answers(since, fence, tops=None, unsure=None):
     """[(ts, who, repo, rel, item, title, pick, answer)]: each answer written into a doc in the commits since SINCE on any
     branch of this Mac's unguarded checkouts, at the first time any ref held it, the earliest copy of an answer only (a
     rebase or a landing repeats it). A commit's answers are cached by its sha (a commit never changes), and the cache
-    is written after each checkout, so a pass cut short keeps what it parsed; nothing when keel is absent or the fence
+    is written as it grows (_AnswerWalk), so a pass cut short keeps what it parsed; nothing when keel is absent or the fence
     cannot judge. An answer once seen is kept, at its earliest time, while that time is in the window: a branch whose
-    commits left every ref would otherwise date it at the landing, or lose it."""
+    commits left every ref would otherwise date it at the landing, or lose it. TOPS: _open_tops' shape, the checkouts a
+    confidential scope's own reader judged its own (scope_reports), read in its folder under its fence. UNSURE: a list that
+    gets a word for each read git would not answer; the rows are then what the rest held."""
     k = _keel()
     if k is None or not hasattr(k, "parse") or fence.torn or fence.blind:
         return []
@@ -4512,27 +4575,16 @@ def git_answers(since, fence):
         seen_before = None
     if not isinstance(cache, dict):
         cache = {}
-    used, first, open_tops, held_in, gone = {}, {}, {}, {}, {}
-    for name, tops in sorted(helmlib.repo_tops().items()):
-        if helmlib.guarded(name):
-            continue
-        for top in tops:   # every checkout of the name: a private repo and its twin can share one
-            if not helmlib.guarded(str(top)):
-                open_tops.setdefault(name, []).append(top)
-    for name, tops in sorted(open_tops.items()):
-        for top in tops:
-            n0 = len(cache)
-            if not _window_answers(k, name, top, since, fence, cache, used, first, held_in):
+    used, first, open_tops, held_in, gone = {}, {}, _open_tops() if tops is None else tops, {}, {}
+    walk = _AnswerWalk(cache, seen_before, unsure)
+    for name, held in sorted(open_tops.items()):
+        for top in held:
+            if not _window_answers(k, name, top, since, fence, cache, used, first, held_in, walk):
                 return []
-            if len(cache) == n0:   # a checkout that parsed nothing new has nothing to keep: no rewrite per checkout
-                continue
-            try:   # progress: a render the board's timeout cuts keeps every parse so far
-                _write(_answers_cache(), json.dumps(dict(cache, _seen=seen_before or [], _seen_v=SEEN_KEY)))
-            except OSError:
-                pass
+            walk.keep(now=True)   # a render the board's timeout cuts keeps every parse so far
     if not _replay_seen(seen_before, since, fence, open_tops, first, gone):
         return []
-    _redate(since, open_tops, held_in, cache, used, first, gone)
+    _redate(since, open_tops, held_in, cache, used, first, gone, walk)
     kept = sorted(gone.values(), key=lambda g: (g[0], [str(x) for x in g[1]]))   # a kept row's checkout may be None
     used["_seen"] = [list(v) for v in sorted(first.values())] + [list(r) for _, r in kept if r[0] >= since - TOMB_S]
     used["_seen_v"] = SEEN_KEY
@@ -4546,32 +4598,35 @@ def git_answers(since, fence):
 
 def _git_show(top, rev, rel):
     """A file's text at REV: "" when the path is absent there, None when git would not say (a timeout, an error), which
-    a caller never caches: a commit's sha keys its answers for good."""
-    try:
-        r = subprocess.run(["git", "-C", str(top), "show", "%s:%s" % (rev, rel)], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=20)
-        if r.returncode == 0:
-            return r.stdout
-        # absent at REV only when the tree reads and lists no such path; git's own wording is translated, so not read
-        ls = subprocess.run(["git", "-C", str(top), "ls-tree", "--name-only", rev, "--", rel], capture_output=True,
-                            text=True, encoding="utf-8", errors="replace", timeout=20)
-    except (OSError, subprocess.SubprocessError):
+    a caller never caches: a commit's sha keys its answers for good. REV and REL go by stdin (_docs_first_held)."""
+    if "\n" in rel:
         return None
-    return "" if ls.returncode == 0 and not ls.stdout.strip() else None
+    try:
+        r = subprocess.run(["git", "-C", str(top), "cat-file", "--batch"], input=("%s^{tree}\n%s:%s\n" % (rev, rev, rel)).encode("utf-8", "surrogateescape"),
+                           capture_output=True, timeout=20)
+        head, _, rest = r.stdout.partition(b"\n")
+        if r.returncode or b" tree " not in head:   # absent at REV only when its tree reads
+            return None
+        said, _, body = rest[int(head.split()[-1]) + 1:].partition(b"\n")
+        if said.endswith(b" missing"):
+            return ""
+        # as text mode reads it: any line end is one newline
+        return body[:int(said.split()[-1])].decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n") if b" blob " in said else None
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return None
 
 
-def doc_records(since, fence, covered=()):
+def doc_records(since, fence, covered=(), tops=None):
     """day_ships.doc_record of each Course doc with an Action plan on this Mac's unguarded checkouts whose file changed
-    since SINCE; never a doc a plan.json ship names (COVERED, as doc_ships): that ship's own tasks count it."""
+    since SINCE; never a doc a plan.json ship names (COVERED, as doc_ships): that ship's own tasks count it. TOPS: as
+    git_answers takes them."""
     k = _keel()
     if k is None or not hasattr(k, "keel_parse") or fence.torn or fence.blind:
         return []
     keys, spelt = _covered_keys(covered)
     out, seen = [], set()
-    for name, tops in sorted(helmlib.repo_tops().items()):
-        for top in tops:
-            if helmlib.guarded(str(top)) or helmlib.guarded(name):
-                continue
+    for name, held in sorted((_open_tops() if tops is None else tops).items()):
+        for top in held:
             for pat in DOC_SHIP_GLOBS:
                 for f in sorted(Path(top).glob(pat)):
                     rel = f.relative_to(top).as_posix()
@@ -4844,6 +4899,50 @@ def _reader_safe(fn, default, *a):
         return default
 
 
+# ── a day's rows, as the shared Reports and a scope's own (scope_days) both write them; `_` keys go in _settle ──
+
+def _event_row(ts, who, doc, url, item, q, pk, txt, tz):
+    # a pick's cut fits a set of all 26 letters (`A + B + … + Z`, 101 characters): main's 16 cut a set mid-letter; a
+    # prose pick (a ship event's recommendation, passed as pick and text) is cut like its text, so it shows once
+    return {"_t": float(ts), "t": _hhmm(ts, tz), "who": who, "doc": doc, "url": url, "d": item.lstrip("Dd") or "1", "q": scrub(_scalar(q)),
+            "pick": scrub(_scalar(pk[:104] if _canon_pick(pk) else pk[:80])), "text": scrub(_scalar(str(txt)[:80]))}
+
+
+def _landed_pr(p, repo, at, ship, tz):
+    """Pull request P (repo_prs' row), merged AT; SHIP: ship_of's (name, id, step to show, step ids)."""
+    sname, sid, step, ids = ship
+    return {"_branch": p.get("headRefName") or "", "_title": scrub(_scalar(helmlib.clip(p.get("title"), 110))), "_steps": ids, "_t": float(at), "ship": sid,
+            "ship_name": sname, "repo": _scalar(repo), "kind": "pr", "what": "#%s" % p.get("number"), "url": p.get("url"),
+            "step": scrub(_scalar(step or helmlib.clip(p.get("title"), 60))), "t": _hhmm(at, tz)}
+
+
+def _landed_line(e, repo, at, ship, tz, pr=None, slug=None):
+    """E, a line of the lander's log (common.autofinished), PR its number where it names one, SLUG its GitHub repo."""
+    sname, sid, step, ids = ship
+    br = e.get("branch") or ""
+    return {"_branch": br, "_title": scrub(_scalar(step or session_topic({"branch": br}).replace("-", " "))), "_steps": ids, "_t": float(at), "ship": sid,
+            "ship_name": sname, "repo": _scalar(repo), "kind": "pr" if pr else "branch", "what": ("#%s" % pr) if pr else _scalar(session_topic({"branch": br})),
+            "url": ("https://github.com/%s/pull/%s" % (slug, pr)) if (pr and slug) else None,
+            "step": scrub(_scalar(step or helmlib.clip(helmlib._common().autofinished_phrase(e), 60))), "t": _hhmm(at, tz)}
+
+
+def _stopped_row(at, branch, repo, why, url, words, tz):
+    """A landing that stopped; WORDS: the fence's scrub."""
+    why = re.sub(r"^.*?(?:⚠\s*)?step \d+ — ", "", day_ships.plain(why, 400))   # the gate's own number says nothing to a reader
+    return {"_t": at, "url": url, "what": scrub(_scalar(session_topic({"branch": branch}))), "repo": _scalar(repo),
+            "why": scrub(_scalar(helmlib.clip(words(why), 220))), "t": _hhmm(at, tz)}
+
+
+def _settle(days):
+    """Each list newest first, without the keys the sort alone read."""
+    for d in days:
+        for k_list in ("landed", "finished", "events", "stopped"):
+            d[k_list].sort(key=lambda x: -x.get("_t", 0))
+            for row in d[k_list]:
+                for k_own in ("_t", "_branch", "_title", "_steps"):
+                    row.pop(k_own, None)
+
+
 def reports_view(prs, at, empty=False, covered=()):
     """helm-board-ux S6: 7 days of 07:00-to-07:00 windows in board_tz(), fenced for K6 and confidential scopes.
     EMPTY: the windows alone (the board's fallback when a source would not read)."""
@@ -4901,11 +5000,8 @@ def reports_view(prs, at, empty=False, covered=()):
         dec_seen[wi].add((rshort, rel, item))
         # SHOWN: the path as the board may print it (a git answer's, through the fence's scope-word scrub); REL keys the dedup
         doc_s = "…" if str(rel or "").lstrip().startswith(("/", "~/")) else scrub(_scalar(rel if shown is None else shown))
-        # a pick's cut fits a set of all 26 letters (`A + B + … + Z`, 101 characters): main's 16 cut a set mid-letter; a
-        # prose pick (a ship event's recommendation, passed as pick and text) is cut like its text, so it shows once
-        days[wi]["events"].append({"_t": float(ts), "t": _hhmm(ts, tz), "who": who, "doc": doc_s, "url": _reader_safe(_answer_url, None, rshort, rel, rtops) if shown in (None, rel) and doc_s != "…" else None,
-                                   "d": item.lstrip("Dd") or "1", "q": scrub(_scalar(q or ask_titles.get((rshort, rel, item)) or Path(doc_s).name)),
-                                   "pick": scrub(_scalar(pk[:104] if _canon_pick(pk) else pk[:80])), "text": scrub(_scalar(str(txt)[:80]))})
+        days[wi]["events"].append(_event_row(ts, who, doc_s, _reader_safe(_answer_url, None, rshort, rel, rtops) if shown in (None, rel) and doc_s != "…" else None,
+                                             item, q or ask_titles.get((rshort, rel, item)) or Path(doc_s).name, pk, txt, tz))
 
     for pid in helmlib.list_plans():
         try:
@@ -5109,8 +5205,7 @@ def reports_view(prs, at, empty=False, covered=()):
                 if sid and not twin["ship"]:
                     twin.update(ship=sid, ship_name=sname, repo=_scalar(name), _steps=ids, **({"step": scrub(_scalar(step))} if step else {}))
                 continue
-            days[wi_m]["landed"].append({"_branch": br, "_title": scrub(_scalar(helmlib.clip(p.get("title"), 110))), "_steps": ids, "_t": float(mt), "ship": sid, "ship_name": sname, "repo": _scalar(name), "kind": "pr",
-                                         "what": "#%s" % num_s, "url": p.get("url"), "step": scrub(_scalar(step or helmlib.clip(p.get("title"), 60))), "t": _hhmm(mt, tz)})
+            days[wi_m]["landed"].append(_landed_pr(p, name, mt, (sname, sid, step, ids), tz))
             if p.get("url"):
                 by_url[p["url"]] = days[wi_m]["landed"][-1]
     proj_root = Path(os.environ.get("PLAN_PROJECTS_ROOT") or (Path(os.environ.get("HOME") or Path.home()) / "projects"))
@@ -5119,17 +5214,15 @@ def reports_view(prs, at, empty=False, covered=()):
         short = Path(rel_name).name
         if _repo_fenced(rel_name, common, conf, f.parent.parent.parent, reg=reg) or _repo_fenced(short, common, conf, f.parent.parent.parent, reg=reg):
             continue
-        halted = {}   # {branch: (when, why)} of the landings that stopped and have not landed since
-        for e in common.autofinished(f.parent.parent):
+        ended_runs = common.autofinished(f.parent.parent)
+        halted = day_ships.halted(ended_runs)
+        for e in ended_runs:
             try:
                 ts_a = dt.datetime.fromisoformat(e["ts"]).timestamp()
             except (KeyError, ValueError):
                 continue
-            if e.get("outcome") == "stopped":
-                halted[e.get("branch") or ""] = (ts_a, e.get("detail") or "")
             if e.get("outcome") not in ("launched", "landed"):
                 continue
-            halted.pop(e.get("branch") or "", None)
             wi_l, pr_m = win_of(ts_a), re.search(r"#(\d+)\b", e.get("detail") or "")
             if wi_l is None or (pr_m and ((short, pr_m.group(1)) in seen_pr or (short, pr_m.group(1)) in still_open)):
                 continue
@@ -5146,18 +5239,11 @@ def reports_view(prs, at, empty=False, covered=()):
             for one in index.ends(short, br, ids, ts_a) if sid in index.ships else ():
                 step_at.setdefault((sid, one), ts_a)
             slug = _github_slug(rel_name) if pr_m else None
-            days[wi_l]["landed"].append({
-                "_branch": br, "_title": scrub(_scalar(step or session_topic({"branch": br}).replace("-", " "))), "_steps": ids, "_t": float(ts_a), "ship": sid, "ship_name": sname, "repo": _scalar(short), "kind": "pr" if pr_m else "branch",
-                "what": ("#%s" % pr_m.group(1)) if pr_m else _scalar(session_topic({"branch": br})),
-                "url": ("https://github.com/%s/pull/%s" % (slug, pr_m.group(1))) if (pr_m and slug) else None,
-                "step": scrub(_scalar(step or helmlib.clip(common.autofinished_phrase(e), 60))), "t": _hhmm(ts_a, tz),
-            })
+            days[wi_l]["landed"].append(_landed_line(e, short, ts_a, (sname, sid, step, ids), tz, pr_m.group(1) if pr_m else None, slug))
         for br, (ts_h, why) in halted.items():
             wi_h = win_of(ts_h)
             if wi_h is not None and (short, br) not in merged_br:
-                why = re.sub(r"^.*?(?:⚠\s*)?step \d+ — ", "", day_ships.plain(why, 400))   # the gate's own number says nothing to a reader
-                days[wi_h]["stopped"].append({"_t": ts_h, "url": open_url.get((short, br)), "what": scrub(_scalar(session_topic({"branch": br}))), "repo": _scalar(short),
-                                              "why": scrub(_scalar(helmlib.clip(fence.scrub(why) if fence else "", 220))), "t": _hhmm(ts_h, tz)})
+                days[wi_h]["stopped"].append(_stopped_row(ts_h, br, short, why, open_url.get((short, br)), fence.scrub if fence else lambda _v: "", tz))
     days[-1]["blocked"] = _blocked(records) if records else None   # None: the docs did not read
     if prs and not any(prs.values()):   # GitHub answered for no repo: the landings are the lander's log alone
         for d in days:
@@ -5165,12 +5251,7 @@ def reports_view(prs, at, empty=False, covered=()):
     if prs:
         day_ships.mark_unread(days, {_scalar(n): day_ships.read_at(t) for n, ts in rtops.items() for t in ts if (prs or {}).get(str(t))}, at)
     _day_ships_safe(days, index, plan_ships, whole, step_at, ship_prs, ship_brs, ship_cost, win_of, tz)
-    for d in days:
-        for k_list in ("landed", "finished", "events", "stopped"):
-            d[k_list].sort(key=lambda x: -x.get("_t", 0))
-            for row in d[k_list]:
-                for k_own in ("_t", "_branch", "_title", "_steps"):
-                    row.pop(k_own, None)
+    _settle(days)
     try:
         day_brief.attach(days, _fence_key(reg, conf), lambda v: scrub(_scalar(fence.scrub(v) if fence else "")), lambda ts: _hhmm(ts, tz),
                          lambda: _blocked(_reader_safe(doc_records, [], t_from - 7 * 86400, fence, covered)), fence)

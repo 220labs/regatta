@@ -238,6 +238,7 @@ def counted(days, i):
 
 COUNTS = ("active_min", "messages", "sessions", "switches", "longest_focus_min", "predictable")   # of the owner's day: numbers alone
 SOURCES = ("typing", "reading", "pages", "recordings", "vscode", "overhead")   # one clock's minutes; overhead is of the others'
+SPLIT = ("overhead_min", "before")   # of a confidential scope's own part (scope_days.by_scope); plumb's has neither
 SHOWN = 6   # a day's sessions by name
 OPENS = re.compile(r"vscode://anthropic\.claude-code/open\?session=[\w-]{1,80}")
 
@@ -256,6 +257,7 @@ def owner_time(att, clean=None, fence=None):
     n = {k: _number(att.get(k)) for k in COUNTS}
     cuts = att.get("interruptions") if isinstance(att.get("interruptions"), dict) else {}
     out = dict(n, state=att.get("state"), why=say(str(att.get("why") or "")), interruptions={k: v for k, v in cuts.items() if _number(v) is not None})
+    out.update({k: att[k] is True or _number(att[k]) for k in SPLIT if k in att})
     parts = att.get("parts")
     if not isinstance(parts, dict):
         return out
@@ -289,10 +291,15 @@ def put_resources(days, clock, clean=None, fence=None, fence_key=None):
         d["resources"] = {k: got.get(k) for k in ("attention", "infra", "tokens")} if isinstance(got, dict) else None
         if d["resources"] and isinstance(got.get("attention"), dict):
             d["resources"]["attention"] = owner_time(got["attention"], clean, fence if fence_key and got.get("fence") == fence_key else None)
-        at = got.get("at") or 0 if isinstance(got, dict) else 0
-        if d["resources"] and at < min(d["ends"], time.time() - OLD):   # read while the day still ran, and not since: a floor
-            for part in (p for p in d["resources"].values() if isinstance(p, dict) and p.get("state") in ("ok", "partial")):
-                part.update(state="partial", why="; ".join(x for x in ("read at %s" % clock(at), part.get("why")) if x))
+        if d["resources"]:
+            floored(d["resources"].values(), got.get("at") or 0, d["ends"], clock)
+
+
+def floored(parts, at, ends, clock):
+    """PARTS as read AT: while their day, over at ENDS, still ran and not since, each is a floor."""
+    if at < min(ends, time.time() - OLD):
+        for part in (p for p in parts if isinstance(p, dict) and p.get("state") in ("ok", "partial")):
+            part.update(state="partial", why="; ".join(x for x in ("read at %s" % clock(at), part.get("why")) if x))
 
 
 def put_blocked(days, fence_key, clean, wide=None):
@@ -300,7 +307,7 @@ def put_blocked(days, fence_key, clean, wide=None):
     now and a day's last summary comes an hour after it ended. A list kept under another fence hands over only the steps
     still blocked, in this build's words, by WIDE() too: the running day's list holds only docs changed this week, and a
     blocked step's doc is often older. A ship that finished that day blocks nothing. None on the running day: the docs
-    did not read, so its earlier list stands."""
+    did not read, so its earlier list stands. A day marked `docs_unread` with no list kept stays None: unread, not clear."""
     path = _root() / HELD
     was = _json(path) or {}
     same, held = was.get("fence") == fence_key, was.get("days") if isinstance(was.get("days"), dict) else {}
@@ -321,7 +328,7 @@ def put_blocked(days, fence_key, clean, wide=None):
         else:
             ended = {s.get("id") for s in d["ships"]}
             rows = [b for b in rows if b.get("id") not in ended]
-        d["blocked"] = rows
+        d["blocked"] = rows if rows or not d.get("docs_unread") else None
         if d["blocked"]:
             out[d["date"]] = d["blocked"]
     if (out or was) and {"fence": fence_key, "days": out} != was:
@@ -415,8 +422,9 @@ def put_figures(days, fence_key, clean):
                     s["figures"].append(dict({k: v for k, v in f.items() if k != "src"}, caption=clean(f.get("caption") or ""), key=_figure_key(f), url=f.get("url") or s.get("url")))
 
 
-def kick(sig, fence_key):
-    """Start the job in a session of its own unless one started under EVERY ago; the reports copy of SIG is its input."""
+def kick(sig, fence_key, cmd=None, env=None):
+    """Start the job in a session of its own unless one started under EVERY ago; the reports copy of SIG is its input.
+    CMD: a scope's own job in its place (scope_brief), its stamp and log in that scope's folder; ENV: what it starts with."""
     if os.environ.get("HELM_DAY_JOB") == "0" or os.environ.get("PLAN_NO_GH"):
         return False
     stamp = _root() / "day-brief.started"
@@ -428,9 +436,9 @@ def kick(sig, fence_key):
     try:
         stamp.parent.mkdir(parents=True, exist_ok=True)
         stamp.touch()
-        env = {k: v for k, v in os.environ.items() if k not in ("HELM_BOARD_POLL", "HELM_BOARD_TRAIL", "STALLS_DEADLINE")}
+        env = {k: v for k, v in (os.environ if env is None else env).items() if k not in ("HELM_BOARD_POLL", "HELM_BOARD_TRAIL", "STALLS_DEADLINE")}
         with open(_root() / "day-brief.log", "w", encoding="utf-8") as log:
-            subprocess.Popen([sys.executable, str(HERE / "day_brief.py"), "run", sig, fence_key], stdin=subprocess.DEVNULL,
+            subprocess.Popen(cmd or [sys.executable, str(HERE / "day_brief.py"), "run", sig, fence_key], stdin=subprocess.DEVNULL,
                              stdout=log, stderr=log, start_new_session=True, env=env)
     except OSError as e:
         print("helm: the day job did not start (%s)" % type(e).__name__, file=sys.stderr)
@@ -629,17 +637,18 @@ def shape(got, items):
     return out
 
 
-def ask(gate, row, login, doc):
-    """(the reply's structured answer, the models that served)."""
+def ask(gate, row, login, doc, cwd=None, env=None):
+    """(the reply's structured answer, the models that served). CWD: where the call runs, the cache folder unless given; ENV:
+    what it runs with, this process's own unless given."""
     # the picked login alone: a poll started from a session holds that session's folder and maybe its token
-    env = {k: v for k, v in os.environ.items() if k not in (*helmlib._common().LOGIN_TOKEN_VARS, "CLAUDE_CONFIG_DIR")}
+    env = {k: v for k, v in (os.environ if env is None else env).items() if k not in (*helmlib._common().LOGIN_TOKEN_VARS, "CLAUDE_CONFIG_DIR")}
     env = dict(env, CLAUDE_CONFIG_DIR=login) if login else env
     if hasattr(gate, "claude_env"):   # an older installed core has none: the environment as it stands
         env = gate.claude_env(env)
     cmd = [gate.claude_bin() or "claude", "-p", *gate.claude_flags(row), "--output-format", "json", "--tools", "", "--setting-sources", "",
            "--no-session-persistence", "--json-schema", json.dumps(SCHEMA)]
     p = subprocess.run(cmd, input=PROMPT + "\n\n" + json.dumps(doc, ensure_ascii=False), capture_output=True, text=True, timeout=CALL_S, env=env,
-                       cwd=str(_root()))
+                       cwd=str(cwd or _root()))
     res = json.loads(p.stdout)
     if p.returncode or res.get("is_error"):
         raise RuntimeError("the call failed (exit %d)" % p.returncode)
@@ -649,7 +658,7 @@ def ask(gate, row, login, doc):
 
 def due(day, rec, digest, now, ends):
     """Whether DAY's summary is written now: none kept, a finished day's last one from before it settled, or today moved."""
-    if not (day["landed"] or day["ships"]) or day.get("prs_unread"):
+    if not (day["landed"] or day["ships"]) or day.get("prs_unread") or day.get("docs_unread"):   # a thin day's words would stand for good
         return False
     rec = rec or {}
     if now - (rec.get("failed") or 0) < RETRY:
@@ -661,7 +670,8 @@ def due(day, rec, digest, now, ends):
     return rec["at"] < ends + SETTLE <= now
 
 
-def run(sig, fence_key):
+def run(sig, fence_key, job=None):
+    """The job under its lock. JOB(root): a scope's own in _run's place (scope_brief)."""
     root = _root()
     root.mkdir(parents=True, exist_ok=True)
     with open(root / "day-brief.lock", "w", encoding="utf-8") as lock:
@@ -670,7 +680,7 @@ def run(sig, fence_key):
         except OSError:
             print("another run holds the lock")
             return 0
-        return _run(root, sig, fence_key)
+        return job(root) if job else _run(root, sig, fence_key)
 
 
 def _run(root, sig, fence_key):
@@ -692,6 +702,13 @@ def _run(root, sig, fence_key):
         draw(days, sig, fence_key)
     except Exception as e:   # noqa: BLE001  # cq: broad-except a picture that will not draw costs itself, never the summary
         print("no pictures: %s" % type(e).__name__)
+    return summaries(root, days, fence_key, lambda: _moved(sig), _hides)
+
+
+def summaries(root, days, fence_key, moved, hides, route=lambda repo: repo, cwd=None, env=None, only=None):
+    """The model's words for the DAYS that are due, kept in ROOT. MOVED(): whether the fence or the week they were read under
+    is gone, asked before each call; HIDES(): the judge of raw text (_hides). A scope's own job (scope_brief) brings both, and
+    says how the login walk knows a repo (ROUTE), the call's folder and environment (CWD, ENV) and one day alone (ONLY, its date)."""
     common = helmlib._common()
     try:
         gate = common.load_source("helm_gate", str(Path(common.__file__).resolve().parents[1] / "bin" / "gate"))
@@ -710,12 +727,12 @@ def _run(root, sig, fence_key):
 
     def login_of(repo):   # the login the walk picks for a repo: a tenant's repo has its own, and none other may read it
         if repo not in picked:
-            picked[repo] = gate._picked_dir(repo) if hasattr(gate, "_picked_dir") else None
+            picked[repo] = gate._picked_dir(route(repo)) if hasattr(gate, "_picked_dir") and route(repo) else None
         return picked[repo]
     for i in reversed(range(len(days))):
         d = days[i]
         repos = [r["repo"] for r in d["landed"] if r.get("repo")]
-        if made >= CALLS or not repos:
+        if made >= CALLS or not repos or only not in (None, d["date"]):
             continue
         digest = hashlib.sha256(json.dumps([d["landed"], [[s["id"], s["steps"]] for s in d["ships"]], d.get("stopped")], sort_keys=True).encode()).hexdigest()[:16]
         rec = kept["days"].get(d["date"])
@@ -727,13 +744,13 @@ def _run(root, sig, fence_key):
             continue   # another day's repo may have a login of its own
         names = {r["repo"] for k in ("landed", "ships", "groups", "stopped", "blocked") for r in d.get(k) or () if r.get("repo")} | {x for s in d["ships"] for x in s.get("repos") or ()}
         allowed = {r for r in names if login_of(r) == login}
-        doc, items = packet(days, i, allowed, bodies(d, allowed, _hides()))
-        if _moved(sig):   # drawing, GitHub and the call before took minutes too
+        doc, items = packet(days, i, allowed, bodies(d, allowed, hides()))
+        if moved():   # drawing, GitHub and the call before took minutes too
             print("the fence or the week moved on: the next run reads it")
             return 0
         made += 1
         try:
-            got, served = ask(gate, row, login, doc)
+            got, served = ask(gate, row, login, doc, **{k: v for k, v in (("cwd", cwd), ("env", env)) if v})
             out = shape(got, items)
             # the page moved what an earlier answer sorted off the orphans, so this one was not asked of them: they stay sorted
             out["kinds"] = dict(((rec or {}).get("out") or {}).get("kinds") or {}, **out["kinds"])

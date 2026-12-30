@@ -6,6 +6,7 @@ has not landed yet joins by its topic, `<doc slug>-s<N>`. What no ship claims is
 
 Pure over what helm_render hands it (rows already fenced and scrubbed), but for merged_since, which reads GitHub.
 """
+import datetime as dt
 import json
 import os
 import re
@@ -141,6 +142,21 @@ def kind_of(branch, title):
     if UPKEEP_TOPIC.search(topic) or UPKEEP_TITLE.search(str(title or "")):
         return "upkeep"
     return "fix" if FIX_TITLE.search(str(title or "")) else None
+
+
+def halted(entries):
+    """{branch: (when, why)} of the landings that stopped and have not landed since, from the lander's log (common.autofinished)."""
+    out = {}
+    for e in entries:
+        try:
+            at = dt.datetime.fromisoformat(e["ts"]).timestamp()
+        except (KeyError, ValueError):
+            continue
+        if e.get("outcome") == "stopped":
+            out[e.get("branch") or ""] = (at, e.get("detail") or "")
+        elif e.get("outcome") in ("launched", "landed"):
+            out.pop(e.get("branch") or "", None)
+    return out
 
 
 def _bare(row):

@@ -1708,9 +1708,9 @@
     var res = obj(D.resources) ? D.resources : {}, usd = obj(res.infra) ? num(res.infra.usd) : null, spentM = obj(res.attention) ? num(res.attention.active_min) : null;
     var part = [res.tokens, res.infra, res.attention].some(function (p) { return obj(p) && p.state === 'partial'; });
     if (usd === 0 && res.infra.state !== 'ok') usd = null;   // nothing but unread rows and a zero is no bill
-    if (sp.read) spentL = (part ? 'at least ' : '') + money(spendSum) + ' of tokens' + (usd === null ? '' : ', ' + dollars(usd) + ' of infra') + (spentM === null ? '' : ', ' + mins(spentM) + ' of your time');
+    if (sp.read) spentL = (part ? 'at least ' : '') + money(spendSum) + ' of tokens' + (usd === null ? '' : ', ' + dollars(usd) + ' of infra') + (spentM === null ? '' : ', ' + mins(spentM) + ' of your time' + (res.attention.before ? ' as counted before the list changed' : ''));
     if (sp.read) spentL = spentL.charAt(0).toUpperCase() + spentL.slice(1) + '.';
-    var headline = n <= 2 ? 'A quiet ' + wd + ': ' + (n === 1 ? 'one landing' : n + ' landings') + '.' : (D.prs_unread ? 'At least ' : '') + n + ' changes landed' + (groups && !shipN ? '' : ' across ' + plural(shipN || 1, 'ship')) + '.';
+    var headline = D.prs_unread && !n ? 'The landings did not read.' : n <= 2 && !D.prs_unread ? 'A quiet ' + wd + ': ' + (n === 1 ? 'one landing' : n + ' landings') + '.' : (D.prs_unread ? 'At least ' : '') + plural(n, 'change') + ' landed' + ((groups && !shipN) || D.docs_unread ? '' : ' across ' + plural(shipN || 1, 'ship')) + '.';
     var range = D.range || (dt(t0) + ', 07:00 → ' + dt(t0 + DAY) + ' 07:00');
     return { D: D, by: by, took: took, spend: spendSum, sp: sp, headline: headline, said: str((briefOf(D) || {}).headline), took3: spentL, today: !!D.today, range: range };
   }
@@ -1926,7 +1926,7 @@
     var mx = Math.max.apply(null, ds.map(function (d) { return (d.landed || []).length; }).concat([1]));
     return '<div class="days" data-k="days">' + ds.map(function (d) {
       var n = (d.landed || []).length, sp = daySpend(d), ev = d.events || [], you = ev.filter(function (e) { return e.who === 'you'; }).length;
-      var says = d.label + ': ' + (d.prs_unread ? 'at least ' : '') + n + ' landed, ' + ev.length + ' decided (' + you + ' by you), ' + (sp.pending ? 'spend counted once collected' : money(sp.n));
+      var says = d.label + ': ' + (d.prs_unread ? 'at least ' : '') + n + ' landed, ' + (d.answers_unread ? 'decisions unread, ' : ev.length + ' decided (' + you + ' by you), ') + (sp.pending ? 'spend counted once collected' : money(sp.n));
       return '<button type="button" class="day' + (d.date === D.date ? ' on' : '') + '" data-day="' + esc(d.date) + '" data-k="day-' + esc(d.date) + '" title="' + esc(says) + '"><i class="dbar"><em style="height:' + Math.round(n / mx * 100) + '%"></em></i>' +
         '<b>' + (d.prs_unread ? '≥' : '') + n + '</b><span class="dl">' + (d.today ? 'today' : esc(String(d.label || d.date).replace(/ \w+$/, ''))) + '</span></button>';
     }).join('') + '</div>';
@@ -1954,7 +1954,7 @@
     var words = [stopped.length ? plural(stopped.length, 'landing') + ' did not merge' : '', blocked.length ? plural(blocked.length, 'step') + ' blocked' : '', D.blocked === null ? 'the blocked steps did not read' : ''].filter(Boolean).join(' · ');
     var open = isOpen(key), first = !issues.length && raw.length && raw.length <= 3;
     var held = first ? '<div class="held-rows">' + raw.join('') + '</div>' : raw.length ? foldBtn(key, 'foldbtn mini', words) + (open ? '<div class="held-rows">' + raw.join('') + '</div>' : '') : words ? '<p class="dim small">' + words + '.</p>' : '';
-    var none = briefOf(D) && !raw.length ? '<p class="allclear">' + art('sloop', 26) + 'Clear water: no blocker or issue noted.</p>' : '';
+    var none = briefOf(D) && !raw.length && D.blocked !== null && !D.prs_unread ? '<p class="allclear">' + art('sloop', 26) + 'Clear water: no blocker or issue noted.</p>' : '';
     var cols = [];
     if (issues.length || held || none) cols.push('<div class="look iss' + (none ? ' clear' : '') + '"><h3 class="rsub">Blockers and issues</h3>' + (issues.length ? '<ul>' + issues.map(function (x) { return li(x.blocker ? 'stop' : 'warn', x.blocker ? '<span class="st bad">blocker</span>' : '<i class="mk"></i>', x); }).join('') + '</ul>' : none) + held + '</div>');
     if (odd.length) cols.push('<div class="look anom"><h3 class="rsub">Out of the ordinary</h3><ul>' + odd.map(function (x) { return li('odd', '<i class="mk"></i>', x); }).join('') + '</ul></div>');
@@ -1966,6 +1966,10 @@
     return by.length ? '<p class="brief-by" data-k="rby">AI summary · ' + by.join(' · ') + '</p>' : '';
   }
 
+  /* a day whose docs, or whose docs' history, did not read (docs_unread, answers_unread: a scope's own report sets them, the
+     shared board never does): its ships and its decisions are unread, never none; a ship with no doc still counts, at least */
+  var UNREAD = '<span class="notyet">unread</span>';
+
   /* ── the day at sea: its three counts over the hours it landed in, 07:00 to 07:00, a sloop where a ship came in ── */
   function hourOf(t) { var m = /^(\d{1,2}):(\d\d)$/.exec(t || ''); return m && +m[1] < 24 && +m[2] < 60 ? (+m[1] + 17) % 24 + m[2] / 60 : null; }   // hours since 07:00
   function seaHTML(D, R) {
@@ -1976,7 +1980,8 @@
     var fig = function (n, label, sm) { return '<div class="fig"><b>' + n + '</b> <span class="fl">' + label + '</span><div class="sm">' + sm + '</div></div>'; };
     var kind = function (k) { return landed.filter(function (l) { return l.kind === k; }).length; };
     h += '<div class="figs">' + fig((D.prs_unread ? '<small>at least</small> ' : '') + landed.length, 'landed', plural(kind('pr'), 'PR') + (kind('branch') ? ' · ' + plural(kind('branch'), 'branch', 'branches') + ' launched' : '')) +
-      fig(D.ships_done || 0, (D.ships_done === 1 ? 'ship' : 'ships') + ' finished', plural((D.finished || []).length, 'step') + ' done') + fig(all, 'decided', 'you ' + R.by.you.length + ' · the skippers ' + R.took) + '</div>';
+      fig(D.docs_unread ? (D.ships_done ? '<small>at least</small> ' + D.ships_done : UNREAD) : D.ships_done || 0, (D.ships_done === 1 ? 'ship' : 'ships') + ' finished', D.docs_unread ? 'the docs did not read' : plural((D.finished || []).length, 'step') + ' done') +
+      (D.answers_unread ? fig(UNREAD, 'decided', 'the docs’ history did not read') : fig(all, 'decided', 'you ' + R.by.you.length + ' · the skippers ' + R.took)) + '</div>';
     if (mx) {
       var now = D.today && num(D.starts) !== null ? Math.max(0, Math.min(100, (nowMs() - D.starts * 1000) / 864e3)) : null;
       var crew = objs(D.ships).map(function (s) {
@@ -2153,7 +2158,7 @@
   function resTile(key, title, hue, part, body) {
     var p = obj(part) ? part : null, why = p && typeof p.why === 'string' ? p.why : '';
     var b = p && p.state !== 'unread' ? body(p) : null;
-    var floor = !!b && (p.state === 'partial' || b.floor), lead = b && (floor ? 'at least' : b.lead);
+    var floor = !!b && (p.state === 'partial' || b.floor), lead = b && (b.said || (floor ? 'at least' : b.lead));
     var big = b ? (lead ? '<small>' + lead + '</small> ' : '') + b.big : p && p.state === 'unread' ? '<span class="notyet">unread</span>' : NOTYET;
     return '<div class="tile part" data-hue="' + hue + '" data-k="res-' + key + '"><div class="fl">' + title + '</div><div class="big"' + (floor && why ? ' title="' + esc(why) + '"' : '') + '>' + big + '</div>' +
       (b ? b.more : p && why ? '<div class="sm">' + esc(why) + '</div>' : '') + '</div>';
@@ -2188,6 +2193,10 @@
   function timeBody(a) {
     var m = num(a.active_min);
     if (m === null) return null;
+    if (a.overhead_min !== undefined) {   // a confidential scope's own page: its share of the day is all that is known of it
+      return { lead: 'about', said: a.before ? 'about' : '', big: mins(m), more: (num(a.overhead_min) ? '<div class="sm">' + mins(a.overhead_min) + ' of it in no one session</div>' : '') +
+        (a.before ? '<div class="sm">As counted before the list of repos and scopes changed.</div>' : '') };
+    }
     var line = [['messages', 'message'], ['sessions', 'session'], ['switches', 'switch', 'switches']].map(function (w) {
       var n = num(a[w[0]]); return n === null ? w[0] + ' ' + NOTYET : plural(n, w[1], w[2]);
     }).join(' · ');
@@ -2257,6 +2266,7 @@
   }
   function finishedRow(f) { return '<div class="rline" data-find><span class="tm">' + esc(f.step) + '</span><span>' + rshipLink(f.ship_id || f.ship, f.ship) + (f.title ? ' · ' + esc(f.title) : '') + '</span><span class="rr">' + esc(f.t || 'step') + '</span></div>'; }
   function decidedHTML(R) {
+    if (R.D.answers_unread) return '<p class="dim small">The decisions did not read: no count, never zero.</p>';
     var evRow = function (e) { return '<div class="rline ev"><span class="tm">' + esc(e.t) + '</span><span><b>D' + esc(String(e.d).replace(/^D/i, '')) + '</b> ' + (outLink(e.url, esc(e.q)) || esc(e.q)) + ' <span class="pk">→ ' + esc(e.pick) + (e.text && e.text !== e.pick ? ': ' + esc(e.text) : '') + '</span><span class="rdoc">' + esc(e.doc) + '</span></span><span class="rr">' + (e.who === 'you' ? '' : modeWord(e.who)) + '</span></div>'; };
     return '<div class="rsub">By you · ' + R.by.you.length + '</div>' + (R.by.you.length ? R.by.you.map(evRow).join('') : '<p class="dim small">You answered nothing this day.</p>') +
       '<div class="rsub">By the modes · ' + R.took + '</div>' + (R.took ? ['auto', 'dnd', 'yolo'].map(function (m) {
@@ -2282,10 +2292,15 @@
     });
     else if (landed.length) h += listRow(D, 'landed', 'Landed', landed.length, share(1, 1), 'by ship', function () { return looseLandedHTML(D, snames); });
     if (!landed.length) h += '<p class="dim small rnone" data-k="rnone">' + (D.prs_unread ? 'The landings did not read: no count, never zero.' : 'Nothing landed in this window.') + '</p>';
-    if (finished.length) h += listRow(D, 'finished', 'Steps done', finished.length, '', plural(D.ships_done || 0, 'ship') + ' finished', function () { return finished.map(finishedRow).join(''); });
-    h += listRow(D, 'decided', 'Decided', all, '<span class="stack">' + stk(R.by.you.length, 'who-you') + stk(R.by.auto.length, 'who-auto') + stk(R.by.dnd.length, 'who-dnd') + stk(R.by.yolo.length, 'who-yolo') + '</span>',
-      ['you ' + R.by.you.length].concat(['auto', 'dnd', 'yolo'].filter(function (m) { return R.by[m].length; }).map(function (m) { return modeWord(m) + ' ' + R.by[m].length; })).join(' · '), function () { return decidedHTML(R); });
+    if (finished.length) h += listRow(D, 'finished', 'Steps done', (D.docs_unread ? '≥' : '') + finished.length, '', D.docs_unread ? 'the docs did not read' : plural(D.ships_done || 0, 'ship') + ' finished', function () { return finished.map(finishedRow).join(''); });
+    h += listRow(D, 'decided', 'Decided', D.answers_unread ? '—' : all, '<span class="stack">' + stk(R.by.you.length, 'who-you') + stk(R.by.auto.length, 'who-auto') + stk(R.by.dnd.length, 'who-dnd') + stk(R.by.yolo.length, 'who-yolo') + '</span>',
+      D.answers_unread ? 'unread' : ['you ' + R.by.you.length].concat(['auto', 'dnd', 'yolo'].filter(function (m) { return R.by[m].length; }).map(function (m) { return modeWord(m) + ' ' + R.by[m].length; })).join(' · '), function () { return decidedHTML(R); });
     return h + listRow(D, 'spend', 'Spend', R.sp.pending ? '—' : money(R.spend), '', R.sp.pending ? 'counted once collected' : 'by ship, else repo', function () { return spendHTML(D, R, snames); }) + '</section>';
+  }
+  /* a scope's report alone (scope_reports' left_out): how many of its checkouts no reader takes, by number, never whose the other is */
+  function leftOutHTML() {
+    var n = num((obj(S.reports) ? S.reports : {}).left_out);
+    return n > 0 ? '<p class="dim small" data-k="rleft">' + plural(n, 'checkout') + ' of this scope ' + (n === 1 ? 'is' : 'are') + ' not in this report: another scope uses the same folder name.</p>' : '';
   }
   function reportsHTML() {
     V.found = !!V.find.trim();
@@ -2298,7 +2313,7 @@
     var rest = wins.rest.filter(function (a) { return a.repo && repos[a.repo]; }), also = wins.rest.filter(function (a) { return rest.indexOf(a) < 0; });
     return (V.print ? '' : reportsBar() + weekHTML(ds, D)) + winsHTML(D, wins.top) + looksHTML(D, also) + briefBy(D) +
       (n <= 2 && !D.prs_unread ? '<div class="quietday" data-k="quietday">' + art('quietNight', 64) + '<div><b>A quiet day, on purpose or not.</b> ' + (n ? (n === 1 ? 'One change' : 'Two changes') + ' landed.' : D.today ? 'Nothing has landed so far.' : 'Nothing landed.') + '</div></div>' : '') +
-      seaHTML(D, R) + projectsHTML(D, rest) + finishedShipsHTML(D) + resourcesHTML(D) + listsHTML(D, R, D.ship_names || {});
+      seaHTML(D, R) + leftOutHTML() + projectsHTML(D, rest) + finishedShipsHTML(D) + resourcesHTML(D) + listsHTML(D, R, D.ship_names || {});
   }
 
   /* ── the day on paper. Beside this board `window.print()` prints it: beforeprint draws the day for paper (V.print: no

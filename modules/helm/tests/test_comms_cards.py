@@ -226,6 +226,7 @@ class DraftCards(unittest.TestCase):
             "ops_row": None, "week_line": None, "paused_note": None, "talk_note": None,
             "timeline": [], "_doc_ships_safe": [], "deployed_board_url": None}
         import main_check
+        import scope_days
         import scope_doc
         reports_view = self.h.reports_view
         with contextlib.ExitStack() as ctx:
@@ -235,6 +236,7 @@ class DraftCards(unittest.TestCase):
                               reports_view(prs, at, empty=True) if empty else []))
             ctx.enter_context(patch.object(self.h.helmlib, "list_plans", return_value=[]))
             ctx.enter_context(patch.object(main_check, "cards", return_value=[]))
+            ctx.enter_context(patch.object(scope_days, "report"))   # the cards alone: the days are read only from inside the scope
             ctx.enter_context(patch.dict(os.environ, {"PLAN_NO_GH": "1"}))
             overview = self.h.overview_state()
             scope = "qz-sealed-card"
