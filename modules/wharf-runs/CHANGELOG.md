@@ -594,6 +594,8 @@
   its PR merged after the report, and an open one stays while the report names the branch in use or with no worktree;
   a read that put nothing is tried again after an hour. The worktree probe reads a repo's refs and config once and
   runs `git status` four at a time (`tests/test_tidy.sh`, `tests/test_unpushed.py`).
+- The typed-send lock-handoff case uses a zero confirmation-wait budget for its no-fire launchctl stand-in,
+  retaining its handoff assertions and checking the unstarted verdict without spending the production 180 seconds.
 - `autofinish-run` stops at the ready PR in a repo whose `repos.json` entry says `"merge": "theirs"`: `landing()` holds for
   every `--by`, `typed`, `override` and `board` among them, `--merge` is refused, exit 2, and a stop's
   report is not posted on the PR, whose number the record keeps. A yard ship's landing there starts with `--hold`. A registry

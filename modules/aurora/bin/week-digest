@@ -651,8 +651,23 @@ def _promote_scan(fence, scope, deadline, state, lock, stop):
         with lock:
             state["stopped"] = str(path)
 
+    roots = []
+    if scope:
+        repos, scopes = common.scope_registry()
+        if scope not in scopes:   # the fence knew it a moment ago: a registry torn since is no missing scope
+            raise ValueError("the registry cannot be read, so no scope can be" if common.registry_unreadable()
+                             else "no scope %r in the registry" % scope)
+        roots = [os.path.realpath(k if k.startswith("/") else common.PROJECTS / k)
+                 for k in common.scope_members(scopes[scope], repos)]
+
+    def reachable(path):
+        if not scope:
+            return True
+        p = os.path.realpath(path)
+        return any(p == r or p.startswith(r + os.sep) or r.startswith(p + os.sep) for r in roots)
+
     tops = sorted(p for p in common.PROJECTS.iterdir()
-                  if p.is_dir() and not p.name.startswith(".")) \
+                  if reachable(p) and p.is_dir() and not p.name.startswith(".")) \
         if common.PROJECTS.is_dir() else []
     for top in tops:
         # Until the fence answers, keep the previous safe location in the snapshot.
@@ -683,6 +698,8 @@ def _promote_scan(fence, scope, deadline, state, lock, stop):
                 return
             kept = []
             for name in sorted(subs):
+                if not reachable(os.path.join(d, name)):
+                    continue
                 # Fence before _skip_dir probes a child's .git, as for a top-level checkout.
                 if fence(os.path.join(d, name)) == "fenced":
                     with lock:

@@ -31,6 +31,10 @@ export WEEKLY_PROBES=true
 unset REGATTA_HOME REGATTA_LEGACY ATLAS_LAYER ATLAS_VAULT ATLAS_RECORDS CLAUDE_CONFIG_DIR WEEKLY_ANY_HOST AURORA_SECTIONS \
       WEEKLY_TEND WEEKLY_CLASSIFY WEEKLY_COMMIT WEEKLY_PR WEEKLY_CLAUDE AURORA_TODAY AURORA_HOUR CLAUDE_BULLETIN \
       WEEKLY_TRIM WEEKLY_ASKS TRIM_NOW CLAUDE_REPOS_JSON WEEKLY_CLOCK WEEKLY_SLEEP STUB_TRIM_COLLECT STUB_TRIM_VERDICT STUB_TRIM_ADVISE STUB_TRIM_QUIET STUB_TRIM_SLEEP STUB_TRIM_TORN LANDS WEEKLY_CAP WEEKLY_CAP_GRACE PLAN_CACHE_DIR
+# The slow dream readers never reach real peers in a rehearsal; the bounded-read cases below replace these stubs.
+printf '#!/bin/sh\necho "  demo-app         ok — rebase only, delete on merge"\n' > "$T/dream-repos"; chmod +x "$T/dream-repos"
+export WEEKLY_KNOWLEDGE_NUMBERS=echo WEEKLY_INTERRUPTIONS=echo WEEKLY_DREAM_REPOS="$T/dream-repos"
+unset WEEKLY_DREAM_READS WEEKLY_DREAM_READ_CAP
 fails=0
 # local check(): prints two-space ok and multi-line got/want (kept as variant of suite.sh)
 check() {
@@ -65,6 +69,8 @@ check "$(SUITE_VAULT=/x/v wh vault)" "/x/v" "  the variable the key's third line
 check "$(SUITE_VAULT=/x/v ATLAS_VAULT=/y/v wh vault)" "/y/v" "  ATLAS_VAULT over both"
 check "$(wh module)" "$D" "the module, physically"
 check "$(wh logs)" "$T/logs" "the logs from WEEKLY_LOG_DIR"
+check "$(wh dream-reads)" none "  a hand-typed section has no cached report prefix"
+check "$(WEEKLY_DREAM_READS="$T/logs/2000-01-01-dream" wh dream-reads)" "$T/logs/2000-01-01-dream" "  the runner's start date is kept when where runs on a later day"
 check "$(wh owner)" "the owner" "no regatta/owner: the feedback heading's name is \"the owner\""
 mkdir -p "$(cfg_own regatta)"; echo Sam > "$(cfg_own regatta/owner)"
 check "$(wh owner)" "Sam" "  the core's regatta/owner when set"
@@ -97,12 +103,14 @@ echo host-a > "$AH"
 out=$("$W" aurora "$T" --dry-run); check $? 0 "a skip: exit 0"
 check "$(echo "$out" | grep -c "^..:.. skipped: aurora does not run on $host (aurora/host names host-a; aurora install.sh --schedule refuses here, --remove unloads")" 1 "  the core's line, said once after the time"
 check "$(echo "$out" | grep -c "the night's order")" 0 "  and nothing planned"
-printf '{"repos": {}, "roles": {"night": ["%s"]}}\n' "$host" > "$T/roles.json"
-CLAUDE_REPOS_JSON="$T/roles.json" "$W" aurora "$T" --dry-run | grep -q "the night's order"; check $? 0 "  the registry's role night names this host, aurora/host another: the night plans"
-printf '{"repos": {}, "roles": {"night": []}}\n' > "$T/roles.json"
-CLAUDE_REPOS_JSON="$T/roles.json" "$W" aurora "$T"; check "$? $(posts 'the unattended aurora refused to run')" "1 1" "  a closed role: exit 1, one bulletin line"
+# Give this host-only registry its own Git boundary: an enclosing checkout may be unreadable in a vendor sandbox.
+git init -q "$T/role-local"
+printf '{"repos": {}, "roles": {"night": ["%s"]}}\n' "$host" > "$T/role-local/roles.json"
+CLAUDE_REPOS_JSON="$T/role-local/roles.json" "$W" aurora "$T" --dry-run | grep "the night's order" >/dev/null; check $? 0 "  the registry's role night names this host, aurora/host another: the night plans"
+printf '{"repos": {}, "roles": {"night": []}}\n' > "$T/role-local/roles.json"
+CLAUDE_REPOS_JSON="$T/role-local/roles.json" "$W" aurora "$T"; check "$? $(posts 'the unattended aurora refused to run')" "1 1" "  a closed role: exit 1, one bulletin line"
 sedi '/the unattended aurora refused to run/d' "$V/bulletin.md"
-echo '{"repos": {' > "$T/roles.json"; CLAUDE_REPOS_JSON="$T/roles.json" "$W" aurora "$T"; check "$? $(posts 'the unattended aurora refused to run')" "1 1" "  a torn registry: closed too, one bulletin line"
+echo '{"repos": {' > "$T/role-local/roles.json"; CLAUDE_REPOS_JSON="$T/role-local/roles.json" "$W" aurora "$T"; check "$? $(posts 'the unattended aurora refused to run')" "1 1" "  a torn registry: closed too, one bulletin line"
 sedi '/the unattended aurora refused to run/d' "$V/bulletin.md"
 RCK="$T/role-clone"; git init -q "$RCK"; git -C "$RCK" remote add origin "$T/no-such-origin"
 printf '{"repos": {}, "roles": {"night": ["host-a", "%s"]}}\n' "$host" > "$RCK/repos.json"
@@ -217,6 +225,289 @@ fi
 grep -q "^LAUNCHED [0-9a-f]* dreams/$day.md" "$lg"; check $? 0 "  the dream LAUNCHED on the vault's main"
 check "$(cat "$T/logs/aurora-dream-tried")" "$day" "  its attempt recorded"
 grep -q '^== probes at ' "$lg"; check $? 0 "  the answer surface's probes ran with the tend (Evolve S2)"
+
+echo "the dream reads four bounded reports, failures included, before its session"
+# Exercise peer formatters with synthetic collections and Git replies, never their live readers.
+DREAM_INTERRUPTION_TOOL=$(python3 "$R/modules/regatta/bin/regatta" which interruptions 2>/dev/null) || DREAM_INTERRUPTION_TOOL=""
+DREAM_REPOS_TOOL=$(python3 "$R/modules/regatta/bin/regatta" which repos 2>/dev/null) || DREAM_REPOS_TOOL=""
+export DREAM_INTERRUPTION_TOOL DREAM_REPOS_TOOL DREAM_FETCH_REPO="$T/fetch-demo"
+git init -q "$DREAM_FETCH_REPO"
+cat > "$T/dream-reader" <<'PY'
+#!/usr/bin/env python3
+import base64, json, os, runpy, subprocess, sys, time
+from pathlib import Path
+from unittest import mock
+args = sys.argv[1:]
+if args == ["--no-interruptions"]:
+    name = "knowledge-numbers"
+elif args[:6] == ["--days", "7", "--json", "--list", "all", "--timeout"]:
+    assert 0 < float(args[6]) < float(os.environ["WEEKLY_DREAM_READ_CAP"])
+    name = "interruptions"
+elif args == ["--branches", "--fetch"]:
+    name = "branches"
+elif args == ["--github"]:
+    name = "github"
+else:
+    raise SystemExit("unexpected reader args: " + repr(args))
+with open(os.environ["DREAM_CALLS"], "a") as f:
+    f.write(name + "\n")
+mode = os.environ.get("DREAM_MODE", "")
+if mode == name:
+    print("before timeout")   # no flush, as repos prints: the runner keeps what a stopped read had said
+    time.sleep(30)
+elif mode == "failures" and name == "knowledge-numbers":
+    sys.exit(0)   # an empty success must be a failed reading
+elif mode == "failures" and name == "branches":
+    print("fetch failed", file=sys.stderr)
+    sys.exit(7)
+if name == "interruptions":
+    tool = os.environ.get("DREAM_INTERRUPTION_TOOL")
+    if tool and mode in ("summary", "failures"):
+        g = runpy.run_path(tool, run_name="dream_interruptions")
+        rows = [g["row"]("ask", time.time(), "demo-app", "demo-session", "pick?", "recommended", answer="A")
+                for _ in range(3)] if mode == "failures" else []
+        result = {"rows": rows, "trust": {"acct-a": ["demo-a", "demo-b"]},
+                  "missing": ["memo"] if mode == "failures" else [], "timed_out": mode == "failures"}
+        with mock.patch.dict(g["main"].__globals__, {"bounded_collect": lambda *a: result}):
+            sys.exit(g["main"](args))
+    if mode == "memo-lost":   # the tool's own words, which the runner reads
+        lost = "interruptions: memo channel unavailable: "
+        assert not tool or lost in Path(tool).read_text(encoding="utf-8")
+        print(lost + "KeyError", file=sys.stderr)
+    print(json.dumps({"rows": [], "total": 0, "trust_waiting": {"acct-a": ["demo-a", "demo-b"]},
+                      "partial": mode == "failures"}))
+    sys.exit(4 if mode == "failures" else 0)
+if name == "branches" and mode in ("fetch-report", "fetch-ok", "queue-report"):
+    tool = os.environ.get("DREAM_REPOS_TOOL")
+    if tool:
+        g = runpy.run_path(tool, run_name="dream_repos")
+        repo = Path(os.environ["DREAM_FETCH_REPO"])
+        calls = []
+        def git(path, *a, **kw):
+            calls.append(a)
+            rc = int(mode == "fetch-report" and a == ("fetch", "-q", "--prune", "origin"))
+            return subprocess.CompletedProcess([], rc, "", "fixture fetch error" if rc else "")
+        with mock.patch.dict(g["main"].__globals__, {"PROJECTS": repo.parent, "git": git,
+                             "queue_reader": lambda: (None, "fixture queue unavailable" if mode == "queue-report" else None),
+                             "autofinish_groups": lambda _: []}), \
+             mock.patch.object(g["common"], "repos_json", return_value=repo / "fixture.json"), \
+             mock.patch.object(g["common"], "read_registry", return_value=({"repos": {repo.name: {}}}, False)), \
+             mock.patch.object(g["branches"], "open_prs", return_value={}), \
+             mock.patch.object(g["branches"], "survey", return_value=([], [], [])), \
+             mock.patch.object(g["branches"], "report", return_value="kept branch evidence"), \
+             mock.patch.object(sys, "argv", ["repos", *args]):
+            assert g["main"]() is None   # the existing CLI succeeds even when fetch failed
+        assert calls.count(("fetch", "-q", "--prune", "origin")) == 1, calls
+        sys.exit(0)
+    print("fetched 0 of 1 clone(s) in 0.0 s, 1 failed, up to 8 at a time" if mode == "fetch-report"
+          else "fetched 1 of 1 clone(s) in 0.0 s, up to 8 at a time")
+    print("kept branch evidence")
+    if mode == "queue-report":
+        print("parked branches may be missing above: fixture queue unavailable")
+    sys.exit(0)
+if name == "github" and mode.startswith("policy-"):
+    tool = os.environ.get("DREAM_REPOS_TOOL")
+    if tool:
+        g = runpy.run_path(tool, run_name="dream_github")
+        repos = {"demo-app": {"github": "org/demo"}} if mode != "policy-none" else {"demo-app": {}}
+        if mode in ("policy-zero-unread", "policy-plan-exempt", "policy-empty-exempt"):
+            repos["demo-app"]["knowledge"] = True   # reported, never counted: repos exits 0 over the unread row
+        if mode == "policy-read-fail":
+            repos["other-app"] = {"github": "org/other"}
+        def api(method, path, **kw):
+            assert method == "GET", (method, path)
+            if path == "/repos/org/demo":
+                return 200, dict(g["MERGE_POLICY"], default_branch="main",
+                                 **({} if mode in ("policy-zero-unread", "policy-plan-exempt", "policy-empty-exempt") else {"allow_squash_merge": True}))
+            if path == "/repos/org/other":
+                return 503, {}
+            if path == "/repos/org/demo/collaborators/acct-m/permission":
+                return (503, {}) if mode == "policy-collab-fail" else ((404, {}) if mode == "policy-collab-absent"
+                                                                       else (200, {"permission": "write"}))
+            if path == "/repos/org/demo/invitations":
+                return (503, {}) if mode == "policy-collab-fail" else (200, [])
+            prefix = "/repos/org/demo/contents/"
+            if path.startswith(prefix):
+                file = path[len(prefix):].split("?", 1)[0]
+                if file == g["common"].CHECK_YML and mode == "policy-check-fail":
+                    return 503, {}
+                if file == g["common"].CHECK_YML and mode == "policy-check-absent":
+                    return 404, {}
+                files = {g["common"].AUTOMERGE_YML: "automerge fixture",
+                         g["common"].REPO_SETTINGS: json.dumps({"allow_auto_merge": True}),
+                         g["common"].MAIN_PROTECTION: json.dumps({"required_status_checks": {"contexts": ["check"]}}),
+                         g["common"].CHECK_YML: "jobs:\n  check:\n    runs-on: ubuntu-latest\n"}
+                if mode == "policy-plan-in-place":
+                    files[".claude/workflow.json"] = json.dumps({"in_place": ["docs/**"]})
+                text = files.get(file)
+                return ((200, {"encoding": "base64", "content": base64.b64encode(text.encode()).decode()})
+                        if text is not None else (404, {}))
+            if path == "/repos/org/demo/labels/hold":
+                return 200, {}
+            if path == "/repos/org/demo/branches/main" and mode in ("policy-empty-repo", "policy-empty-exempt"):
+                return 404, {}
+            if path == "/repos/org/demo/branches/main" and mode == "policy-hazard-weak-token":
+                return 200, {"protected": True, "protection": {"enabled": True}}
+            assert path == "/repos/org/demo/branches/main/protection", path
+            if mode in ("policy-plan", "policy-plan-automerge", "policy-plan-exempt", "policy-plan-in-place"):
+                return 403, {"message": "Upgrade to GitHub Pro or make this repository public to enable this feature."}
+            if mode == "policy-refused":
+                return 403, {"message": "Resource not accessible by personal access token"}
+            if mode == "policy-hazard":
+                return 200, {"required_pull_request_reviews": {}}
+            if mode in ("policy-hazard-weak-token", "policy-zero-unread", "policy-empty-repo", "policy-empty-exempt"):
+                return (503 if mode == "policy-zero-unread" else 404), {}
+            return 200, {"required_status_checks": {"contexts": ["check"]}}
+        class Reader:
+            status = 404
+            def __call__(self, path):
+                self.status = 503 if mode == "policy-contents-fail" and path == g["common"].AUTOMERGE_YML else 404
+                return None
+        contents_reader = g["common"].contents_reader
+        def reader(*a):
+            return contents_reader(*a) if mode in ("policy-check-fail", "policy-check-absent", "policy-ci-drift",
+                    "policy-hazard", "policy-hazard-weak-token", "policy-plan-automerge",
+                    "policy-plan-in-place") else Reader()
+        with mock.patch.dict(g["main"].__globals__, {"load": lambda: repos,
+                             "MACHINE_HOSTS": ["buildbox"] if mode.startswith("policy-collab-") else [],
+                             "machine_account": lambda: "acct-m", "clones_here": lambda *a: True}), \
+             mock.patch.object(g["common"], "token", return_value="stub"), \
+             mock.patch.object(g["common"], "api", side_effect=api), \
+             mock.patch.object(g["common"], "contents_reader", side_effect=reader), \
+             mock.patch.object(sys, "argv", ["repos", *args]):
+            try:
+                g["main"]()
+            except SystemExit as result:
+                assert result.code == int(mode not in ("policy-zero-unread", "policy-plan-exempt", "policy-empty-exempt",
+                                                       "policy-none")), result.code
+                sys.exit(result.code)   # real policy drift and unreadable reports both exit 1
+        raise AssertionError("repos --github did not return its policy verdict")
+    line = "  demo-app         DIFFERS: allow_squash_merge=True — repos --github --apply"
+    if mode in ("policy-check-fail", "policy-check-absent"):
+        line += " · ci settings NOT set: no check.yml on main: protection and allow_auto_merge not applicable"
+    elif mode == "policy-ci-drift":
+        line += " · ci settings DIFFER: allow_auto_merge=None — repos --github --apply"
+    elif mode in ("policy-hazard", "policy-hazard-weak-token"):
+        why = "main requires no check" if mode == "policy-hazard" else "main unprotected"
+        line += (" · ci settings HAZARD: main requires no check while automerge.yml is on main — a ready claude/* PR "
+                 "launches unchecked; label open ones `hold` · DIFFER: " + why + " — repos --github --apply"
+                 + ("" if mode == "policy-hazard" else " · main protected (its rules need an admin token to read)"))
+    elif mode in ("policy-plan", "policy-plan-automerge", "policy-refused"):
+        if mode == "policy-plan-automerge":
+            line += " · ci settings DIFFER: protection unreadable (HTTP 403) — repos --github --apply"
+        line += (" · main protection refused (HTTP 403: " + ("Resource not accessible by personal access token"
+                 if mode == "policy-refused" else "Upgrade to GitHub Pro or make this repository public to enable this feature.")
+                 + ") — the pre-push guard is its only protection")
+    elif mode == "policy-empty-repo":
+        line += " · main not found on GitHub (HTTP 404) — nothing to protect"
+    elif mode in ("policy-zero-unread", "policy-plan-exempt", "policy-empty-exempt"):
+        print("  demo-app         ok — rebase only, delete on merge · main %s — knowledge repo, D2: not applied"
+              % {"policy-zero-unread": "protection unread (HTTP 503)", "policy-empty-exempt": "not found on GitHub"}
+              .get(mode, "protection unread (HTTP 403)"))
+        sys.exit(0)
+    elif mode == "policy-plan-in-place":
+        line += (" · ci settings DIFFER: protection unreadable (HTTP 403) — repos --github --apply"
+                 " · main protection unread (HTTP 403) — writes main in place (workflow.json in_place): not applied")
+    elif mode == "policy-none":
+        sys.exit(0)
+    elif mode in ("policy-collab-fail", "policy-collab-absent"):
+        line += " · acct-m has no push — repos --github --apply invites it"
+    print(line + (" · ci automerge.yml unread (HTTP 503)" if mode == "policy-contents-fail" else ""))
+    if mode == "policy-read-fail":
+        print("  other-app        unreadable (HTTP 503)")
+    sys.exit(1)
+print("  demo-app         ok — rebase only, delete on merge" if name == "github" else name + " report")
+PY
+chmod +x "$T/dream-reader"
+cat > "$T/dream-session" <<'PY'
+#!/usr/bin/env python3
+import json, os, subprocess
+from pathlib import Path
+where = subprocess.run([os.environ["DREAM_RUNNER"], "where"], capture_output=True, text=True, check=True, timeout=10)
+prefix = dict(line.split(" ", 1) for line in where.stdout.splitlines())["dream-reads"]
+assert prefix == os.environ["WEEKLY_DREAM_READS"]
+for name in ("knowledge-numbers", "interruptions", "branches", "github"):
+    text = Path(prefix + "-" + name + ".txt").read_text()
+    assert text.strip(), name
+    if name == "interruptions" and os.environ["DREAM_MODE"] == "summary":
+        data = json.loads(text)
+        assert data["rows"] == [] and data["total"] == 0
+        assert sum(len(v) for v in data["trust_waiting"].values()) == 2
+with open(os.environ["DREAM_CALLS"], "a") as f:
+    f.write("dream\n")
+PY
+chmod +x "$T/dream-session"
+dreamnight() {
+  local read_cap=10
+  # one cap serves all four readers: long enough for a loaded runner to start the three that answer at once
+  case "$1" in knowledge-numbers|interruptions|branches|github) read_cap=5 ;; esac
+  rm -f "$lg" "$T/dream-calls"
+  AURORA_SECTIONS=dream WEEKLY_TEND=true WEEKLY_PROBES=true WEEKLY_CLAUDE="$T/dream-session" \
+    WEEKLY_KNOWLEDGE_NUMBERS="$T/dream-reader" WEEKLY_INTERRUPTIONS="$T/dream-reader" WEEKLY_DREAM_REPOS="$T/dream-reader" \
+    WEEKLY_DREAM_READ_CAP=$read_cap WEEKLY_CAP_GRACE=0 DREAM_CALLS="$T/dream-calls" DREAM_MODE="$1" DREAM_RUNNER="$W" "$W" aurora "$V" >/dev/null 2>&1
+}
+dreamnight failures
+check "$(tr '\n' ' ' < "$T/dream-calls")" "knowledge-numbers interruptions branches github dream " "  each read runs before the dream, even after failures"
+check "$(grep -c '^FAILED dream-' "$lg")" 3 "  empty success, partial timeout and failed fetch each log FAILED"
+if [ -n "$DREAM_INTERRUPTION_TOOL" ]; then
+  python3 - "$T/logs/$day-dream-interruptions.txt" <<'PY'
+import json, pathlib, sys
+text = pathlib.Path(sys.argv[1]).read_text()
+data = json.JSONDecoder().raw_decode(text[text.index("{"):])[0]
+assert data["partial"] and data["timed_out"] and len(data["rows"]) == data["total"] == 3, data
+assert "FAILED dream-interruptions" in text, text
+PY
+  check $? 0 "  actual formatter's partial summary and rows survive with their failure marker"
+else
+  echo "  skip: interruptions formatter is not installed; the JSON stand-in still checks its arguments"
+fi
+dreamnight memo-lost
+check "$(grep -c '^FAILED dream-interruptions' "$lg") $(grep -c "^FAILED dream-interruptions $day: the D-item channel" "$T/logs/$day-dream-interruptions.txt") $(tail -1 "$T/dream-calls")" \
+  "1 1 dream" "  a D-item channel that crashed at exit 0 is a failed read, never a count of 0"
+grep -q '"total": 0' "$T/logs/$day-dream-interruptions.txt"; check $? 0 "    and what it did read is kept"
+dreamnight summary
+check "$(tail -1 "$T/dream-calls") $(grep -c '^FAILED dream-' "$lg")" "dream 0" "  waiting trust dialogs survive an empty row list and reach the session"
+for mode in fetch-report fetch-ok queue-report; do
+  dreamnight "$mode"
+  if [ "$mode" = fetch-ok ]; then want=0; else want=1; fi
+  check "$(grep -c '^FAILED dream-branches' "$lg") $(tail -1 "$T/dream-calls")" "$want dream" "  $mode: zero-exit partial reports fail and later reads still run"
+  check "$(grep -c 'FAILED dream-branches' "$T/logs/$day-dream-branches.txt")" "$want" "    incomplete branch evidence retains a failure marker"
+  check "$(grep -c 'kept branch evidence' "$T/logs/$day-dream-branches.txt")" 1 "    branch evidence retained"
+done
+for mode in policy-drift policy-ci-drift policy-read-fail policy-contents-fail policy-check-fail policy-check-absent \
+            policy-collab-fail policy-collab-absent policy-collab-ok policy-plan policy-plan-automerge policy-refused \
+            policy-hazard policy-hazard-weak-token policy-zero-unread policy-plan-exempt policy-plan-in-place policy-empty-repo \
+            policy-empty-exempt policy-none; do
+  dreamnight "$mode"
+  case "$mode" in policy-drift|policy-ci-drift|policy-collab-ok|policy-plan|policy-plan-automerge|policy-hazard|policy-plan-exempt|policy-plan-in-place|policy-empty-repo|policy-empty-exempt|policy-none) want=0 ;; *) want=1 ;; esac
+  check "$(grep -c '^FAILED dream-github' "$lg") $(tail -1 "$T/dream-calls")" "$want dream" "  $mode: complete drift is evidence; failed reads still fail and the dream runs"
+  case "$mode" in policy-zero-unread) row='main protection unread (HTTP 503)' ;; policy-plan-exempt) row='main protection unread (HTTP 403)' ;;
+    policy-empty-exempt) row='main not found on GitHub — knowledge repo' ;; policy-none) row='nothing to check' ;; *) row='DIFFERS: allow_squash_merge=True' ;; esac
+  check "$(grep -cF "$row" "$T/logs/$day-dream-github.txt")" 1 "    policy evidence retained for its P-item"
+  check "$(grep -c 'no complete reading' "$T/logs/$day-dream-github.txt")" "$want" "    completeness marker agrees with read status"
+done
+for reader in knowledge-numbers interruptions branches github; do
+  printf 'STALE\n' > "$T/logs/$day-dream-$reader.txt"
+  dreamnight "$reader"
+  check "$(grep -c "^FAILED dream-$reader $day: timed out after 5 s" "$T/logs/$day-dream-$reader.txt") $(grep -c 'before timeout' "$T/logs/$day-dream-$reader.txt") $(grep -c STALE "$T/logs/$day-dream-$reader.txt")" "1 1 0" "  $reader has its own time bound, keeps what it had printed and overwrites stale output"
+  check "$(tail -1 "$T/dream-calls") $(grep -c '^FAILED dream-' "$lg")" "dream 1" "    the next read and dream still run"
+done
+caps() { rm -f "$lg"; AURORA_SECTIONS=dream WEEKLY_CLAUDE=true "$W" aurora "$V" >/dev/null 2>&1; sed -nE 's/^== dream-([a-z-]+) at .*\(cap ([0-9]+)s\)$/\1=\2/p' "$lg" | tr '\n' ' '; }
+check "$(caps)" "knowledge-numbers=300 interruptions=900 branches=300 github=300 " "  interruptions, the slow one, has the longer cap"
+python3 - "$D/bin/embark-memo" "$T/quoted-failure" <<'PY'
+import importlib.machinery, importlib.util, pathlib, sys
+l = importlib.machinery.SourceFileLoader("em_reads", sys.argv[1])
+em = importlib.util.module_from_spec(importlib.util.spec_from_loader("em_reads", l)); l.exec_module(em)
+logs = pathlib.Path(sys.argv[2]); logs.mkdir()
+(logs / "n.log").write_text("FAILED dream-github 2000-01-02: bounded read exit 1 (report: x)\n")
+quote = "`FAILED dream-github 2000-01-02: exit 1, empty output or an unread input; no complete reading.`"
+rows = em.failed_lines(logs, ["n.log"], [("dreams/x.md", quote)])
+assert [r[:2] for r in rows] == [("dream-github", "2000-01-02")], rows
+for step, owner in (("dream-knowledge-numbers", "plumb"), ("dream-interruptions", "plumb"),
+                    ("dream-branches", "wharf"), ("dream-github", "wharf")):
+    assert "The step is %s's" % owner in em.failed_item(1, step, "2000-01-02", "w", "n.log", []), step
+PY
+check $? 0 "  the embark memo names a failed read once, and the module that owns its tool"
 printf '#!/bin/sh\necho "  FAIL render   1 shown as text"\nexit 1\n' > "$T/probes-fail"; chmod +x "$T/probes-fail"
 rm -f "$lg"; CLAUDE_CODE_SESSION_ID=typed REGATTA_BUILD_AGENT= CODEX_THREAD_ID= CODEX_SESSION_ID= AGY_SESSION_ID= ANTIGRAVITY_CONVERSATION_ID= GEMINI_SESSION_ID= \
   SESSIONPIPE_LAUNCHED_BY=codex:stale AURORA_SECTIONS=dream WEEKLY_CLAUDE="echo \"\$SESSIONPIPE_LAUNCHED_BY|\$CLAUDE_CODE_SESSION_ID\" > '$T/by'" "$W" aurora "$V" >/dev/null 2>&1
@@ -849,8 +1140,8 @@ printf '#!/bin/sh\n[ "$1" = where ] && { echo "vault %s"; echo "regatta %s"; exi
 out=$(sh "$T/stubmod/install.sh" --schedule 2>&1); check $? 1 "  a dry run that printed nothing, exit 0: refused too"
 echo "$out" | grep -q "its dry run planned no night (exit 0)"; check $? 0 "    saying so"
 check "$(ls "$T/agents" 2>/dev/null | wc -l | tr -d ' ')" 0 "  no plist written"
-printf '{"repos": {}, "roles": {"night": ["host-a", "%s"]}}\n' "$host" > "$T/roles.json"
-CLAUDE_REPOS_JSON="$T/roles.json" sh "$D/install.sh" --schedule >/dev/null 2>&1; check "$? $(ls "$T/agents" 2>/dev/null | wc -l | tr -d ' ')" "0 1" "--schedule on a standby of the role night: loaded, its dry run planning past the rule"
+printf '{"repos": {}, "roles": {"night": ["host-a", "%s"]}}\n' "$host" > "$T/role-local/roles.json"
+CLAUDE_REPOS_JSON="$T/role-local/roles.json" sh "$D/install.sh" --schedule >/dev/null 2>&1; check "$? $(ls "$T/agents" 2>/dev/null | wc -l | tr -d ' ')" "0 1" "--schedule on a standby of the role night: loaded, its dry run planning past the rule"
 sh "$D/install.sh" --remove >/dev/null 2>&1
 echo "$host" > "$(cfg_own aurora/host)"
 sh "$D/install.sh" --schedule >/dev/null; check $? 0 "--schedule without an overlay"

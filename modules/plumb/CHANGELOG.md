@@ -569,6 +569,17 @@
   no join. The drain reads registered repos cloned on the host, lists no drain repo's PRs, and says unread when
   the registry is torn.
 
+- Scoped discovery retains explicitly named physical members reached through unregistered links in the projects
+  root, preserving configured project names, totals and memory mapping without listing unrelated targets.
+- Scoped knowledge-numbers also discovers checkout links registered beneath the physical spelling of a linked
+  projects root, retaining configured project and memory names, totals, pruning and confidential fence verdicts.
+- Scoped discovery matches physically named members to registered checkout links outside the projects root,
+  retaining their project rows, totals and memory names without listing unrelated folders.
+- Scoped knowledge-numbers retains members named by their resolved path beneath an aliased projects root,
+  keeping configured paths for discovery and memory-name mapping without listing unrelated folders.
+- `knowledge-numbers --scope` discovers projects and memory names through member roots and their ancestors,
+  leaving unrelated project folders unlisted; a member no path leads to is counted on stderr. Its interruptions child now has a deadline below the outer timeout;
+  completed counts survive the collector's timeout and are labelled partial, D-items and trust dialogs as not read.
 - `knowledge-numbers` gives `interruptions` 900 s, as `asks` does: reading each document's history before its
   moves took the memo channel to about 4 min warm on a loaded node, close to the old 300 s cut.
 - The decision corpus dates a pick or answer first filled in at a followed move at that commit, and refuses a

@@ -309,6 +309,13 @@ Its interruptions cell uses the tool's JSON summary, including a measured zero. 
 says whether the tool timed out, failed, printed no rows or returned unreadable JSON; the JSON report
 keeps that reason under `interruptions_7d.error`. `--no-interruptions` leaves that slow half out: the cell says
 so, and `interruptions_7d` is then `{"skipped": true, "why": …}`, with no `total` or `channels`.
+The interruptions child gets `--timeout` at 90% of the outer wait (900 seconds by default, the child at 810).
+A collector timeout keeps completed counts with `partial` and `timed_out` in JSON and a partial label in the cell,
+where D-items and trust dialogs, collected last, read `not read` instead of 0; with no row at all it is an error.
+Under `--scope`, project discovery and memory-name mapping list only member roots and their ancestors; registry
+globs expand over registered keys, so an unrelated projects folder is never listed to find the scope's repos. A repo
+kept outside the projects folder is found through a registered link, a link in the projects folder (to it or to its
+parent) or one beside another member; stderr counts any other as not counted.
 A transcript whose `stat` fails is in no count but `transcripts_skipped`; one that cannot be read still counts as a
 session, and `transcripts_unread` says how many files' usage-limit hits are unknown.
 

@@ -116,6 +116,7 @@ if [ "${1:-}" = where ]; then
   ow=$(head -1 "$RCFG/regatta/owner" 2>/dev/null); ow=${ow:-the owner}
   printf 'module %s\nregatta %s\nlayer %s\nlayer-name %s\nrecords %s\nvault %s\nvault-name %s\nlogs %s\nprojects %s\nowner %s\n' \
     "$MOD" "${REG:-MISSING}" "${C:-MISSING}" "$LAYER_NAME" "${DOCS_REPO:-MISSING}" "${P:-MISSING}" "$VAULT_NAME" "$LOGS" "${pj/#\~/$HOME}" "$ow"
+  printf 'dream-reads %s\n' "${WEEKLY_DREAM_READS:-none}"
   [ -n "$REG" ] && [ -n "$P" ]; exit
 fi
 
@@ -784,7 +785,7 @@ plan() {
       charts)   if [ -n "$ON_LAYER" ]; then what="claude -p \"/aurora charts\" from $DOCS_REPO, then its PR"
                 else what="claude -p \"/aurora charts\" from $DOCS_REPO/.claude/worktrees/charts-<day> (made here from its main), then its PR, held for /embark"; fi ;;
       review)   what="not built (skills/aurora/SKILL.md: planned)" ;;
-      dream)    what="claude -p \"/aurora dream\" from $cwd, then dreams/<day>.md must be on $VAULT_NAME main" ;;
+      dream)    what="four bounded zero-token reads (knowledge-numbers, interruptions, repos --branches --fetch, repos --github) > $(dirname "$log")/$day-dream-*.txt; then claude -p \"/aurora dream\" from $cwd, then dreams/<day>.md must be on $VAULT_NAME main" ;;
     esac
     if [ "$step" = review ]; then printf '  %d %-8s %s\n' "$n" "$step" "$what"; continue; fi
     if [ -z "$s" ]; then [ -n "$sections" ] && st=due || st="not due"
@@ -1388,6 +1389,118 @@ classify_step() {
   fi
 }
 
+# The dream's slow Gather reads, immediately before its session, each under a cap of its own: five
+# minutes, and fifteen for interruptions, whose D-item channel alone takes over four on a loaded node.
+# Keep failures in the same files as successes: a partial answer is never an empty/zero reading.
+# WEEKLY_* replacements are stand-ins for rehearsals; repos here never classifies or reaps.
+github_report_complete() {
+  # $1: the report, $2: repos' exit. It exits 1 for both policy drift and unreadable inputs, and 0 over an
+  # unread protection it never applies to. Admit only its known readable report rows, with no explicit
+  # gap in their auxiliary CI/protection readings.
+  python3 -c '
+import re, sys
+with open(sys.argv[1], encoding="utf-8") as source:
+    rows = source.read().splitlines()
+read = twins = False
+for line in rows:
+    if not line.strip():
+        continue
+    if re.fullmatch(r"  .+ twin of .+ — not checked", line):
+        twins = True
+        continue
+    match = re.fullmatch(r"  .+? (DIFFERS: .+ — repos --github --apply(?: · .*)?|ok — rebase only, delete on merge(?: · .*)?)", line)
+    if not match:
+        sys.exit(1)
+    notes = match[1].split(" · ")
+    # Definite answers that share a word with a failed read: the plan refuses protection (never any
+    # other 403: a rate limit or a token is one too), which ci_settings then calls unreadable, and a
+    # registry overlay to be fixed in repos.json.
+    plan = [n for n in notes if re.match(r"\S+ protection refused \(HTTP 403: Upgrade to GitHub ", n)]
+    # nothing is ever applied to these repos, and their line drops the message of the plan\x27s refusal
+    exempt = [n for n in notes if re.fullmatch(r"\S+ (?:not found on GitHub|protection unread \(HTTP 403\)) — "
+                                               r"(?:knowledge repo|writes main in place)\b.*: not applied", n)]
+    said = [n for n in notes if n not in plan and n not in exempt
+            and n != "main baseline not applied — repos.json\x27s workflow overlay: in_place does not read"
+            and not re.fullmatch(r"\S+ not found on GitHub \(HTTP 404\) — nothing to protect", n)]   # an empty repo
+    if plan or any("(HTTP 403)" in n for n in exempt):
+        said = [n.replace("protection unreadable (HTTP 403)", "protection refused by the plan") for n in said]
+    if re.search(r"\bunread(?:able)?\b|no readable\b|not checked\b|not found on GitHub\b|"
+                              r"protection refused \(|does not read\b|content did not decode\b|has no push\b", " · ".join(said)):
+        sys.exit(1)
+    # ci_settings can call a failed contents read "no check.yml on main", just as for a 404.
+    # Its refusal text cannot prove collection was complete. Require an affirmative CI verdict;
+    # keep ambiguous refusals failed while retaining the original report for the dream.
+    # Likewise, collaborator says "has no push" for both absent rights and failed API reads.
+    # A HAZARD is definite where main itself was read: it requires no check (a 200), or it is
+    # unprotected by the baseline\x27s own look at the branch, not by a 404 a weak token gets too.
+    for i, note in enumerate(said):
+        if not note.startswith("ci settings ") or note == "ci settings ok" or \
+                re.fullmatch(r"ci settings DIFFER: .+ — repos --github --apply", note):
+            continue
+        differ = said[i + 1] if i + 1 < len(said) else ""
+        if not (note.startswith("ci settings HAZARD: ") and
+                re.fullmatch(r"DIFFER: .+ — repos --github --apply", differ) and
+                (re.search(r"\brequires no check\b", differ) or
+                 any(re.match(r"\S+ unprotected — ", n) for n in said[i + 2:]))):
+            sys.exit(1)
+    read = True
+sys.exit(0 if read or (twins and sys.argv[2] == "0") else 1)
+' "$1" "$2"
+}
+
+dream_reads() {
+  local name report rc read_cap inner cmd=() args=()
+  export WEEKLY_DREAM_READS="$(dirname "$log")/$day-dream"
+  for name in knowledge-numbers interruptions branches github; do
+    report="$WEEKLY_DREAM_READS-$name.txt"
+    if [ "$name" = interruptions ]; then read_cap=900; else read_cap=300; fi
+    if [[ "${WEEKLY_DREAM_READ_CAP:-}" =~ ^[1-9][0-9]*$ ]]; then read_cap=$WEEKLY_DREAM_READ_CAP; fi
+    case $name in
+      knowledge-numbers)
+        if [ -n "${WEEKLY_KNOWLEDGE_NUMBERS:-}" ]; then read -r -a cmd <<<"$WEEKLY_KNOWLEDGE_NUMBERS"
+        else cmd=(python3 "$REG" knowledge-numbers); fi
+        args=(--no-interruptions) ;;
+      interruptions)
+        if [ -n "${WEEKLY_INTERRUPTIONS:-}" ]; then read -r -a cmd <<<"$WEEKLY_INTERRUPTIONS"
+        else cmd=(python3 "$REG" interruptions); fi
+        inner=$(python3 -c 'import sys; print(min(3600, int(sys.argv[1]) * 0.9))' "$read_cap")
+        args=(--days 7 --json --list all --timeout "$inner") ;;
+      branches|github)
+        if [ -n "${WEEKLY_DREAM_REPOS:-}" ]; then read -r -a cmd <<<"$WEEKLY_DREAM_REPOS"
+        else cmd=("${REPOS:-repos-missing}"); fi
+        if [ "$name" = branches ]; then args=(--branches --fetch); else args=(--github); fi ;;
+    esac
+    echo "== dream-$name at $(date) (cap ${read_cap}s)"
+    command -v caffeinate >/dev/null && cmd=(caffeinate -i "${cmd[@]}")   # macOS's: run_claude holds the Mac awake alike
+    # unbuffered: Python holds back what it prints to a file, and the cap's TERM would drop it
+    PYTHONUNBUFFERED=1 CAP=$read_cap capped "${cmd[@]}" "${args[@]}" </dev/null > "$report" 2>&1; rc=$?
+    if [ -e "$capmark" ]; then
+      rm -f "$capmark"
+      printf '\nFAILED dream-%s %s: timed out after %s s; preceding output is partial.\n' "$name" "$day" "$read_cap" >> "$report"
+      rc=124
+    elif [ "$name" = branches ] && grep -Eq '^fetched [0-9]+ of [0-9]+ clone\(s\) in [0-9.]+ s, [1-9][0-9]* failed,' "$report"; then
+      printf '\nFAILED dream-branches %s: branch fetch incomplete; preceding output is partial.\n' "$day" >> "$report"
+      [ "$rc" != 0 ] || rc=1
+    elif [ "$name" = branches ] && grep -q '^parked branches may be missing above:' "$report"; then
+      printf '\nFAILED dream-branches %s: parked branch evidence incomplete; preceding output is partial.\n' "$day" >> "$report"
+      [ "$rc" != 0 ] || rc=1
+    elif [ "$name" = interruptions ] && [ "$rc" = 0 ] && grep -q '^interruptions: memo channel unavailable' "$report"; then
+      printf '\nFAILED dream-interruptions %s: the D-item channel did not read, its 0 is no count; the other rows stand.\n' "$day" >> "$report"
+      rc=1
+    elif [ "$name" = github ] && [ "$rc" = 0 ] && [ ! -s "$report" ]; then
+      echo "no registered repo has a GitHub address: nothing to check" > "$report"
+    elif [ "$name" = github ] && [ -s "$report" ] && { [ "$rc" = 0 ] || [ "$rc" = 1 ]; } && github_report_complete "$report" "$rc"; then
+      [ "$rc" = 0 ] || echo "== dream-github: policy differs; the report is complete"
+      rc=0
+    elif [ "$rc" != 0 ] || [ ! -s "$report" ] || [ "$name" = github ]; then
+      printf '\nFAILED dream-%s %s: exit %s, empty output or an unread input; no complete reading.\n' "$name" "$day" "$rc" >> "$report"
+      [ "$rc" != 0 ] || rc=1
+    fi
+    echo "== dream-$name exit $rc → $report"
+    [ "$rc" = 0 ] || step_failed "dream-$name" "bounded read exit $rc (report: $report); the dream uses available evidence"
+  done
+}
+
 # The night's last step: trim (the self-tuning entry's S5, docs/self-tuning-2026-10-26.md) — plumb's `trim`
 # over each repo trim_repos names, per vertical file: collect, report --write, verdict --write, all with
 # --night (the ledger in the core's log dir; trimlib.night_dir says why never the repo's). Zero tokens, no
@@ -1978,6 +2091,7 @@ scope_run() {
       # no session: nothing to snapshot, cap or retry; set +f, as its vertical files are a glob
       if [ "$s" = trim ]; then set +f; trim_step; set -f; continue; fi
       if [ "$s" = asks ]; then asks_step; continue; fi
+      [ "$s" != dream ] || dream_reads
       snapshot
       if [ "$s" = charts ]; then
         if [ -n "$ON_LAYER" ]; then

@@ -369,7 +369,79 @@ def memory_homes():
     return out
 
 
-def memory_unlinked(now, dirs=None, fence=None):
+def project_dirs(scope=None, fence=None, registry=None, unfound=None):
+    """One or two levels of projects; a scope lists only its member roots and ancestors.
+    Expand registry globs over keys, never over unrelated folders on disk. `registry` is main's one
+    (repos, scopes) read; `unfound` collects the members no path here leads to."""
+    if not scope:
+        return sorted(PROJECTS.glob("*")) + sorted(PROJECTS.glob("*/*"))
+    repos, scopes = registry or common.scope_registry()
+    if scope not in scopes:
+        raise ValueError("no scope %r in the registry" % scope)
+    keys = common.scope_members(scopes[scope], repos)
+    resolved_projects = Path(os.path.realpath(PROJECTS))
+    root_links = None
+
+    def project_aliases(target):
+        # Registry keys can name checkouts linked outside PROJECTS. Inspect those known paths, and for
+        # unregistered links the projects root and the folders that already hold a member: a link's target
+        # is read, never listed. A link elsewhere would need a nonmember's folder listed: see `unfound`.
+        nonlocal root_links
+        if root_links is None:
+            groups = [PROJECTS]
+            for k in keys:
+                path = Path(os.path.abspath(k if k.startswith("/") else PROJECTS / k))
+                for base in (PROJECTS, resolved_projects):
+                    if path.is_relative_to(base) and len(path.relative_to(base).parts) == 2:
+                        groups.append(PROJECTS / path.relative_to(base).parts[0])
+            root_links = []
+            for g in dict.fromkeys(groups):
+                try:
+                    inside = list(g.iterdir()) if g == PROJECTS or not g.is_symlink() else []
+                except OSError:   # not there, or closed to this login: no link to find, as glob reads it
+                    continue
+                root_links += [p for p in inside if os.path.islink(p) and (not fence or fence(p) != "fenced")]
+        aliases = [Path(os.path.abspath(alias if alias.startswith("/") else PROJECTS / alias)) for alias in repos]
+        for p in aliases + root_links:
+            # An absolute registry key may use the physical projects root while the configured
+            # root is a link. Check both spellings before following the checkout link itself.
+            for base in (PROJECTS, resolved_projects):
+                try:
+                    parts = p.relative_to(base).parts
+                except ValueError:
+                    continue
+                real = os.path.realpath(p)
+                if 1 <= len(parts) <= 2 and real == target:
+                    yield parts
+                elif len(parts) == 1 and os.path.dirname(target) == real:   # a linked folder of repos
+                    yield parts + (os.path.basename(target),)
+                else:
+                    continue
+                break
+
+    found = set()
+    for key in keys:
+        root = Path(os.path.abspath(key if key.startswith("/") else PROJECTS / key))
+        try:
+            entries = [root.relative_to(PROJECTS).parts]
+        except ValueError:
+            target = os.path.realpath(root)
+            try:
+                entries = [Path(target).relative_to(resolved_projects).parts]
+            except ValueError:
+                entries = list(project_aliases(target))
+                if not entries and unfound is not None:
+                    unfound.append(key)
+        for parts in entries:
+            root = PROJECTS.joinpath(*parts)   # retain the configured spelling in names and reports
+            for depth in range(1, min(2, len(parts)) + 1):
+                found.add(PROJECTS.joinpath(*parts[:depth]))
+            if len(parts) == 1 and (not fence or fence(root) == "quote") and os.path.isdir(root):
+                found.update(root.glob("*"))
+    return sorted(found, key=lambda p: (len(p.relative_to(PROJECTS).parts), str(p)))
+
+
+def memory_unlinked(now, dirs=None, fence=None, scope=None, registry=None):
     """Names of the projects with a non-empty transcript modified this week whose `memory` entry is
     not a symlink into its home's memory/ (memory_homes; the vault's for most). A project is a `<config dir>/projects/<slug>/` folder;
     a worktree's folder (`…--claude-worktrees-<topic>`) folds into its repo's, because Claude Code
@@ -381,15 +453,15 @@ def memory_unlinked(now, dirs=None, fence=None):
     `(registry unreadable)` alone: which home a memory belongs in is unknown, so no link is judged."""
     if VAULT is None:  # no vault named (atlas/vault): nothing to link into, so nothing to count
         return []
-    names = {}
-    for top in sorted(PROJECTS.glob("*")) + sorted(PROJECTS.glob("*/*")):
-        if top.is_dir() and not top.name.startswith("."):
-            names.setdefault(slug(top), str(top.relative_to(PROJECTS)))  # shallower path wins
-    vault_memory = (VAULT / "memory").resolve()
     homes = memory_homes()
     if homes is None:
         print("knowledge-numbers: the registry cannot be read — memory links not judged", file=sys.stderr)
         return [UNREADABLE]
+    names = {}
+    for top in project_dirs(scope, fence, registry):
+        if os.path.isdir(top) and not top.name.startswith("."):
+            names.setdefault(slug(top), str(top.relative_to(PROJECTS)))  # shallower path wins
+    vault_memory = (VAULT / "memory").resolve()
     folders = {}  # (real projects dir, repo slug) -> any folder of it has a transcript this week
     for d in (dirs if dirs is not None else claude_dirs()):
         # Real path: a second login dir and Orca's profile link `projects` to ~/.claude's, so
@@ -412,7 +484,8 @@ def memory_unlinked(now, dirs=None, fence=None):
         return sorted(out)
     verdict = {n: fence(PROJECTS / n if not n.startswith("-") else None,
                         *(proj / s for (proj, s) in folders if names.get(s, s) == n)) for n in out}
-    return sorted(n for n in out if verdict[n] == "quote") + [CONFIDENTIAL] * sum(v == "fenced" for v in verdict.values())
+    # a folder no path here names (a member's worktree beside it) shows its slug, less the projects folder's
+    return sorted(n.removeprefix(slug(PROJECTS) + "-") for n in out if verdict[n] == "quote") + [CONFIDENTIAL] * sum(v == "fenced" for v in verdict.values())
 
 # ---------------------------------------------------------------------------- Wharf goals G1–G5
 # docs/wharf-on-orca-2026-10-17.md, Goals (S8): "how we will know it worked". Same shape as
@@ -747,7 +820,10 @@ def fold_fenced(rows, fenced):
 def interruptions_numbers(scope: Optional[str], tool: Optional[Path] = None, timeout: float = 900) -> dict:
     """The tool's JSON summary, or a fixed diagnostic (never raw, possibly fenced stderr)."""
     try:
-        r = subprocess.run([str(tool or Path(__file__).with_name("interruptions")), "--days", "7", "--json"]
+        # Leave time for interruptions to print its completed channels before our outer kill.
+        inner = min(3600, timeout * 0.9)
+        r = subprocess.run([str(tool or Path(__file__).with_name("interruptions")), "--days", "7", "--json",
+                            "--timeout", f"{inner:g}"]
                            + (["--scope", scope] if scope else []),
                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -756,7 +832,7 @@ def interruptions_numbers(scope: Optional[str], tool: Optional[Path] = None, tim
         return {"error": f"could not start ({type(e).__name__})"}
     except ValueError:  # UnicodeDecodeError: output that is not UTF-8
         return {"error": "printed undecodable output"}
-    if r.returncode:
+    if r.returncode not in (0, 4):   # 4: the bounded collector's partial result
         return {"error": f"exited {r.returncode}"}
     if not r.stdout.strip():
         return {"error": "printed no rows (empty stdout)"}
@@ -766,6 +842,10 @@ def interruptions_numbers(scope: Optional[str], tool: Optional[Path] = None, tim
         return {"error": "returned invalid JSON"}
     if not isinstance(data, dict) or not isinstance(data.get("channels"), dict) or not data["channels"]:
         return {"error": "returned JSON without channels (no rows reported)"}
+    if r.returncode == 4:
+        data.update(partial=True, timed_out=True)
+        if not data.get("trust_waiting") and not any(c.get("n") for c in data["channels"].values() if isinstance(c, dict)):
+            return {"error": "timed out before any channel gave a row"}
     try:
         interruptions_text(data)
     except (KeyError, TypeError, AttributeError, ValueError):
@@ -782,18 +862,24 @@ def interruptions_text(data: dict) -> str:
     ch = data["channels"]
     outside = ", ".join(k for k in ("unattended", "unknown") if k in ch.get("repeat", {}).get("kinds", {}))
 
+    cut = data.get("timed_out")   # the channels arrive whole, D-items and trust last: a zero there may be unread
+    waiting = sum(len(v) for v in (data.get("trust_waiting") or {}).values())
+    gaps = (["timed out: a channel shown as 0 may be unread"] if cut else []) + \
+        (["not read: " + ", ".join(data.get("unavailable_sources") or ["unnamed"])]
+         if data.get("unavailable_sources") or not cut else [])
+
     def part(c):
         return f"{c['n']} ({c['kinds'].get('recommended', 0)} took the pick)"
 
-    return (f"{data['total']} — questions: AskUserQuestion {part(ch['ask'])}, D-items {part(ch['memo'])}, "
+    return (f"{data['total']} — questions: AskUserQuestion {part(ch['ask'])}, D-items {'not read' if cut and not ch['memo']['n'] else part(ch['memo'])}, "
             f"{data['predictable_pct']}% predictable, {ch['ask']['kinds'].get('unranked', 0)} with no pick; "
             f"hand-offs {ch['handoff']['n']} ({', '.join(f'{k} {n}' for k, n in ch['handoff']['kinds'].items())}); "
             + (f"resent by a Stop hook {ch['repeat']['n']} ({', '.join(f'{k} {n}' for k, n in ch['repeat']['kinds'].items())}"
                f"{f'; {outside} not in the total' if outside else ''}); "
                if 'repeat' in ch else "")
             + f"permission dialogs {ch['permission']['n']}; notices {ch['notice']['n']}; "
-            f"trust dialogs waiting {sum(len(v) for v in (data.get('trust_waiting') or {}).values())}"
-            + (f"; partial, not read: {', '.join(data.get('unavailable_sources') or ['unnamed'])}" if data.get("partial") else ""))
+            f"trust dialogs waiting {'not read' if cut and not waiting else waiting}"
+            + (f"; partial, {'; '.join(gaps)}" if data.get("partial") else ""))
 
 
 def asks_numbers(scope, tool=None):
@@ -831,13 +917,31 @@ def main():
         sys.exit(2)
     skip_interruptions = "--no-interruptions" in sys.argv
     try:
-        fence = common.gather_fence(scope)
+        registry, unfound = None, []
+        if scope:   # one read for the fence and discovery: a registry rewritten meanwhile must not end the run halfway
+            reg, torn = common.read_registry()
+            if torn:
+                raise ValueError(f"the registry {common.repos_json()} cannot be read, so no scope can be")
+            registry = (reg or {}).get("repos") or {}, (reg or {}).get("scopes") or {}
+            fence = common.gather_fence(scope, reg=reg or {})
+            scoped_dirs = project_dirs(scope, fence, registry, unfound)
+            reached = {os.path.realpath(p) for p in scoped_dirs}   # one may be met through another member's folder
+            unfound = [k for k in unfound if os.path.realpath(k) not in reached and fence(Path(k)) != "fenced"]
+        else:
+            fence = common.gather_fence()
     except ValueError as e:
         print(f"knowledge-numbers: {e}", file=sys.stderr)
         return 2
+    if unfound:
+        print(f"knowledge-numbers: {len(unfound)} of the scope's repos lie outside the projects folder and no link "
+              "to them was found, so they are not counted (register the link's path to count them)", file=sys.stderr)
     now = dt.datetime.now().timestamp()
     # Repos one or two levels down (a folder of repos holds repos one level down).
-    candidates = list(PROJECTS.glob("*/.git")) + list(PROJECTS.glob("*/*/.git")) if PROJECTS.is_dir() else []
+    if scope:
+        candidates = [p / ".git" for p in scoped_dirs if fence(p) == "quote"
+                      and os.path.lexists(p / ".git")]
+    else:
+        candidates = list(PROJECTS.glob("*/.git")) + list(PROJECTS.glob("*/*/.git")) if PROJECTS.is_dir() else []
     repos = sorted({g.parent for g in candidates if g.parent.name not in KNOWLEDGE
                     and g.parent.parent.name not in KNOWLEDGE and "worktrees" not in g.parts})
     fence = scoped(fence, scope)
@@ -940,7 +1044,7 @@ def main():
         kinds, hits_unread = usage["limit_hits"], 0
     memory = sum(1 for p in (VAULT / "memory").glob("*/*.md") if p.name != "MEMORY.md") if VAULT else 0
     index_lines = sum(lines(p) for p in (VAULT / "memory").glob("*/MEMORY.md")) if VAULT else 0
-    unlinked = memory_unlinked(now, fence=fence)
+    unlinked = memory_unlinked(now, fence=fence, scope=scope, registry=registry)
     # Skills enabled on the claude.ai account sync into every terminal session (Claude Code
     # 2.1.275) and each description is loaded at start — an always-loaded cost the me/ + rules/
     # budget doesn't see. Pruned on the account, not here (DESIGN D20).

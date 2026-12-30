@@ -243,8 +243,12 @@ print(checkpoint.held_by_other(common.read_owner(sys.argv[2]), "run-session"))
 PY
 )" "False" "  the run's session is not held out by it (checkpoint's held_by_other)"
 "$B/dispatch" "$(br tlock)" --repo "$TR" --cancel > /dev/null 2>&1
-(cd "$W" && CLAUDE_CODE_SESSION_ID=sess-T "$B/dispatch" "$(br tlock)" --repo "$TR" --next > "$T/out" 2> "$T/err2")
+# This stand-in never fires a run: judge the handoff without waiting the real 180 s for its header.
+next_rc=0
+(cd "$W" && DISPATCH_NEXT_WAIT=0 CLAUDE_CODE_SESSION_ID=sess-T "$B/dispatch" "$(br tlock)" --repo "$TR" --next > "$T/out" 2> "$T/err2") || next_rc=$?
 cat "$T/err2" >> "$T/out"
+check "$next_rc" 1 "the no-fire fixture returns its unstarted verdict after handing off the lock"
+has "$T/out" "NOT STARTED" "  no synthetic run header means no confirmation"
 hasnt "$T/out" "one hand-over per step" "this session's own --next later: the dispatch hand-over is no tab's (rounds 2 and 3)"
 has "$T/out" "freed this session's lock on $W" "  read as this session's own lock, and freed for the next step"
 "$B/dispatch" "$(br tlock)" --repo "$TR" --cancel > /dev/null 2>&1

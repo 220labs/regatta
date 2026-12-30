@@ -522,7 +522,7 @@ class Numbers(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.tool = Path(self.temp.name) / "interruptions"
         self.tool.write_text("#!/usr/bin/env python3\nimport json,sys\n" +
-                            "assert sys.argv[1:] == ['--days','7','--json','--scope','fixture']\n" +
+                            "assert sys.argv[1:] == ['--days','7','--json','--timeout','810','--scope','fixture']\n" +
                             "print(open(__file__ + '.json').read())\n")
         self.tool.chmod(0o700)
         self.summary = interruptions.summarise([
@@ -557,6 +557,30 @@ class Numbers(unittest.TestCase):
     def test_zero_rows_are_a_measurement(self):
         got = self.read(json.dumps(interruptions.summarise([], 7, {})))
         self.assertTrue(numbers.interruptions_text(got).startswith("0 — questions:"))
+
+    def test_inner_timeout_keeps_partial_counts_before_the_outer_timeout(self):
+        self.tool.write_text("#!/usr/bin/env python3\nimport json,sys\n"
+                            "seconds = float(sys.argv[sys.argv.index('--timeout') + 1])\n"
+                            "assert 0 < seconds < 2\n"
+                            "print(open(__file__ + '.json').read())\n"
+                            "sys.exit(4)\n")
+        Path(str(self.tool) + ".json").write_text(json.dumps(self.summary))
+        got = numbers.interruptions_numbers("fixture", self.tool, timeout=2)
+        self.assertEqual(got["total"], 2)
+        self.assertTrue(got["partial"])
+        self.assertTrue(got["timed_out"])
+        self.assertIn("2 — questions:", numbers.interruptions_text(got))
+        self.assertIn("partial, timed out: a channel shown as 0 may be unread", numbers.interruptions_text(got))
+        self.assertIn("trust dialogs waiting not read", numbers.interruptions_text(got))
+        # cut before the memo channel: its zero was never read
+        asked = interruptions.summarise([interruptions.row("ask", stamp("2026-10-05"), "overlay", "", "pick", "recommended")], 7, {})
+        Path(str(self.tool) + ".json").write_text(json.dumps(asked))
+        text = numbers.interruptions_text(numbers.interruptions_numbers("fixture", self.tool, timeout=2))
+        self.assertIn("AskUserQuestion 1 (1 took the pick), D-items not read,", text)
+        # cut before any channel: no table of zeros
+        Path(str(self.tool) + ".json").write_text(json.dumps(interruptions.summarise([], 7, {})))
+        got = numbers.interruptions_numbers("fixture", self.tool, timeout=2)
+        self.assertEqual(got, {"error": "timed out before any channel gave a row"})
 
     def test_empty_invalid_and_missing_channels_say_why(self):
         for raw, reason in [("", "empty stdout"), ("bad", "invalid JSON"), ("{}", "without channels"),

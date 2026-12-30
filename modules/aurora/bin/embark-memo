@@ -75,7 +75,8 @@ SKELETON = ("Do this now", "Numbers", "Branches", "P — ", "Q — ", "Feedback 
 # the module that owns each step of the night (weekly-run's header): where a FAILED line's TODO goes
 STEP_MODULE = {"tend": "wharf", "classify": "wharf", "branches": "aurora", "charts": "aurora",
                "dream": "aurora", "scope": "aurora", "proof": "wharf", "sextant": "sextant", "trim": "plumb",
-               "probes": "aurora"}
+               "probes": "aurora", "dream-knowledge-numbers": "plumb", "dream-interruptions": "plumb",
+               "dream-branches": "wharf", "dream-github": "wharf"}
 REVIEW = ("What did you spend attention on this week, against what you planned?",
           "Which recurring manual thing could a session or a routine do?")
 

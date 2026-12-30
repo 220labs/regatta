@@ -67,6 +67,61 @@ check "$("$W" --promote-tags --scope pub)" "$P/open/docs/b.md:1:<!-- promote: co
 "$W" --promote-tags --scope > /dev/null 2> "$T/err"; check "$? $(cat "$T/err")" "2 week-digest: --scope needs a scope's name" "  --scope with no name: exit 2, one line"
 check "$("$W" --promote-tags --scope node)" "$P/sec/docs/a.md:2:<!-- promote: coding --> PLUMWORD tag" "  --scope: that scope's tags alone"
 
+echo "scoped tags prune nonmembers before listing them"
+cp "$CLAUDE_REPOS_JSON" "$T/before-prune.json"
+python3 - "$W" "$P" "$CLAUDE_REPOS_JSON" <<'PY'
+import importlib.machinery, importlib.util, json, os, sys
+from pathlib import Path
+from unittest import mock
+
+script, projects, registry = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
+big, nested_out = projects / "a-nonmember", projects / "group" / "a-outsider"
+for i in range(128):
+    (big / str(i)).mkdir(parents=True)
+nested_out.mkdir(parents=True)
+member = projects / "group" / "z-member"
+member.mkdir()
+(member / "tag.md").write_text('<!-- promote: coding --> NESTED_MEMBER\n')
+reg = json.loads(registry.read_text())
+reg["repos"].update({"group/z-member": {}, "group/a-outsider": {}})
+reg["scopes"]["pub"]["repos"].append("group/z-*")
+registry.write_text(json.dumps(reg))
+spec = importlib.util.spec_from_loader("wd_pruned", importlib.machinery.SourceFileLoader("wd_pruned", script))
+wd = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wd)
+real_scandir, listed = os.scandir, []
+forbidden = [big.resolve(), nested_out.resolve()]
+def blocked(path):
+    p = Path(os.path.realpath(path))
+    return any(p == x or x in p.parents for x in forbidden)
+class Listing:
+    def __call__(self, path):
+        p = Path(path)
+        listed.append(p)
+        if blocked(p):
+            raise PermissionError("nonmember listed")
+        return real_scandir(path)
+alias = projects.parent / "linked-projects"
+alias.symlink_to(projects, target_is_directory=True)
+for root in (projects, alias):
+    if root == alias:
+        reg["scopes"]["pub"]["repos"] = [str((projects / "open").resolve()), str(member.resolve())]
+        registry.write_text(json.dumps(reg))
+    listed.clear()
+    with mock.patch.object(wd.common, "PROJECTS", root), mock.patch.object(wd.os, "scandir", Listing()):
+        hits, fenced, stopped = wd.promote_tags(scope="pub", timeout=10)
+    assert stopped is None and fenced == 0, (stopped, fenced)
+    assert any("NESTED_MEMBER" in h for h in hits) and any("open tag" in h for h in hits), hits
+    assert all(h.startswith(str(root) + os.sep) for h in hits), hits
+    assert not any(blocked(p) for p in listed), listed
+    assert not any("PLUMWORD" in h for h in hits), hits
+alias.unlink()
+print("ok")
+PY
+check $? 0 "  later members read under both project-root spellings; nonmembers unlisted, display paths and fence kept"
+mv "$T/before-prune.json" "$CLAUDE_REPOS_JSON"
+rm -rf "$P/a-nonmember" "$P/group"
+
 echo "a torn registry: nothing quoted"
 head -c 30 "$T/repos.json" > "$T/torn.json"
 out=$(CLAUDE_REPOS_JSON="$T/torn.json" "$W" --days 7)
@@ -796,6 +851,7 @@ def run(fence, now, scope=None):
     if scope:
         argv += ["--scope", scope]
     with mock.patch.object(wd, "registry_fences", return_value=(fence, None, False, False)), \
+         mock.patch.object(wd.common, "scope_registry", return_value=({}, {"wanted": {"repos": ["alpha", "beta", "secret"]}})), \
          mock.patch.object(wd.time, "monotonic", side_effect=lambda: now[0]), \
          mock.patch.object(wd.threading, "Thread", side_effect=lambda target, **kw: SimpleNamespace(start=target)), \
          mock.patch.object(wd.sys, "argv", argv), \

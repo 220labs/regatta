@@ -24,12 +24,13 @@ linked in by hand still reaches its module):
 ```
 
 It prints one `<name> <value>` line each; every `<module>`, `<regatta>`, `<layer>`,
-`<layer-name>`, `<records>`, `<vault>`, `<vault-name>`, `<logs>`, `<projects>` (the projects folder) and `<owner>` (the name a report's "Feedback from <owner>" heading carries, read back by atlas's bulletin and keel) in this skill and its sections is that
+`<layer-name>`, `<records>`, `<vault>`, `<vault-name>`, `<logs>`, `<dream-reads>`, `<projects>` (the projects folder) and `<owner>` (the name a report's "Feedback from <owner>" heading carries, read back by atlas's bulletin and keel) in this skill and its sections is that
 value. `<layer>` and `<vault>` are atlas's two knowledge repos — the layer every session loads
 (rules, skills, docs), the vault of records written in place (bulletin, memory, dreams,
 `log.md`) — and `<layer-name>`, `<vault-name>` the names `knowledge-commit` takes for them.
 `<records>` is the checkout whose `docs/` holds the map the charts section keeps: atlas's
 `atlas/records` key (`$ATLAS_RECORDS` overrides), else the layer.
+`<dream-reads>` is the whole-night dream's report prefix, inherited from the runner; `none` in a hand-typed session.
 `<regatta>` is the core's command line: **every tool of another module is run as `<regatta>
 <tool> …`** (`<regatta> knowledge-commit …`, `<regatta> bulletin.py --post …`), never by a path
 of its own, so it works whichever module holds it; a tool it calls not installed answers

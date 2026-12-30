@@ -20,13 +20,30 @@ night (DESIGN section 8); safe to run by hand any time.
 
 ## 1. Gather — bounded, in this order
 
+weekly-run prepares four reports at zero tokens before starting this section, each under a time cap of its own.
+Read `<dream-reads>-knowledge-numbers.txt`, `<dream-reads>-interruptions.txt`,
+`<dream-reads>-branches.txt` and `<dream-reads>-github.txt` with the Read tool.
+`<dream-reads>` comes from `weekly-run where`: the absolute prefix `<logs>/<night's start date>-dream`,
+exported by the runner as `WEEKLY_DREAM_READS`;
+keep that prefix if the night crosses midnight. The files hold the numbers (with interruptions left out to avoid
+reading them twice), every interruption's question and answer, idle branches with their launch proofs and archives,
+and GitHub settings (a `DIFFERS` line becomes a P-item), respectively. The interruptions report contains the
+single collection's JSON summary **and** `rows` (`--json --list all`): use `total`, `channels` and
+`predictable_pct` for its counts, and sum the lengths in `trust_waiting` for trust dialogs waiting, even when
+`rows` is empty. The file is long: read it to the end of `rows`, with offset. Use `rows` for the questions, answers and clusters below; never derive summary counts from
+that list alone. Read `coverage`, `partial`, `timed_out` and `unavailable_sources` alongside them.
+A `FAILED` or `Partial result` line, or JSON `partial: true`, means
+incomplete evidence: say which read failed or is partial, use only the available rows as partial, and never infer
+zero or "none" from missing evidence. Do not rerun a failed read inside this session.
+
+For a hand-typed `/aurora` where `<dream-reads>` is `none`, these reports are absent: mark those four inputs
+unavailable in the proposal and continue with the evidence below. Do the same for any missing or empty report;
+never substitute an earlier night's files. A hand run can obtain fresh bounded reports by running
+`weekly-run aurora <vault>` with `AURORA_SECTIONS=dream` outside this session.
+
 ```bash
 <module>/bin/week-digest --days 7                 # 7, or the --days Aurora was given; what the owner typed, per project; ✱ = maybe a correction; a confidential scope's sessions counted, not quoted
-<regatta> knowledge-numbers                       # the numbers (plumb)
-<regatta> interruptions --days 7 --list all       # every question put to the owner this week, and the answer
 <regatta> bulletin.py --list                      # live bulletin entries
-<regatta> repos --branches --fetch                # every repo's idle claude/* branches: launched (archived at session start), probably launched (review line), not on main, and the live archives
-<regatta> repos --github                          # every repo rebase-only with delete-on-merge; a DIFFERS line becomes a P-item
 ```
 
 Then read:
@@ -79,7 +96,7 @@ Then read:
    and whether a model or effort choice would have spread the load.
    Then the interruptions (number 6, the owner 2026-10-10: "continuously think how we can minimize
    unnecessary interruptions — where the outcome could have been predicted"). From the
-   `interruptions --list all` rows, group the `recommended` ones by what was asked (a launch,
+   cached interruptions JSON's `rows`, group the `recommended` ones by what was asked (a launch,
    a model switch, a merge of carried work, a naming pick…) and read the `free-text` answers for
    "don't ask" and for an answer that was the same last time. For the two or three biggest
    clusters, propose the mechanism that answers them without the owner — a default in a skill, a
@@ -155,7 +172,8 @@ markdown link (with line numbers where useful).
 archived by the session-start hook (coding-on-workflow D4–D6, 2026-09-26)>
 
 ## Numbers
-<knowledge-numbers table> · corrections repeated this week: <n>
+<knowledge-numbers table, its interruptions row filled from the interruptions report: `total`, `channels`,
+`predictable_pct`, or which part was not read> · corrections repeated this week: <n>
 
 ## Branches
 <per repo, from `repos --branches`: launched — count and the proof each rests on; **launched but

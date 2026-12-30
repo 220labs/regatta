@@ -31,6 +31,25 @@ approve.
 
 ## Where things are
 
+Immediately before the whole-night dream, `weekly-run` collects four reports, spending no tokens. They are
+knowledge-numbers (`--no-interruptions`), interruptions (`--days 7 --json --list all --timeout 810`), repos
+(`--branches --fetch`) and repos (`--github`). Each has a cap of its own, 900 seconds for interruptions and 300 for
+the others (`WEEKLY_DREAM_READ_CAP` sets one for all four in a rehearsal), and writes `<logs>/<night's start date>-dream-<name>.txt`, where the
+names are `knowledge-numbers`, `interruptions`, `branches` and `github`. Failed, empty and timed-out reads keep an
+explicit failure in their report and log `FAILED`; the next read still runs. The same rule applies to branch fetch
+failures and missing parked-branch evidence reported in text despite an exit of zero. Interruptions keeps its
+summary (including waiting trust dialogs) and rows together in that one collection. The section reads the files through
+the exported `WEEKLY_DREAM_READS` prefix, including across midnight. A hand-typed section with no reports marks
+these inputs unavailable and continues; it never takes an earlier night's file for a fresh reading.
+GitHub policy drift (`DIFFERS`, exit 1) is a complete reading for a P-item when every report row is readable;
+CI settings must give an affirmative `ok` or `DIFFER` verdict, or a `HAZARD` on a main that was itself read. A plan that
+refuses protection (`Upgrade to GitHub …`, or any 403 on a repo the baseline never applies to), an empty repo and a
+registry overlay that does not read are definite answers too, and no registered GitHub repo is nothing to check. The
+same judge reads a report that exits 0, where an unread protection can hide. Refusals such as `no check.yml on main`
+cannot distinguish an absent workflow from a failed read, so they retain the failure marker and their evidence.
+The collaborator verdict `has no push` also conflates absent rights and failed API reads, and stays incomplete.
+Unreadable inputs and failed collections retain their failure markers too.
+
 Nothing in the module names a path of the owner's. `weekly-run` finds, and `weekly-run where`
 prints for the skills:
 
@@ -42,6 +61,7 @@ prints for the skills:
 | `records` | the checkout whose `docs/` holds the map the charts section keeps (coding-scope S7) | atlas's `atlas/records` key, its first line a path; `$ATLAS_RECORDS` overrides; unset, the layer |
 | `vault`, `vault-name` | the vault of records written in place (bulletin, memory, dreams, `log.md`) | atlas's `atlas/vault` key; `$ATLAS_VAULT` overrides; without an overlay, atlas's default |
 | `logs` | the night's logs | `$WEEKLY_LOG_DIR`, else `Library/Logs/claude-weekly` in the home folder |
+| `dream-reads` | the prefix of the dream's four report paths; `none` for a hand-typed section | `$WEEKLY_DREAM_READS`, exported by the runner with the night's start date |
 | `projects` | the projects folder | the core's `regatta/projects`, else `projects` in the home folder |
 
 Where the registry's role `night` has a line, its home runs the whole-night jobs and a standby keeps them loaded (the

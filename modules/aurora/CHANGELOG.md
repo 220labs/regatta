@@ -562,6 +562,21 @@
   `login_dirs`), where only the home's were; a prompt another session holds with the same time and words counts once;
   `--json` prints the same read whole (full text, no cut) for plumb's `asks`. The text form keeps its shape; its
   heading counts open sessions only, the confidential ones in the footer.
+- Dream retains incomplete markers when collaborator checks say `has no push` after failed reads, or a branch
+  report says parked branches may be missing. Original evidence survives, later reads run, and complete policy drift still succeeds.
+- Dream takes a plan's refusal of protection, a hazard on a main that was read and a broken overlay as complete GitHub
+  answers, and judges a report that exits 0 too.
+- Dream keeps ambiguous CI-setting refusals marked incomplete, including a failed check.yml read while
+  automerge.yml is present. Complete policy drift still succeeds; cases use the real contents reader and formatters.
+- A complete GitHub policy-drift report remains a successful dream collection when repos exits 1;
+  unreadable repository or auxiliary settings reads still leave failure markers.
+- Dream's cached interruptions include summary metrics and rows in one JSON collection, including waiting trust
+  dialogs with no event rows. A branch report whose fetch failed now logs `FAILED` even when repos exits zero.
+  Scoped promote-tag discovery accepts resolved member paths beneath an aliased projects root and keeps display paths.
+- The whole-night dream reads four reports collected beforehand at zero tokens, each under its own time cap (900 s for
+  interruptions, 300 s for the rest). The embark memo names a failed one once, under plumb or wharf, whose tool it is.
+  Failed and timed-out reads leave explicit diagnostics, retain partial evidence and let later reads run.
+  Scoped promote-tag scans prune unrelated folders before listing them, while preserving the confidential fence.
 - The night gains an `asks` step (after the dream, before trim; evolve S1): plumb's `asks run`, once a week, no
   session, where plumb's `asks` is installed; a crash fails the step, a gate that is off is a sieve-only week.
 - The night's trim step (S5's landing review): it runs last, after the dream, and on a Sunday night waits

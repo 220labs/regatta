@@ -290,6 +290,220 @@ class KnowledgeNumbersTests(unittest.TestCase):
         self.assertEqual(data["interruptions_7d"], {"skipped": True, "why": "left out (--no-interruptions)"})
         self.assertNotIn("total", data["interruptions_7d"])
 
+    def test_scope_never_lists_nonmembers_for_repos_or_memory_names(self):
+        self.check_scoped_discovery()
+
+    def test_scope_preserves_members_under_a_linked_projects_root(self):
+        physical = self.root / "storage"
+        self.projects.mkdir(exist_ok=True)
+        self.projects.rename(physical)
+        self.projects.symlink_to(physical, target_is_directory=True)
+        self.check_scoped_discovery(physical_members=True)
+
+    def test_scope_preserves_registered_member_links_outside_projects(self):
+        self.check_scoped_discovery(physical_members=True, individual_links=True)
+
+    def test_scope_preserves_unregistered_link_to_an_explicit_physical_member(self):
+        self.check_scoped_discovery(physical_members=True, individual_links=True, unregistered_link=True)
+
+    def test_scope_preserves_physical_registry_aliases_below_linked_projects(self):
+        physical = self.root / "storage" / "projects"
+        physical.parent.mkdir()
+        self.projects.rename(physical)
+        self.projects.symlink_to(physical, target_is_directory=True)
+        self.check_scoped_discovery(physical_members=True, individual_links=True, physical_registry=True)
+
+    def check_scoped_discovery(self, physical_members=False, individual_links=False, physical_registry=False,
+                               unregistered_link=False):
+        kn = load_module("kn_pruned", self.plumb_bin / "knowledge-numbers")
+        big = self.projects / "a-nonmember"
+        for i in range(128):
+            (big / str(i)).mkdir(parents=True)
+        members = [self.projects / "group" / "z-nested", self.projects / "z-member"]
+        other = self.projects / "group" / "a-outsider"
+        other.mkdir(parents=True)
+        for n, p in enumerate(members):
+            if individual_links:
+                target = self.root / "member-storage" / str(n) / "app"
+                target.mkdir(parents=True)
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.symlink_to(target, target_is_directory=True)
+            subprocess.run(["git", "init", "-q", str(p)], check=True)
+            (p / "TODO.md").write_text("**Decide:** fixture choice\n", encoding="utf-8")
+        reg = {"repos": {"a-nonmember": {}, "group/z-nested": {}, "group/a-outsider": {}, "z-member": {}},
+               "scopes": {"demo": {"repos": ["group/z-nested", "z-*"]},
+                          "sealed": {"repos": ["group/a-outsider"], "confidential": True}}}
+        if physical_members:
+            reg["scopes"]["demo"]["repos"] = [str(p.resolve()) for p in members]
+        if unregistered_link:
+            del reg["repos"]["z-member"]
+            (self.projects / "a-linked-outsider").symlink_to(other, target_is_directory=True)
+            (self.projects / "a-linked-nonmember").symlink_to(big, target_is_directory=True)
+        if physical_registry:
+            reg["repos"] = {str(self.projects.resolve() / k): v for k, v in reg["repos"].items()}
+            reg["scopes"]["sealed"]["repos"] = [str(other.resolve())]
+        vault = self.root / "vault"
+        vault.mkdir()
+        session = self.sessions / kn.slug(members[1])
+        session.mkdir()
+        (session / "s.jsonl").write_text('{"type":"user"}\n', encoding="utf-8")
+        listed = []
+        real_scandir = os.scandir
+        forbidden = [big.resolve(), other.resolve()]
+
+        def blocked(path):
+            p = Path(os.path.realpath(path))
+            return any(p == x or x in p.parents for x in forbidden)
+
+        class Listing:
+            def __call__(self, path):
+                p = Path(path)
+                listed.append(p)
+                if blocked(p):
+                    raise PermissionError("nonmember listed")
+                return real_scandir(path)
+
+        with patch.object(kn, "HOME", self.user), patch.object(kn, "PROJECTS", self.projects), \
+                patch.object(kn, "VAULT", vault), patch.object(kn, "LAYER", None), \
+                patch.object(kn.common, "PROJECTS", self.projects), \
+                patch.object(kn.common, "scope_registry", return_value=(reg["repos"], reg["scopes"])), \
+                patch.object(kn.common, "read_registry", return_value=(reg, False)), \
+                patch.object(kn, "course_goals", return_value=[]), patch.object(kn, "wharf_goals", return_value=[]), \
+                patch.object(kn, "claude_dirs", return_value=[self.user / ".claude"]), \
+                patch.object(kn.common, "tool", return_value=None), patch.object(kn.os, "scandir", Listing()), \
+                patch.object(sys, "argv", ["knowledge-numbers", "--scope", "demo", "--no-interruptions", "--json"]):
+            match = kn.common.scope_match("demo")
+            fence = kn.common.gather_fence("demo")
+            for member in members:
+                self.assertTrue(match(member))
+                self.assertEqual(fence(member), "quote")
+            self.assertEqual(fence(other), "fenced")
+            self.assertEqual(fence(big), "outside")
+            if unregistered_link:
+                self.assertEqual(fence(self.projects / "a-linked-outsider"), "fenced")
+                self.assertEqual(fence(self.projects / "a-linked-nonmember"), "outside")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                kn.main()
+        data = json.loads(buf.getvalue())
+        self.assertEqual([r["project"] for r in data["projects"]], ["group/z-nested", "z-member"])
+        self.assertEqual(data["decide_items"], 2)
+        self.assertEqual(data["memory_unlinked_projects"], ["z-member"])
+        self.assertFalse(any(blocked(p) for p in listed), listed)
+
+    def test_scope_finds_members_behind_links_and_reports_one_it_cannot(self):
+        kn = load_module("kn_links", self.plumb_bin / "knowledge-numbers")
+        out = self.root / "outside"
+        for name in ("fleet/svc", "fleet/other", "ext/app", "ext/lone"):
+            (out / name).mkdir(parents=True)
+        for name in ("group/member", "far"):
+            (self.projects / name).mkdir(parents=True)
+        (self.projects / "fleet").symlink_to(out / "fleet", target_is_directory=True)
+        (self.projects / "group" / "app").symlink_to(out / "ext" / "app", target_is_directory=True)
+        (self.projects / "far" / "lone").symlink_to(out / "ext" / "lone", target_is_directory=True)   # no member in far
+        members = ["group/member"] + [str((out / n).resolve()) for n in ("fleet/svc", "ext/app", "ext/lone")]
+        reg, unfound = ({"group/member": {}}, {"demo": {"repos": members}}), []
+        real_iterdir, listed = Path.iterdir, []
+
+        def iterdir(path):
+            listed.append(os.path.realpath(path))
+            return real_iterdir(path)
+
+        with patch.object(kn, "PROJECTS", self.projects), patch.object(kn.common, "PROJECTS", self.projects), \
+                patch.object(Path, "iterdir", iterdir):
+            found = {str(p.relative_to(self.projects)) for p in kn.project_dirs("demo", None, reg, unfound)}
+        self.assertLessEqual({"group/member", "fleet/svc", "group/app"}, found)
+        self.assertNotIn("fleet/other", found)
+        self.assertEqual(unfound, members[-1:])
+        self.assertNotIn(os.path.realpath(self.projects / "far"), listed)
+
+    def scoped_run(self, members):
+        kn = load_module("kn_run", self.plumb_bin / "knowledge-numbers")
+        reg = {"repos": {m: {} for m in members if not m.startswith("/")}, "scopes": {"demo": {"repos": members}}}
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(kn, "HOME", self.user), patch.object(kn, "PROJECTS", self.projects), \
+                patch.object(kn, "VAULT", self.root / "vault"), patch.object(kn, "LAYER", None), \
+                patch.object(kn.common, "PROJECTS", self.projects), \
+                patch.object(kn.common, "scope_registry", return_value=(reg["repos"], reg["scopes"])), \
+                patch.object(kn.common, "read_registry", return_value=(reg, False)), \
+                patch.object(kn, "course_goals", return_value=[]), patch.object(kn, "wharf_goals", return_value=[]), \
+                patch.object(kn, "claude_dirs", return_value=[self.user / ".claude"]), \
+                patch.object(kn.common, "tool", return_value=None), \
+                patch.object(sys, "argv", ["knowledge-numbers", "--scope", "demo", "--no-interruptions", "--json"]), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            kn.main()
+        return kn, json.loads(out.getvalue()), err.getvalue()
+
+    def test_scope_passes_a_folder_this_login_cannot_open(self):
+        for name in ("group/ok", "group/shut", "g2/m"):
+            (self.projects / name).mkdir(parents=True)
+        for name in ("group/ok", "g2/m"):
+            subprocess.run(["git", "init", "-q", str(self.projects / name)], check=True)
+        (self.root / "far").mkdir()
+        closed = {self.projects / "group" / "shut": 0, self.projects / "g2": 0o311}
+        try:
+            for path, mode in closed.items():
+                path.chmod(mode)
+            _, data, err = self.scoped_run(["group", "g2/m", str((self.root / "far").resolve())])
+        finally:
+            for path in closed:
+                path.chmod(0o755)
+        self.assertEqual([r["project"] for r in data["projects"]], ["g2/m", "group/ok"])
+        self.assertIn("1 of the scope's repos lie outside", err)
+
+    def test_a_member_met_through_another_ones_folder_is_not_reported_missing(self):
+        target = self.root / "ext" / "m"
+        target.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(target)], check=True)
+        (self.projects / "g").mkdir(parents=True)
+        (self.projects / "g" / "m").symlink_to(target, target_is_directory=True)
+        _, data, err = self.scoped_run(["g", str(target.resolve())])
+        self.assertEqual([r["project"] for r in data["projects"]], ["g/m"])
+        self.assertNotIn("not counted", err)
+
+    def test_scope_passes_a_group_folder_this_login_can_list_but_not_search(self):
+        for name in ("group/ok", "g2/m"):
+            (self.projects / name).mkdir(parents=True)
+            subprocess.run(["git", "init", "-q", str(self.projects / name)], check=True)
+        (self.root / "far").mkdir()
+        shut = self.projects / "g2"
+        for mode in (0o644, 0o444):
+            with self.subTest(mode=oct(mode)):
+                shut.chmod(mode)
+                try:
+                    _, data, _ = self.scoped_run(["group", "g2/m", str((self.root / "far").resolve())])
+                finally:
+                    shut.chmod(0o755)
+                self.assertIn("group/ok", [r["project"] for r in data["projects"]])
+
+    def test_an_unlinked_memory_beside_a_member_is_named_without_the_projects_folder(self):
+        kn = load_module("kn_slug", self.plumb_bin / "knowledge-numbers")
+        (self.root / "vault").mkdir()
+        (self.projects / "foo").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(self.projects / "foo")], check=True)
+        session = self.sessions / kn.slug(self.projects / "foo-wt")
+        session.mkdir()
+        (session / "s.jsonl").write_text('{"type":"user"}\n', encoding="utf-8")
+        _, data, _ = self.scoped_run(["foo"])
+        self.assertEqual(data["memory_unlinked_projects"], ["foo-wt"])
+
+    def test_a_torn_registry_is_no_missing_scope(self):
+        kn = load_module("kn_torn_start", self.plumb_bin / "knowledge-numbers")
+        err = io.StringIO()
+        with patch.object(kn.common, "read_registry", return_value=(None, True)), contextlib.redirect_stderr(err), \
+                patch.object(sys, "argv", ["knowledge-numbers", "--scope", "demo"]):
+            self.assertEqual(kn.main(), 2)
+        self.assertIn("cannot be read, so no scope can be", err.getvalue())
+
+    def test_a_registry_torn_during_a_scoped_run_judges_no_memory_and_ends_no_report(self):
+        kn = load_module("kn_torn", self.plumb_bin / "knowledge-numbers")
+        with patch.object(kn, "VAULT", self.root / "vault"), patch.object(kn, "PROJECTS", self.projects), \
+                patch.object(kn.common, "read_registry", return_value=(None, True)), \
+                patch.object(kn.common, "scope_registry", return_value=({}, {})), \
+                contextlib.redirect_stderr(io.StringIO()):
+            got = kn.memory_unlinked(0, dirs=[], scope="demo", registry=({}, {"demo": {"repos": []}}))
+        self.assertEqual(got, [kn.UNREADABLE])
+
     def test_no_interruptions_works_with_scope_in_either_order(self):
         self.install_interruptions_stub(fail=True)
         for args in (("--scope", "demo", "--no-interruptions", "--json"),
