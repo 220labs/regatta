@@ -36,7 +36,7 @@ def targeted(call, reach):
             % (reach, call, TEST_BUDGET_S, FILE_BOUND_S))
 
 
-def merge_prompt(name, cli, main, tip, branch, wt, files, suites, verdict, *, check, idle_prefix, ci=False):
+def merge_prompt(name, cli, main, tip, branch, wt, files, suites, verdict, *, check, idle_prefix, ci=False, session=""):
     """A dispatched Claude session resolves this merge. CLI identifies the build it serves."""
     run = ("; ".join("`%s %s --only '%s'`" % (check, wt, s) for s in suites) if suites else
            "the project's check (AGENTS.md's check line) through `%s %s --only <script>`, scoped to what the "
@@ -59,4 +59,5 @@ def merge_prompt(name, cli, main, tip, branch, wt, files, suites, verdict, *, ch
             "failing). Delete nothing else and leave no other file behind. "
             "Never commit, rebase, reset, push, amend, run /finish, pr or dispatch, change nothing the merge does not "
             "need, and start no other agent. End your reply with exactly: %s"
-            % (name, lead, main, tip[:12], branch, named(files), tip, run, verdict, idle_prefix + tail))
+            % (name, lead, main, tip[:12], branch, named(files),
+               tip + (" -m merge-run-" + session if session else ""), run, verdict, idle_prefix + tail))

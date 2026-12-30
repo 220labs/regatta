@@ -1367,6 +1367,9 @@ check, `fail` or `unsure` holds and the step parks in `merge-conflict` with S11'
 hold keeps its own code, has no wake and parks for a person). Where no other model
 may judge, the merge holds; a judge that gave no result is the host's failure, and the tip's run is not spent. A
 person's merge state (a merge already open, a merge run left alive) parks as `merge-left`.
+After a restart of the host, the next start clears a merge run begun over five minutes before it and
+keeps its files, unverified, under `refs/merge-runs/restart-<commit>`; a sweep on that host wakes a build parked over one, once a boot. A merge it cannot tie to that run, one somebody worked in
+since, or one with other files left beside it still waits for a person.
 
 `remedy.editor_turn` (remedy-wall S4) is a tested helper awaiting S7's production wiring. It uses one headless
 `acceptEdits` turn with Read/Glob/Grep/Edit/Write, no hooks or MCP, an explicit read-only login, a real-root trial

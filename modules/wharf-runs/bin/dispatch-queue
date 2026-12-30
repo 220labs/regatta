@@ -11276,6 +11276,30 @@ def held_put_refusal(cur, new, op, park):
     return "busy parked: %s (its work is held on %s, which origin lacks)" % (park.get("reason"), held), False
 
 
+def merge_restart_here(e, h):
+    """Only this host's interrupted build can wake its merge-left park. A manual merge has no such proof."""
+    pk = park_of(e)
+    if (not h or not ledger(e) or e.get("state") != PARKED or e.get("kind") == FINISH
+            or pk.get("cls") != "job" or pk.get("code") != "merge-left" or pk.get("wake")
+            or _low(pk.get("by")) != h or park_live_on(e)[0] or e.get("running_on")
+            or any(where and _low(where) != h for where in (e.get("host"), parked_work_held_on(e, pk)))
+            or not e.get("repo") or not e.get("branch")):
+        return False
+    try:
+        wt = worktree_of(repo_path(e["repo"]), e["branch"])
+        return bool(wt and subprocess.run(
+            [sys.executable, str(HERE / "run-vendor"), str(wt), "--cli", "claude", "--branch", e["branch"],
+             "--merge-restart-check"], stdin=subprocess.DEVNULL, capture_output=True, timeout=20).returncode == 0)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def keep_restart_here(e, h):
+    # Only this host has the worktree, index and recovery marks. The fire verifies them again before cleanup.
+    if not e.get("host"):
+        e.update(host=h, prefer="", pinned_why="interrupted merge in this worktree")
+
+
 def parked_put(entries, k, cur, new, op):
     """ledger_put's answer for the put NEW over CUR, a parked job (R6): only a person's put or the park's own wake clears
     it (a built park's wake is its landing's put, S3), never one replayed from before the park; a non-person landing
@@ -11303,7 +11327,11 @@ def parked_put(entries, k, cur, new, op):
         # park names the landing too, which a person's word there would be (built-park-landing, below)
         if new.get("kind") != FINISH and built_park(cur):
             return False, built_busy(cur)
-        return False, "busy parked: %s" % park.get("reason")
+        h = host_name()
+        if (new.get("kind") == FINISH or _low(new.get("from")) != h or (new.get("host") and _low(new["host"]) != h)
+                or wake or op.get("queued_op_at") or not merge_restart_here(cur, h)):
+            return False, "busy parked: %s" % park.get("reason")
+        keep_restart_here(new, h)
     if person and park.get("code") == "finish-pending" and new.get("kind") == FINISH and cur.get("kind") == FINISH \
             and _as_dict(new.get("finish")).get("by") == "typed" \
             and now() - _num(cur.get("ended_at") or park.get("at")) < UNSAID_S:
@@ -13199,7 +13227,9 @@ def ledger_unpark(cur, op, st, t):
     redrive = op.get("op") == REDRIVE
     if st != PARKED:
         return False, "not parked"
-    if not op.get("person") and not redrive and not (op.get("wake") and op.get("wake") == park_of(cur).get("wake")):
+    restart = (op.get("wake") == "merge-restart" and op.get("job_id") == cur.get("job_id")
+               and _as_dict(op.get("cond")).get("park") == park_of(cur) and merge_restart_here(cur, host_name()))
+    if not op.get("person") and not redrive and not restart and not (op.get("wake") and op.get("wake") == park_of(cur).get("wake")):
         return False, "refused: a person, or its own wake"
     if op.get("changed_brief"):
         if not op.get("person") or cur.get("kind") == FINISH:
@@ -13221,7 +13251,9 @@ def ledger_unpark(cur, op, st, t):
         # a person's word starts the step afresh: no earlier wake's resume word or count (the S2 build review);
         # an answer's wake is no CI resume, so an earlier CI wake's resume word goes (its count stays the step's)
         # But a hand-back's wake: its claims were never runs, so what the next one resumes stands (answer-road-redo S8)
-        handed_back = not op.get("person") and op.get("wake") in HANDBACK_WAKES.values()
+        handed_back = restart or (not op.get("person") and op.get("wake") in HANDBACK_WAKES.values())
+        if restart:
+            keep_restart_here(cur, host_name())
         for f in (() if handed_back else ("vendor_wake",)) + (("woke_n",) if op.get("person") else ()):
             cur.pop(f, None)
         if handed_back:
@@ -29331,6 +29363,11 @@ def _sweep(a, ctx, vendor_rescued=(), land=None):
                         continue
                     ops.append({"op": "set", "key": k, "fields": {"seen_at": t},
                                 "cond": {"id": e.get("id"), "state": PARKED, "park": copy.deepcopy(e.get("park"))}})
+                # One automatic retry per boot. An ordinary put can also ask again after a transient refusal.
+                if (pk.get("code") == "merge-left" and 0 < _num(pk.get("at")) < (getattr(common, "booted_at", lambda: None)() or 0)
+                        and merge_restart_here(e, h)):
+                    ops.append(wake_op(k, e, "merge-restart", "host restarted during the merge run", t))
+                    continue
                 woke = None if pass_wakes else handback_woken(e, h)
                 if woke:
                     # park-prevention S4 (R13): a hand-back park's cause is gone. Origin off its tip: the queued tip can

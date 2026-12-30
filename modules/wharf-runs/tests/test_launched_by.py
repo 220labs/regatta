@@ -1137,7 +1137,7 @@ class LaunchTests(unittest.TestCase):
                                                     ("closed", "closed", None, None), ("open", "open", None, None),
                                                     ("open", "closed", "codex:outside", "codex:outside")):
                 env = {"HOME": tmp, "CLAUDE_CODE_SESSION_ID": "inside", **({"DISPATCH_LAUNCHED_BY": carried} if carried else {})}
-                with self.subTest(here=here, target=target), patch.dict(os.environ, env), \
+                with self.subTest(here=here, target=target), patch.dict(os.environ, env, clear=True), \
                         patch.object(common, "read_registry", return_value=(reg, False)), patch.object(common, "PROJECTS", projects), \
                         patch.object(os, "getcwd", return_value=str(projects / here)):
                     if not carried:
@@ -1398,7 +1398,7 @@ class LaunchTests(unittest.TestCase):
                 fake_subprocess = SimpleNamespace(run=lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr=""),
                                                   Popen=capture, STDOUT=subprocess.STDOUT, TimeoutExpired=subprocess.TimeoutExpired)
                 m = nested_functions(B / "run-vendor", "thread", "merge_main", "merge_run", "merge_turn", "merge_judge",
-                    "_take_merge_owner", "_drop_merge_owner",
+                    "_owner_guard", "_take_merge_owner", "_drop_merge_owner",
                     os=os, sys=sys, time=time, contextlib=contextlib, Path=Path, re=re, subprocess=fake_subprocess,
                     v=vendor, a=SimpleNamespace(cli=cli, model="test", effort="high", origin=""),
                     state=state, state_lock=threading.Lock(), env={}, save_state=Mock(), turn_began=Mock(),
@@ -1410,7 +1410,7 @@ class LaunchTests(unittest.TestCase):
                     MERGE_MODEL="test", MERGE_EFFORT="high",
                     builder_rows=lambda: [vendor.CLIS[cli]] if native else [], merge_home=lambda *a: root / "merge/home",
                     ledger_locked=lambda *a: contextlib.nullcontext(), merge_ledger=lambda *a: [], merge_note=Mock(),
-                    merge_prompt=lambda *a: "merge", merge_suites=lambda *a: [],
+                    merge_prompt=lambda *a, session="": "merge", merge_suites=lambda *a: [],
                     conflict_snapshot=lambda *a: ({}, []), merge_marker_size=lambda *a: 0,
                     merge_turn_prompt=lambda *a: "merge", file_bound=lambda *a, **k: contextlib.nullcontext(),
                     identity_args=lambda *a: [], drop_scratch=lambda *a: None,

@@ -1432,6 +1432,10 @@ msid = args[args.index("--session-id") + 1]
 action = os.environ.get("STUB_MERGE_ACTION", "resolve")
 gd = pathlib.Path(subprocess.check_output(["git", "-C", wt, "rev-parse", "--absolute-git-dir"], text=True).strip()) / "claude"
 own = json.loads((gd / "owner.json").read_text()) if (gd / "owner.json").exists() else {}
+mark = json.loads((gd / "merge-run-live").read_text())
+assert mark["session"] == msid and mark["tip"] in prompt
+tag = "merge-run-" + msid
+assert mark["tagged"] and mark["tip"] + " -m " + tag in prompt
 pathlib.Path(os.environ["STUB_MERGE_SEEN"]).write_text(json.dumps({
     "merge_for": os.environ.get("DISPATCH_MERGE_FOR"),
     "work": os.environ.get("DISPATCH_WORK"),
@@ -1447,7 +1451,8 @@ if action == "wait":
 m_tip = re.search(r"git merge --no-edit ([0-9a-f]{7,40})", prompt)
 m_ver = re.search(r"Write the file (\S+), one line", prompt)
 tip, verdict = m_tip.group(1), pathlib.Path(m_ver.group(1))
-subprocess.run(["git", "-C", wt, "merge", "--no-edit", tip], capture_output=True)
+subprocess.run(["git", "-C", wt, "merge", "--no-edit", tip, "-m", tag], capture_output=True)
+assert (gd.parent / "MERGE_MSG").read_bytes().splitlines()[0] == tag.encode()
 if action == "held":
     verdict.write_text("HELD: could not reconcile both intents\n")
     sys.exit(0)
@@ -1714,6 +1719,13 @@ cp "$T/ledger.keep" "$LEDG"
 # before the lock and the open merge its run holds (base_merge would start beside them, after_merge park on them)
 livemark() { printf '{"pid": %s, "pid_start": "%s", "at": %s, "branch": "x"}\n' "$1" "$2" "$(date +%s)" > "$CFGD/claude/merge-run-live"; }
 livemark $$ "$mystart"
+for crash in 1 137 143; do
+  ( s2; wt="$T/s2-cf"; python3() { return "$crash"; }
+    host_fail() { echo "HOST_FAIL $1 [$2]"; }; set_fail_class() { echo "FAIL_CLASS=$1:$2"; }
+    merge_run_left; echo "rc=$?" ) > "$T/out" 2>&1
+  has "$T/out" "(exit $crash); not running [start-merge-run]" "a restart probe exiting $crash is this host's failure"
+  hasnt "$T/out" "merge-left" "  no permanent park on a probe crash"
+done
 git -C "$T/s2-cf" merge -q --no-edit origin/main > /dev/null 2>&1   # the live run's open merge
 check "$(cfopen)" "open" "a merge run's launcher at work, its merge open"
 rm -f "$T/merge-seen.json"
@@ -1768,6 +1780,759 @@ cf wait
 check "$([ -e "$T/merge-seen.json" ] && echo ran || echo none)" "ran" "a mark its killed launcher left: no wait, the run is asked"
 check "$([ -e "$CFGD/claude/merge-run-live" ] && echo kept || echo gone)" "gone" "  and the launcher's own mark is gone once it ends"
 cp "$T/ledger.keep" "$LEDG"
+# A reboot ends even the session that outlived its launcher. Stop base_merge at the no-remote skip
+# after merge_run_left so we can inspect the recovered tree before the next merge starts.
+cutgit() { git -C "$T/s2-cf" "$@"; }
+cutrefs() { cutgit for-each-ref --format='%(refname)' refs/merge-runs/; }
+# The one ref beside $cut_ref, dropped once read: "<what FILE holds there> <its parents>"
+cutkept() {
+  local ref
+  ref=$(cutrefs | grep -vxF -- "$cut_ref")
+  cutgit show "$ref:$1"; cutgit show -s --format=%P "$ref"; cutgit update-ref -d "$ref"
+}
+# The resolver's edits predate the restart, as its merge does. A case about work done since it writes after this.
+cutedits() {
+  if [ -f "$cutdir/../MERGE_HEAD" ] && [ -f "$cutdir/../index" ]; then
+    python3 - "$cutdir/.." "$((cut_at + 2))" <<'PY'
+import os, pathlib, subprocess, sys
+gd = pathlib.Path(sys.argv[1]).resolve()
+link = gd / "gitdir"
+wt = pathlib.Path(link.read_text().strip()).parent if link.is_file() else gd.parent
+git = ["git", "-C", str(wt)]
+names = subprocess.check_output(git + ["diff", "--name-only", "-z", "HEAD"])
+names += subprocess.check_output(git + ["diff", "--name-only", "-z", "HEAD", "MERGE_HEAD"])
+for name in names.split(b"\0"):
+    path = os.path.join(os.fsencode(wt), name)
+    if name and os.path.lexists(path):
+        os.utime(path, (int(sys.argv[2]),) * 2, follow_symlinks=False)
+os.utime(wt, (int(sys.argv[2]),) * 2)   # a removal's time is its folder's, and every fixture file is in this one
+subprocess.run(git + ["update-index", "-q", "--refresh"], capture_output=True)
+PY
+  fi
+}
+cutage() {
+  cutedits
+  if [ -f "$cutdir/../MERGE_HEAD" ]; then
+    python3 -c 'import os, sys; os.utime(sys.argv[1], (int(sys.argv[2]),) * 2)' "$cutdir/../MERGE_HEAD" "$((cut_at + 2))"
+  fi
+}
+cutmark() {
+  local br=${3:-$BR-s2cf}
+  cutage
+  if [ -f "$cutdir/../MERGE_HEAD" ]; then printf 'merge-run-s-cut\n' > "$cutdir/../MERGE_MSG"; fi
+  printf '{"pid": %s, "at": %s, "branch": "%s", "head": "%s", "tip": "%s", "session": "s-cut", "tagged": true}' \
+    "$deadpid" "$cut_at" "$br" "$1" "${2:-$cut_other}" > "$cutdir/merge-run-live"
+  printf '{"pid": %s, "seconds": 60}' "$deadpid" > "$cutdir/merge-run-file-bound"
+  printf '{"session": "s-cut", "branch": "%s", "seen": %s}' "$br" "$((cut_at + 1))" > "$cutdir/owner.json"
+}
+cutmarks() {
+  local mark
+  for mark in merge-run-live merge-run-left merge-run-file-bound owner.json; do
+    if [ -e "$cutdir/$mark" ]; then echo "$mark"; cat "$cutdir/$mark"; fi
+  done
+}
+cutfire() { REGATTA_BOOTED_AT="$1" cf resolve 'dforge=none'; }
+cutstart() { cutedits; cutfire "$1"; }
+cutprobe() {
+  REGATTA_BOOTED_AT="$1" python3 "$B/run-vendor" "$T/s2-cf" --cli claude --branch "$BR-s2cf" \
+    --merge-restart-check > "$T/cut-probe" 2>&1
+  echo "$?"
+}
+cutdir="$CFGD/claude"; cut_at=$(( $(date +%s) - 1200 )); cut_boot=$((cut_at + 600))
+cutleftage() {
+  python3 -c 'import os, sys; os.utime(sys.argv[1], (int(sys.argv[2]),) * 2)' "$cutdir/merge-run-left" "$((cut_at + 15))"
+}
+cutlegacy() {
+  printf '{"pid": %s, "at": %s, "branch": "%s", "head": "%s"%s}' \
+    "${1:-$deadpid}" "$cut_at" "$BR-s2cf" "$HEAD_CF" "${2:-}" > "$cutdir/merge-run-live"
+}
+cutowner() {
+  # The resolver's heartbeat follows cutage's merge-open sample, unlike a later dispatch refusal.
+  printf '{"session":"s-cut","branch":"%s","seen":%s}' "$BR-s2cf" "$((cut_at + 5))" > "$cutdir/owner.json"
+}
+cutlegacy
+cutstart "$cut_boot"
+check "$(cutmarks):$(cfopen)" ":none" "a reboot before ledger or owner acquisition spends only the dead live mark"
+has "$T/out" "rc=0" "  the clean build continues"
+# This merge of the very same tips was opened after reboot. Keep a person's staged work and unresolved files.
+cut_other=$(cutgit rev-parse origin/main)
+cutmark "$HEAD_CF"; rm -f "$cutdir/owner.json" "$cutdir/merge-run-file-bound"
+cutgit merge -q --no-edit origin/main > /dev/null 2>&1
+echo manual >> "$T/s2-cf/base.txt"; cutgit add base.txt
+python3 -c 'import os, sys; os.utime(sys.argv[1], (int(sys.argv[2]),) * 2)' "$CFGD/MERGE_HEAD" "$((cut_boot + 60))"
+cut_before="$(cutgit ls-files -s):$(cat "$T/s2-cf/clash.txt"):$(cutmarks)"
+cutstart "$((cut_boot + 300))"
+has "$T/out" "cannot tie the open merge" "no dispatch between reboots: a manual merge lacks the resolver's message"
+check "$(cfopen):$(cutrefs):$(cutgit ls-files -s):$(cat "$T/s2-cf/clash.txt"):$(cutmarks)" "open::$cut_before" \
+  "  both the staged work and unresolved conflict survive without an intervening observation"
+cutlegacy "$deadpid" ",\"session\":\"s-cut\",\"tip\":\"$cut_other\""
+cutstart "$((cut_boot + 300))"
+has "$T/out" "cannot tie the open merge" "a legacy launcher alone cannot identify a replacement merge either"
+cut_before="$(cutgit ls-files -s):$(cat "$T/s2-cf/clash.txt"):$(cutmarks)"
+cutstart "$cut_boot"
+has "$T/out" "MERGE_HEAD was written outside" "a postboot merge of the same two commits is left alone"
+check "$(cfopen):$(cutrefs):$(cutgit ls-files -s):$(cat "$T/s2-cf/clash.txt"):$(cutmarks)" "open::$cut_before" \
+  "  index, worktree and mark preserved without a snapshot"
+cutstart "$((cut_boot + 300))"
+has "$T/out" "MERGE_HEAD was written outside" "a second reboot cannot turn that manual merge into the launcher's"
+check "$(cfopen):$(cutrefs):$(cutgit ls-files -s):$(cat "$T/s2-cf/clash.txt"):$(cutmarks)" "open::$cut_before" \
+  "  the same manual resolution and conflict survive both boots"
+cutgit merge --abort
+# A legacy refusal can postdate a person's replacement merge. Neither two reboots without recovery
+# nor the five-minute clock margin turns that refusal into evidence that the resolver opened it.
+for timeline in legacy margin; do
+  cutgit merge -q --no-edit origin/main > /dev/null 2>&1
+  cutlegacy; cutowner
+  printf '{"pid":%s,"seconds":60}' "$deadpid" > "$cutdir/merge-run-file-bound"
+  printf '[{"pid":%s,"at":%s,"branch":"%s","session":"s-cut","main":"%s","outcome":"started"}]' \
+    "$deadpid" "$((cut_at + 1))" "$BR-s2cf" "$cut_other" > "$LEDG"
+  rm -f "$cutdir/merge-run-left" "$cutdir/merge-run-boot"
+  if [ "$timeline" = legacy ]; then
+    cut_first=$((cut_at + 600)); cut_opened=$((cut_at + 660)); cut_left_at=$((cut_at + 670)); cut_second=$((cut_at + 900))
+  else
+    cut_first=$((cut_at + 100)); cut_opened=$((cut_at + 150)); cut_left_at=$((cut_at + 200)); cut_second=$((cut_at + 600))
+  fi
+  echo "manual $timeline" >> "$T/s2-cf/base.txt"; cutgit add base.txt
+  python3 -c 'import os, sys; os.utime(sys.argv[1], (int(sys.argv[2]),) * 2)' "$CFGD/MERGE_HEAD" "$cut_opened"
+  if [ "$timeline" = legacy ]; then
+    # Model the old dispatcher: no restart probe, but its real fallback writes the left mark.
+    REGATTA_BOOTED_AT="$cut_first" cf resolve 'dforge=none; python3() { case "$*" in *" --merge-restart") return 3;; *) command python3 "$@";; esac; }'
+  else
+    cutstart "$cut_first"
+  fi
+  has "$T/out" "its session may still work" "$timeline timeline: the first refusal writes a left mark"
+  check "$([ -e "$cutdir/merge-run-boot" ] && echo present || echo absent)" absent "  no recovery observed the first boot"
+  python3 -c 'import os, sys; os.utime(sys.argv[1], (int(sys.argv[2]),) * 2)' "$cutdir/merge-run-left" "$cut_left_at"
+  cut_before="$(cutgit rev-parse HEAD):$(cutgit ls-files -s):$(cat "$T/s2-cf/base.txt"):$(cat "$T/s2-cf/clash.txt"):$(cutmarks)"
+  cut_probe_rc=0
+  REGATTA_BOOTED_AT="$cut_second" python3 "$B/run-vendor" "$T/s2-cf" --cli claude --branch "$BR-s2cf" \
+    --merge-restart-check > "$T/cut-probe" 2>&1 || cut_probe_rc=$?
+  check "$cut_probe_rc" 4 "$timeline timeline: the queue cannot admit an ambiguous legacy merge"
+  cutstart "$cut_second"
+  has "$T/out" "cannot tie the open merge" "$timeline timeline: a refusal timestamp is no merge-ownership proof"
+  has "$T/out" "FAIL_CLASS=job:merge-left" "  the next start still refuses"
+  check "$(cfopen):$(cutrefs):$(cutgit rev-parse HEAD):$(cutgit ls-files -s):$(cat "$T/s2-cf/base.txt"):$(cat "$T/s2-cf/clash.txt"):$(cutmarks)" \
+    "open::$cut_before" "  staged work, conflict, HEAD and all marks survive, without a snapshot"
+  if [ "$(cfopen)" = open ]; then cutgit merge --abort; fi
+  rm -f "$cutdir/merge-run-left" "$cutdir/merge-run-live" "$cutdir/merge-run-file-bound" "$cutdir/owner.json"
+done
+cp "$T/ledger.keep" "$LEDG"
+cutgit merge -q --no-edit origin/main > /dev/null 2>&1
+cut_other=$(cutgit rev-parse MERGE_HEAD)
+echo "resolved before restart" > "$T/s2-cf/clash.txt"; cutgit add clash.txt
+cut_tree=$(cutgit write-tree)
+cutage
+cutlegacy "$$" ",\"pid_start\":\"$mystart\",\"session\":\"s-cut\",\"tip\":\"$cut_other\""
+cut_before=$(cutmarks); cutstart "$cut_boot"
+has "$T/out" "FAIL_CLASS=wait:merge-run-wait" "a matching live launcher takes precedence over an old timestamp"
+check "$(cfopen):$(cutgit write-tree):$(cutrefs):$(cutmarks)" "open:$cut_tree::$cut_before" "  live merge, index and mark untouched"
+cutmark "$cut_other"; cut_before=$(cutmarks)
+cutstart "$cut_boot"
+has "$T/out" "FAIL_CLASS=job:merge-left" "restart with HEAD off the marked tip refuses the start"
+check "$(cfopen):$(cutgit write-tree):$(cutrefs):$(cutmarks)" "open:$cut_tree::$cut_before" "  merge, index and marks untouched"
+for mismatch in branch tip owner; do
+  case "$mismatch" in
+    branch) cutmark "$HEAD_CF" "$cut_other" "$BR-other";;
+    tip) cutmark "$HEAD_CF" "$(cutgit rev-parse HEAD^)"; rm -f "$cutdir/owner.json";;
+    owner) cutmark "$HEAD_CF"; printf '{"session":"other","seen":%s,"branch":"%s"}' "$cut_at" "$BR-s2cf" > "$cutdir/owner.json";;
+  esac
+  cut_before=$(cutmarks); cutstart "$cut_boot"
+  has "$T/out" "FAIL_CLASS=job:merge-left" "restart refuses a different $mismatch at the same HEAD"
+  check "$(cfopen):$(cutgit write-tree):$(cutrefs):$(cutmarks)" "open:$cut_tree::$cut_before" "  unrelated merge and marks untouched"
+done
+cutmark "$HEAD_CF"; cut_before=$(cutmarks)
+mv "$CFGD/index" "$T/cut-index"
+cutstart "$cut_boot"
+has "$T/out" "FAIL_CLASS=job:merge-left" "a missing index cannot be saved as an empty tree"
+check "$(cfopen):$(cutrefs):$(cutmarks)" "open::$cut_before" "  missing index holds the merge and its marks"
+mv "$T/cut-index" "$CFGD/index"
+cutgit update-ref refs/merge-runs HEAD   # block creation of any child ref
+cutstart "$cut_boot"
+has "$T/out" "FAIL_CLASS=job:merge-left" "failed to keep the staged merge: refused"
+check "$(cfopen):$(cutgit write-tree):$(cutmarks)" "open:$cut_tree:$cut_before" "  nothing aborted or removed"
+cutgit update-ref -d refs/merge-runs
+cutstart "$cut_boot"
+cut_ref=$(cutrefs)
+has "$T/out" "rc=0" "resolved merge cut by restart: the start goes on"
+has "$T/out" "kept at refs/merge-runs/" "  says where the resolution was saved"
+check "$(cutgit show -s --format='%T %P' "$cut_ref")" "$cut_tree $HEAD_CF $cut_other" "  exactly the staged tree with both parents"
+check "$(cfopen):$(cutgit rev-parse HEAD):$(cutgit status --porcelain):$(cutmarks)" "none:$HEAD_CF::" "  clean at the marked tip, all marks gone"
+cutgit merge -q --no-edit origin/main > /dev/null 2>&1
+cutmark "$HEAD_CF"
+cut_text=$(cat "$T/s2-cf/clash.txt")
+cutstart "$cut_boot"
+has "$T/out" "rc=0" "unresolved merge cut by restart: the start goes on"
+has "$T/out" "unmerged files, the working files kept at refs/merge-runs/restart-" "  says where the files went"
+check "$(cutkept clash.txt)" "$(printf '%s\n%s %s' "$cut_text" "$HEAD_CF" "$cut_other")" "  the conflict as it stood, with both parents"
+check "$(cutrefs):$(cfopen):$(cutgit rev-parse HEAD):$(cutgit status --porcelain):$(cutmarks)" "$cut_ref:none:$HEAD_CF::" "  no other ref, merge or marks"
+if [ "$(uname -s)" = Linux ]; then
+  cutgit merge -q --no-edit origin/main > /dev/null 2>&1
+  cutgit config core.quotePath false
+  printf '100644 %s 2\tbad-\377\000' "$(cutgit rev-parse HEAD:clash.txt)" | cutgit update-index -z --index-info
+  cutgit ls-files -u | python3 -c 'import sys; assert b"bad-\xff" in sys.stdin.buffer.read()'
+  check "$?" 0 "the conflict listing contains a raw non-UTF-8 pathname"
+  cutmark "$HEAD_CF"; cutstart "$cut_boot"
+  has "$T/out" "unmerged files, the working files kept at refs/merge-runs/restart-" "non-UTF-8 conflict names do not prevent recovery"
+  cutkept clash.txt > /dev/null
+  check "$(cutrefs):$(cfopen):$(cutgit status --porcelain):$(cutmarks)" "$cut_ref:none::" "  clean, with one ref for its files"
+  cutgit config --unset core.quotePath
+fi
+cutgit merge -q --no-edit origin/main > /dev/null 2>&1
+cutmark "$HEAD_CF"; cut_index=$(cutgit ls-files -u)
+cutstart "$((cut_at - 60))"
+has "$T/out" "its session may still work" "a mark newer than boot still becomes a left mark"
+cut_before=$(cutmarks)
+for boot in unread "$((cut_at - 60))" "$((cut_at + 30))"; do
+  cutstart "$boot"
+  has "$T/out" "FAIL_CLASS=job:merge-left" "left mark without a clear restart (boot $boot): refused"
+  check "$(cfopen):$(cutgit ls-files -u):$(cutrefs):$(cutmarks)" "open:$cut_index:$cut_ref:$cut_before" "  unmerged index, refs and marks unchanged"
+done
+cutstart "$cut_boot"
+has "$T/out" "rc=0" "a later boot frees a build that was already waiting"
+cutkept clash.txt > /dev/null
+check "$(cfopen):$(cutmarks):$(cutrefs)" "none::$cut_ref" "  dispatch's left mark cleared with the dead session's lock and bound"
+# Old marks have neither tip nor session. A unique ledger row proves both, even before the resolver opened a merge.
+cutmark "$HEAD_CF"
+cutlegacy
+cutstart "$((cut_at - 60))"
+has "$cutdir/merge-run-left" "reset to $HEAD_CF" "a lock alone parked the previous start"
+cut_row=$(printf '{"pid":%s,"at":%s,"branch":"%s","session":"s-cut","main":"%s","outcome":"started"}' \
+  "$deadpid" "$((cut_at + 1))" "$BR-s2cf" "$cut_other")
+cut_before=$(cutmarks)
+for rows in '' "$cut_row,$cut_row"; do
+  printf '[%s]' "$rows" > "$LEDG"; cutstart "$cut_boot"
+  has "$T/out" "no unique merge ledger entry" "missing or ambiguous launcher identity holds an older mark"
+  check "$(cutmarks)" "$cut_before" "  no lock or mark removed"
+done
+printf '[%s]' "$cut_row" > "$LEDG"
+echo local > "$T/s2-cf/other-edit"
+cutstart "$cut_boot"
+has "$T/out" "FAIL_CLASS=job:merge-left" "a lock alone cannot clear another edit"
+check "$(cutmarks):$(cat "$T/s2-cf/other-edit")" "$cut_before:local" "  the edit and the marks stay"
+rm -f "$T/s2-cf/other-edit"
+cutstart "$cut_boot"
+has "$T/out" "rc=0" "reboot clears a parked lock before the resolver opened its merge"
+check "$(cutmarks):$(cutrefs)" ":$cut_ref" "  no snapshot for a lock alone"
+# No merge yet, and the resolver's lock has aged out. Only a matching started row proves whose lock it is.
+cut_recent=$cut_at; cut_at=$((cut_recent - 9000))
+for prior in unrelated s-cut; do
+  cutmark "$HEAD_CF"; cutlegacy
+  if [ "$prior" = unrelated ]; then
+    printf '[]\n' > "$LEDG"
+    printf '{"session":"prior","seen":%s}' "$((cut_at - 1))" > "$cutdir/owner.json"
+  else
+    printf '[%s]\n' "$cut_row" | sed "s/\"at\":[0-9]*/\"at\":$cut_at/" > "$LEDG"
+  fi
+  cut_lock=$(cat "$cutdir/owner.json"); cutstart "$cut_boot"
+  has "$T/out" "rc=0" "expired $prior lock with a legacy live mark and no merge"
+  if [ "$prior" = unrelated ]; then
+    check "$(cutmarks)" "$(printf 'owner.json\n%s' "$cut_lock")" "  before ledger acquisition the prior expired owner survives"
+  else
+    check "$(cutmarks)" "" "  the ledger proves the expired resolver lock should go too"
+  fi
+done
+cut_at=$cut_recent
+for second in 09 11; do
+  cutgit merge -q --no-edit origin/main > /dev/null 2>&1
+  cutage; cutlegacy "$deadpid" ',"pid_start":"Thu Jan 1 00:00:10 1970"'; cutowner
+  cutstart "$((cut_at - 60))"; cutleftage
+  printf '[%s]\n' "$cut_row" | sed 's/"pid":/"pid_start":"Thu Jan 1 00:00:12 1970","pid":/' > "$LEDG"
+  cutstart "$cut_boot"
+  has "$T/out" "no unique merge ledger entry" "two seconds apart is a different launcher"
+  printf '[%s]\n' "$cut_row" | sed "s/\"pid\":/\"pid_start\":\"Thu Jan 1 00:00:$second 1970\",\"pid\":/" > "$LEDG"
+  cutstart "$cut_boot"
+  has "$T/out" "unmerged files, the working files kept at refs/merge-runs/restart-" "a one-second ps discrepancy (10 vs $second) still identifies the legacy launcher"
+  check "$(cfopen):$(cutmarks)" "none:" "  the parked merge and its marks are cleared"
+done
+for missing in ledger mark; do
+  cutgit merge -q --no-edit origin/main > /dev/null 2>&1
+  cutage; cutlegacy "$deadpid" ',"pid_start":"first"'; cutowner
+  printf '[%s]\n' "$cut_row" | sed 's/"pid":/"pid_start":"second","pid":/' > "$LEDG"
+  cutstart "$cut_boot"
+  has "$T/out" "no unique merge ledger entry" "conflicting process starts refuse recovery"
+  if [ "$missing" = ledger ]; then printf '[%s]' "$cut_row" > "$LEDG"; else cutlegacy; fi
+  cutstart "$((cut_at - 60))"; cutleftage
+  cutstart "$cut_boot"
+  has "$T/out" "unmerged files, the working files kept at refs/merge-runs/restart-" "a missing $missing process start allows the matching legacy merge"
+  check "$(cfopen):$(cutmarks)" "none:" "  matching ledger tip recovered"
+done
+# A preboot left mark and its ledger row refer to a now-reused PID with no start time.
+cutgit merge -q --no-edit origin/main > /dev/null 2>&1
+cut_at=$((cut_boot - 305)); cutage; cutlegacy "$$"; cutowner
+printf '[%s]' "$cut_row" | sed "s/\"pid\":$deadpid/\"pid\":$$/;s/\"at\":[0-9]*/\"at\":$((cut_boot - 295))/" > "$LEDG"
+printf 'merge run left: its launcher died and its session may still work: %s; end its session, reset to %s, then remove this file\n' \
+  "$(cat "$cutdir/merge-run-live")" "$HEAD_CF" > "$cutdir/merge-run-left"
+cutleftage; cut_at=$cut_recent
+rm -f "$cutdir/merge-run-live" "$T/merge-seen.json"
+REGATTA_BOOTED_AT="$cut_boot" cf wait
+has "$T/out" "unmerged files, the working files kept at refs/merge-runs/restart-" "the reboot proves a reused pid cannot own the parked merge"
+check "$([ -f "$T/merge-seen.json" ] && echo ran)" ran "  the verified mark lets the ledger retry even inside the clock margin"
+# A legacy remedy's resolver record links the restored outer lock to this run during judgment.
+cutgit merge -q --no-edit origin/main > /dev/null 2>&1
+cutgit checkout --ours -- clash.txt; cutgit add clash.txt
+cutage; cutlegacy
+printf '[%s]' "$cut_row" | sed 's/"pid":/"remedy":"merge","pid":/' > "$LEDG"
+printf '{"session":"outer","branch":"%s","seen":%s}' "$BR-s2cf" "$((cut_at + 5))" > "$cutdir/owner.json"
+cut_record="$HL/Logs/claude-weekly/run-seed-runs/cut.json"; mkdir -p "$(dirname "$cut_record")"
+for parent in another outer; do
+  printf '{"session":"s-cut","merge_for":"%s","started":%s,"branch":"%s","wt":"%s"}' \
+    "$parent" "$((cut_at + 3))" "$BR-s2cf" "$(cd "$T/s2-cf" && pwd -P)" > "$cut_record"
+  cutstart "$cut_boot"
+  if [ "$parent" = another ]; then
+    has "$T/out" "another session" "an unrelated outer lock holds the remedy"
+  else
+    has "$T/out" "staged merge kept" "the resolver record proves the legacy remedy's restored lock"
+    check "$(cfopen):$(cutmarks)" "none:" "  judgment interrupted, dead outer lock cleared"
+  fi
+done
+rm -f "$cut_record"
+for prior in handover expired; do
+  cutgit merge -q --no-edit origin/main > /dev/null 2>&1
+  cutgit checkout --ours -- clash.txt; cutgit add clash.txt
+  cutmark "$HEAD_CF"
+  if [ "$prior" = handover ]; then
+    printf '{"session":"prior","seen":%s,"handover":true}' "$cut_at" > "$cutdir/owner.json"
+  else
+    printf '{"session":"prior","seen":%s}' "$((cut_at - 9000))" > "$cutdir/owner.json"
+  fi
+  cut_lock=$(cat "$cutdir/owner.json")
+  echo "$prior" > "$T/s2-cf/staged"; cutgit add staged
+  cutstart "$cut_boot"
+  has "$T/out" "rc=0" "restart during judgment after restoring a $prior lock"
+  check "$(cfopen):$(cat "$cutdir/owner.json")" "none:$cut_lock" "  restored lock preserved"
+done
+cp "$T/ledger.keep" "$LEDG"
+for kind in owned ownerless; do
+  cutgit merge -q --no-edit origin/main > /dev/null 2>&1
+  cutmark "$HEAD_CF"
+  if [ "$kind" = ownerless ]; then
+    rm -f "$cutdir/owner.json"; cutstart "$((cut_at - 60))"
+    has "$cutdir/merge-run-left" "reset to $HEAD_CF" "the open merge alone parked the start"
+  fi
+  cut_before=$(cutmarks)
+  echo extra >> "$T/s2-cf/base.txt"; echo unknown > "$T/s2-cf/other-edit"
+  cutstart "$cut_boot"
+  has "$T/out" "worktree is not clean" "edits the $kind merge does not hold: the start waits"
+  check "$(cfopen):$(tail -1 "$T/s2-cf/base.txt"):$(cat "$T/s2-cf/other-edit"):$(cutmarks)" "open:extra:unknown:$cut_before" \
+    "  before the abort: the merge, the edits and the marks stay"
+  for one in base.txt other-edit; do
+    if [ "$one" = base.txt ]; then rm -f "$T/s2-cf/other-edit"
+    else cutgit checkout -- base.txt; echo unknown > "$T/s2-cf/other-edit"; fi
+    check "$(cutprobe "$cut_boot")" 4 "  $one alone: the queue does not admit the merge"
+    has "$T/cut-probe" "$one' is not part of the merge" "  and the line names it"
+  done
+  rm -f "$T/s2-cf/other-edit"
+  cutstart "$cut_boot"
+  has "$T/out" "rc=0" "clean worktree can finish $kind cleanup"
+  check "$(cfopen):$(cutmarks)" "none:" "  verified marks cleared on retry"
+done
+# B claims an expired lock after recovery's first read. The claim must prevent abort as well as cleanup.
+cutgit merge -q --no-edit origin/main > /dev/null 2>&1
+cutmark "$HEAD_CF"
+REGATTA_BOOTED_AT="$cut_boot" python3 - "$B" "$T/s2-cf" "$cutdir" <<'PY'
+import contextlib, fcntl, json, runpy, sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+rv = runpy.run_path(sys.argv[1] + "/run-vendor")
+wt, state = map(Path, sys.argv[2:])
+sys.path.insert(0, str(Path(sys.argv[1]).parents[1] / "wharf/hooks"))
+import checkpoint
+core = rv["common"]
+guard, flock = core.owner_locked, fcntl.flock
+owner = state / "owner.json"
+row = json.loads((state / "merge-run-live").read_text())
+row["at"] -= core.OWNER_TTL
+(state / "merge-run-live").write_text(json.dumps(row))
+core.write_owner(state, row["session"], row["branch"], seen=row["at"] + 1)
+@contextlib.contextmanager
+def race(directory):
+    with patch.object(core, "owner_locked", guard):
+        assert checkpoint.claim(state, "B", row["branch"])
+        with guard(directory):
+            # A nonblocking attempt makes the interleaving deterministic, without a timing race or a hung suite.
+            with patch.object(fcntl, "flock", lambda fd, flags: flock(fd, flags | fcntl.LOCK_NB)):
+                for take in (checkpoint.claim, core.write_owner):
+                    try:
+                        take(state, "C", row["branch"])
+                    except BlockingIOError:
+                        continue
+                    raise AssertionError("claim or replacement ran inside recovery's lock")
+            yield
+with patch.object(core, "owner_locked", race):
+    try:
+        rv["restart_merge"](wt)
+    except rv["v"].Refused as ex:
+        assert "owner.json changed" in str(ex), ex
+    else:
+        raise AssertionError("replacement owner was cleared")
+assert not checkpoint.claim(state, "C", row["branch"])
+assert core.read_owner(state)["session"] == "B"
+assert not list(state.glob(".owner.json.*"))
+assert (state.parent / "MERGE_HEAD").is_file()
+PY
+check "$?" 0 "replacement ownership prevents abort and survives an intervening third claimant"
+# The reverse order: a claimant arrives just as recovery calls git. Stop immediately after the real abort.
+cutmark "$HEAD_CF"; rm -f "$cutdir/owner.json"; cutstart "$((cut_at - 60))"
+cut_before=$(cutmarks)
+REGATTA_BOOTED_AT="$cut_boot" python3 - "$B" "$T/s2-cf" "$cutdir" "$BR-s2cf" <<'PY'
+import fcntl, runpy, sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+rv = runpy.run_path(sys.argv[1] + "/run-vendor")
+wt, state = map(Path, sys.argv[2:4])
+sys.path.insert(0, str(Path(sys.argv[1]).parents[1] / "wharf/hooks"))
+import checkpoint
+git, flock = rv["v"].git, fcntl.flock
+class Interrupted(Exception):
+    pass
+def before_abort(repo, *args):
+    if args != ("merge", "--abort"):
+        return git(repo, *args)
+    with patch.object(fcntl, "flock", lambda fd, flags: flock(fd, flags | fcntl.LOCK_NB)):
+        try:
+            checkpoint.claim(state, "new", sys.argv[4])
+        except BlockingIOError:
+            pass
+        else:
+            raise AssertionError("a claimant could enter before git aborted")
+    git(repo, *args)
+    raise Interrupted
+with patch.object(rv["v"], "git", before_abort):
+    try:
+        rv["restart_merge"](wt)
+    except Interrupted:
+        pass
+    else:
+        raise AssertionError("never reached abort")
+PY
+check "$?" 0 "the owner lock excludes claims before git aborts"
+check "$(cfopen):$(cutmarks)" "none:$cut_before" "an interrupted abort leaves the ownerless parked mark"
+cutstart "$cut_boot"
+has "$T/out" "rc=0" "retry completes after interruption immediately after abort"
+check "$(cfopen):$(cutmarks)" "none:" "  ownerless parked mark and bound cleared"
+# A transient live read must leave the normal retryable wait in charge. Then interrupt owner cleanup
+# on both sides of its rename, first with a replacement and then with a signal after removal.
+cutmark "$HEAD_CF"
+REGATTA_BOOTED_AT="$cut_boot" python3 - "$B" "$T/s2-cf" "$cutdir" <<'PY'
+import json, runpy, sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+rv = runpy.run_path(sys.argv[1] + "/run-vendor")
+wt, state = map(Path, sys.argv[2:])
+live, owner = state / "merge-run-live", state / "owner.json"
+saved, mark = owner.read_bytes(), live.read_bytes()
+with patch.object(Path, "read_bytes", side_effect=PermissionError):
+    assert rv["restart_merge"](wt) is False
+assert live.read_bytes() == mark and owner.read_bytes() == saved
+rename = Path.rename
+def replace(path, target):
+    if path == owner:
+        owner.write_text('{"session":"replacement"}')
+    return rename(path, target)
+with patch.object(Path, "rename", replace):
+    try:
+        rv["restart_merge"](wt)
+    except rv["v"].Refused as ex:
+        assert "owner.json changed" in str(ex), ex
+    else:
+        raise AssertionError("removed a replacement written at the last owner read")
+assert json.loads(owner.read_text())["session"] == "replacement" and live.read_bytes() == mark
+owner.write_bytes(saved)
+spend = rv["_spend_merge_mark"]
+def stop(path, data):
+    spend(path, data)
+    if path == owner:
+        raise SystemExit(143)
+with patch.dict(rv["restart_merge"].__globals__, _spend_merge_mark=stop):
+    try:
+        rv["restart_merge"](wt)
+    except SystemExit as ex:
+        assert ex.code == 143
+    else:
+        raise AssertionError("never removed the dead owner")
+assert not owner.exists() and live.read_bytes() == mark
+PY
+check "$?" 0 "unreadable live mark retries, a last-instant owner survives, and owner removal precedes the live mark"
+cutstart "$cut_boot"
+check "$(cutmarks)" "" "the next start completes cleanup after a signal immediately after owner removal"
+has "$T/out" "rc=0" "  the start continues"
+# The tag proves who opened the merge, never who worked in it since. Hand work after the restart stays, a second
+# restart included, and the refusal says why, where to reset and which mark to remove.
+cutgit merge -q --no-edit origin/main > /dev/null 2>&1
+cutmark "$HEAD_CF"; cut_refs=$(cutrefs)
+echo "by hand" >> "$T/s2-cf/base.txt"; cutgit add base.txt; echo "half done" > "$T/s2-cf/clash.txt"
+cut_before="$(cutgit ls-files -s):$(cat "$T/s2-cf/base.txt"):$(cat "$T/s2-cf/clash.txt"):$(cutmarks)"
+check "$(cutprobe "$cut_boot")" 4 "hand work after the restart: the queue does not admit the merge"
+for boot in "$cut_boot" "$(($(date +%s) + 2))"; do
+  while [ "$(date +%s)" -lt "$boot" ]; do sleep 1; done
+  cutfire "$boot"
+  has "$T/out" "changed since the restart" "hand work in the resolver's merge is refused (boot $boot)"
+  check "$(cfopen):$(cutrefs):$(cutgit ls-files -s):$(cat "$T/s2-cf/base.txt"):$(cat "$T/s2-cf/clash.txt"):$(cutmarks)" \
+    "open:$cut_refs:$cut_before" "  staged and half-done work, marks and refs untouched"
+done
+has "$T/out" "reset to $HEAD_CF, then remove $cutdir/merge-run-live" "  the line names the tip and the mark"
+# With no start between two restarts nothing notes the first, and a staged removal has no time of its own. The files
+# are kept all the same.
+rm -f "$cutdir/merge-run-boot"; cutgit rm -q --cached base.txt; rm -f "$T/s2-cf/base.txt"
+cut_ref=$cut_refs
+cutstart "$cut_boot"
+has "$T/out" "rc=0" "half-done work no clock can tell from the resolver's: the start goes on"
+cut_new=$(cutrefs | grep -vxF -- "$cut_refs")
+check "$(cutgit ls-tree --name-only "$cut_new" base.txt)" "" "  the removal is in the kept commit"
+check "$(cutkept clash.txt)" "$(printf 'half done\n%s %s' "$HEAD_CF" "$cut_other")" "  and so is the half-done file"
+check "$(cfopen):$(cutgit status --porcelain):$(cutmarks)" "none::" "  clean, all marks gone"
+# A conflict settled after the restart as the branch's own text, or by a removal, leaves nothing that differs from HEAD.
+for how in ours removed unstaged; do
+  cutgit merge -q --no-edit origin/main > /dev/null 2>&1
+  cutmark "$HEAD_CF"
+  case "$how" in
+    ours) cutgit checkout -q --ours -- clash.txt; cutgit add clash.txt;;
+    removed) cutgit rm -q clash.txt > /dev/null 2>&1;;
+    unstaged) rm -f "$T/s2-cf/clash.txt";;
+  esac
+  cut_before="$(cutgit ls-files -s):$(cutmarks)"
+  check "$(cutprobe "$cut_boot")" 4 "a conflict settled since the restart ($how): the queue does not admit the merge"
+  cutfire "$cut_boot"
+  has "$T/out" "'clash.txt' changed since the restart" "  the start says which file"
+  check "$(cfopen):$(cutrefs):$(cutgit ls-files -s):$(cutmarks)" "open:$cut_refs:$cut_before" "  nothing kept, aborted or removed"
+  rm -f "$cutdir/merge-run-boot"
+  cutgit merge --abort
+done
+# Another session took the merge over before the restart and has been idle since: its lock still names it.
+cut_recent=$cut_at; cut_at=$((cut_recent - 9000))
+cutgit merge -q --no-edit origin/main > /dev/null 2>&1
+echo theirs > "$T/s2-cf/clash.txt"; cutmark "$HEAD_CF"
+printf '{"session":"s-other","branch":"%s","seen":%s}' "$BR-s2cf" "$((cut_at + 60))" > "$cutdir/owner.json"
+cut_before="$(cat "$T/s2-cf/clash.txt"):$(cutmarks)"
+check "$(cutprobe "$cut_boot")" 4 "an idle session's lock from after the run began: the queue does not admit the merge"
+cutstart "$cut_boot"
+has "$T/out" "another session" "  the start says whose it may be"
+check "$(cfopen):$(cutrefs):$(cat "$T/s2-cf/clash.txt"):$(cutmarks)" "open:$cut_refs:$cut_before" "  its merge, file and lock stay"
+cutgit merge --abort; rm -f "$cutdir/merge-run-live" "$cutdir/merge-run-file-bound" "$cutdir/owner.json"
+cut_at=$cut_recent
+# The owner lock's guard does not open as a finished run puts the lock back: the run's merge must still be judged.
+python3 - "$B" "$T" <<'PY'
+import runpy, sys, threading
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+rv = runpy.run_path(sys.argv[1] + "/run-vendor")
+gd = Path(sys.argv[2]) / "guard-shut"
+(gd / "owner.lock").mkdir(parents=True)
+owner = {"lock": threading.RLock(), "pause": threading.Event(), "taken": True}
+owner["pause"].set()
+rv["_drop_merge_owner"](gd, owner, "x")
+assert not owner["pause"].is_set() and "taken" not in owner
+PY
+check "$?" 0 "a guard file that does not open costs no finished merge run"
+# The launcher's own scratch files are the dead run's: they never hold it, and none is left to keep the worktree.
+cut_exclude="$(cutgit rev-parse --path-format=absolute --git-path info/exclude)"; mkdir -p "$(dirname "$cut_exclude")"
+cp "$cut_exclude" "$T/cut-exclude" 2>/dev/null || : > "$T/cut-exclude"
+for listed in no yes; do
+  grep -v 'merge-run-' "$T/cut-exclude" > "$cut_exclude"
+  [ "$listed" = no ] || echo '/.merge-run-*' >> "$cut_exclude"
+  cutgit merge -q --no-edit origin/main > /dev/null 2>&1
+  echo "MERGED" > "$T/s2-cf/.merge-run-s-cut"; mkdir "$T/s2-cf/.merge-check-s-cut"; echo log > "$T/s2-cf/.merge-check-s-cut/1"
+  cutmark "$HEAD_CF"; cutstart "$cut_boot"
+  has "$T/out" "rc=0" "the dead run's verdict and check folder (excluded: $listed): the start goes on"
+  check "$(cd "$T/s2-cf" && ls -d .merge-* 2>/dev/null)" "" "  both removed"
+  cut_ref=$cut_refs; cutkept clash.txt > /dev/null
+done
+cp "$T/cut-exclude" "$cut_exclude"
+# Before the landed proof only an open merge ends the start: a landed branch's leftover mark is no reason to park it.
+for merging in no yes; do
+  printf 'left by hand\n' > "$cutdir/merge-run-left"
+  [ "$merging" = no ] || cutgit merge -q --no-edit origin/main > /dev/null 2>&1
+  for early in "" early; do
+    ( s2; wt="$T/s2-cf"; set_fail_class() { echo "FAIL_CLASS=$1:$2"; }; merge_run_left $early; echo "rc=$?" ) > "$T/out" 2>&1
+    want=1; [ "$merging:$early" != no:early ] || want=0
+    check "$(tail -n 1 "$T/out")" "rc=$want" "a mark left by hand (merge open: $merging, ${early:-at the merge})"
+  done
+  [ "$merging" = no ] || cutgit merge --abort
+done
+rm -f "$cutdir/merge-run-left"
+# A core older than the owner lock's guard: a merge run still takes and gives back the lock, and recovery stands aside.
+python3 - "$B" "$T" <<'PY'
+import json, runpy, sys, threading
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+rv = runpy.run_path(sys.argv[1] + "/run-vendor")
+core = rv["common"]
+def write_owner(state, session, branch, handover=None, seen=None, handover_by=None):
+    (Path(state) / "owner.json").write_text(json.dumps({"session": session, "branch": branch}))
+core.write_owner = write_owner
+del core.owner_locked
+gd = Path(sys.argv[2]) / "old-core"
+gd.mkdir()
+owner = {"lock": threading.RLock(), "pause": threading.Event()}
+rv["_take_merge_owner"](gd, owner, "s-new", "x", None, lambda *a: None)
+assert json.loads((gd / "owner.json").read_text())["session"] == "s-new"
+rv["_drop_merge_owner"](gd, owner, "x")
+assert not (gd / "owner.json").exists() and not owner["pause"].is_set()
+assert rv["restart_merge"](gd) is False
+PY
+check "$?" 0 "a core with no owner_locked: the merge run works as before, recovery stands aside"
+# Two recoveries of the same work in one second make one commit: its ref already standing is no refusal.
+for again in first second; do
+  cutgit merge -q --no-edit origin/main > /dev/null 2>&1
+  cutmark "$HEAD_CF"
+  GIT_AUTHOR_DATE="@$cut_at +0000" GIT_COMMITTER_DATE="@$cut_at +0000" cutstart "$cut_boot"
+  has "$T/out" "rc=0" "the same work kept in the same second ($again): the start goes on"
+done
+cut_ref=$cut_refs; cutkept clash.txt > /dev/null
+check "$(cfopen):$(cutrefs)" "none:$cut_refs" "  one ref for both"
+# A file is absent by the merge itself (main deleted it, a side renamed it) or by the resolver's own choice before the
+# restart. Only one removed since holds the merge, and an index written since says nothing.
+python3 - "$B" "$T" <<'PY'
+import os, runpy, subprocess, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+rv = runpy.run_path(sys.argv[1] + "/run-vendor")
+wt = Path(sys.argv[2]) / "gone-by-main"
+wt.mkdir()
+def git(*args, ok=True):
+    r = subprocess.run(["git", "-C", str(wt), "-c", "user.name=t", "-c", "user.email=t", *args],
+                       capture_output=True, text=True)
+    assert r.returncode == 0 or not ok, r.stderr
+    return r.stdout.strip()
+def write(**files):
+    for name, text in files.items():
+        (wt / name).write_text(text)
+    git("add", "-A")
+    git("commit", "-qm", "c")
+git("init", "-q", "-b", "main")
+write(dropped="a", clash="base", ours_old="o\n" * 40, main_old="m\n" * 40, settled="s", helper="h")
+git("checkout", "-qb", "side")
+git("mv", "ours_old", "ours_new")
+git("rm", "-q", "settled")
+write(clash="side", main_old="m\n" * 40 + "side\n")
+git("checkout", "-q", "main")
+git("rm", "-q", "dropped")
+git("mv", "main_old", "main_new")
+write(clash="main", added="a", ours_old="o\n" * 40 + "main\n", settled="s2")
+tip = git("rev-parse", "HEAD")
+git("checkout", "-q", "side")
+git("merge", "-q", tip, ok=False)
+git("rm", "-qf", "settled")
+boot = 2000
+def age():
+    for path in (*wt.iterdir(), wt):
+        if path.name != ".git":
+            os.utime(path, (1000, 1000))
+look = lambda: rv["_restart_untouched"](wt, tip, "s-cut", boot)
+age()
+assert not any((wt / name).exists() for name in ("dropped", "ours_old", "main_old", "settled"))
+git("status")
+assert (wt / ".git/index").stat().st_mtime > boot
+look()
+for name in ("added", "helper"):   # one the merge brought, one it never touched
+    git("rm", "-qf", name)
+    try:
+        look()
+    except rv["v"].Refused as ex:
+        assert name in str(ex), ex
+    else:
+        raise AssertionError("a removal since the restart was not seen: " + name)
+    git("checkout", "-q", tip, "--", name)
+    age()
+    look()
+PY
+check "$?" 0 "a deletion or rename of the merge's own never holds it, a removal since the restart does"
+# A git that fails once is this host's failure, never a park. A live launcher's merge is not touched by it.
+mkdir "$T/cut-fail"
+printf '#!/bin/sh\ncase "$*" in *"rev-parse --absolute-git-dir") echo "cannot fork(): Resource temporarily unavailable" >&2; exit 128;; esac\nexec "%s" "$@"\n' \
+  "$(command -v git)" > "$T/cut-fail/git"
+chmod +x "$T/cut-fail/git"
+cutgit merge -q --no-edit origin/main > /dev/null 2>&1
+cutlegacy "$$" ",\"pid_start\":\"$mystart\""; cut_before=$(cutmarks)
+REGATTA_BOOTED_AT="$((cut_at - 60))" cf resolve 'dforge=none; python3() { PATH="$T/cut-fail:$PATH" command python3 "$@"; }'
+has "$T/out" "(exit 5); not running [start-merge-run]" "a git that fails beside a live launcher is the host's failure"
+hasnt "$T/out" "merge-left" "  never a park"
+check "$(cfopen):$(cutmarks)" "open:$cut_before" "  merge and mark untouched"
+cutgit merge --abort; rm -f "$cutdir/merge-run-live"
+# A file staged as deleted that exists again: git would refuse the abort, so no ref is written for it.
+cutgit merge -q --no-edit origin/main > /dev/null 2>&1
+cutgit checkout --ours -- clash.txt; cutgit add clash.txt; cutgit rm -q --cached base.txt
+cutmark "$HEAD_CF"
+python3 -c 'import os, sys; os.utime(sys.argv[1], (int(sys.argv[2]),) * 2)' "$T/s2-cf/base.txt" "$((cut_at + 2))"
+check "$(cutprobe "$cut_boot")" 4 "a file staged as deleted that exists again: the queue does not admit the merge"
+has "$T/cut-probe" "staged as deleted and exists again" "  and says so"
+check "$(cfopen):$(cutrefs)" "open:$cut_refs" "  no ref, and the merge stays"
+cut_branch=$(cat "$cutdir/../HEAD"); printf '%s\n' "$HEAD_CF" > "$cutdir/../HEAD"
+check "$(cutprobe "$cut_boot")" 4 "a detached HEAD is judged, not taken for a git that failed"
+printf '%s\n' "$cut_branch" > "$cutdir/../HEAD"
+cutgit add base.txt; cutgit merge --abort; cutgit reset -q --hard "$HEAD_CF"
+rm -f "$cutdir/merge-run-live" "$cutdir/merge-run-file-bound" "$cutdir/owner.json"
+# A staged file edited again before the restart: git would refuse the abort, so nothing is tried or written.
+cutgit merge -q --no-edit origin/main > /dev/null 2>&1
+echo resolved > "$T/s2-cf/clash.txt"; cutgit add clash.txt; echo again >> "$T/s2-cf/clash.txt"
+cutmark "$HEAD_CF"; cut_before="$(cutgit ls-files -s):$(cat "$T/s2-cf/clash.txt"):$(cutmarks)"
+check "$(cutprobe "$cut_boot")" 4 "a staged file edited again: the queue does not admit the merge"
+cutstart "$cut_boot"
+has "$T/out" "edited again after it was staged" "  the start says so"
+check "$(cfopen):$(cutrefs):$(cutgit ls-files -s):$(cat "$T/s2-cf/clash.txt"):$(cutmarks)" "open:$cut_refs:$cut_before" \
+  "  no snapshot, and the merge stays"
+# A stop during the abort is delivered after git ends, so no index.lock is left for the retry to fail on.
+cutgit add clash.txt; cutmark "$HEAD_CF"
+REGATTA_BOOTED_AT="$cut_boot" python3 - "$B" "$T/s2-cf" <<'PY'
+import os, runpy, signal, sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+rv = runpy.run_path(sys.argv[1] + "/run-vendor")
+wt, git, ended = Path(sys.argv[2]), rv["v"].git, []
+def stopped(signum, frame):
+    raise SystemExit(128 + signum)
+signal.signal(signal.SIGTERM, stopped)
+def stop_in_abort(repo, *args):
+    if args != ("merge", "--abort"):
+        return git(repo, *args)
+    os.kill(os.getpid(), signal.SIGTERM)
+    out = git(repo, *args)
+    ended.append(True)
+    return out
+with patch.object(rv["v"], "git", stop_in_abort):
+    try:
+        rv["restart_merge"](wt)
+    except SystemExit as ex:
+        assert ex.code == 143 and ended, (ex.code, ended)
+    else:
+        raise AssertionError("the stop was lost")
+PY
+check "$?:$(cfopen):$([ -e "$cutdir/../index.lock" ] && echo locked || echo free)" "0:none:free" "a stop waits for the abort to end"
+cutstart "$cut_boot"
+check "$(tail -1 "$T/out"):$(cutmarks)" "rc=0:" "  the next start completes the cleanup"
+# With no merge open there is nothing to clear: a merge since committed, or a dirty tree, never parks on a dead mark.
+for state in moved dirty; do
+  cutmark "$HEAD_CF"; rm -f "$cutdir/owner.json"
+  if [ "$state" = moved ]; then cutmark "$cut_other"; rm -f "$cutdir/owner.json"; else echo local > "$T/s2-cf/other-edit"; fi
+  cutstart "$cut_boot"
+  check "$(tail -1 "$T/out"):$([ -e "$cutdir/merge-run-live" ] && echo kept || echo gone)" "rc=0:gone" \
+    "a dead mark with no open merge and HEAD or the tree $state: spent, no park"
+  rm -f "$T/s2-cf/other-edit"
+done
+rm -f "$cutdir/merge-run-file-bound"
+# A writer ignoring the lock can still replace the dead session's lock while git aborts.
+cutgit merge -q --no-edit origin/main > /dev/null 2>&1
+cutmark "$HEAD_CF"
+mkdir "$T/cut-bin"
+cat > "$T/cut-bin/git" <<'SH'
+#!/bin/sh
+case "$*" in
+  *"merge --abort")
+    "$CUT_GIT" "$@" || exit 1
+    printf '%s' '{"session":"new"}' > "$CUT_LOCK"
+    exit $?;;
+esac
+exec "$CUT_GIT" "$@"
+SH
+chmod +x "$T/cut-bin/git"
+REGATTA_BOOTED_AT="$cut_boot" cf resolve 'dforge=none; export CUT_GIT="$(command -v git)" CUT_LOCK="$cutdir/owner.json"; export PATH="$T/cut-bin:$PATH"'
+has "$T/out" "FAIL_CLASS=job:merge-left" "owner changed during abort: no start beside it"
+check "$(cfopen):$(cat "$cutdir/owner.json")" 'none:{"session":"new"}' "  the replacement lock survives"
+rm -f "$cutdir/merge-run-live" "$cutdir/merge-run-file-bound" "$cutdir/owner.json"
 # 3l: a stop. The stub opens the merge, writes the run record merge_started reads, and stays
 cat > "$T/merge-stay.sh" <<'PY'
 #!/usr/bin/env python3
@@ -2144,6 +2909,79 @@ STUB_CLAUDE_SEEN="$T/claude-seen" DISPATCH_CLAUDE="$T/claude-stub" DISPATCH_LOG=
 check "$(head -1 "$T/claude-seen" | wc -w | tr -d ' ')" "3" "Claude build fire path (no --after): first turn starts on a 2-parent merge commit"
 check "$(sed -n 2p "$T/claude-seen")" "Merge origin/main: the run starts on current main (dispatch)" "  with base merge commit message"
 has "$T/cfire.log" "== base merge: merged origin/main into $BR-s2cl (main ahead by 1; a merge, never a rebase)" "  logged in fire log"
+# An existing remote-backed worktree must recover before even an up-to-date --ff-only. Leave the next base
+# merge off so the first turn sees exactly what recovery left, with a real branch fetch and synchronization.
+printf 'off\n' > "$(cfg_own wharf-runs/base-merge)"
+for kind in resolved unmerged; do
+  topic="s2cut-$kind"; cutwt="$T/s2-repo/.claude/worktrees/$topic"
+  git -C "$T/s2-repo" worktree add -q "$cutwt" -b "$BR-$topic" origin/main^
+  mkdir -p "$cutwt/docs/handoff"
+  printf 'Task: test restart\nTier: worker\n' > "$cutwt/docs/handoff/2026-12-06-$topic.md"
+  echo branch > "$cutwt/after-seed.txt"
+  cg=(git -C "$cutwt")
+  "${cg[@]}" add -A; "${cg[@]}" commit -qm "Seed: $topic"; "${cg[@]}" push -q origin "$BR-$topic"
+  cuthead=$("${cg[@]}" rev-parse HEAD)
+  "${cg[@]}" merge -q --no-edit origin/main > /dev/null 2>&1
+  check "$("${cg[@]}" diff --name-only --diff-filter=U)" after-seed.txt "remote $kind fixture starts with a conflict"
+  if [ "$kind" = resolved ]; then
+    echo both > "$cutwt/after-seed.txt"; "${cg[@]}" add after-seed.txt
+    kept="staged merge kept at refs/merge-runs/"
+  else
+    kept="unmerged files, the working files kept at refs/merge-runs/restart-"
+  fi
+  cutdir=$("${cg[@]}" rev-parse --absolute-git-dir)/claude; mkdir -p "$cutdir"
+  cutmark "$cuthead" "$("${cg[@]}" rev-parse origin/main)" "$BR-$topic"
+  if [ "$kind" = unmerged ]; then
+    # An ordinary put has to get past the parked ledger entry before the fire below can even see the mark.
+    mv "$T/queue-repo.off2" "$(cfg_own wharf-runs/queue-repo)"
+    qreset
+    python3 "$QB" enqueue --repo "$T/s2-repo" --branch "$BR-$topic" "${QC[@]}" > "$T/cut-put"
+    cutkey="s2-repo--$topic"
+    printf 'merge run left: its launcher died and its session may still work: %s; end its session, reset to %s, then remove this file\n' \
+      "$(cat "$cutdir/merge-run-live")" "$cuthead" > "$cutdir/merge-run-left"
+    rm -f "$cutdir/merge-run-live"; cutleftage
+    cutpark() {
+      python3 - "$QB" "$cutkey" "$((cut_at + 20))" <<'PY'
+import importlib.util, sys
+from importlib.machinery import SourceFileLoader
+ld = SourceFileLoader("dq", sys.argv[1])
+q = importlib.util.module_from_spec(importlib.util.spec_from_loader("dq", ld))
+ld.exec_module(q)
+store, key = q.Fleet(q.home()), sys.argv[2]
+e = store.entries()[key]
+if not q.ledger(e):
+    e.update(job_id="cut-job", history=[], step=1, step_since=0, lease_n=0, needs=q.keep_needs(e.get("needs")))
+q.ledger_park(e, int(sys.argv[3]), "merge needs attention", "job", "merge-left", "laptop")
+assert store.do([{"op": "set", "key": key, "fields": e}], "park interrupted merge", defer=False) == ["set"]
+PY
+    }
+    cutpark
+    cutjob=$(qget "$cutkey" job_id)
+    check "$(qget "$cutkey" state)" parked "the queue holds an actual merge-left ledger entry"
+    cutput() {
+      DISPATCH_MAX_RUNS=0 REGATTA_BOOTED_AT="$cut_boot" "$B/dispatch" "$BR-$topic" --repo "$T/s2-repo" > "$T/cut-dispatch" 2>&1
+    }
+    printf 'manual merge\n' > "$cutdir/../MERGE_MSG"
+    cutput
+    check "$(qget "$cutkey" state)" parked "ordinary dispatch cannot wake an unrelated manual merge"
+    printf 'merge-run-s-cut\n' > "$cutdir/../MERGE_MSG"
+    cut_before=$(cutmarks)
+    cutput
+    check "$(qget "$cutkey" state host job_id)" "queued laptop $cutjob" "ordinary dispatch wakes the same interrupted job on its host"
+    check "$(cutmarks):$("${cg[@]}" diff --name-only --diff-filter=U)" "$cut_before:after-seed.txt" "  admission leaves recovery to the fire"
+    cutpark
+    REGATTA_BOOTED_AT="$cut_boot" python3 "$QB" sweep "${QC[@]}" --cap 0 > "$T/cut-sweep" 2>&1
+    check "$(qget "$cutkey" state host job_id)" "queued laptop $cutjob" "the host's sweep wakes an existing preboot park without a new put"
+    qreset
+    mv "$(cfg_own wharf-runs/queue-repo)" "$T/queue-repo.off2"
+  fi
+  REGATTA_BOOTED_AT="$cut_boot" STUB_CLAUDE_SEEN="$T/$topic.seen" DISPATCH_CLAUDE="$T/claude-stub" \
+    DISPATCH_LOG="$T/$topic.log" DISPATCH_LABEL="org.example.claude.dispatch.s2repo.$topic" \
+    "$B/dispatch" "$BR-$topic" --repo "$T/s2-repo" --headless > "$T/$topic.out" 2>&1
+  has "$T/$topic.log" "$kept" "remote $kind merge recovered before synchronization"
+  check "$(awk 'NR==1 {print $1}' "$T/$topic.seen"):$("${cg[@]}" status --porcelain)" "$cuthead:" "  first turn reached at the clean original tip"
+done
+rm -f "$(cfg_own wharf-runs/base-merge)"
 # Probe merges nothing
 PROBE_HEAD=$(git -C "$T/s2-repo" rev-parse HEAD)
 DISPATCH_CLAUDE="$T/claude-stub" "$B/dispatch" --probe --repo "$T/s2-repo" --headless > "$T/pfire.out" 2>&1

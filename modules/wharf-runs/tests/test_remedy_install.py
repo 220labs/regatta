@@ -539,7 +539,7 @@ def cases(fixture, imports):
             pid = os.fork()
             if not pid:
                 with contextlib.suppress(BaseException), self.at(when, lambda: (act(), os._exit(7))), \
-                        self.rv._remedy_live_mark(self.src, self.gd, BRANCH):
+                        self.rv._merge_live_mark(self.src, self.gd, BRANCH, self.main):
                     self.install(m, commit, tree, settled=lambda head: when[1] == "settled" and os._exit(7))
                 os._exit(1)
             self.assertEqual(os.WEXITSTATUS(os.waitpid(pid, 0)[1]), 7)

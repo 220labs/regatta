@@ -10256,11 +10256,34 @@ after_merge() {
 # (MERGE_LIVE): its lock and open merge are no person's, so the fire waits for it, read before either road reads them.
 # Such a tree, and a merge already open in it, end the start in `job merge-left`, never `merge-conflict`: no conflict
 # of the branch's stands, so S11's dry-merge wake (merge-conflict's) cannot tell when it is over; a person ends that
-# session and its mark (queue-no-eat S14's rebase review, finding 2)
-merge_run_left() {
-  local f gd left lrc llrc mk head
+# session and its mark (queue-no-eat S14's rebase review, finding 2). After a restart of the host the start clears a run
+# the restart cut by itself, its work kept under refs/merge-runs/restart-<commit>; what that refuses waits for a person
+merge_run_left() {   # [early]: before the landed proof, where only an open merge may end the start
+  local f gd left lrc llrc mk head why
   gd="$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null)/claude"
   f="$gd/merge-run-left"
+  # A restart killed the session too. Ask before refusing an old left mark or spending a live mark:
+  # 3 leaves the usual rules in charge. Only a judged refusal (4) parks the job; any other failure is this host's.
+  if [ -f "$f" ] || [ -e "$gd/merge-run-live" ]; then
+    { why=$(python3 "$here/bin/run-vendor" "$wt" --cli claude --merge-restart 2>&1 >&3); lrc=$?; } 3>&1
+    [ -z "$why" ] || [ "$lrc" = 4 ] || printf '%s\n' "$why" >&2
+    if [ -n "${1:-}" ] && { [ "$lrc" = 3 ] || [ "$lrc" = 4 ]; } \
+        && ! git -C "$wt" rev-parse -q --verify MERGE_HEAD > /dev/null 2>&1; then
+      return 0   # the merge roads ask again, once the branch proved not landed
+    fi
+    case "$lrc" in
+      0) return 0;;
+      3) ;;
+      4) set_fail_class job merge-left
+         [ -f "$f" ] && mk="$f" || mk="$gd/merge-run-live"
+         head=$(sed -n 's/.*"head": *"\([0-9a-f]\{7,64\}\)".*/\1/p' "$mk" 2>/dev/null)
+         why=$(printf '%s' "$why" | tr '\n' ' ')
+         echo "FAILED: a merge run was left alive in $wt (could not clear its interrupted merge: ${why:-no reason given}; keep what you need of it, reset to ${head:-the tip before its merge}, then remove $mk); not running"
+         return 1;;
+      *) host_fail "a merge run's restart check in $wt failed on $self_host (exit $lrc); not running" start-merge-run
+         return 1;;
+    esac
+  fi
   if [ -f "$f" ]; then
     left=$(tr '\n' ' ' < "$f" 2>/dev/null)
     set_fail_class job merge-left
@@ -10961,6 +10984,8 @@ print("qeid=%s qpin=%s qheld=%s" % (shlex.quote(i if len(i) <= 80 and re.fullmat
     # a leftover directory is no worktree (git would walk up to the primary on main), and one on another branch is not ours
     [ "$(git -C "$wt" rev-parse --show-toplevel 2>/dev/null)" = "$(cd "$wt" && pwd -P)" ] && [ "$(git -C "$wt" rev-parse --abbrev-ref HEAD 2>/dev/null)" = "$branch" ] \
       || { host_fail "$wt exists but is not a worktree on $branch" worktree; exit 1; }
+    # Even a fast-forward to the current tip refuses an open merge. Recover before any snapshot cleanup too.
+    merge_run_left early || exit 1
   else
     git -C "$repo" show-ref --verify --quiet "refs/heads/$branch" || git -C "$repo" branch --no-track "$branch" "origin/$branch" \
       || { host_fail "no local branch $branch made from origin on $self_host" worktree; exit 1; }

@@ -91,6 +91,10 @@
   `ideas`) in its own process. claude-host's compiled list holds rc-hosts and no rig, and a rebuild voids its grants, so a
   rig's job that opens a cloud drive's file starts here (`tests/test_rc_hosts.sh`).
 
+- After a host restart, dispatch wakes eligible parked builds, clears verified interrupted merge runs and saves their files, resolved or not, under `refs/merge-runs/` without moving the branch. It waits for live launchers, protects manual merges across reboots, resumes interrupted cleanup and retries a crashed recovery probe as a host failure.
+- Restart recovery leaves a merge somebody worked in since the restart, or whose staged file was edited again, says why and names the mark to remove. A dead mark with no open merge parks the build only while another session's lock is live or does not read. A git that fails during the check is the host's failure, and a stop waits for git to end.
+- Restart recovery's snapshot saving and CLI handling use separate helpers; lineage fixtures accept the resolver session and isolate caller identity.
+- Restart recovery preserves ambiguous legacy merges: a refusal mark's timestamp cannot prove ownership, even across repeated reboots or the boot-clock margin. A resolver tag or matching post-open owner heartbeat still permits recovery.
 - early-redesign S29 (2026-12-28): `build-review compare --ab` follows split trailers before selecting a cohort, folds
   descendants into their original requirement and lists outstanding parts, attempts and unconfirmed reservations without
   rows. Replayed reservations share an identity; reservation time places the cohort. Cycles, overlapping owners,

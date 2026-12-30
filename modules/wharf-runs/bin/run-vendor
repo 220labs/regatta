@@ -1413,9 +1413,9 @@ def merge_started(msid, since, took=False):
     return st.get("prompted") if took else bool(st)
 
 
-def merge_prompt(name, cli, main, tip, branch, wt, files, suites, verdict, ci=None):
+def merge_prompt(name, cli, main, tip, branch, wt, files, suites, verdict, ci=None, session=""):
     return _merge_prompt(name, cli, main, tip, branch, wt, files, suites, verdict, ci=v.on_ci(wt) if ci is None else ci,
-                         check=str(v.HERE / "check"), idle_prefix=v.common.IDLE_PREFIX)
+                         check=str(v.HERE / "check"), idle_prefix=v.common.IDLE_PREFIX, session=session)
 
 
 MERGE_TURN_MARK = "You are its merge turn"
@@ -1510,6 +1510,11 @@ def proc_start(pid):
 MERGE_STALE = MERGE_TIMEOUT + MERGE_CHECK_MAX + remedy.PIECES_MAX * remedy.JUDGE_MAX + 600
 
 
+def _preboot(at, boot):
+    # Allow five minutes for clocks stepping at boot. A pid seen after that boot is a different process.
+    return bool(boot and type(at) in (int, float) and 0 < at < boot - 300 and boot <= time.time())
+
+
 def interrupted(row):
     """Whether a start merge's ledger ROW is a run cut short, nothing judged: True where stopped, or `started` by a
     launcher that is gone (a SIGKILL, a reboot: its pid answers no process, a zombie, one started at another time
@@ -1534,7 +1539,9 @@ def interrupted(row):
     if state and state.startswith("Z"):
         return True   # exited, not yet reaped (traps-portable: a `Z` is gone)
     began = row.get("pid_start")
-    if isinstance(began, str) and began and now and now != began:
+    if isinstance(began, str) and began and now:
+        return True if now != began else "live"
+    if _preboot(row.get("at"), getattr(common, "booted_at", lambda: None)()):
         return True
     return "live"
 
@@ -1560,9 +1567,428 @@ def merge_live(wt):
     return row if interrupted(dict(row, outcome="started")) == "live" else None
 
 
+def _merge_bytes(path: Path) -> "bytes | None":
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+class RestartHeld(v.Refused):
+    """Recovery judged this tree and leaves it to a person. Any other failure is the host's, and the start asks again."""
+
+
+@contextlib.contextmanager
+def _restart_holds() -> Iterator[None]:
+    """A git that will not keep or abort this merge would refuse at every try, so its words go to a person."""
+    try:
+        yield
+    except v.Refused as ex:
+        raise RestartHeld(str(ex)) from ex
+
+
+def _restart_row(live: "bytes | None", left: "bytes | None") -> dict:
+    """Only dispatch's left mark carries a launcher timestamp. Other refusals stay a person's to clear."""
+    if left is None:
+        row = json.loads(live or b"{}")
+        return row if isinstance(row, dict) else {}
+    match = re.fullmatch(rb"merge run left: its launcher died and its session may still work: (\{.*\}); "
+                         rb"end its session, reset to ([0-9a-f]+), then remove this file\n?", left)
+    if not match or (live is not None and live.strip() != match[1]):
+        return {}
+    row = json.loads(match[1])
+    return row if row.get("head") == match[2].decode() else {}
+
+
+def _restart_tree(wt: Path, gd: Path) -> "tuple[str, bool]":
+    """The tree to keep, and whether every file was merged. Git would write an empty tree for a missing index."""
+    if os.environ.get("GIT_INDEX_FILE") or not (gd / "index").is_file():
+        raise RestartHeld("cannot verify the worktree's merge index")
+    if unmerged(wt):
+        return _restart_files(wt, gd), False
+    with _stops_wait(later=True):   # a git killed by our stop would leave its index.lock to block every retry
+        return v.git(wt, "write-tree"), True
+
+
+def _restart_files(wt: Path, gd: Path) -> str:
+    """An unfinished merge's files as they stand, conflict markers included, written through a copy of the index. No
+    clock tells the dead session's edits from a person's, so what an abort would drop is kept whoever made it."""
+    with tempfile.TemporaryDirectory(dir=gd / "claude", prefix=".restart-") as box:
+        index = Path(box) / "index"
+        shutil.copyfile(gd / "index", index)
+        out = ""
+        for args in (("add", "-u", "--", ":/"), ("write-tree",)):
+            done = subprocess.run(  # cq: no-timeout a large tree's add has no fair bound, as v.git's calls
+                ["git", "-c", "core.fsmonitor=false", "-C", str(wt), *args], capture_output=True, text=True,
+                errors="replace", stdin=subprocess.DEVNULL, env=dict(os.environ, GIT_INDEX_FILE=str(index)))
+            if done.returncode:
+                raise v.Refused("git %s failed: %s" % (args[0], done.stderr.strip()[-800:]))
+            out = done.stdout.strip()
+        return out
+
+
+def _restart_changed(wt: Path, *which: str) -> "set[str]":
+    """The paths a git diff names, read as unmerged reads them. Git may still write fresh file times to the index."""
+    r = git_in(wt)("--no-optional-locks", "diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=none", *which)
+    if r.returncode:
+        raise v.Refused("git diff failed: %s" % r.stderr.decode("utf-8", "replace").strip()[-800:])
+    return {os.fsdecode(f) for f in r.stdout.split(b"\0") if f}
+
+
+def _restart_settled(wt: Path, row: dict) -> bool:
+    """With no merge open there is nothing to abort. A merge since committed or a dirty tree is for dispatch's usual
+    rules, never a park of its own."""
+    try:
+        _restart_head(wt, row)
+    except RestartHeld:
+        return False
+    return not v.git(wt, "--no-optional-locks", "status", "--porcelain", "-uall", "--ignore-submodules=none")
+
+
+def _restart_dropped(wt: Path, tip: str) -> "set[str]":
+    """The paths this merge itself takes out of the tree: the tip deleted them and the branch left them alone."""
+    base = v.git(wt, "merge-base", "HEAD", tip)
+    return _restart_changed(wt, "--diff-filter=D", base, tip) - _restart_changed(wt, base, "HEAD")
+
+
+def _folder_time(path: Path) -> float:
+    """When an entry last came or went in the nearest folder that still stands above PATH, which is gone."""
+    for folder in path.parents:
+        with contextlib.suppress(FileNotFoundError, NotADirectoryError):
+            return os.stat(folder).st_mtime
+    return 0
+
+
+def _restart_scratch(wt: Path, session: str) -> "tuple[Path, Path]":
+    """The verdict and the check folder a merge run's launcher keeps in the worktree (merge_run), its own to remove."""
+    return wt / (".merge-run-%s" % session[:8]), wt / (".merge-check-%s" % session[:8])
+
+
+def _restart_untouched(wt: Path, tip: str, session: str, boot: int, keep: "Path | None" = None) -> None:
+    """Refuse a merge somebody worked in after BOOT, or one whose abort git would refuse or leave files behind. The tag
+    says who opened the merge, never who resolved it since. KEEP: where to note BOOT then. A file's
+    times say nothing of a mode change or of staging alone, and its change time moves for a chown too: those are kept
+    under the ref, not held."""
+    def changed(name):
+        if keep:
+            v.save(keep, boot)
+        raise RestartHeld("%s changed since the restart, so the merge may hold a person's work" % ascii(name))
+    # A conflict settled as the branch's own text is no change from HEAD, so the tip's paths are read too.
+    theirs = _restart_changed(wt, "HEAD", tip)
+    conflicts = set(unmerged(wt))
+    gone = set()
+    for name in sorted(_restart_changed(wt, "HEAD") | conflicts | theirs):
+        try:
+            if os.lstat(wt / name).st_mtime >= boot:
+                changed(name)
+        except (FileNotFoundError, NotADirectoryError):
+            gone.add(name)
+    # A removal's time is its folder's. The index's says nothing: a plain `git status` or `git diff` may write it.
+    gone = {name for name in gone if _folder_time(wt / name) >= boot}
+    gone = gone and gone - _restart_dropped(wt, tip)
+    if gone:
+        changed(min(gone))
+    staged, edited = _restart_changed(wt, "--cached", "--diff-filter=u"), _restart_changed(wt, "--diff-filter=u")
+    if staged & edited:
+        raise RestartHeld("%s was edited again after it was staged" % ascii(min(staged & edited)))
+    for name in sorted(_restart_changed(wt, "--cached", "--diff-filter=D", "HEAD")):
+        if os.path.islink(wt / name) or os.path.isfile(wt / name):
+            raise RestartHeld("%s was staged as deleted and exists again" % ascii(name))
+    # The abort would leave these behind, and the next start would build on them.
+    loose = git_in(wt)("ls-files", "--others", "--exclude-standard", "-z")
+    if loose.returncode:
+        raise v.Refused("git ls-files failed: %s" % loose.stderr.decode("utf-8", "replace").strip()[-800:])
+    own = {path.name for path in _restart_scratch(wt, session)}
+    left = (edited - conflicts) | {f for f in map(os.fsdecode, loose.stdout.split(b"\0")) if f and f.split("/")[0] not in own}
+    if left:
+        raise RestartHeld("the interrupted merge's worktree is not clean: %s is not part of the merge" % ascii(min(left)))
+
+
+def _remedy_launcher(wt: Path, resolver: dict, boot: int) -> str:
+    """A legacy remedy restores its outer session's lock. Dispatch recorded that link on the resolver."""
+    runs = Path.home() / "Library/Logs/claude-weekly/run-seed-runs"
+    matches = []
+    for path in runs.glob("*.json"):
+        with contextlib.suppress(OSError, ValueError, RecursionError):
+            record = json.loads(path.read_text())
+            if isinstance(record, dict) and record.get("session") == resolver["session"]:
+                matches.append(record)
+    if len(matches) == 1:
+        record = matches[0]
+        started, launcher = record.get("started"), record.get("merge_for")
+        if (record.get("branch") == resolver["branch"] and record.get("wt") == str(wt)
+                and type(started) is int and resolver["at"] <= started < boot
+                and isinstance(launcher, str) and not launcher.startswith("start-merge:")):
+            return launcher
+    return ""
+
+
+def _restart_starts_match(a, b) -> bool:
+    """Allow Linux ps to round a launcher's two lstart samples a second apart. Neither sample uses ticks."""
+    import check_bound
+    if not a or not b:
+        return True
+    return (isinstance(a, str) and isinstance(b, str) and not a.startswith("ticks") and not b.startswith("ticks")
+            and check_bound.same(a, b))
+
+
+def _restart_entries(rows, row, boot):
+    """The ledger samples the same launcher later, sometimes inside the five-minute clock margin."""
+    return [r for r in rows if r.get("branch") == row["branch"] and r.get("pid") == row["pid"]
+            and (r.get("outcome") == "started" or
+                 (r.get("outcome") == "stopped" and r.get("restart_at") == row["at"]))
+            and _restart_starts_match(r.get("pid_start"), row.get("pid_start"))
+            and type(r.get("at")) in (int, float) and row["at"] <= r["at"] < boot]
+
+
+def _restart_stop(wt, row, boot, identity):
+    """Spend only this session's unfinished row. Keep the link for a retry before the last mark goes."""
+    home = merge_home(wt)
+    tip, session, _ = identity
+    with ledger_locked(home):
+        rows = merge_ledger(home)
+        mine = [r for r in _restart_entries(rows, row, boot) if r.get("session") == session and r.get("main") == tip]
+        if len(mine) == 1 and mine[0]["outcome"] == "started":
+            mine[0].update(outcome="stopped", restart_at=row["at"])
+            v.save(home / MERGE_LEDGER, rows)
+
+
+def _restart_identity(wt: Path, row: dict, boot: int, *, allow_unstarted=False) -> "tuple | None":
+    """Older marks lack the tip and resolver id. Only one started row of that launcher can supply them."""
+    tip, session, launcher = row.get("tip"), row.get("session"), row.get("launcher", "")
+    if "tip" not in row and "session" not in row:
+        matches = _restart_entries(merge_ledger(merge_home(wt)), row, boot)
+        if not matches and allow_unstarted:
+            return None  # a live mark can precede the ledger and leave a prior, inactive owner in place
+        if len(matches) != 1:
+            raise RestartHeld("no unique merge ledger entry for this launcher")
+        tip, session = matches[0].get("main"), matches[0].get("session")
+        launcher = _remedy_launcher(wt, matches[0], boot) if matches[0].get("remedy") and session else ""
+    if not isinstance(session, str) or not session or not isinstance(tip, str) or not re.fullmatch("[0-9a-f]{40}(?:[0-9a-f]{24})?", tip):
+        raise RestartHeld("the merge run's tip or session is unknown")
+    return tip, session, launcher
+
+
+def _restart_lock(raw: "bytes | None") -> dict:
+    if raw is None:
+        return {}
+    lock = json.loads(raw)
+    seen = lock.get("seen") if isinstance(lock, dict) else None
+    if type(seen) not in (int, float) or not 0 < seen or not lock.get("session"):
+        raise RestartHeld("the owner lock does not read")
+    return lock
+
+
+def _restart_owner(lock: dict, row: dict, session: str, launcher: str, boot: int, *, merging: bool) -> bool:
+    """Remove only the interrupted session's lock. A resolver restores its prior lock before judgment, so another's
+    lock seen since the run began took the open merge over (MERGING), however old it is by now."""
+    if not lock or lock.get("handover"):
+        return False
+    seen = lock["seen"]
+    if (lock.get("branch") == row["branch"] and seen < boot
+            and ((lock["session"] == session and row["at"] <= seen) or lock["session"] == launcher)):
+        return True
+    took = merging and seen >= row["at"] and lock["session"] not in (session, launcher)
+    if time.time() - seen >= common.OWNER_TTL and not took:
+        return False
+    raise RestartHeld("the owner lock may belong to another session")
+
+
+def _spend_merge_mark(path: Path, saved: bytes) -> None:
+    """Claim by rename and compare what actually moved. Never unlink a writer's replacement by pathname."""
+    import uuid
+    taken = path.with_name(".%s.%s" % (path.name, uuid.uuid4()))
+    path.rename(taken)
+    try:
+        if taken.read_bytes() != saved:
+            raise RestartHeld("%s changed during recovery" % path.name)
+    except (OSError, v.Refused):
+        # Restore without overwriting a still newer writer. If that fails the moved file stays beside it.
+        os.link(taken, path)
+        taken.unlink()
+        raise
+    taken.unlink()
+
+
+def _spend_merge_marks(marks: "dict[Path, bytes | None]", order: "tuple[Path, ...]") -> None:
+    """Spend each of MARKS in ORDER while it still holds what was read, then prove none came back."""
+    for path in order:
+        if _merge_bytes(path) != marks[path]:
+            raise RestartHeld("%s changed during recovery" % path.name)
+        if marks[path] is not None:
+            _spend_merge_mark(path, marks[path])
+            marks[path] = None
+    if any(_merge_bytes(p) != saved for p, saved in marks.items()):
+        raise RestartHeld("the merge run changed during cleanup")
+
+
+def _restart_head(wt: Path, row: dict) -> None:
+    ref = git_in(wt)("symbolic-ref", "-q", "HEAD")   # 1 says a detached HEAD, which no retry mends
+    if ref.returncode not in (0, 1):
+        raise v.Refused("git symbolic-ref failed: %s" % ref.stderr.decode("utf-8", "replace").strip()[-800:])
+    if (not isinstance(row.get("branch"), str) or os.fsdecode(ref.stdout).strip() != "refs/heads/" + row["branch"]
+            or v.git(wt, "rev-parse", "--verify", "HEAD") != row.get("head")):
+        raise RestartHeld("the branch or HEAD differs from the merge run's starting point")
+
+
+def _restart_merge_head(path: Path, at: int, boot: int, *, probe=False) -> tuple:
+    """Even the same parents can be a different merge. Bind the bytes to the preboot file we opened."""
+    with path.open("rb") as stream:
+        data = stream.read()
+        st = os.fstat(stream.fileno())
+    if not probe and st.st_mtime >= boot:
+        # Keep the boot separating this run from a later manual merge. On the next reboot both
+        # files predate the latest boot, even though the interrupted run never owned this merge.
+        v.save(path.parent / "claude" / "merge-run-boot", boot)
+    if not at <= st.st_mtime < boot:
+        raise RestartHeld("MERGE_HEAD was written outside the interrupted run")
+    return data, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, _merge_bytes(path.with_name("MERGE_MSG"))
+
+
+def _restart_evidence(row, other, owned, lock, session, boot):
+    """A newer same-parent merge can predate this boot too. Git writes the resolver's nonce on opening
+    the merge. Older runs need the matching owner's subsequent preboot heartbeat. A left mark records
+    a refusal beside any open merge, so its timestamp cannot identify the resolver's particular merge."""
+    if row.get("tagged"):
+        return (other[-1] or b"").partition(b"\n")[0] == b"merge-run-" + session.encode()
+    opened = other[3] / 1e9
+    return bool(owned and opened <= lock["seen"] < boot)
+
+
+def _restart_keep(wt: Path, gd: Path, head: str, tip: str) -> "tuple[str, bool]":
+    """Save the merge before aborting it: what is staged, or an unfinished one's files."""
+    tree, whole = _restart_tree(wt, gd)
+    os.environ.update(launcher_names(wt, "claude"))
+    commit = git_id(wt, "claude", "commit-tree", tree, "-p", head, "-p", tip,
+                    "-m", "%s merge cut by restart (unverified)" % ("Staged" if whole else "Unfinished"))
+    ref = "refs/merge-runs/restart-" + commit
+    v.git(wt, "update-ref", "--no-deref", ref, commit)   # named after its commit: one there already holds this very work
+    print("== merge run cut by restart: %s kept at %s" % ("staged merge" if whole else "unmerged files, the working files", ref),
+          flush=True)
+    return tree, whole
+
+
+def _restart_clean(wt: Path, gd: Path, identity: "tuple[str, str, dict | None] | None") -> None:
+    """Drop the dead run's own scratch, then refuse a worktree with a merge still open or anything left in it."""
+    if identity is not None:
+        for path in _restart_scratch(wt, identity[1]):
+            drop_scratch(path)
+    if (_merge_bytes(gd / "MERGE_HEAD") is not None or os.environ.get("GIT_INDEX_FILE") or not (gd / "index").is_file()
+            or v.git(wt, "--no-optional-locks", "status", "--porcelain", "-uall", "--ignore-submodules=none")):
+        raise RestartHeld("the interrupted merge's worktree is not clean")
+
+
+def restart_merge(wt: Path, *, probe_branch=None) -> bool:
+    """Recover a merge or a lock taken before the resolver opened it. False leaves dispatch's usual checks in charge."""
+    if getattr(common, "owner_locked", None) is None:
+        return False   # an older core: nothing keeps a claim out of the abort
+    gd = Path(v.git(wt, "rev-parse", "--absolute-git-dir"))
+    state = gd / "claude"
+    live, left = state / MERGE_LIVE, state / MERGE_LEFT
+    owner, bound = state / common.OWNER_FILE, state / FILE_MARK
+    probe = probe_branch is not None
+    try:
+        marks = {live: _merge_bytes(live)}
+    except OSError:
+        return False  # no proof of death: merge_live still treats an unreadable launcher as live
+    marks[left] = _merge_bytes(left)
+    try:
+        row = _restart_row(marks[live], marks[left])
+    except (ValueError, RecursionError):
+        return False   # dispatch still waits on an unreadable live mark
+    if probe and (not probe_branch or row.get("branch") != probe_branch):
+        return False
+    at, pid, head = row.get("at"), row.get("pid"), row.get("head")
+    boot = getattr(common, "booted_at", lambda: None)()
+    if not _preboot(at, boot) or type(pid) is not int or pid <= 1:
+        return False
+    # A matching launcher start contradicts the clock evidence. Keep dispatch's usual wait in that case.
+    if interrupted(dict(row, outcome="started")) == "live":
+        return False
+    merging = gd / "MERGE_HEAD"
+    if _merge_bytes(merging) is None and not _restart_settled(wt, row):
+        return False
+    _restart_head(wt, row)
+    cutoff = state / "merge-run-boot"
+    merge_boot = boot
+    marks[cutoff] = _merge_bytes(cutoff)
+    if marks[cutoff] is not None:
+        previous = int(marks[cutoff])
+        if at < previous < boot:
+            merge_boot = previous
+    try:
+        other = _restart_merge_head(merging, at, merge_boot, probe=probe)
+    except FileNotFoundError:
+        other = None
+    marks.update({p: _merge_bytes(p) for p in (owner, bound)})
+    # The live mark precedes even the ledger. A launcher can die there without ever taking ownership.
+    lock = _restart_lock(marks[owner])
+    active = lock and not lock.get("handover") and time.time() - lock["seen"] < common.OWNER_TTL
+    owned = False
+    required = other is not None or marks[left] is not None or active
+    identity = _restart_identity(wt, row, boot, allow_unstarted=not required)
+    if identity is not None:
+        tip, session, launcher = identity
+        owned = _restart_owner(lock, row, session, launcher, boot, merging=other is not None)
+    if marks[bound] is not None:
+        limit = json.loads(marks[bound])
+        if not isinstance(limit, dict) or limit.get("pid") != pid:
+            if other is None:
+                return False
+            raise RestartHeld("the file bound belongs to another launcher")
+
+    if other is not None:
+        if other[0].strip() != tip.encode() or v.git(wt, "rev-parse", "--verify", "MERGE_HEAD^{commit}") != tip or tip == head:
+            raise RestartHeld("the open merge differs from the merge run's intended tip")
+        if not _restart_evidence(row, other, owned, lock, session, merge_boot):
+            raise RestartHeld("cannot tie the open merge to the interrupted resolver")
+        # After another reboot too, what changed since this one is still not the resolver's.
+        _restart_untouched(wt, tip, session, merge_boot, keep=cutoff if not probe and merge_boot == boot else None)
+    if probe:
+        # Queue admission never writes a tree, a ref or a mark. The fire repeats every check.
+        return not os.environ.get("GIT_INDEX_FILE") and (gd / "index").is_file()
+    if other is not None:
+        with _restart_holds():
+            kept = _restart_keep(wt, gd, head, tip)
+
+    # A claimant must not be able to stage a new resolution between the final checks and abort.
+    with common.owner_locked(state):
+        if _merge_bytes(owner) != marks[owner]:
+            raise RestartHeld("owner.json changed during recovery")
+        if other is not None:
+            _restart_head(wt, row)
+            if (_restart_tree(wt, gd) != kept or any(_merge_bytes(p) != saved for p, saved in marks.items())
+                    or _restart_merge_head(merging, at, merge_boot) != other):
+                raise RestartHeld("the merge run changed before abort")
+            _restart_untouched(wt, tip, session, merge_boot)
+            with _restart_holds(), _stops_wait(later=True):
+                v.git(wt, "merge", "--abort")
+        # A retry can find a verified left mark alone after abort. Keep unrelated edits and the marks intact.
+        _restart_head(wt, row)
+        _restart_clean(wt, gd, identity)
+        if _merge_bytes(owner) != marks[owner]:
+            raise RestartHeld("owner.json changed during recovery")
+        if identity is not None:
+            _restart_stop(wt, row, boot, identity)
+        # Until the dead owner is gone there must still be a live or left mark to trigger the next fire.
+        # Claim the actual owner file as well: a writer outside owner_locked can replace it after the read.
+        if owned:
+            _spend_merge_mark(owner, marks[owner])
+            marks[owner] = None
+        _spend_merge_marks(marks, (bound, cutoff, live, left))
+    return True
+
+
+def _owner_guard(gd: Path) -> "tuple[contextlib.AbstractContextManager, dict]":
+    """The core's lock around owner.json and what its writer is told under it. A core older than the lock has neither."""
+    take = getattr(v.common, "owner_locked", None)
+    return (take(gd), {"locked": True}) if take else (contextlib.nullcontext(), {})
+
+
 def _take_merge_owner(gd, owner, msid, branch, held, unspend):
     """Acquire GD's owner lock for merge session MSID; refuse with MergeWait if another live session holds it."""
-    with owner["lock"]:
+    guard, told = _owner_guard(gd)
+    with owner["lock"], guard:
         if not owner.get("session"):
             cur = v.common.read_owner(gd) if Path(gd).is_dir() else None
             seen = cur.get("seen") if isinstance(cur, dict) else None
@@ -1577,7 +2003,7 @@ def _take_merge_owner(gd, owner, msid, branch, held, unspend):
             owner["prior"] = cur if isinstance(cur, dict) else None
         owner["pause"].set()
         owner["taken"] = True
-        v.common.write_owner(gd, msid, branch)
+        v.common.write_owner(gd, msid, branch, **told)
 
 
 def _drop_merge_owner(gd, owner, branch, live=False):
@@ -1586,9 +2012,10 @@ def _drop_merge_owner(gd, owner, branch, live=False):
     with owner["lock"]:
         if not owner.pop("taken", False):
             return
-        with contextlib.suppress(OSError):
+        guard, told = _owner_guard(gd)
+        with contextlib.suppress(OSError), guard:   # a lock file that does not open costs no merge
             if owner.get("session"):
-                v.common.write_owner(gd, owner["session"], branch)
+                v.common.write_owner(gd, owner["session"], branch, **told)
             elif not live:
                 prior = owner.pop("prior", None)
                 if prior:
@@ -1901,7 +2328,7 @@ def candidate_site(m, done, *, wt, cli, msg, ci, refs, stopped=lambda: False):
 
 def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, owner, timeout, turn=None, model=None,
               judge=None, held=None, prompt_of=None, message=None, hold_cls=None, remedy_code=None,
-              conversation=None, on_run=None):
+              conversation=None, on_run=None, msid=None):
     """Settle origin/MAIN's conflict (its sha TIP) with BRANCH through one merge run, or raise MergeHeld with its
     reason (MergeWait where dispatch refused to start a Claude run). On a builder row the run is TURN(prompt, seconds):
     one fresh turn of the builder's own CLI (D1-B), handed the launcher's open merge; elsewhere a Claude run through
@@ -2003,7 +2430,7 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
     reserve = max(MERGE_CHECK_MIN + judge_least, min(MERGE_CHECK_MAX + turns * remedy.JUDGE_MAX, timeout // 2))
     run_s = max(1, min(timeout - reserve, MERGE_TIMEOUT))
     import uuid
-    msid = str(uuid.uuid4())
+    msid = msid or str(uuid.uuid4())
     # in the worktree (checkpoint refuses an unattended run's writes under the git dir and the run records); never
     # committed: the open merge keeps checkpoint from committing anything, and the launcher removes it first
     verdict = Path(wt) / (".merge-run-%s" % msid[:8])
@@ -2061,7 +2488,7 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
     slug = re.sub(r"-+", "-", re.sub(r"[^A-Za-z0-9-]+", "-", "merge · " + topic)).strip("-").lower()
     repo = os.path.realpath(str(home.parent.parent))   # the toplevel, as dispatch's --start records the run's repo
     prompt = (prompt_of(name, verdict, ci) if prompt_of else
-              merge_prompt(name, cli, main, tip, branch, wt, files, merge_suites(wt, files), verdict, ci))
+              merge_prompt(name, cli, main, tip, branch, wt, files, merge_suites(wt, files), verdict, ci, session=msid))
     exe = exe or str(v.HERE / "dispatch")
     argv = [exe, "--start", prompt, str(wt), "merge · " + topic, "--session-id", msid,
             "--model", MERGE_MODEL, "--effort", MERGE_EFFORT,
@@ -2535,7 +2962,7 @@ class SandboxHeld(v.Held):
 REMEDY_DONE = "the vendor launcher reads the remedy"
 
 
-def sandbox_prompt(name, cli, branch, wt, snap, files, suites, verdict, brief, ci=None):
+def sandbox_prompt(name, cli, branch, wt, snap, files, suites, verdict, brief, ci=None, session=""):
     """The `sandbox` remedy run's prompt: the builder's pushed snapshot opened as a merge, finished and checked."""
     check = str(v.HERE / "check")
     run = ("; ".join("`%s %s --only '%s'`" % (check, wt, s) for s in suites) if suites else
@@ -2558,7 +2985,8 @@ def sandbox_prompt(name, cli, branch, wt, snap, files, suites, verdict, brief, c
             "and leave no other file behind. "
             "Never commit, rebase, reset, push, amend, run /finish, pr or dispatch, and start no other agent. End your "
             "reply with exactly: %s"
-            % (name, cli, branch, snap[:12], named(files), snap, brief, run, verdict, v.common.IDLE_PREFIX + REMEDY_DONE))
+            % (name, cli, branch, snap[:12], named(files), snap + (" -m merge-run-" + session if session else ""),
+               brief, run, verdict, v.common.IDLE_PREFIX + REMEDY_DONE))
 
 
 def is_ancestor(wt, a, b):
@@ -2593,15 +3021,18 @@ def added_in_the_way(wt, tip):
 
 
 @contextlib.contextmanager
-def _remedy_live_mark(wt: Path, gd: Path, branch: str) -> Iterator[None]:
-    """Mark WT while a remedy's merge_run works (as _claude_merge_run does), cleared on exit."""
+def _merge_live_mark(wt: Path, gd: Path, branch: str, tip: str, launcher: str = "") -> Iterator[str]:
+    """Bind the launcher's mark to the exact merge and the session that will take the lock."""
+    import uuid
+    msid = str(uuid.uuid4())
     mark = gd / MERGE_LIVE
     tmp = gd / (".%s.%d" % (MERGE_LIVE, os.getpid()))
     tmp.write_text(json.dumps({"pid": os.getpid(), "pid_start": proc_start(os.getpid()), "at": int(time.time()),
+                               "tip": tip, "session": msid, "launcher": launcher, "tagged": True,
                                "branch": branch, "head": v.git(wt, "rev-parse", "HEAD")}))
     tmp.replace(mark)
     try:
-        yield
+        yield msid
     finally:
         with contextlib.suppress(OSError):
             mark.unlink()
@@ -2732,8 +3163,8 @@ def remedy_merge(a, wt, gd, state, branch, code, common_args):
                 # never main's tip in the words: a refusal said again is known by its words, and main moves between claims
                 print("== merge of main %s failed with no conflict" % tip[:9], file=sys.stderr)
                 raise ForNow("the launcher's merge of main failed with no conflict: %s" % refused)
-            with _remedy_live_mark(wt, gd, branch):
-                merge_run(wt, gd, tip=tip, files=conflicts, remedy_code=code, **common_args)
+            with _merge_live_mark(wt, gd, branch, tip, state["session"]) as msid:
+                merge_run(wt, gd, tip=tip, msid=msid, files=conflicts, remedy_code=code, **common_args)
             how = "merged by its remedy run"
     if not planmerge.recount(wt, v.common, before, tip):
         raise MergeHeld("held: the merged plan headers could not be recounted")
@@ -2822,10 +3253,10 @@ def remedy_sandbox(a, wt, gd, state, branch, code, common_args):
     files = [os.fsdecode(f) for f in r.stdout.split(b"\0") if f]
     brief = a.brief or "docs/handoff (the branch's brief)"
     held = "held: the builder's sandbox left its work uncommitted on %s (snapshot %s)" % (branch, snap[:12])
-    with _remedy_live_mark(wt, gd, branch):
-        merge_run(wt, gd, tip=snap, files=files, held=held, hold_cls=SandboxHeld, remedy_code=code,
+    with _merge_live_mark(wt, gd, branch, snap, state["session"]) as msid:
+        merge_run(wt, gd, tip=snap, msid=msid, files=files, held=held, hold_cls=SandboxHeld, remedy_code=code,
                   prompt_of=lambda name, verdict, ci: sandbox_prompt(name, a.cli, branch, wt, snap, files,
-                                                                 merge_suites(wt, files), verdict, brief, ci),
+                                                                 merge_suites(wt, files), verdict, brief, ci, session=msid),
                   message="Commit %s's snapshot %s" % (a.cli, snap[:12]), **common_args)
     return "remedied sandbox: the snapshot %s committed by its remedy run" % snap[:12]
 
@@ -6860,20 +7291,11 @@ def _claude_merge_run(args):
                       capture_output=True, timeout=30).returncode == 0:
         print("held: a merge is already open in this worktree", file=sys.stderr)
         return 5
-    mark = gd / MERGE_LIVE
-    tmp = gd / (".%s.%d" % (MERGE_LIVE, os.getpid()))
-    # head: the tip before its merge, which a person resets to should this launcher die with its session at work
-    tmp.write_text(json.dumps({"pid": os.getpid(), "pid_start": proc_start(os.getpid()), "at": int(time.time()),
-                               "branch": args.branch, "head": v.git(wt, "rev-parse", "HEAD")}))
-    tmp.replace(mark)
-    try:
-        return _claude_merge_run_marked(args, wt, gd, files)
-    finally:
-        with contextlib.suppress(OSError):
-            mark.unlink()
+    with _merge_live_mark(wt, gd, args.branch, args.tip) as msid:
+        return _claude_merge_run_marked(args, wt, gd, files, msid)
 
 
-def _claude_merge_run_marked(args, wt, gd, files):
+def _claude_merge_run_marked(args, wt, gd, files, msid):
     """_claude_merge_run's body once its live mark stands."""
     before = v.git(wt, "rev-parse", "HEAD")
     repo = os.path.realpath(str(merge_home(wt).parent.parent))
@@ -6893,7 +7315,7 @@ def _claude_merge_run_marked(args, wt, gd, files):
             return 3
         head = merge_run(wt, gd, cli="claude", branch=args.branch, main=args.main or "main", tip=args.tip,
                          topic=args.topic or args.branch, mode=mode, files=files, record=rec,
-                         owner=owner, timeout=args.timeout)
+                         owner=owner, timeout=args.timeout, msid=msid)
         if not planmerge.recount(wt, v.common, before, args.tip):
             # the merge is committed and its ledger row says merged: undoing it would park the next fire on this
             # tip (MergeHeld), and a refusal here would leave the commit unexplained. The build goes on over it,
@@ -6971,6 +7393,17 @@ def handover_verb(worktree, record, on_main):
     return 0
 
 
+def _merge_restart_verb(args: argparse.Namespace) -> int:
+    """Keep restart recovery's exit codes the same for dispatch and the queue's probe, which changes no work."""
+    try:
+        branch = args.branch if args.merge_restart_check else None
+        return 0 if restart_merge(Path(args.worktree).resolve(), probe_branch=branch) else 3
+    except (v.Refused, OSError, ValueError, RecursionError, OverflowError) as ex:
+        print("merge restart: %s" % ex, file=sys.stderr)
+        # A record that does not parse stays so at every try. A git or a read that failed may pass on the next.
+        return 4 if isinstance(ex, (RestartHeld, ValueError, RecursionError, OverflowError)) else 5
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("worktree")
@@ -6992,6 +7425,9 @@ def main():
     ap.add_argument("--merge-run", action="store_true", help="settle a Claude start-merge conflict via merge_run")
     ap.add_argument("--merge-live", action="store_true",
                     help="exit 0 when a merge run's launcher may still work in the worktree, 3 when none, 4 unknown")
+    ap.add_argument("--merge-restart", action="store_true",
+                    help="clear an open merge cut by reboot: 0 cleared, 3 not applicable, 4 held, 5 this host failed")
+    ap.add_argument("--merge-restart-check", action="store_true", help="whether a parked branch's cut merge may be cleared: changes no work")
     ap.add_argument("--branch", default="")
     ap.add_argument("--main", default="main")
     ap.add_argument("--tip", default="")
@@ -7007,11 +7443,15 @@ def main():
     ap.add_argument("--timeout", type=int, default=7200)
     ap.add_argument("--remedy", choices=holdcode.REMEDY, default="",
                     help="park-prevention S3: run the one Claude remedy of a vendor hold of this code, not the build")
+    args = ap.parse_args()
     def stopped(signum, frame):
+        if args.merge_restart:
+            raise SystemExit(128 + signum)
         raise v.Refused("launcher stopped by signal %d" % signum)
     for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(sig, stopped)
-    args = ap.parse_args()
+    if args.merge_restart or args.merge_restart_check:
+        return _merge_restart_verb(args)
     if args.merge_live:
         try:
             live = merge_live(Path(args.worktree).resolve())

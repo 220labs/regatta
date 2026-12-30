@@ -13091,8 +13091,18 @@ sys.exit(m.main())
         row = {"outcome": "started", "pid": os.getpid(), "pid_start": launcher.proc_start(os.getpid())}
         most = (launcher.MERGE_TIMEOUT + launcher.MERGE_CHECK_MAX
                 + launcher.remedy.PIECES_MAX * launcher.remedy.JUDGE_MAX)
-        self.assertEqual(launcher.interrupted(dict(row, at=time.time() - most)), "live")
-        self.assertIs(launcher.interrupted(dict(row, at=time.time() - most - 700)), True)
+        old = dict(row, at=time.time() - most)
+        # A runner booted since that made-up time would prove this launcher dead once ps answers nothing.
+        with patch.object(launcher.common, "booted_at", return_value=int(time.time() - most - 86400)):
+            self.assertEqual(launcher.interrupted(old), "live")
+            self.assertIs(launcher.interrupted(dict(row, at=time.time() - most - 700)), True)
+            with patch.object(launcher, "_ps", return_value=(None, None)):
+                self.assertEqual(launcher.interrupted(old), "live")
+        with patch.object(launcher.common, "booted_at", return_value=int(time.time() - 3600)):
+            with patch.object(launcher, "_ps", return_value=("S", "fixture-start")):   # a CI image's ps may answer nothing
+                self.assertEqual(launcher.interrupted(dict(old, pid_start="fixture-start")), "live")   # it outranks the clock
+            with patch.object(launcher, "_ps", return_value=(None, None)):
+                self.assertIs(launcher.interrupted(old), True)
 
     def test_the_later_merge_judges_never_name_the_resolvers_model_or_claude(self):
         # merge-judge-split: the judges a merge too large for its first may go on to, in the table's order
