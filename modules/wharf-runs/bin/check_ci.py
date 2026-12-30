@@ -87,7 +87,11 @@ CI_ASKED = "ci-asked"
 # pushes before its check, so its `pr ask-ci --full` takes it off first, and its check says --ci-full.
 CI_ROUND = "ci-round"
 ROUND_CTX = "check-linux: round"
+# The Mac's half (mac-rounds-lighter): a round that leaves suites out is `check (round)`, which no rule requires, never
+# `check`. .github/ci/round.py looks for the next line, as it is, in main's copy before it lets a round be lighter.
+MAC_ROUND_CTX = "check (round)"
 LINUX_CTX = "ci/circleci: check-linux"
+ROUND_CTXS = {LINUX_CTX: ROUND_CTX, "check": MAC_ROUND_CTX}   # a required context, and what stands for it in a round
 FINISHING_TTL = 2 * 3600   # wharf's checkpoint hook's: an older /finish marker is an abandoned finish
 CI_ASKED_PIN = "<!-- ci-asked: %s -->"
 CI_ASKED_PIN_LINE_RE = re.compile(r"<!-- ci-asked: ([0-9a-f]{40,64}) -->")
@@ -155,6 +159,7 @@ REBASE_TIMEOUT = 600.0   # a long branch's rebase on a loaded laptop; one past i
 # s between the ready road's reads of an UNKNOWN merge state: GitHub computes it lazily after main moves, so a first
 # read is often UNKNOWN (docs/stuck-ships-2026-10-31/evidence.md: 46 of 49 PRs at one read); two more reads, then as before
 MERGE_STATE_RETRY = _knob("CHECK_CI_MERGE_STATE_RETRY", (5.0,))[0]
+WHOLE_START_S = _knob("CHECK_CI_WHOLE_START_S", (60.0,))[0]   # a full ask's wait for the run a label's removal starts
 UNSURE_STATES = ("", "UNKNOWN")   # mergeable_state not computed yet: no DIRTY and no clean either
 PR_FRESH = 15.0   # s a PR answer stays fresh enough to confirm a conflict: the checks read after it may be waited out
 DIRTY_PROBE = 60.0   # s between fetches that judge a DIRTY read in the wait; two in a row confirm it (a stale one)
@@ -539,6 +544,7 @@ class CI:
         self.retaken = False   # main taken once on a DIRTY PR; a second DIRTY read is no further retake
         self.void_cancels = {}   # (head, name, bucket, link, attempt) -> "<name> (run <id>)", judged once per head
         self.cancel_jobs = {}   # the jobs behind each cached void cancel, for the narrower unrun-only rerun
+        self.whole_starts = set()   # heads whose whole Mac share this run started again
         self.cancel_reruns = {}   # (head, run_id) -> attempt requested once; stale cancelled rows keep waiting
         self.run_attempts = {}   # run_id -> run_attempt from run_going, so a fast rerun misses void_cancels
         self.local_all_passed = False   # complete()'s local inputs all exited 0, set once its whole fold ran
@@ -1681,13 +1687,12 @@ class CI:
                 "--description", "check-linux runs only what this round's change reaches", ok=(0, 1))
 
     def judged_names(self, names, rows):
-        """The names a verdict is read under: in a round, the required Linux context stands for ROUND_CTX wherever
-        the head has a ROUND_CTX row (S1's check-linux.yml), else for itself (an older workflow's whole-scope verdict)."""
-        if not self.round or not any(r.get("name") == ROUND_CTX for r in rows):
-            return names
-        if any(r.get("name") == LINUX_CTX and r.get("bucket") == "pass" for r in rows):
-            return names   # a full green on this head proves more than any round (the S1 review)
-        return [ROUND_CTX if n == LINUX_CTX else n for n in names]
+        """The names a verdict is read under: in a round, a required context of ROUND_CTXS under its round's name where the
+        head has that row, unless its own row decides: a green one, and for `check` a red or a going one too (ci_wake's
+        rule: a whole Mac share is started on a round's head only to judge it)."""
+        has = {r.get("name") for r in rows} if self.round else set()
+        own = {r.get("name") for r in rows if r.get("bucket") in (("pass", "fail", "pending") if r.get("name") == "check" else ("pass",))}
+        return [ROUND_CTXS[n] if ROUND_CTXS.get(n) in has and n not in own else n for n in names]
 
     def claim_ask(self, head: "str | None", number: object = None, pre_head: "str | None" = None) -> None:
         """This run owns the ask pinned to HEAD on PR NUMBER: unask_ci clears it once wait() returns a verdict, and
@@ -2233,12 +2238,12 @@ class CI:
             probe_pending = False   # consume each PR observation once, including when checks are present
             if failed or (not reds and all(g and all(r.get("bucket") in TERMINAL for r in g) for g in groups)):
                 return self.wait_verdict(number, head, names, rows, groups, failed, finish)
+            ghpoll.start_whole(self, number, head, names, rows, time.monotonic() - began >= WHOLE_START_S)
             last_check = time.monotonic()
             interval = ghpoll.wait_interval(self.judged_names(names, rows), rows, POLL, POLL_END, POLL_JITTER)
-            check_due = self.next_check(last_check, interval)
             try:
                 import ci_capture
-                ci_capture.observe(self, number, head, names, rows, until=min(check_due, head_due))
+                ci_capture.observe(self, number, head, names, rows, until=min(self.next_check(last_check, interval), head_due))
             except Exception:  # cq: broad-silent capture is advisory, the check's normal verdict still runs
                 pass
             # Advisory work uses the existing pause, rather than postponing the next required checks read.
@@ -2252,7 +2257,7 @@ class CI:
         self.existing_red = failed
         judged = self.judged_names(names, rows)
         failures = [r for r in rows if (r.get("bucket") in {"fail", "cancel"} and (r.get("name") in judged
-                                         or r.get("name") not in (LINUX_CTX, ROUND_CTX)))
+                                         or r.get("name") not in (LINUX_CTX, *ROUND_CTXS.values())))
                     or (r.get("name") in judged and r.get("bucket") == "skipping")]
         # A red is a verdict already: a PR read that does not answer must not hold it, nor lose its rows, nor may a
         # signal during that read (stop() says them).

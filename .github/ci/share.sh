@@ -19,7 +19,9 @@
 #                           --scoped (a
 #                           pull request: check.yml) runs only those the change reaches, check_scope.py's
 #                           verdicts over what the PR's merge commit adds to its base, a `SKIP <id>` line
-#                           for the rest; a change that cannot be read runs them all (free-ci S3)
+#                           for the rest; a change that cannot be read runs them all (free-ci S3).
+#                           ROUND_LEFT (a build round's, round.py mac's JSON by id): what is left to the
+#                           landing check, a SKIP with its reason too; unset, or one that does not read, nothing
 #   share.sh whole [--scoped]  every command, Linux-list suites included, past a failure; --scoped
 #                           is the Macs' PR road while CI_LINUX_ELSEWHERE is not true
 #   share.sh rest [--scoped]   the same as macos, where the rest runs on Linux (the twin)
@@ -288,6 +290,22 @@ share_jobs() {
     esac
 }
 
+round_left() {
+    # A build round's Mac share (mac-rounds-lighter, 2026-12-29): ROUND_LEFT, the `left` of round.py's `mac`, as rows of
+    # `<id><TAB><suite><TAB><why>`, the suite `*` where nothing of the id is left to run. check.yml sets it only on the job
+    # it names `check (round)`. A value that does not read leaves nothing out: more checking, never less, and the job
+    # keeps the name nothing requires.
+    [ -n "${ROUND_LEFT:-}" ] || return 0
+    python3 -c '
+import json, os
+rows = []
+for i, v in json.loads(os.environ["ROUND_LEFT"]).items():
+    pairs = [l.split("\t", 1) for l in v["lines"].splitlines()]
+    if type(v["whole"]) is not bool or not pairs or not all(len(p) == 2 and all(p) for p in pairs): raise ValueError(i)
+    rows += ["%s\t%s\t%s" % (i, "*" if v["whole"] else s, why) for s, why in pairs]
+print("\n".join(rows))' 2>/dev/null || echo "share.sh: ROUND_LEFT does not read: nothing is left out" >&2
+}
+
 unblock_out() {
     # The step's stdout and stderr blocking again before a log is printed: the claude CLI leaves CI's step
     # pipe O_NONBLOCK, and cat then stops at the first full pipe (EAGAIN, the log cut near 64 KiB; AGENTS.md
@@ -369,7 +387,9 @@ case "${1:-}" in
         # `whole` runs a command ids split into shards once, as the line names it (a Mac's three lanes),
         # only when every shard of it runs; when scoping skips any shard, each RUN shard keeps its
         # `--shard` command so skipped shards are not run inside the bare script (ci-linux-scope S3).
-        kind=(); eid=(); cmd=(); note=(); ref=()
+        left=""; [ -z "$scoped" ] || [ "$1" != macos ] || left="$(round_left)"
+        unset ROUND_LEFT   # a suite that runs a share.sh of its own must not inherit this run's
+        kind=(); eid=(); cmd=(); note=(); ref=(); tier=()   # tier[i]: what cmd[i]'s own runner leaves out (TIER_LEFT)
         shard_re='^(.*) --shard [a-z0-9-]+([ ;}].*)?$'   # the selector's name ends at a space, `;` or `}` (ids()'s sed)
         line=""; [ "$1" != whole ] || { line="$(line_of "$repo")" || exit 2; }
         partial_bases=""
@@ -389,7 +409,7 @@ for b in sorted(bases):
         fi
         ran_base=""; ran_i=""; n=0
         while IFS=$'\t' read -r id c; do
-            eid[n]="$id"; cmd[n]=""; note[n]=""; ref[n]=""
+            eid[n]="$id"; cmd[n]=""; note[n]=""; ref[n]=""; tier[n]=""
             # `whole` runs every line here; the other shares leave a Linux-list id (a wharf-runs shard included:
             # each shard is its own id since wharf-runs-linux) to its Linux job
             if [ "$1" != whole ] && on_linux "$id" "$lx"; then kind[n]=LINUX; n=$((n + 1)); continue; fi
@@ -397,6 +417,9 @@ for b in sorted(bases):
                 # a command the verdicts do not name runs: never fewer than the line
                 sk="$(printf '%s\n' "$verdict" | awk -F'\t' -v id="$id" '$1 == id && $2 == "SKIP" { print $3; exit }')"
                 if [ -n "$sk" ]; then kind[n]=SKIP; note[n]="$sk"; n=$((n + 1)); continue; fi
+                sk="$(printf '%s\n' "$left" | awk -F'\t' -v id="$id" '$1 == id && $2 == "*" { print $3; exit }')"
+                if [ -n "$sk" ]; then kind[n]=SKIP; note[n]="$sk"; n=$((n + 1)); continue; fi
+                tier[n]="$(printf '%s\n' "$left" | awk -F'\t' -v id="$id" '$1 == id { print $2 "\t" $3 }')"
             fi
             # the command less its selector, which a guarded command holds before its `; }`
             base="$c"; [[ "$c" =~ $shard_re ]] && base="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
@@ -423,7 +446,7 @@ for b in sorted(bases):
             while [ "$i" -lt "$n" ]; do
                 case "${kind[i]}" in
                     SKIP) echo "SKIP ${eid[i]}: ${note[i]}" ;;
-                    RUN) t0=$(date +%s); run_one "${cmd[i]}"; rcs[i]=$?; secs[i]=$(( $(date +%s) - t0 )) ;;
+                    RUN) t0=$(date +%s); (export TIER_LEFT="${tier[i]}"; run_one "${cmd[i]}"); rcs[i]=$?; secs[i]=$(( $(date +%s) - t0 )) ;;
                 esac
                 i=$((i + 1))
             done
@@ -460,7 +483,7 @@ for b in sorted(bases):
                 while [ "$running" -lt "$njobs" ] && [ "$started" -lt "$n" ]; do
                     if [ "${kind[started]}" = RUN ]; then
                         # the end file is written whole, then renamed: its presence is the end
-                        ( t0=$(date +%s); run_one "${cmd[started]}" > "$pool/$started.log" 2>&1; r=$?
+                        ( t0=$(date +%s); export TIER_LEFT="${tier[started]}"; run_one "${cmd[started]}" > "$pool/$started.log" 2>&1; r=$?
                           echo "$r $(( $(date +%s) - t0 ))" > "$pool/$started.end.tmp" && mv "$pool/$started.end.tmp" "$pool/$started.end" ) &
                         pids[started]=$!; running=$((running + 1))
                         # live, so a step killed mid-run still names what was running (its log is printed once it ends)

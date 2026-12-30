@@ -58,8 +58,11 @@ on:
   # closed: runs no job, but joins the concurrency group below and so cancels a run still going when
   # the PR closes (wharf's template since 2026-10-18; here since costs S1, 2026-10-24). `pr merge`
   # waits for this head's run before merging, so a merge cancels nothing it needs.
+  # unlabeled: `ci-round` coming off asks this head for its landing check (the `round` job); any other label's
+  # removal runs nothing, in a group of its own, and reports no `check` (the job's name). A share it started is the one
+  # run a close does not stop: `closed` reaches neither its workflow group nor `check`'s, and it ends by itself.
   pull_request:
-    types: [opened, reopened, synchronize, ready_for_review, closed]
+    types: [opened, reopened, synchronize, ready_for_review, closed, unlabeled]
 permissions:
   contents: read
   checks: read   # the carry job reads the previous head's `check`
@@ -76,7 +79,9 @@ concurrency:
   # `||` its first truthy one (actions/runner's Expressions2 And.cs and Or.cs), so a push, a schedule
   # or a hand start, with no draft at all, reads `live`. Only github, inputs and vars reach a group:
   # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency
-  group: check-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}-${{ github.event.pull_request.draft && 'draft' || 'live' }}
+  # A label's removal is in a group of its own, or every one would cancel the run going on the head. One that asks for the
+  # landing check joins `check`'s own group, once the `round` job has read that its head is still the newest.
+  group: check-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}-${{ github.event.pull_request.draft && 'draft' || 'live' }}${{ github.event.action == 'unlabeled' && format('-label-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 jobs:
   check:
@@ -84,7 +89,8 @@ jobs:
     # `carried` job's on the runner road. A head not carried waits for the carry's verdict (seconds on its
     # lane), then runs here as before; with no carry judged (not a synchronize, a draft) the skipped carry
     # holds nothing: `!cancelled()` in the `if` runs this job past a needed job that was skipped or failed.
-    needs: carry
+    # And the round (the `round` job, below `carried`): what a build round leaves to the landing check.
+    needs: [carry, round]
     # Named for the draft too: the skipped draft run survives (the group above keeps it from cancelling
     # the ready run), GitHub reports a skipped job as a passed check, and branch protection requires
     # `check`, so a skipped run reporting under that name could let a merge through before the live
@@ -97,7 +103,12 @@ jobs:
     # On the shares' road (no runner variable) this job is the rest, and `gather` is `check`.
     # A carried head on the runner road skips this job, and `carried` reports `check`: the name says
     # `check (carried)` then, so even an evaluated skip is never `check` (as `carried`'s name, below).
-    name: ${{ github.event.pull_request.draft && 'check (draft)' || (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && format('check (nightly {0})', matrix.part) || !vars.CI_RUNS_ON && !vars.CI_RUNS_ON_FULL && 'check (the rest)' || needs.carry.outputs.carry == 'true' && 'check (carried)' || 'check' }}
+    # A build round that leaves something out is `check (round)`, which nothing requires: the name and what the share
+    # leaves out (ROUND_LEFT, below) are read from the one output, so no lighter run can report as `check`. A label's
+    # removal that asks for no run is `check (label)`, for the skip's sake as above: another label's, one with no round to end
+    # (`round` skipped), or one the round job decided against (`full` is `no`). A round job that died said nothing, so that
+    # removal gets its whole share: no later event would ask for it.
+    name: ${{ github.event.action == 'unlabeled' && (github.event.label.name != 'ci-round' || needs.round.result == 'skipped' || needs.round.outputs.full == 'no') && 'check (label)' || github.event.pull_request.draft && 'check (draft)' || (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) && format('check (nightly {0})', matrix.part) || !vars.CI_RUNS_ON && !vars.CI_RUNS_ON_FULL && 'check (the rest)' || needs.carry.outputs.carry == 'true' && 'check (carried)' || needs.round.outputs.left && 'check (round)' || 'check' }}
     # Not on a draft: the checkpoint hook pushes one every ~10 min, and those runs were most
     # of the account's minutes (2026-10-17). GitHub reports a skipped job as a passed
     # check, so a merge waits for a run on this head that is not skipped.
@@ -106,9 +117,18 @@ jobs:
     if: >-
       (github.event_name != 'pull_request' ||
         (github.event.action != 'closed' && !github.event.pull_request.draft)) &&
+      (github.event.action != 'unlabeled' ||
+        (github.event.label.name == 'ci-round' && needs.round.result != 'skipped' && needs.round.outputs.full != 'no')) &&
       (github.event_name != 'push' || vars.CI_SKIP_MAIN_PUSH != 'true') &&
       !cancelled() &&
       (needs.carry.outputs.carry != 'true' || (!vars.CI_RUNS_ON && !vars.CI_RUNS_ON_FULL))
+    # One whole share a pull request, whichever event asked for it: the next whole push's stops the one a label's
+    # removal started. A run stays out of it, alone in its group, wherever it could stop the newest head's `check`: a
+    # lighter one, a rerun of it with its old outputs too (a newer push stops that by the workflow's group), and a label's
+    # removal whose head was not read to be the newest.
+    concurrency:
+      group: ${{ github.event_name == 'pull_request' && github.event.action != 'closed' && !github.event.pull_request.draft && !needs.round.outputs.left && (github.event.action != 'unlabeled' || needs.round.outputs.full == 'true') && format('check-share-{0}', github.event.pull_request.number) || format('check-share-run-{0}-{1}', github.run_id, matrix.part) }}
+      cancel-in-progress: true
     # The runner comes from the repository variable CI_RUNS_ON (a JSON label list), ubuntu-latest
     # where it is unset: a repo that runs its check on its own machine sets it in its settings,
     # so this file, which the public twin publishes too, names no machine. A self-hosted runner
@@ -274,6 +294,8 @@ jobs:
         if: needs.carry.outputs.carry != 'true' && vars.CI_LINUX_ELSEWHERE == 'true' && github.event_name == 'pull_request' && (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL)
         env:
           CI_SHARE_JOBS: ${{ vars.CI_SHARE_JOBS }}
+          # what a build round leaves to the landing check, empty on every other run; the job's name says it too
+          ROUND_LEFT: ${{ needs.round.outputs.left }}
         run: exec bash .github/ci/share.sh macos --scoped
       # Separate steps keep every suite running after a red and expose each verdict to
       # helm's main-check reader. The ordinary check below stays the canonical line;
@@ -508,6 +530,51 @@ jobs:
           VERDICT: ${{ needs.carry.outputs.verdict }}
         run: |
           echo "carry: $VERDICT"
+  # What a build round's Mac share leaves to the landing check (mac-rounds-lighter, 2026-12-29; the owner: "Let's figure
+  # out how we can consume less CI, without significantly compromizing testing quality"). check-linux.yml's rounds do the
+  # same for the Linux list, by the same label (`ci-round`), map (test-tiers.json) and switch (CI_TEST_TIERS `off`);
+  # .github/ci/round.py's `mac` says what it asks. Its `left` output is empty for every other run and for anything it
+  # could not read, and the share then runs whole, as `check`. `full` answers a label's removal: `true` where `ci-round`
+  # came off the newest head and it has no `check`, `no` where nothing is owed, and nothing where it could not tell. A job
+  # that died gives neither, and the whole share runs on either event.
+  # Only where the Linux share runs on Actions and the Macs take the rest, as those rounds do.
+  round:
+    if: >-
+      github.event_name == 'pull_request' && github.event.action != 'closed' && !github.event.pull_request.draft &&
+      (github.event.action != 'unlabeled' || github.event.label.name == 'ci-round') &&
+      (vars.CI_RUNS_ON || vars.CI_RUNS_ON_FULL) &&
+      vars.CI_LINUX_ELSEWHERE == 'true' && vars.CI_LINUX_TARGET == 'actions'
+    # automerge.yml's lane, as the carry
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON_AUTOMERGE || vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 5
+    # a job's permissions replace the workflow's: the pull request's labels, its earlier runs' jobs, this head's checks
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      pull-requests: read
+    outputs:
+      left: ${{ steps.round.outputs.left }}
+      full: ${{ steps.round.outputs.full }}
+    steps:
+      # the pull request's merge commit, as `check` checks out
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: what a round leaves to the landing check
+        id: round
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+          ACTION: ${{ github.event.action }}
+          RUN_ID: ${{ github.run_id }}
+          TIERS: ${{ vars.CI_TEST_TIERS }}
+        run: |
+          python3 -B .github/ci/round.py mac || echo "round: the planner did not run: the whole share runs"
   # The shares' road (the header's second): the jobs below run only where no runner variable is set,
   # and each condition starts with check's own, so a draft, a closed PR and a skipped main push skip
   # them too. They run on GitHub's ubuntu-latest, free on a public repo; `plan` refuses a private one
@@ -515,7 +582,7 @@ jobs:
   plan:
     if: >-
       (github.event_name != 'pull_request' ||
-        (github.event.action != 'closed' && !github.event.pull_request.draft)) &&
+        (github.event.action != 'closed' && github.event.action != 'unlabeled' && !github.event.pull_request.draft)) &&
       (github.event_name != 'push' || vars.CI_SKIP_MAIN_PUSH != 'true') &&
       !vars.CI_RUNS_ON && !vars.CI_RUNS_ON_FULL
     runs-on: ubuntu-latest
@@ -575,11 +642,11 @@ jobs:
     # passed. Named by an expression, so a run where this job is skipped (the private repo, a draft)
     # reports the expression's text, never `check`, which a skipped job would pass. Not on a cancelled
     # run: a newer push's run judges its own head, and a red here would read as that head's.
-    name: ${{ !vars.CI_RUNS_ON && !vars.CI_RUNS_ON_FULL && 'check' || 'check (gather)' }}
+    name: ${{ github.event.action != 'unlabeled' && !vars.CI_RUNS_ON && !vars.CI_RUNS_ON_FULL && 'check' || 'check (gather)' }}
     needs: [plan, suite, check]
     if: >-
       (github.event_name != 'pull_request' ||
-        (github.event.action != 'closed' && !github.event.pull_request.draft)) &&
+        (github.event.action != 'closed' && github.event.action != 'unlabeled' && !github.event.pull_request.draft)) &&
       (github.event_name != 'push' || vars.CI_SKIP_MAIN_PUSH != 'true') &&
       !vars.CI_RUNS_ON && !vars.CI_RUNS_ON_FULL && !cancelled()
     runs-on: ubuntu-latest

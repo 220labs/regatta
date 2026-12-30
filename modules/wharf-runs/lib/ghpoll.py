@@ -3,6 +3,7 @@ import json
 import random
 import re
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlencode
 
 
@@ -240,6 +241,40 @@ def check_rows(runs, statuses):
             raise ValueError("unreadable commit status")
         rows.append(dict(name=s["context"], bucket=bucket(s["state"]), link=s.get("target_url") or ""))
     return rows
+
+
+def start_whole(ci: Any, number: object, head: str, names: list, rows: list, ripe: bool) -> None:
+    """whole_run()'s run started again, once RIPE: a label's removal has started its own by then, if it does.
+    The wait goes on whatever this meets: a read that failed is asked at its next poll."""
+    try:
+        run = None if ci.round or not ripe else whole_run(ci, number, head, names, rows)
+        if run:
+            ci.whole_starts.add(head)   # before the write: one GitHub did not answer may still have been taken
+            ci.gh("run", "rerun", run)
+            print("check: %s ran only the lighter Mac share: run %s started again, whole" % (head[:12], run), flush=True)
+    except Exception as e:  # noqa: BLE001  # cq: broad-except the wait's own reads judge the head; this only asks for more
+        print("check: the whole Mac share was not started again: %s" % (str(e) or type(e).__name__), flush=True)
+
+
+def whole_run(ci: Any, number: object, head: str, names: list, rows: list) -> "str | None":
+    """A full ask's second start (mac-rounds-lighter). HEAD ran only the Mac's lighter share, `check (round)`, so the required
+    `check` is owed, and what asks for it is `ci-round` coming off: where that event started nothing (the pull request
+    conflicted, its run died) the label is gone and no event follows. So the run of the lighter share is rerun, every job of
+    it: its `round` job reads the label now. Returns that run's id, or None. Once a head: never over a run still going,
+    which may be that event's, nor a run anyone reran before. Raises where GitHub does not answer."""
+    light = next((r for r in rows if r["name"] == "check (round)" and r["bucket"] != "pending"), None)
+    if "check" not in names or not light or head in ci.whole_starts or any(r["name"] == "check" for r in rows):
+        return None
+    runs = ci._pages("repos/%s/actions/workflows/check.yml/runs?event=pull_request&head_sha=%s&per_page=100"
+                     % (ci.slug, head), "workflow_runs")
+    link = re.search(r"/actions/runs/(\d+)", light["link"])
+    mine = next((r for r in runs if link and str(r["id"]) == link[1]), None)
+    if not mine or mine["run_attempt"] != 1 or any(r["status"] != "completed" for r in runs):
+        return None
+    pull = ci._api("repos/%s/pulls/%s" % (ci.slug, number))
+    if pull["head"]["sha"] != head or any(x["name"] == "ci-round" for x in pull["labels"]):
+        return None
+    return str(mine["id"])
 
 
 def pull_fields(p, slug):

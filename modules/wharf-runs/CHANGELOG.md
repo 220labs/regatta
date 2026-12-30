@@ -109,6 +109,13 @@
   refs), and a split no decision or reservation reaches is in the coverage count alone. `--repo` takes a relative path or a
   subfolder, a registered checkout deeper than the projects folder is found, and a ref written during the read is read again.
   A rest's own draw is no retry, and one loop that reserved at two heads is not ambiguous.
+- mac-rounds-lighter (2026-12-29; the owner: "Let's figure out how we can consume less CI, without significantly compromizing
+  testing quality"): a build round's Mac check leaves the Mac-only scripts its change does not touch to the landing check. Such
+  a run is named `check (round)`, never `check`, so it can land nothing; `check --ci` in a round and dispatch-queue's `ci_wake`
+  read it where the head has no `check` (`check_ci.py`'s `ROUND_CTXS`), and a full ask or a parked finish never does. A full ask
+  whose head ran only the lighter share, its label already off, reruns that run whole, once (`ghpoll.start_whole`). The merge judge's cases
+  behind the seatbelt are a script of their own, `test_remedy_mac`, and no longer run twice in `test_vendor_mac`
+  (`tests/test_check_ci.sh`, `tests/test_queue_keeps.py`).
 - An Antigravity turn (`harness`, a build, a review) reaches GitHub through wharf's gh gate (vendor-github-parity-redo S6):
   `lib/ghgate.py` puts the gate first on its PATH with the no-token value, and stamps the CLI's process with a remote-only
   run record. Whose repository and branch the folder is gets read once, before the CLI first starts; a resumed conversation

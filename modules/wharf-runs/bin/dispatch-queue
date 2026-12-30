@@ -7709,7 +7709,7 @@ _CHECK_CI: list[Any] = []
 
 
 def check_ci_mod() -> Any:
-    """wharf-runs' check_ci.py, loaded once: ROUND_CTX and LINUX_CTX live there alone."""
+    """wharf-runs' check_ci.py, loaded once: the round and required context names live there alone."""
     if not _CHECK_CI:
         _CHECK_CI.append(common.load_source("dq_check_ci", str(HERE / "check_ci.py")))
     return _CHECK_CI[0]
@@ -7718,16 +7718,20 @@ def check_ci_mod() -> Any:
 def _ci_wake_read(slug: str, tip: str, c: str, allow_round: bool, ci: Any) -> tuple[str, str]:
     """Read required context C on TIP for `ci_wake`. On a parked build, when check_ci's required Linux context is
     unreported on TIP, confirm its absence from a fresh HTTP 200 check-runs and status snapshot and read check_ci's
-    ROUND_CTX from that same snapshot; where LINUX_CTX is present or either read does not answer, LINUX_CTX decides."""
+    ROUND_CTX from that same snapshot; where LINUX_CTX is present or either read does not answer, LINUX_CTX decides.
+    The Mac's `check` is read the same way: unreported, its round's `check (round)` answers for it."""
     st, w = common.check_state(slug, tip, [c])
-    if not (allow_round and c == ci.LINUX_CTX and st == "pending" and "has not been reported" in (w or "")):
+    if not (allow_round and c in ci.ROUND_CTXS and st == "pending" and "has not been reported" in (w or "")):
         return st, w
-    q = urllib.parse.quote(ci.LINUX_CTX, safe="")
+    q = urllib.parse.quote(c, safe="")
     cst, cbody = common.api("GET", "/repos/%s/commits/%s/check-runs?check_name=%s&per_page=20" % (slug, tip, q))
     if cst != 200 or not isinstance(cbody, dict) or not isinstance(cbody.get("check_runs"), list):
         return st, w
     if any(isinstance(r, dict) and r.get("conclusion") != "skipped" for r in cbody["check_runs"]):
         return st, w
+    if c != ci.LINUX_CTX:   # the Mac's round is a check run too, not a status
+        rst, rw = common.check_state(slug, tip, [ci.ROUND_CTXS[c]])
+        return (rst, rw) if rst in ("success", "failure") else (st, w)
     sst, sbody = common.api("GET", "/repos/%s/commits/%s/status?per_page=100" % (slug, tip))
     if sst != 200 or not isinstance(sbody, dict) or not isinstance(sbody.get("statuses"), list):
         return st, w
@@ -7744,8 +7748,8 @@ def _ci_wake_read(slug: str, tip: str, c: str, allow_round: bool, ci: Any) -> tu
 
 def ci_wake(e):
     """park-prevention S2 (R8): the `ci` wake of parked job E, a vendor build held on a CI with no verdict, proved by
-    the required checks of its repo's main on the tip its end recorded (or check_ci's ROUND_CTX in place of the
-    required Linux context on a build when that context is absent): ("green", words) or ("red", words) once they
+    the required checks of its repo's main on the tip its end recorded (or on a build, for a required context that
+    is absent, the round's of check_ci's ROUND_CTXS): ("green", words) or ("red", words) once they
     answered, None while any is pending or nothing reads (no tip, no origin on GitHub, no protection, no answer), so an
     unproved wake waits, then cards at holdcode's WAKE_BOUND. Green goes on to its review and red to its fix round:
     either way the same step is queued again, whose run's check reads the verdict CI now holds."""

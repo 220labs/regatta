@@ -3126,6 +3126,22 @@ if [ -f "$SH" ]; then
     check "$(seq_of)" "SKIP a|run b|b-out|rc=1|SKIP c|" "…the SKIP lines unchanged, in the line's order"
     check "$(sed -n '/^=== the macOS share/,$p' "$T/out" | sed -E 's/ [0-9]+s / /' | tr '\n' '|')" \
       "=== the macOS share: 1 failed (a LINUX line is check-linux's, which scopes its own)|SKIP  a|FAIL  b|SKIP  c|LINUX  d|" "…and in the summary"
+    # a build round (mac-rounds-lighter): ROUND_LEFT's suites are left to the landing check, by the scoped share alone
+    g checkout -q topic && echo note > "$P/modules/a/tests/note" && echo note > "$P/modules/c/tests/note" && g add -A && g commit -qm more \
+      && g checkout -q base && g reset -q --hard base~1 && g merge -q --no-ff --no-edit topic
+    cp "$P/modules/c/tests/check.sh" "$T/c.keep"; echo 'echo "c-out"; echo "c leaves [$TIER_LEFT] and [${ROUND_LEFT-unset}]"' > "$P/modules/c/tests/check.sh"
+    rl='{"a": {"whole": false, "lines": "one\tthe landing runs it\n"}, "b": {"whole": true, "lines": "two\tthe landing runs it\n"}, "c": {"whole": false, "lines": "x\twhy\ny\twhy\n"}}'
+    WAIT=0 ROUND_LEFT="$rl" pool macos --scoped; check "$?" "0" "a round's share: the failing suite it leaves out does not run"
+    check "$(seq_of)" "run a|a-out|rc=0|SKIP b|run c|c-out|rc=0|" "…b is a SKIP line in its place"
+    check "$(grep -c '^SKIP b: the landing runs it$' "$T/out"):$(grep -A1 '^c leaves' "$T/out" | tr '\n\t' '|:')" "1:c leaves [x:why|y:why] and [unset]|" \
+      "…with its reason, and c's own runner is told what to leave out, the whole round's list to nobody"
+    for bad in 'not json' '[]' '{"b": {"whole": "yes", "lines": "two\twhy\n"}}' '{"b": {"whole": true, "lines": ""}}' '{"b": {"whole": true, "lines": "two"}}'; do
+      WAIT=0 ROUND_LEFT="$bad" pool macos --scoped
+      check "$?:$(seq_of):$(grep -c 'nothing is left out' "$T/err")" "1:run a|a-out|rc=0|run b|b-out|rc=1|run c|c-out|rc=0|:1" "…a list that does not read ($bad): every suite runs"
+    done
+    WAIT=0 ROUND_LEFT="$rl" pool macos; check "$?:$(seq_of):$(grep -c '^c leaves \[\]' "$T/out")" "1:run a|a-out|rc=0|run b|b-out|rc=1|run c|c-out|rc=0|:1" \
+      "the share a push or the nightly runs takes no round's list"
+    cp "$T/c.keep" "$P/modules/c/tests/check.sh"
   else
     echo "  skip no wharf-runs check_scope.py beside wharf: the scoped share case"
   fi

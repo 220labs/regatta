@@ -4949,6 +4949,90 @@ First step description.
         ci.round = False
         self.assertEqual(ci.judged_names(names, with_round), names, 'full: a round green never counts')
 
+    def test_round_reads_the_macs_lighter_check(self):
+        # mac-rounds-lighter: a round that left Mac suites out ran as `check (round)`, which a full ask never reads
+        m = self.round_ci()
+        names = ['check', m.LINUX_CTX]
+        ci = m.CI(self.wt, self.out, 1, False)
+        ci.round = True
+        light = [dict(name=m.MAC_ROUND_CTX, bucket='pass'), dict(name=m.ROUND_CTX, bucket='pending')]
+        self.assertEqual(ci.judged_names(names, light), [m.MAC_ROUND_CTX, m.ROUND_CTX])
+        self.assertEqual(ci.judged_names(names, [dict(name='check'), dict(name=m.ROUND_CTX)]), ['check', m.ROUND_CTX],
+                         'a round that left nothing out ran as the whole check')
+        whole = [dict(name='check', bucket='pass'), dict(name=m.MAC_ROUND_CTX, bucket='cancel')]
+        self.assertEqual(ci.judged_names(names, whole), names, 'a green whole check stands over the round it replaced')
+        # a whole share on the round's head decides, red or going, as round.py and ci_wake read it (the review's finding 3)
+        for own, twin in (('fail', 'pass'), ('pending', 'cancel'), ('pending', 'pass')):
+            rows = [dict(name=m.MAC_ROUND_CTX, bucket=twin), dict(name='check', bucket=own), dict(name=m.ROUND_CTX, bucket='pass')]
+            self.assertEqual(ci.judged_names(names, rows), ['check', m.ROUND_CTX], (own, twin))
+        gone = [dict(name=m.MAC_ROUND_CTX, bucket='pass'), dict(name='check', bucket='cancel')]
+        self.assertEqual(ci.judged_names(['check'], gone), [m.MAC_ROUND_CTX], 'a cancelled one judged nothing')
+        ci.round = False
+        self.assertEqual(ci.judged_names(names, light), names, "a landing's ask waits for `check` itself")
+        # .github/ci/round.py finds this very line on main before it lets a round be lighter; the two move together
+        planner = B.parents[2] / '.github/ci/round.py'
+        if planner.is_file():
+            self.assertIn('MAC_ROUND_CTX = "%s"' % m.MAC_ROUND_CTX, planner.read_text())
+            self.assertIn('\nMAC_ROUND_CTX = "%s"\n' % m.MAC_ROUND_CTX, (B / 'check_ci.py').read_text())
+
+    def test_a_full_ask_starts_the_whole_mac_share_once(self):
+        # the label came off and started nothing: the head has `check (round)` alone, and no event would ask for `check`
+        from unittest.mock import patch
+        m = self.round_ci()
+        head = 'a' * 40
+        link = 'https://github.com/acme/widget/actions/runs/%d/job/5'
+        def ask(polls=3, rows=None, runs=None, labels=(), pr_head=head, full=True, settle=0.0, refuse=False):
+            """The writes of POLLS polls of a wait on HEAD: the runs GitHub lists, and what the pull request says."""
+            ci = m.CI(self.wt, self.out, 1, False)
+            ci.slug, ci.round, wrote = 'acme/widget', not full, []
+            ci.patient = lambda f, *a, **k: f(*a, **k)
+            ci.same_head = lambda *a: True
+            ci.pend_going = lambda got, h: got
+            ci._pages = lambda path, key: [dict(id=8, status='completed', run_attempt=1)] if runs is None else runs
+            ci._api = lambda path: dict(head=dict(sha=pr_head), labels=[dict(name=x) for x in labels])
+            def gh(*a, **k):
+                wrote.append(a)
+                if refuse:
+                    raise m.Unavailable('refused')
+            ci.gh = gh
+            left = [polls]
+            def checks(*a, **k):
+                left[0] -= 1
+                if left[0] < 0:
+                    raise m.Deadline('the polls are up')
+                return [dict(name=m.MAC_ROUND_CTX, bucket='pass', link=link % 8)] if rows is None else rows
+            ci.checks, ci.wait_pause, ci.next_check = checks, lambda *a: None, lambda *a: 0.0
+            ci.queued_too_long = lambda groups: None
+            with patch.object(m, 'WHOLE_START_S', settle), self.assertRaises(m.Deadline):
+                ci.wait_checks(17, head, ['check', m.LINUX_CTX], True)
+            return wrote
+        whole = [('run', 'rerun', '8')]
+        self.assertEqual(ask(), whole, 'every job, never --failed, which keeps what the lighter share left out; and once')
+        self.assertEqual(ask(refuse=True), whole, 'a write that did not answer may have been taken: never sent again')
+        light = dict(name=m.MAC_ROUND_CTX, bucket='pass', link=link % 8)
+        for why, kw in (('a round asks for no whole share', dict(full=False)), ('the label still on: its removal asks', dict(labels=('ci-round',))),
+                        ('another head now', dict(pr_head='b' * 40)), ("the removal's run may be coming", dict(settle=60.0)),
+                        ('a run still going', dict(runs=[dict(id=9, status='in_progress', run_attempt=1), dict(id=8, status='completed', run_attempt=1)])),
+                        ('rerun before, by anyone', dict(runs=[dict(id=8, status='completed', run_attempt=2)])),
+                        ('the lighter share still going', dict(rows=[dict(light, bucket='pending')])), ('no share at all', dict(rows=[])),
+                        ('it has its `check`', dict(rows=[light, dict(name='check', bucket='pending', link=link % 9)]))):
+            self.assertEqual(ask(**kw), [], why)
+
+    def test_two_whole_mac_shares_on_one_head(self):
+        # an unsure removal runs beside the push's own share: neither is stopped, and the head is green once both are
+        m = self.round_ci()
+        ci = m.CI(self.wt, self.out, 1, False)
+        ci.round, ci.patient, ci.same_head = False, lambda f, *a, **k: f(*a, **k), lambda *a: True
+        ci.pend_going, ci.wait_pause, ci.next_check = lambda got, h: got, lambda *a: None, lambda *a: 0.0
+        ci.queued_too_long, ci._void_reds = lambda groups: None, lambda reds, head: ''
+        ci.head_glance = lambda *a: True
+        def end(*buckets):
+            polls = [[dict(name='check', bucket=b, link='') for b in pair] for pair in buckets]
+            ci.checks = lambda *a, **k: polls.pop(0)
+            return ci.wait_checks(17, 'a' * 40, ['check'], False), len(polls)
+        self.assertEqual(end(('pass', 'pending'), ('pass', 'pass')), (0, 0))
+        self.assertEqual(end(('pass', 'pending'), ('pass', 'fail')), (1, 0), 'a red of either is a red')
+
     def test_round_labels_before_its_push_and_full_takes_it_off(self):
         self.env.pop('CHECK_CI_FULL')
         p = self.run_check('--ci')

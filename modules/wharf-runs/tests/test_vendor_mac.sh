@@ -2,10 +2,10 @@
 # test_vendor.py's Mac-only cases, in the Mac shard `macos` (mac-light, 2026-11-22): RenderRelayTests' three that need
 # a Mac's sandbox-exec wall, a real Chrome and chrome-headless-shell. They skip off a Mac, so the Linux shard `vendor`
 # (test_vendor.sh, every class, VendorTests included since vendor-linux pinned its builder wall to the Mac's answer)
-# runs all the rest; a Mac's whole line runs them twice, these cases only. ScratchParentTests' live case
+# runs all the rest; a Mac's whole line runs these cases twice, and the merge judge's (test_vendor.sh, test_remedy_mac.sh). ScratchParentTests' live case
 # (`codex sandbox`, where a Mac has codex) runs here too: a run's mkdir -p and git inside its scratch.
 # TEST_VENDOR_PART=1/2: test_vendor.sh runs the merge judge's cases (about 11 minutes) first in its last part alone, and
-# named cases read no part, so these calls run their own cases only. The judge's run once, in test_remedy_mac.sh.
+# named cases read no part, so these calls run their own cases only. In the Mac's share the judge's run once, in test_remedy_mac.sh.
 #   bash modules/wharf-runs/tests/test_vendor_mac.sh
 set -eu
 if [ "$(uname)" != Darwin ]; then echo "  --   skipped: RenderRelayTests' three Mac cases (sandbox-exec, Chrome, chrome-headless-shell) and the live Codex scratch case"; exit 0; fi

@@ -4168,11 +4168,14 @@ ok(got and got[0] == "green" and [tuple(x[2]) for x in gh[-2:]] == [("check",), 
 # ci-wake-reads-round: a parked build reads check_ci's ROUND_CTX in place of LINUX_CTX when LINUX_CTX is absent;
 # when both are present, the required Linux context wins; a parked finish reads required contexts alone
 CCI = q.check_ci_mod()
-def round_api(statuses, check_concl="success", linux_runs=(), run_status="completed", fail_status_once=False):
+def round_api(statuses, check_concl="success", linux_runs=(), run_status="completed", fail_status_once=False, mac=None):
+    """MAC is what the Mac's lighter round (`check (round)`) ended as, "" while it runs: the head then has no `check`."""
     seen_st = [0]
     def api(method, path, **kw):
+        if mac is not None and "/check-runs?check_name=check%20%28round%29&" in path:
+            return 200, {"check_runs": [{"id": 11, "status": "completed" if mac else "in_progress", "conclusion": mac or None}]}
         if "/check-runs?check_name=check&" in path:
-            return 200, {"check_runs": [{"id": 10, "status": "completed", "conclusion": check_concl}]}
+            return 200, {"check_runs": [{"id": 10, "status": "completed", "conclusion": check_concl}] if mac is None else []}
         if "/check-runs?" in path:
             return 200, {"check_runs": list(linux_runs) if "ci%2Fcircleci" in path else []}
         if "/status?" in path:
@@ -4218,6 +4221,13 @@ ok(wake_with(pe, [{"context": CCI.LINUX_CTX, "state": "failure"}, {"context": CC
 pe_fin = dict(pe, kind=q.FINISH, finish={"by": "typed"})
 ok(wake_with(pe_fin, [{"context": CCI.ROUND_CTX, "state": "success"}]) is None,
    "  a parked finish with only a round green: no wake")
+# mac-rounds-lighter: the Mac's lighter round is `check (round)`, read where the head has no `check`
+greens = [{"context": CCI.ROUND_CTX, "state": "success"}]
+for mac, want in (("success", "green"), ("failure", "red"), ("", None)):
+    got = wake_with(pe, greens, mac=mac)
+    ok((got or (None,))[0] == want, "  a Mac round ended %s and no `check`: %s (%s)" % (mac or "running", want or "no wake", got))
+ok(wake_with(pe_fin, [{"context": CCI.LINUX_CTX, "state": "success"}], mac="success") is None,
+   "  a parked finish whose head has only the Mac's lighter round: no wake")
 got = wake_with(pe_fin, [{"context": CCI.LINUX_CTX, "state": "success"}])
 ok(got and got[0] == "green", "  a parked finish with the required Linux context green still wakes green (%s)" % (got,))
 E = {"repo--h2wake": copy.deepcopy(pe)}

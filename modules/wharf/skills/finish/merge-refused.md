@@ -4,7 +4,11 @@ Part of the finish skill (`SKILL.md` beside this file). Read at step 11.4 when `
 
 **`pr merge` refuses with `NOT merged — the required check … has not been reported`**: ask for it with
 `check <worktree> --ci --ci-full`, then retry the merge once it passes. The full ask requests the protected
-context; a round can pass as `check-linux: round` while the required context remains unreported. A PR labelled
+context; a round can pass as `check-linux: round`, and its Mac share as `check (round)`, while the required contexts
+remain unreported. The ask takes `ci-round` off, which starts the whole `check` on that head; with the label already off
+and no run going, it starts the round's Mac run again, whole, once a head. If that head still has no `check`, rerun all jobs
+of the run that holds its `check (round)` (`gh run rerun <run id>`, the id from that row's link in `gh pr checks`; never
+`--failed`, which keeps the lighter share, nor the newest run, often a label's empty one). A PR labelled
 `hold` without `ci-asked` skips the Linux share until that ask. `check-linux` runs on GitHub Actions under
 the legacy protected context `ci/circleci: check-linux`; that name is no reason to wait on CircleCI.
 An unreported check has no running job to wait for, so do not report that automerge will land it yet.

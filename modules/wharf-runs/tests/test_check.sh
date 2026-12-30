@@ -1959,10 +1959,10 @@ PYLINE
   pr modules/wharf-runs/bin/tool
   ( cd "$T/mac" && bash .github/ci/share.sh whole --scoped ) > "$T/mac.out" 2>&1
   check "$?:$(ranof)" "0:all" "guarded whole --scoped still collapses a fully reached suite once"
-  # -B4: the step's `env:` (CI_SHARE_JOBS, mac-share-speed) sits between its `if:` and its `run:`
-  check "$(grep -B4 -F 'run: exec bash .github/ci/share.sh macos --scoped' "$ROOT/.github/workflows/check.yml" | grep -c "needs.carry.outputs.carry != 'true'")" "1" "check.yml's macOS step yields to a carried green"
+  mac_if="$(python3 -c 'import sys, yaml; print(*[s["if"] for s in yaml.safe_load(open(sys.argv[1]))["jobs"]["check"]["steps"] if s.get("run") == "exec bash .github/ci/share.sh macos --scoped"])' "$ROOT/.github/workflows/check.yml")"
+  check "$(grep -c "needs.carry.outputs.carry != 'true'" <<< "$mac_if")" "1" "check.yml's macOS step yields to a carried green"
   check "$(grep -c -F 'run: exec bash .github/ci/share.sh macos --scoped' "$ROOT/.github/workflows/check.yml")" "1" "check.yml's macOS step asks for the scope"
-  check "$(grep -B4 -F 'run: exec bash .github/ci/share.sh macos --scoped' "$ROOT/.github/workflows/check.yml" | grep -c "github.event_name == 'pull_request'")" "1" "…on a pull_request event only"
+  check "$(grep -c "github.event_name == 'pull_request'" <<< "$mac_if")" "1" "…on a pull_request event only"
   check "$(grep -c "fetch-depth: \${{ github.event_name == 'pull_request' && 2 || 1 }}" "$ROOT/.github/workflows/check.yml")" "1" "…its checkout holds both parents of the merge commit"
   echo "the carry is a job of its own on the automerge lane (carry-quick-lane)"
   # The real workflow's jobs, judged as GitHub does: a job whose needed job did not succeed is skipped
@@ -2184,7 +2184,7 @@ PYJOBS
   grep '  FAIL' "$T/jobs.out"
   check "$(tail -1 "$T/jobs.out")" "bad=0" "every event, road and carry verdict: one live check, the carried one on the automerge lane"
   check "$(python3 -c 'import sys, yaml; j = yaml.safe_load(open(sys.argv[1]))["jobs"]; print(j["carry"]["runs-on"] == j["carried"]["runs-on"], j["check"]["needs"], any(s.get("id") == "carry" for s in j["carry"]["steps"]))' "$ROOT/.github/workflows/check.yml")" \
-    "True carry True" "the carry job and its carried check share one lane, and check waits for the carry"
+    "True ['carry', 'round'] True" "the carry job and its carried check share one lane, and check waits for the carry and for what a round leaves out"
   check "$(python3 -c 'import sys, yaml; j = yaml.safe_load(open(sys.argv[1]))["jobs"]; print([s.get("id") for s in j["check"]["steps"] if s.get("id") == "carry"])' "$ROOT/.github/workflows/check.yml")" \
     "[]" "the carry is no step of the Mac job any more"
 else
