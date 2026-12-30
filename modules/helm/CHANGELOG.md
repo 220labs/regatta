@@ -23,6 +23,12 @@
   week half read no longer calls a normal day's spend an anomaly.
   A finished day keeps the steps still blocked at its last page build (`day_brief.put_blocked`), so its last summary, written
   an hour after it ends, names them.
+- The daily report, third cut (2026-12-29, `docs/daily-report-v3-2026-12-29.md`): the summary opens on a headline and names
+  what each project got done, up to 14 lines where five were allowed, written from the opening words of the day's pull
+  requests as well as their titles; every achievement, issue and anomaly points at the ship, step or pull request it rests
+  on. Blocked steps, stopped branches and answers carry their page's address, a finished ship its steps' dates and the
+  pictures its own doc holds. A fork's clone reads its own pull requests (`bin/gh_prs.py`), where `gh` answered with the
+  parent's and the fork's landings never showed.
 - Backlog Course reads (2026-12-28): failed Git reads stop publication and keep page Saves pending for retry,
   preserving holds, answer authors and Open feedback. Missing documents and root parents remain empty; pruned
   dropped commits hold no pass. Releases dated beyond the clock allowance cover no later hold, including stored

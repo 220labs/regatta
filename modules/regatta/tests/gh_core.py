@@ -27,6 +27,7 @@ NO_CORE = {
     "modules/helm/bin/backlog_bugs.py": "runs gh through backlog.py, which imports helmlib, whose _common() loads the core",
     "modules/helm/bin/backlog_start.py": "imports helmlib, whose _common() loads the core (lazily: S4's carry)",
     "modules/helm/bin/day_ships.py": "imports helmlib, whose _common() it calls right before its one gh run",
+    "modules/helm/bin/gh_prs.py": "loaded by helmlib and day_brief, which import the core (helmlib's _common()) before it",
     "modules/helm/bin/issues.py": "imports helmlib, whose _common() loads the core (lazily: S4's carry)",
     "modules/helm/bin/scope_reports.py": "imports helmlib, whose _common() loads the core (lazily: S4's carry)",
     "modules/lighthouse/bin/hookwatch": "no core by design (its header: it must run when the core broke); launchd "

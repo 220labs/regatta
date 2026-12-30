@@ -4,11 +4,12 @@
     day_brief.py run      the board's detached job: collect the resource numbers, then write the summaries that are due
     day_brief.py show     what is kept, as JSON
 
-One model call for a day of the Reports writes a headline and three lists (achievements by project, issues with their blockers,
-anomalies), each bullet with the rows it rests on, one line on what each finished ship brings, and whether a landing no ship claims is a fix, upkeep or work of its own. It
-reads the rows the page already shows, fenced and scrubbed, and its answer is scrubbed again before it is shown. A day
-with no answer kept shows the summary counted here (counted()), so the page never waits on a model. About nine calls
-a day: the running day's is written again every three hours where the day moved, the finished one's once an hour after its end.
+One model call for a day of the Reports writes a headline and three lists (achievements by project, issues with their
+blockers, anomalies), each bullet with the rows it rests on, one line on what each finished ship brings, and whether a
+landing no ship claims is a fix, upkeep or work of its own. It reads the rows the page already shows, fenced and
+scrubbed, and the opening words of their pull requests; its answer is scrubbed again before it is shown. A day with no
+answer kept shows the summary counted here (counted()), so the page never waits on a model. About nine calls a day: the
+running day's is written again every three hours where the day moved, the finished one's once an hour after its end.
 
 The board's pass only reads what is kept (attach) and starts this job when it is stale (kick): the collectors take
 minutes and the pass is killed at 240 s. Stdlib only, Python 3.9.
@@ -26,6 +27,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path[:] = [str(HERE)] + [p for p in sys.path if p and p != str(HERE)]
+import gh_prs  # noqa: E402
 import helmlib  # noqa: E402
 
 SITE = "helm.day-brief"
@@ -440,10 +442,8 @@ def bodies(day, allowed):
     helmlib._common()   # puts gh back to the host's own login
     for slug in slugs:
         try:
-            r = subprocess.run([os.environ.get("HELM_GH") or "gh", "pr", "list", "--repo", slug, "--state", "merged", "--search", span, "--limit", "300",
-                                "--json", "url,body"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
-            out.update({p["url"]: blurb(p.get("body")) for p in json.loads(r.stdout)} if r.returncode == 0 else {})
-        except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+            out.update({p["url"]: blurb(p.get("body")) for p in gh_prs.listed(slug, "url,body", "merged", 300, search=span)})
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.TimeoutExpired):
             continue
     return out
 

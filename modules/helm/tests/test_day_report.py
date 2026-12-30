@@ -17,6 +17,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "bin"))
 import day_brief as B  # noqa: E402
 import day_ships as S  # noqa: E402
+import gh_prs  # noqa: E402
 import helmlib  # noqa: E402
 
 DAY = 86400.0
@@ -132,9 +133,9 @@ class Card(unittest.TestCase):
             subprocess.run(["git", "init", "-q", t], check=True)
             for url, slug in (("https://github.com/o/fork.git", "o/fork"), ("git@" + "github.com:o/fork", "o/fork"), ("https://github.com.example.invalid/o/x", None), ("work-alias:o/fork.git", None)):
                 subprocess.run(["git", "-C", t, "config", "remote.origin.url", url], check=True)
-                self.assertEqual(helmlib.origin_slug(t), slug, url)
+                self.assertEqual(gh_prs.origin_slug(t), slug, url)
                 run = mock.Mock(return_value=mock.Mock(returncode=0, stdout="[]"))
-                with mock.patch.object(helmlib, "origin_slug", lambda _t, slug=slug: slug), mock.patch.object(subprocess, "run", run):
+                with mock.patch.object(gh_prs, "origin_slug", lambda _t, slug=slug: slug), mock.patch.object(subprocess, "run", run):
                     helmlib._gh_prs(t, "all", 5)
                 self.assertEqual("--repo" in run.call_args[0][0], bool(slug))
 
