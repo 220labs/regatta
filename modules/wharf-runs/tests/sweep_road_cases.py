@@ -181,10 +181,11 @@ if rd_git() < (2, 38):   # the roads wait there: no case of a start could pass
 
 print("who vouches for a road")
 ended("no-landing", SLEPT)
-check([h.road for moves in rd.HANDLERS.values() for h in moves if h.road], [], "no handler names a road yet")
-for road in m.SWEEP_ROADS:
-    says(road, 3, "no park handler serves", "  so %s is off, whatever the switch says" % road)
-    check("no park handler serves" in m.lander_armed(road), True, "  and `lander armed --road %s` says so" % road)
+check(sorted({h.road for moves in rd.HANDLERS.values() for h in moves if h.road}), ["restart", "stop"], "S14 serves both complete roads")
+with serve():
+    for road in m.SWEEP_ROADS:
+        says(road, 3, "no park handler serves", "  so %s is off, whatever the switch says" % road)
+        check("no park handler serves" in m.lander_armed(road), True, "  and `lander armed --road %s` says so" % road)
 with serve("stop"):
     check((m.lander_armed("stop"), judge("stop")[0]), (None, 0), "a handler, the switch on, a late pass and the landings switch: the sweep vouches")
     check("no park handler serves" in m.lander_armed("restart"), True, "  for the road it serves alone")

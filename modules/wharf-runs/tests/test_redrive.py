@@ -608,7 +608,7 @@ S.do([{"op": "set", "key": "r", "fields": {"lease_n": 6}}], "a number a put rais
 clock[0] += 7200
 ok(go("start", was, tip=A) == "moved" and go("start", tip=A).startswith("busy") and go("send").startswith("busy"),
    "  a changed lease refuses the old read; with no run of it, the old start stands")
-S.do([{"op": "set", "key": "r", "fields": {"history": [{"i": 0, "n": 6, "host": "buildbox", "cls": "host", "code": "disk"}]}}], "a later run", defer=False)
+S.do([{"op": "set", "key": "r", "fields": {"history": [{"i": 0, "n": 6, "host": "buildbox", "session": "s-later", "cls": "host", "code": "disk"}]}}], "a later run", defer=False)
 copied = {}
 rd.carry(copied, at())
 first = rid()["start"]["rid"]
@@ -722,15 +722,15 @@ was = state()
 rc, text = verb(CLAUDE_UNATTENDED="1")
 ok(rc == 2 and "unattended" in text and lift("--cleared", "--dry-run", CLAUDE_UNATTENDED="1")[0] == 0 and state() == was,
    "  an unattended session: refused, though it may list (%s)" % text)
-ok(verb()[0] == 0 and "redrive is dry: 0 moved, 0 proposed, 6 stay, 0 carded" in verb()[1],
+ok(verb()[0] == 0 and "redrive is dry: 0 moved, 0 proposed, 7 stay, 0 carded" in verb()[1],
    "  with no line the switch is dry, and a host with no Talk key asks nobody, of the 60 h G4 either")
-for word, rc_want, words in (("off", 3, "redrive is off"), ("on", 0, "redrive is on: 0 moved, 0 proposed, 5 stay, 2 carded"), ("maybe", 0, "redrive is dry")):
+for word, rc_want, words in (("off", 3, "redrive is off"), ("on", 0, "redrive is on: 0 moved, 0 proposed, 6 stay, 2 carded"), ("maybe", 0, "redrive is dry")):
     setting("redrive", word)
     rc, text = verb()
     if word == "on":
         ok(rc == rc_want and words in text and "card fleet:a:" in text and "card fleet:j:" in text and state()[1] != was[1], "  on: %s" % text.splitlines()[-1])
         rc2, text2 = verb()
-        ok(rc2 == 0 and "redrive is on: 0 moved, 0 proposed, 5 stay, 0 carded" in text2, "  on again: 60 h G4 and owner cap carded once (%s)" % text2.splitlines()[-1])
+        ok(rc2 == 0 and "redrive is on: 0 moved, 0 proposed, 6 stay, 0 carded" in text2, "  on again: 60 h G4 and owner cap carded once (%s)" % text2.splitlines()[-1])
         fleet(PARKS)
         (q.qdir() / "cards.json").unlink(missing_ok=True)
         was = state()
@@ -824,7 +824,9 @@ def vouched(road="stop"):
     return rd.vouches(q.common, q.queue_blame(), road)
 
 
-ok("no park handler serves" in vouched() and not any(h.road for moves in rd.HANDLERS.values() for h in moves), "  no handler names a road, so none is served")
+ok({h.road for moves in rd.HANDLERS.values() for h in moves if h.road} == {"stop", "restart"}, "  S14 names its two complete roads")
+with handlers():
+    ok("no park handler serves" in vouched(), "  no handler names a road, so none is served")
 with patch.dict(rd.HANDLERS, {"G1": start}, clear=True), patch.object(rd, "snapshots", lambda *a: ([], [])), \
         patch.object(rd, "chosen", lambda *a, **kw: []):
     for mode, hand in (("dry", False), ("off", False), ("on", True)):

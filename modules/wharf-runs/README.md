@@ -439,6 +439,34 @@ the proof `redrive.py`'s `HANDLERS` names for it. A handler that lands by a land
 sweep serves R: the landings switch and `wharf-runs/redrive` on, and a sweep's pass in the last two hours. `--dry-run` always lists, whatever the switch says;
 under the brake or when the scope registry does not read, it probes nothing.
 
+A stopped finish on its park host can put its landing through `stop` (G1, G1r, a cleared interruption or an unlanded
+branch delta) or `restart` (G11, failed or died). The launcher proves the cause at the put and again under its start
+lock. Required checks, current review coverage, the exact origin pair and existing holds still decide whether it
+may run. The queue retains one reservation until the run starts or a refusal is confirmed; waits and expired
+pre-start claims refund it once and retain backoff. A refunded queued retry regains its charge and a fresh
+reservation atomically with its next claim. The same-tip death count survives replacement. Three stop tries per
+code and tip, and one restart across the
+restart family, bound it. A spent or terminal cause offers its skipper the landing again. A workflow refusal keeps
+its pin and host exclusion until a fresh read verifies that repository's actual push credential; a changed credential
+invalidates the clearance at claim and start. A new tip's or a person's put, a person's unpark and the pass's own put
+mark the kept clearance for fresh proof: peers still read that host's word, and its claim proves the present credential
+afresh and replaces the marked slot, regardless of a recent eligibility proof. The exclusion holds landings alone, never a
+build, and passes a later tip whose diff was read and changes no workflow file (`wf_tip_moved`, `workflow_free`). Old workflow refusal stamps, including
+saved text clipped after a long host name, do not override retained peer clearance; unrelated saved refusals still
+hold. Every queued finish rechecks any consumed clearance under its start lock. Denied digests stay in `wf_denied`
+independently of that slot: a credential GitHub
+refuses after clearance never clears again on any host, through another host's claim or a later put. A token whose workflow permission cannot be proved is offered to the
+skipper with the restart unspent. The shared pass remains dry by default.
+
+Every refused host's claim needs its own fresh, non-denied workflow proof, even with an absent or peer-owned
+clearance slot. A failed final proof submits no claim and frees its local reservation; the queue reducer checks
+the proof independently before spending a lease or replacing the slot. Peers still read the retained clearance.
+
+An accepted replacement finish uses its own start authority: an obsolete refunded retry is closed, with its
+historical spend retained. A late refund of the previous finish neither delays the replacement nor grants it
+the previous retry's authority. A changed entry that was never accepted as a replacement still fails the retry's
+identity checks.
+
 A build a failed service stopped (`transient`) wakes once that service answers the same read again (`transient_wake`). Its
 launcher names the service on the run's record, from the stop's own type (`holdcode.transient_evidence`): GitHub, where
 `build-review prepare`'s read of the branch's pull request ended on a 5xx, or the owner's Antigravity routing verdict, where

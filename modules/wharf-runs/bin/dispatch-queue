@@ -9839,7 +9839,7 @@ def eligible_for_entry(s: Any, e: dict[str, Any], retired: set[str]) -> Optional
             return None
     raw = [x for x in fleet_hosts(e, local=not isinstance(s, Fleet), scope=scope_of_store(s)) if x not in retired]
     by_config = [x for x in raw if not eligibility(e, x, feats) and named_mode(x) != "writes"]
-    elig = [x for x in by_config if not e.get("inelig_" + x)]
+    elig = [x for x in by_config if not inelig_stands(e, x)]
     # a peer's `inelig_<host>` word comes from its sweep's verdict of the hour (a landing switch, a start floor, a
     # disarmed lander), which proves no narrowing: a job failed on the one host it leaves is no sole-host fault
     # (S7's review)
@@ -10548,7 +10548,7 @@ def ledger_restart(cur, person):
     """A park cleared or a step begun: its waits go, and a person's word (or a new step) starts the budget again."""
     was = {f: cur.get(f) for f in ("host", "vendor_snapshot", "vendor_snapshot_behind")}
     for f in ("park", "not_before", "nohost_since", "arm_busy_since", "arm_shut_since", "continue", "refused_by",
-              "refused_until", "failed_on", "host_fails", "wf_refused", "outcome", "died_n", "gate", "ended_at", "end_why",
+              "refused_until", "failed_on", "host_fails", "outcome", "died_n", "gate", "ended_at", "end_why",
               "vendor_snapshot", "vendor_snapshot_completion", "vendor_snapshot_behind",
               "head", "heads", "pr", "launched_at", "finish_session", "finish_result_session", "line", "ran_on",
               "handbacks", "redrive_card", "wake_carded", *END_NOTES, *VENDOR_WAIT_FIELDS):   # the next run owns its end; a woken hand-back counts afresh (S4)
@@ -10588,6 +10588,35 @@ def finish_tip_moved(new, cur):
     return new.get("kind") == cur.get("kind") == FINISH and bool(new.get("tip")) and not finish_ran(cur, new["tip"])
 
 
+def workflow_tip_moved(cur: dict, tip: str) -> bool:
+    """Whether TIP is another commit than the one GitHub refused CUR's landing at. A build's entry holds no tip of its
+    landing's, so the commits its finish attempts ended on stand for it."""
+    if cur.get("wf_tip_moved"):
+        return True
+    if cur.get("kind") == FINISH:
+        return tip != cur.get("tip")
+    return tip not in {a.get("tip") for a in cur.get("history") or [] if str(_as_dict(a).get("kind") or "").startswith(FINISH)}
+
+
+def carry_workflow(new: dict, cur: dict, reprove: bool) -> None:
+    """GitHub's workflow refusals of CUR, kept by the entry NEW that takes its place: the hosts, the clearance, the denied
+    digests, and whether NEW's tip is a later one, which may change no workflow file (workflow_free)."""
+    denied = workflow_denials(cur) | workflow_denials(new)
+    if cur.get("wf_refused"):
+        new["wf_refused"] = sorted(set(cur["wf_refused"]) | set(new.get("wf_refused") or []))
+        if cur.get("wf_tip_moved") or new.get("kind") == FINISH and workflow_tip_moved(cur, str(new.get("tip") or "")):
+            new["wf_tip_moved"] = True
+        else:
+            new.pop("wf_tip_moved", None)
+        clear = _as_dict(cur.get("wf_credential"))
+        if clear:
+            new["wf_credential"] = copy.deepcopy(clear)
+            if not clear.get("denied") and reprove:
+                new["wf_credential"]["reprove"] = True   # peers keep this host's word; its claim proves the present credential
+    if denied:
+        new["wf_denied"] = sorted(denied)
+
+
 def ledger_carry(new, cur, op, fresh=False):
     """A put NEW over the queued ledger entry CUR is the same job going on: its id, lease number, step and history kept,
     its waits too, unless it is a person's word (R6: no put clears a park, restarts a budget or lowers a lease number).
@@ -10595,8 +10624,10 @@ def ledger_carry(new, cur, op, fresh=False):
     backoff, its cut run's continue and its host skips stay behind, as today's queued road drops refused_by for it."""
     # park-wakes-redo S4: the job's machine tries are its own, a person's put included; first, as NEW's own record is
     # judged by NEW's own history, which the loop replaces
-    redrive_lib().carry(new, cur)
-    redrive_lib().carry_wait(new, cur)   # S18: told once of a dead dependency, whoever puts the job again
+    rd = redrive_lib()
+    rd.carry(new, cur)
+    rd.carry_wait(new, cur)   # S18: told once of a dead dependency, whoever puts the job again
+    carry_workflow(new, cur, reprove=bool(fresh or op.get("person")))
     for f in ("job_id", "step", "tug_receipt", "step_since", "history", "not_before", "continue", "next", "replace", "expiries",
               "handbacks"):
         if f in ("replace", "next") and (op.get("replace") or op.get("person")):
@@ -10642,6 +10673,7 @@ def ledger_carry(new, cur, op, fresh=False):
     if op.get("person"):
         ledger_restart(new, True)
         new["step_since"] = next_i(cur)
+    rd.park_starts.retire_retry(new, rd._let_go)
 
 
 def done_hold(new, cur):
@@ -11819,6 +11851,7 @@ def ledger_replace(entries, k, cur, live=None, keep_on=None, t=None, ran_on=None
             rep["next"] = cur["next"]
     if not ledger(rep):
         rep.update(job_id=uuid.uuid4().hex, step=1, step_since=0, history=[])
+    carry_workflow(rep, cur, reprove=True)   # whatever the job: a credential GitHub denied clears through no replacement
     rep["needs"] = keep_needs(rep.get("needs"))
     on = (live or {}).get("running_on") or keep_on
     src = live or cur
@@ -11936,6 +11969,8 @@ def ledger_to_finish(cur, finish, tip, ran_on="-", t=None, meta=None):
         # relaunch-forced-pin: the build's attended force vouches for its landing's login (force_vouched, the claim's
         # FORCE_CARRIED) only where that landing carries the very login the build was forced onto; read before args go
         cur.pop("force_attended", None)
+    if cur.get("wf_refused") and workflow_tip_moved(cur, tip):
+        cur["wf_tip_moved"] = True   # read while CUR is still the build: a fix round's new tip may change no workflow file
     cur.update(kind=FINISH, tip=tip, finish=finish, actor=finish_actor(finish, meta), state="queued", mode="", args=[], env={},
                needs=sorted({FINISH_NEED, KEEP_NEED}), freed_at=t, priority=built or "normal", rank=RANKS[built or "normal"])
     if built:
@@ -12699,7 +12734,7 @@ def lander_declines(e):
     return ("%s: the owner lands it" % held) if held else None
 
 
-def lander_put(e):
+def lander_put(e, road=""):
     """Ask autofinish-run for built work E's landing (the hand-over road, above): (rc, its last line, the spec or None).
     It judges with every gate it puts with and puts nothing (`--finish-spec`). rc None when it did not answer."""
     wt = worktree_of(str(repo_path(e.get("repo") or "/nonexistent")), e.get("branch") or "")
@@ -12708,8 +12743,15 @@ def lander_put(e):
     env["AUTOFINISH_FORCED_LOGIN"] = (entry_forced_login(e) or "") if e.get("force_attended") is True else ""
     # the landing's launcher is the build session that ended (a vendor's built end is never put here), else none
     env["DISPATCH_LAUNCHED_BY"] = session_lineage.launched_by(common, "claude-code", built_session(e))
+    env.pop("AUTOFINISH_WORKFLOW_CREDENTIAL", None)
+    # a stopped landing keeps its own rule, as helm's road does: rule M (a mode's launch) is held once the mode is lowered
+    rule = _as_dict(e.get("finish")).get("rule") if road else None
+    rule = rule if isinstance(rule, str) and len(rule) == 1 and rule in "ABCDELM" else "C"
+    if road == "restart":
+        env["AUTOFINISH_WORKFLOW_CREDENTIAL"] = str(_as_dict(_as_dict(_as_dict(e.get("redrive")).get("held")).get("start")).get("credential") or "")
     try:
-        r = subprocess.run((lander_cmd() or []) + [str(wt), "--by", "handed", "--rule", "C", "--finish-spec"],
+        r = subprocess.run((lander_cmd() or []) + [str(wt), "--by", "lander" if road else "handed", "--rule", rule, "--finish-spec"]
+                           + (["--road", road] if road else []),
                            stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
                            timeout=LAND_PUT_TIMEOUT, env=env)
     except subprocess.TimeoutExpired:
@@ -12872,12 +12914,14 @@ def land_wait_step(s, k, e, h, t, wait):
     return None
 
 
-def land_put_step(s, k, e, h, t, ctx=None):
+def land_put_step(s, k, e, h, t, ctx=None, redrive=None):
     """The lander's put of built work E (key K of store S) from host H's sweep at T: (rc, its words), None when nothing
     was tried, or LAND_NOT_TAKEN when S did not take the mark. A switch that waits (lander_waits) spends no try, said once
     a park (a `waited` mark), its reply approval judged anew as land_approval_needed says. The try's mark is
     written first, fenced on the park and the mark it read, so two passes never both put; then the put, or the decline
     (lander_declines), and what came of it. CTX is the sweep's, for the kick of a peer the landing prefers."""
+    if redrive is not None:
+        return redrive_lib().park_starts.put_step(SimpleNamespace(**globals()), s, k, e, redrive)
     qid = "%s:%s" % (s.name, k)
     cond = {"id": e.get("id"), "state": PARKED, "park": e.get("park"), "land_put": e.get("land_put")}
     lp = land_put_of(e)
@@ -13267,10 +13311,12 @@ def ledger_take_next(cur, nxt, ran_on, t):
     cur.pop("not_before", None)
     # a typed pin the put does not move stays, as today's --next road keeps it (a host only it reaches)
     pin = {f: cur.get(f) for f in ("host", "pin_kind", "pin_why") if cur.get(f)} if cur.get("pin_kind") == "typed" else {}
+    was = dict(cur)
     for f in [f for f in cur if f not in LEDGER_FIELDS + ("id", "key", "state", "attempts", "session")]:
         if f not in nxt:
             cur.pop(f, None)
     cur.update(nxt)
+    carry_workflow(cur, was, reprove=True)   # the branch's own: the next step's landing pushes from the same hosts
     ledger_free(cur)   # the run settled: a running_on its put kept holds nothing now
     # a typed pin only: a held one (pinned_why) was that worktree's work, which the built proof put on origin
     if not pin_demoted and (not cur.get("host") or held_same(cur, pin)) and pin.get("host") \
@@ -13489,6 +13535,9 @@ def ledger_unpark(cur, op, st, t):
             cur.pop("vendor_pending_tip", None)
             cur.pop("vendor_pending_context", None)
         cur["wip_step"] = False
+        clear = _as_dict(cur.get("wf_credential"))
+        if clear and not clear.get("denied"):
+            cur["wf_credential"] = dict(clear, reprove=True)   # keep the peer's view while the next claim proves it afresh
         if cur.get("kind") != FINISH:
             cur.pop("tip", None)   # a later built park would refuse its landing's put at the new tip; a finish's is its job
     # park-prevention S4: a hand-back wake queues the same tip again, so its deaths still count toward DIED_MAX, as
@@ -13505,6 +13554,8 @@ def ledger_unpark(cur, op, st, t):
         cur["died_n"] = died_n   # the same tip, as parked_put keeps it: the sweep never retries a crashing tip by itself
     ledger_free(cur)
     cur["state"] = "queued"
+    rd = redrive_lib()
+    rd.park_starts.retire_retry(cur, rd._let_go)   # an earlier generation's refunded retry would refuse every claim
     if op.get("keep_on"):
         # park-prevention S4: a hand-back park woken where a run of the branch is live (a person's own start reset
         # its key): held to that host, as a queued settle keeps keep_on, so no host starts the branch beside it
@@ -13687,7 +13738,9 @@ def resume_copy(cur, op):
                topic=cur.get("topic") or topic_of(cur.get("branch") or ""), state="queued", queued_at=t, event_at=t, put_at=t,
                by=cur.get("session") or cur.get("by") or "", waiter="", attempts=0, session="", resumed_from=cur.get("id"), resumed_at=t)
     new["from"] = op.get("from") or ""
-    if cur.get("kind") == FINISH:
+    if cur.get("kind") != FINISH:
+        carry_workflow(new, cur, reprove=True)   # a build answered keeps them for its landing
+    else:
         new["kind"] = FINISH
         for f in ("tip", "finish", "unattended", "force_attended"):
             if f in cur:
@@ -13702,6 +13755,7 @@ def resume_copy(cur, op):
                     new["finish"]["origin_has_tip"] = True
                 else:
                     new["finish"].pop("origin_has_tip", None)
+        carry_workflow(new, cur, reprove=True)   # its tip set: as a person's unpark, the claim proves the present credential
         if cur.get("died_n") and finish_ran(cur, finish_at(new)):   # a commit that never ran has no deaths
             new["died_n"] = cur["died_n"]
         if new.get("tip") == cur.get("tip"):
@@ -14729,6 +14783,20 @@ def _apply_op(entries, op):
         on = (cur.get("running_on") or "").lower()
         if on and on != h.lower():
             return False, "busy on %s" % on
+        why = workflow_claim_refusal(cur, h, op.get("wf_credential"), op.get("wf_free"))
+        if why:
+            return False, why
+        if ledger(cur) and _as_dict(_as_dict(cur.get("redrive")).get("held")).get("retry"):
+            why = redrive_lib().park_starts.reclaim(SimpleNamespace(**globals()), cur, op, ledger_lease(cur, op) + 1)
+            if why:
+                return False, why
+        if re.fullmatch(r"[0-9a-f]{64}", str(op.get("wf_credential") or "")) and h.lower() in (cur.get("wf_refused") or []):
+            denied = workflow_denials(cur)
+            if denied:
+                cur["wf_denied"] = sorted(denied)   # carry a legacy denied slot before this claim replaces it
+            cur["wf_credential"] = {"host": h.lower(), "id": op["wf_credential"]}   # what this claim ran on (workflow_clearance)
+        elif op.get("wf_free") and _as_dict(cur.get("wf_credential")).get("host") == h.lower() and not cur["wf_credential"].get("denied"):
+            cur["wf_credential"] = dict(cur["wf_credential"], reprove=True)   # free of the scope: this run rests on no clearance
         cur.update(state="claimed", claimed_by=h, claimed_at=op["at"], running_on=h, seen_at=op["at"],
                    attempts=int(cur.get("attempts") or 0) + 1, session="")
         cur.pop("gone_since", None)
@@ -20159,6 +20227,14 @@ def inelig_said(e, x):
     return w if isinstance(w, str) and w.strip() else None
 
 
+def inelig_stands(e, x):
+    """A peer's kept clearance supersedes its old workflow refusal, never an unrelated saved reason."""
+    said = inelig_said(e, x) or ""
+    workflow = (said.startswith(inelig_text(WORKFLOW_SAID % x))
+                or said == inelig_text(WORKFLOW_REFUSED_SAID % (x, WORKFLOW_PATH)))
+    return bool(e.get("inelig_" + x)) and not (x != host_name() and workflow and workflow_cleared(e, x))
+
+
 ROOM_SAID = "has room: its next sweep or claim judges it"   # taker_word's one word for room
 
 
@@ -20185,7 +20261,7 @@ def taker_word(e, x, row, t, sw=None, health=None, qid=None):
     it ahead of a landing) are not judged by it. Room is said as room (ROOM_SAID), never as a claim: X's own pass still
     judges what only X reads (its clone, an --after hold, its arm). QID: E's name, for its store and for the login hold X's
     row carries on it (login_holds, queue-root-cause S4)."""
-    if e.get("inelig_" + x):
+    if inelig_stands(e, x):
         return "refuses: " + (inelig_said(e, x) or "its own sweep says it may not (its reason unwritten)")
     if refusal_active(e, x, t):
         last = " ".join(str(e.get("last_refusal") or "").split())[:80]
@@ -20292,7 +20368,8 @@ def takers_line(e, s, h, feats, rows, sw, t, seen=None, health=None, qid=None):
         return "takers: each held: %s" % hold
     # the branch and tip too: this host's verdict reads the branch's workflow change (workflow_refusal)
     key = json.dumps([e.get("repo"), e.get("host"), e.get("needs"), e.get("kind"), e.get("arm_need"), s.name, h,
-                      e.get("branch"), e.get("tip"), e.get("wf_refused")],
+                      e.get("branch"), e.get("tip"), e.get("wf_refused"), e.get("wf_credential"), e.get("wf_denied"),
+                      e.get("wf_tip_moved")],
                      sort_keys=True, default=str)
     got = (seen or {}).get(key)
     if got is None:
@@ -20420,12 +20497,13 @@ def code_needs_met(n, h):
 
 MACOS_SAID = "the repo's check needs macos; %s is not running macOS"
 WORKFLOW_SAID = "%s's GitHub token lacks the workflow scope"
+WORKFLOW_REFUSED_SAID = "GitHub refused %s's push of %s changes for this entry: its token lacks the workflow scope"
 
 
 def code_word_kept(e: dict[str, Any], x: str) -> bool:
     """Whether host X's kept word on entry E (its sweep's) is code_need_refusal's for the repo's check or the branch's push:
     one that holds whatever arm E is drawn to."""
-    return bool(e.get("inelig_" + x)) and str(e.get(INELIG_WHY + x) or "").startswith((MACOS_SAID % x, WORKFLOW_SAID % x))
+    return inelig_stands(e, x) and str(e.get(INELIG_WHY + x) or "").startswith((MACOS_SAID % x, WORKFLOW_SAID % x))
 
 
 def code_need_refusal(n, h, repo=None):
@@ -20627,7 +20705,80 @@ def workflow_change(e, fetch=False):
         return None
     rc, out = g("diff", "--name-only", "--no-renames", base + "..." + tip, "--", WORKFLOW_PATH)
     cache[key] = None if rc else bool(out)
+    if cache[key] is False:
+        _WF_CLEAN.add(key)
     return cache[key]
+
+
+_WF_CLEAN = set()   # (repo, tip) whose diff was read and holds no workflow file: workflow_change says False of an unread one too
+
+
+def workflow_free(e, h):
+    """Whether E on H pushes nothing GitHub's refusal of an earlier tip was about: a finish whose tip moved since and is
+    read to change no workflow file. A tip refused itself is never free, whatever its diff says, or its host would run it
+    for ever; nor is one no clone here has read. A local "it does" may rest on a stale main, so its host's fetch confirms it."""
+    if e.get("kind") != FINISH or not e.get("wf_tip_moved"):
+        return False
+    if not _WF_UNASKED[0] and _low(h) == host_name() and workflow_change(e) is not False:
+        workflow_change(e, fetch=True)
+    return (str(repo_path(e.get("repo") or "/nonexistent")), e.get("tip")) in _WF_CLEAN
+
+
+_WF_RIGHT = {}   # {checkout: (when, digest or None)}: WF_RIGHT_S of an answer nothing rests on but this host's next claim
+WF_RIGHT_S = 60
+
+
+def workflow_denials(e):
+    """Digests GitHub refused after clearance, across hosts; include the older single-slot record."""
+    denied = e.get("wf_denied")
+    clear = _as_dict(e.get("wf_credential"))
+    return {x for x in (denied if isinstance(denied, list) else []) + ([clear.get("id")] if clear.get("denied") else [])
+            if isinstance(x, str) and re.fullmatch(r"[0-9a-f]{64}", x)}
+
+
+def workflow_claim_refusal(e, h, proof, free=None):
+    """A refused claimant needs its own positive proof, whatever host owns the retained slot. FREE, the tip the claimer
+    read as free of the scope (workflow_free), needs none; a build is never held by a landing's refusal."""
+    if e.get("kind") != FINISH or e.get("wf_tip_moved") and free and free == e.get("tip"):
+        return None
+    clear = _as_dict(e.get("wf_credential"))
+    refused = _low(h) in (e.get("wf_refused") or [])
+    marked = clear.get("host") == _low(h) and clear.get("reprove")
+    if (refused or marked) and (not refused or not re.fullmatch(r"[0-9a-f]{64}", str(proof or ""))
+                                or proof in workflow_denials(e)):
+        return "refused: fresh workflow push proof is missing"
+    return None
+
+
+def workflow_clearance(e, h, fresh=False):
+    """The digest of this host's push credential where it lifts GitHub's refusal of E here, else "". A kept clearance
+    stands for that same credential alone, proved afresh. A new tip's or a person's put, a person's unpark and the pass's
+    own put mark it `reprove`: peers keep reading it while this host proves any present credential and its claim writes
+    a plain `wf_credential`. A digest GitHub refused after clearance (`wf_denied`) never clears, on any host.
+    The claim asks with `fresh=True`: an eligibility read never supplies its final credential proof."""
+    kept = _as_dict(e.get("wf_credential"))
+    denied = workflow_denials(e)
+    if e.get("kind") != FINISH or _low(h) != host_name() or not isinstance(e.get("wf_refused"), list) or _low(h) not in [_low(x) for x in e["wf_refused"]]:
+        return ""
+    mine = bool(kept.get("id")) and kept.get("host") == _low(h) and not kept.get("reprove")
+    stands = mine and not kept.get("denied") and kept["id"] not in denied
+    if _WF_UNASKED[0]:
+        return kept["id"] if stands else ""
+    repo = str(repo_path(e["repo"]))
+    at = str(worktree_of(repo, e["branch"]) or repo)
+    seen = _WF_RIGHT.get(at)
+    if fresh or kept.get("reprove") or stands or not seen or time.monotonic() - seen[0] > WF_RIGHT_S:
+        seen = _WF_RIGHT[at] = (time.monotonic(), redrive_lib().park_starts.workflow_right(at))
+    right = seen[1] or ""
+    return right if right not in denied and (not mine or (right == kept["id"]) == stands) else ""
+
+
+def workflow_cleared(e, h):
+    """Whether GitHub's refusal of E on H is lifted. A peer reads H's kept clearance as H's own word: H's claim proves it."""
+    kept = _as_dict(e.get("wf_credential"))
+    if _low(h) != host_name():
+        return bool(kept.get("id")) and kept.get("host") == _low(h) and not kept.get("denied") and kept["id"] not in workflow_denials(e)
+    return bool(workflow_clearance(e, h))
 
 
 def workflow_refused_on(e, h):
@@ -20635,9 +20786,15 @@ def workflow_refused_on(e, h):
     finish_result's record of a host fault), or None: a host whose gh could not say so (a token that lists no
     scopes, a keychain's PAT) is kept from a second whole run of the same landing."""
     refused = e.get("wf_refused")
-    if isinstance(refused, list) and _low(h) in [_low(x) for x in refused]:
-        return "GitHub refused %s's push of %s changes for this entry: its token lacks the workflow scope" % (
-            h, WORKFLOW_PATH)
+    if e.get("kind") == FINISH and isinstance(refused, list) and _low(h) in [_low(x) for x in refused]:
+        if workflow_free(e, h) or workflow_cleared(e, h):
+            return None
+        if e.get("wf_tip_moved") and _low(h) != host_name():
+            # a later tip this peer has not read holds nothing: H's own claim fetches and judges it
+            key = (str(repo_path(e.get("repo") or "/nonexistent")), e.get("tip"))
+            if (_WF_CHANGE.get(key) if _WF_UNASKED[0] else workflow_change(e)) is not True:
+                return None
+        return WORKFLOW_REFUSED_SAID % (h, WORKFLOW_PATH)
     return None
 
 
@@ -20652,6 +20809,8 @@ def workflow_refusal(e, needs, h):
     if _WF_UNASKED[0]:
         said = str(e.get(INELIG_WHY + h) or "") if e.get("inelig_" + h) else ""
         return said if "lacks the workflow scope" in said else None
+    if workflow_cleared(e, h):
+        return None
     typed = WORKFLOW_NEED in needs
     changes = True if typed else workflow_change(e)
     if changes is False:
@@ -24219,6 +24378,16 @@ def _claim(ctx, out=None, reselect=True):
         shape = entry_shape(e)
         if shape:
             op["shape"] = shape
+        free = e.get("tip") if workflow_free(e, h) else None
+        clear = "" if free else workflow_clearance(e, h, fresh=True)
+        if workflow_claim_refusal(e, h, clear, free):
+            unreserve(qid, tag)
+            drop_landing(qid)
+            continue
+        if clear:
+            op["wf_credential"] = clear
+        if free:
+            op["wf_free"] = free
         try:
             r = s.do([op], "claim %s by %s" % (k, h), defer=not isinstance(s, Fleet))[0]
         except (Unreachable, Torn) as x:   # Torn: the ref torn between the view and the CAS (item 7)
@@ -29653,7 +29822,7 @@ def unclaimed_sweep_op(
         rx = ("retired" if x in s_retired
               else "queue-mode writes" if named_mode(x) == "writes"
               else why_h if (x == h and why_h)
-              else (inelig_said(e, x) or eligibility(e, x, feats) or "its own sweep says it may not") if (x != h and e.get("inelig_" + x))
+              else (inelig_said(e, x) or eligibility(e, x, feats) or "its own sweep says it may not") if (x != h and inelig_stands(e, x))
               else eligibility(e, x, feats) if (x != h and eligibility(e, x, feats)
                                                 and (e.get("host") or age >= SILENT_SWEEPS * SWEEP))
               else (HANDBACK_SAID["tip-held"] if x in tip_held else "refused until retry time") if refusal_active(e, x, t)
@@ -30490,7 +30659,7 @@ def _sweep(a, ctx, vendor_rescued=(), land=None):
                     if x == h:
                         return why_h
                     mine_says = eligibility(e, x, feats)
-                    if e.get("inelig_" + x):
+                    if inelig_stands(e, x):
                         return inelig_said(e, x) or mine_says or "its own sweep says it may not"
                     if mine_says and age > SILENT_SWEEPS * SWEEP:
                         return "no word from its sweep in %d min (by %s's config: %s)" % (age // 60, h, mine_says)
@@ -37663,6 +37832,20 @@ def _finish_result_match(e, sid, job_id=None, lease_n=None):
                  or (e.get("state") == PARKED and park_of(e).get("code") == "finish-pending")))
 
 
+def workflow_denied(c, ran):
+    """Keep RAN's refusal and every denied digest independently of the last host's clearance slot."""
+    refused = [x for x in (c.get("wf_refused") or []) if isinstance(x, str)]
+    fields = {"wf_refused": sorted(set(refused) | ({ran} if ran and ran != "-" else set())), "wf_tip_moved": None}
+    clear = _as_dict(c.get("wf_credential"))
+    denied = workflow_denials(c)
+    if clear.get("id") and clear.get("host") == ran and not clear.get("reprove"):
+        fields["wf_credential"] = dict(clear, denied=True)   # its scopes said yes and GitHub no: another one only
+        denied.add(clear["id"])
+    if denied:
+        fields["wf_denied"] = sorted(denied)
+    return fields
+
+
 def _corrects_finish_death(cur: dict[str, Any], out: str) -> bool:
     return out != "died" and cur.get("outcome") == "died" and cur.get("end_why") == SWEEP_DIED
 
@@ -37735,8 +37918,7 @@ def finish_result(entries, k, cur, op):
         # step's budget) and no stop left for a same-tip rule to read as this tip having run; where no host is left,
         # it waits queued under an inelig_ word naming the token, which the sweep's unclaimed card shows
         ran = _low(c.get("running_on"))
-        refused = [x for x in (c.get("wf_refused") or []) if isinstance(x, str)]
-        fields["wf_refused"] = sorted(set(refused) | ({ran} if ran and ran != "-" else set()))
+        fields.update(workflow_denied(c, ran))
         if c.get("host"):
             word["finish_stop"] = True
             word["park"] = {"reason": "%s (GitHub refused %s's push: its token lacks the workflow scope)" % (

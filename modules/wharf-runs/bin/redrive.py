@@ -38,9 +38,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Iterator, NamedTuple, Optional
 
+from common import load_source
 from park_words import QUEUE_WORD as QUEUE_WORD  # retained for readers of the park pass
 from park_words import WITHHELD, _deadline, _stays, _when, scanner, store_said
 
+park_starts = sys.modules.get("queue_park_starts") or load_source("queue_park_starts", str(Path(__file__).with_name("park_starts.py")))
+SEEN, SEEN_S = park_starts.SEEN, park_starts.SEEN_S
 JOB_ID = re.compile(r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")   # the queue's own: it names nothing, scan or none
 ENDED_ROADS = ("cancelled", "superseded")   # a done job's proof that is no landing
 HOME_KEY = "wharf-runs/queue-repo"   # dispatch-queue's home() reads it
@@ -323,8 +326,11 @@ def described(q: Any, e: dict, park: "dict | None", asked: bool = False, s: Any 
             is_spent = spent(e, "tries", _tries_code(d["row"], on["code"]), tip)["n"] >= limit
     if is_spent:
         d = hc.describe(e, park, spent=True)
+        d["kind"] = 9 if d["row"] in park_starts.ROWS else d["kind"]
         if limit == 1:
-            d["blocked"] = d["blocked"].replace(hc.TRIES_SPENT, "its one Claude fallback turn is spent")
+            d["blocked"] = d["blocked"].replace(hc.TRIES_SPENT, "its one restart on this tip is spent" if d["row"] in park_starts.RESTART_ROWS else "its one Claude fallback turn is spent")
+    if d and d["actor"] != hc.OWNER and park_starts.refusal(e):
+        d = dict(d, **hc.asked_of(e), kind=9, blocked=park_starts.refusal(e))
     worn = _worn(q, e, "wake") if d and on and not is_spent and d["row"] == "transient" and d["actor"] == hc.SWEEP_ACT else ""
     if worn:   # no wake of it is taken again
         d = hc.describe(e, park, spent=True)
@@ -668,12 +674,12 @@ END = "expire"   # act: a park whose row `expires`, proved to have no way on, is
 
 
 def _tries_max(row: str) -> int:
-    return POLICY_TRIES if row in POLICY_ROWS else TRIES
+    return 1 if row in park_starts.RESTART_ROWS else POLICY_TRIES if row in POLICY_ROWS else TRIES
 
 
 def _tries_code(row: str, code: str) -> str:
     """Bucket suffix for `redrive.tries`: keep checkpoint-hook `policy` distinct from generic `other` (`transient`)."""
-    return row if row in POLICY_ROWS else code
+    return "restart" if row in park_starts.RESTART_ROWS else row if row in POLICY_ROWS else code
 
 
 def _pin_of(e: dict) -> str:
@@ -685,9 +691,9 @@ def _pin_of(e: dict) -> str:
 def _writes_only(q: Any) -> bool:
     """True when this host is positively read as `writes`-only (park-wakes-redo S12)."""
     return not q.claims_here() and q.queue_mode_read()[0] == "writes"
-START_ROWS = ("G1", "G1r", "G4", "no-landing", "nothing-to-land", "G11", "failed", "died")
+START_ROWS = (*park_starts.ROWS, "G4")
 BOOK = {"wake": "tries", "start": "tries", "send": "relays"}   # act: the budget it spends
-KEYS = {"op", "act", "key", "store", "job_id", "code", "at", "by", "actor", "op_id", "host", "why", "was", "rid", "tip", "result", "for_act", "dep", "void", "clear", "tips", "verdict"}
+KEYS = {"op", "act", "key", "store", "job_id", "code", "at", "by", "actor", "op_id", "host", "why", "was", "rid", "tip", "result", "for_act", "dep", "void", "clear", "tips", "verdict", "finish", "credential"}
 GEN_RE = re.compile(r"[0-9a-f]{16}")
 # `wait` alone refunds (a stand's, a switch's); `unconfirmed`, a send whose reservation got no answer: nothing went out,
 # and the try stays spent; `card` closes `redrive_card` without touching `redrive` spend
@@ -879,7 +885,8 @@ def spent(e: dict, book: str, code: str, tip: str) -> dict:
     if "unread" in (e.get("redrive") or {}):
         raise ValueError("two copies' spend did not merge")
     rows = (e.get("redrive") or {}).get(book) or {}
-    rows = [r for k, r in rows.items() if (k.split(" ", 1)[1] == code if tip == NO_TIP else k == "%s %s" % (tip, code))]
+    codes = (code, *park_starts.RESTART_ROWS) if code == "restart" else (code,)
+    rows = [r for k, r in rows.items() if k.split(" ", 1)[1] in codes and (tip == NO_TIP or k.split(" ", 1)[0] == tip)]
     if not all(isinstance(r[f], int) and not isinstance(r[f], bool) and r[f] >= 0 for r in rows for f in ("n", "waits", "at")):
         raise ValueError("its spend does not read")
     return {f: max([r[f] for r in rows], default=0) for f in ("n", "waits", "at")}
@@ -904,57 +911,21 @@ def _ran_since(e: dict, lease: int) -> bool:
 
 def _let_go(rec: dict, act: str) -> None:
     """RECORD's reservation of ACT out of `held` and into `closed`."""
-    rec["closed"] = ((rec.get("closed") or []) + [rec["held"][act]["rid"]])[-CLOSED_KEEP:]
-    del rec["held"][act]
+    park_starts.let_go(rec, act, CLOSED_KEEP)
 
 
 def _record(e: dict) -> Any:
     """A copy of E's record, a start that a later run in E's history settled let go: a copy may leave that history behind."""
-    rec = copy.deepcopy(e.get("redrive"))
-    with contextlib.suppress(LookupError, TypeError, AttributeError):   # one that does not read goes on as it is
-        if _ran_since(e, rec["held"]["start"]["park"]["lease"]):
-            _let_go(rec, "start")
-    return rec
+    return park_starts.carried_record(e, _let_go)
+
+
+_start_ended = park_starts.start_ended
 
 
 def carry(new: dict, cur: dict) -> None:
     """NEW goes on as CUR's job: it keeps CUR's spend and reservations. Where NEW brings its own (a migrated copy), the
     higher of each count and the later of each act's reservations and of the last sends' ends, so no copy hands back a try."""
-    gens = [e["park_gen"] for e in (new, cur) if isinstance(e.get("park_gen"), int)]
-    if gens:
-        new["park_gen"] = max(gens)
-    was, own = _record(cur), _record(new)
-    if was is None or own is None or was == own:
-        if was is not None or own is not None:
-            new["redrive"] = own if was is None else was
-        return
-    out = copy.deepcopy(was)
-    try:
-        if "unread" in was or "unread" in own:
-            raise ValueError("one of them did not merge before")
-        for book in ("tries", "relays"):
-            rows = out.setdefault(book, {})
-            for key, r in (own.get(book) or {}).items():
-                rows[key] = {f: max(r[f], rows[key][f]) for f in r} if key in rows else copy.deepcopy(r)
-        closed = [r for r in own.get("closed") or [] if r not in (was.get("closed") or [])]
-        closed = (was.get("closed") or []) + closed
-        if closed:
-            out["closed"] = closed[-CLOSED_KEEP:]   # what is kept; the holds below are judged by all of them
-        held = out["held"] = {a: h for a, h in (out.get("held") or {}).items() if h["rid"] not in closed}
-        for act, h in (own.get("held") or {}).items():
-            if h["rid"] in closed:
-                continue
-            if act not in held or (h["park"]["lease"], h["at"]) > (held[act]["park"]["lease"], held[act]["at"]):
-                held[act] = copy.deepcopy(h)
-        ends = [x["last"] for x in (was, own) if x.get("last")]
-        if ends:
-            out["last"] = copy.deepcopy(max(ends, key=lambda x: x["at"]))
-    except (LookupError, TypeError, ValueError, AttributeError):
-        parts = []   # each record once, flat: a copy merged with its source again and again must not grow
-        for x in (was, own):
-            parts += [p for p in (x["unread"] if isinstance(x, dict) and isinstance(x.get("unread"), list) else [x]) if p not in parts]
-        out = {"tries": None, "unread": parts}   # a put never fails on it, and every redrive is refused (spent)
-    new["redrive"] = out
+    park_starts.carry(new, cur, _record, CLOSED_KEEP)
 
 
 def carry_wait(new: dict, cur: dict) -> None:
@@ -1031,7 +1002,7 @@ def apply(q: Any, cur: dict, op: dict) -> "tuple[bool, str]":
     read, leaves CUR as it was."""
     new = copy.deepcopy(cur)
     try:
-        got = _close(q, new, op) if op["act"] == "close" else _card(q, new, op) if op["act"] == "card" else _act(q, new, op)
+        got = park_starts.put(q, new, op) if op["act"] == "put" else _close(q, new, op) if op["act"] == "close" else _card(q, new, op) if op["act"] == "card" else _act(q, new, op)
     except (LookupError, TypeError, ValueError, AttributeError) as x:
         got = "refused: it does not read (%s)" % type(x).__name__
     if got not in ("queued", "reserved", "closed", "noticed", "kept", "clear", q.DONE):
@@ -1049,13 +1020,15 @@ def _fenced(q: Any, cur: dict, op: dict) -> str:
         return "refused: malformed"
     if "dep" in op and (op.get("act") != "send" or op.get("code") != "after"):
         return "refused: malformed"
+    if "credential" in op and op["act"] not in ("start", "put"):
+        return "refused: malformed"
     return "" if q.ledger(cur) and op["job_id"] == cur["job_id"] else "moved"
 
 
 def _starting(q: Any, cur: dict) -> bool:
     """Whether a start of CUR is reserved with its end unknown. A run of a later lease settles it."""
     held = ((cur.get("redrive") or {}).get("held") or {}).get("start")
-    return bool(held) and not _ran_since(cur, held["park"]["lease"])
+    return bool(held) and not _start_ended(cur, held["park"]["lease"])
 
 
 def _sending(cur: dict, now: dict, at: int) -> bool:
@@ -1144,6 +1117,8 @@ def _act(q: Any, cur: dict, op: dict) -> str:
     act, was = op["act"], op["was"]
     book = BOOK.get(act)
     why = _fenced(q, cur, op) if book or act in (END, KEEP) else "refused: malformed"
+    if "finish" in op:
+        return "refused: finish rights go only with a reserved put"
     if why:
         return why
     if q.moved_fields(was, cur):
@@ -1219,7 +1194,11 @@ def _act(q: Any, cur: dict, op: dict) -> str:
         return q.ledger_unpark(cur, dict(op, wake=wake, **skip), q.PARKED, at)[1]
     if act in rec.setdefault("held", {}):
         _let_go(rec, act)
-    rec["held"][act] = {"rid": op["rid"], "tip": tip, "at": at, "host": op["host"], "park": now}
+    if act == "start" and "retry" in rec["held"]:
+        _let_go(rec, "retry")
+    rec["held"][act] = {"rid": op["rid"], "tip": tip, "at": at, "host": op["host"], "park": now, "bcode": bcode}
+    if op.get("credential"):
+        rec["held"][act]["credential"] = op["credential"]
     return "reserved"
 
 
@@ -1410,10 +1389,16 @@ def _close(q: Any, cur: dict, op: dict) -> str:
     if op["result"] not in CLOSES[act] or op["code"] != held[act]["park"]["code"]:
         return "refused: malformed"
     h = held[act]
+    if act == "start" and op["result"] == "wait" and cur.get("id") == h.get("put_id") \
+            and cur.get("state") in ("claimed", "waiting", "running"):
+        return "refused: a claim of this start is live"   # that claim runs on the charge: its own end settles it
     if op["result"] == "wait":
         book = BOOK[act]
-        r = spent(cur, book, h["park"]["code"], h["tip"])
-        cur["redrive"][book]["%s %s" % (h["tip"], h["park"]["code"])] = dict(r, n=max(0, r["n"] - 1), waits=r["waits"] + 1, at=op["at"])
+        code = h.get("bcode", h["park"]["code"])
+        r = spent(cur, book, code, h["tip"])
+        cur["redrive"][book]["%s %s" % (h["tip"], code)] = dict(r, n=max(0, r["n"] - 1), waits=r["waits"] + 1, at=op["at"])
+        if act == "start" and cur.get("state") == "queued":
+            park_starts.keep_retry(q, cur, h, op["at"])
     if op["result"] == "sent":
         if h["park"].get("kind") == "after":
             # its tries go with the job through every put, fallback and move, also where its id or an older host drops the
@@ -2049,26 +2034,16 @@ HANDLERS["tip-held"] = (Handler(END, existing_wake), ASK)
 HANDLERS["no-brief"] = (Handler("wake", brief_wakes), Handler(KEEP, brief_kept), Handler(END, brief_gone))
 for _name in POLICY_ROWS:
     HANDLERS[_name] = (POLICY_WAKE, POLICY_ASK, ASK)
+for _name in park_starts.ROWS:
+    HANDLERS[_name] = (Handler("start", park_starts.prove, park_starts.effect,
+                             "restart" if _name in park_starts.RESTART_ROWS else "stop"),
+                       Handler("send", park_starts.ask, ask_skipper), ASK)
 
 
-SEEN = "redrive-sweep.json"   # in qdir(): when a sweep last reached its park pass here, switched on and held by nothing
-SEEN_S = 2 * 3600   # s: a sweep starts every 10 min and a loaded host's pass has run past 40
-
-
-def vouches(common: Any, qb: Any, road: str) -> Optional[str]:
+def vouches(common: Any, qb: Any, road: str, dry: bool = False) -> Optional[str]:
     """None when this host's sweep moves parks by the lander's ROAD, else why not (autofinish-run's sweep_vouches). A
     road no HANDLERS row starts by is served nowhere, whatever the switch says."""
-    if not road or not any(h.road == road for moves in HANDLERS.values() for h in moves):
-        return "no park handler serves the %s road" % (road or "unnamed")
-    mode, bad = qb.parse_limit(MODE, *common.config_read(MODE))
-    if bad or mode != "on":
-        return "%s is not on here" % MODE
-    try:
-        at = json.loads((Path.home() / "Library/Caches/run-seed/queue" / SEEN).read_text(encoding="utf-8"))["at"]
-        age = time.time() - at
-    except (OSError, ValueError, TypeError, KeyError):
-        return "no sweep's park pass has run here"
-    return None if -60 <= age <= SEEN_S else "no sweep's park pass has run here for %d min" % (age // 60)
+    return park_starts.vouches(common, qb, HANDLERS, road, dry)
 
 
 def _seen(q: Any) -> None:
@@ -2259,7 +2234,7 @@ def propose(q: Any, s: Any, k: str, e: dict, read: list, until: float, skip_send
                         op["why"] = "notice, two days before its end: " + op["why"]
                     return op, h, "", 0
             why = near[1] or why
-            if h.act == KEEP or (stays and ((h is ASK and why == _NO_ASK_YET)
+            if h.act == KEEP or (stays and ((h.act == "send" and why == _NO_ASK_YET)
                                             or (h is POLICY_ASK and why in ("its Claude fallback can run", "not a pending vendor policy park")))):
                 why = stays   # no source here to speak of, or a fallback ask that did not apply, is no reason of its own
     finally:
@@ -2500,19 +2475,7 @@ def _reconcile_card(q: Any, s: Any, k: str, e: dict, rc: dict) -> str:
 def _kept(q: Any, e: dict, op: dict) -> str:
     """Why reservation OP may not go out for E, read back: "" while it stands on the same park or wait identity, still
     not the owner's, and nothing on the entry stops it."""
-    hold = ((e.get("redrive") or {}).get("held") or {}).get(op["act"]) or {}
-    if hold.get("rid") != op["rid"]:
-        return "its reservation is gone"
-    if "dep" in op:
-        if e.get("state") != "queued" or not same_wait(e, hold.get("park"), wait_mark(q, e, op["dep"])):
-            return "its wait changed"
-        return "a run of it may still be live" if e.get("running_on") or e.get("claimed_by") else ""
-    if e.get("state") != q.PARKED or hold.get("park") != mark(q, e):
-        return "its park changed"
-    d = q.hold_mod().describe(e, q.park_of(e))
-    if not _mine(q, d):
-        return "its park is no longer the pass's"
-    return _unsafe(q, e, "start", d["row"]) if op["act"] == "start" else ""
+    return park_starts.kept(q, e, op)
 
 
 def _after_kept(q: Any, s: Any, k: str, e: dict, op: dict) -> "tuple[str, dict]":
@@ -2636,6 +2599,8 @@ def act(q: Any, s: Any, k: str, op: dict, h: Handler, used: "list[int]", writes_
             _SNAP.pop(id(s), None)
         else:
             _SNAP[id(s)] = prev_snap
+    if op["act"] == "start" and result == "queued":
+        return "queued"   # its reservation follows the job until a real start or a confirmed wait
     if result not in CLOSES[op["act"]]:
         q.event("redrive-open", key="%s:%s" % (s.name, k), rid=op["rid"], why="its end is not known" + why)
         return "its end is not known" + why
@@ -2681,6 +2646,9 @@ def chosen(q: Any, read: list, unread: list, say: Any, registry: tuple, on: bool
     for s, entries in read:
         for k, e in entries.items():
             try:
+                if on and not writes_only:
+                    if park_starts.reconcile(q, s, k, e):
+                        e = entries[k] = s.entries().get(k) or e   # judged as the close left it, or its move reads `moved`
                 park = q.park_of(e)
                 if writes_only:
                     if q.ledger_state(e) != q.PARKED or e.get("state") != q.PARKED or e.get("kind") == q.FINISH:
@@ -2914,6 +2882,7 @@ def _walk(q: Any, got: dict, seen: bool = False, writes_only: bool = False) -> N
     """The pass itself, GOT filled in: oldest first, from where the last one's time ran out. SEEN: a sweep's, switched on."""
     until, registry = time.monotonic() + PASS_BUDGET, q.common.read_registry()
     _EXISTING_SEEN.clear()   # each pass proves its own tips
+    park_starts._REFUSALS.clear()
     if registry[1]:
         got["held"] = "the scope registry does not read"   # no scope's fence can be judged
         return

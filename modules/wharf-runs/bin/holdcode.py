@@ -248,6 +248,8 @@ _add("G11|failed|died", 1, SWEEP_ACT, "its launch stopped or its run died", "a c
      _RESTART, **_FINISH)
 _add("workflow-scope", 1, SWEEP_ACT, "GitHub refused its push: the host's token lacks the workflow scope",
      "that credential's proved right to push workflows", _RESTART, **_FINISH)
+for _finish_row in ("G1", "G1r", "no-landing", "nothing-to-land", "G11", "failed", "died", "workflow-scope"):
+    ROWS[_finish_row]["handler"] = "land_put_step"
 _add("main-red", 6, LANDER, "main was red under its landing", "main green again", "the lander's main-red road",
      handler="road_main_red", **_FINISH)
 _add("G0|G2|G3|G5|G6|G7|G8|G9|G10|error", 1, SWEEP_ACT,
@@ -517,6 +519,8 @@ def _line_asks(e: dict, code: str) -> bool:
     step is its producer's own word, whatever else the line says, bar the one sentence of a review question asked."""
     line = str(e.get("line") or "")
     said = _unquoted(line)
+    if code != "G4" and re.search(r"(?:open for|waits for) the owner", said, re.I):   # a G4's items are keel's to judge
+        return True
     if code == "G1r" and _ASKED_STOP_RE.search(said):
         return True
     if code not in ("stop", "stopped", "no-landing") and (code not in _GUESSED or _STEP_RE.search(line)):
@@ -652,7 +656,12 @@ def _row_of(e: dict, park: dict) -> str:
         code = code_of(_LEGACY[code], said, "ci" if code == "vendor-ci-pending" else None)
     if on == "build":
         code = _BUILD_ENDS.get(code, code)
-    refused = e.get("wf_refused")
+    refused, clear = e.get("wf_refused"), e.get("wf_credential")
+    if isinstance(clear, dict) and not clear.get("denied") and not clear.get("reprove") \
+            and clear.get("id") not in (e.get("wf_denied") or []) and clear.get("host") == str(park.get("by") or "-").lower():
+        refused = None   # that host ran on a cleared credential and stopped for another cause
+    if e.get("wf_tip_moved"):
+        refused = None   # GitHub refused an earlier tip: a refusal of this one clears the mark (workflow_denied)
     if on == "finish" and code == "G11" and isinstance(refused, list) and str(park.get("by") or "-").lower() in refused:
         return "workflow-scope"
     row = ROWS.get(code)
@@ -836,7 +845,7 @@ def describe(e: dict, park: "dict | None", spent: bool = False) -> "dict | None"
                    if row["actor"] == SKIPPER else "the same step again")
         blocked = (blocked + "; " if blocked and spent else "") + "only that breaker frees it by itself"
     put = e.get("land_put")
-    if row["handler"] == "land_put_step" and isinstance(put, dict) and put.get("at") == park.get("at"):
+    if row["handler"] == "land_put_step" and row["kind"] == 7 and isinstance(put, dict) and put.get("at") == park.get("at"):
         said, blocked = _land_words(put)
         row = dict(row, **said)
     return dict(row, row=name, code=str(park.get("code") or ""), wake=park.get("wake"), blocked=blocked)

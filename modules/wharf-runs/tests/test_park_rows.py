@@ -120,6 +120,7 @@ for gate, line, name, kind, actor in (
         ("no-landing", "⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — your answer in docs/x.md", "ask", 0, "owner"),
         ("no-landing", "⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — Sam's yes", "ask", 0, "owner"),
         ("G11", "⚠ not merged: D3 waits for the owner", "ask", 0, "owner"),
+        ("G4", "⚠ step 4 — D3 open for the owner: docs/x.md D3", "G4", 1, "sweep"),
         ("G1r", "⚠ step 1 — the review asks the owner about a name", "G1r", 1, "sweep")):
     with patch.object(common, "OWNER_NAME", "Sam"):
         is_row(finished("stopped", gate, line), name, kind, actor, "a stop at %s whose line is `%s`" % (gate, line))

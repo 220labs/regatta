@@ -548,7 +548,7 @@ class Pass(QueuePass):
                 (0, "not on a vendor arm", {"park": {"code": "policy"}}),
                 (0, "named no service", {"park": {"code": "other", "why": "HTTP 503 from the routing service"}}),
                 (0, "nothing is owed", {"park": {"code": "refused-for-good", "why": "refused for good, x.md S3 is stamped done on main"}}),
-                (0, "no handler", {"kind": "finish", "park": {"code": "G1", "wake": "lander"}}), (0, "", {"state": "queued", "park": None}),
+                (0, "only the park's own host", {"kind": "finish", "park": {"code": "G1", "wake": "lander"}}), (0, "", {"state": "queued", "park": None}),
                 (1, "", {"park": {"code": "remedy-spent"}}), (1, "", {"park": {"code": "budget"}}), (1, "", {"park": {"code": "unproved"}}),
                 (1, "", {"park": {"code": "nobody-knows-it"}}), (1, "", {"park": {"code": "merge"}}), (1, "", {"park": {"code": "refused-for-good"}})):
             with self.subTest(kw):
@@ -1624,7 +1624,7 @@ class Overdue(QueuePass):
                 self.overdue_job(5, age=50 * 3600, redrive={"relays": {TIP + " no-commit": {"n": 3, "waits": 0, "at": 1}}})]
         self.put(*jobs)
         listed = [k for k in ("j0", "j1", "j2", "j3", "j4") if self.stays(k)["proposal"].startswith("send: ")]
-        self.assertIn("no handler for it yet", self.stays("j3")["stays"], "47 h: the row's own word")
+        self.assertIn("only the park's own host", self.stays("j3")["stays"], "47 h: the served row still needs its host's proof")
         self.switch("dry")
         self.assertEqual((self.go(), self.last["cards"], self.posts, self.cards), (["dry"] * 3, [], [], []))
         dry = [m["key"] for m in self.last["moves"]]

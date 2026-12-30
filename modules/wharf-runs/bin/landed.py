@@ -1444,7 +1444,7 @@ def _sha_of(s):
 
 
 def judge(repo, branch, sightings=(), seen="", fetch=True, github=None, required_tip="", recheck=None,
-          stamp="gh_checked", probe=False):
+          stamp="gh_checked", probe=False, observed_heads=None):
     """(verdict, why, new_sighting) for BRANCH of REPO against origin/<main> (the module's header). SIGHTINGS:
     {"sha", "fork"} (or a bare sha) seen on the branch while main lacked it; SEEN: the tip recorded at enqueue
     whatever it was (it tells a branch deleted from origin from one never pushed). GITHUB: ask road 3 — always
@@ -1459,7 +1459,8 @@ def judge(repo, branch, sightings=(), seen="", fetch=True, github=None, required
     reader that needs a proved miss and may leave no judgement behind (redrive's listing, with GITHUB True): no landed
     proof or content scan is written down, and `waiting` or `gone` is said only where GitHub answered, no pull request
     of the branch is open, origin is known to have held it, every tip it was seen at is here and one of them is off
-    main; else `unknown`."""
+    main; else `unknown`. OBSERVED_HEADS: an exact (main, branch) pair the caller just verified on origin,
+    with both objects here; use it without fetching or consulting tracking refs."""
     if not (Path(repo) / ".git").exists() and not _out(repo, "rev-parse", "--git-dir"):
         return "unknown", "no clone of the repo here", None
     import time  # noqa: PLC0415
@@ -1468,7 +1469,12 @@ def judge(repo, branch, sightings=(), seen="", fetch=True, github=None, required
     ref = "origin/%s" % main
     gh_unknown = None
     try:
-        m, live = heads(repo, branch, fetch)
+        if observed_heads is None:
+            m, live = heads(repo, branch, fetch)
+        else:
+            m, live = observed_heads
+            if not all(SHA_FULL.fullmatch(str(x)) and _exists(repo, x) for x in (m, live)):
+                raise Unknown("the observed origin pair is not here")
         # read afresh at every judgement: a local or archived ref that moved during the pass is a new tip to prove
         local, local_archived, origin_archived = _commits(repo, [r + branch for r in ("refs/heads/", "refs/archive/", "refs/archive/origin/")])
         local, archived = local or None, [x for x in (local_archived, origin_archived) if x]

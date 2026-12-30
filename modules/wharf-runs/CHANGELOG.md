@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- park-wakes-redo S14 landing review (2026-12-30): a relaunched stop keeps its own rule, so a landing its mode launched is
+  held once that mode is lowered. A person's unpark closes an older refunded retry, which refused every later claim. A
+  workflow refusal no longer holds a build, nor a later tip read to change no workflow file; the refused tip stays held.
+  An answered landing keeps its refused hosts and denied credentials. A credential read git or GitHub did not answer is
+  unknown, never a missing right, and a push URL with a user name is read. A proved stop whose attempts are spent is
+  asked about, a lost write race gives the restart back, a quoted owner's word holds nothing, and a reservation closed
+  in a pass no longer costs the next move that pass (`tests/test_park_starts.py`). The second round: a fix round's landing
+  is judged at its new tip, a peer that has not read a tip and a clone behind main hold nothing on it, a stop of a run
+  free of the scope is that stop's own, a `--replace` over a live build keeps the refusals, and a credential helper's own
+  error is no missing right.
+
 
 - vm-pipeline S9 landing review (2026-12-30): real Packer refused both templates (a validation message must be a
   sentence; `endswith` needs 1.13), and the finalizer refused every agent image over Orca's packaged test keys and the
@@ -19,6 +30,14 @@
   rejection by Packer now runs the gcloud bake: the same render and finalizer, no service account or temporary SSH login,
   cleanup proof from a stopped VM before candidate capture, and marked builder resources removed on exit.
   `scratch-tidy` recognizes the bake suite's temporary folders (`tests/image_bake.py`, `tests/test_scratch_tidy.py`).
+
+- park-wakes-redo S14 claim proof (2026-12-30): every refused claimant must supply a fresh, non-denied workflow
+  credential proof, including with a peer's retained slot or no slot. A failed proof submits no claim and frees
+  the local reservation; the reducer independently refuses missing, malformed and denied proofs without spending a lease.
+
+- park-wakes-redo S14 saved refusals (2026-12-30): retained workflow clearance supersedes both refusal producers'
+  saved text even when a long host name clips the final scope words. Peer sweeps clear stale unclaimed clocks;
+  unrelated refusals still hold. Cases use the real printers and clipping after replacement, unpark and both pass puts.
 
 - Running Antigravity builds pass their login's 5-hour soft bar and pace on later turns, reviews and merge runs.
   The login's own reading still enforces hard and weekly ceilings, locks, cooldowns and person holds. An owner's
@@ -51,6 +70,14 @@
   claim skipped the ask and was handed back `account-limits` (15 to 18 tries on four landings in one night). The first claim
   at a tip, a new tip, and a landing whose last end there was anything else still go to the yard with no login asked
   (`dispatch-queue`'s `yard_left`, `tests/test_claim_admission.py`).
+- park-wakes-redo S14 clearance follow-up (2026-12-30): peers supersede obsolete workflow refusal stamps while retaining
+  unrelated refusals. Ordinary queued finish starts revalidate consumed clearance under the start lock, and marked
+  clearance is proved afresh at claim even after a recent eligibility read; an unproved claim keeps the mark.
+- park-wakes-redo S14 credential rotation (2026-12-30): stop starts revalidate the claimed workflow clearance under
+  the start lock, as restart starts do. A changed or unproved credential refuses the start without denying the original.
+- park-wakes-redo S14 fix round (2026-12-30): finish puts and a person's unpark keep workflow clearance visible to
+  peers while requiring its host to prove the present credential again. Denied digests survive other hosts' claims
+  and replacement puts, so a credential GitHub refused after clearance stays refused across the fleet.
 - scratch-tidy (2026-12-29): the loose-names case no longer makes two folders whose names differ by one capital letter, which
   a Mac's disk takes for one, and a case holds `pending-step.` to the fenced list.
 - blockquoted-stop-mark, quoted-mark-note-end (2026-12-30, logbook #7979, #6915): `handover._has_stop_mark()` now ignores
@@ -110,6 +137,32 @@
   or a prose file is none) is dropped before its check and again at its promotion. A split over one is
   refused, and the build patches. The step's `early-redesign` row says `confirmed_s1: true` (`tests/approach_cases.py`,
   `tests/decide_cases.py`, `tests/test_claude_road.py`, `tests/test_early_road.py`).
+- park-wakes-redo S14 landing review (2026-12-29): a host GitHub refused for the workflow scope is proved again at the
+  claim of a new tip's or a person's put, where it stayed excluded for good; a credential refused after its clearance never
+  clears again; a peer leaves a cleared landing to its own host. A failure that put nothing gives the restart back, a
+  wait claimed again keeps its charge, an unclaimed put parked again costs nothing, a lapsed suspended force is
+  resolved before the put, and `dry` proposes the starts `on` would make. A waiting `stop` or `restart` landing keeps
+  its own hand-back code. A credential changed since its clearance is proved afresh after a person's unpark and the
+  pass's own put, one unread only at the put costs no restart, and a start ignores another host's clearance. A G4 stop stays keel's (`tests/test_park_starts.py`, `tests/test_park_rows.py`).
+- park-wakes-redo S14 replacement review (2026-12-29): accepted same-tip and new-tip finish replacements close an
+  obsolete retry template while retaining historical spend and closed ids. Late old-tip refunds no longer impose
+  backoff on the replacement. Reservation record helpers move out of `redrive.py`, keeping the park pass below the
+  3,000-line gate without a waiver; ask regressions now name the served G1 row's actual missing host proof
+  (`tests/test_park_starts.py`, `tests/test_redrive_ask.py`).
+- park-wakes-redo S14 recovery review (2026-12-29): nothing-to-land proofs judge the verified live origin pair even
+  with missing or stale tracking refs; same-tip replacements retain the death count. A queued retry refunded as a
+  wait regains its charge and a fresh reservation atomically at claim, with entry fences, backoff and replay-safe
+  refunds. Confirmed sessionless failures settle reservations while pre-start waits and expiries retain their refund
+  (`tests/test_park_starts.py`, `tests/test_scope_queue.sh`).
+- park-wakes-redo S14 review fixes (2026-12-29): workflow clearance follows the landing worktree through eligibility
+  and start; a lost put acknowledgement keeps its reservation for reconciliation; replacements carry the recovery
+  actor into the landing. Regressions cover distinct checkout credentials, lost acknowledgements and prior actors.
+- park-wakes-redo S14 (2026-12-29): proved local finish stops put their named landing road through the shared park
+  pass. Conditional replacement preserves placement, constraints and the start reservation; confirmed waits and
+  expired pre-start claims refund once with backoff. G11, failed and died share one restart per tip. Workflow faults
+  retain their host exclusion and require the same actual push credential's fresh repository and scope proof at
+  selection, claim and start; unproved permission and terminal stops ask for the landing with no new restart.
+  Existing landing gates and the default-dry switch remain in force (`tests/test_park_starts.py`).
 - early-redesign S30 (2026-12-29): `build-review compare --ab` resolves whole landings across every attempt and split
   part via bounded paginated GitHub GETs, requiring exact case-insensitive head/base repository, configured base
   (preserving slashes) and a merge commit proved on selected main. A pull request merged before the step's first

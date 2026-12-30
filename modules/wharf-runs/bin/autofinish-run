@@ -2700,7 +2700,7 @@ def sweep_road_owned(t, prev, road):
         return Refusal("the main-red card store does not read here: the %s road waits" % road)
     if red and not red[0]:
         return Refusal("it waits on main's red, which that road moves: the %s road waits" % road)
-    return done_let_go(t, road)
+    return workflow_start_refusal(t) or done_let_go(t, road)
 
 
 def status_cancelled(s, row):
@@ -2711,6 +2711,8 @@ def status_cancelled(s, row):
         return False
     where = "/repos/%s/actions/runs/%s" % (s, hit.group(1))
     st, run = common.api("GET", where)
+    if st == 404:
+        return "gone"
     newest = run.get("run_attempt") if st == 200 and isinstance(run, dict) else None
     if not made or not isinstance(newest, int):
         return None
@@ -2751,6 +2753,8 @@ def context_verdicts(s, sha, ctx):
                 continue
             ok = ends.get(r.get("state"))
             cut = status_cancelled(s, r) if ok is False else False   # check-linux posts `failure` for a cancelled run
+            if cut == "gone":
+                return "the required check's recorded Actions run is gone"
             if cut is None:
                 return None
             rows.append((r.get("created_at"), None if cut else ok, True))
@@ -2776,6 +2780,8 @@ def red_check_passed(t, since):
     cleared = False
     for ctx in need:
         got = context_verdicts(s, t.tip, ctx)
+        if isinstance(got, str):
+            return got
         if not got or not got[-1][1]:
             return "%s has no passing verdict on this head" % ctx if got is not None else "%s is running or did not read" % ctx
         before = [ok for at, ok in got if at <= since and ok is not None]
@@ -2886,8 +2892,8 @@ def still_unlanded(t):
     """None when the branch holds work main lacks as it is now (landed.py's own_work, which leaves the brief out), a dry merge
     of it changes main's tree, and landed.py says none of it landed; else why not."""
     dry = getattr(t, "dry_pred", False)
-    ref = fetch_main(t, fetch=not dry)
-    main = git(t.path, "rev-parse", "--verify", "--quiet", ref + "^{commit}") if ref else ""
+    ref = None if getattr(t, "sweep_main", None) else fetch_main(t, fetch=not dry)
+    main = getattr(t, "sweep_main", None) or (git(t.path, "rev-parse", "--verify", "--quiet", ref + "^{commit}") if ref else "")
     if not main:
         return "origin's main did not read"
     landed = load_bin("landed.py")
@@ -2904,13 +2910,30 @@ def still_unlanded(t):
             return why
         if all(p.startswith(landed.DROPPED) for p in paths):
             return "main holds the branch's work already, so it changes nothing"
-        said, proof, _ = landed.judge(str(t.primary), t.branch, seen=t.tip, required_tip=t.tip, fetch=not dry)
+        said, proof, _ = landed.judge(str(t.primary), t.branch, seen=t.tip, required_tip=t.tip, fetch=not dry,
+                                      **({"observed_heads": (main, t.tip)} if getattr(t, "sweep_main", None) else {}))
     except Exception as x:  # noqa: BLE001  # cq: broad-except a proof that broke proves nothing, and starts nothing
         said, proof = "unknown", type(x).__name__
     finally:
         for k, v in kept.items():
             setattr(landed, k, v)
     return None if said == "waiting" else "whether it landed reads %s (%s)" % (said, proof)
+
+
+def entry_clearance(entry):
+    """The push credential queue ENTRY was cleared on for this host, or None: another host's, or one GitHub refused after
+    it (`denied`), or marked for new proof (`reprove`), says nothing of a start here."""
+    clear = (entry or {}).get("wf_credential") or {}
+    return clear.get("id") if clear.get("host") == self_host() and not clear.get("denied") and not clear.get("reprove") \
+        and clear.get("id") not in ((entry or {}).get("wf_denied") or []) else None
+
+
+def workflow_start_refusal(t):
+    """Reprove any consumed clearance in the landing checkout, for ordinary and sweep starts alike."""
+    expected = getattr(t, "sweep_credential", None)
+    if expected and load_bin("park_starts.py").workflow_right(t.path) != expected:
+        return Refusal("no matching workflow push clearance: the start waits")
+    return None
 
 
 def road_sweep_restart(t, prev):
@@ -2922,15 +2945,20 @@ def road_sweep_restart(t, prev):
     no = sweep_road_owned(t, prev, "restart")
     if no:
         return no
-    if host_fault(t, prev["session"], outcome, gate, [stop_line(t, prev) or ""]):
-        return Refusal("GitHub refused its push for this host's token: a clean merge clears no such fault, the restart road waits")
-    if read_origin(t) != t.tip:
-        return Refusal("origin's %s is not this tip, or did not read: the restart road waits" % t.branch)
-    ref = fetch_main(t, fetch=not getattr(t, "dry_pred", False))
-    main = git(t.path, "rev-parse", "--verify", "--quiet", ref + "^{commit}") if ref else ""
-    if not main:
-        return Refusal("origin's main did not read: the restart road waits")
+    starts = load_bin("park_starts.py")
+    if host_fault(t, prev["session"], outcome, gate, [stop_line(t, prev) or ""]) and not getattr(t, "sweep_credential", None):
+        return Refusal("GitHub refused this host's token: no matching workflow push clearance, the restart road waits")
+    try:
+        pair = starts.origin_pair(load_bin, t)
+    except (OSError, ValueError):
+        return Refusal("origin's exact pair is not this tip, or did not read: the restart road waits")
+    main = pair[0]
     why = dry_merge(t, main)[1]
+    try:
+        if starts.origin_pair(load_bin, t) != pair:
+            why = "origin's pair changed after the dry merge"
+    except (OSError, ValueError):
+        why = "origin's pair did not read after the dry merge"
     return Refusal("%s: the restart road waits" % why) if why else None
 
 
@@ -3044,7 +3072,7 @@ def lander_refusal(t, prev, road, e, dry=False):
     why = automerge_refusal(t)
     if why:
         return why
-    no = sweep_vouches(road) if road in SWEEP_ROADS else None
+    no = sweep_vouches(road, getattr(t, "sweep_dry", False)) if road in SWEEP_ROADS else None
     if no:   # asked at the put and again at the claimed start: a switch turned off between them holds the start
         return Refusal("%s: the %s road waits" % (no, road))
     t.road_line = road_line(prev) if road in SWEEP_ROADS else ()
@@ -8830,6 +8858,9 @@ def queued_main(argv):
         # road on this host is bounded by lander.json); a new commit is put afresh, and a person's launch may try it again
         why = "refused for good on tip %s (a new commit on the branch is put afresh, or /finish typed in its worktree): %s" % (
             tip[:7], why)
+    if rc == 3 and not final and args.by == "lander" and args.road in SWEEP_ROADS:
+        code = handback_code(why) or ("account-limits" if login_wait(why) else "start-refused")
+        return back("refused", why, "wait", code, wait_s=EVIDENCE_WAIT_S)
     if final:
         return back("failed", why)
     if handback_code(why) == "stuck-key":
@@ -10048,6 +10079,7 @@ def run_main(args):
         print("autofinish-run: %s" % why, file=sys.stderr)
         return 4
     t = Tree(os.path.abspath(os.path.expanduser(args.worktree)))
+    t.sweep_credential = entry_clearance(getattr(args, "queue_entry", None)) or os.environ.get("AUTOFINISH_WORKFLOW_CREDENTIAL")
     bad = t.problem()
     if bad:
         print("autofinish-run: %s: %s" % (args.worktree, bad), file=sys.stderr)
@@ -10951,13 +10983,14 @@ def lander_armed(road=None):
     return None if no_tick and road not in (None, "verdict") and not sweep_vouches(road) else no_tick
 
 
-def sweep_vouches(road):
+def sweep_vouches(road, dry=False):
     """None when this host's queue sweep moves a stop by ROAD: the landings switch on, and redrive.py's own word that a
-    handler serves the road, `wharf-runs/redrive` reads `on` and a sweep reached its park pass here lately. Else why not."""
+    handler serves the road, `wharf-runs/redrive` reads `on` and a sweep reached its park pass here lately. Else why not. DRY: a
+    redrive pass that writes nothing asks, so `dry` is no refusal."""
     if not getattr(common, "autofinish_landings", lambda: False)():
         return "the landings switch is off here"
     try:
-        return load_bin("redrive.py").vouches(common, load_bin("queue_blame.py"), road)
+        return load_bin("redrive.py").vouches(common, load_bin("queue_blame.py"), road, dry)
     except Exception as x:  # noqa: BLE001  # cq: broad-except a sweep that cannot be judged vouches for nothing
         return "whether the sweep serves the %s road could not be told (%s)" % (road, type(x).__name__)
 
@@ -14256,7 +14289,7 @@ def start(t, args):
     t.same_tip_held = None
     t.handed = False
     t.policy_put = None
-    why = tree_refusal(t, prev, args.by, sent, road=road, dry=getattr(args, "dry", False), resumed=resumed,
+    why = workflow_start_refusal(t) or tree_refusal(t, prev, args.by, sent, road=road, dry=getattr(args, "dry", False), resumed=resumed,
                        placing=lambda: getattr(args, "finish_spec", False) or not args.queue and queue_home()) \
         or lock_refusal(t, args.session, args.by == "typed") or store_refusal(t, args)
     if why:

@@ -65,6 +65,8 @@ fi   # part 1
 if part_on 2; then
 echo "shared CI, clean-base and hand-back wakes (park-wakes-redo S9): tests/test_redrive_existing.py"
 python3 "$(dirname "$0")/test_redrive_existing.py" || exit 1
+echo "proved finish stops and reserved landing puts (park-wakes-redo S14): tests/test_park_starts.py"
+python3 "$(dirname "$0")/test_park_starts.py" || exit 1
 echo "prove kind-3 transient service recovery before requeue (park-wakes-redo S10): tests/test_redrive_transient.py"
 python3 "$(dirname "$0")/test_redrive_transient.py" || exit 1
 echo "each host's lanes on or off in real time (dispatch host, fleet-switch): tests/test_fleet_switch.py"
