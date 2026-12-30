@@ -53,6 +53,19 @@
   Export PDF prints the report alone, on A4 or Letter. No paragraph of a pull request, picture or caption that names a
   confidential scope is read or shown, and a changed fence removes every picture helm drew before it; keel's diagram cache,
   which drew a doc's Mermaid, keeps its copies.
+- A confidential scope has the daily report too (2026-12-29, scope-console S9): `helm board --scope`'s `days` holds the whole
+  day (landings by ship, finished ships and their docs' images, fixes, upkeep, orphans, stops, blocked steps, decisions,
+  summary, resources), read inside the scope (`bin/scope_days.py`). `regatta helm report --scope NAME [--day DATE] [--open]`
+  writes it as one page into the scope's `console/`, mode 0600, and is refused outside the scope. The summary runs on a login
+  the scope may use, at most every 30 minutes a scope, its words kept in `console/day/` (`bin/scope_brief.py`): the scope's
+  job, which started no model before, now starts that one. What is not read says so: other vendors' tokens, machines' cost.
+  Ships and decisions read `unread` where the docs did not, and Claude's figure is a floor beside a machine that pushes its
+  usage files, which leave a confidential scope's rows out. A part that fails costs itself, never the scope's document.
+  The owner's time is the scope's total and its overhead, marked where it was split before the registry changed. In the report and
+  on the scope's cards, another scope's ship with a step here shows as a token, never its topic or id.
+  A ship's diagram and prototype are left out, as both are drawn through folders any session reads. The document has a
+  fourth file, `figures.json`. The shared page's rows are unchanged (`tests/reports_rows_cases.py`); its readers now give git
+  a doc's path by stdin, where a process list showed it. Cases: `tests/test_scope_days.py`.
 - Backlog Course reads (2026-12-28): failed Git reads stop publication and keep page Saves pending for retry,
   preserving holds, answer authors and Open feedback. Missing documents and root parents remain empty; pruned
   dropped commits hold no pass. Releases dated beyond the clock allowance cover no later hold, including stored

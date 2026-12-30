@@ -10,11 +10,13 @@ import json
 import math
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
 from pathlib import Path
 
+import gh_prs
 import helmlib
 import scope_doc
 
@@ -38,7 +40,13 @@ def shape(doc, kind):
     if kind == "usage":
         return number(doc.get("sampled")) and all(number(r.get("at")) and number(r.get("cost_list")) for r in rows)
     if kind == "landings":
-        return all(number(r.get("at")) and all(isinstance(r.get(k), str) for k in ("repo", "branch")) for r in rows)
+        halts = doc.get("stopped", [])
+        return isinstance(halts, list) and all(isinstance(r, dict) and number(r.get("at")) and all(isinstance(r.get(k), str) for k in ("repo", "branch"))
+                                               for r in rows + halts) and all(isinstance(r.get("why"), str) for r in halts)
+    if kind == "docs":
+        return all(all(isinstance(r.get(k), str) for k in ("sid", "name", "repo", "rel", "slug")) and isinstance(r.get("steps"), list) for r in rows)
+    if kind == "answers":
+        return all(number(r.get("at")) and all(isinstance(r.get(k), str) for k in ("who", "repo", "rel", "item", "title", "pick", "text")) for r in rows)
     return all(all(isinstance(r.get(k), str) for k in ("what", "day", "word", "note")) for r in rows)
 
 
@@ -57,6 +65,48 @@ def read(name, kind):
         return None
 
 
+TOKENS = ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h")
+
+
+def _raw_hosts(ur):
+    """The hosts whose usage files this one fetches as they are (usage-report's `pull`). What a host pushes here, or a
+    node exports, comes without a confidential scope's rows; where the settings do not read, any other host's may."""
+    try:
+        pull = ur.load_config().get("pull") or []
+    except (Exception, SystemExit):   # noqa: BLE001  # cq: broad-except settings that do not read promise nothing whole
+        return set()
+    out = set()
+    for e in pull if isinstance(pull, list) else ():
+        src = e.get("source") if isinstance(e, dict) else e
+        parts = [x for x in str(src or "").rpartition(":")[2].split("/") if x]
+        if parts and not (isinstance(e, dict) and e.get("records_only")) and parts[-2:-1] != [ur.EXPORT_DIR]:
+            out.add(parts[-1].casefold())
+    return out
+
+
+def _read_to(ur, data, here, days):
+    """Up to when every host that still collects has its calls here, as helm_render.usage_spend judges the days: never by
+    a file's time, which a later rewrite or a copy moves. A host collects a day once it ends, at its first tick past
+    midnight, so its newest file's day is whole up to that midnight; one that collects hourly says when it last did. A
+    host whose newest day is before yesterday stopped, and holds nothing back; this one always counts. 0: this host
+    collected nothing, so its own calls are in no file."""
+    import helm_render as hr
+    ends, own, live = [], False, (dt.date.fromisoformat(days[-1]["date"]) - dt.timedelta(days=1)).isoformat()
+    for h in Path(data).iterdir():
+        newest, mine = max(ur.day_stems(h), default=""), h.name.casefold() == here
+        if not newest or not (mine or newest >= live):
+            continue
+        own = own or mine
+        try:
+            at = helmlib._iso_ts(json.loads((h / ".collected-hour").read_text(encoding="utf-8")).get("at"))
+        except FileNotFoundError:
+            at = dt.datetime.combine(dt.date.fromisoformat(newest), dt.time(), tzinfo=hr._tz_info()).timestamp()
+        if not number(at):
+            raise ValueError("unread collect time")
+        ends.append(at)
+    return min(ends) if own else 0
+
+
 def usage(name, c, reg):
     import backlog
     ur = backlog.load_peer("usage-report")
@@ -69,7 +119,7 @@ def usage(name, c, reg):
     data = ur.data_dir()
     # glob's empty answer is not proof that a missing or unread folder collected no spend: list each host's
     # calls/ folder ourselves (glob swallows an unlistable one), so any listing failure leaves spend unread.
-    stamps = []
+    stamps, held = [], set()
     with os.scandir(data) as hosts:
         for h in list(hosts):
             if not h.is_dir():
@@ -79,10 +129,15 @@ def usage(name, c, reg):
             except FileNotFoundError:
                 continue
             with calls:
-                stamps += [os.stat(e.path).st_mtime for e in calls
-                           if e.name.endswith(".csv") and first <= e.name[:-4] <= last]
+                own = [os.stat(e.path).st_mtime for e in calls
+                       if e.name.endswith(".csv") and first <= e.name[:-4] <= last]
+            stamps += own
+            held |= {h.name.casefold()} if own else set()
     rows = ur.load_rows({"data": data}, first, last)
     judge = scope_doc.membership(c, reg, name)
+    tops = {}
+    for repo, top in scope_tops(name, c, reg):
+        tops.setdefault(repo, []).append(top)
     verdicts = {}   # rows repeat a few dozen folders; each judgement costs git calls
     out, seen = [], set()
     for r in rows:
@@ -102,9 +157,15 @@ def usage(name, c, reg):
         if key in seen:
             continue
         seen.add(key)
-        out.append({"at": ts, "cost_list": cost})
-    # CSVs for today can be partial. Keep their sample age and pending flag, never imply live pricing.
-    return {"rows": out, "sampled": max(stamps), "pending": True} if stamps else None
+        out.append({"at": ts, "cost_list": cost, "repo": hr._checkout_of(path, tops) or hr.repo_name(path) or Path(path).name,
+                    "branch": str(r.get("branch") or ""), "session": str(r.get("session") or ""),
+                    "tokens": sum(int(float(r.get(k) or 0)) for k in TOKENS)})
+    # CSVs for today can be partial. Keep their sample age and pending flag, never imply live pricing. Past READ_TO, and
+    # wherever another host's files are FENCED (this scope's rows left out of them), a day's figure is a floor (scope_days).
+    if not stamps:
+        return None
+    here = str(ur.this_host() or "").casefold()
+    return {"rows": out, "sampled": max(stamps), "read_to": _read_to(ur, data, here, days), "fenced": bool(held - {here} - _raw_hosts(ur)), "pending": True}
 
 
 MERGED_MAX = 1000
@@ -114,15 +175,24 @@ def merged_since(top, day):
     """Every PR merged since DAY (GitHub's UTC date), by number; None when the search may have been cut. One
     search per repo, never a listing's newest N (a launch past it once unread the whole report) nor one read
     per launch (a busy repo's log holds over a thousand)."""
-    r = scope_doc.bounded([os.environ.get("HELM_GH") or "gh", "pr", "list", "--state", "merged", "--search",
-                           "merged:>=" + day, "--limit", str(MERGED_MAX), "--json", helmlib.PR_FIELDS],
-                          scope_doc.time_left(60), session=False, cwd=str(top))
-    if r.returncode:
-        raise RuntimeError("gh pr list: exit %d" % r.returncode)
-    prs = json.loads(r.stdout or "[]")
-    if not isinstance(prs, list) or len(prs) >= MERGED_MAX:
+    prs = _pr_list(top, helmlib.PR_FIELDS, "merged", MERGED_MAX, "merged:>=" + day)
+    if len(prs) >= MERGED_MAX:
         return None
-    return {str(p.get("number")): p for p in prs if isinstance(p, dict) and p.get("number")}
+    return {str(p.get("number")): p for p in prs if p.get("number")}
+
+
+def _pr_list(top, fields, state, limit, search=None):
+    """TOP's own origin's pull requests, by its name on GitHub: in a fork's clone gh reads the parent's (gh_prs). Never
+    those opened on the parent (gh_prs.own): another scope's fork of it would show its own there."""
+    return gh_prs.listed(gh_prs.origin_slug(top), fields, state, limit, top=top, search=search, timeout=scope_doc.time_left(60))
+
+
+def open_urls(top):
+    """{branch: url} of TOP's open pull requests, where a landing that stopped still waits; {} when GitHub does not say."""
+    try:
+        return {str(p.get("headRefName")): p.get("url") for p in _pr_list(top, "headRefName,url", "open", 200)}
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
+        return {}
 
 
 def forge_of(c, top):
@@ -168,29 +238,58 @@ def scope_tops(name, c, reg):
     return out
 
 
+def own_tops(name, c, reg, left=None):
+    """[(repo, top, its git dir)] of the checkouts that are this scope's alone. One whose git dir is a link into another
+    scope's repo, or cannot be read, leaves the reader unread, never short. One that only shares its folder's name with
+    another scope's repo is `split` to membership, so it is in neither report, as in no card and no spend of theirs. LEFT:
+    a list that gets each such checkout, for the page to say how many."""
+    judge, out = scope_doc.membership(c, reg, name), []
+    for repo, top in scope_tops(name, c, reg):
+        if judge({"_cwd": str(top)}) != "mine":
+            try:
+                key = str(top.relative_to(c.PROJECTS))
+            except ValueError:
+                continue
+            takers = {n for n, sc in c.confidential_scopes(reg=reg).items() if c.scope_of_repo(key, reg={"scopes": {n: sc}})[0]}
+            if takers == {name}:   # ours alone by its key: either its name is another's too, or git reads another repo there
+                gd = scope_doc._git_common(top)
+                real = Path(os.path.realpath(gd)) if gd is not None else None
+                if real != Path(os.path.realpath(c.PROJECTS)) / key / ".git":
+                    raise ValueError("unread checkout")
+                if left is not None:
+                    left.append(top)
+            continue
+        gd = scope_doc._git_common(top)
+        real = Path(os.path.realpath(gd)) if gd is not None else None
+        if real is None or judge({"_cwd": str(real.parent if real.name == ".git" else real)}) != "mine":
+            raise ValueError("unread checkout")
+        out.append((repo, top, gd))
+    return out
+
+
 def landings(name, c, reg):
     """A scope repo's landings inside the windows, as the shared Reports count them. A `launched` line (and `landed`,
     its spelling before the switch, which every reader takes alike: the core's LAUNCHED_OUTCOMES) dated before the
     windows is skipped before it is judged. On GitHub a numbered line is its PR, counted through one merged search
     per repo dated by mergedAt (with every PR merged in the windows: an attended /finish or a hand merge writes no
     line); a line naming no PR counts at its own time. Off GitHub (`none`, `git`) the line is the merge, counted at
-    its own time. A PR counts once wherever it is cloned (its url). No shared PR cache or raw log text."""
-    judge = scope_doc.membership(c, reg, name)
+    its own time. A PR counts once wherever it is cloned (its url). No shared PR cache. `stopped`: the landings that
+    stopped and have not landed since. Titles and the log's words go through the scope's own fence."""
+    import day_ships
     import helm_render as hr
+    import scope_days
     # A day before the first window: GitHub dates a search in UTC, the windows run in the board's zone.
     since = (dt.date.fromisoformat(hr.reports_view([], time.time(), empty=True)[0]["date"])
              - dt.timedelta(days=1)).isoformat()
     since_ts = dt.datetime.fromisoformat(since).replace(tzinfo=dt.timezone.utc).timestamp()
-    rows, counted = [], set()
+    rows, stopped, counted, words, left = [], [], set(), scope_days.ScopeFence(c, reg, name).scrub, []
 
-    for repo, top in scope_tops(name, c, reg):
-        if judge({"_cwd": str(top)}) != "mine":
-            continue
-        gd = scope_doc._git_common(top)
-        if gd is None:
-            raise ValueError("unread landing records")
+    for repo, top, gd in own_tops(name, c, reg, left):
+        f = gd / "claude" / c.AUTOFINISHED
+        if f.is_symlink() or f.parent.is_symlink():
+            raise ValueError("linked landing records")
         try:
-            log = (gd / "claude" / c.AUTOFINISHED).read_text(encoding="utf-8")
+            log = f.read_text(encoding="utf-8")
         except FileNotFoundError:
             log = ""   # no landing log yet is ordinary; an unreadable one is not empty
         github = forge_of(c, top) == "github"
@@ -213,7 +312,8 @@ def landings(name, c, reg):
             if key in counted:
                 continue
             counted.add(key)
-            rows.append({"at": at, "repo": repo, "branch": parts[2]})
+            rows.append({"at": at, "repo": repo, "branch": parts[2], "outcome": parts[1], "number": m.group(1) if m else None,
+                         "detail": words(parts[3]) if len(parts) == 4 else ""})
         for n, pr in prs.items():
             branch = pr.get("headRefName")
             key = pr.get("url") if isinstance(pr.get("url"), str) and pr.get("url") else (repo, "#" + n)
@@ -223,8 +323,104 @@ def landings(name, c, reg):
             if not number(at):
                 raise ValueError("unread landing time")
             counted.add(key)
-            rows.append({"at": at, "repo": repo, "branch": branch})
-    return {"rows": rows}
+            rows.append({"at": at, "repo": repo, "branch": branch, "title": words(str(pr.get("title") or "")), "number": n,
+                         "url": pr.get("url") if isinstance(pr.get("url"), str) else None})
+        landed = {pr.get("headRefName") for pr in prs.values()}
+        halts = {b: x for b, x in day_ships.halted(c.autofinished(gd)).items() if x[0] >= since_ts and b not in landed}
+        where = open_urls(top) if halts and github else {}
+        stopped += [{"at": at, "repo": repo, "branch": b, "why": words(why), "url": where.get(b)} for b, (at, why) in halts.items()]
+    return {"rows": rows, "stopped": stopped, "left_out": len(left)}
+
+
+def _doc_reader(name, c, reg, left=None):
+    """(the checkouts as helm_render's doc readers take them, their fence, {repo name: (GitHub slug, branch, the docs
+    there)})."""
+    import helm_render as hr
+    import scope_days
+    tops, web = {}, {}
+    for repo, top, _gd in own_tops(name, c, reg, left):
+        tops.setdefault(repo, []).append(top)
+        slug, branch = gh_prs.origin_slug(top), hr._checkout_branch(top)
+        if repo in web and web[repo][0] != slug:   # two repos of one name: a row does not say which, so none is linked
+            slug = None
+        web[repo] = (slug, branch, _published(top, branch) if slug else set())
+    fence = scope_days.ScopeFence(c, reg, name, [t for ts in tops.values() for t in ts])
+    return tops, fence, web
+
+
+def _published(top, branch):
+    """The docs GitHub holds on BRANCH, as TOP's copy of origin has it (its own BRANCH where it never fetched one); none
+    where git does not say. By the ref's commit: a branch is named for its topic, and a command line is read by every login."""
+    how = dict(stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=scope_doc.time_left(20))
+    try:
+        r = subprocess.run(["git", "-C", str(top), "for-each-ref", "--format=%(objectname) %(refname)", "refs/remotes/origin", "refs/heads"], **how)
+        refs = dict(x.split(" ", 1)[::-1] for x in r.stdout.splitlines())
+        sha = refs.get("refs/remotes/origin/" + branch) or refs.get("refs/heads/" + branch)
+        return set(subprocess.run(["git", "-C", str(top), "ls-tree", "-rz", "--name-only", sha, "--", "docs/"], **how).stdout.split("\0")) if sha else set()
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return set()   # cq: silent-handler a row without its link is a row
+
+
+def _url(web, rel, shown):
+    """The page of the doc REL, named SHOWN on the page; none for one only its own branch holds yet: no link, never a 404."""
+    import scope_days
+    slug, branch, there = web
+    return scope_days.doc_url(slug, branch, {"rel": rel}, shown) if rel in there else None
+
+
+def _docs_read(tops, fence, since):
+    """Raises where a docs folder will not list or a doc changed since SINCE will not read: doc_records passes over both.
+    A checkout with no docs/ has none; a link out of the scope is not looked behind."""
+    def listed(folder):
+        if fence.source_hidden(folder):
+            return []
+        with os.scandir(str(folder)) as it:
+            return list(it)
+    for top in (t for ts in tops.values() for t in ts):
+        if not os.path.lexists(str(top / "docs")):
+            continue
+        held = listed(top / "docs")
+        for e in held + [x for d in held if d.is_dir() for x in listed(d.path)]:
+            if not e.name.endswith(".md") or fence.source_hidden(e.path) or e.is_symlink() and not os.path.exists(e.path):
+                continue
+            st = e.stat()
+            if stat.S_ISREG(st.st_mode) and st.st_mtime >= since:
+                with open(e.path, "rb") as fh:
+                    fh.read(1)
+
+
+def docs(name, c, reg):
+    """The scope's Course docs changed this week, as day_ships.doc_record reads them, each with its page on GitHub."""
+    import helm_render as hr
+    left = []
+    tops, fence, web = _doc_reader(name, c, reg, left)
+    since = hr.reports_view([], time.time(), empty=True)[0]["starts"]
+    _docs_read(tops, fence, since)
+    rows = hr.doc_records(since, fence, tops=tops)
+    k = hr._keel()
+    if fence.torn or fence.blind or k is None or not hasattr(k, "keel_parse"):
+        return None
+    for r in rows:
+        r["url"] = _url(web[r["repo"]], r["rel"], fence.scrub(r["rel"]))
+    return {"rows": rows, "left_out": len(left)}
+
+
+def answers(name, c, reg):
+    """The answers written into the scope's docs this week, read from its checkouts' own history (git_answers); None where
+    git would not tell a part of it."""
+    import helm_render as hr
+    tops, fence, web = _doc_reader(name, c, reg)
+    unsure = []
+    got = hr.git_answers(hr.reports_view([], time.time(), empty=True)[0]["starts"], fence, tops=tops, unsure=unsure)
+    k = hr._keel()
+    if unsure or fence.torn or fence.blind or k is None or not hasattr(k, "parse"):
+        return None
+    out = []
+    for at, who, repo, rel, item, title, pick, text in got:
+        shown = fence.scrub(rel)
+        out.append({"at": at, "who": who, "repo": repo, "rel": shown, "item": str(item), "title": title, "pick": str(pick or ""), "text": text,
+                    "url": _url(web[repo], rel, shown)})
+    return {"rows": out}
 
 
 def local_file(path, anchor):
@@ -330,19 +526,22 @@ def weekly(name, c, anchor):
     return {"rows": rows}
 
 
-READERS = ("landings", "usage", "weekly", "backlog")
+DAY_READERS = ("landings", "usage", "docs", "answers")   # what the daily report alone needs (scope_page)
+READERS = DAY_READERS + ("weekly", "backlog")
 
 
-def start(ex, name):
-    """The four readers, submitted to EX at once: build() starts them before the shared pass, so its time never
+def start(ex, name, kinds=READERS):
+    """The readers, submitted to EX at once: build() starts them before the shared pass, so its time never
     starves them. {kind: future}."""
-    return {kind: ex.submit(read, name, kind) for kind in READERS}
+    return {kind: ex.submit(read, name, kind) for kind in kinds}
 
 
-def attach(state, name, c, reg, sc, tasks, ratio, early=None):
+def attach(state, name, c, reg, sc, tasks, ratio, early=None, console=None, ask=None):
     """Reports and backlog attached only to the private scope document. Tasks retain source folders. EARLY: the
-    readers' futures start() made; without them they run here, at once."""
+    readers' futures start() made; without them they run here, at once. CONSOLE: the scope's console folder, where the
+    day's kept words live (judge()'s, read again without it); ASK: scope_days.report's."""
     import helm_render as hr
+    import scope_days
     judge = scope_doc.membership(c, reg, name)
     days = hr.reports_view([], state["as_of"], empty=True)
     tz = hr._tz_info()
@@ -356,25 +555,16 @@ def attach(state, name, c, reg, sc, tasks, ratio, early=None):
             return None
         return next((d for d in days if d["date"] == stamp.date().isoformat()), None)
 
-    # The four readers are independent children: at once, so their bounds overlap rather than add up.
+    # The readers are independent children: at once, so their bounds overlap rather than add up.
     if early is not None:
-        got = {kind: f.result() for kind, f in early.items()}
+        got = dict(dict.fromkeys(READERS), **{kind: f.result() for kind, f in early.items()})
     else:
         from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=4) as ex:
+        with ThreadPoolExecutor(max_workers=len(READERS)) as ex:
             got = {kind: f.result() for kind, f in start(ex, name).items()}
-    for t in tasks:
-        d = day_of(t.get("built_at") or t.get("updated"))
-        # A skipper record's runs are loose spend, never finished steps, as the shared Reports judge them.
-        if d is not None and not t.get("skipper_record") and judge(t) == "mine" and t.get("status") in helmlib.BUILT:
-            d["finished"].append({"title": t.get("title"), "task": t.get("id"), "repo": t.get("repo")})
     sources = {}
-    landed = got["landings"]
-    sources["landings"] = {"state": "ok" if landed is not None else "unread"}
-    for row in (landed or {}).get("rows") or []:
-        d = day_of(row.get("at"))
-        if d is not None:
-            d["landed"].append({k: row[k] for k in ("repo", "branch")})
+    for kind in ("landings", "docs", "answers"):
+        sources[kind] = {"state": "ok" if got[kind] is not None else "unread"}
     spent = got["usage"]
     sources["spend"] = {"state": "ok" if spent is not None else "unread", "sampled": (spent or {}).get("sampled")}
     for d in days:
@@ -385,6 +575,8 @@ def attach(state, name, c, reg, sc, tasks, ratio, early=None):
             d["spend_list"] = round(d["spend_list"] + r["cost_list"], 4)
     for d in days:
         d["spend_eff"] = round(d["spend_list"] * ratio, 4) if number(d["spend_list"]) and number(ratio) else None
+    failed = scope_days.report(days, name, c, reg, got, tasks, judge, ratio, console, ask) or ()
+    sources.update({kind: {"state": "unread"} for kind in failed})
     passes = got["weekly"]
     sources["weekly"] = {"state": "ok" if passes is not None and all(r.get("word") != "unread" for r in passes.get("rows", [])) else "unread"}
     weekly_rows = (passes or {}).get("rows") or []
@@ -392,9 +584,12 @@ def attach(state, name, c, reg, sc, tasks, ratio, early=None):
         row["cost_eff"] = round(row["cost_list"] * ratio, 4) if number(row.get("cost_list")) and number(ratio) else None
     state["days"] = days
     state["reports"] = {"done": days[-1]["finished"], "spend_list": days[-1]["spend_list"],
-                        "spend_eff": days[-1]["spend_eff"], "spend_pending": True,
-                        "landed_week": sum(len(d["landed"]) for d in days) if landed is not None else None,
+                        "spend_eff": days[-1]["spend_eff"], "spend_pending": days[-1]["spend_pending"],
+                        "landed_week": sum(len(d["landed"]) for d in days) if sources["landings"]["state"] == "ok" else None,
                         "weekly": weekly_rows, "sources": sources}
+    left = [n for n in ((got[k] or {}).get("left_out") for k in ("landings", "docs")) if number(n)]   # either reader tells it; none read: not known
+    if left:
+        state["reports"]["left_out"] = max(left)
     doc = got["backlog"]
     if doc is None:
         doc = hr.backlog_empty("the scope's backlog reader is unread")
@@ -413,11 +608,17 @@ def attach(state, name, c, reg, sc, tasks, ratio, early=None):
 
 def main():
     kind, name = sys.argv[1:]
+    import scope_days
     try:
-        c, reg, sc, _ = scope_doc.judge(name)
+        c, reg, sc, console = scope_doc.judge(name)
         anchor = Path(sc["repos"][0])
         if not anchor.is_absolute():
             anchor = c.PROJECTS / anchor
+        if kind in ("docs", "answers"):
+            with scope_days.private(console):   # their caches hold the scope's words: never the shared folder
+                doc = {"docs": docs, "answers": answers}[kind](name, c, reg)
+            print(json.dumps(doc, allow_nan=False))
+            return 0 if doc is not None else 1
         readers = {"usage": lambda: usage(name, c, reg), "landings": lambda: landings(name, c, reg),
                    "weekly": lambda: weekly(name, c, anchor)}
         doc = readers[kind]()

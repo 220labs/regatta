@@ -47,7 +47,8 @@ csv.write_text("fixture")
 base = {"last": "2026-11-01T12:00:00Z", "cost": 2.0, "host": "host", "day": stamp}
 rows = [dict(base, session=str(i), project=p) for i, p in enumerate([
     "kestrel-app", "plain", "duo-lib", "osprey-notes", "/peer/projects/clients/kestrel-app"])]
-ur = NS(data_dir=lambda: data, load_rows=lambda *a: rows, project_path=lambda p: str(c.PROJECTS / p))
+ur = NS(data_dir=lambda: data, load_rows=lambda *a: rows, project_path=lambda p: str(c.PROJECTS / p), this_host=lambda: "host",
+        day_stems=lambda h: [f.stem for f in (h / "calls").glob("*.csv")])
 with patch.object(backlog, "load_peer", return_value=ur):
     got = r.usage("kestrel", c, reg)
 check([x["cost_list"] for x in got["rows"]] == [2.0], "usage is restricted by folder, never the global numbers total")
@@ -60,8 +61,7 @@ def counting(*a):
     judge = real_membership(*a)
     return lambda card: judged.append(card) or judge(card)
 many = [dict(base, session=str(i), project=p) for i, p in enumerate(["kestrel-app", "plain"] * 20)]
-with patch.object(backlog, "load_peer", return_value=NS(data_dir=lambda: data, load_rows=lambda *a: many,
-                                                         project_path=ur.project_path)), \
+with patch.object(backlog, "load_peer", return_value=NS(**dict(vars(ur), load_rows=lambda *a: many))), \
         patch.object(scope_doc, "membership", counting):
     got = r.usage("kestrel", c, reg)
 check(len(got["rows"]) == 20 and len(judged) == 2, "usage judges each distinct folder once, not each row")
@@ -211,7 +211,7 @@ check(got is not None and [(row["branch"], row["at"]) for row in got["rows"]] ==
 # a line dated before the windows is skipped before it is judged: an undatable old line never unreads the report
 landing_log.write_text("1999-13-40T99:99 launched claude/torn #9\n" + iso(local_at - 90 * 86400) + " landed claude/old\n")
 got = landed_rows({})
-check(got == {"rows": []}, "an undatable or old line adds nothing and never unreads the landings")
+check(got == {"rows": [], "stopped": [], "left_out": 0}, "an undatable or old line adds nothing and never unreads the landings")
 # Review fix rounds: old launches past any listing, a launch naming another branch's PR, and PRs merged with no
 # autofinish line (an attended /finish, a hand merge) neither unread the report nor go uncounted.
 landing_log.write_text("\n".join([

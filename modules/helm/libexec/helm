@@ -29,6 +29,7 @@
     helm open [<id>]                 # the local page in VS Code's Simple Browser
     helm board [--deploy] [--json] [--open]   # the board over every ship, memo doc, orphan run, PR and stall; --open serves it locally
     helm board --scope NAME                   # a confidential scope's own document, its cards whole, written inside it (scope_doc.py)
+    helm report --scope NAME [--day YYYY-MM-DD] [--open]   # its daily report as one page, written inside it (scope_page.py)
     helm act [--drain | --listen | --stats] [--json] [--idle S] [--once]   # the board's action road (helm-board-ux S4; the Engine room's presses, engine-room S5)
     helm inbox [--json] | --settle KEY --why TEXT   # what the board's inbox owes and no drain recovers; attended: close one record (idea-start S28)
     helm idea [<text>] [--start WHEN] [--source cli|editor] [--config PATH] [--dry-run] [--json]   # file an idea via sparks drop; refused/yours/kept receipt, starts nothing (idea-entry S17)
@@ -514,6 +515,16 @@ adopted_task = helmlib.adopted_task   # ships-default S3: one rule for every wri
 
 
 def cmd_report(a):
+    if a.scope is not None:
+        # a confidential scope's daily report (docs/scope-console-2026-11-14.md S9): written inside the scope, never deployed
+        if a.id or a.task:
+            print("helm report --scope: it writes a scope's daily report; a ship's own report takes --task and no --scope", file=sys.stderr)
+            raise SystemExit(2)
+        import scope_page
+        raise SystemExit(scope_page.main(a.scope, a.day, a.open))
+    if not a.task or a.day or a.open:
+        print("helm report: a ship's report takes --task TASK; --day and --open go with --scope NAME", file=sys.stderr)
+        raise SystemExit(2)
     pid = default_id(a.id)
     ev = report_event(a)
     plan = helmlib.load_plan(pid)
@@ -1943,7 +1954,10 @@ def main(argv=None):
     s.add_argument("--task"); s.add_argument("--clear", action="store_true", help="drop the mode written here: the next source decides")
     s.add_argument("--branch", help="one branch's mode, for a run with no ship (the positional is then the mode)")
     s.add_argument("--repo", help="with --branch: its repo, so a same-named branch elsewhere keeps its own")
-    s = sp.add_parser("report"); s.add_argument("id", nargs="?"); s.add_argument("--task", required=True)
+    s = sp.add_parser("report"); s.add_argument("id", nargs="?"); s.add_argument("--task")
+    s.add_argument("--scope", metavar="NAME", help="write confidential scope NAME's daily report as a page, from inside it (scope_page.py)")
+    s.add_argument("--day", metavar="YYYY-MM-DD", help="--scope: the day the page opens on, of the last seven (default: the running one)")
+    s.add_argument("--open", action="store_true", help="--scope: open the page")
     s.add_argument("--status"); s.add_argument("--progress"); s.add_argument("--eta"); s.add_argument("--ask")
     s.add_argument("--answered"); s.add_argument("--parked", nargs="*"); s.add_argument("--owns", action="append")
     s.add_argument("--live", action="append"); s.add_argument("--cost"); s.add_argument("--session")

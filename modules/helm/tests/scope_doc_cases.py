@@ -21,6 +21,7 @@ own_config.own(ROOT, "test_scope_doc.sh", extra=("PLAN_CACHE_DIR",))
 sys.path.insert(0, B)
 import helm_render as h  # noqa: E402
 import helmlib  # noqa: E402
+import scope_days  # noqa: E402
 import scope_doc  # noqa: E402
 import scope_reports  # noqa: E402
 
@@ -46,6 +47,8 @@ def report_reader(name, kind):
         return {"rows": [{"at": now, "cost_list": 12.5}], "sampled": now}
     if kind == "landings":
         return {"rows": [{"at": now, "repo": name + "-app", "branch": "claude/landed"}]}
+    if kind in ("docs", "answers"):
+        return {"rows": []}
     if kind == "weekly":
         return {"rows": [{"what": "Evolve", "day": "2026-11-01", "word": "quiet", "note": name + " pass", "cost_list": 1.0}]}
     return {"items": [{"project": name + "-app", "group": "ready", "title": name + " backlog"},
@@ -156,10 +159,10 @@ check(("kestrel" in line, common.scope_marker("kestrel") in line), (False, True)
 gd = Path(subprocess.check_output(["git", "-C", str(P / "kestrel-notes"), "rev-parse", "--path-format=absolute",
                                    "--git-common-dir"], text=True).strip())
 con = gd / "console"
-check(sorted(x.name for x in con.iterdir()), ["backlog.json", "engine.json", "key", "state.json"],
-      "the document is three files and a key, in the anchor's git common dir's console/")
-check(sorted({oct(x.stat().st_mode & 0o777) for x in con.iterdir()} | {oct(con.stat().st_mode & 0o777)}), ["0o600", "0o700"],
-      "the folder is 0700 and every file 0600")
+check(sorted(x.name for x in con.iterdir()), ["backlog.json", "day", "engine.json", "figures.json", "key", "state.json"],
+      "the document is three files, a key and the daily report's folder, in the anchor's git common dir's console/")
+check(({oct(x.stat().st_mode & 0o777) for x in con.rglob("*") if x.is_file()}, {oct(x.stat().st_mode & 0o777) for x in (con, con / "day")}), ({"0o600"}, {"0o700"}),
+      "the folders are 0700 and every file 0600")
 key = (con / "key").read_text().strip()
 check((len(key), set(key) <= set("0123456789abcdef")), (32, True), "the key is 32 hex")
 os.chdir(P / "kestrel-app")
@@ -204,6 +207,10 @@ check(sorted(c["kind"] for c in cards if c.get("shared_key") in ph), ["ask", "hu
 ost = json.loads((gd.parent.parent / "osprey-notes" / ".git" / "console" / "state.json").read_text())
 check(([c["title"] for col in ost["columns"] for c in col["cards"]], ost["header"]["split"]), (["osprey: pick a name", "osprey-notes: cross"], 4),
       "osprey's document holds its cards (kestrel's ship's task in its repo included); the repo three scopes take and its session, stall and ship in kestrel's name are in neither, counted")
+cross = next(c for col in ost["columns"] for c in col["cards"] if c["title"] == "osprey-notes: cross")
+check((cross["plan"], cross["plan_id"].startswith("ship-"), "kwork" in json.dumps(ost), '"k1' in json.dumps(ost), ":k1/" in json.dumps(ost), cross["shared_key"] in ph),
+      (scope_days.FOREIGN, True, False, False, False, True),
+      "  … that step's ship is a token there, its topic and id kestrel's own, and its shared_key is still the shared page's placeholder")
 eng = json.loads((con / "engine.json").read_text())
 check(eng["sources"]["hosts"]["state"], "unread", "the engine document reads unread until S2's hosts --scope")
 rep = st["reports"]
@@ -232,13 +239,32 @@ scope_doc.write("kestrel")
 st2 = json.loads((con / "state.json").read_text())
 check((len(st2["later"]), st2["header"]["needs_owner"]), (1, st["header"]["needs_owner"] - 1),
       "a done on a placeholder holds its card in the scope's document, which then needs the owner once less")
+# an ask of a kestrel step on osprey's ship: keyed by that ship, so the token is in its key and in the queue, and a done on
+# its placeholder must still find it
+for args in (("ship", "harbour buyout", "--id", "o9", "--repo", str(P / "osprey-notes")),
+             ("task", "o9", "t", "--title", "kestrel-notes: which door", "--repo", str(P / "kestrel-notes"), "--branch", "claude/ko"),
+             ("report", "o9", "--task", "t", "--status", "waiting", "--ask", "docs/e.md#D2")):
+    subprocess.run([sys.executable, str(Path(B).parent / "libexec" / "helm"), *args], check=True, stdout=subprocess.DEVNULL)
+asked = {}
+for n in range(2):
+    shared_files()
+    scope_doc.write("kestrel")
+    st3 = json.loads((con / "state.json").read_text())
+    ask = next(c for col in st3["columns"] for c in col["cards"] if c.get("ref") == "docs/e.md#D2")
+    shown = next(c for col in json.loads((h.cache_root() / "overview" / "state.json").read_text())["columns"] for c in col["cards"] if c.get("key") == ask["shared_key"])
+    group = next((g for g in st3["queue"]["docs"] if g["rel"] == "docs/e.md"), {})
+    asked[n] = (ask["key"].startswith("ask:%s/" % ask["plan_id"]), group.get("items") == [ask["key"]], group.get("ship"), group.get("ship_id") == ask["plan_id"],
+                [r["key"] for r in st3["later"]] == [ask["key"]], [w for w in ("o9", "harbour buyout") if w in json.dumps(st3)])
+    h.board_state_file().write_text(json.dumps({"later": [{"key": shown["key"], "hash": shown["hash"], "kind": "done", "until": None, "at": now}]}))
+check(asked, {n: (True, True, scope_days.FOREIGN, True, bool(n), []) for n in range(2)},
+      "an ask on another scope's ship: a token in its card, key, doc group and held row, no word of that ship; a done on its placeholder holds it")
 # a link planted at the old guessable temp name is never followed: the files are written under fresh names
 victim = Path(ROOT) / "victim"
 victim.write_text("untouched")
-for f in ("state.json", "engine.json", "backlog.json"):
+for f in scope_doc.FILES:
     (con / (".%s.%d.tmp" % (f, os.getpid()))).symlink_to(victim)
 scope_doc.write("kestrel")
-check((victim.read_text(), any((con / f).is_symlink() for f in ("state.json", "engine.json", "backlog.json"))), ("untouched", False),
+check((victim.read_text(), any((con / f).is_symlink() for f in scope_doc.FILES)), ("untouched", False),
       "a link planted at a temp name is neither written through nor renamed onto a document file")
 for x in con.glob(".*.tmp"):
     x.unlink()
@@ -271,6 +297,6 @@ check(any(c.get("plan_id") in plans for col in shared["columns"] for c in col["c
 reported = {"as_of": clock}
 scope_reports.attach(reported, "kestrel", common, reg, reg["scopes"]["kestrel"], taken, 0.1)
 check([[t["task"] for t in d["finished"]] for d in reported["days"]],
-      [["past-0"], ["past-1"], ["past-2"], ["past-3"], ["past-4"], ["past-5", "updated-later"], ["past-6", "adopted-task"]],
+      [["past-0"], ["past-1"], ["past-2"], ["past-3"], ["past-4"], ["past-5", "updated-later"], ["adopted-task", "past-6"]],   # newest first, as the shared Reports list them
       "all seven report windows keep completed ships, prefer built_at over later updates and exclude other scopes")
 print("FAILS %d" % fails)

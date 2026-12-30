@@ -1,7 +1,9 @@
 """The scope document's five-minute job: on its yard, else the configured primary laptop.
 
 Only marker/count lines reach this job's log. Each child starts inside its own anchor, judges
-authorization again and writes only console/. No pull, deploy, model or session is started.
+authorization again and writes only console/. No pull, deploy or session is started. A model is, since
+2026-12-29: at most every 30 minutes a scope, scope_brief writes the daily report's summary, by itself, on a
+login that scope may use, its words and log kept in console/day/; HELM_DAY_JOB=0 turns it off.
 """
 import argparse
 import fcntl

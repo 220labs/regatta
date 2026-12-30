@@ -15,17 +15,22 @@ can show them; it is written inside the scope and never deployed by the shared p
   ship's by its private copy (`_ship`: the shared pass sees public()'s, whose repo reads `guarded`); a card that
   names no repo is in no document.
 - Home: `console/` in the anchor's git common dir (inside the checkout, so the fences that wall it wall this; no
-  commit carries it): state.json, engine.json, backlog.json and `key`, 32 hex, all mode 0600.
+  commit carries it): state.json, figures.json (the daily report's pictures, by the key state.json names), engine.json,
+  backlog.json and `key`, 32 hex, all mode 0600; `day/`; and report.html
+  where `helm report --scope` was asked for (scope_page).
 - Kept whole: what the board draws for an open repo's card, from the shared pass's own card list (one
   overview_state, its ties numbered as the shared page numbers them), plus `shared_key` on each guarded card: the
   placeholder's key, or its hash where the card has no key, made with this host's guard_salt by the shared strip's
-  own rule (helm_render.guarded_digests) from the very card the shared pass strips.
+  own rule (helm_render.guarded_digests) from the very card the shared pass strips. Not whole: a step of this scope's on
+  another scope's ship, whose id and topic are a token in the card, its key and the queue (scope_days.without_foreign).
 - Typed, never inline: a card's host (`host`: a stall's, a road's yard, a waiting session's and a prompt's, taken
   out of `by`; a lookout's out of its evidence line), its cost in list dollars (`cost`) and effective (`cost_eff`),
   and the header's host, login label, week figure and 5-hour figure, so S7's allowlist leaves each behind by name.
 - Runs, queue and login windows: lighthouse's separately authorized `hosts --scope` reader (S2), never
   the public engine's redacted sample or this process's own login's week. Missing readers stay unread.
-- Reports, weekly passes and backlog: scope_reports' bounded private readers (S3), never the shared cache.
+- Reports, weekly passes and backlog: scope_reports' bounded private readers (S3), never the shared cache. `days` is the
+  whole daily report (scope_days, S9): `day/` beside the documents holds its kept summaries, their job's log and caches,
+  0700, and scope_brief writes the summaries on a login the scope may use.
 - Not yet: its pull requests and held cards (the shared readers skip every guarded repo before the take).
   Stdlib only."""
 import json
@@ -86,7 +91,7 @@ def bounded(cmd, timeout, session=True, **kw):
 import helmlib  # noqa: E402
 
 REFUSED = 3
-FILES = ("state.json", "engine.json", "backlog.json")
+FILES = ("figures.json", "state.json", "engine.json", "backlog.json")   # the pictures first: state names them
 KEY_FILE = "key"
 HOST_BY = ("waiting", "permission", "stall", "road")   # kinds whose `by` names a host or a yard, never a person
 
@@ -273,13 +278,13 @@ def masked_blocker(b, sibs, judge_card):
 
 
 def build(name, c, reg, sc):
-    """The three files' documents for scope NAME: (state, engine, backlog)."""
+    """The documents for scope NAME: (state, engine, backlog); write() adds the pictures state names."""
     import helm_render as hr
     import scope_reports
     from concurrent.futures import ThreadPoolExecutor
-    # The hosts read and the four report readers start first, beside the shared pass: their bounds count from
+    # The hosts read and the report readers start first, beside the shared pass: their bounds count from
     # now, so a slow shared pass never starves them (and hosts keeps its own 150 s collect inside the 180 s wait).
-    with ThreadPoolExecutor(max_workers=5) as ex:
+    with ThreadPoolExecutor(max_workers=1 + len(scope_reports.READERS)) as ex:
         hosts_f, early = ex.submit(scoped_hosts, name), scope_reports.start(ex, name)
         return _build(name, c, reg, sc, hr, scope_reports, hosts_f, early)
 
@@ -339,6 +344,10 @@ def _build(name, c, reg, sc, hr, scope_reports, hosts_f, early):
         card.pop("_shown_hash", None)
     # the scope's asks group under their docs as an open repo's do: decide_queue keeps a guarded ask out of its doc
     queue, later = hr.decide_queue([dict(x, guarded=None) for x in mine], rows)
+    # last, for the queue, the hashes and `shared_key` are made from the ids the shared page has: from here on another
+    # scope's ship with a step here is a token, as in this scope's report
+    import scope_days
+    mine, queue, later = scope_days.without_foreign([mine, queue, later], scope_days.foreign(tasks, judge_card))
     for card in mine:
         card.pop("summary", None)
         card.pop("doc_title", None)
@@ -448,8 +457,11 @@ def write(name, cwd=None):
     d.mkdir(mode=0o700, exist_ok=True)
     os.chmod(str(d), 0o700)
     ensure_key(d)
-    for fname, doc in zip(FILES, (state, engine, backlog)):
+    import scope_days
+    for fname, doc in zip(FILES, (scope_days.pictures(d, state.get("days")), state, engine, backlog)):
         _write(d / fname, json.dumps(doc, ensure_ascii=False, sort_keys=True))
+    import scope_brief
+    scope_brief.kick(name, d)   # the day's words, by a job of their own: the next pass shows them
     n = sum(len(col["cards"]) for col in state["columns"])
     h = state["header"]
     return "scope document %s: %d card%s, %d need %s%s (console/ in the anchor's git dir)" % (

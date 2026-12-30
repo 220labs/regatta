@@ -486,7 +486,7 @@ assert header["header"]["login"]["label"] == "acct-work" and header["header"]["l
 doc.scoped_hosts = original
 print("  ok   scope engine and header carry the authorized runs and windows, attributed to the writer's host")
 # Health never opens the document: invalid JSON still ages by metadata.
-folder.mkdir()
+folder.mkdir(exist_ok=True)   # the document's own readers above may have made it (its day/ folder)
 (folder / "state.json").write_text("private document: never parse me")
 now = time.time()
 os.utime(folder / "state.json", (now - 1801, now - 1801))
