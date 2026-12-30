@@ -10428,6 +10428,28 @@
 - roles: `rc-hosts` runs hosts on the home of the registry's role `rc` alone, else as `wharf-runs/rc-hosts`
   says, and neither writes nor retires one while the role is closed (`--idle`, `--end` and the reap still run); `dispatch-queue drain put` asks the role `desk`; `clock` and `tidy`
   take the night's home from the role `night` before `aurora/host`, and `clock` then judges a peer's pass too.
+- `third-reader-report` (2026-12-30): a third-only catch is certain only where no own reader's sent item is left without a
+  verdict and a block to answer for it; the rest are printed apart (`third_only_in_doubt`), and a follow-up over one is
+  ambiguous. A round where no reader found anything is no failed merge, and the newest row alone stands for its loop: the
+  fence judges that one, and an older copy never scores in its place.
+- `third-reader-report` (2026-12-30): pulled run records taint sessions under the current scope rules, and retained export
+  taint continues to exclude pruned evidence. Fresh source days can release date-only holds under the export's rules.
+- `third-reader-report` (2026-12-30): confidential usage CSVs exclude otherwise-open trial loops sharing their session,
+  including short session IDs, pulled copies and evidence older than `--since`; clean sessions retain their counts.
+- `third-reader-report` (2026-12-30): separate local record directories now taint open trial sessions too, including
+  the default report path and shortened asks session IDs; clean sessions and fleet completion remain independent.
+- `third-reader-report` (2026-12-30): a third-only follow-up with a red or missing check counts as ambiguous; a finding whose
+  verified severity did not read takes the raised one, as `compare --readers` does; an unmerged round is left out even where
+  its gate row is fenced; a missing `--logs` folder or a log that does not open refuses the report.
+- `third-reader-report` (2026-12-30): tied verifier matches with differing live bar decisions keep their readers and lose
+  only the bar decision, so reader attribution is independent of item order. Confidential records also exclude otherwise-open trial loops
+  sharing their session, including records outside the display window and in pulled copies.
+- `third-reader-report` (2026-12-30): extra fix rounds require a canonical trial round. The ledger now preserves each
+  finding's live `at_bar` boolean before pairing can shorten its verified path; the report uses that decision and marks
+  unstamped historical findings or non-trial third-only causes ambiguous instead of granting third-reader credit.
+- `build-review third-reader-report` (2026-12-30): reports the third-reader trial's per-reader confirmed and false items,
+  unique catches, timeout turns and attributable extra fix rounds through the shared usage fence and the ledger's bar stamps.
+  Fleet completion stays independent of the available logs and `--since`; ambiguous follow-up loops are counted separately.
 
 ## 0.2.0 — 2026-10-20
 

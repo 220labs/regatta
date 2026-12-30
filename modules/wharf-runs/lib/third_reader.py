@@ -3,6 +3,7 @@ build's first round, or beside the review of its replacement (`build-review thir
 docs/third-reader-redo-2026-12-26.md S3, docs/early-redesign-2026-12-16.md S24)."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 import math
 import os
@@ -218,6 +219,157 @@ def round_started(rnd: Any) -> bool:
     """Whether a third reader was started on round record RND, ran or not: its turn cost the build its time."""
     tr = rnd.get("third_reader") if isinstance(rnd, dict) else None
     return isinstance(tr, dict) and (tr.get("ran") is True or tr.get("state") not in NOT_STARTED)
+
+
+def _trial_status(br: Any) -> Dict[str, Any]:
+    """Fleet completeness, independent of the host's logs and the display window. No repo: this count is fleet-wide.
+    `trial status` first sends any trial word this host still holds: the one thing the report's run may write."""
+    unknown = dict(state="unknown", count="unknown", cap="unknown", complete="unknown")
+    queue = br.park_tool("BUILD_REVIEW_QUEUE", br.HERE / "dispatch-queue")
+    try:
+        p = subprocess.run([sys.executable, str(queue), "trial", "status", "--json"], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=STATUS_S)
+        d = _said(p.stdout)
+        if p.returncode or not isinstance(d.get("complete"), bool) or type(d.get("count")) is not int:
+            return unknown
+        return {k: d.get(k, "unknown") for k in unknown}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return unknown
+
+
+def _bar_item(row: Dict[str, Any]) -> Optional[bool]:
+    """The live per-finding decision, or unknown: a basename, one judge path and an aggregate cannot recover it."""
+    if row.get("verdict") != "WRONG":
+        return False
+    decision = row.get("at_bar")
+    return decision if isinstance(decision, bool) else None
+
+
+def _own_in_doubt(rows: List[Dict[str, Any]]) -> int:
+    """How many of the own readers' sent items in a round's ledger ROWS met no verdict and no leftover block can answer for:
+    each may be the defect a block the third reader's item took is about (build-review's block_readers, on the ledger)."""
+    loose = [x for x in rows if x.get("sent") and not x.get("matched") and x.get("raised_severity") is not None]
+    left = sum(not x.get("matched") and x.get("raised_severity") is None for x in rows)   # a block no item took
+    spare = max(0, left - sum(x.get("sent") is False for x in rows))   # one about an item never sent answers for none
+    own = sum(any((s.get("role") if isinstance(s, dict) else s) != THIRD_ROLE for s in x.get("sources") or [None]) for x in loose)
+    return min(own, max(0, len(loose) - spare))
+
+
+def report_trial(br: Any, folder: Path, since: float, allowed: Any, br_only: Optional[Path] = None,
+                 rg_only: Optional[Path] = None) -> Dict[str, Any]:
+    """Available, fenced round records only. Unknown follow-up causes count as ambiguous loops, never as third-only work."""
+    out = dict(_trial_status(br), scope="available local and pulled logs; replacement looks without rounds are absent; "
+               "a round from before the ledger kept each finding's bar decision counts as ambiguous",
+               rounds_seen=0, timeouts=0, third_only_confirmed=0, third_only_in_doubt=0, extra_fix_rounds=0, ambiguous_followup_loops=0,
+               fenced_omitted=0, readers={r: dict(confirmed_s1_s2=0, confirmed_s1=0, false_items=0)
+                                         for r in ("reviewer", "code-review", THIRD_ROLE)})
+    severity_of = br.reader_scores().severity_of
+    files = br._dedup_files([br_only] if br_only else [folder / "build-review.jsonl", *sorted(folder.glob("*/build-review.jsonl"))])
+    gates = br._dedup_files(
+        [rg_only] if rg_only else [folder / "review-gate.jsonl", *sorted(folder.glob("*/review-gate.jsonl"))])
+    for f in (*files, *gates):
+        f.open("rb").close()   # br.jsonl reads a log that does not open as an empty one
+    # before the fence: a merge that made no list is one whatever its row's text says, and the id is only compared. The
+    # gate asks no model where no reader found anything, and logs that False too: an empty list is no failed merge
+    bad_merges = {g["merge_id"] for f in gates for g in br.jsonl(f)
+                  if g.get("opus_ok") is False and g.get("items") != [] and isinstance(g.get("merge_id"), str) and g["merge_id"]}
+    loops = {}
+    for f in files:
+        for d in br.jsonl(f):
+            if not isinstance(d.get("rounds"), list) or d.get("phase", "build") != "build":
+                continue
+            key = (d.get("project"), d.get("branch"), d.get("session"), d.get("started"))
+            if key not in loops or (d.get("ended") or 0) >= (loops[key].get("ended") or 0):
+                loops[key] = d
+    # the newest row stands for its loop, so the fence judges that one: an older copy never scores in its place
+    for d in loops.values():
+        if not any(isinstance(r, dict) and r.get("third_reader") and (_finite_float(r.get("at")) or 0) >= since
+                   for r in d["rounds"]):
+            continue   # no look in the window: nothing to score, and the fence is the slow part
+        if not allowed(d):
+            out["fenced_omitted"] += 1
+            continue
+        rounds = [r for r in d["rounds"] if isinstance(r, dict)]
+        extra, ambiguous, seen = 0, False, False
+        for i, r in enumerate(rounds):
+            if (_finite_float(r.get("at")) or 0) < since:
+                continue
+            tr = r.get("third_reader") or {}
+            out["timeouts"] += (round_started(r) and tr.get("state") == "timeout"
+                                and (_finite_float(tr.get("seconds")) or 0) > 0)
+            ran = round_ran(r)
+            out["rounds_seen"] += ran
+            seen |= ran
+            follows = i + 1 < len(rounds) and not rounds[i + 1].get("narrow")
+            if r.get("merge_id") in bad_merges:
+                ambiguous |= seen and follows
+                continue  # no merged list: the ledger cannot score the readers
+            rows = [x for x in r.get("ledger") or [] if isinstance(x, dict)]
+            doubt, third_only = _own_in_doubt(rows), 0
+            bar_sources, unknown_bar = [], False
+            for row in rows:
+                sources = {br._norm_role(s.get("role") if isinstance(s, dict) else s) for s in row.get("sources") or []}
+                decision = _bar_item(row)
+                unknown_bar |= decision is None
+                if decision is True:
+                    bar_sources.append(sources)
+                if not ran:
+                    continue
+                severity = severity_of(row)
+                confirmed = row.get("verdict") == "WRONG" and severity in ("S1", "S2")
+                third_only += confirmed and sources == {THIRD_ROLE}
+                for role in sources & out["readers"].keys():
+                    counts = out["readers"][role]
+                    counts["confirmed_s1_s2"] += confirmed
+                    counts["confirmed_s1"] += confirmed and severity == "S1"
+                    counts["false_items"] += bool(row.get("matched")) and row.get("verdict") not in ("WRONG", "CARRIED", None)
+            out["third_only_in_doubt"] += min(doubt, third_only)
+            out["third_only_confirmed"] += max(0, third_only - doubt)
+            if seen and follows:
+                alone = ran and bool(bar_sources) and all(s == {THIRD_ROLE} for s in bar_sources)
+                ambiguous |= (unknown_bar or any(not s for s in bar_sources)
+                              or r.get("at_bar", len(bar_sources)) != len(bar_sources)
+                              or (not ran and any(s == {THIRD_ROLE} for s in bar_sources))
+                              or (alone and doubt > 0)   # an own reader may have raised the same defect
+                              or (alone and r.get("check") != "green"))   # the check may have asked for the round
+                extra += alone
+        out["ambiguous_followup_loops"] += ambiguous
+        out["extra_fix_rounds"] += 0 if ambiguous else extra
+    return out
+
+
+def report(br: Any, logs: Optional[str], since: str, as_json: bool) -> int:
+    """CLI entry: no report is released unless the shared usage fence loads and judges its rows."""
+    try:
+        since_ts = datetime.strptime(since, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
+        common = br.core()
+        peer = common.tool("usage-report")
+        if not peer:
+            raise ValueError("usage-report is missing")
+        usage = common.load_source("third_reader_usage", str(peer))
+        folder = Path(logs) if logs else br.log_path().parent
+        if logs and not folder.is_dir():
+            raise ValueError("--logs names no folder")
+        only = br.log_path() if not logs and os.environ.get("BUILD_REVIEW_LOG") else None
+        gate_only = Path(os.environ["REVIEW_GATE_LOG"]) if not logs and os.environ.get("REVIEW_GATE_LOG") else None
+        extra_records = [(n, p) for n, p in (("build-review.jsonl", only), ("review-gate.jsonl", gate_only)) if p is not None]
+        with usage.report_row_fence(folder, extra_records) as allowed:
+            out = report_trial(br, folder, since_ts, allowed, only, gate_only)
+    except (OSError, ValueError, TypeError, AttributeError, RuntimeError, ImportError) as e:
+        # the error's kind alone: its words may hold a fenced path
+        print("build-review: third-reader-report cannot read its date, logs or usage fence (%s)" % type(e).__name__, file=sys.stderr)
+        return 2
+    if as_json:
+        print(json.dumps(out, sort_keys=True))
+    else:
+        print("Third reader: %s of %s rounds seen here; timeouts %s; state %s; complete %s (cap %s)" % (
+            out["rounds_seen"], out["count"], out["timeouts"], out["state"], out["complete"], out["cap"]))
+        print(out["scope"])
+        for role, counts in out["readers"].items():
+            print("%s: confirmed S1/S2 %d; S1 %d; false items %d" % (role, *counts.values()))
+        print("third-only confirmed %d (%d more in doubt); extra_fix_rounds %d; ambiguous_followup_loops %d; fenced_omitted %d" % (
+            out["third_only_confirmed"], out["third_only_in_doubt"], out["extra_fix_rounds"], out["ambiguous_followup_loops"], out["fenced_omitted"]))
+    return 0
 
 
 def limit_read(common: Any) -> Tuple[int, Optional[str]]:

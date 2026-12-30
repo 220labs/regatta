@@ -3,6 +3,7 @@
 
     build-review round <worktree> (--verdicts FILE | --found 0) --fixed N [--items N] [--left N] [--check green|red] [--reviewers a,b] [--note TEXT] [--turns FILE] [--third-reader FILE] [--phase build|finish|attended]
     build-review third-reader <worktree> --out FILE [--as DIR] [--base REF] [--intent FILE] [--timeout S] [--phase build|finish|attended]
+    build-review third-reader-report [--logs DIR] [--since YYYY-MM-DD] [--json]
     build-review suspect <worktree> (--verdicts FILE | --found 0) [--phase build|finish] [--json]
     build-review end   <worktree> --outcome clean|reviewed|cap|held|diverging|fixed-at-cap|asked|land-split [--why TEXT] [--check green|red] [--phase build|finish|attended]
     build-review checked <worktree> --summary <check out dir> [--phase build|finish]
@@ -2456,26 +2457,48 @@ def bar_code_path(name, vault=False):
     return not (TESTS_RE.search(name) and not RUNNER_RE.search(name))
 
 
-def confirmed_blocks(text):
+def confirmed_blocks(text, positions=False):
     """[{head, sev, cls}] for each WRONG block with evidence in a verifier's report, an [S3] head included (as `verdicts`
     reads evidence; cls "" where the block has no class line)."""
     lines, blocks = _blocks(text or "")
     out = []
-    for h, word, sev, start, end in blocks:
+    for pos, (h, word, sev, start, end) in enumerate(blocks):
         ev = _evidence(lines, start, end)
         if word != "WRONG" or not ev or NO_EVIDENCE_RE.match(ev):
             continue
         cls = next((m.group(1).upper() for k in range(start, end) for m in [CLASS_RE.match(lines[k])] if m), "")
-        out.append({"head": lines[h].strip() if h >= 0 else "", "sev": sev, "cls": cls})
+        block = {"head": lines[h].strip() if h >= 0 else "", "sev": sev, "cls": cls}
+        if positions:
+            block["position"] = pos
+        out.append(block)
     return out
 
 
-def bar_judge(text, wt, repo=None):
+def bar_finding(bar, sev, cls, paths, on_gate=False, vault=False):
+    """Whether one confirmed finding grants another round, under BAR. bar_judge stamps the answer on the finding, and
+    the trial's report reads that stamp: it never judges a past round again."""
+    s3 = sev == "S3"
+    code = not paths or any(bar_code_path(x, vault) for x in paths)
+    if bar == "any":
+        return not s3
+    if bar == "code":
+        return not s3 and (code or on_gate)
+    if bar == "s1":
+        return (sev not in ("S2", "S3") and code) or (not s3 and on_gate)  # S? or no tag is at the bar
+    return (cls in ("A", "") and code) or (not s3 and on_gate)
+
+
+def bar_judge(text, wt, repo=None, ledger_blocks=None):
     """{bar, at_bar, wrong, classes} of a verifier's report under the live bar (BAR_KEY's comment): at_bar the confirmed
     blocks that grant one more round, wrong every confirmed block (S3 included), classes their count by class (`?` for a
     block with none). The vendor loop (vendorreview) reads it too, so both roads grant alike."""
     bar = bar_mode()
-    blocks = confirmed_blocks(text)
+    # ledger_blocks is _ledger_blocks(text): one entry per _blocks verdict, in the same order. Stamp the live
+    # decision before pairing can shorten a verified path to a reader's basename. No later report reconstructs it.
+    blocks = confirmed_blocks(text, positions=True)
+    if ledger_blocks is not None:
+        for b in ledger_blocks:
+            b["at_bar"] = None if b["verdict"] == "WRONG" else False
     tops = (git(wt, "rev-parse", "--show-toplevel") or "", repo or "")
     base = base_ref(wt, repo) if repo else "main"
     gated = gated_paths(wt, base, repo)
@@ -2485,19 +2508,12 @@ def bar_judge(text, wt, repo=None):
     for b in blocks:
         classes[b["cls"] or "?"] = classes.get(b["cls"] or "?", 0) + 1
         paths = head_paths(b["head"], tops)
-        s3 = b["sev"] == "S3"
         # any path the head names that is code or gated puts it at the bar; a list that does not read gates every path
         on_gate = gated is None or any(is_gated(x, gated) for x in paths)
-        code = not paths or any(bar_code_path(x, vault) for x in paths)
-        if bar == "any":
-            ok = not s3
-        elif bar == "code":
-            ok = not s3 and (code or on_gate)
-        elif bar == "s1":
-            ok = (b["sev"] not in ("S2", "S3") and code) or (not s3 and on_gate)   # S? or no tag reads as at the bar
-        else:   # class-a
-            ok = (b["cls"] in ("A", "") and code) or (not s3 and on_gate)
+        ok = bar_finding(bar, b["sev"], b["cls"], paths, on_gate, vault)
         n += ok
+        if ledger_blocks is not None and b["position"] < len(ledger_blocks):
+            ledger_blocks[b["position"]]["at_bar"] = ok
     return {"bar": bar, "at_bar": n, "wrong": len(blocks), "classes": classes}
 
 
@@ -6946,10 +6962,11 @@ def _pair_alike(scores, items, blks, kind):
     return {}
 
 
-def _pair_ledger_scored(sent_items, blocks, tops=()):
+def _pair_ledger_scored(sent_items, blocks, tops=(), unsure=None):
     """({sent_idx: block_idx}, total_similarity): the strict mutual-best content matches, taken and asked again over
     what is left, since two readers' items on one defect both resemble the block that names it best. A tie stays
-    unmatched unless its order changes no reader's credit (_pair_alike)."""
+    unmatched unless its order changes no reader's credit (_pair_alike). UNSURE gains the blocks of a tie taken in order
+    whose live bar decisions differ: whose finding each decision was, no order tells."""
     if not sent_items or not blocks:
         return {}, 0.0
     by_base = {}
@@ -6976,16 +6993,19 @@ def _pair_ledger_scored(sent_items, blocks, tops=()):
         new = {i: k for i in items for k in blks if scores[(i, k)] >= LEDGER_MATCH
                and not any(scores[(i, o)] >= scores[(i, k)] for o in blks if o != k)
                and not any(scores[(o, k)] >= scores[(i, k)] for o in items if o != i)}
-        new = new or _pair_alike(scores, items, blks, kind)
+        if not new:
+            new = _pair_alike(scores, items, blks, kind)
+            if unsure is not None and len({blocks[k].get("at_bar") for k in new.values()}) > 1:
+                unsure.update(new.values())
         if not new:
             return got, total
         got.update(new)
         total += sum(scores[p] for p in new.items())
 
 
-def _pair_ledger(sent_items, blocks, tops=()):
+def _pair_ledger(sent_items, blocks, tops=(), unsure=None):
     """One-to-one content match {sent_idx: block_idx} (_pair_ledger_scored)."""
-    return _pair_ledger_scored(sent_items, blocks, tops)[0]
+    return _pair_ledger_scored(sent_items, blocks, tops, unsure)[0]
 
 
 _THIRD_READER_MOD = []
@@ -7563,7 +7583,8 @@ def _build_round_ledger(gate_row, blocks, tops, reviewed, turns, reviewers, thir
     sent_pairs = [(i, it) for i, it in enumerate(raw_items) if _item_is_sent(it)]
     sent_items = [it for _, it in sent_pairs]
     sent_pos = {orig_i: si for si, (orig_i, _) in enumerate(sent_pairs)}
-    got = _pair_ledger(sent_items, blocks, tops)
+    unsure = set()
+    got = _pair_ledger(sent_items, blocks, tops, unsure)
     matched_blocks = set(got.values())
     head = gate_row.get("head") or reviewed or ""
     seen_ids, used_ids = {}, set()
@@ -7586,11 +7607,15 @@ def _build_round_ledger(gate_row, blocks, tops, reviewed, turns, reviewers, thir
             si = sent_pos[orig_i]
             if si in got:
                 b = blocks[got[si]]
+                if got[si] in unsure:
+                    b = dict(b, at_bar=None)
                 rows.append({"id": iid, "sources": sources, "severity": b["sev"], "raised_severity": rsev,
                              "verdict": b["verdict"], "class": b["cls"],
                              "file": item_file if item_file != "?" else (b["path"] or b["raw_path"] or "?"),
                              "line": b["line"] if b["line"] is not None else item_line,
                              "claim_hash": chash or b["claim_hash"], "sent": True, "matched": True})
+                if "at_bar" in b:
+                    rows[-1]["at_bar"] = b["at_bar"]
             else:
                 rows.append({"id": iid, "sources": sources, "severity": rsev, "raised_severity": rsev,
                              "verdict": None, "class": None, "file": item_file, "line": item_line,
@@ -7607,6 +7632,8 @@ def _build_round_ledger(gate_row, blocks, tops, reviewed, turns, reviewers, thir
         rows.append({"id": bid, "sources": [], "severity": b["sev"], "raised_severity": None,
                      "verdict": b["verdict"], "class": b["cls"], "file": bpath, "line": b["line"],
                      "claim_hash": b["claim_hash"], "sent": True, "matched": False})
+        if "at_bar" in b:
+            rows[-1]["at_bar"] = b["at_bar"]
     return rows, readers
 
 
@@ -15132,6 +15159,10 @@ def main(argv, ruled=""):
     th.add_argument("--intent", default="")
     th.add_argument("--timeout", default=None)   # read there: a value that is no number is the default
     th.add_argument("--phase", choices=LOOP_PHASES, default="build", action=Once)
+    tr = sub.add_parser("third-reader-report")
+    tr.add_argument("--logs", default=None)
+    tr.add_argument("--since", default="2026-12-26")
+    tr.add_argument("--json", action="store_true")
     da = sub.add_parser("approach")
     da.add_argument("worktree")
     da.add_argument("--verdicts", default=None)
@@ -15326,6 +15357,8 @@ def main(argv, ruled=""):
     if a.verb == "third-reader":
         return _third_reader_lib().run(sys.modules[__name__], a.worktree, a.out, base=a.base, intent=a.intent,
                                        timeout=a.timeout, phase=a.phase, owner=a.owner)
+    if a.verb == "third-reader-report":
+        return _third_reader_lib().report(sys.modules[__name__], a.logs, a.since, a.json)
     if a.verb == "prompt":
         loop = _load_source("review_loop", str(HERE.parent / "lib" / "review_loop.py"))
         try:
@@ -16314,6 +16347,8 @@ def main(argv, ruled=""):
         tr_meta = _round_third_reader(allow_third, gate_row, a.third_reader, reviewed or rnd.get("tip") or "")
         if tr_meta is not None:
             rnd["third_reader"] = tr_meta
+        barred = (bar_judge(rnd.get("findings") or "", a.worktree, repo, lblocks) if a.verdicts else
+                  {"bar": bar_mode(), "at_bar": 0, "wrong": 0, "classes": {}})
         if gate_row is not None:
             ledger_rows, readers_list = _build_round_ledger(
                 gate_row, lblocks, tops, reviewed, turns, rnd["reviewers"],
@@ -16333,8 +16368,7 @@ def main(argv, ruled=""):
                     rnd["readers"] = readers_list
         # the bar's reading of the verifier's blocks (BAR_KEY's comment), kept on the round: the next round's grant and
         # the clean end read it, compare its classes
-        rnd.update(bar_judge(rnd.get("findings") or "", a.worktree, repo) if a.verdicts else
-                   {"bar": bar_mode(), "at_bar": 0, "wrong": 0, "classes": {}})
+        rnd.update(barred)
         rnd.update(round_stamps(a.worktree, head, cap, rnd.get("bar"), d=d, phase=phase, at_head=at_head,
                                 road=first_road if head == first else at_head() if head in (None, tip_sha) else None))
         if narrow:   # its range: the capped round's reviewed head to the head the narrow review read

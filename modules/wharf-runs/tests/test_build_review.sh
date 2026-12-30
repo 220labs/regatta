@@ -8526,6 +8526,8 @@ echo "== the build review loop's one text (attended-review-split S10)"
 python3 "$(dirname "$0")/test_review_loop.py" || fails=$((fails+1))
 echo "== the third blind reader's one turn beside round 1 (third-reader-redo S3)"
 python3 "$(dirname "$0")/test_third_reader.py" || fails=$((fails+1))
+echo "== the third blind reader's trial report (third-reader-redo S4)"
+python3 "$(dirname "$0")/test_third_reader_report.py" || fails=$((fails+1))
 echo "== compare --readers: the reader slots and the rule (review-quality S4)"
 python3 "$(dirname "$0")/test_reader_score.py" || fails=$((fails+1))
 echo "== compare --ab: the early redesign's decisions, each once (early-redesign S28)"
