@@ -33,14 +33,14 @@ export HELM_DAY_JOB=0
 # the parts: SERIAL one after another, each a file under tests/ named whole (build-review's covers reads a suite as
 # run here by its file's name); SIDE together, each a tests/<part>.sh (vscode: the extension's build, below)
 SERIAL="peers.sh hooks.sh landing.sh test_feedback.sh test_vendor_records.sh test_main_check.sh test_lander_tick.sh test_stuck.sh test_backlog.py test_backlog_course.py test_backlog_start.py test_backlog_bugs.py test_board_inbox.py test_board_input.py test_board_room.py backlog_proof.js test_issues.py test_issues_writer.py test_issues_ships.py test_bug_writer.py test_skipper_token.py test_skipper_wake.py test_comms_cards.py test_day_report.py test_doc_pages.py test_doc_watch.py test_tug_score.py test_tug.py test_orphans.py vsce_pin.py"
-SIDE="test_ask test_helm test_board test_engine test_charter test_answer test_digest test_scope_doc test_apply_rows vscode"
+SIDE="test_ask test_helm test_board test_engine test_charter test_answer test_digest test_scope_doc test_apply_rows test_day_figures vscode"
 SHARDS="ask-old ask-new ships rest"
 shard_parts() {
   case "$1" in
     ask-old) echo "test_ask:old" ;;
     ask-new) echo "test_ask:new" ;;
     ships) echo "test_helm:old test_helm:new" ;;
-    rest) echo "$SERIAL test_board test_engine test_charter test_answer test_digest test_scope_doc test_apply_rows vscode" ;;
+    rest) echo "$SERIAL test_board test_engine test_charter test_answer test_digest test_scope_doc test_apply_rows test_day_figures vscode" ;;
     *) return 2 ;;
   esac
 }

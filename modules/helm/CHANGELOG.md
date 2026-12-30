@@ -28,7 +28,8 @@
   requests as well as their titles; every achievement, issue and anomaly points at the ship, step or pull request it rests
   on. Blocked steps, stopped branches and answers carry their page's address, a finished ship its steps' dates and the
   pictures its own doc holds. A fork's clone reads its own pull requests (`bin/gh_prs.py`), where `gh` answered with the
-  parent's and the fork's landings never showed.
+  parent's and the fork's landings never showed. `bin/day_figures.py` finds a finished ship's pictures, up to two: its
+  doc's own figure, its prototype's screen, its diagram; and draws a goal's numbers as bars where they compare.
 - Backlog Course reads (2026-12-28): failed Git reads stop publication and keep page Saves pending for retry,
   preserving holds, answer authors and Open feedback. Missing documents and root parents remain empty; pruned
   dropped commits hold no pass. Releases dated beyond the clock allowance cover no later hold, including stored

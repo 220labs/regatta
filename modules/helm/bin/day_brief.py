@@ -49,7 +49,7 @@ LISTS = (("achievements", 14), ("issues", 8), ("anomalies", 4))
 BIG = 3            # achievements the page shows as cards
 SAID = 320         # characters of a pull request's own words the model reads
 FIGURES = "day-figures.json"
-FIGURES_MAX = 700_000   # characters of pictures on the page: state.json is polled whole, so the newest days go first
+FIGURES_MAX = 1_200_000   # characters of pictures on the page: state.json is polled whole, so the newest days go first
 WORDS = {"fix": "fixes", "upkeep": "upkeep"}
 
 PROMPT = """You write the summary at the top of a daily report for the owner of a software shop run by coding agents. \
