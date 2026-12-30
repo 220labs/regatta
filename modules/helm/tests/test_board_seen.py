@@ -17,6 +17,8 @@ os.environ.update({"HOME": str(T / "user"), "REGATTA_CONFIG": str(T / "config"),
 sys.path.insert(0, str(ROOT / "modules/regatta/tests"))
 import own_config  # noqa: E402
 own_config.own(T, "test_board_seen.py")
+(T / "config" / "regatta").mkdir(parents=True, exist_ok=True)
+(T / "config" / "regatta" / "owner").write_text("Sam\n")
 sys.path.insert(0, str(MODULE / "bin"))
 import board_seen  # noqa: E402
 
@@ -70,13 +72,41 @@ class Cases(unittest.TestCase):
         room = Room({"name": "helm-action", "at": 1, "data": {"spells": [[1, 2]]}}, seen(NOW - 100, [NOW - 900, NOW - 600], [NOW - 500, NOW - 400]),
                     seen(NOW - 90, [NOW - 300, NOW - 200], **{"from": {"name": "Guest"}}),
                     seen(NOW - 80, [5, 4], ["a", 1], [NOW, NOW + 9000], [0, 90000], 7), {"name": "helm-seen", "at": None, "data": None})
-        self.assertEqual(board_seen.drain(room, "s", NOW), 3)
-        self.assertEqual([(r["end"] - r["start"], r["who"]) for r in self.rows()], [(300, "Sam"), (100, "Sam"), (100, "Guest")])
+        self.assertEqual(board_seen.drain(room, "s", NOW), 2)
+        self.assertEqual([(r["end"] - r["start"], len(r)) for r in self.rows()], [(300, 2), (100, 2)])   # the owner's alone, by their times
         calls = room.calls
         self.assertEqual((board_seen.drain(room, "s", NOW + 60), room.calls), (0, calls))   # the hour is not up: no read at all
         self.assertEqual(board_seen.drain(room, "s", NOW + 4000), 0)
         room.events = [dict(seen(NOW + 5000, [NOW + 4100, NOW + 4200]), seq=1, **{"from": {"name": "Sam"}})]   # the room was emptied
-        self.assertEqual((board_seen.drain(room, "s", NOW + 8000), len(self.rows())), (1, 4))
+        self.assertEqual((board_seen.drain(room, "s", NOW + 8000), len(self.rows())), (1, 3))
+
+    def test_what_a_page_sends_is_bounded(self):
+        def seen(spells, **over):
+            return dict({"name": "helm-seen", "at": NOW * 1000, "data": {"spells": spells}}, **over)
+        huge = 10 ** 400
+        room = Room(seen([[-huge, 5 - huge], [huge, huge + 5], [float("nan"), NOW], [True, 2], [NOW - 15 * 86400, NOW - 15 * 86400 + 60], [NOW - 60, NOW - 30]]),
+                    seen([[NOW - 9000 + n, NOW - 9000 + n + .5] for n in range(20000)]), seen([[NOW - 5, NOW]], at=(NOW + 9999) * 1000))
+        self.assertEqual(board_seen.drain(room, "s", NOW), 1 + 200)
+        self.assertEqual(self.rows()[0], {"start": NOW - 60, "end": NOW - 30})
+
+    def test_only_the_owners_own_are_written_by_the_boards_own_judge(self):
+        room = Room(*({"name": "helm-seen", "at": (NOW + n) * 1000, "from": frm, "data": {"spells": [[NOW - 60 * n - 30, NOW - 60 * n]]}}
+                      for n, frm in enumerate(({"name": "sam"}, {"name": "Sam P"}, {"name": "Guest"}, {"name": 7}, None))))
+        names = T / "config" / "keel" / "owner-viewers"
+        names.parent.mkdir(parents=True, exist_ok=True)
+        names.write_text("sam p\n")
+        try:
+            self.assertEqual(board_seen.drain(room, "s", NOW), 2)
+        finally:
+            names.unlink()
+        # a list that stands and does not read: who a viewer is cannot be told, so nothing is written and nothing lost
+        real, board_seen.board_input.default_owner_seen = board_seen.board_input.default_owner_seen, lambda v: True if v == "sam" else None
+        self.setUp()
+        try:
+            self.assertEqual((board_seen.drain(room, "s", NOW), self.rows()), (0, []))
+        finally:
+            board_seen.board_input.default_owner_seen = real
+        self.assertEqual(board_seen.drain(room, "s", NOW + 4000), 1)
 
     def test_a_room_that_does_not_read_costs_nothing_and_is_asked_again(self):
         class Bad:

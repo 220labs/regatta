@@ -5,7 +5,8 @@
 - The owner's time on the board and in VS Code (2026-12-29, `docs/owner-time-2026-12-29.md`): the extension appends each
   spell its local window is focused and in use to `state/helm/vscode-time/`, times, a digest of the checkout and the worktree's name, never a path
   (`vscode/src/spells.ts`). `bin/board_seen.js` and `board_seen.py` do the same for the board on screen, one room event an
-  hour; two lines in `helm_render.py`, named in the module, still have to load them. Cases: `tests/test_board_seen.py`.
+  hour, the owner's own alone and bounded in number, length and time; two lines in `helm_render.py`, named in the module, still have to
+  load them. Cases: `tests/test_board_seen.py`. `idea_capture.py` takes its list of agents' marks from the core.
 - A question's card leaves out the receipt keel writes over a saved page note (keel-save-notes S1).
 
 - idea-start S32 (2026-12-29): on the backlog's Course doc a room's yes gives way, on an idea and on a step, to a signed
