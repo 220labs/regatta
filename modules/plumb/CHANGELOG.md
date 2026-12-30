@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The owner's time is one clock (2026-12-29, `docs/owner-time-2026-12-29.md`): the daily report's `active_min` counted typed
+  messages alone, 2 minutes a burst, and read about a third of a working day. It is now the union of what they typed,
+  answered and pressed, the replies they read, Course pages, recordings, VS Code's focused time and the board's
+  (`lib/owner_clock.py`, `owner_transcripts.py`, `owner_sources.py`), with `parts`, `by_scope`, `by_session_top` and
+  `clock_span` beside it; a source that does not read has no minutes, never 0. A confidential scope's sessions count
+  too: a reader started in the scope's own folder hands back numbers, and from its install on `hooks/attention.py` logs
+  their times and word counts on the prompt, a question's answer and Stop, so no transcript is opened. `plumb/owner-time` sets the
+  assumptions. A past day's time is never lowered by a run that read less (`tests/owner_clock_cases.py`, `day_attention_cases.py`).
 - `day-resources` (2026-12-28): what each day cost, for helm's daily report: the owner's time and interruptions
   (`lib/day_attention.py`), infra in real dollars and tokens per vendor (`lib/day_spend.py`). A settled day is kept, and
   a source that does not read says so, never zero (`tests/day-resources.sh`, `day-attention.sh`, `day-spend.sh`). `--ships` prices a
