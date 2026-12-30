@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The overlay keeps a laptop's transcript receiver key when the laptops row is indented with spaces or tabs;
+  generation, cleanup and checking share its normalized fields. The receiver suite aborts before cleanup on
+  failed or empty temporary-directory creation or failed path resolution.
+
 - `burst describe` treats legacy preemptible VMs as Spot evidence with `STANDARD` or an omitted provisioning model.
   Torn yard paths respect their known project and zone, keeping same-named CI VMs elsewhere described, billed and
   counted; an unmatched scoped entry freezes target authority (spend-guard-s2-redo S16 fix round).
@@ -18,11 +22,20 @@
   unit clocks even on queue failure (spend-guard-s2-redo S16 review fixes).
 - `burst`'s `describe()` preserves unrecognized provisioning models and malformed machine types as unknown in spend guard
   evidence, so they cannot stand for a confirmed non-Spot VM or an observed shape (spend-guard-s2-redo S16).
+- `overlay` applies the transcript receiver list's per-laptop filter to indented value rows too;
+  space and tab prefixes preserve destination stripping and the node's `--check` verdict.
+
 - `overlay` wires plumb's `attention.py` on UserPromptSubmit, Stop and a question's PostToolUse too, for the owner's time in
   confidential scopes (`docs/owner-time-2026-12-29.md`), and `--check` names a login without it.
 - `account.judge` lets an ongoing caller relax the 5-hour pair's soft bar and pace while keeping every hard and
   weekly ceiling. The default verdict and pick's words stay the same; limits listings mark a refusal by that
   soft bar (`window_soft`) and give an Antigravity login's 5-hour hard ceiling (`window_hard`), every layer read.
+- `libexec/overlay` (mirror-push-split S24, 2026-12-29): `config_values` writes `wharf/transcript-mirror-to` only on
+  hosts listed in `regatta/laptops`, stripping each item's `<laptop>/` prefix for that laptop's own items and omitting
+  the key elsewhere; `--config` removes the key on non-laptop hosts and on a laptop whose items or whole row left
+  `values` (and refuses bad items), and `--check` fails such a laptop's standing key, any
+  non-laptop holding `wharf/transcript-mirror-to` or any item in `values` naming no listed laptop.
+
 - `ops judge`'s Mac reader pass (`ops_judge.run_read`, `read_pass`, `ref_call`; issue-loop S42, library only until S43)
   fetches the single offered ask, asks S41's desk preflight before any GitHub call, reconstructs the question locally
   with a stateless `Judge`, leases the ask only after preparation, confirms the winning row afresh, and asks S41's
