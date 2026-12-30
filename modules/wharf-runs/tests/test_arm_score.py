@@ -1,6 +1,8 @@
-"""`build-review compare --ab` (S28 of docs/early-redesign-2026-12-16.md): the half-and-half's decisions listed once, by the
-original step, from a synthetic log and through the verb. No network. Run by test_build_review.sh, or alone."""
+"""`build-review compare --ab` (S28–S30 of docs/early-redesign-2026-12-16.md): the half-and-half's decisions,
+explicit split ownership, whole landings and land-rate stop, from synthetic logs and stubbed GETs through the verb.
+No network. Run by test_build_review.sh, or alone."""
 import contextlib
+import datetime
 import importlib.machinery
 import importlib.util
 import io
@@ -14,6 +16,7 @@ import tempfile
 import types
 import unittest
 from unittest import mock
+from urllib.parse import parse_qs, unquote, urlparse
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[3]
@@ -23,6 +26,8 @@ br = importlib.util.module_from_spec(importlib.util.spec_from_file_location("br_
 loader.exec_module(br)
 
 T0, DAY = 1798000000, 86400
+SWITCH_AT = 1798404960   # 2026-12-27 20:56 UTC
+DUE_AT = SWITCH_AT + 7 * DAY   # 2027-01-03 20:56 UTC
 S1, S2, BOTH_DOCS = "shop:docs/plan.md#S1", "shop:docs/plan.md#S2", "shop:docs/a%20b.md#S1,S2+docs/plan.md#S9"
 JUDGE = {"provider": "codex", "model": "mm", "effort": "high", "fallback": "other"}
 
@@ -35,6 +40,8 @@ class Arms(unittest.TestCase):
         self.addCleanup(hold.cleanup)
         self.logs = Path(hold.name).resolve() / "logs"
         self.logs.mkdir()
+        self.weekly = self.logs.parent / "weekly"
+        self.weekly.mkdir()
         self.repo = self.logs.parent / "shop"
         self.repo.mkdir()
         self.git("init", "-q", "-b", "main")
@@ -45,14 +52,64 @@ class Arms(unittest.TestCase):
             (self.repo / "docs" / doc).write_text("# Plan\n\n## Action plan\n\n" + "\n".join("- **S%d — work** · status: not started" % n for n in range(1, 21)))
         self.git("add", ".")
         self.git("commit", "-qm", "Fixture")
+        self.git("remote", "add", "origin", "https://github.com/acme/shop.git")
+        self.sync_origin()
         self.reserved, self.extra, self.other_repos, self.replay_parents = {}, [], {}, {}
+        self.pulls, self.api_calls, self.api_fn, self.pr_num = {}, [], None, 0
+        self.registry = {}
         self.rows, self.sealed, self.registry_bad, self.made = [], {"quiet": {"confidential": True, "repos": ["org/vault"]}}, None, 0
-        core = types.SimpleNamespace(read_registry=lambda: ({"scopes": self.sealed}, self.registry_bad),
-                                     scope_of_repo=lambda name, reg: (next(iter(reg["scopes"])) if name.endswith("vault") else None, None), PROJECTS=self.repo.parent)
+        core = types.SimpleNamespace(read_registry=lambda: ({"scopes": self.sealed, "repos": self.registry}, self.registry_bad),
+                                     scope_of_repo=lambda name, reg: (next(iter(reg["scopes"])) if name.endswith("vault") else None, None),
+                                     PROJECTS=self.repo.parent, api=self._api)
         for patch in (mock.patch.object(br, "core", lambda: core), mock.patch.dict(os.environ, {"BUILD_REVIEW_LOG": str(self.logs / "none"), "REGATTA_CONFIG": str(self.logs.parent / "config"),
-                       "MEMO_STATE_DIR": str(self.logs.parent / "memo"), "MEMO_SHEEP_STATE": str(self.logs.parent / "memo/sheep.json")})):
+                       "MEMO_STATE_DIR": str(self.logs.parent / "memo"), "MEMO_SHEEP_STATE": str(self.logs.parent / "memo/sheep.json"), "USAGE_WEEKLY": str(self.weekly)})):
             patch.start()
             self.addCleanup(patch.stop)
+
+    def _api(self, method, path, *args, **kw):
+        self.api_calls.append((method, path))
+        if self.api_fn:
+            got = self.api_fn(method, path)
+            if got is not None:
+                return got
+        parsed = urlparse(path)
+        qs = parse_qs(parsed.query)
+        head = unquote((qs.get("head") or [""])[0])
+        branch = head.partition(":")[2]
+        page = int((qs.get("page") or ["1"])[0])
+        per = int((qs.get("per_page") or ["100"])[0])
+        slug = "/".join(parsed.path.strip("/").split("/")[1:3]).lower()
+        if parsed.path.count("/") == 3:   # the repository itself
+            return 200, {"full_name": slug}
+        items = self.pulls.get((slug, branch), self.pulls.get(branch, []))
+        if isinstance(items, tuple):
+            return items
+        start = (page - 1) * per
+        return 200, items[start:start + per]
+
+    def sync_origin(self, branch="main", repo=None):
+        target = repo or self.repo
+        tip = subprocess.run(["git", "-C", str(target), "rev-parse", "HEAD"], text=True, capture_output=True, check=True).stdout.strip()
+        subprocess.run(["git", "-C", str(target), "update-ref", "refs/remotes/origin/" + branch, tip], check=True)
+        return tip
+
+    def pr(self, branch, *, number=None, state="closed", merged_at="2026-12-28T10:00:00Z", merge_sha=None,
+           head_sha=None, head_repo="acme/shop", base_repo="acme/shop", base_ref="main", head_ref=None, **more):
+        self.pr_num += 1
+        num = self.pr_num if number is None else number
+        if merged_at is not None and merge_sha is None:
+            merge_sha = self.git("rev-parse", "HEAD")
+        head = {"ref": branch if head_ref is None else head_ref, "sha": head_sha or "%040x" % (num + 5000),
+                "repo": None if head_repo is None else {"full_name": head_repo}}
+        base = {"ref": base_ref, "repo": None if base_repo is None else {"full_name": base_repo}}
+        return {"number": num, "state": state, "merged_at": merged_at, "merge_commit_sha": merge_sha, "head": head, "base": base, **more}
+
+    def merge_pr(self, branch, *, msg="Merge PR", base_ref="main", key=None, **kw):
+        self.git("commit", "--allow-empty", "-qm", "%s %s" % (msg, branch))
+        sha = self.sync_origin(base_ref)
+        pr = self.pr(branch, merge_sha=sha, base_ref=base_ref, **kw)
+        self.pulls.setdefault(key if key is not None else branch, []).append(pr)
+        return pr
 
     def row(self, branch, arm, at=T0, step=S1, signal="E1", verdict="REDESIGN_IN_PLACE", outcome=None, role=JUDGE, **more):
         """S16's row, made by the function that makes the real one; ARM None is a step the draw did not decide."""
@@ -182,7 +239,7 @@ class Arms(unittest.TestCase):
         self.assertEqual((root["step"], root["signal"], root["branches"], [d["arm"] for d in root["decisions"]]),
                          (BOTH_DOCS, "E1", ["claude/h/a", "claude/h/a-redo"], ["control", "control", None]))
         self.assertEqual({k: v for k, v in got["arms"]["control"].items() if v},
-                         {"roots": 2, "signalled": 2, "retried": 1, "decisions": 3, "no ruling": 1})
+                         {"roots": 2, "signalled": 2, "retried": 1, "decisions": 3, "aged": 2, "no ruling": 1})
         self.assertEqual((got["unassigned"]["no_arm"], got["arms"]["treatment"]["roots"], got["identities"]), (1, 0, "explicit ownership"))
         # the first assigned decision places the whole family, and a day before it leaves the family whole
         self.assertEqual(len(self.read("--since", "2026-12-24")["roots"]), 0)
@@ -210,8 +267,8 @@ class Arms(unittest.TestCase):
         got = self.read()
         self.assertEqual([(r["arm"], r["signal"], r["gated"], r["first_settled"]) for r in got["roots"]],
                          [("control", "", True, T0), ("treatment", "E1", False, T0 + 1)])
-        self.assertEqual({k: v for k, v in got["arms"]["control"].items() if v}, {"roots": 1, "proposal alone": 1, "gated": 1, "retried": 1, "decisions": 2})
-        self.assertEqual({k: v for k, v in got["arms"]["treatment"].items() if v}, {"roots": 1, "signalled": 1, "decisions": 1})
+        self.assertEqual({k: v for k, v in got["arms"]["control"].items() if v}, {"roots": 1, "proposal alone": 1, "gated": 1, "retried": 1, "decisions": 2, "aged": 1})
+        self.assertEqual({k: v for k, v in got["arms"]["treatment"].items() if v}, {"roots": 1, "signalled": 1, "decisions": 1, "aged": 1})
 
     def test_what_a_ruling_lacks(self):
         self.row("claude/h/a", "control", verdict=None, outcome="lost", role=None)   # a judge that raised was never named
@@ -401,6 +458,7 @@ class Arms(unittest.TestCase):
         path.write_text(path.read_text().replace("**%s — work** · status: not started" % sid, "**%s — work** · status: %s" % (sid, word)))
         self.git("add", ".")
         self.git("commit", "-qm", "Status")
+        self.sync_origin()
 
     def graph_out(self, affected, reason):
         """The graph's exclusions obey the common partition, with two faults and both input orders."""
@@ -541,10 +599,7 @@ class Arms(unittest.TestCase):
             self.assertIn("round ref enumeration does not read", self.call(rc=3))
 
     def test_each_selected_project_is_fenced_and_no_rows_checkout_is_opened(self):
-        other = self.repo.parent / "other"
-        subprocess.run(["git", "-c", "core.hooksPath=" + os.devnull, "clone", "-q", "--no-hardlinks", str(self.repo), str(other)], check=True)
-        subprocess.run(["git", "-C", str(other), "config", "user.name", "Fixture"], check=True)
-        subprocess.run(["git", "-C", str(other), "config", "user.email", "fixture"], check=True)
+        other = self.clone(self.repo.parent / "other")
         step = "other:docs/plan.md#S1"
         self.row("claude/h/a", "control")
         self.row("claude/h/b", "treatment", step=step, project="other", repo="/untrusted/checkout")
@@ -732,6 +787,7 @@ class Arms(unittest.TestCase):
         doc.write_text(original)
         self.git("add", ".")
         self.git("commit", "-qm", "Restore fixture status")
+        self.sync_origin()
         self.assertEqual(self.read("--since", "2026-12-24")["unassigned"]["unjudged"], 0)
         got, _ = self.reserved[row["reservation"]]
         self.reserved[row["reservation"]] = (got, T0 + 2 * DAY)
@@ -887,10 +943,7 @@ class Arms(unittest.TestCase):
             self.graph_out({S1}, "conflicting reservation ancestry")
 
     def test_other_project_labels_keep_the_physical_checkout_spelling(self):
-        other = self.repo.parent / "MyShop"
-        subprocess.run(["git", "-c", "core.hooksPath=" + os.devnull, "clone", "-q", "--no-hardlinks", str(self.repo), str(other)], check=True)
-        for key, value in (("user.name", "Fixture"), ("user.email", "fixture")):
-            subprocess.run(["git", "-C", str(other), "config", key, value], check=True)
+        other = self.clone(self.repo.parent / "MyShop")
         self.other_repos["myshop"] = other
         self.row("claude/h/a", "control")
         self.row("claude/h/b", "treatment", project="myshop", step="myshop:docs/plan.md#S1", repo="/untrusted/checkout")
@@ -1048,6 +1101,9 @@ class Arms(unittest.TestCase):
         subprocess.run(["git", "-c", "core.hooksPath=" + os.devnull, "clone", "-q", "--no-hardlinks", *args, str(self.repo), str(path)], check=True)
         for key in ("user.name", "user.email"):
             subprocess.run(["git", "-C", str(path), "config", key, "Fixture"], check=True)
+        name = path.name.removesuffix(".git").lower()
+        subprocess.run(["git", "-C", str(path), "remote", "set-url", "origin", "https://github.com/acme/%s.git" % name], check=True)
+        self.sync_origin(repo=path)
         return path
 
     def test_a_registered_checkout_deeper_than_the_projects_folder(self):
@@ -1070,7 +1126,6 @@ class Arms(unittest.TestCase):
     def test_a_bare_store_with_a_worktree_has_the_writers_name(self):
         bare, tree = self.clone(self.repo.parent / "tool.git", "--bare"), self.repo.parent / "tool"
         subprocess.run(["git", "-C", str(bare), "worktree", "add", "-q", "--detach", str(tree)], check=True, capture_output=True)
-        subprocess.run(["git", "-C", str(bare), "remote", "remove", "origin"], check=True)   # a bare clone tracks no origin/main
         with mock.patch.object(br, "_PROJECT", []):
             br.where(str(tree))
             self.assertEqual(br._PROJECT, ["tool.git"])
@@ -1078,6 +1133,828 @@ class Arms(unittest.TestCase):
         self.row("claude/h/a", "control", project="tool.git", step="tool.git:docs/plan.md#S1")
         got = self.read()
         self.assertEqual((got["not_followed"]["count"], got["arms"]["control"]["roots"]), (0, 1))
+
+    # ---------- S30: whole landings and the land-rate stop ----------
+
+    def test_open_capped_control_and_merged_retry(self):
+        self.row("claude/h/ctrl", "control", step=S1, outcome="withheld")
+        self.pulls["claude/h/ctrl"] = [self.pr("claude/h/ctrl", state="open", merged_at=None),
+                                       self.pr("claude/h/ctrl", state="closed", merged_at=None)]
+        self.row("claude/h/try1", "treatment", step=S2, outcome="discarded")
+        self.row("claude/h/try2", "treatment", step=S2, at=T0 + 60, outcome="replaced")
+        self.pulls["claude/h/try1"] = [self.pr("claude/h/try1", state="closed", merged_at=None)]
+        merged = self.merge_pr("claude/h/try2")
+        got = self.read()
+        by_step = {r["step"]: r for r in got["roots"]}
+        self.assertFalse(by_step[S1]["landed"])
+        self.assertEqual((by_step[S1]["prs"], by_step[S1]["parts"][0]["pending"]), ([], "outstanding"))
+        self.assertTrue(by_step[S2]["landed"])
+        self.assertEqual(([pr["number"] for pr in by_step[S2]["prs"]], by_step[S2]["parts"][0]["pending"]), ([merged["number"]], None))
+        self.assertEqual((got["arms"]["control"]["landed"], got["arms"]["treatment"]["landed"], got["arms"]["treatment"]["prs"]), (0, 1, 1))
+        text = self.call()
+        self.assertIn("landed (#%d)" % merged["number"], text)
+        self.assertIn("treatment 1/1 (100%)", text)
+        self.assertIn("control 0/1 (0%)", text)
+
+    def test_split_treatment_before_and_after_last_merge_f6_and_missing_steps(self):
+        # Case 3: parent's session starts rest on another branch; whole root lands only after last part merges.
+        self.row("claude/h/parent", "treatment", step=S1)
+        self.split("S1", "S2", branch="claude/h/parent")
+        self.trailer("claude/h/rest", "round 1 session=s-claude/h/parent source=build built=docs/plan.md:S2 reviewed=" + "b" * 40)
+        p1 = self.merge_pr("claude/h/parent")
+        self.pulls["claude/h/rest"] = [self.pr("claude/h/rest", state="open", merged_at=None)]
+        before = self.read()
+        self.assertEqual((before["not_followed"]["count"], before["roots"][0]["landed"]), (0, False))
+        self.assertEqual([p["landed"] for p in before["roots"][0]["parts"]], [True, False])
+        p2 = self.merge_pr("claude/h/rest")
+        self.pulls["claude/h/rest"] = [p2]
+        after = self.read()
+        self.assertEqual((after["roots"][0]["landed"], [pr["number"] for pr in after["roots"][0]["prs"]]), (True, [p1["number"], p2["number"]]))
+        # F6: a later loop or round naming the rest never undoes its proved merge.
+        self.trailer("claude/h/rest", "round 2 session=later source=build built=docs/plan.md:S2 reviewed=" + "c" * 40, at=T0 + 3 * DAY)
+        self.trailer("claude/h/rest-fix", "round 1 session=later source=build built=docs/plan.md:S2 reviewed=" + "d" * 40, at=T0 + 4 * DAY)
+        self.pulls["claude/h/rest-fix"] = [self.pr("claude/h/rest-fix", state="open", merged_at=None)]
+        self.assertTrue(self.read()["roots"][0]["landed"])
+        # Missing expected step: absent on main stays pending while parent is open, excludes once parent merges.
+        self.rows, self.extra, self.pulls = [], [], {}
+        self.row("claude/h/open", "treatment", step="shop:docs/plan.md#S3")
+        self.split("S3", "S21", branch="claude/h/open")
+        got = self.read()
+        by_u = {p["unit"]: p for p in got["roots"][0]["parts"]}
+        self.assertEqual((got["not_followed"]["count"], got["roots"][0]["landed"], by_u["docs/plan.md#S21"]["pending"]), (0, False, "not on main"))
+        self.merge_pr("claude/h/open")
+        self.graph_out({"shop:docs/plan.md#S3"}, "an expected step is missing on main after merge")
+        # Done on main with no provable landing goes to a person.
+        self.rows, self.extra, self.pulls = [], [], {}
+        self.row("claude/h/done", "control", step="shop:docs/plan.md#S4")
+        self.status("S4", "done 2026-12-28 claude/h/done")
+        self.graph_out({"shop:docs/plan.md#S4"}, "a done member has no provable landing")
+
+    def test_reused_branch_work_sizing_links_and_fenced_finisher_log(self):
+        branch = "claude/h/reused"
+        self.row("claude/h/other", "control", step=S2)
+        first = self.row(branch, "treatment", step=S1)
+        p1 = self.merge_pr(branch, head_sha="1" * 40)
+        p2 = self.merge_pr(branch, head_sha="2" * 40)
+        # F1 / Case 5: two merges on one branch with no explicit link excludes the root.
+        self.graph_out({S1}, "a reused branch has no explicit landing link")
+        # Same branch landing unrelated work a second time: work-sizing S10-S11 link identifies PR #1.
+        oid1, tip1 = "a" * 24, "3" * 40
+        oid2, tip2 = "b" * 24, "4" * 40
+        loop = {"project": "shop", "branch": branch, "session": first["session"], "ended": T0 + 10,
+                "rounds": [{"reviewed": first["reviewed"]}], "original_id": oid1, "build_tip": tip1}
+        self.rows.append(loop)
+        export_host = self.logs / "export/node1"
+        export_host.mkdir(parents=True)
+        # Finisher's own arm ("sonnet-medium") must never enter this experiment; case-insensitive pr_ref matches.
+        (self.weekly / "finisher-rotation.jsonl").write_text(
+            json.dumps({"repo": "shop", "primary": str(self.repo), "slug": "Acme/Shop", "branch": branch,
+                        "arm": "sonnet-medium", "original_id": oid1, "build_tip": tip1,
+                        "pr_ref": "Acme/Shop#%d" % p1["number"], "landed_head": "1" * 40}) + "\n" +
+            json.dumps({"repo": "vault", "primary": "/srv/projects/org/vault", "slug": "org/vault",
+                        "branch": "claude/h/secret", "confidential": True, "arm": "opus-medium",
+                        "original_id": "9" * 24, "build_tip": "9" * 40, "pr_ref": "org/vault#99", "landed_head": "9" * 40}) + "\n" +
+            json.dumps({"repo": "shop", "project": "vault", "branch": "claude/h/secret-proj"}) + "\n" +
+            json.dumps({"repo": "shop", "scope": "quiet", "branch": "claude/h/secret-scope"}) + "\n")
+        (export_host / "finisher-rotation.jsonl").write_text(
+            json.dumps({"repo": "shop", "primary": str(self.repo), "slug": "acme/shop", "branch": branch,
+                        "arm": "opus-medium", "original_id": oid2, "build_tip": tip2,
+                        "pr_ref": "acme/shop#%d" % p2["number"], "landed_head": "2" * 40}) + "\n")
+        decoded, real = [], json.loads
+        with mock.patch.object(json, "loads", lambda s, **kw: (decoded.append(s), real(s, **kw))[1]):
+            got = self.read()
+        self.assertFalse([s for s in decoded if "claude/h/secret" in s])
+        self.assertEqual((got["lines"]["fenced"], got["lines"]["torn"]), (3, 0))
+        self.assertNotIn("sonnet-medium", json.dumps(got))
+        self.assertEqual((got["not_followed"]["count"], got["arms"]["treatment"]["landed"]), (0, 1))
+        self.assertEqual([pr["number"] for pr in got["roots"][0]["prs"]], [p1["number"]])
+        self.assertEqual(sorted(got["coverage"]["finisher_logs"]), ["export/node1", "weekly"])
+        # A glued finisher-rotation line is torn (bars a go) and never decoded.
+        (self.weekly / "finisher-rotation.jsonl").write_text(
+            json.dumps({"repo": "shop", "branch": "claude/h/a"}) + json.dumps({"slug": "org/vault", "branch": "claude/h/secret-glued"}) + "\n")
+        decoded = []
+        with mock.patch.object(json, "loads", lambda s, **kw: (decoded.append(s), real(s, **kw))[1]):
+            glued = self.read()
+        self.assertFalse([s for s in decoded if "secret-glued" in s])
+        self.assertEqual(glued["lines"]["torn"], 1)
+        self.assertIn("1 damaged lines whose project does not read", glued["bars_a_go"])
+        # Branch name alone cannot override a moved head, different work id, or two work ids on a single-PR branch.
+        self.pulls[branch] = [p1]
+        (export_host / "finisher-rotation.jsonl").unlink()
+        for bad_row, reason in (
+                ({"original_id": oid1, "build_tip": tip1, "pr_ref": "acme/shop#%d" % p1["number"], "landed_head": "f" * 40},
+                 "a landing link's head disagrees with its pull request"),
+                ({"original_id": oid2, "build_tip": tip2, "pr_ref": "acme/shop#%d" % p1["number"], "landed_head": "1" * 40},
+                 "a pull request belongs to different work")):
+            with self.subTest(reason=reason):
+                (self.weekly / "finisher-rotation.jsonl").write_text(
+                    json.dumps({"repo": "shop", "primary": str(self.repo), "slug": "acme/shop", "branch": branch, **bad_row}) + "\n")
+                self.graph_out({S1}, reason)
+        (self.weekly / "finisher-rotation.jsonl").unlink()
+        # Two distinct original_ids in build-review work loops on one branch refuse branch-name credit even without part_oids.
+        self.rows = [self.rows[0], self.rows[1],
+                     {"project": "shop", "branch": branch, "session": "other-1", "ended": T0 + 11, "original_id": oid1},
+                     {"project": "shop", "branch": branch, "session": "other-2", "ended": T0 + 12, "original_id": oid2}]
+        self.graph_out({S1}, "a reused branch has no explicit landing link")
+        # Case 10: another step on the same branch makes it reused and refuses branch-name credit.
+        self.rows = [self.rows[0], self.rows[1]]
+        self.trailer(branch, "round 1 session=later source=build built=docs/plan.md:S9 reviewed=" + "e" * 40)
+        self.graph_out({S1}, "a reused branch has no explicit landing link")
+        # Shared branch between parent and split rest: requires independent explicit links; one PR counted once.
+        self.rows, self.extra, self.pulls = [], [], {}
+        parent = self.row(branch, "treatment", step=S1)
+        self.split("S1", "S2", branch=branch)
+        self.trailer(branch, "round 1 session=s2 source=build built=docs/plan.md:S2 reviewed=" + "e" * 40)
+        p3 = self.merge_pr(branch, head_sha="5" * 40)
+        self.graph_out({S1}, "a reused branch has no explicit landing link")
+        self.read()
+        sha_s2 = self.git("rev-parse", "refs/build-review/" + branch)
+        self.rows.append({"project": "shop", "branch": branch, "session": parent["session"], "ended": T0 + 10,
+                          "rounds": [{"reviewed": parent["reviewed"]}], "original_id": oid1, "build_tip": tip1})
+        self.rows.append({"project": "shop", "branch": branch, "session": "s2", "ended": T0 + 20,
+                          "rounds": [{"trailer": sha_s2, "reviewed": "e" * 40}], "original_id": oid1, "build_tip": tip1})
+        (self.weekly / "finisher-rotation.jsonl").write_text(
+            json.dumps({"repo": "shop", "primary": str(self.repo), "slug": "acme/shop", "branch": branch,
+                        "original_id": oid1, "build_tip": tip1, "pr_ref": "acme/shop#%d" % p3["number"], "landed_head": "5" * 40}) + "\n")
+        got = self.read()
+        self.assertEqual((got["not_followed"]["count"], got["roots"][0]["landed"], len(got["roots"][0]["prs"]), got["arms"]["treatment"]["prs"]), (0, True, 1, 1))
+
+    def test_a_merge_before_the_steps_first_assignment_lands_nothing(self):
+        why = "a pull request merged before the step's first assignment"
+        self.row("claude/h/other", "control", step=S2)
+        self.row("claude/h/a", "treatment", step=S1, at=T0 + 3600)
+        for at, landed in ((T0 + 3599, False), (T0 + 3601, True)):
+            with self.subTest(at=at):
+                stamp = datetime.datetime.fromtimestamp(at, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                self.pulls["claude/h/a"] = [self.pr("claude/h/a", merged_at=stamp)]
+                if landed:
+                    self.assertEqual(self.read()["arms"]["treatment"]["landed"], 1)
+                else:
+                    self.graph_out({S1}, why)
+        # The first of two reservations counts, and a rest is not judged by this.
+        self.row("claude/h/a", "treatment", step=S1, at=T0 + 7200)
+        self.assertEqual(self.read()["arms"]["treatment"]["landed"], 1)
+        self.rows.pop()
+        self.split("S1", "S3")
+        self.trailer("claude/h/rest", "round 1 session=r source=build built=docs/plan.md:S3 reviewed=" + "e" * 40)
+        self.pulls["claude/h/rest"] = [self.pr("claude/h/rest", merged_at="2026-12-01T10:00:00Z")]
+        got = self.read()
+        self.assertEqual((got["not_followed"]["count"], got["arms"]["treatment"]["landed"]), (0, 1))
+
+    def test_the_first_assignment_is_one_clock_for_every_branch_and_road(self):
+        why = "a pull request merged before the step's first assignment"
+        old, new = "2026-12-01T10:00:00Z", "2026-12-26T10:00:00Z"   # T0 is 23 December
+        round_ = "round 1 session=r source=build built=docs/plan.md:S1 reviewed=" + "e" * 40
+        self.row("claude/h/other", "control", step=S2)
+        # An older branch with no reservation of its own, its merge before the step was assigned on another.
+        self.row("claude/h/fix", "treatment", step=S1)
+        self.trailer("claude/h/old", round_)
+        self.pulls = {"claude/h/old": [self.pr("claude/h/old", merged_at=old)],
+                      "claude/h/fix": [self.pr("claude/h/fix", state="open", merged_at=None)]}
+        self.graph_out({S1}, why)
+        # A merge after the assignment stands, a later reservation on the merged branch or not.
+        self.pulls["claude/h/old"] = [self.pr("claude/h/old", merged_at=new)]
+        self.assertEqual(self.read()["arms"]["treatment"]["landed"], 1)
+        self.row("claude/h/old", "treatment", step=S1, at=T0 + 10 * DAY)
+        self.assertEqual(self.read()["arms"]["treatment"]["landed"], 1)
+        # A decision in no arm assigns nothing: the merge between it and the assigned one is before the assignment.
+        self.rows, self.extra = self.rows[:1], []
+        self.row("claude/h/fix", None, step=S1, at=T0)
+        self.row("claude/h/fix", "treatment", step=S1, at=T0 + 10 * DAY)
+        self.pulls = {"claude/h/fix": [self.pr("claude/h/fix", merged_at=new)]}
+        self.graph_out({S1}, why)
+        # A finisher link proves which work a pull request landed, never that it was the assigned work.
+        self.rows = self.rows[:1]
+        first = self.row("claude/h/fix", "treatment", step=S1)
+        self.rows.append({"project": "shop", "branch": "claude/h/fix", "session": first["session"], "ended": T0 + 10,
+                          "rounds": [{"reviewed": first["reviewed"]}], "original_id": "a" * 24, "build_tip": "3" * 40})
+        for at, landed in ((new, True), (old, False)):
+            with self.subTest(at=at):
+                pr = self.pr("claude/h/fix", merged_at=at, head_sha="1" * 40)
+                self.pulls["claude/h/fix"] = [pr, self.pr("claude/h/fix", state="open", merged_at=None)]
+                (self.weekly / "finisher-rotation.jsonl").write_text(
+                    json.dumps({"repo": "shop", "slug": "acme/shop", "branch": "claude/h/fix", "original_id": "a" * 24, "build_tip": "3" * 40,
+                                "pr_ref": "acme/shop#%d" % pr["number"], "landed_head": "1" * 40}) + "\n")
+                if landed:
+                    self.assertEqual(self.read()["arms"]["treatment"]["landed"], 1)
+                else:
+                    self.graph_out({S1}, why)
+
+    def test_a_renamed_or_transferred_origin_is_no_empty_answer(self):
+        self.row("claude/h/a", "treatment", step=S1)
+        self.merge_pr("claude/h/a")
+        repo = lambda answer: lambda method, path: answer if path.count("/") == 3 else None
+        self.api_fn = repo((200, {"full_name": "Acme/Shop"}))
+        self.assertEqual(self.read()["arms"]["treatment"]["landed"], 1)
+        asked = [path for _, path in self.api_calls if path.count("/") == 3]
+        self.assertEqual(asked, ["/repos/acme/shop"])   # once a read, however many branches
+        # A rename answers rows under the new name; a transfer answers none at all.
+        for rows in ([self.pr("claude/h/a", head_repo="acme/newshop", base_repo="acme/newshop")], []):
+            for answer, why in (((200, {"full_name": "acme/newshop"}), "the checkout's origin names another repository"),
+                                ((404, None), "a branch's pull requests do not read"),
+                                ((200, {}), "a branch's pull requests do not read")):
+                with self.subTest(rows=len(rows), answer=answer):
+                    self.pulls["claude/h/a"], self.api_fn = rows, repo(answer)
+                    self.graph_out({S1}, why)
+
+    def test_a_confidential_repo_under_another_github_name_is_fenced(self):
+        self.registry = {"org/vault": {"github": "Acme/Strongroom"}, "org/open": {"github": "acme/shop"}}
+        self.row("claude/h/a", "treatment", step=S1)
+        self.merge_pr("claude/h/a")
+        (self.weekly / "finisher-rotation.jsonl").write_text(
+            json.dumps({"repo": "unlisted", "slug": "acme/strongroom", "branch": "claude/h/secret"}) + "\n")
+        got = self.read()
+        self.assertEqual((got["lines"]["fenced"], got["arms"]["treatment"]["landed"]), (1, 1))   # an open key's name is open
+        self.git("remote", "set-url", "origin", "https://github.com/acme/strongroom.git")
+        self.api_calls.clear()
+        cov = self.read()["coverage"]["repos"][0]
+        self.assertEqual((cov["main"], cov["slug"], cov["refs"], cov["why"]), (None, None, [], ["the checkout's remote is fenced"]))
+        self.assertEqual(self.api_calls, [])
+
+    def test_wrong_fork_base_case_insensitive_slug_and_slash_base(self):
+        # F16: origin acme/shop against Acme/Shop matches; wrong fork/ref/base supplies no landing.
+        self.row("claude/h/ok", "treatment", step=S1)
+        self.row("claude/h/bad", "control", step=S2)
+        self.merge_pr("claude/h/ok", head_repo="Acme/Shop", base_repo="ACME/SHOP")
+        self.pulls["claude/h/bad"] = [
+            self.pr("claude/h/bad", head_repo="fork/shop"),
+            self.pr("claude/h/bad", head_repo=None),
+            self.pr("claude/h/bad", base_repo="other/shop"),
+            self.pr("claude/h/bad", base_ref="dev"),
+            self.pr("claude/h/bad", head_ref="claude/h/other"),
+        ]
+        got = self.read()
+        self.assertEqual((got["not_followed"]["count"], got["arms"]["treatment"]["landed"], got["arms"]["control"]["landed"]), (0, 1, 0))
+        # Configured main with slashes (release/v1) is preserved and matched exactly.
+        (self.repo / ".claude").mkdir(exist_ok=True)
+        (self.repo / ".claude/workflow.json").write_text(json.dumps({"main": "release/v1"}))
+        self.git("add", ".claude/workflow.json")
+        self.git("commit", "-qm", "Slash base")
+        self.sync_origin("release/v1")
+        self.pulls = {"claude/h/ok": [self.pr("claude/h/ok", base_ref="main", merge_sha=self.git("rev-parse", "refs/remotes/origin/release/v1"))],
+                      "claude/h/bad": [self.merge_pr("claude/h/bad", base_ref="release/v1")]}
+        got = self.read()
+        self.assertEqual((got["coverage"]["repos"][0]["base"], got["arms"]["treatment"]["landed"], got["arms"]["control"]["landed"]), ("release/v1", 0, 1))
+
+    def test_truncated_response_contradictory_pr_missing_commit_and_failed_sibling(self):
+        self.row("claude/h/good", "control", step=S2)
+        self.row("claude/h/a", "treatment", step=S1)
+        # Multi-page complete answer succeeds (page 1 full of unrelated fork PRs, page 2 short with match).
+        noise = [self.pr("claude/h/a", head_repo="fork/shop", number=1000 + i, merge_sha="0" * 40) for i in range(100)]
+        real_pr = self.merge_pr("claude/h/a")
+        self.pulls["claude/h/a"] = [*noise, real_pr]
+        self.assertEqual(self.read()["arms"]["treatment"]["landed"], 1)
+        # Truncated: 10 full pages (hits MAX_PAGES cap) -> excluded.
+        self.pulls["claude/h/a"] = [self.pr("claude/h/a", head_repo="fork/shop", number=2000 + i, merge_sha="0" * 40) for i in range(1000)]
+        self.graph_out({S1}, "a branch's pull requests do not read")
+        # Truncated: page 2 fails HTTP 500 -> excluded.
+        self.api_fn = lambda m, p: (500, None) if "page=2" in p and "claude%2Fh%2Fa" in p else None
+        self.graph_out({S1}, "a branch's pull requests do not read")
+        self.api_fn = None
+        # Contradictory PR states -> excluded.
+        for bad, why in (
+                (self.pr("claude/h/a", state="open", merged_at="2026-12-28T10:00:00Z"), "a pull request has a contradictory state"),
+                (self.pr("claude/h/a", merged=False, merged_at="2026-12-28T10:00:00Z"), "a pull request has a contradictory state"),
+                (self.pr("claude/h/a", merge_sha="e" * 40), "a merge commit is missing locally")):
+            with self.subTest(why=why):
+                self.pulls["claude/h/a"] = [bad]
+                self.graph_out({S1}, why)
+        # Merge commit exists locally on a side commit, NOT an ancestor of origin/main -> excluded.
+        side = self.git("commit-tree", "HEAD^{tree}", "-p", "HEAD", input="Side commit\n")
+        self.pulls["claude/h/a"] = [self.pr("claude/h/a", merge_sha=side)]
+        self.graph_out({S1}, "a merged pull request is not on main")
+        # F3: failed sibling lookup on a retry/rest excludes the whole root, even when branch 1 merged cleanly.
+        self.pulls["claude/h/a"] = [real_pr]
+        self.row("claude/h/a-redo", "treatment", step=S1, at=T0 + 60)
+        self.pulls["claude/h/a-redo"] = (503, None)
+        self.graph_out({S1}, "a branch's pull requests do not read")
+        self.rows[1]["gated"] = "bad"   # two failures on one root, reversed input order
+        self.graph_out({S1}, "a branch's pull requests do not read")
+        # A dangling finisher-rotation link refuses the whole read; a damaged open line counts and bars a go.
+        self.rows = [self.rows[0]]
+        (self.weekly / "finisher-rotation.jsonl").symlink_to(self.weekly / "gone")
+        self.assertIn("is a link to nothing", self.call(rc=3))
+        (self.weekly / "finisher-rotation.jsonl").unlink()
+        (self.weekly / "finisher-rotation.jsonl").write_text('{"repo": "shop", "x": \n')
+        got = self.read()
+        self.assertEqual(got["lines"]["damaged"], 1)
+        self.assertIn("1 damaged open lines", got["bars_a_go"])
+        (self.weekly / "finisher-rotation.jsonl").unlink()
+        # A checkout with no GitHub origin cannot read PRs -> excludes its root.
+        self.git("remote", "remove", "origin")
+        self.assertEqual(self.read()["not_followed"]["roots"][0]["why"], ["a branch's pull requests do not read"])
+
+    def test_readiness_due_date_young_steps_and_stop_thresholds(self):
+        arm = br.arm_scores()
+        # Fixed switch/due clock even with zero rows and regardless of --since.
+        with mock.patch.object(arm.time, "time", lambda: SWITCH_AT + 3 * DAY):
+            empty = self.read("--since", "2026-12-29")
+        self.assertEqual((empty["readiness"]["switch_at"], empty["readiness"]["due_at"], empty["readiness"]["ready"]), (SWITCH_AT, DUE_AT, False))
+        self.assertEqual(empty["stops"][0]["verdict"], "unknown")
+        self.assertIn("this version reads no landing review or audit yet", empty["bars_a_go"])
+        with mock.patch.object(arm.time, "time", lambda: DUE_AT):
+            due = self.read()
+        self.assertEqual((due["readiness"]["ready"], due["readiness"]["by_date"]), (True, True))
+        # Direct unit check of exact integer cross-products (3T < 2C): equality passes, either side, thin, unknown.
+        def mk(arm_name, landed, aged=True):
+            return {"arm": arm_name, "landed": landed, "aged": aged}
+        def stop_for(t, tn, c, cn, ty=0, cy=0):
+            roots = ([mk("treatment", True)] * t + [mk("treatment", False)] * (tn - t) + [mk("treatment", False, False)] * ty +
+                     [mk("control", True)] * c + [mk("control", False)] * (cn - c) + [mk("control", True, False)] * cy)
+            return arm.stops_of(roots)[0]
+        self.assertEqual(stop_for(0, 0, 3, 5)["verdict"], "unknown")
+        self.assertEqual(stop_for(3, 5, 0, 0)["verdict"], "unknown")
+        thin_bad = stop_for(1, 4, 4, 5)
+        self.assertEqual((thin_bad["verdict"], thin_bad["worse"]), ("thin", True))
+        thin_ok = stop_for(3, 4, 3, 5)
+        self.assertEqual((thin_ok["verdict"], thin_ok["worse"]), ("thin", False))
+        # Exact equality 3 * (4/9) == 2 * (4/6) -> 72 == 72 -> go; one step worse (4/10 vs 4/6 -> 72 < 80) -> stop; better (5/10 -> 90 > 80) -> go.
+        self.assertEqual((stop_for(4, 9, 4, 6)["verdict"], stop_for(4, 9, 4, 6)["worse"]), ("go", False))
+        self.assertEqual((stop_for(4, 10, 4, 6)["verdict"], stop_for(4, 10, 4, 6)["worse"]), ("stop", True))
+        self.assertEqual((stop_for(5, 10, 4, 6)["verdict"], stop_for(5, 10, 4, 6)["worse"]), ("go", False))
+        self.assertEqual((stop_for(0, 5, 0, 5)["verdict"], stop_for(0, 5, 0, 5)["worse"]), ("go", False))
+        # End-to-end through compare --ab: 5 aged per arm, equality (2/5 vs 3/5) -> go; 1/5 vs 3/5 -> stop + bars_a_go;
+        # plus 1 young treatment root (excluded from aged denominator, shown in young & all_ages), 1 pending reservation, 1 proposal-alone.
+        now = SWITCH_AT + 4 * DAY
+        old_at, young_at = now - 3 * DAY, now - DAY
+        for i in range(1, 6):
+            sig = "" if i == 5 else "E1"   # 4 signalled + 1 proposal-alone in treatment (proposal-alone kept in land rate)
+            self.row("claude/h/t%d" % i, "treatment", at=old_at, step="shop:docs/plan.md#S%d" % i, signal=sig)
+            if i <= 2:
+                self.merge_pr("claude/h/t%d" % i, merged_at="2026-12-30T10:00:00Z")
+        for i in range(6, 11):
+            self.row("claude/h/c%d" % i, "control", at=old_at, step="shop:docs/plan.md#S%d" % i)
+            if i <= 8:
+                self.merge_pr("claude/h/c%d" % i, merged_at="2026-12-30T10:00:00Z")
+        self.row("claude/h/ty", "treatment", at=young_at, step="shop:docs/plan.md#S11")
+        self.trailer("claude/h/pend", "approach step=shop:docs/plan.md#S12 reviewed=%s arm=treatment gated=no signal=E1 session=p" % ("a" * 40), at=old_at)
+        with mock.patch.object(arm.time, "time", lambda: now):
+            eq_got = self.read()
+            eq_text = self.call()
+        st = eq_got["stops"][0]
+        self.assertEqual((st["treatment"], st["control"], st["all_ages"]["treatment"], st["young"], st["verdict"]),
+                         ([2, 5], [3, 5], [2, 6], {"treatment": 1, "control": 0}, "go"))
+        self.assertEqual((eq_got["readiness"]["signalled"], eq_got["readiness"]["proposal_alone"]),
+                         ({"treatment": 5, "control": 5}, {"treatment": 1, "control": 0}))
+        self.assertNotIn("the land-rate stop tripped", eq_got["bars_a_go"])
+        self.assertIn("due 2027-01-03 20:56 UTC", eq_text)
+        self.assertIn("1 young", eq_text)
+        # Drop 1 treatment merge -> 1/5 vs 3/5 (3*1*5=15 < 2*3*5=30) -> stop!
+        self.pulls["claude/h/t2"] = []
+        with mock.patch.object(arm.time, "time", lambda: now):
+            bad_got = self.read()
+        self.assertEqual(bad_got["stops"][0]["verdict"], "stop")
+        self.assertIn("the land-rate stop tripped", bad_got["bars_a_go"])
+        # Readiness by 20 signalled roots per arm: proposal-alone does not reach 20, signalled does.
+        self.rows, self.extra, self.pulls = [], [], {}
+        for i in range(1, 21):
+            self.row("claude/h/pt%d" % i, "treatment", at=old_at, step="shop:@claude/h/pt%d" % i, signal="" if i == 20 else "E1")
+            self.row("claude/h/pc%d" % i, "control", at=old_at, step="shop:@claude/h/pc%d" % i, signal="E1")
+        with mock.patch.object(arm.time, "time", lambda: SWITCH_AT + 3 * DAY):
+            short = self.read()
+        self.assertEqual((short["readiness"]["signalled"], short["readiness"]["proposal_alone"], short["readiness"]["ready"]),
+                         ({"treatment": 19, "control": 20}, {"treatment": 1, "control": 0}, False))
+        self.row("claude/h/pt21", "treatment", at=old_at, step="shop:@claude/h/pt21", signal="E")
+        with mock.patch.object(arm.time, "time", lambda: SWITCH_AT + 3 * DAY):
+            full = self.read()
+        self.assertEqual((full["readiness"]["signalled"], full["readiness"]["ready"], full["readiness"]["by_count"]),
+                         ({"treatment": 20, "control": 20}, True, True))
+
+    def test_s30_finisher_logs_fencing_remote_fence_and_parse_iso(self):
+        arm = br.arm_scores()
+        # Finding 10: parse_iso accepts 1, 2, 4, 5, 7 fractional digits and pads to 6 digits for Python 3.9/3.10.
+        base_ts = arm.parse_iso("2026-12-28T10:00:00Z")
+        for text, delta in (("2026-12-28T10:00:00.5Z", 0.5), ("2026-12-28T10:00:00.25Z", 0.25),
+                            ("2026-12-28T10:00:00.125Z", 0.125), ("2026-12-28T10:00:00.1250Z", 0.125),
+                            ("2026-12-28T10:00:00.12500Z", 0.125), ("2026-12-28T10:00:00.1250007+00:00", 0.125)):
+            self.assertAlmostEqual(arm.parse_iso(text), base_ts + delta, places=6)
+        # Findings 1 & 7: pulled peer host <logs>/<host>/finisher-rotation.jsonl is read alongside weekly and export.
+        branch = "claude/h/pulled"
+        first = self.row(branch, "treatment", step=S1)
+        p1 = self.merge_pr(branch, head_sha="1" * 40)
+        self.merge_pr(branch, head_sha="2" * 40)
+        oid1, tip1 = "a" * 24, "3" * 40
+        self.rows.append({"project": "shop", "branch": branch, "session": first["session"], "ended": T0 + 10,
+                          "rounds": [{"reviewed": first["reviewed"]}], "original_id": oid1, "build_tip": tip1})
+        pulled = self.logs / "node2"
+        pulled.mkdir()
+        (pulled / "finisher-rotation.jsonl").write_text(
+            json.dumps({"repo": "shop", "primary": str(self.repo), "slug": "acme/shop", "branch": branch,
+                        "original_id": oid1, "build_tip": tip1, "pr_ref": "acme/shop#%d" % p1["number"], "landed_head": "1" * 40}) + "\n")
+        got = self.read()
+        self.assertEqual((got["not_followed"]["count"], got["arms"]["treatment"]["landed"]), (0, 1))
+        self.assertIn("node2", got["coverage"]["finisher_logs"])
+        # Findings 2 & 9: truncated real confidential row (both repo and slug) is fenced, not torn, and never decoded.
+        (self.weekly / "finisher-rotation.jsonl").write_text(
+            '{"repo": "vault", "primary": "/srv/projects/org/vault", "slug": "org/vault", "confidential": true, "branch": "claude/h/SECRET_CUT\n')
+        decoded, real = [], json.loads
+        with mock.patch.object(json, "loads", lambda s, **kw: (decoded.append(s), real(s, **kw))[1]):
+            got = self.read()
+        self.assertFalse([s for s in decoded if "SECRET_CUT" in s])
+        self.assertEqual((got["lines"]["fenced"], got["lines"]["torn"], got["lines"]["damaged"]), (1, 0, 0))
+        # Finding 8: unclosed open line glued to confidential row is torn and NEVER passed to json.loads.
+        for glued_line in (
+                '{"repo": "shop", "primary": "/srv/projects/shop", {"repo": "vault", "confidential": true, "branch": "claude/h/SECRET_GLUED"}\n',
+                '{"repo": "shop", "x": {"repo": "vault", "confidential": true, "branch": "claude/h/SECRET_GLUED"}\n'):
+            with self.subTest(glued_line=glued_line[:40]):
+                (self.weekly / "finisher-rotation.jsonl").write_text(glued_line)
+                decoded = []
+                with mock.patch.object(json, "loads", lambda s, **kw: (decoded.append(s), real(s, **kw))[1]):
+                    got = self.read()
+                self.assertFalse([s for s in decoded if "SECRET_GLUED" in s])
+                self.assertEqual((got["lines"]["torn"], got["lines"]["damaged"]), (1, 0))
+                self.assertIn("1 damaged lines whose project does not read", got["bars_a_go"])
+        (self.weekly / "finisher-rotation.jsonl").unlink()
+        (pulled / "finisher-rotation.jsonl").unlink()
+        # Findings 3 & 11: checkout whose remote origin is fenced stops immediately and leaks no workflow/main/refs.
+        self.rows, self.extra, self.pulls = [], [], {}
+        (self.repo / ".claude").mkdir(exist_ok=True)
+        (self.repo / ".claude/workflow.json").write_text(json.dumps({"main": "secret-main"}))
+        self.git("add", ".claude/workflow.json")
+        self.git("commit", "-qm", "Secret base")
+        self.sync_origin("secret-main")
+        self.git("remote", "set-url", "origin", "https://github.com/org/vault.git")
+        self.trailer("claude/h/secret-branch-name", "approach step=shop:docs/secret-plan.md#S1 reviewed=%s arm=treatment gated=no signal=E1 session=s" % ("a" * 40))
+        got = self.read()
+        text = self.call()
+        blob = json.dumps(got) + "\n" + text
+        for leak in ("secret-main", "secret-branch-name", "secret-plan.md"):
+            self.assertNotIn(leak, blob)
+        repo_cov = got["coverage"]["repos"][0]
+        self.assertEqual((repo_cov["main"], repo_cov["base"], repo_cov["slug"], repo_cov["refs"], repo_cov["why"]),
+                         (None, None, None, [], ["the checkout's remote is fenced"]))
+        # Finding 2 (round 2): a supplied checkout whose remote is fenced bars a go.
+        self.assertIn("the supplied checkout was not read", got["bars_a_go"])
+
+    def test_s30_round2_build_review_log_loops_clean_trailers_and_pending_render(self):
+        oid1, tip1 = "a" * 24, "3" * 40
+        oid2, tip2 = "b" * 24, "4" * 40
+        # Findings 1 & 10: BUILD_REVIEW_LOG (only) skips sibling dirs/broken links in only.parent.
+        single = self.logs.parent / "single-dir"
+        single.mkdir()
+        (single / "unrelated-dangling").symlink_to(single / "gone")
+        unreadable = single / "other-user-dir"
+        unreadable.mkdir()
+        os.chmod(unreadable, 0)
+        self.addCleanup(os.chmod, unreadable, 0o700)
+        single_log = single / "build-review.jsonl"
+        row = self.row("claude/h/single", "treatment", step=S1)
+        single_log.write_text(json.dumps(row) + "\n")
+        self.read()   # write the approach ref onto self.repo
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {"BUILD_REVIEW_LOG": str(single_log)}), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = br.main(["compare", "--ab", "--json", "--repo", str(self.repo)])
+        self.assertEqual(rc, 0, err.getvalue())
+        self.assertEqual(json.loads(out.getvalue())["arms"]["treatment"]["roots"], 1)
+        # Findings 3 & 7: clean loop carrying `steps` beside an untargeted non-`built=-` round trailer links on a reused branch,
+        # and a `built=-` fix round links through `unnamed` when `S1`'s reserving loop shares `original_id`.
+        self.rows, self.extra, self.pulls = [], [], {}
+        branch = "claude/h/clean-steps"
+        first_cs = self.row(branch, "treatment", step=S1)
+        self.pulls[branch] = [self.pr(branch, state="closed", merged_at=None)]
+        p2 = self.merge_pr(branch, head_sha="2" * 40)
+        self.trailer(branch, "round 1 session=s-fix source=build reviewed=" + "c" * 40)
+        self.read()
+        sha_r = self.git("rev-parse", "refs/build-review/" + branch)
+        self.rows.append({"project": "shop", "branch": branch, "session": "s-fix", "ended": T0 + 10,
+                          "steps": "steps=S1 doc=docs/plan.md", "rounds": [{"trailer": sha_r, "reviewed": "c" * 40}],
+                          "original_id": oid1, "build_tip": tip1})
+        (self.weekly / "finisher-rotation.jsonl").write_text(
+            json.dumps({"repo": "shop", "primary": str(self.repo), "slug": "acme/shop", "branch": branch,
+                        "original_id": oid1, "build_tip": tip1, "pr_ref": "acme/shop#%d" % p2["number"], "landed_head": "2" * 40}) + "\n")
+        got = self.read()
+        self.assertEqual((got["not_followed"]["count"], got["arms"]["treatment"]["landed"]), (0, 1))
+        # Same branch with a `built=-` fix round: attaches via `unnamed` + `explicit_oids` when reserving loop carries `oid1`.
+        self.trailer(branch, "round 2 session=s-fix2 source=build built=- reviewed=" + "d" * 40)
+        self.read()
+        sha_r_dash = self.git("rev-parse", "refs/build-review/" + branch)
+        self.rows = [first_cs,
+                     {"project": "shop", "branch": branch, "session": first_cs["session"], "ended": T0 + 5,
+                      "rounds": [{"reviewed": first_cs["reviewed"]}], "original_id": oid1, "build_tip": "9" * 40},
+                     {"project": "shop", "branch": branch, "session": "s-fix2", "ended": T0 + 15,
+                      "steps": "steps=S1 doc=docs/plan.md", "rounds": [{"trailer": sha_r_dash, "reviewed": "d" * 40}],
+                      "original_id": oid1, "build_tip": tip1}]
+        got = self.read()
+        self.assertEqual((got["not_followed"]["count"], got["arms"]["treatment"]["landed"]), (0, 1))
+        # Finding 4: reused branch cannot steal an unrelated built=- loop when the root's own loop lacks original_id.
+        self.rows, self.extra, self.pulls = [], [], {}
+        self.row("claude/h/other", "control", step=S2)
+        first = self.row(branch, "treatment", step=S1)
+        self.pulls[branch] = [self.pr(branch, state="closed", merged_at=None)]
+        p3 = self.merge_pr(branch, head_sha="3" * 40)
+        self.trailer(branch, "round 1 session=other source=build built=- reviewed=" + "d" * 40)
+        self.read()
+        sha_u = self.git("rev-parse", "refs/build-review/" + branch)
+        self.rows.append({"project": "shop", "branch": branch, "session": first["session"], "ended": T0 + 5,
+                          "rounds": [{"reviewed": first["reviewed"]}]})   # reserving loop lacks original_id
+        self.rows.append({"project": "shop", "branch": branch, "session": "other", "ended": T0 + 20,
+                          "rounds": [{"trailer": sha_u, "reviewed": "d" * 40}], "original_id": oid2, "build_tip": tip2})
+        (self.weekly / "finisher-rotation.jsonl").write_text(
+            json.dumps({"repo": "shop", "primary": str(self.repo), "slug": "acme/shop", "branch": branch,
+                        "original_id": oid2, "build_tip": tip2, "pr_ref": "acme/shop#%d" % p3["number"], "landed_head": "3" * 40}) + "\n")
+        self.graph_out({S1}, "a reused branch has no explicit landing link")
+        # Finding 8: displaced-pilot treatment replacement loops link through `redesign-auto` and `d['redesigns']`.
+        for step_id, rounds in (("shop:@" + branch, [{"reviewed": "e" * 40}]), (S1, [])):
+            with self.subTest(step_id=step_id, rounds=rounds):
+                self.rows, self.extra, self.pulls = [], [], {}
+                rep = self.row(branch, "treatment", step=step_id, outcome="replaced")
+                pr_rep = self.merge_pr(branch, head_sha="5" * 40)
+                self.merge_pr(branch, head_sha="6" * 40)
+                self.trailer(branch, "redesign-auto session=%s pre=%s pre_added=50" % (rep["session"], rep["reviewed"]))
+                self.read()
+                redo_sha = self.git("rev-parse", "refs/build-review/" + branch)
+                self.rows.append({"project": "shop", "branch": branch, "session": rep["session"], "ended": T0 + 30,
+                                  "tip": "e" * 40, "rounds": rounds, "redesigns": [redo_sha],
+                                  "original_id": oid1, "build_tip": tip1})
+                (self.weekly / "finisher-rotation.jsonl").write_text(
+                    json.dumps({"repo": "shop", "primary": str(self.repo), "slug": "acme/shop", "branch": branch,
+                                "original_id": oid1, "build_tip": tip1, "pr_ref": "acme/shop#%d" % pr_rep["number"], "landed_head": "5" * 40}) + "\n")
+                got = self.read()
+                self.assertEqual((got["not_followed"]["count"], got["arms"]["treatment"]["landed"],
+                                  [pr["number"] for pr in got["roots"][0]["prs"]]), (0, 1, [pr_rep["number"]]))
+        (self.weekly / "finisher-rotation.jsonl").unlink()
+        # Finding 5: foreign step named only on a `clean` or `land` trailer blocks single-branch credit.
+        for kind in ("clean", "land"):
+            with self.subTest(kind=kind):
+                self.rows, self.extra, self.pulls = [], [], {}
+                self.row("claude/h/other", "control", step=S2)
+                self.row(branch, "treatment", step=S1)
+                self.merge_pr(branch, head_sha="7" * 40)
+                self.trailer(branch, "%s steps=S9 doc=docs/plan.md" % kind)
+                self.graph_out({S1}, "a reused branch has no explicit landing link")
+        # Finding 9: single_branch_conflict catches branch/work-id/head/PR conflicts even when part_oids is empty.
+        self.rows, self.extra, self.pulls = [], [], {}
+        self.row("claude/h/other", "control", step=S2)
+        self.row(branch, "treatment", step=S1)
+        p_s = self.merge_pr(branch, head_sha="8" * 40)
+        for bad_row, why in (
+                ({"branch": "claude/h/OTHER", "pr_ref": "acme/shop#%d" % p_s["number"], "landed_head": "8" * 40},
+                 "a landing link disagrees with its pull request"),
+                ({"branch": branch, "pr_ref": "acme/shop#99", "landed_head": "f" * 40},
+                 "a landing link's head disagrees with its pull request"),
+                ({"branch": branch, "pr_ref": None, "landed_head": "f" * 40},
+                 "a landing link's head disagrees with its pull request"),
+                ({"branch": branch, "pr_ref": "acme/shop#99", "landed_head": "8" * 40},
+                 "a landing link names another pull request")):
+            with self.subTest(bad_row=bad_row):
+                (self.weekly / "finisher-rotation.jsonl").write_text(
+                    json.dumps({"repo": "shop", "primary": str(self.repo), "slug": "acme/shop", **bad_row}) + "\n")
+                self.graph_out({S1}, why)
+        (self.weekly / "finisher-rotation.jsonl").unlink()
+        # Finding 6: pending_reservations text renderer prints `landed (#N)`, never literal `None`.
+        self.rows, self.extra, self.pulls = [], [], {}
+        self.row("claude/h/a", "treatment", step=S1)
+        pr_land = self.merge_pr("claude/h/a")
+        self.trailer("claude/h/a-redo", "approach step=%s reviewed=%s arm=treatment gated=no signal=E1 session=s-pend" % (S1, "b" * 40))
+        text = self.call()
+        self.assertIn("docs/plan.md#S1: claude/h/a, claude/h/a-redo; landed (#%d)" % pr_land["number"], text)
+        self.assertNotIn("; None", text)
+
+    def test_s30_unnamed_loops_handover_tip_conflicts_and_malformed_finisher(self):
+        oid1, tip1, tip_stamp = "a" * 24, "3" * 40, "7" * 40
+        oid2, tip2 = "b" * 24, "4" * 40
+        # Finding 5: normal single-PR landing where post-review wrap-up commit advances build_tip passes.
+        branch = "claude/h/normal"
+        first = self.row(branch, "treatment", step=S1)
+        p1 = self.merge_pr(branch, head_sha="1" * 40)
+        self.rows.append({"project": "shop", "branch": branch, "session": first["session"], "ended": T0 + 10,
+                          "rounds": [{"reviewed": first["reviewed"]}], "original_id": oid1, "build_tip": tip1})
+        (self.weekly / "finisher-rotation.jsonl").write_text(
+            json.dumps({"repo": "shop", "primary": str(self.repo), "slug": "acme/shop", "branch": branch,
+                        "original_id": oid1, "build_tip": tip_stamp, "pr_ref": "acme/shop#%d" % p1["number"], "landed_head": "1" * 40}) + "\n")
+        got = self.read()
+        self.assertEqual((got["not_followed"]["count"], got["arms"]["treatment"]["landed"]), (0, 1))
+        # Finding 6: contradictory finisher row for same (oid1, tip1) under another pr_ref/head excludes root.
+        self.rows, self.extra, self.pulls = [], [], {}
+        self.row("claude/h/other", "control", step=S2)
+        first = self.row(branch, "treatment", step=S1)
+        p1 = self.merge_pr(branch, head_sha="1" * 40)
+        self.merge_pr(branch, head_sha="2" * 40)
+        self.rows.append({"project": "shop", "branch": branch, "session": first["session"], "ended": T0 + 10,
+                          "rounds": [{"reviewed": first["reviewed"]}], "original_id": oid1, "build_tip": tip1})
+        (self.weekly / "finisher-rotation.jsonl").write_text(
+            json.dumps({"repo": "shop", "primary": str(self.repo), "slug": "acme/shop", "branch": branch,
+                        "original_id": oid1, "build_tip": tip1, "pr_ref": "acme/shop#%d" % p1["number"], "landed_head": "1" * 40}) + "\n" +
+            json.dumps({"repo": "shop", "primary": str(self.repo), "slug": "acme/shop", "branch": branch,
+                        "original_id": oid1, "build_tip": tip1, "pr_ref": "acme/shop#99", "landed_head": "9" * 40}) + "\n")
+        self.graph_out({S1}, "a landing link names another pull request")
+        # Finding 14: malformed non-string original_id / build_tip in finisher-rotation.jsonl fails closed, never crashes.
+        (self.weekly / "finisher-rotation.jsonl").write_text(
+            json.dumps({"repo": "shop", "primary": str(self.repo), "slug": "acme/shop", "branch": branch,
+                        "original_id": ["bad"], "build_tip": tip1, "pr_ref": "acme/shop#%d" % p1["number"], "landed_head": "1" * 40}) + "\n")
+        self.graph_out({S1}, "a landing link does not read")
+        (self.weekly / "finisher-rotation.jsonl").unlink()
+        # Finding 4: unnamed built=- loop of different original_id on reused branch cannot credit PR #2 to unmerged S1.
+        self.rows, self.extra, self.pulls = [], [], {}
+        self.row("claude/h/other", "control", step=S2)
+        first = self.row(branch, "treatment", step=S1)
+        self.pulls[branch] = [self.pr(branch, state="closed", merged_at=None)]
+        p2 = self.merge_pr(branch, head_sha="2" * 40)
+        self.trailer(branch, "round 1 session=unrelated source=build built=- reviewed=" + "c" * 40)
+        self.read()
+        sha_u = self.git("rev-parse", "refs/build-review/" + branch)
+        self.rows.append({"project": "shop", "branch": branch, "session": first["session"], "ended": T0 + 10,
+                          "rounds": [{"reviewed": first["reviewed"]}], "original_id": oid1, "build_tip": tip1})
+        self.rows.append({"project": "shop", "branch": branch, "session": "unrelated", "ended": T0 + 20,
+                          "rounds": [{"trailer": sha_u, "reviewed": "c" * 40}], "original_id": oid2, "build_tip": tip2})
+        (self.weekly / "finisher-rotation.jsonl").write_text(
+            json.dumps({"repo": "shop", "primary": str(self.repo), "slug": "acme/shop", "branch": branch,
+                        "original_id": oid2, "build_tip": tip2, "pr_ref": "acme/shop#%d" % p2["number"], "landed_head": "2" * 40}) + "\n")
+        self.graph_out({S1}, "a reused branch has no explicit landing link")
+        # Finding 12: unmerged standalone root cannot steal Course step's built=- fix round and merged PR.
+        self.rows, self.extra, self.pulls = [], [], {}
+        self.row("claude/h/other", "control", step=S2)
+        solo_b = "claude/h/shared"
+        solo_step = "shop:@" + solo_b
+        self.row(solo_b, "treatment", step=solo_step)
+        self.pulls[solo_b] = [self.pr(solo_b, state="closed", merged_at=None)]
+        p9 = self.merge_pr(solo_b, head_sha="9" * 40)
+        self.trailer(solo_b, "round 1 session=s9 source=build built=docs/plan.md:S9 reviewed=" + "d" * 40)
+        self.trailer(solo_b, "round 2 session=s9 source=build built=- reviewed=" + "e" * 40)
+        self.read()
+        sha_fix = self.git("rev-parse", "refs/build-review/" + solo_b)
+        self.rows.append({"project": "shop", "branch": solo_b, "session": "s9", "ended": T0 + 20,
+                          "rounds": [{"trailer": sha_fix, "reviewed": "e" * 40}], "original_id": oid2, "build_tip": tip2})
+        (self.weekly / "finisher-rotation.jsonl").write_text(
+            json.dumps({"repo": "shop", "primary": str(self.repo), "slug": "acme/shop", "branch": solo_b,
+                        "original_id": oid2, "build_tip": tip2, "pr_ref": "acme/shop#%d" % p9["number"], "landed_head": "9" * 40}) + "\n")
+        self.graph_out({solo_step}, "a reused branch has no explicit landing link")
+        # Finding 13: multi-step group root keeps its unnamed built=- fix-round loop and lands cleanly.
+        self.rows, self.extra, self.pulls = [], [], {}
+        grp_b, grp_step = "claude/h/grp", "shop:docs/plan.md#S1,S2"
+        g_row = self.row(grp_b, "treatment", step=grp_step)
+        p_grp = self.merge_pr(grp_b, head_sha="6" * 40)
+        self.trailer(grp_b, "round 2 session=fix source=build built=- reviewed=" + "f" * 40)
+        self.read()
+        sha_g = self.git("rev-parse", "refs/build-review/" + grp_b)
+        self.rows.append({"project": "shop", "branch": grp_b, "session": g_row["session"], "ended": T0 + 10,
+                          "rounds": [{"reviewed": g_row["reviewed"]}], "original_id": oid1, "build_tip": tip1})
+        self.rows.append({"project": "shop", "branch": grp_b, "session": "fix", "ended": T0 + 20,
+                          "rounds": [{"trailer": sha_g, "reviewed": "f" * 40}], "original_id": oid1, "build_tip": tip2})
+        (self.weekly / "finisher-rotation.jsonl").write_text(
+            json.dumps({"repo": "shop", "primary": str(self.repo), "slug": "acme/shop", "branch": grp_b,
+                        "original_id": oid1, "build_tip": tip2, "pr_ref": "acme/shop#%d" % p_grp["number"], "landed_head": "6" * 40}) + "\n")
+        got = self.read()
+        self.assertEqual((got["not_followed"]["count"], got["roots"][0]["landed"], got["arms"]["treatment"]["prs"]), (0, True, 1))
+        # Finding 15: conflicting original_id across branch_work and branch_finishes when part_oids is empty excludes root.
+        self.rows, self.extra, self.pulls = [], [], {}
+        self.row("claude/h/other", "control", step=S2)
+        self.row(branch, "treatment", step=S1)
+        p_x = self.merge_pr(branch, head_sha="8" * 40)
+        self.rows.append({"project": "shop", "branch": branch, "session": "unlinked", "ended": T0 + 10, "original_id": oid1})
+        (self.weekly / "finisher-rotation.jsonl").write_text(
+            json.dumps({"repo": "shop", "primary": str(self.repo), "slug": "acme/shop", "branch": branch,
+                        "original_id": oid2, "build_tip": tip2, "pr_ref": "acme/shop#%d" % p_x["number"], "landed_head": "8" * 40}) + "\n")
+        self.graph_out({S1}, "a reused branch has no explicit landing link")
+
+    def test_s30_fix_round1_disagreeing_trailers_built_dash_and_unsettled_finisher(self):
+        oid1, tip1, tip_stamp = "a" * 24, "3" * 40, "7" * 40
+        oid2, tip2 = "b" * 24, "4" * 40
+        # Findings 1 & 4 (variants 1a/1b/1c + continue-only): foreign S9 loop carrying `redesign-auto` or `continue_trailer`
+        # alongside `d["steps"]="steps=S1 doc=docs/plan.md"` never credits S9's PR to unmerged S1 on a reused branch.
+        for variant in ("s9_round_redesign", "s9_round_continue", "s9_continue_only", "s9_displaced_pilot"):
+            with self.subTest(variant=variant):
+                self.rows, self.extra, self.pulls = [], [], {}
+                branch = "claude/h/fix1-" + variant
+                self.row("claude/h/other", "control", step=S2)
+                self.row(branch, "treatment", step=S1)
+                self.pulls[branch] = [self.pr(branch, state="closed", merged_at=None)]
+                p2 = self.merge_pr(branch, head_sha="2" * 40)
+                affected = {S1}
+                if variant == "s9_displaced_pilot":
+                    s9 = self.row(branch, "treatment", step="shop:docs/plan.md#S9", outcome="replaced", at=T0 + 30)
+                    affected.add("shop:docs/plan.md#S9")
+                    self.trailer(branch, "redesign-auto session=%s pre=%s pre_added=50" % (s9["session"], s9["reviewed"]))
+                    self.read()
+                    sha_redo = self.git("rev-parse", "refs/build-review/" + branch)
+                    loop = {"project": "shop", "branch": branch, "session": s9["session"], "ended": T0 + 40,
+                            "tip": "e" * 40, "rounds": [], "redesigns": [sha_redo],
+                            "steps": "steps=S1 doc=docs/plan.md", "original_id": oid2, "build_tip": tip2}
+                else:
+                    self.trailer(branch, "round 1 session=s9 source=build built=docs/plan.md:S9 reviewed=" + "c" * 40)
+                    self.read()
+                    sha_r9 = self.git("rev-parse", "refs/build-review/" + branch)
+                    if variant == "s9_round_redesign":
+                        self.trailer(branch, "redesign-auto session=s9 pre=%s pre_added=50" % ("c" * 40))
+                        self.read()
+                        sha_extra = self.git("rev-parse", "refs/build-review/" + branch)
+                        extra_fields = {"rounds": [{"trailer": sha_r9, "reviewed": "c" * 40}], "redesigns": [sha_extra]}
+                    else:
+                        self.trailer(branch, "continue session=s9 by=rule hit=%s cap=1 window=5/1" % sha_r9)
+                        self.read()
+                        sha_extra = self.git("rev-parse", "refs/build-review/" + branch)
+                        rnds = [] if variant == "s9_continue_only" else [{"trailer": sha_r9, "reviewed": "c" * 40}]
+                        extra_fields = {"rounds": rnds, "continue_trailer": sha_extra}
+                    loop = {"project": "shop", "branch": branch, "session": "s9", "ended": T0 + 40,
+                            **extra_fields, "steps": "steps=S1 doc=docs/plan.md", "original_id": oid2, "build_tip": tip2}
+                self.rows.append(loop)
+                (self.weekly / "finisher-rotation.jsonl").write_text(
+                    json.dumps({"repo": "shop", "primary": str(self.repo), "slug": "acme/shop", "branch": branch,
+                                "original_id": oid2, "build_tip": tip2, "pr_ref": "acme/shop#%d" % p2["number"],
+                                "landed_head": "2" * 40}) + "\n")
+                self.graph_out(affected, "a reused branch has no explicit landing link")
+        # Finding 4 (scenario 2): split root S1 -> S2 sharing a branch; S1 follow-up loop carrying `built=docs/plan.md:S1`,
+        # `continue_trailer`, and `d["steps"]="steps=S2 doc=docs/plan.md"` never credits PR #1 to unlanded S2.
+        self.rows, self.extra, self.pulls = [], [], {}
+        branch = "claude/h/fix1-split"
+        self.row("claude/h/other", "control", step="shop:docs/plan.md#S3")
+        s1 = self.row(branch, "treatment", step=S1)
+        self.split("S1", "S2", branch=branch)
+        self.trailer(branch, "round 1 session=s2-act source=build built=docs/plan.md:S2 reviewed=" + "b" * 40)
+        self.trailer(branch, "round 2 session=s1-fup source=build built=docs/plan.md:S1 reviewed=" + "c" * 40)
+        self.read()
+        sha_s1_fup = self.git("rev-parse", "refs/build-review/" + branch)
+        self.trailer(branch, "continue session=s1-fup by=rule hit=%s cap=1 window=5/1" % sha_s1_fup)
+        self.read()
+        sha_cont = self.git("rev-parse", "refs/build-review/" + branch)
+        p1 = self.merge_pr(branch, head_sha="1" * 40)
+        self.rows.extend([
+            {"project": "shop", "branch": branch, "session": s1["session"], "ended": T0 + 10,
+             "rounds": [{"reviewed": s1["reviewed"]}], "original_id": oid1, "build_tip": tip1},
+            {"project": "shop", "branch": branch, "session": "s1-fup", "ended": T0 + 20,
+             "rounds": [{"trailer": sha_s1_fup, "reviewed": "c" * 40}], "continue_trailer": sha_cont,
+             "steps": "steps=S2 doc=docs/plan.md", "original_id": oid1, "build_tip": tip1},
+        ])
+        (self.weekly / "finisher-rotation.jsonl").write_text(
+            json.dumps({"repo": "shop", "primary": str(self.repo), "slug": "acme/shop", "branch": branch,
+                        "original_id": oid1, "build_tip": tip1, "pr_ref": "acme/shop#%d" % p1["number"],
+                        "landed_head": "1" * 40}) + "\n")
+        self.graph_out({S1}, "a reused branch has no explicit landing link")
+        # Finding 4 (scenario 3): multi-step group S1,S2 on reused branch; S1-only follow-up loop with `redesigns`
+        # and same `oid1` never attaches to S2 via `unnamed`.
+        self.rows, self.extra, self.pulls = [], [], {}
+        branch = "claude/h/fix1-grp"
+        grp = "shop:docs/plan.md#S1,S2"
+        self.row("claude/h/other", "control", step="shop:docs/plan.md#S3")
+        g = self.row(branch, "treatment", step=grp)
+        self.pulls[branch] = [self.pr(branch, state="closed", merged_at=None)]
+        p2 = self.merge_pr(branch, head_sha="2" * 40)
+        self.trailer(branch, "round 1 session=s1-only source=build built=docs/plan.md:S1 reviewed=" + "c" * 40)
+        self.read()
+        sha_s1_only = self.git("rev-parse", "refs/build-review/" + branch)
+        self.trailer(branch, "redesign-auto session=s1-only pre=%s pre_added=50" % ("c" * 40))
+        self.read()
+        sha_redo = self.git("rev-parse", "refs/build-review/" + branch)
+        self.rows.extend([
+            {"project": "shop", "branch": branch, "session": g["session"], "ended": T0 + 10,
+             "rounds": [{"reviewed": g["reviewed"]}], "original_id": oid1, "build_tip": tip1},
+            {"project": "shop", "branch": branch, "session": "s1-only", "ended": T0 + 20,
+             "rounds": [{"trailer": sha_s1_only, "reviewed": "c" * 40}], "redesigns": [sha_redo],
+             "original_id": oid1, "build_tip": tip2},
+        ])
+        (self.weekly / "finisher-rotation.jsonl").write_text(
+            json.dumps({"repo": "shop", "primary": str(self.repo), "slug": "acme/shop", "branch": branch,
+                        "original_id": oid1, "build_tip": tip2, "pr_ref": "acme/shop#%d" % p2["number"],
+                        "landed_head": "2" * 40}) + "\n")
+        self.graph_out({grp}, "a reused branch has no explicit landing link")
+        # Findings 2 & 5: unrelated standalone `built=-` loop (`oid2 != oid1`) with `steps=S1 doc=docs/plan.md`
+        # never steals reused-branch PR credit, both without and with foreign S9 on the branch.
+        for with_s9 in (False, True):
+            with self.subTest(with_s9=with_s9):
+                self.rows, self.extra, self.pulls = [], [], {}
+                branch = "claude/h/fix1-dash-" + ("s9" if with_s9 else "solo")
+                self.row("claude/h/other", "control", step=S2)
+                first = self.row(branch, "treatment", step=S1)
+                self.pulls[branch] = [self.pr(branch, state="closed", merged_at=None)]
+                p2 = self.merge_pr(branch, head_sha="2" * 40)
+                if with_s9:
+                    self.trailer(branch, "round 1 session=s9 source=build built=docs/plan.md:S9 reviewed=" + "e" * 40)
+                self.trailer(branch, "round 1 session=standalone source=build built=- steps=S1 doc=docs/plan.md reviewed=" + "c" * 40)
+                self.read()
+                sha_dash = self.git("rev-parse", "refs/build-review/" + branch)
+                self.trailer(branch, "continue session=standalone by=rule hit=%s cap=1 window=5/1" % sha_dash)
+                self.read()
+                sha_dash_cont = self.git("rev-parse", "refs/build-review/" + branch)
+                self.rows.extend([
+                    {"project": "shop", "branch": branch, "session": first["session"], "ended": T0 + 10,
+                     "rounds": [{"reviewed": first["reviewed"]}], "original_id": oid1, "build_tip": tip1},
+                    {"project": "shop", "branch": branch, "session": "standalone", "ended": T0 + 20,
+                     "rounds": [{"trailer": sha_dash, "reviewed": "c" * 40}], "continue_trailer": sha_dash_cont,
+                     "steps": "steps=S1 doc=docs/plan.md", "original_id": oid2, "build_tip": tip2},
+                ])
+                (self.weekly / "finisher-rotation.jsonl").write_text(
+                    json.dumps({"repo": "shop", "primary": str(self.repo), "slug": "acme/shop", "branch": branch,
+                                "original_id": oid2, "build_tip": tip2, "pr_ref": "acme/shop#%d" % p2["number"],
+                                "landed_head": "2" * 40}) + "\n")
+                self.graph_out({S1}, "a reused branch has no explicit landing link")
+        # Findings 3 & 6: unsettled `finisher-rotation` row (`landed_head=None`) naming another PR fails closed
+        # even when `part_oids` is non-empty and `build_tip` moved or `original_id` is None.
+        for fin_row in (
+                {"original_id": oid1, "build_tip": tip_stamp, "pr_ref": "acme/shop#99", "landed_head": None},
+                {"original_id": None, "build_tip": tip1, "pr_ref": "acme/shop#99", "landed_head": None}):
+            with self.subTest(fin_row=fin_row):
+                self.rows, self.extra, self.pulls = [], [], {}
+                branch = "claude/h/fix1-unsettled"
+                self.row("claude/h/other", "control", step=S2)
+                first = self.row(branch, "treatment", step=S1)
+                self.merge_pr(branch, head_sha="1" * 40)
+                self.rows.append({"project": "shop", "branch": branch, "session": first["session"], "ended": T0 + 10,
+                                  "rounds": [{"reviewed": first["reviewed"]}], "original_id": oid1, "build_tip": tip1})
+                (self.weekly / "finisher-rotation.jsonl").write_text(
+                    json.dumps({"repo": "shop", "primary": str(self.repo), "slug": "acme/shop",
+                                "branch": branch, **fin_row}) + "\n")
+                self.graph_out({S1}, "a landing link names another pull request")
+        (self.weekly / "finisher-rotation.jsonl").unlink()
 
 
 if __name__ == "__main__":

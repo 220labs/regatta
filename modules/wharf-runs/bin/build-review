@@ -217,9 +217,10 @@ previous round's fix hunks of `git diff -U0 <prev> <head>` in `--repo` or the re
 landing round 1 by build outcome). `--readers` (docs/review-quality-2026-12-18.md S4) scores each review reader from the
 rounds' `ledger` and says keep, drop, swap or thin under `wharf-runs/reader-rule`: bin/readerscore.py's header has the
 terms. It reads no confidential scope's line; exit 3 where the registry, the core or a log does not read. `--ab`
-(docs/early-redesign-2026-12-16.md S28–S29) follows explicit split trailers to the original step and arm, listing attempts,
-outstanding parts and what is not followed: bin/armscore.py's header has the terms. The same fence and exit 3; `--repo`
-selects a checkout, whose main and local round refs are read even without decision rows. No fetch or ref write.
+(docs/early-redesign-2026-12-16.md S28–S30) follows explicit split trailers to the original step and arm, proves whole
+landings against GitHub PRs and main, and reports readiness and the land-rate stop: bin/armscore.py's header has the
+terms. The same fence and exit 3; `--repo` selects a checkout, whose main and local round refs are read even without
+decision rows. Read-only: bounded GETs alone, no fetch or ref write.
 
 `covers` is /finish step 1's read (docs/finish-second-review-2026-11-02.md's D1-B, the owner, 2026-11-02: the finish's second review found no S1
 on four build-reviewed landings): exit 0 when the finish may skip its review because the build's own loop already
@@ -7791,10 +7792,13 @@ def arm_scores() -> types.ModuleType:
     return _ARM_SCORES[0]
 
 
-def compare_ab(folder: Path, since: str, br_only: "Path | None" = None, repo: str = "") -> "dict[str, object]":
+def compare_ab(folder: Path, since: str, br_only: "Path | None" = None, repo: str = "", now: "float | None" = None) -> "dict[str, object]":
     """`compare --ab`'s read as a dict (armscore.score). Raises readerscore's Refused."""
-    peer = types.SimpleNamespace(rs=reader_scores(), core=core, units=approach_units, ends=APPROACH_ENDS, repo=repo, checkout=checkout_of, keel=keel)
-    return arm_scores().score(Path(folder), peer, _date_ts(since, "2026-10-30"), br_only)
+    weekly = (Path(os.environ["USAGE_WEEKLY"]) if os.environ["USAGE_WEEKLY"] else None) if "USAGE_WEEKLY" in os.environ \
+        else Path.home() / "Library" / "Logs" / "claude-weekly"
+    peer = types.SimpleNamespace(rs=reader_scores(), core=core, units=approach_units, ends=APPROACH_ENDS, repo=repo,
+                                 checkout=checkout_of, keel=keel, weekly=weekly)
+    return arm_scores().score(Path(folder), peer, _date_ts(since, "2026-10-30"), br_only, now=now)
 
 
 def _pct_str(a, b):

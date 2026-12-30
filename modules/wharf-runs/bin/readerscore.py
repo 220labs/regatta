@@ -169,6 +169,10 @@ class Fence:
         repos = [str(k) for k in reg.get("repos") or {}]
         self.names = {self.word(k) for k in [*repos, *(e for e in entries if e not in globs)] if self.held(k)} - {""}
         self.known = {self.word(k) for k in repos}
+        self.keys: dict[str, list[str]] = {}   # a GitHub owner/name, lower case, to the registry keys that hold it
+        for k, e in (reg["repos"].items() if isinstance(reg.get("repos"), dict) else ()):
+            if isinstance(e, dict) and isinstance(e.get("github"), str):
+                self.keys.setdefault(e["github"].lower(), []).append(str(k))
         # the last part of a glob, for a log line that gives a checkout's bare name; and each folder above an entry
         self.tails = [g.rstrip("/").rsplit("/", 1)[-1].lower() for g in globs if "/" in g]
         tops = [self.parts(re.split(r"[*?\[]", e)[0].rpartition("/")[0]) for e in entries]
@@ -253,6 +257,12 @@ class Fence:
                 and not (any(told == [n] for n in names[:1]) and self.beneath(told[0], key))
         self.left += not self.seen[asked]
         return self.seen[asked]
+
+    def slug_open(self, slug: Any, top: "str | None") -> bool:
+        """names_open for a GitHub owner/name, which a repo need not share with its key or its folder: the keys the
+        registry gives that address are judged too, and one confidential key closes it."""
+        keys = self.keys.get(slug.lower(), []) if isinstance(slug, str) else []
+        return self.names_open((slug, top, None)) and all(self.names_open((k, None, None), key=True) for k in keys)
 
     def rows(self, path: Path) -> Iterator[dict[str, Any]]:
         try:

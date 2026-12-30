@@ -32,6 +32,18 @@
   or a prose file is none) is dropped before its check and again at its promotion. A split over one is
   refused, and the build patches. The step's `early-redesign` row says `confirmed_s1: true` (`tests/approach_cases.py`,
   `tests/decide_cases.py`, `tests/test_claude_road.py`, `tests/test_early_road.py`).
+- early-redesign S30 (2026-12-29): `build-review compare --ab` resolves whole landings across every attempt and split
+  part via bounded paginated GitHub GETs, requiring exact case-insensitive head/base repository, configured base
+  (preserving slashes) and a merge commit proved on selected main. A pull request merged before the step's first
+  assignment, or an origin GitHub knows by another name, proves nothing, and a confidential repo is fenced by its
+  registered GitHub name too. Reused branches, parent/rest shared branches and
+  work-sizing conflicts require verified `original_id`/`build_tip` links through fenced `finisher-rotation.jsonl`
+  (`pr_ref` and `landed_head`, finisher `arm` ignored; unsettled rows naming another PR also fail closed, and
+  loop-to-part matching inspects every linked trailer, rejecting disagreeing targets and never promoting `built=-`
+  through `d["steps"]`); missing expected steps after merge and done members with no
+  provable landing exclude the whole root. Reports the fixed 2026-12-27 20:56 UTC switch and 2027-01-03 20:56 UTC due
+  clock, signalled counts versus 20 (`proposal alone` separate), aged and all-ages land fractions, young counts and
+  the exact integer cross-product (`3T < 2C`) land-rate stop verdict (`tests/test_arm_score.py`).
 - ci-wake-reads-round (2026-12-29, logbook #7767) — `dispatch-queue`'s `ci_wake()` now reads `check_ci.py`'s `ROUND_CTX`
   (`check-linux: round`) in place of `LINUX_CTX` for a parked build when the required Linux context is absent on the held
   tip, keeping the required context in charge whenever present and keeping finishes on required contexts alone

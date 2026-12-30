@@ -1,32 +1,47 @@
 #!/usr/bin/env python3
-"""armscore.py — the early redesign's half-and-half, read through the original requirement (S28–S29 of
+"""armscore.py — the early redesign's half-and-half, read through the original requirement (S28–S30 of
 docs/early-redesign-2026-12-16.md, whose readout.md is the contract). `build-review compare --ab` runs it. A read only:
-it writes and fetches nothing. It reads the supplied checkout and selected projects under the configured projects folder,
-never a checkout a log line names. Git calls are bounded and cannot download missing objects.
+it writes and fetches nothing, and GitHub is asked bounded GETs alone. It reads the supplied checkout and selected
+projects under the configured projects folder, never a checkout a log line names. Git calls are bounded and cannot
+download missing objects.
 
-This version lists the decisions once. A *decision* is one reservation, an `early-redesign` line of build-review.jsonl
-(approach_row); its copies on several hosts, or one written again later, are one. A *root* is one whole `step` identity,
-the project with every doc and id of the group, or the standalone branch; a step's decision on another branch is a retry of
-the same root, and the one thing `retried` counts, while a build of no step made again on another branch is a root of its own. Only split trailers transfer
-ownership, and a split no decision or reservation reaches is in the coverage count alone. A child's draw belongs to its
-original root, whose `decisions` and missing rulings count it too; cycles, overlapping groups and conflicting owners leave all affected
-roots out. Course statuses come from keel on main: superseded work needs inspection and status prose creates no edges.
+This version resolves whole landings and the land-rate stop. A *decision* is one reservation, an `early-redesign` line
+of build-review.jsonl (approach_row); its copies on several hosts, or one written again later, are one. A *root* is one
+whole `step` identity, the project with every doc and id of the group, or the standalone branch; a step's decision on
+another branch is a retry of the same root, and the one thing `retried` counts, while a build of no step made again on
+another branch is a root of its own. Only split trailers transfer ownership, and a split no decision or reservation
+reaches is in the coverage count alone. A child's draw belongs to its original root, whose `decisions` and missing
+rulings count it too; cycles, overlapping groups and conflicting owners leave all affected roots out. Course statuses
+come from keel on main: superseded work, a done member with no provable landing, and an expected step missing on main
+after its branch merged leave the root out; status prose creates no edges.
 
-  signalled      the first assigned decision of the root was asked for by E1 or E; `proposal alone` where the fixer's
-                 proposal was all that asked. A `diverge-early` line, BLOAT's among them, is a diagnostic and counts nowhere
-  not followed   copies of one reservation that disagree, a field that does not read, or two arms drawn: the root is named
-                 once with every reason, and its whole family is in no other figure
+  signalled      the first assigned decision of the root was asked for by E1 or E; `proposal alone` is the rest of the
+                 arm, shown apart from the 20-per-arm readiness target and kept in the assigned comparison. A
+                 `diverge-early` line, BLOAT's among them, is a diagnostic and counts nowhere
+  landed         every part of the root has at least one proved pull request merged into the configured base (slashes
+                 kept, owner/name compared case-insensitively) with its merge commit proved on selected main. A single
+                 unambiguous branch owned by one root with one PR suffices, and none that merged before the step's
+                 first assignment counts on any road; reused branches and parent/rest shared
+                 branches require a verified work-sizing link (`original_id` and `build_tip` matching a fenced
+                 finisher-rotation.jsonl record's `pr_ref` and `landed_head`, whose own `arm` never enters here). All
+                 attempts and parts are read before counting; a failed read on any retry or part excludes the whole root
+  land-rate stop fixed switch clock 2026-12-27 20:56 UTC, due 2027-01-03 20:56 UTC or 20 signalled roots per arm. Stop
+                 check compares integer cross-products (3T < 2C) on roots aged at least 2 days (equality passes; zero
+                 denominator is unknown; below 5 per arm is thin while still reporting whether 3T < 2C breaches)
+  not followed   copies of one reservation that disagree, a field that does not read, two arms drawn, or any failed
+                 landing/ownership check: the root is named once with every reason, and its whole family is in no other
+                 figure
   no arm         decisions the draw did not decide (another mode, or a gated path whose dial is off), by reservation
   unjudged       signals no judge ruled on, by project, branch and reviewed commit; a decision on that commit removes one,
                  a decision of a root not followed too
 
-`--since` uses the original reservation time of the root's first assigned decision, keeping the family whole. A child's
-earlier reservation cannot change that cohort. Replayed-From aliases identify copied reservations. Missing decision rows
-stay pending with an unconfirmed draw only while no further round, end or stop is known; otherwise they need inspection.
-A confidential
-scope's lines are never decoded (readerscore's Fence). A damaged line whose project does not read is counted apart from
-those, as is a damaged open one, both in every copy of a log; an open one that speaks of an early redesign, and a row no root can be told for, refuse
-the whole read (Refused, exit 3), as do a registry, a folder or a log that does not read."""
+`--since` uses the original reservation time of the root's first assigned decision, keeping the family whole; it never
+restarts the fixed switch clock. A child's earlier reservation cannot change that cohort. Replayed-From aliases identify
+copied reservations. Missing decision rows stay pending with an unconfirmed draw only while no further round, end or
+stop is known; otherwise they need inspection. A confidential scope's lines are never decoded (readerscore's Fence). A
+damaged line whose project does not read is counted apart from those, as is a damaged open one, both in every copy of a
+log; an open one that speaks of an early redesign, and a row no root can be told for, refuse the whole read (Refused,
+exit 3), as do a registry, a folder or a log that does not read."""
 from __future__ import annotations
 
 import collections
@@ -37,21 +52,32 @@ import os
 import re
 import stat
 import subprocess
+import time
 from pathlib import Path
 from typing import Any, Dict, Iterator
 from urllib.parse import quote, unquote
 
-LOG, KIND, UNJUDGED = "build-review.jsonl", "early-redesign", "early-unjudged"
+LOG, FINISHER, KIND, UNJUDGED = "build-review.jsonl", "finisher-rotation.jsonl", "early-redesign", "early-unjudged"
 ARMS = ("treatment", "control")
+DAY, DAYS, LAND_AGE, FLOOR, READY = 86400, 7, 2, 5, 20
+SWITCH_AT = int(datetime.datetime(2026, 12, 27, 20, 56, tzinfo=datetime.timezone.utc).timestamp())
+DUE_AT = SWITCH_AT + DAYS * DAY
+PER_PAGE, MAX_PAGES = 100, 10
 RECLASSIFIED = {"round", "cap", "clean", "continue", "land", "split", "redesign-auto", "park", "stop"}   # sync_ref's supported rewrites
 SIGNALS = ("E1", "E")   # build-review's judge_early; a proposal alone is ""
 BOTH, NONE, UNREAD = "both", "none", "unread"   # the arm of a root not followed, where it is no single one
 _GROUP = r"[\w./~%-]+#[\w.-]+(?:,[\w.-]+)*"
 STEP_RE = re.compile(r"[\w.~%%-]+:(?:@[\w./~%%-]+|%s(?:\+%s)*)" % (_GROUP, _GROUP), re.A)   # step_identity's spelling
 NUMBER_RE = re.compile(r"-?\d[\d.eE+-]*")
+SHA_RE = re.compile(r"[0-9a-f]{40,64}")
+SLUG_RE = re.compile(r"^(?:https?://(?:[^@/]+@)?github\.com/|(?:ssh://)?git@github\.com[:/])([\w.-]+)/([\w.-]+?)(?:\.git)?/?$", re.I)
+PR_REF_RE = re.compile(r"^([\w.-]+/[\w.-]+)#([1-9]\d*)$")
+RTOKEN_RE = re.compile(r'"(?:[^"\\]|\\.)*"|true|false|null|[{}\[\]:,]')
+SHAPE_OK_RE = re.compile(r'^(?:""|true|false|null|NaN|-?Infinity|0|[{}\[\]:,\s])*$')
+ISO_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|z|[+-]\d{2}:?\d{2})$")
 # what this version does not read yet, by the step that brings it: named in every answer, so no figure's absence reads as zero
-LATER = {"landings and the land-rate stop": "S30",
-         "build rounds and findings": "S31", "landing reviews, audits and their stop": "S32", "time, cost and size": "S33", "the week after a landing": "S34"}
+LATER = {"build rounds and findings": "S31", "landing reviews, audits and their stop": "S32",
+         "time, cost and size": "S33", "the week after a landing": "S34"}
 Row = Dict[str, Any]
 
 
@@ -78,6 +104,18 @@ def logs(folder: Path, rs: Any, only: Path | None) -> list[Path]:
     return list(out.values())
 
 
+def valid_shape(text: str, rs: Any) -> bool:
+    """Whether TEXT has the shape of one JSON object, with strings and numbers blanked so confidential text never decodes."""
+    shape = rs.TOKEN_RE.sub(lambda m: '""' if m.group()[0] == '"' else m.group(), text)
+    blanked = NUMBER_RE.sub("0", shape)
+    if not SHAPE_OK_RE.fullmatch(blanked):
+        return False
+    try:
+        return isinstance(json.loads(blanked), dict)
+    except (ValueError, RecursionError):
+        return False
+
+
 def torn(text: str, rs: Any) -> bool:
     """Whether TEXT, which the fence left out, is damaged and may be another's than the scope it names: no project of it
     reads, or a second record is glued on. Its strings and numbers are blanked before its shape is parsed, for it may be a
@@ -88,12 +126,8 @@ def torn(text: str, rs: Any) -> bool:
         named = None
     if named is None:
         return True
-    shape = rs.TOKEN_RE.sub(lambda m: '""' if m.group()[0] == '"' else m.group(), text)
-    try:
-        if isinstance(json.loads(NUMBER_RE.sub("0", shape)), dict):
-            return False
-    except (ValueError, RecursionError):
-        pass
+    if valid_shape(text, rs):
+        return False
     return text.count('"project":') > 1 or not named.get("project")
 
 
@@ -122,6 +156,131 @@ def lines_of(path: Path, fence: Any, rs: Any, count: dict[str, int]) -> Iterator
             raise rs.Refused("line %d of the log of %s is damaged and speaks of an early redesign" % (n, path.parent.name))
         else:
             count["damaged"] += 1
+
+
+def finisher_logs(folder: Path, weekly: Path | None, rs: Any, only: Path | None = None) -> list[Path]:
+    """finisher-rotation.jsonl from the host's own log folder, FOLDER, FOLDER/<host>/ and FOLDER/export/<host>/; absent is no link."""
+    candidates = [*([] if weekly is None else [weekly / FINISHER]), folder / FINISHER]
+    if not only:
+        export = folder / "export"
+        if export.is_symlink() and not export.exists():
+            raise rs.Refused("the export folder is a link to nothing")
+        candidates += [*(host / FINISHER for host in rs.listed(folder)),
+                       *(host / FINISHER for host in rs.listed(export))]
+    out: dict[str, Path] = {}
+    for f in candidates:
+        try:
+            os.stat(f)
+        except (FileNotFoundError, NotADirectoryError) as err:
+            if f.is_symlink() or f.parent.is_symlink() and not f.parent.exists():
+                raise rs.Refused("the finisher log of %s is a link to nothing" % f.parent.name) from err
+            continue
+        except OSError as err:
+            raise rs.Refused("the finisher log of %s does not open" % f.parent.name) from err
+        out.setdefault(os.path.realpath(f), f)
+    return list(out.values())
+
+
+def rotation_identity(line: str) -> dict[str, Any] | None:
+    """Top-level repo, scope and confidentiality fields of a finisher-rotation line without decoding its body."""
+    depth, key, previous, closed, out = 0, None, "", False, {}
+    for m in RTOKEN_RE.finditer(line):
+        if closed:
+            return None
+        token = m.group()
+        if depth == 1:
+            if previous in "{,":
+                if token[0] == '"':
+                    key = json.loads(token)
+                elif token != "}":
+                    return None
+            elif previous == ":" and key in ("project", "repo", "primary", "slug", "worktree", "scope"):
+                if key in out or (token[0] != '"' and token != "null"):
+                    return None
+                out[key] = None if token == "null" else json.loads(token)
+            elif previous == ":" and key == "confidential":
+                if key in out:
+                    return None
+                out[key] = token not in ("false", "null")
+        depth += (token in "{[") - (token in "}]")
+        if depth < 0:
+            return None
+        if depth == 0 and token == "}":
+            closed = True
+        previous = token
+    return out
+
+
+def rotation_torn(text: str, rs: Any, named: dict[str, Any] | None) -> bool:
+    """Whether a fenced finisher-rotation line is torn or glued rather than a confidential record."""
+    if named is None:
+        return True
+    if valid_shape(text, rs):
+        return False
+    return any(text.count(k) > 1 for k in ('"repo":', '"project":', '"slug":')) or not (
+        named.get("repo") or named.get("project") or named.get("slug") or named.get("confidential") is True)
+
+
+def finisher_rows(path: Path, fence: Any, rs: Any, count: dict[str, int]) -> Iterator[Row]:
+    """Open work-sizing link rows from a finisher-rotation.jsonl; fenced before decoding, finisher `arm` dropped."""
+    try:
+        raw = path.read_bytes()
+    except OSError as err:
+        raise rs.Refused("the finisher log of %s does not read" % path.parent.name) from err
+    for line in raw.split(b"\n"):
+        text = line.decode("utf-8", "replace")
+        if not text.strip():
+            continue
+        try:
+            named = rotation_identity(text)
+        except ValueError:
+            named = None
+        if named is None or named.get("confidential") is True or (isinstance(named.get("scope"), str) and named["scope"] in fence.scopes):
+            if named is not None and not rotation_torn(text, rs, named):
+                fence.left += 1
+            else:
+                count["torn"] += 1
+            continue
+        primary, wt = named.get("primary"), named.get("worktree")
+        open_ok = fence.names_open((named.get("repo") or named.get("project"), primary, wt))
+        if open_ok and named.get("repo") and named.get("project") and named["project"] != named["repo"]:
+            open_ok = fence.names_open((named["project"], primary, wt))
+        if open_ok and named.get("slug") is not None:
+            open_ok = fence.slug_open(named["slug"], primary)
+        if not open_ok:
+            if rotation_torn(text, rs, named):
+                fence.left -= 1
+                count["torn"] += 1
+            continue
+        if not valid_shape(text, rs):
+            glued = any(text.count(k) > 1 for k in ('"repo":', '"project":', '"slug":')) or (
+                bool(fence.scopes) and ('"confidential":' in text or '"scope":' in text or text.count("{") > 1))
+            count["torn" if glued else "damaged"] += 1
+            continue
+        try:
+            row = json.loads(line.decode("utf-8"))
+        except (ValueError, RecursionError):
+            row = None
+        if not isinstance(row, dict):
+            count["damaged"] += 1
+            continue
+        yield {k: row.get(k) for k in ("repo", "project", "slug", "branch", "original_id", "build_tip", "pr_ref", "landed_head")}
+
+
+def parse_iso(ts: Any) -> float | None:
+    """An aware ISO-8601 timestamp as Unix seconds, accepting arbitrary fractional digits on Python 3.9+; None if unreadable."""
+    if not isinstance(ts, str):
+        return None
+    m = ISO_RE.fullmatch(ts.strip())
+    if not m:
+        return None
+    frac = "." + m.group(2)[:6].ljust(6, "0") if m.group(2) else ""
+    tz = "+00:00" if m.group(3) in ("Z", "z") else (m.group(3)[:3] + ":" + m.group(3)[3:] if len(m.group(3)) == 5 else m.group(3))
+    try:
+        val = datetime.datetime.fromisoformat(m.group(1) + frac + tz).timestamp()
+        return val if math.isfinite(val) else None
+    except ValueError:
+        return None
 
 
 # ---------- one decision ----------
@@ -220,6 +379,9 @@ def told(roots: list[Row]) -> dict[str, int]:
     drawn = [d for r in roots for d in r["decisions"] if d["arm"] is not None]
     return {"roots": len(roots), "signalled": sum(r["signalled"] for r in roots), "proposal alone": sum(not r["signalled"] for r in roots),
             "gated": sum(r["gated"] for r in roots), "retried": sum(map(retried, roots)), "decisions": len(drawn),
+            "landed": sum(r["landed"] for r in roots), "aged": sum(r["aged"] for r in roots),
+            "aged_landed": sum(r["landed"] and r["aged"] for r in roots), "young": sum(not r["aged"] for r in roots),
+            "prs": len({(pr["repo"], pr["number"]) for r in roots for pr in r["prs"]}),
             **{w: sum(w in d["missing"] for d in drawn) for w in ("no ruling", "the ruling was not valid", "no judge named")}}
 
 
@@ -331,6 +493,9 @@ def loop_refs(d: Row) -> set[str]:
     """Only readable trailer identities can corroborate a loop; an end clock establishes no ref order."""
     rounds = d.get("rounds")
     refs = [r.get("trailer") for r in rounds if isinstance(r, dict)] if isinstance(rounds, list) else []
+    redesigns = d.get("redesigns")
+    if isinstance(redesigns, list):
+        refs += redesigns
     sp = d.get("split")
     refs += [d.get("continue_trailer"), sp.get("trailer") if isinstance(sp, dict) else None]
     return {ref for ref in refs if said(ref)}
@@ -421,20 +586,32 @@ def round_refs(top: str, rs: Any) -> str:
 
 
 class Repo:
-    """One authorized checkout's local evidence. A log's `repo` is never an authority."""
+    """One authorized checkout's local evidence and bounded GitHub PR reads. A log's `repo` is never an authority."""
 
     def __init__(self, top: str, project: str, peer: Any, fence: Any) -> None:
         self.top, self.project, self.peer, self.docs = top, project, peer, {}
         self.why: set[str] = set()
         self.marks, self.refs = [], []
         self.fenced_refs = 0
-        self.main = None
+        self.main, self.base, self.slug = None, None, None
+        self.asked: dict[str, list[Row] | None] = {}
+        self.branch_prs: dict[str, list[Row] | None] = {}
+        self.inspected: dict[str, Row] = {}
+        self.named: str | None = None
         if not top:
             self.why.add("the checkout has no unique physical folder")
             return
         if git(top, "rev-parse", "--git-dir") is None:
             self.why.add("the checkout does not read")
             return
+        origin = git(top, "config", "--get", "remote.origin.url")
+        m = SLUG_RE.match((origin or "").strip())
+        if m:
+            slug = (m.group(1), m.group(2))
+            if not fence.slug_open("/".join(slug), top):
+                self.why.add("the checkout's remote is fenced")
+                return
+            self.slug = slug
         try:
             cfg = json.loads((Path(top) / ".claude/workflow.json").read_text())
         except FileNotFoundError:
@@ -444,10 +621,11 @@ class Repo:
             cfg = {}
         default = (git(top, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD") or "origin/main").strip().partition("/")[2]
         main = cfg.get("main", default) if isinstance(cfg, dict) else ""
-        if not said(main) or not re.fullmatch(r"[\w./-]+", main):
+        if not said(main) or not re.fullmatch(r"[\w./-]+", main) or main.startswith("/") or main.endswith("/") or "//" in main or ".." in main.split("/"):
             self.why.add("the main branch configuration does not read")
             main = "main"
-        ref = "refs/remotes/origin/" + main if git(top, "config", "--get", "remote.origin.url") is not None else "refs/heads/" + main
+        self.base = main
+        ref = "refs/remotes/origin/" + main if origin is not None else "refs/heads/" + main
         self.main = (git(top, "rev-parse", "--verify", ref + "^{commit}") or "").strip() or None
         if not self.main:
             self.why.add("main does not read")
@@ -540,6 +718,398 @@ class Repo:
             self.docs[doc] = None if bad or len({s["id"] for s in parsed}) != len(parsed) else {s["id"]: s["status"] or "unread" for s in parsed}
         return self.docs[doc].get(sid) if self.docs[doc] is not None else "unread"
 
+    def get(self, path: str) -> list[Row] | None:
+        if path not in self.asked:
+            api = getattr(self.peer.core(), "api", None)
+            if not self.slug or not callable(api):
+                self.asked[path] = None
+            else:
+                code, got = api("GET", "/repos/%s/%s" % ("/".join(self.slug), path))
+                self.asked[path] = got if code == 200 and isinstance(got, list) and all(isinstance(x, dict) for x in got) else None
+        return self.asked[path]
+
+    def misnamed(self) -> str:
+        """Why GitHub's own name for this repository rules its pull requests out, or "": a renamed or transferred one
+        answers under its new name, or with an empty list, and either would read as "nothing landed". Asked once."""
+        if self.named is None:
+            api = getattr(self.peer.core(), "api", None)
+            code, got = api("GET", "/repos/%s" % "/".join(self.slug)) if self.slug and callable(api) else (None, None)
+            full = got.get("full_name") if code == 200 and isinstance(got, dict) else None
+            self.named = ("a branch's pull requests do not read" if not said(full) else
+                          "" if full.lower() == "/".join(self.slug).lower() else "the checkout's origin names another repository")
+        return self.named
+
+    def pulls(self, branch: str) -> list[Row] | None:
+        """All pull requests for BRANCH via bounded paginated GETs; None on error, bad shape or truncation."""
+        if branch not in self.branch_prs:
+            if not self.slug:
+                self.branch_prs[branch] = None
+                return None
+            seen: dict[int, Row] = {}
+            for page in range(1, MAX_PAGES + 1):
+                path = "pulls?state=all&sort=created&direction=asc&per_page=%d&head=%s:%s&page=%d" % (
+                    PER_PAGE, quote(self.slug[0], safe=""), quote(branch, safe=""), page)
+                rows = self.get(path)
+                if rows is None:
+                    self.branch_prs[branch] = None
+                    return None
+                for p in rows:
+                    num = p.get("number")
+                    if not isinstance(num, int) or isinstance(num, bool) or num <= 0 or (num in seen and seen[num] != p):
+                        self.branch_prs[branch] = None
+                        return None
+                    seen[num] = p
+                if len(rows) < PER_PAGE:
+                    self.branch_prs[branch] = list(seen.values())
+                    break
+            else:
+                self.branch_prs[branch] = None   # truncated: reached page cap with a full page
+        return self.branch_prs[branch]
+
+    def on_main(self, sha: str) -> str:
+        """Whether SHA exists locally as a commit and is an ancestor of selected main: yes, no, missing or unread."""
+        if not self.main:
+            return "unread"
+        if (git(self.top, "cat-file", "-t", sha) or "").strip() != "commit":
+            return "missing"
+        base = git(self.top, "merge-base", sha, self.main)
+        if base is None:
+            return "unread"
+        return "yes" if base.strip() == sha else "no"
+
+    def inspect_branch(self, branch: str) -> Row:
+        """Validated PR inventory for BRANCH into this repo's configured base; cached per branch."""
+        if branch in self.inspected:
+            return self.inspected[branch]
+        misnamed = self.misnamed()
+        prs = None if misnamed else self.pulls(branch)
+        if prs is None or not self.base or not self.slug:
+            res: Row = {"error": misnamed or "a branch's pull requests do not read", "matching": [], "merged": []}
+            self.inspected[branch] = res
+            return res
+        expected = ("%s/%s" % self.slug).lower()
+        matching, merged = [], []
+        for p in prs:
+            head, base = p.get("head"), p.get("base")
+            if not isinstance(head, dict) or not isinstance(base, dict):
+                res = {"error": "a pull request does not read", "matching": [], "merged": []}
+                self.inspected[branch] = res
+                return res
+            if (pr_repo_slug(head) != expected or head.get("ref") != branch or
+                    pr_repo_slug(base) != expected or base.get("ref") != self.base):
+                continue
+            state, raw_at, flag = p.get("state"), p.get("merged_at"), p.get("merged")
+            if state not in ("open", "closed") or (flag is not None and not isinstance(flag, bool)):
+                res = {"error": "a pull request's state does not read", "matching": [], "merged": []}
+                self.inspected[branch] = res
+                return res
+            if (flag is not None and flag != bool(raw_at)) or (raw_at is not None and state != "closed"):
+                res = {"error": "a pull request has a contradictory state", "matching": [], "merged": []}
+                self.inspected[branch] = res
+                return res
+            matching.append(p)
+            if raw_at is not None:
+                merged_at = parse_iso(raw_at)
+                merge_sha, head_sha = p.get("merge_commit_sha"), head.get("sha")
+                if merged_at is None or not isinstance(merge_sha, str) or not SHA_RE.fullmatch(merge_sha) or not isinstance(head_sha, str) or not SHA_RE.fullmatch(head_sha):
+                    res = {"error": "a merged pull request's commit does not read", "matching": [], "merged": []}
+                    self.inspected[branch] = res
+                    return res
+                anc = self.on_main(merge_sha)
+                if anc != "yes":
+                    why = "a merge commit is missing locally" if anc == "missing" else "a merged pull request is not on main"
+                    res = {"error": why, "matching": [], "merged": []}
+                    self.inspected[branch] = res
+                    return res
+                merged.append({"repo": expected, "number": p["number"], "branch": branch,
+                               "head": head_sha, "merge_commit": merge_sha, "merged_at": merged_at})
+        merged.sort(key=lambda x: (x["merged_at"], x["number"]))
+        res = {"error": None, "matching": matching, "merged": merged}
+        self.inspected[branch] = res
+        return res
+
+
+def pr_repo_slug(side: Row) -> str | None:
+    repo = side.get("repo")
+    if not isinstance(repo, dict):
+        return None
+    full = repo.get("full_name")
+    if said(full) and full.count("/") == 1:
+        return full.lower()
+    owner = (repo.get("owner") or {}).get("login") if isinstance(repo.get("owner"), dict) else None
+    name = repo.get("name")
+    return ("%s/%s" % (owner, name)).lower() if said(owner) and said(name) else None
+
+
+def parse_pr_ref(ref: Any) -> tuple[str, int] | None:
+    if not isinstance(ref, str):
+        return None
+    m = PR_REF_RE.fullmatch(ref)
+    return (m.group(1).lower(), int(m.group(2))) if m else None
+
+
+def finisher_matches_repo(r: Row, repo: Repo, project: str) -> bool:
+    expected = ("%s/%s" % repo.slug).lower() if repo.slug else ""
+    parsed = parse_pr_ref(r.get("pr_ref"))
+    if parsed and expected and parsed[0] != expected:
+        return False
+    if said(r.get("slug")) and expected:
+        return r["slug"].lower() == expected
+    if parsed and expected:
+        return parsed[0] == expected
+    label = r.get("repo") or r.get("project")
+    return said(label) and os.path.basename(label.rstrip("/")).lower() == project
+
+
+def part_loops_on(proj: str, branch: str, part: str, allowed_units: set[str], repo: Repo,
+                  branch_work: list[Row], peer: Any,
+                  branch_units: dict[tuple[str, str], set[str]]) -> list[Row]:
+    """Round-linked build loops in BRANCH_WORK for PART on (PROJ, BRANCH); target agreement required where both speak."""
+    explicit, unnamed = [], []
+    branch_ok = branch_units[(proj, branch)] <= allowed_units
+    for d in branch_work:
+        dt = targets(d, peer)
+        if dt and part not in dt:
+            continue
+        rounds = d.get("rounds")
+        heads = {r["reviewed"] for r in rounds if isinstance(r, dict) and said(r.get("reviewed"))} if isinstance(rounds, list) else set()
+        if rounds == [] and said(d.get("tip")):
+            heads.add(d["tip"])
+        redesigns = d.get("redesigns")
+        redo_refs = {x for x in redesigns if said(x)} if isinstance(redesigns, list) else set()
+        if redo_refs and said(d.get("session")):
+            for m in repo.marks:
+                if (branch in m["branches"] and original_kind(m["kind"]) == "redesign-auto" and
+                        redo_refs & m["aliases"] and d["session"] == m.get("session") and said(m.get("pre"))):
+                    heads.add(m["pre"])
+        sp = d.get("split")
+        refs = {r["trailer"] for r in rounds if isinstance(r, dict) and said(r.get("trailer"))} if isinstance(rounds, list) else set()
+        if isinstance(sp, dict) and said(sp.get("trailer")):
+            refs.add(sp["trailer"])
+        cont = d.get("continue_trailer")
+        if said(cont):
+            for m in repo.marks:
+                if branch in m["branches"] and original_kind(m["kind"]) == "continue" and cont in m["aliases"] and said(m.get("hit")):
+                    refs.add(m["hit"])
+        linked = []
+        for m in repo.marks:
+            if branch not in m["branches"]:
+                continue
+            kind = original_kind(m["kind"])
+            if kind in ("round", "split", "approach") and refs & m["aliases"]:
+                mt = peer.units(m["step"]) if m["kind"] == "approach" and whole_step(m) else targets({**m, "kind": kind}, peer)
+                linked.append((m, mt))
+            elif (m["kind"] == "approach" and whole_step(m) and said(d.get("session")) and
+                  d["session"] == m.get("session") and m.get("reviewed") in heads):
+                linked.append((m, peer.units(m["step"])))
+        if not linked or any(mt and part not in mt for _, mt in linked):
+            continue
+        has_untargeted_built = any(m.get("built") and not mt for m, mt in linked)
+        if any(part in mt for _, mt in linked) or (part in dt and not has_untargeted_built):
+            explicit.append(d)
+        elif branch_ok:
+            unnamed.append(d)
+    if not unnamed:
+        return explicit
+    explicit_oids = {d["original_id"] for d in explicit if said(d.get("original_id"))}
+    return explicit + [d for d in unnamed if said(d.get("original_id")) and d["original_id"] in explicit_oids]
+
+
+def bad_finisher_row(r: Row) -> bool:
+    """Whether a finisher-rotation row carries a malformed non-null link field."""
+    if any(r.get(k) is not None and not said(r[k]) for k in ("original_id", "build_tip", "landed_head", "branch", "pr_ref")):
+        return True
+    return r.get("pr_ref") is not None and parse_pr_ref(r["pr_ref"]) is None
+
+
+def explicit_prs(branch: str, merged: list[Row], loop_pairs: set[tuple[str, str]],
+                 finishes_by_pr: dict[int, list[Row]], repo_finishes: list[Row]) -> tuple[list[Row], set[str]]:
+    """Merged PRs explicitly proved by (original_id, build_tip) -> (pr_ref, landed_head), plus any contradictions."""
+    out, why = [], set()
+    for pr in merged:
+        rows = finishes_by_pr.get(pr["number"], [])
+        hits = [r for r in rows if r.get("branch") == branch and said(r.get("original_id")) and said(r.get("build_tip")) and
+                (r["original_id"], r["build_tip"]) in loop_pairs and said(r.get("landed_head")) and r["landed_head"] == pr["head"]]
+        if not hits:
+            continue
+        oid = hits[0]["original_id"]
+        hit_pairs = {(r["original_id"], r["build_tip"]) for r in hits}
+        bad = set()
+        if any(r.get("original_id") is not None and r.get("original_id") != oid for r in rows):
+            bad.add("a pull request belongs to different work")
+        if any(r.get("landed_head") is not None and r.get("landed_head") != pr["head"] for r in rows):
+            bad.add("a landing link's head disagrees with its pull request")
+        if any(said(r.get("branch")) and r["branch"] != branch for r in rows):
+            bad.add("a landing link disagrees with its pull request")
+        for r in repo_finishes:
+            if said(r.get("original_id")) and said(r.get("build_tip")) and (r["original_id"], r["build_tip"]) in hit_pairs:
+                if bad_finisher_row(r):
+                    bad.add("a landing link does not read")
+                elif r.get("landed_head") is not None:
+                    if r["landed_head"] != pr["head"]:
+                        bad.add("a landing link's head disagrees with its pull request")
+                    parsed = parse_pr_ref(r.get("pr_ref"))
+                    if r.get("pr_ref") is not None and (not parsed or parsed[1] != pr["number"]):
+                        bad.add("a landing link names another pull request")
+        if bad:
+            why |= bad
+        else:
+            out.append(pr)
+    return out, why
+
+
+def single_branch_conflict(pr: Row, part_oids: set[str],
+                           branch_finishes: list[Row], finishes_by_pr: dict[int, list[Row]],
+                           branch_work: list[Row]) -> str | None:
+    """Whether work-sizing records contradict crediting PR by branch name alone."""
+    pr_rows = finishes_by_pr.get(pr["number"], [])
+    if any(r.get("landed_head") is not None and r.get("landed_head") != pr["head"] for r in pr_rows):
+        return "a landing link's head disagrees with its pull request"
+    if any(said(r.get("branch")) and r["branch"] != pr["branch"] for r in pr_rows):
+        return "a landing link disagrees with its pull request"
+    if part_oids and any(r.get("original_id") is not None and r.get("original_id") not in part_oids for r in pr_rows):
+        return "a pull request belongs to different work"
+    for r in branch_finishes:
+        if r.get("landed_head") is not None and r["landed_head"] != pr["head"]:
+            return "a landing link's head disagrees with its pull request"
+        parsed = parse_pr_ref(r.get("pr_ref"))
+        if parsed and parsed[1] != pr["number"]:
+            return "a landing link names another pull request"
+    all_oids = ({d["original_id"] for d in branch_work if said(d.get("original_id"))} |
+                {r["original_id"] for r in branch_finishes if said(r.get("original_id"))} |
+                {r["original_id"] for r in pr_rows if said(r.get("original_id"))})
+    other_work = (bool(part_oids) and bool(all_oids - part_oids)) or len(all_oids) > 1
+    return "a reused branch has no explicit landing link" if other_work else None
+
+
+def branch_landing(k: str, part: str, proj: str, branch: str, repo: Repo | None, f: Row,
+                   initial: dict[str, set[str]], reached: dict[str, set[str]],
+                   branch_roots: dict[tuple[str, str], set[str]], branch_units: dict[tuple[str, str], set[str]],
+                   work: list[Row], finishes: list[Row], peer: Any) -> list[Row]:
+    """Proved merged PRs for PART on (PROJ, BRANCH), recording every failure on F['why']."""
+    if not repo or repo.why:
+        if not repo:
+            f["why"].add("a branch's pull requests do not read")
+        return []
+    info = repo.inspect_branch(branch)
+    if info["error"]:
+        f["why"].add(info["error"])
+        return []
+    if not info["merged"]:
+        return []
+    prefix = quote(proj, safe="._-") + ":"
+    part_full = prefix + part
+    allowed_units = initial[k] if part_full in initial[k] else {part_full}
+    branch_work = [d for d in work if d["project"].lower() == proj and d["branch"] == branch and
+                   d.get("phase", "build") == "build" and d.get("review") != "landing"]
+    expected = ("%s/%s" % repo.slug).lower() if repo.slug else ""
+    repo_finishes = [r for r in finishes if finisher_matches_repo(r, repo, proj)]
+    branch_finishes = [r for r in repo_finishes if r.get("branch") == branch]
+    finishes_by_pr: dict[int, list[Row]] = collections.defaultdict(list)
+    for r in repo_finishes:
+        parsed = parse_pr_ref(r.get("pr_ref"))
+        if parsed and parsed[0] == expected:
+            finishes_by_pr[parsed[1]].append(r)
+    if any(bad_finisher_row(r) for r in branch_finishes) or any(
+            bad_finisher_row(r) for pr in info["merged"] for r in finishes_by_pr.get(pr["number"], [])):
+        f["why"].add("a landing link does not read")
+        return []
+    loops = part_loops_on(proj, branch, part, allowed_units, repo, branch_work, peer, branch_units)
+    loop_pairs = {(d["original_id"], d["build_tip"]) for d in loops if said(d.get("original_id")) and
+                  isinstance(d.get("build_tip"), str) and SHA_RE.fullmatch(d["build_tip"])}
+    part_oids = {d["original_id"] for d in loops if said(d.get("original_id"))}
+    linked, link_why = explicit_prs(branch, info["merged"], loop_pairs, finishes_by_pr, repo_finishes)
+    if link_why:
+        f["why"] |= link_why
+        return []
+    # work landed before the step's first assignment is not the assigned work, on whichever branch and by either road; a
+    # split's rest has no assignment of its own and is not judged by this
+    since = (f["first"] or {}).get("reserved") if part_full in initial[k] else None
+
+    def early(prs: list[Row]) -> bool:
+        if since is None or all(pr["merged_at"] >= since for pr in prs):
+            return False
+        f["why"].add("a pull request merged before the step's first assignment")
+        return True
+
+    if linked:
+        return [] if early(linked) else linked
+    same_parts = {prefix + x["unit"] for x in f["parts"] if branch in x["branches"]}
+    unambiguous = (len(info["matching"]) == 1 and len(info["merged"]) == 1 and len(branch_roots[(proj, branch)]) == 1 and
+                   branch_units[(proj, branch)] <= reached[k] and (len(same_parts) == 1 or same_parts <= initial[k]))
+    if not unambiguous:
+        f["why"].add("a reused branch has no explicit landing link")
+        return []
+    conflict = single_branch_conflict(info["merged"][0], part_oids, branch_finishes, finishes_by_pr, branch_work)
+    if conflict:
+        f["why"].add(conflict)
+        return []
+    return [] if early(info["merged"]) else [info["merged"][0]]
+
+
+def resolve_landings(roots: set[str], families_: dict[str, Row], initial: dict[str, set[str]],
+                     reached: dict[str, set[str]], splits: set[tuple[frozenset[str], str]],
+                     repos: dict[str, Repo], marks: list[tuple[str, Row]], work: list[Row],
+                     finishes: list[Row], peer: Any) -> None:
+    """Resolve all attempts and parts for every assigned root before score() partitions once."""
+    branch_roots: dict[tuple[str, str], set[str]] = collections.defaultdict(set)
+    branch_units: dict[tuple[str, str], set[str]] = collections.defaultdict(set)
+    split_branches: dict[str, set[tuple[str, str]]] = collections.defaultdict(set)
+    split_sources: dict[str, set[str]] = collections.defaultdict(set)
+    for source, child in splits:
+        split_sources[child] |= source
+    for proj, m in marks:
+        prefix = quote(proj, safe="._-") + ":"
+        kind = original_kind(m["kind"])
+        if kind in ("round", "split", "approach", "clean", "land"):
+            us = {prefix + u for u in targets({**m, "kind": kind}, peer)}
+            for b in m["branches"]:
+                branch_units[(proj, b)] |= us
+        if m["kind"] == "split":
+            edge = split_edge(m)
+            if edge:
+                child = prefix + unit(edge[0], edge[2])
+                split_branches[child] |= {(proj, b) for b in m["branches"]}
+    for d in work:
+        if d.get("phase", "build") == "build" and d.get("review") != "landing":
+            proj = d["project"].lower()
+            branch_units[(proj, d["branch"])] |= {quote(proj, safe="._-") + ":" + u for u in targets(d, peer)}
+    for k in roots:
+        proj = unquote(k.partition(":")[0]).lower()
+        for p in families_[k]["parts"]:
+            for b in p["branches"]:
+                branch_roots[(proj, b)].add(k)
+    for k in sorted(roots):
+        f = families_[k]
+        if not any(d["arm"] is not None for d in f["decisions"]):
+            continue
+        proj = unquote(k.partition(":")[0]).lower()
+        prefix, repo = quote(proj, safe="._-") + ":", repos.get(proj)
+        merged_branches: set[tuple[str, str]] = set()
+        landed_units: set[str] = set()
+        for p in f["parts"]:
+            found: dict[tuple[str, int], Row] = {}
+            for b in p["branches"]:
+                for pr in branch_landing(k, p["unit"], proj, b, repo, f, initial, reached, branch_roots, branch_units, work, finishes, peer):
+                    found[(pr["repo"], pr["number"])] = pr
+                    merged_branches.add((proj, b))
+            p["prs"] = sorted(found.values(), key=lambda x: (x["merged_at"], x["number"]))
+            p["landed"] = bool(p["prs"])
+            if p["landed"]:
+                landed_units.add(prefix + p["unit"])
+        for p in f["parts"]:
+            u_full = prefix + p["unit"]
+            if "#" in p["unit"]:
+                if p["status"] == "done" and not p["landed"]:
+                    f["why"].add("a done member has no provable landing")
+                if p["status"] is None and (any((proj, b) in merged_branches for b in p["branches"]) or
+                                            bool(split_branches[u_full] & merged_branches) or
+                                            bool(split_sources[u_full] & landed_units)):
+                    f["why"].add("an expected step is missing on main after merge")
+                p["pending"] = None if p["landed"] else "landing evidence" if p["status"] == "done" else "outstanding" if p["status"] else "not on main"
+            else:
+                p["pending"] = None if p["landed"] else "open"
+
 
 def walk(units: set[str], edges: dict[str, set[str]]) -> tuple[set[str], bool]:
     """All descendants and whether any path cycles, without a recursion limit."""
@@ -571,7 +1141,8 @@ def evidence(k: str, f: Row, own: list[Row], units: set[str], peer: Any, repos: 
             if project == unquote(p).lower() and m["kind"] in ("round", "split", "approach") and part in targets(m, peer):
                 branches |= m["branches"]
         status = repo.status(part) if repo else None
-        f["parts"].append({"unit": part, "branches": sorted(branches), "status": status, "pending": "landing evidence" if status == "done" else "outstanding" if status else "not on main"})
+        f["parts"].append({"unit": part, "branches": sorted(branches), "status": status, "landed": False, "prs": [],
+                           "pending": "landing evidence" if status == "done" else "outstanding" if status else "not on main" if "#" in part else "open"})
         if status == "superseded":
             f["why"].add("a required member is superseded")
         if status == "unread":
@@ -675,7 +1246,52 @@ def malformed_split_owners(malformed: list[tuple[str, Row]], roots: set[str], re
             families_[k]["why"].add("a split trailer does not read")
 
 
-def ownership(rows: list[Row], crossed: set[Any], peer: Any, fence: Any, work: list[Row]) -> tuple[dict[str, Row], list[Row]]:
+def split_graph(marks: list[tuple[str, Row]], families_: dict[str, Row], work: list[Row],
+                peer: Any) -> tuple[dict[str, set[str]], dict[str, set[str]], set[str], dict[str, set[str]], set[tuple[frozenset[str], str]]]:
+    """Build global split ownership edges, detect cycles/collisions and isolate malformed splits."""
+    edges: dict[str, set[str]] = collections.defaultdict(set)
+    splits, malformed = set(), []
+    for p, m in marks:
+        if m["kind"] != "split":
+            continue
+        edge = split_edge(m)
+        if edge is None:
+            malformed.append((p, m))
+            continue
+        doc, sources, sid = edge
+        child = quote(p, safe="._-") + ":" + unit(doc, sid)
+        source = frozenset(quote(p, safe="._-") + ":" + unit(doc, s) for s in sources)
+        splits.add((source, child))
+        for u in source:
+            edges[u].add(child)
+    initial = {k: {k.partition(":")[0] + ":" + u for u in peer.units(k)} for k in families_}
+    # An edge above an assignment exposes its missing original, which a child cannot replace. One no assignment is
+    # reached from is no part of the experiment.
+    held = {u for us in initial.values() for u in us}
+    known = walk(held, edges)[0]
+    for source, child in sorted(splits, key=lambda pair: (sorted(pair[0]), pair[1])):
+        if not source <= known and walk(set(source), edges)[0] & held:
+            k = sorted(source)[0].rpartition("#")[0] + "#" + ",".join(sorted((u.rpartition("#")[2] for u in source), key=lambda s: (len(s), s)))
+            families_[k] = {"why": {"a split has no recorded parent decision"}, "decisions": []}
+            initial[k] = set(source)
+            known |= walk(set(source), edges)[0]
+    reached = {}
+    for k, us in initial.items():
+        reached[k], cycle = walk(us, edges)
+        if cycle:
+            families_[k]["why"].add("a split cycle")
+    parents = {k: {j for j in initial if j != k and initial[k] <= reached[j] and not initial[k] & initial[j]} for k in initial}
+    roots = {k for k in initial if not parents[k]} | {k for k in initial if "a split cycle" in families_[k]["why"]}
+    owners = {u: {k for k in roots if u in reached[k]} for us in reached.values() for u in us}
+    for u, ks in owners.items():
+        if len(ks) > 1:
+            for k in ks:
+                families_[k]["why"].add("two original roots own the same unit")
+    malformed_split_owners(malformed, roots, reached, families_, work, peer)
+    return initial, reached, roots, owners, splits
+
+
+def ownership(rows: list[Row], crossed: set[Any], peer: Any, fence: Any, work: list[Row], finishes: list[Row]) -> tuple[dict[str, Row], list[Row]]:
     """Index every original and descendant globally; attach reasons here, partition only in score."""
     repos = selected_repos(rows, peer, fence)
     marks = [(p, m) for p, repo in repos.items() for m in repo.marks]
@@ -715,46 +1331,7 @@ def ownership(rows: list[Row], crossed: set[Any], peer: Any, fence: Any, work: l
                     f["why"].add("a reservation's place among later work does not read")
                 if (p, m["sha"]) in ambiguous_ends:
                     f["why"].add("an ended loop matches multiple reservations")
-    edges: dict[str, set[str]] = collections.defaultdict(set)
-    splits = set()
-    malformed_splits = []
-    for p, m in marks:
-        if m["kind"] != "split":
-            continue
-        edge = split_edge(m)
-        if edge is None:
-            malformed_splits.append((p, m))
-            continue
-        doc, sources, sid = edge
-        child = quote(p, safe="._-") + ":" + unit(doc, sid)
-        source = frozenset(quote(p, safe="._-") + ":" + unit(doc, s) for s in sources)
-        splits.add((source, child))
-        for u in source:
-            edges[u].add(child)
-    initial = {k: {k.partition(":")[0] + ":" + u for u in peer.units(k)} for k in families_}
-    # An edge above an assignment exposes its missing original, which a child cannot replace. One no assignment is
-    # reached from is no part of the experiment.
-    held = {u for us in initial.values() for u in us}
-    known = walk(held, edges)[0]
-    for source, child in sorted(splits, key=lambda pair: (sorted(pair[0]), pair[1])):
-        if not source <= known and walk(set(source), edges)[0] & held:
-            k = sorted(source)[0].rpartition("#")[0] + "#" + ",".join(sorted((u.rpartition("#")[2] for u in source), key=lambda s: (len(s), s)))
-            families_[k] = {"why": {"a split has no recorded parent decision"}, "decisions": []}
-            initial[k] = set(source)
-            known |= walk(set(source), edges)[0]
-    reached = {}
-    for k, us in initial.items():
-        reached[k], cycle = walk(us, edges)
-        if cycle:
-            families_[k]["why"].add("a split cycle")
-    parents = {k: {j for j in initial if j != k and initial[k] <= reached[j] and not initial[k] & initial[j]} for k in initial}
-    roots = {k for k in initial if not parents[k]} | {k for k in initial if "a split cycle" in families_[k]["why"]}
-    owners = {u: {k for k in roots if u in reached[k]} for us in reached.values() for u in us}
-    for u, ks in owners.items():
-        if len(ks) > 1:
-            for k in ks:
-                families_[k]["why"].add("two original roots own the same unit")
-    malformed_split_owners(malformed_splits, roots, reached, families_, work, peer)
+    initial, reached, roots, owners, splits = split_graph(marks, families_, work, peer)
     for k in roots:
         f = families_[k]
         own = list(f["decisions"])
@@ -772,21 +1349,38 @@ def ownership(rows: list[Row], crossed: set[Any], peer: Any, fence: Any, work: l
                 if not f["first"] and any(d["arm"] is not None for d in families_[child]["decisions"]):
                     f["why"].add("a descendant has no recorded parent assignment")
         evidence(k, f, own, reached[k], peer, repos, marks, reservations, work)
-    coverage = [{"project": p, "supplied": bool(repo.top) and repo.top == peer.repo, "main": repo.main, "refs": repo.refs, "fenced_refs": repo.fenced_refs, "approaches": sum(m["kind"] == "approach" for m in repo.marks),
+    resolve_landings(roots, families_, initial, reached, splits, repos, marks, work, finishes, peer)
+    coverage = [{"project": p, "supplied": bool(repo.top) and repo.top == peer.repo, "main": repo.main, "base": repo.base,
+                 "slug": "/".join(repo.slug) if repo.slug else None, "refs": repo.refs, "fenced_refs": repo.fenced_refs,
+                 "approaches": sum(m["kind"] == "approach" for m in repo.marks),
                  "splits": sum(m["kind"] == "split" for m in repo.marks), "why": sorted(repo.why)} for p, repo in repos.items()]
     return {k: families_[k] for k in sorted(roots)}, coverage
 
 
-def score(folder: Path, peer: Any, since: float, only: Path | None = None) -> Row:
+def stops_of(roots: list[Row]) -> list[Row]:
+    """Integer cross-product stop check (3T < 2C on aged landings); equality passes, 0 denominator is unknown."""
+    by_arm = {a: [r for r in roots if r["arm"] == a] for a in ARMS}
+    aged = {a: [r for r in by_arm[a] if r["aged"]] for a in ARMS}
+    (t, tn), (c, cn) = [(sum(r["landed"] for r in aged[a]), len(aged[a])) for a in ARMS]
+    (ta, tna), (ca, cna) = [(sum(r["landed"] for r in by_arm[a]), len(by_arm[a])) for a in ARMS]
+    worse = None if not tn or not cn else (3 * t * cn < 2 * c * tn)
+    verdict = "unknown" if worse is None else "thin" if min(tn, cn) < FLOOR else "stop" if worse else "go"
+    return [{"what": "land rate", "age_days": LAND_AGE, "floor": FLOOR, "treatment": [t, tn], "control": [c, cn],
+             "all_ages": {"treatment": [ta, tna], "control": [ca, cna]},
+             "young": {"treatment": tna - tn, "control": cna - cn}, "worse": worse, "verdict": verdict}]
+
+
+def score(folder: Path, peer: Any, since: float, only: Path | None = None, now: float | None = None) -> Row:
     """The read as a dict. The partition into followed and not is made here, once, after the last read: every figure is of
     what it kept."""
-    rs = peer.rs
+    rs, clock = peer.rs, time.time() if now is None else now
     fence, count = rs.Fence(peer.core()), {"torn": 0, "damaged": 0}
     rows: list[Row] = []
     work: list[Row] = []
+    finishes: list[Row] = []
     crossed: set[Any] = set()
     events: dict[tuple[str, ...], Row] = {}
-    read = []
+    read, finisher_read = [], []
     for f in logs(folder, rs, only):
         newest = None
         for d in lines_of(f, fence, rs, count):
@@ -807,9 +1401,12 @@ def score(folder: Path, peer: Any, since: float, only: Path | None = None) -> Ro
             elif not d.get("kind") and said(d.get("project")) and said(d.get("branch")):
                 work.append(d)
         read.append({"from": "." if f.parent == folder or only else f.parent.name, "newest": newest})
+    for f in finisher_logs(folder, getattr(peer, "weekly", None), rs, only):
+        finishes.extend(finisher_rows(f, fence, rs, count))
+        finisher_read.append("export/" + f.parent.name if f.parent.parent == folder / "export" else "." if f.parent == folder else f.parent.name)
 
     fenced_lines = fence.left
-    families_, inventories = ownership(rows, crossed, peer, fence, work)
+    families_, inventories = ownership(rows, crossed, peer, fence, work, finishes)
     event_units = {key: {d["step"].partition(":")[0] + ":" + u for u in peer.units(d["step"])} if whole_step(d) else set() for key, d in events.items()}
     roots, out, bare, gone, pending = [], [], [], set(), []
     for step, family in families_.items():
@@ -827,9 +1424,13 @@ def score(folder: Path, peer: Any, since: float, only: Path | None = None) -> Ro
                         "parts_evidence": family["parts"], "splits": family["splits"], "reservations": family.get("pending", []),
                         "decisions": [{k: d[k] for k in ("reservation", "branch", "arm")} for d in some]})
         elif drawn:
+            prs = sorted({(pr["repo"], pr["number"]): pr for p in family["parts"] for pr in p["prs"]}.values(),
+                         key=lambda x: (x["merged_at"], x["number"]))
+            aged = clock - at >= LAND_AGE * DAY
             # S28's field name is kept as an alias; both clocks now use the original reservation, not its delayed row.
             roots.append({"step": step, "arm": first["arm"], "signal": first["signal"], "signalled": first["signal"] in SIGNALS, "gated": first["gated"],
                           "first_settled": at, "first_assignment": at, "branches": sorted({b for p in family["parts"] for b in p["branches"]}),
+                          "landed": bool(family["parts"]) and all(p["landed"] for p in family["parts"]), "aged": aged, "young": not aged, "prs": prs,
                           "parts": family["parts"], "splits": family["splits"], "decisions": some})
             bare += [d for d in some if d["arm"] is None]
         else:
@@ -840,14 +1441,23 @@ def score(folder: Path, peer: Any, since: float, only: Path | None = None) -> Ro
     ruled = {tuple(str(r.get(k)) for k in ("project", "branch", "reviewed")) for r in rows}
     waiting = [d for key, d in events.items() if key not in ruled and str(d.get("step")) not in gone and not event_units[key] & gone and
                (d["at"] >= since or str(d.get("step")) in kept or event_units[key] & kept)]
+    arm_rows = {a: told([r for r in roots if r["arm"] == a]) for a in ARMS}
+    by_count, by_date = all(arm_rows[a]["signalled"] >= READY for a in ARMS), clock >= DUE_AT
+    readiness = {"switch_at": SWITCH_AT, "due_at": DUE_AT, "target": READY,
+                 "signalled": {a: arm_rows[a]["signalled"] for a in ARMS},
+                 "proposal_alone": {a: arm_rows[a]["proposal alone"] for a in ARMS},
+                 "ready": by_count or by_date, "by_count": by_count, "by_date": by_date}
+    stops = stops_of(roots)
     bars = [w for w, bad in (("no log was found", not read), ("%d damaged lines whose project does not read" % count["torn"], count["torn"]),
                              ("%d damaged open lines" % count["damaged"], count["damaged"]),
-                             ("the supplied checkout was not read", not any(x["supplied"] for x in inventories))) if bad]
-    return {"identities": "explicit ownership", "since": since, "arms": {a: told([r for r in roots if r["arm"] == a]) for a in ARMS}, "roots": roots,
+                             ("the supplied checkout was not read", not any(x["supplied"] and x["main"] for x in inventories)),
+                             ("the land-rate stop tripped", any(s["verdict"] == "stop" for s in stops))) if bad]
+    return {"identities": "explicit ownership", "since": since, "readiness": readiness, "arms": arm_rows, "stops": stops, "roots": roots,
             "not_followed": {"count": len(out), "arms": dict(sorted(collections.Counter(r["arm"] for r in out).items())), "roots": out},
             "unassigned": {"no_arm": len(bare), "unjudged": len(waiting)}, "pending_reservations": pending, "lines": {"fenced": fenced_lines, **count},
-            "coverage": {"logs": read, "newest": max((x["newest"] for x in read if x["newest"] is not None), default=None), "repos": inventories, "fenced_inputs": fence.left - fenced_lines},
-            "unavailable": dict(LATER), "bars_a_go": [*bars, "this version reads no landing and no review yet"]}
+            "coverage": {"logs": read, "finisher_logs": finisher_read, "newest": max((x["newest"] for x in read if x["newest"] is not None), default=None),
+                         "repos": inventories, "fenced_inputs": fence.left - fenced_lines},
+            "unavailable": dict(LATER), "bars_a_go": [*bars, "this version reads no landing review or audit yet"]}
 
 
 # ---------- the text ----------
@@ -859,23 +1469,48 @@ def day(at: float | None) -> str:
         return "no time"
 
 
+def frac(k: int, n: int) -> str:
+    return "%d/%d%s" % (k, n, " (%d%%)" % round(100 * k / n) if n else "")
+
+
 def render(got: Row) -> str:
-    arms, apart, lines, seen = got["arms"], got["not_followed"], got["lines"], got["coverage"]
+    arms, apart, lines, seen, rd = got["arms"], got["not_followed"], got["lines"], got["coverage"], got["readiness"]
     out = ["early redesign, half and half: %s; %d not followed; explicit ownership" % (" and ".join("%d %s" % (arms[a]["roots"], a) for a in ARMS), apart["count"]),
-           "read: %d log(s), newest line %s; since %s" % (len(seen["logs"]), day(seen["newest"]), day(got["since"])),
+           "switch %s; due %s; signalled: %s; %s" % (
+               day(rd["switch_at"]), day(rd["due_at"]),
+               ", ".join("%s %d/%d (%d proposal alone)" % (a, rd["signalled"][a], rd["target"], rd["proposal_alone"][a]) for a in ARMS),
+               "ready to read" if rd["ready"] else "not ready to read"),
+           "read: %d log(s), %d finisher log(s), newest line %s; since %s" % (len(seen["logs"]), len(seen["finisher_logs"]), day(seen["newest"]), day(got["since"])),
            *("  %-24s newest line %s" % (x["from"], day(x["newest"])) for x in seen["logs"]), "", "%-28s %-12s %s" % ("", *ARMS)]
     out += ["%-28s %-12d %d" % (k, *(arms[a][k] for a in ARMS)) for k in arms[ARMS[0]]]
+    out += ["", "stop early where treatment is worse by more than a third:"]
+    for s in got["stops"]:
+        note = " — breaches 3T < 2C, inspect individually" if s["verdict"] == "thin" and s["worse"] else " — inspect individually" if s["verdict"] == "thin" else ""
+        out.append("  %-26s %-7s treatment %s [all ages %s, %d young], control %s [all ages %s, %d young]%s" % (
+            "%s (>= %dd, floor %d)" % (s["what"], s["age_days"], s["floor"]), s["verdict"],
+            frac(*s["treatment"]), frac(*s["all_ages"]["treatment"]), s["young"]["treatment"],
+            frac(*s["control"]), frac(*s["all_ages"]["control"]), s["young"]["control"], note))
     for repo in seen["repos"]:
-        out += ["%s: main %s; %d approach and %d split trailers; %d round refs, %d fenced%s" % (repo["project"], repo["main"] or "unread", repo["approaches"], repo["splits"], len(repo["refs"]), repo["fenced_refs"], "; " + "; ".join(repo["why"]) if repo["why"] else "")]
+        out += ["%s: main %s (base %s); %d approach and %d split trailers; %d round refs, %d fenced%s" % (
+            repo["project"], repo["main"] or "unread", repo["base"] or "unread", repo["approaches"], repo["splits"],
+            len(repo["refs"]), repo["fenced_refs"], "; " + "; ".join(repo["why"]) if repo["why"] else "")]
         out += ["  %s %s" % (r["ref"], r["tip"]) for r in repo["refs"]]
     for r in got["roots"]:
-        out += ["", "%s  %s, %s%s, first assignment %s; %d splits" % (r["step"], r["arm"], r["signal"] or "proposal alone", ", gated" if r["gated"] else "", day(r["first_assignment"]), r["splits"])]
+        prs = ", ".join("#%d" % pr["number"] for pr in r["prs"])
+        state = "landed (%s)" % prs if r["landed"] else "open"
+        out += ["", "%s  %s, %s%s, %s%s, first assignment %s; %d splits" % (
+            r["step"], r["arm"], r["signal"] or "proposal alone", ", gated" if r["gated"] else "",
+            state, ", young" if r["young"] else "", day(r["first_assignment"]), r["splits"])]
         out += ["  %s  %s  %s on %s: %s, %s%s" % (day(d["settled"]), d["reservation"][:9], d["arm"] or "no arm", d["branch"], d["verdict"] or "-", d["outcome"],
                                                   " (%s)" % ", ".join(d["missing"]) if d["missing"] else "") for d in r["decisions"]]
-        out += ["  %s: %s; %s; %s" % (p["unit"], p["status"] or "absent on main", ", ".join(p["branches"]) or "no known branch", p["pending"]) for p in r["parts"]]
+        out += ["  %s: %s; %s; %s" % (
+            p["unit"], p["status"] or "absent on main", ", ".join(p["branches"]) or "no known branch",
+            "landed (%s)" % ", ".join("#%d" % pr["number"] for pr in p["prs"]) if p["landed"] else p["pending"]) for p in r["parts"]]
     for p in got["pending_reservations"]:
         out += ["  %s %s on %s: pending, draw %s (unconfirmed), reserved %s; %d splits" % (p["step"], p["reservation"][:9], p["branch"], p["draw_unconfirmed"], day(p["at"]), p["splits"])]
-        out += ["    %s: %s; %s" % (u["unit"], ", ".join(u["branches"]) or "no known branch", u["pending"]) for u in p["parts"]]
+        out += ["    %s: %s; %s" % (
+            u["unit"], ", ".join(u["branches"]) or "no known branch",
+            "landed (%s)" % ", ".join("#%d" % pr["number"] for pr in u["prs"]) if u.get("landed") else u["pending"]) for u in p["parts"]]
     out += ["", "not followed, in no figure above: %d%s" % (apart["count"], " (%s)" % ", ".join("%s %d" % x for x in apart["arms"].items()) if apart["count"] else "")]
     for r in apart["roots"]:
         out += ["  %s  %s: %s; %d splits" % (r["step"], r["arm"], "; ".join(r["why"]), r["splits"]),
