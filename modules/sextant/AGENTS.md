@@ -25,6 +25,12 @@ Read `README.md` first: it is the chart. For an agent:
   SIGINT, SIGTERM, SIGHUP and SIGQUIT must kill the intake group before the pass releases its lock, including
   startup. Supervise startup and execution under one deadline: Popen's exec-pipe read can
   block before returning a PID. A fork worker must close its inherited pass lock before exec.
+  `--chain` (`lib/chainlib.py`) supervises each pass the same way, forwarding those signals
+  (preserving any signal inherited as ignored), waiting boundedly before escalating to the pass's
+  group, releasing `chain.lock` after the pass stops, and starting no remaining configs. The
+  pass leads its own session (a background group stops at a terminal prompt), and signals
+  reach its whole group, SIGTERM before SIGKILL on every exit: a killed git leaves `index.lock`. A SIGKILL
+  of the pass (its intake runs on) or of the chain (its pass runs on) is out of reach of any handler.
   A signal the pass inherits as ignored stays ignored (nohup), and a shell starts a background
   job with SIGINT and SIGQUIT ignored, the check line's lanes included: a case that cancels a
   pass starts it with the four at default (`tests/intake.py`'s `default_signals`), or it passes

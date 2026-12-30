@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- imessage-rig S9 (2026-12-29): `sparks --chain` (`lib/chainlib.py`) now forwards SIGINT,
+  SIGTERM, SIGHUP and SIGQUIT (preserving any signal inherited as ignored) to its active pass,
+  waits boundedly for the pass to stop its intake group before releasing `chain.lock` and
+  exiting, escalates to the pass's process group if it does not stop within its grace window
+  (including blocked startup), and starts no remaining configs. The signal goes to the
+  pass's children too, and what any pass leaves running, a git in the vault among them, is asked
+  to end within that grace before it is killed.
+  A pass now runs in a session of its own: a child that would prompt on the terminal fails at
+  once, and a background child it leaves in its group ends with it. A dry chain neither takes
+  nor waits on `chain.lock`; host selection is preserved; portable regressions live in
+  `tests/intake.py`. Out of reach of any handler: a SIGKILL sent to the pass itself (`kill -9`,
+  jetsam), or the chain's own to a pass that does not stop, leaves its intake running in its own
+  group, and a SIGKILL of the chain leaves its pass running with `chain.lock` free.
 - pitch-visuals-redo S2: a sent slide may draw checked `bars` from one outer body table, naming its first header as
   `table`, one later `metric`, and 2 to 8 exact `label` / string `value` rows. Plain headers and labels, whole rows and
   exact bounded decimal spelling are required; prose and `slides.json` supply no bar evidence. `commodore.evidence`

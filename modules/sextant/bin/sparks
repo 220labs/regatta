@@ -172,6 +172,7 @@ from urllib.parse import quote
 # `home`, else the installed plugin — through a source shim __file__ is this file's own path.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import find_core  # noqa: E402
+import chainlib  # noqa: E402  bounded, signal-forwarding --chain supervisor
 import intake_home  # noqa: E402  the role's host rule
 import startword  # noqa: E402  start-word parser and drop helpers
 import capturelib  # noqa: E402  private source-to-note bindings, never start authority alone
@@ -2429,25 +2430,21 @@ def session_start():
 
 
 def chain():
-    """The detached child of --session-start: this config's pass, then each `also` config's,
-    one after another — never two whisper runs or two vault commits at once (review
-    2026-10-03: knowledge-commit takes no lock). Per-config locks alone let two chains from two
-    session starts interleave (B skips the config A holds and takes the next), so the whole chain
-    holds one lock too; a second chain exits, and the next session start picks up what is left."""
-    STATE.parent.mkdir(parents=True, exist_ok=True)
-    held = open(STATE.parent / "chain.lock", "w")
-    try:
-        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        return 0
-    for c in ([None] if IN else []) + CFG["also"]:
-        env = dict(os.environ, SPARKS_CONFIG=str(c)) if c else None
-        try:  # output goes straight to the log this child already writes to
-            subprocess.run([sys.executable, str(Path(__file__).resolve()), "--background", *(["--dry-run"] if "--dry-run" in sys.argv else [])],
-                           env=env, cwd=str(HOME), timeout=3 * 3600)
-        except subprocess.TimeoutExpired:
-            stamp(f"{c or CONFIG}: a pass ran over 3 h — stopped, the next run retries")
-    return 0
+    """The detached child of --session-start and the launchd job's entry point: this config's
+    pass, then each `also` config's, one after another — never two whisper runs or two vault
+    commits at once (review 2026-10-03: knowledge-commit takes no lock). Per-config locks alone
+    let two chains from two session starts interleave (B skips the config A holds and takes the
+    next), so the whole chain holds one lock too; a second chain exits, and the next session
+    start picks up what is left."""
+    return chainlib.run_chain(
+        ([None] if IN else []) + CFG["also"],
+        Path(__file__).resolve(),
+        CONFIG,
+        STATE.parent / "chain.lock",
+        HOME,
+        stamp,
+        dry="--dry-run" in sys.argv,
+    )
 
 
 def route_only(note_path):

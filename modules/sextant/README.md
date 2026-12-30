@@ -81,9 +81,13 @@ Each command is an argv list, with a nonempty label, run in order without a shel
 stdin. Stdout and stderr go directly to the Sparks log. An exit failure, missing command,
 malformed entry or 60-second timeout (startup and execution together) adds one status line; the remaining commands and pass
 continue. A timeout kills the command's process group. SIGINT, SIGTERM, SIGHUP or SIGQUIT sent to
-the pass kills that group before it exits and releases its lock; cleanup never waits indefinitely to reap a child. A pass
-started by `--chain` (the launchd job's road) is not covered yet: the chain forwards no signal
-(issue [sparks-chain-cancel]).
+the pass — or to `--chain`, which forwards the signal to its active pass, waits boundedly for it
+to stop its intake group and starts no remaining config — kills that group before it exits and
+releases its lock; cleanup never waits indefinitely to reap a child. A SIGKILL sent to the pass
+itself, or the chain's own to a pass that does not stop, still leaves its intake running in its
+own group; a SIGKILL of the chain leaves its pass running. Under `--chain` a command the pass
+starts, `notify` among them, must finish before it returns or start in a session of its own:
+what it leaves in the pass's group ends with the pass.
 `--dry-run` reports the planned intake
 without running it; lookup calls such as `--inboxes` never run intake. `SPARKS_INTAKE` overrides
 the list as JSON (`[]` disables it for a run).
