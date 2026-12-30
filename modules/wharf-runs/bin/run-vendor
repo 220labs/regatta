@@ -1113,7 +1113,7 @@ def run_stoppable(argv, env, wait=STOP_WAIT_S):
     return p.returncode, out, err
 
 
-# `hit --vendor`'s line for what a vendor run acts on: `continue <doc> <D<n>>`, `unwritten`, or beside exit 3 `taken <doc> <D<n>>`
+# `hit --vendor`'s line for what a vendor run acts on: `continue|land <doc> <D<n>>`, `unwritten`, or beside exit 3 `taken|landed …`
 VENDOR_ACTS = "vendor: "
 
 
@@ -1122,7 +1122,7 @@ def redesign_stands(wt, unwritten=None):
     (build-review hit), whose answer only dispatch's build prompt reads, so a Claude run takes it (the pre-flight's
     fallback). Until S2's review a vendor fire on an answered branch asked the question again (round 1's review). A hit
     on the split road is no question: `run` takes its split up itself (early-redesign S19); nor is an owner's question
-    answered B, on the newest brief's own work, or not written yet: `run` acts on both (standing_question, answer-road-redo S5). A ref or a copy that
+    answered B or C, on the newest brief's own work, or not written yet: `run` acts on each (standing_question, answer-road-redo S5, S6). A ref or a copy that
     does not read waits (HIT_WAITS): it is never "no question", nor this builder's arm at fault. UNWRITTEN (a list)
     receives the hit of a question not written yet."""
     r = subprocess.run([sys.executable, str(v.HERE / "build-review"), "hit", "--item", "--vendor", str(wt)],
@@ -4397,7 +4397,8 @@ def run(a):
                      brief_class=state.get("brief_class") or v.buildercoin.rotates(brief_text) or "",
                      review_mode="finish_only" if finish_only else "landing" if landing else "build", docs_lane=None,
                      dispatch_mode=dispatch_mode,
-                     cap_park=None, split=None, land_split=None, resumed_ci=None, pending_context=None,
+                     cap_park=None, split=None, land_split=None, land_session=None, standing_land=None,
+                     resumed_ci=None, pending_context=None,
                      shape=shape, population=population, road="free" if free else "loop", result=None, nudges=0,
                      model=a.model, effort=a.effort,
                      origin_slug=origin_slug,
@@ -4468,7 +4469,9 @@ def run(a):
             if args[0] in ("approach", "rebuild"):   # (exit, stdout, stderr): 2 and 4 are answers here (early_ask)
                 rc, out, err = run_stoppable([sys.executable, br, *args], call_env)
                 return rc, out.strip(), err.strip()
-            if args[0] == "prepare":
+            if args[0] == "answer" and "land" in args:   # its disposable checkout goes in its own `finally`
+                rc, out, err = run_stoppable([sys.executable, br, *args], call_env)
+            elif args[0] == "prepare":
                 # the launcher's stop reaches prepare as SIGTERM, never subprocess.run's SIGKILL, so its rollback and
                 # finishing marker run (run_stoppable); the other verbs keep subprocess.run, which their cases stand in for
                 call_env["BUILD_REVIEW_HOLD_LIMIT"] = "3900"   # 65 min for GitHub's limit: no Bash call ends this one
@@ -4489,13 +4492,34 @@ def run(a):
                 stop = Diverging(out.strip())
                 stop.split = rc == 6
                 raise stop
+            if args[0] == "standing-land":
+                if rc == 3:
+                    return ""
+                if rc:
+                    last = (err.strip().splitlines() or [out.strip()])[-1][-300:]
+                    ex = ForNow(v.HIT_WAITS + last)
+                    ex.no_push = True
+                    raise ex
             if args[0] in ("hit", "answer") and "--vendor" in args:
-                if rc == 3 and args[0] == "hit":   # no hit stands: the original build task, or a B taken before its first round
+                if rc == 3 and args[0] == "hit":   # no hit stands: the original build task, a taken B, or a standing land
                     return out
                 if rc == 3:   # another run answered it since the start's read: nothing was taken
-                    raise ForNow(v.HIT_WAITS + "it was answered elsewhere while this run started")
-                if rc == 2:   # unread, or no longer what the pre-flight read: the next fire judges it again
-                    raise ForNow(v.HIT_WAITS + (err.strip().splitlines() or [out.strip()])[-1][-300:])
+                    ex = ForNow(v.HIT_WAITS + "it was answered elsewhere while this run started")
+                    ex.no_push = True
+                    raise ex
+                if rc == 2:   # unread, held, or no longer what the pre-flight read
+                    # the hold by its line's start, before any cut: a long reason lost it and was retried for ever
+                    held = next((x for x in err.splitlines() if x.startswith("build-review: land held: ")), "")
+                    last = (err.strip().splitlines() or [out.strip()])[-1][-300:]
+                    if held:
+                        ex = v.Held(held[:600])
+                        ex.code = "other"
+                        ex.no_push = True
+                        raise ex
+                    ex = ForNow(v.HIT_WAITS + last)
+                    if "--expect" in args and "land" in args:
+                        ex.no_push = True
+                    raise ex
             if args[0] == "parked":
                 if rc == 3:   # no Cap park item: the original build task
                     return ""
@@ -4618,7 +4642,9 @@ def run(a):
 
         def standing_question():
             """The open hit read again under the build's lock, as redesign_stands read it: ["continue", doc, D<n>] of the
-            owner's validated B, ["taken", doc, D<n>] of one an earlier start took and ran no round on, else []. A question nobody wrote (a run that died after its exit 5) takes that road here,
+            owner's validated B, ["land", doc, D<n>] of C, ["taken", doc, D<n>] of a B an earlier start took and ran no
+            round on, ["landed", session, tip, hit, doc, D<n>] of a standing vendor land read from the newer of local and
+            origin round refs, else []. A question nobody wrote (a run that died after its exit 5) takes that road here,
             once: the item written, the record ended diverging, the item relayed, and the run held with no turn."""
             nonlocal review_ended
             said = br_call("hit", "--item", "--vendor", str(wt)).splitlines()
@@ -6376,12 +6402,17 @@ def run(a):
         # second `end --outcome held` reopens a held record and replaces its reason with the stop's (the D5-A round)
         review_ended = False
         split_landed = False   # early-redesign S13: the end is a published split, whose landing comes before any next step
+        landed_as_is = False   # answer-road-redo S6: the end is a Redesign? C land as is, whose landing comes before any next step
         standing = None   # early-redesign S19: the interrupted split this run takes up in place of a build
         brief_restored = False
         main = v.main_name(wt)   # the main checkout's workflow.json, as dispatch's after_merge reads it
         import vendorcheckpoint
         checkpoints = None
         checkpoint_final = False
+
+        class _EarlyClean(Exception):
+            pass
+
         try:
             merge_drivers(wt)   # install before any restored turn captures its git trust digest
             buildend.clear(wt)   # a killed launcher's leftover result reads as dirt to the merge of main and to prepare
@@ -6390,9 +6421,10 @@ def run(a):
             if br_call("parked", "--read", "--vendor", str(wt)).startswith(v.CAP_STOP):
                 owner_order()
             answered = standing_question()
+            land_road = bool(answered) and answered[0] in ("land", "landed")
             # before main is merged or a snapshot restored; a stop in a call above still ends the record held
-            standing = None if answered[:1] == ["continue"] else split_standing()   # an answered hit is on the owner's road, never a split's
-            if answered:   # the owner's B grants a review loop, whatever this start's road
+            standing = None if answered[:1] in (["continue"], ["land"], ["landed"]) else split_standing()   # an answered hit is on the owner's road, never a split's
+            if answered and not land_road:   # the owner's B grants a review loop, whatever this start's road
                 free, finish_only = False, None
                 state.update(population="landing" if landing else "answered", road="loop",
                              review_mode="landing" if landing else "build")
@@ -6404,6 +6436,41 @@ def run(a):
                 if not standing.get("trailer"):   # before main is merged: git refuses that over a killed split's leftover
                     split_start(standing)
             checkpoints = vendorcheckpoint.Checkpoints(wt, a.cli, state, save_state, lock=state_lock)
+            if land_road:
+                # Redesign? C (answer-road-redo S6 / Case 2 / D1=A): no vendor turn, no merge_main, no review loop.
+                # Validate and publish (or confirm standing_land) BEFORE retiring any stale wip snapshot so a
+                # dirty/failed/stale/changed attempt mutates nothing on origin.
+                if answered[0] == "land":
+                    land = json.loads(br_call("answer", "--vendor", "--expect", "land", "--cli", a.cli, "--json", str(wt)))
+                else:
+                    raw_land = br_call("standing-land", str(wt))
+                    if not raw_land:
+                        ex = ForNow(v.HIT_WAITS + "the standing land no longer matches this tip or brief")
+                        ex.no_push = True
+                        raise ex
+                    land = json.loads(raw_land)
+                review_ended = True   # land is confirmed on origin; never call `end --outcome held` over it
+                state.update(
+                    population="answered",
+                    road="land",
+                    review_mode="land_as_is",
+                    land_session=land["session"],
+                    standing_land=land,
+                )
+                save_state()   # before the snapshot's retirement, which may hold: the record says the land is published
+                checkpoints.restore(
+                    discard=True,
+                    keep="a Redesign? land as is has no builder turn to finish unfinished work")
+                landed_as_is = True
+                outcome, exit_code = "clean", 0
+                why = (
+                    "land as is recorded (%s %s at %s); /finish's own review reads it"
+                    % (land["doc"], land["item"], land["tip"][:9])
+                    if answered[0] == "land" else
+                    "land as is stands from session %s (%s %s at %s); /finish's own review reads it"
+                    % (land["session"], land["doc"], land["item"], land["tip"][:9])
+                )
+                raise _EarlyClean()
             home = homes.enter_context(v.vendor_home(a.cli, wt))
             # Landing review rounds run no build turn, so restoring an uncommitted refs/wip snapshot would leave the
             # tree dirty and fail prepare() immediately; discard stale wip snapshots and start cleanly from HEAD. Nobody
@@ -6445,7 +6512,7 @@ def run(a):
             park_order = owner_order()
             if answered:
                 if answered[0] == "continue":   # taken here, as the park's: judged again at this tip, proved on origin
-                    br_call("answer", "--vendor", str(wt))
+                    br_call("answer", "--vendor", "--expect", "continue", str(wt))
                 go_on = ("The owner answered this branch's Redesign? question B, continue (%s in %s): its review loop goes on "
                          "with one more cap, counted afresh." % (answered[-1], " ".join(answered[1:-1])))
             # the typed result's file (bin/build-result): cleared before/after each turn and excluded from snapshots
@@ -6962,6 +7029,8 @@ def run(a):
                     if str(ex).startswith("launcher stopped by signal"):
                         raise
                     why = "%s; its waiting claim lines were not pushed: %s" % (why, ex)
+        except _EarlyClean:
+            outcome = "clean"
         except Exception as ex:   # any: a launcher bug must still reach the end handling below
             why = "vendor build exceeded its time cap" if getattr(ex, "turn_cap", False) else str(ex)
             outcome = "no result" if isinstance(ex, NoResult) else "held" if isinstance(ex, v.Held) else "failed"
@@ -7164,7 +7233,9 @@ def run(a):
         schedule_next = a.next or step.get("next") or next_ready
         if split_landed and schedule_next:
             print("== vendor end: the split lands first, so no next step was dispatched: start it after that landing")
-        if outcome == "clean" and schedule_next and not split_landed:
+        if landed_as_is and schedule_next:
+            print("== vendor end: the branch lands as is first, so no next step was dispatched: start it after that landing")
+        if outcome == "clean" and schedule_next and not split_landed and not landed_as_is:
             # dispatch releases this session's owner itself. Marking a
             # handover first would mean a tab already took the next step.
             # The launcher lock goes first: the next step's own pre-flight probes it,

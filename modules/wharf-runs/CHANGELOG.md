@@ -106,6 +106,49 @@
 
 - `message_peers.READ_S` (2026-12-28): how long the fleet ref's cached read may take, 5 s as before for `hail` and the Stop
   hook; a caller that is no hook sets its own copy longer (`tests/test_hail.sh`).
+- answer-road-redo S6 (2026-12-29, `docs/answer-road-redo-2026-12-22.md`): a vendor run now acts on a validated
+  `Redesign? C` (`land as is`) on a `road=ask` hit matching the committed brief's `work=`. `build-review hit --vendor`
+  reports `vendor: land <doc> <D<n>>` (and `vendor: landed <session> <tip> <hit> <doc> <D<n>>` beside exit 3 when a
+  standing land matches); `build-review answer --vendor` validates the clean worktree and answer, stamps the brief's
+  S8/S9 step targets in a disposable clean checkout of the validated tip (adding a zero-change forward commit if none
+  remain), validates again, writes one `Build-review: land` commit on the inspected round parent naming `session`,
+  full `hit`, `doc`, `item`, `pick=C`, `answer`, committed `brief=<path>@<blob>`, `tip` and `work`, and pushes both
+  refs atomically with dual exact leases (`--atomic` + `--force-with-lease` on both old tips), moving local refs only
+  once origin is read back holding both SHAs. Any stale lease, dirty worktree, changed choice, failed stamp or
+  unsupported atomic push publishes nothing locally and leaves zero unpublished commits on any ref `sync` can replay.
+  `build-review standing-land` and `run-vendor` read `standing_land` across the newer of local and origin round refs
+  across limit, retry and fresh reruns instead of trusting `state["review_mode"]` (`run-vendor:2878`), recording
+  `land_session` and ending cleanly with zero builder turns while rejecting park lands, legacy lands, `completion=`
+  trailers, behind tips, diverged refs and uncommitted brief edits; `dispatch`'s `claude_excepted` moved to
+  `hit --item --vendor` alongside `helm/bin/ask` (`tests/test_build_review.sh`, `tests/test_vendor.py`,
+  `tests/test_dispatch.sh`).
+- answer-road-redo S6 landing review (2026-12-30): a vendor's rerun of a step landed as is no longer builds it again once main moved
+  (dispatch asks `standing-land` before its merge of main); a stop during the stamp leaves no disposable checkout; a long or
+  two-line stamp failure is held, never retried for ever; a host whose rounds diverged from origin's replays them again,
+  unless it holds an answer of its own; a land origin took says so when only the worktree lagged; a land no longer prunes
+  other sessions' worktree records; `answer --expect`, `--cli` and `--json` need `--vendor`. The landed branch still parks
+  for a person until S7. A land is in the run's record before its old snapshot is retired, so a hold there no longer
+  hides it, and that hold names its own reason (`tests/test_vendor.py`).
+- answer-road-redo S6 intake regression (2026-12-30): cover an empty published `Redesign?` answered C through
+  helm's owner resume, scripted apply, validated vendor judgment and stamping with zero builder turns.
+  Also cover unread intake evidence and the resume judge's exit paths.
+- answer-road-redo S6 brief reads and publication races (2026-12-30): standing-land brief Git timeouts and OS
+  failures return unread evidence through both CLI routes. Land rechecks local HEAD, round tip and cleanliness
+  after provenance reads and immediately before publication, so a local C revocation publishes neither ref
+  (`tests/test_vendor.py`).
+- answer-road-redo S6 verification (2026-12-30): the dispatched-trace fixture faults local and origin round-ref
+  reads separately. A failed local lookup is refused before origin is read; both refusals are now asserted
+  without treating the earlier local failure as an origin diagnostic (`tests/test_build_review.sh`).
+- answer-road-redo S6 read and answer guards (2026-12-30): failed round-ref lookups and dangling loose refs stay
+  unread, so `standing-land` exits 2 rather than treating them as absent. A continue caller requires the answer to
+  remain B after the start merge; a change to C publishes no land decision and starts no builder turn (`tests/test_vendor.py`).
+- answer-road-redo S6 review fixes (2026-12-30): vendor land records bind both the inspected original brief and its
+  stamped version, so a brief targeting its own step survives reruns with no builder turn. Vendor preflight refuses
+  to replay a diverged local answer or land before publication. A zero-change forward commit must preserve the validated tree,
+  including when a commit hook stages extra code (`tests/test_vendor.py`, `tests/test_build_review.sh`).
+- answer-road-redo S6 CI fix (2026-12-30): the preflight regression distinguishes `Redesign? C`'s vendor land road
+  from `A` and an unanswered owner question, and checks that all three leave both branch and round refs unchanged
+  locally and on origin, with no builder turn or working-tree edits (`tests/test_vendor.py`).
 - early-redesign S26 landing review (2026-12-29): a narrow round no longer counts as the step's second whole one, so the
   usual whole, narrow, cap road may ask; a first round whose size did not read no longer stops `approach` with an error;
   a stop of the round's own is judged on `round`'s count, not across a continue; a branch copy that does not read holds the

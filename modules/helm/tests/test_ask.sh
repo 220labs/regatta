@@ -5846,8 +5846,8 @@ check "$(tail -1 "$T/dispatch.calls" | python3 -c "import json, sys; r=json.load
   "  a repo-relative path under a folder named like the repo (ask poll's hail): kept whole, never cut at /exit/ (D2-C)"
 check "$(tail -1 "$T/dispatch.calls.ship")" "|" "  an answer with no ship: dispatch gets none"
 echo "  an answered Cap park or Redesign? item resumes with no builder coin (build-cap-park D1-A): a vendor arm would wait forever"
-# build-review's stand-in: it refuses what the real `stands` refuses (no checkout, no branch name) and answers STANDS_RC
-printf '#!/bin/sh\n[ "$1" = stands ] && [ -d "$2/.git" ] && [ -n "$3" ] || { echo "build-review: stands takes a checkout of the repo and a branch name" >&2; exit 2; }\n[ "${STANDS_RC:-3}" = 3 ] && exit 3\necho "a Cap park item stands in docs/handoff/x.md on $3"; exit "$STANDS_RC"\n' > "$T/stands"
+# build-review's stand-in: it refuses what the real `stands --vendor` refuses (no checkout, no branch name) and answers STANDS_RC
+printf '#!/bin/sh\n[ "$1" = stands ] && [ "$2" = --vendor ] && [ -d "$3/.git" ] && [ -n "$4" ] || { echo "build-review: stands takes a checkout of the repo and a branch name" >&2; exit 2; }\n[ "${STANDS_RC:-3}" = 3 ] && exit 3\necho "a Cap park item stands in docs/handoff/x.md on $4"; exit "$STANDS_RC"\n' > "$T/stands"
 chmod +x "$T/stands"
 out=$(STANDS_RC=0 ASK_BUILD_REVIEW="$T/stands" ASK_DISPATCH="$T/dispatch-log" "$B/ask" answer "$FARDOC" D1 "A" --from coding-far --to run-gone --task exit \
       --branch "$XB" --repo "$X" --send-only)
@@ -5861,7 +5861,7 @@ STANDS_RC=2 ASK_BUILD_REVIEW="$T/stands" ASK_DISPATCH="$T/dispatch-log" "$B/ask"
 check "$(tail -1 "$T/dispatch.calls.arm")" "-" "  a read that does not answer (exit 2): no coin, a Claude run in place of a draw never made"
 out=$(STANDS_RC=0 ASK_BUILD_REVIEW="$T/stands" ASK_DISPATCH="$T/dispatch-log" "$B/ask" answer "$FARDOC" D1 "A" --from coding-far --to run-gone --task exit \
       --branch "$XB" --repo "$X" --send-only --dry-run)
-has "$out" "would ask build-review stands $X $XB first" "  a dry run names the read it would make, and makes none (its round-ref sync is a write)"
+has "$out" "would ask build-review stands --vendor $X $XB first" "  a dry run names the read it would make, and makes none (its round-ref sync is a write)"
 out=$(ASK_DISPATCH="$T/dispatch-log" "$B/ask" answer "$FARDOC" D1 "A" --from coding-far --to run-gone --task exit --plan ship-x \
       --branch "$XB" --repo "$X" --send-only)
 check "$(tail -1 "$T/dispatch.calls.ship")" "ship-x|ship-x" \

@@ -370,13 +370,16 @@ A hold or failed end coded `merge`, or `sandbox` with a pushed snapshot, takes o
 such end on that tip, or a remedy run that held, parks for a person.
 A step parked because its `--after` merge of main conflicted at its start is queued again by any host's sweep once git's dry merge of
 origin's two tips is clean, at most twice a step (queue-no-eat S11).
-Redesign? questions answered A or C or still open, a Cap park answered B, and open or unread Cap park items require the Claude build prompt.
-A `Redesign?` answered B, continue, does not: once main is merged the vendor run takes it with `build-review answer --vendor`, which judges
-it again and goes on only where origin was read to hold the `continue`, bound to the hit, the item, the answer's commit and the branch's tip;
-the review loop then has one more cap, once. A question nobody wrote yet (a run that died after its round's exit 5) is written, relayed and
-held by the vendor run before any turn, and so is one whose item was committed here and never reached origin (a refused push). Both are only for a hit whose round ref says `road=ask`, on the newest copies of the branch by ancestry.
+Redesign? questions answered A or still open, a Cap park answered B, and open or unread Cap park items require the Claude build prompt.
+A `Redesign?` answered B (continue) or C (land as is) does not, while the newest brief's `work=` matches the armed `road=ask` round on the newest copies of the branch by ancestry:
+- For B, once main is merged the vendor run takes it with `build-review answer --vendor`, which judges
+  it again and goes on only where origin was read to hold the `continue`, bound to the hit, the item, the answer's commit and the branch's tip;
+  the review loop then has one more cap, once.
+- For C, before any builder turn or merge of the launcher's own (dispatch may have merged main before it started), `build-review answer --vendor` validates the clean worktree and answer, stamps the committed brief's S8/S9 step targets in a disposable clean checkout of the validated tip (adding a zero-change forward commit if none remain), validates again, writes one `Build-review: land` commit on the inspected round parent naming the session, full hit, doc, item, `pick=C`, answer commit, committed `brief=<path>@<blob>`, resulting `tip=<sha>` and `work=`, and pushes both refs atomically with dual exact leases (`--atomic` + `--force-with-lease` on both old tips), moving local refs only once origin is read back holding both SHAs. Any stale lease, dirty tree, changed choice, failed stamp or unsupported atomic push publishes nothing locally. Limit, retry and fresh reruns read `standing_land` across the newer of local and origin round refs (`build-review standing-land`) rather than trusting `state["review_mode"]`, keeping the original `land_session` and running zero builder turns; a park land, a legacy land or a `completion=` pilot trailer never stands, an uncommitted brief edit is ignored, and a later task on the branch proceeds normally. Dispatch asks `standing-land` before it merges main for a vendor's run, and leaves a landed tip as it stands. Until answer-road-redo S7 teaches `vendorhandover.py` this end, the landed branch parks for a person to start its `/finish`.
+A question nobody wrote yet (a run that died after its round's exit 5) is written, relayed and
+held by the vendor run before any turn, and so is one whose item was committed here and never reached origin (a refused push). All three are only for a hit whose round ref says `road=ask`, on the newest copies of the branch by ancestry.
 A B taken by a run cut before its first round is the next start's too, while the newest brief asks for the same work: a later step's brief, or a section added since (a fix round), is built as any.
-A B whose hit was on other work than the newest brief's is a Claude run's, and `stands --vendor` says so too: each round a vendor run records holds the
+A B or C whose hit was on other work than the newest brief's is a Claude run's, and `stands --vendor` says so too: each round a vendor run records holds the
 digest of the brief that run was started on (`work=`), and the newest brief must have the same. A round without one, a Claude build's, never passes.
 An unwritten question whose doc does not read, whose worktree has uncommitted changes, or whose builder's own pre-flight fails (a spent login too), stays a Claude run's.
 A round ref, an origin or a copy of the branch that does not read is never "no question": the pre-flight waits (exit 4), and dispatch
@@ -1473,7 +1476,7 @@ A branch whose newest brief names another step than the one this run built asks 
 
 A vendor run that starts on a branch where such a split stands takes it up before anything else (early-redesign S19): no
 build turn, no round again, whatever road its brief asks for. `build-review hit --item` prints `road: split` for the hit,
-and `stands --vendor` and the pre-flight let it draw a vendor; a Cap park item, or a hit on the owner's road neither answered B on the newest brief's own work nor still unwritten, stops
+and `stands --vendor` and the pre-flight let it draw a vendor; a Cap park item, or a hit on the owner's road neither answered B or C on the newest brief's own work nor still unwritten, stops
 them, as does one of a `/finish` or attended loop, and one whose round names steps and not what its run was started on (a
 Claude build's). One whose `Redesign?` item is written, in any Markdown file at HEAD, stops the pre-flight alone
 (`stands` reads no doc), which hands the build to a Claude run. A snapshot of unfinished work goes to its recovery ref,

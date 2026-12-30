@@ -9,12 +9,13 @@
     build-review cap-action <worktree> --phase finish [--check green|red]
     build-review continue <worktree> [--answer DOC Dn] [--phase build|finish]
     build-review redesign <worktree> [--doc DOC] [--phase build|finish]
-    build-review answer <worktree> [DOC Dn | --vendor]
+    build-review answer <worktree> [DOC Dn | --vendor [--cli codex|antigravity] [--expect continue|land] [--json]]
     build-review split <worktree> [--phase build|finish]
     build-review design-pass <worktree> [--reply FILE]
     build-review rebuild <worktree> (--prepare | --finish [--verdicts FILE --items N | --found 0])
     build-review carried <worktree>
     build-review hit <worktree>
+    build-review standing-land <worktree>
     build-review split-standing <worktree> [--stuck HIT]
     build-review stands <repo> <branch>
     build-review park <worktree> [--dry]
@@ -511,7 +512,7 @@ syncs with origin's as `hit`'s read does, so ask calls it on a real resume only,
 (dispatch's arm question) reads a Cap park item answered A or C, as `parked --vendor` accepts it, as none: the fix round
 A asks for may run on a vendor (run-vendor's pre-flight builds it) and C ends there held, so the draw is kept. It judges
 the newest copies by commit ancestry, as `parked --vendor` does; a copy that does not read clears nothing (2). A
-Redesign? hit it reads as `hit --vendor` does: the two a vendor run acts on stand not.
+Redesign? hit it reads as `hit --vendor` does: those a vendor run acts on (answered B or C, or not written yet) stand not.
 
 On a gated path (framework-overhead S5, D4-C), the same key at `fix-and-land` instead prints `fix-and-review`
 (exit 0). The landing fixes only the printed items, commits and checks green, then calls `cap-action --phase finish
@@ -706,10 +707,10 @@ S7, D9-A; `continue --answer` is held to it too); so is a letter whose option no
 written (a run that died before `redesign`: write it, as on a round's exit 5), 2 while it stands unanswered or the
 answer picks no option. `hit` prints the open hit (exit 0), or exits 3 for none: run-vendor's pre-flight leaves a
 branch with a standing question to a Claude run (falls back, exit 3), as only dispatch's build prompt reads answers, but
-for the two a vendor run acts on (answer-road-redo S5). `hit --vendor` names them on its second line, for a hit whose
+for those a vendor run acts on (answer-road-redo S5, S6). `hit --vendor` names them on its second line, for a hit whose
 round ref says `road=ask` alone: `vendor: continue <doc> <D<n>>`, the owner's validated B on the newest copies of the
 branch by commit ancestry, their newest brief the one the hit's run was started on (`work=`), and `vendor: unwritten`, a question no copy holds an item of, or this host's alone holds one unanswered that never reached origin, in a doc `redesign` can write,
-which the run writes and relays once, as on a round's exit 5. A and C stay a Claude run's. There an origin, or a copy of the branch, that does not read
+which the run writes and relays once, as on a round's exit 5; `vendor: land <doc> <D<n>>` is the owner's validated C. An A stays a Claude run's. There an origin, or a copy of the branch, that does not read
 is exit 2, a hit or none, never "no question"; so is a B this worktree is behind of. `answer --vendor` takes that B: it
 judges it again, then writes `Build-review: continue session= hit= doc= item= pick=B answer= tip= brief=` over the round-ref tip
 it judged, by its sha, and moves this host's ref only once origin was read to hold it (exit 2 where it was not, nothing
@@ -808,6 +809,7 @@ import os
 import posixpath
 import re
 import shlex
+import shutil
 import signal
 import stat
 import subprocess
@@ -2942,9 +2944,22 @@ def round_ref(branch):
 
 
 def ref_tip(wt, ref):
-    """A ref's commit: "" for no such ref, None for one that holds no commit (a hand-written tree or blob), which a
-    reader of the stop takes as a ref that does not read, never as no round (S1's landing)."""
-    if not git(wt, "rev-parse", "-q", "--verify", ref):
+    """A ref's commit: "" only for confirmed absence, None when its lookup fails or it holds no commit. A loose
+    entry Git cannot resolve (including a dangling symbolic ref) is unread, never no round."""
+    present, err = _ref_exists(wt, ref)
+    if err:
+        return None
+    if not present:
+        at = git(wt, "rev-parse", "--git-path", ref)
+        if not at:
+            return None
+        try:
+            if not stat.S_ISDIR(os.lstat(Path(str(wt), at)).st_mode):
+                return None
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        except OSError:
+            return None
         return ""
     return git(wt, "rev-parse", "-q", "--verify", ref + "^{commit}")
 
@@ -2999,7 +3014,7 @@ def is_ours(wt, fetch=False):
     return loop.origin_ours(types.SimpleNamespace(git=git, core=core), wt, fetch)
 
 
-def sync_ref(wt, branch):
+def sync_ref(wt, branch, replay_diverged=True):
     """(tip, why): the round ref's tip after reading origin's, "" for no round yet; None and why when the count cannot
     be read. Origin's copy is fetched at each call (a re-clone, another host's rounds) and fast-forwards this host's
     ref; a host ahead of origin keeps its own and pushes it at once; no origin, one an attended loop
@@ -3040,6 +3055,8 @@ def sync_ref(wt, branch):
         return local, None
     new = remote
     if local and not ancestor(wt, local, remote):
+        if not replay_diverged and not no_answer(wt, remote, local):
+            return None, "local and origin round refs for %s diverged" % branch
         # diverged: this host wrote while it could not push (origin out of reach, a pre-push that predates the ref)
         # and another host pushed meanwhile. The trees are empty, so this host's own commits are copied onto origin's
         # tip, oldest first, each naming the commit it copies (`Replayed-From:`), which keeps every record's round
@@ -3054,6 +3071,17 @@ def sync_ref(wt, branch):
     if new != remote:
         push_ref(wt, branch)   # the replay, at once: other hosts read this host's rounds without waiting for a write
     return new, None
+
+
+def no_answer(wt, onto, local):
+    """Whether no commit of this host's that origin's ONTO lacks is an answer (ANSWERS_HIT), so a vendor's read may replay
+    them onto origin as every read does, a loop's end among them: an answer of this host's must never go above a round it
+    was not judged on. What does not read is no yes."""
+    mine, ts = git(wt, "rev-list", "--first-parent", "%s..%s" % (onto, local)), trailers(wt, local)
+    if not mine or ts is None:
+        return False
+    new, kinds = set(mine.split()), {t["sha"]: t["kind"] for t in ts}
+    return all(kinds.get(sha, "land") not in ANSWERS_HIT for sha in new)
 
 
 def replay(wt, onto, local):
@@ -9199,13 +9227,13 @@ def answer_source(wt, rel, branch, hit, it, ref="HEAD", unread=None):
             "; its owner's relay line is unbound: %s" % unbound if unbound else "")
 
 
-def open_hit(wt, branch):
+def open_hit(wt, branch, replay_diverged=True):
     """(hit, ts, why): the round ref's open armed hit (the sha of the last armed round since its last clean, continue or
     land; None for none), its trailers, or why it does not read. Read from origin's ref first: the run an answer starts
     may be on any host, so the question is judged from the ref, never from a host's record (round 1's review)."""
     if not round_ref(branch):
         return None, None, "a detached HEAD has no round ref to judge a question on"
-    tip, why = sync_ref(wt, branch)
+    tip, why = sync_ref(wt, branch, replay_diverged=replay_diverged)
     ts = trailers(wt, tip) if why is None else None
     if ts is None:
         return None, None, "the round ref does not read (%s)" % (why or "git could not read it")
@@ -9360,8 +9388,9 @@ HIT_UNJUDGED = "no redesign answer is judged"
 
 def vendor_hit(wt, branch):
     """open_hit for a vendor's read (answer-road-redo S5): an origin whose round ref did not read is a WHY here, never
-    this host's count, which may lack the hit, its road or its answer."""
-    hit, ts, why = open_hit(wt, branch)
+    this host's count, which may lack the hit, its road or its answer. Rounds and loop ends are replayed onto a diverged
+    origin, as every read does; an answer or a land of this host's never is, or it would supersede another host's round."""
+    hit, ts, why = open_hit(wt, branch, replay_diverged=False)
     if not why and _SYNCED.get((str(wt), branch)) == "failed":
         why = "origin's round ref did not read: this host's count may be older"
     return hit, ts, why
@@ -9369,8 +9398,8 @@ def vendor_hit(wt, branch):
 
 def redesign_copy(repo, branch, hit, tip):
     """(word, doc, D<n>, answer) of HIT's Redesign? item as the commit TIP holds it: `continue` for the owner's validated
-    B, `unwritten` where no doc holds an item, "" for every other item (open, unjudged, A, C, not the owner's, two of
-    one hit, a doc keel cannot read), a Claude run's as on main. None where git did not answer."""
+    B, `land` for C, `unwritten` where no doc holds an item, "" for every other item (open, unjudged, A, not the
+    owner's, two of one hit, a doc keel cannot read), a Claude run's as on main. None where git did not answer."""
     title = hit_title(branch, hit) + ":"
     docs = head_docs(repo, title, tip)
     if docs is None:
@@ -9393,8 +9422,9 @@ def redesign_copy(repo, branch, hit, tip):
     rel, it = found[0]
     word = ""
     try:
-        if len(found) == 1 and pick_kind(it)[0] == "continue" and not answer_source(repo, rel, branch, hit, it, ref=tip):
-            word = "continue"
+        kind = pick_kind(it)[0]
+        if len(found) == 1 and kind in ("continue", "land") and not answer_source(repo, rel, branch, hit, it, ref=tip):
+            word = kind
     except Exception:  # noqa: BLE001  # cq: broad-except an answer that does not read authorizes nothing
         word = ""
     return word, rel, it.get("id") or "", fold(it.get("answer"))
@@ -9402,7 +9432,7 @@ def redesign_copy(repo, branch, hit, tip):
 
 def vendor_redesign(repo, branch, hit, ts, refs, unread, head=None):
     """redesign_copy's words for the open HIT as the newest copies of BRANCH (REFS, by commit ancestry) agree on them;
-    word "" where they differ, for a hit whose road the round ref does not say is the owner's (`ask`), and for a B on
+    word "" where they differ, for a hit whose road the round ref does not say is the owner's (`ask`), and for a B or C on
     other work than a copy's newest brief asks for (hit_on_brief). UNREAD
     receives what did not read. HEAD: the caller's worktree must hold the same words, or it is behind them."""
     none = ("", "", "", "")
@@ -9435,7 +9465,7 @@ def vendor_redesign(repo, branch, hit, ts, refs, unread, head=None):
             return none
         if all(c[0] == "unwritten" for c in copies):
             got = copies[0]
-    if got[0] == "continue" and not all(hit_on_brief(repo, branch, ts, x) for x in said):
+    if got[0] in ("continue", "land") and not all(hit_on_brief(repo, branch, ts, x) for x in said):
         return none
     # an attended loop's hit is its user's to answer (users_hit): no vendor run writes it as a question
     return none if got[0] == "unwritten" and t.get("source") == ATTENDED else got
@@ -9447,12 +9477,200 @@ def vendor_judged(wt, branch, hit, ts, unread):
         return vendor_redesign(wt, branch, hit, ts, ["HEAD", *refs], unread, head=git(wt, "rev-parse", "HEAD"))
 
 
+def committed_brief(repo, branch, tip):
+    """(rel, blob, text) of BRANCH's newest committed brief at commit TIP, or (None, None, None) when TIP holds none.
+    Reads TIP's tree alone (never the working tree); raises ValueError where git fails, the brief is no regular blob,
+    or its bytes are not valid UTF-8."""
+    topic = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", branch.rsplit("/", 1)[-1])
+    if not topic:
+        return None, None, None
+    r = subprocess.run(["git", "-C", str(repo), "ls-tree", "-z", "--full-tree", tip, "--", "docs/handoff/"],
+                       capture_output=True, timeout=NET_TIMEOUT)
+    if r.returncode:
+        raise ValueError("docs/handoff does not read at %s" % tip[:9])
+    pat = re.compile(r"^docs/handoff/\d{4}-\d{2}-\d{2}-%s\.md$" % re.escape(topic))
+    mine = []
+    for entry in r.stdout.split(b"\0"):
+        if not entry:
+            continue
+        meta, sep, raw_path = entry.partition(b"\t")
+        if not sep:
+            continue
+        rel = os.fsdecode(raw_path)
+        if not pat.match(rel):
+            continue
+        parts = meta.decode("ascii", "replace").split()
+        if len(parts) != 3:
+            raise ValueError("%s has unreadable tree metadata at %s" % (rel, tip[:9]))
+        mine.append((rel, parts[0], parts[1], parts[2]))
+    if not mine:
+        return None, None, None
+    rel, mode, kind, oid = max(mine, key=lambda x: x[0])
+    if kind != "blob" or mode not in ("100644", "100755"):
+        raise ValueError("%s is no plain file at %s" % (rel, tip[:9]))
+    b = subprocess.run(["git", "-C", str(repo), "cat-file", "blob", oid], capture_output=True, timeout=NET_TIMEOUT)
+    if b.returncode:
+        raise ValueError("%s blob %s does not read" % (rel, oid[:9]))
+    try:
+        text = b.stdout.decode("utf-8")
+    except UnicodeDecodeError as ex:
+        raise ValueError("%s at %s is not valid UTF-8" % (rel, tip[:9])) from ex
+    return rel, oid, text
+
+
 def brief_at(repo, branch, tip):
     """The text of BRANCH's newest brief as the commit TIP holds it, no worktree needed; "" for none or an unread one."""
     topic = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", branch.rsplit("/", 1)[-1])
     names = git(repo, "ls-tree", "--full-tree", "--name-only", tip, "docs/handoff/") if topic else None
     mine = [n for n in (names or "").splitlines() if re.match(r"docs/handoff/\d{4}-\d{2}-\d{2}-%s\.md$" % re.escape(topic), n)]
     return git(repo, "show", "%s:%s" % (tip, max(mine))) or "" if mine else ""
+
+
+def _vendor_land_trailer(t):
+    """Normalized dict when round-ref trailer T is a valid vendor Redesign? C land record, else None. Excludes park
+    lands (`by=park`), legacy plain `land session=…`, and any pilot trailer carrying `completion=`."""
+    if not isinstance(t, dict) or t.get("kind") != "land" or t.get("by") or t.get("pick") != "C" or "completion" in t:
+        return None
+    sess = str(t.get("session") or "")
+    hit, ans, tip = str(t.get("hit") or ""), str(t.get("answer") or ""), str(t.get("tip") or "")
+    doc, iid, brief = str(t.get("doc") or ""), str(t.get("item") or ""), str(t.get("brief") or "")
+    if not sess or sess == "-" or not doc or not iid or "@" not in brief:
+        return None
+    bpath, bblob = brief.rsplit("@", 1)
+    if (not bpath or not all(re.fullmatch(r"[0-9a-f]{40,64}", x) for x in (hit, ans, tip, bblob))):
+        return None
+    stamped_brief = str(t.get("stamped_brief", brief))   # older records stamped a separate Course doc
+    spath, sep, sblob = stamped_brief.rpartition("@")
+    if not sep or spath != bpath or not re.fullmatch(r"[0-9a-f]{40,64}", sblob):
+        return None
+    return {
+        "trailer": t["sha"],
+        "session": sess,
+        "hit": hit,
+        "doc": unquote(doc),
+        "item": iid,
+        "pick": "C",
+        "answer": ans,
+        "brief": brief,
+        "brief_path": unquote(bpath),
+        "brief_blob": bblob,
+        "stamped_brief": stamped_brief,
+        "tip": tip,
+        "work": "" if t.get("work") in (None, "-") else str(t.get("work")),
+    }
+
+
+def standing_land(ts, brief=None, tip=None):
+    """The vendor `Build-review: land` trailer when it is the round ref's latest non-note word with no open stop left
+    standing, else None (answer-road-redo S6 / D1=A). BRIEF (`<quoted_path>@<blob>`) and TIP pin it to the branch's
+    inspected original brief and resulting tip. `stamped_brief` binds the brief after stamping, which may target itself."""
+    if not ts or open_stops(ts):
+        return None
+    last = next((t for t in reversed(ts) if t["kind"] not in SPLIT_NOTES), None)
+    land = _vendor_land_trailer(last)
+    if not land:
+        return None
+    if brief is not None and land["brief"] != brief:
+        return None
+    if tip is not None and land["tip"] != tip:
+        return None
+    return land
+
+
+def newer_round_trailers(wt, branch, fetch=True):
+    """(trailers, why) of the newer of local and origin round refs for BRANCH by commit ancestry, mutating no local or
+    tracking ref. Fails closed (None, why) when origin or either ref cannot be read or the two diverged."""
+    ref = round_ref(branch)
+    if not ref:
+        return [], None
+    local = ref_tip(wt, ref)
+    if local is None:
+        return None, "%s does not read" % ref
+    tips = [local] if local else []
+    has_orig, err = _has_origin(wt)
+    if err:
+        return None, "its remotes do not read: %s" % err
+    mine = "refs/build-review-stands/%d/round/%s" % (os.getpid(), branch)
+    try:
+        if has_orig and branch.startswith("claude/") and not kept_here(wt, branch):
+            if fetch:
+                rc, ferr = net(wt, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin",
+                               "+%s:%s" % (ref, mine))
+                if rc and "couldn't find remote ref" not in ferr.lower():
+                    return None, "origin's round ref did not read (%s)" % last_line(ferr)
+                if not rc:
+                    rtip = ref_tip(wt, mine)
+                    if rtip is None:
+                        return None, "origin's round ref does not read"
+                    if rtip:
+                        tips.append(rtip)
+            else:
+                if _SYNCED.get((str(wt), branch)) == "failed":
+                    return None, "origin's round ref did not read: this host's count may be older"
+                rtip = ref_tip(wt, ORIGIN_PREFIX + branch)
+                if rtip is None:
+                    return None, "origin's cached round ref does not read"
+                if rtip:
+                    tips.append(rtip)
+        uniq = list(dict.fromkeys(tips))
+        if not uniq:
+            return [], None
+        newest = [c[0] for c in newest_copies(wt, [(x,) for x in uniq])]
+        if len(newest) != 1:
+            return None, "local and origin round refs for %s diverged" % branch
+        ts = trailers(wt, newest[0])
+        if ts is None:
+            return None, "the round ref for %s does not read" % branch
+        return ts, None
+    finally:
+        git(wt, "update-ref", "-d", mine)
+
+
+def standing_land_on(wt, branch, fetch=True):
+    """(land_dict, why) for a standing vendor `Build-review: land` read across the newer of local and origin round refs
+    and bound to HEAD's committed tip and committed brief (`path@blob`). Returns (None, None) when no standing land
+    applies (e.g. a later task moved the tip or brief, or a newer round/restart/stop followed); (None, why) when refs
+    are unreadable/diverged or HEAD lags behind the landed tip."""
+    ts, why = newer_round_trailers(wt, branch, fetch=fetch)
+    if why:
+        return None, why
+    land = standing_land(ts)
+    if not land:
+        return None, None
+    head = git(wt, "rev-parse", "HEAD")
+    if not head:
+        return None, "HEAD does not read"
+    if head != land["tip"]:
+        if git(wt, "cat-file", "-e", land["tip"] + "^{commit}") is not None:
+            if ancestor(wt, head, land["tip"]):
+                return None, "this worktree at %s is behind the landed tip %s" % (head[:9], land["tip"][:9])
+            if ancestor(wt, land["tip"], head):
+                return None, None
+            return None, "this worktree at %s diverged from the landed tip %s" % (head[:9], land["tip"][:9])
+        has_orig, err = _has_origin(wt)
+        if err:
+            return None, "its remotes do not read: %s" % err
+        if has_orig and branch.startswith("claude/") and not kept_here(wt, branch):
+            held = origin_holds(wt, branch, "refs/heads/" + branch)
+            if held is None:
+                return None, "origin's %s did not read while judging the standing land" % branch
+            if held == land["tip"]:
+                return None, "this worktree at %s is behind origin's landed tip %s" % (head[:9], land["tip"][:9])
+            return None, "the landed tip %s is not in this clone (HEAD is at %s, origin at %s)" % (
+                land["tip"][:9], head[:9], (held or "nothing")[:9])
+        return None, "the landed tip %s is not in this clone (HEAD is at %s)" % (land["tip"][:9], head[:9])
+    try:
+        brel, bblob, _ = committed_brief(wt, branch, head)
+        original_rel, original_blob, _ = committed_brief(wt, branch, head + "^")
+    except (ValueError, OSError, subprocess.TimeoutExpired) as ex:
+        return None, str(ex)
+    if not brel or not bblob:
+        return None, None
+    if (original_rel, original_blob) != (land["brief_path"], land["brief_blob"]):
+        return None, None
+    if "%s@%s" % (quote(brel, safe="/._-"), bblob) != land["stamped_brief"]:
+        return None, None
+    return land, None
 
 
 def hit_on_brief(repo, branch, ts, tip):
@@ -9557,6 +9775,328 @@ def vendor_continue(wt, branch, session):
     if not answered_at(ts, hit):
         return refuse("this host's round ref does not hold the continue yet")
     return answer_road(wt, branch, session, "continue", hit, ts, diverged_records(wt, branch, hit), wrote=True)
+
+
+def _wt_unsettled(wt):
+    """Why WT is dirty or mid-git-operation, else None."""
+    st = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(wt), "status", "--porcelain"],
+                        capture_output=True, text=True, errors="replace", timeout=NET_TIMEOUT)
+    if st.returncode:
+        return "git status failed (%s)" % last_line(st.stderr)
+    if st.stdout:
+        return "the worktree has uncommitted changes"
+    for name in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"):
+        p = git(wt, "rev-parse", "--git-path", name)
+        if p and (Path(p) if os.path.isabs(p) else Path(wt) / p).exists():
+            return "an unfinished git operation (%s) stands in the worktree" % name
+    return None
+
+
+def _land_identity(root, _cli):
+    """`-c user.name=... -c user.email=...` for commits made during vendor_land when git lacks them. run-vendor hands the
+    vendor's own identity in its environment, which git takes over these."""
+    cfg = []
+    for key, val in (("user.name", ROUND_REF_IDENTITY["GIT_AUTHOR_NAME"]), ("user.email", ROUND_REF_IDENTITY["GIT_AUTHOR_EMAIL"])):
+        if subprocess.run(["git", "-C", str(root), "config", key], capture_output=True, timeout=60).returncode:
+            cfg += ["-c", "%s=%s" % (key, val)]
+    return cfg
+
+
+def _remove_disposable_worktree(wt, tmp_dir, checkout):
+    """Best-effort removal of a disposable linked worktree and its own record. Never `git worktree prune`: that drops the
+    record of every worktree whose folder does not answer at that moment, another session's too."""
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(["git", "-C", str(wt), "worktree", "remove", "--force", str(checkout)],
+                       capture_output=True, timeout=60)
+    ours = {str(checkout / ".git"), os.path.realpath(checkout / ".git")}
+    shutil.rmtree(tmp_dir, ignore_errors=True)
+    common_dir = git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    for rec in Path(common_dir, "worktrees").glob("*/gitdir") if common_dir else ():
+        with contextlib.suppress(OSError, UnicodeDecodeError):   # left where git refused the removal, a killed `add`'s
+            if rec.read_text().strip() in ours:
+                shutil.rmtree(rec.parent, ignore_errors=True)
+
+
+def _land_prepare(wt, branch, session):
+    """Pre-stamp validation for vendor_land: returns (ctx, None), (None, ('none', False)), or (None, (why, held))."""
+    if not session or session == "-" or any(ch.isspace() for ch in session):
+        return None, ("a session id (CLAUDE_CODE_SESSION_ID) is required to record land as is", True)
+    dirty = _wt_unsettled(wt)
+    if dirty:
+        return None, (dirty, True)
+    hit, ts, why = vendor_hit(wt, branch)
+    if why:
+        return None, (why, False)
+    if not hit:
+        return None, ("none", False)
+    ref = round_ref(branch)
+    head, round_tip = git(wt, "rev-parse", "HEAD"), ref_tip(wt, ref)
+    if not head or not round_tip:
+        return None, ("HEAD or round ref does not read", False)
+    unread = []
+    word, rel, iid, said = vendor_judged(wt, branch, hit, ts, unread)
+    if unread:
+        return None, ("; ".join(unread), False)
+    if word != "land":
+        return None, ("the open hit at %s has no validated C (land as is) a vendor run may take" % hit[:9], False)
+    wrote = answer_writer(wt, rel, branch, hit, said, ref=head)[0]
+    if not wrote or armed_round_sha(trailers(wt, round_tip)) != hit or git(wt, "rev-parse", "HEAD") != head:
+        return None, ("the branch or its round ref moved while the answer was judged", False)
+    try:
+        brel, bblob, btext = committed_brief(wt, branch, head)
+    except ValueError as ex:
+        return None, (str(ex), True)
+    if not brel or not bblob or btext is None:
+        return None, ("no committed brief at %s" % head[:9], True)
+    work = work_of(btext)
+    if not work or work != (armed_round(ts) or {}).get("work"):
+        return None, ("the committed brief's work no longer matches the armed round", False)
+    has_orig, err = _has_origin(wt)
+    if err:
+        return None, ("its remotes do not read: %s" % err, False)
+    remote_pub = has_orig and branch.startswith("claude/") and not kept_here(wt, branch)
+    expect_branch = head
+    if remote_pub:
+        origin_branch = origin_holds(wt, branch, "refs/heads/" + branch)
+        origin_round = origin_holds(wt, branch, ref)
+        if origin_branch is None or origin_round is None:
+            return None, ("origin did not answer before stamping", False)
+        if not origin_branch:
+            return None, ("origin lacks refs/heads/%s" % branch, False)
+        if origin_round != round_tip:
+            return None, ("origin's round ref is at %s, not %s" % (origin_round[:9] or "nothing", round_tip[:9]), False)
+        if origin_branch != head and not ancestor(wt, origin_branch, head):
+            return None, ("origin's branch at %s is not an ancestor of HEAD %s" % (origin_branch[:9], head[:9]), False)
+        expect_branch = origin_branch
+    return {"hit": hit, "ts": ts, "ref": ref, "head": head, "round_tip": round_tip,
+            "rel": rel, "iid": iid, "said": said, "wrote": wrote, "brel": brel, "bblob": bblob,
+            "btext": btext, "work": work, "remote_pub": remote_pub, "expect_branch": expect_branch}, None
+
+
+def _land_stamp(checkout, branch, btext, head, rel, iid, cli_name):
+    """Stamp S8/S9 targets in CHECKOUT, adding a zero-change forward commit if none remain."""
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))  # cq: path-load peer vendorlib beside build-review
+    import vendorlib as v  # noqa: PLC0415 — peer vendorlib loaded only on land road
+    try:
+        targets = v.stamp_targets(checkout, btext)
+        stamped = v.stamp_steps(checkout, branch, targets, cli_name, _land_identity)
+    except v.Held as ex:
+        return None, None, (str(ex), True)
+    except v.Refused as ex:
+        if str(ex).startswith("launcher stopped by signal"):
+            raise
+        return None, None, (str(ex), True)
+    stamped_sha = git(checkout, "rev-parse", "HEAD")
+    if not stamped:
+        # Case 2: create a forward commit even for zero changes so the branch participates in the atomic lease
+        c = subprocess.run(
+            ["git", "-C", str(checkout), *_land_identity(checkout, cli_name), "commit", "--allow-empty", "-q", "-m",
+             "Docs: record land as is (%s %s)\n\n"
+             "No open steps remained to stamp; forward commit for the atomic land lease.\n\n"
+             "Stood-By: build-review land" % (rel, iid)],
+            capture_output=True, text=True, timeout=NET_TIMEOUT)
+        if c.returncode:
+            return None, None, ("zero-change forward commit failed: %s" % last_line(c.stderr), True)
+        stamped_sha = git(checkout, "rev-parse", "HEAD")
+        tree = git(checkout, "rev-parse", stamped_sha + "^{tree}") if stamped_sha else None
+        if not tree or tree != git(checkout, "rev-parse", head + "^{tree}"):
+            return None, None, ("zero-change forward commit changed the tree", True)
+    if not stamped_sha or stamped_sha == head or git(checkout, "rev-parse", stamped_sha + "^") != head:
+        return None, None, ("stamped commit is not a single forward commit on %s" % head[:9], True)
+    if git(checkout, "-c", "core.fsmonitor=false", "status", "--porcelain") != "":
+        return None, None, ("disposable checkout was left dirty after stamping", True)
+    return stamped, stamped_sha, None
+
+
+def _land_current(wt, ctx):
+    """Refuse local movement or dirt since the land's validated snapshot."""
+    dirty = _wt_unsettled(wt)
+    if dirty:
+        return (dirty, True)
+    if git(wt, "rev-parse", "HEAD") != ctx["head"] or ref_tip(wt, ctx["ref"]) != ctx["round_tip"]:
+        return ("the branch or its round ref moved before publication", False)
+    return None
+
+
+def _land_revalidate(wt, branch, ctx):
+    """Re-validate worktree, refs, origin, choice, writer and brief right before publishing (Case 2)."""
+    err = _land_current(wt, ctx)
+    if err:
+        return err
+    if ctx["remote_pub"]:
+        ob = origin_holds(wt, branch, "refs/heads/" + branch)
+        orr = origin_holds(wt, branch, ctx["ref"])
+        if ob is None or orr is None:
+            return ("origin did not answer before publication", False)
+        if ob != ctx["expect_branch"] or orr != ctx["round_tip"]:
+            return ("origin moved before publication (branch=%s round=%s)" % (
+                ob[:9] or "nothing", orr[:9] or "nothing"), False)
+    unread = []
+    word, rel, iid, said = vendor_judged(wt, branch, ctx["hit"], ctx["ts"], unread)
+    if unread:
+        return ("; ".join(unread), False)
+    if (word, rel, iid, said) != ("land", ctx["rel"], ctx["iid"], ctx["said"]):
+        return ("the owner's answer changed before publication", False)
+    if answer_writer(wt, ctx["rel"], branch, ctx["hit"], ctx["said"], ref=ctx["head"])[0] != ctx["wrote"]:
+        return ("the answer's commit changed before publication", False)
+    try:
+        brel, bblob, _ = committed_brief(wt, branch, ctx["head"])
+    except ValueError as ex:
+        return (str(ex), True)
+    if (brel, bblob) != (ctx["brel"], ctx["bblob"]) or armed_round_sha(trailers(wt, ctx["round_tip"])) != ctx["hit"]:
+        return ("the brief or open hit changed before publication", False)
+    return _land_current(wt, ctx)
+
+
+def _land_publish(wt, branch, ctx, stamped_sha, land_sha):
+    """Publish stamped branch + land trailer atomically with dual exact leases, then move local refs."""
+    err = _land_current(wt, ctx)
+    if err:
+        return err
+    ref, round_tip = ctx["ref"], ctx["round_tip"]
+    if ctx["remote_pub"]:
+        rc, err = net(
+            wt, "push", "--quiet", "--atomic",
+            "--force-with-lease=refs/heads/%s:%s" % (branch, ctx["expect_branch"]),
+            "--force-with-lease=%s:%s" % (ref, round_tip),
+            "origin",
+            "%s:refs/heads/%s" % (stamped_sha, branch),
+            "%s:%s" % (land_sha, ref),
+        )
+        held_branch = origin_holds(wt, branch, "refs/heads/" + branch)
+        held_round = origin_holds(wt, branch, ref)
+        if held_branch != stamped_sha or held_round != land_sha:
+            detail = last_line(err) if rc else "origin did not confirm both refs"
+            no_atomic = "does not support --atomic" in err.lower() or ("atomic" in detail.lower() and "not support" in detail.lower())
+            return ("atomic dual-lease push was not confirmed on origin (%s; branch=%s round=%s)" % (
+                detail, (held_branch or "unread")[:9], (held_round or "unread")[:9]), no_atomic)
+        u = subprocess.run(["git", "-C", str(wt), "update-ref", "-m", "build-review: land", ref, land_sha, round_tip],
+                           capture_output=True, text=True, timeout=NET_TIMEOUT)
+        if u.returncode:
+            read_origin(wt, branch)
+        else:
+            git(wt, "update-ref", ORIGIN_PREFIX + branch, land_sha)
+            _SYNCED[(str(wt), branch)] = True
+        ff = subprocess.run(["git", "-C", str(wt), "merge", "--ff-only", "-q", stamped_sha],
+                            capture_output=True, text=True, timeout=NET_TIMEOUT)
+        if ff.returncode:
+            return ("this worktree could not fast-forward to %s (%s); the next start does"
+                    % (stamped_sha[:9], last_line(ff.stderr)), None)
+        git(wt, "update-ref", "refs/remotes/origin/" + branch, stamped_sha)
+        return None
+    u = subprocess.run(["git", "-C", str(wt), "update-ref", "-m", "build-review: land", ref, land_sha, round_tip],
+                       capture_output=True, text=True, timeout=NET_TIMEOUT)
+    if u.returncode:
+        return ("local round ref moved before publication (%s)" % last_line(u.stderr), False)
+    ff = subprocess.run(["git", "-C", str(wt), "merge", "--ff-only", "-q", stamped_sha],
+                        capture_output=True, text=True, timeout=NET_TIMEOUT)
+    if ff.returncode:
+        take_back(wt, branch, round_tip, land_sha, "land")
+        return ("worktree could not fast-forward to %s (%s)" % (stamped_sha[:9], last_line(ff.stderr)), True)
+    return None
+
+
+def vendor_land(wt, branch, session, cli=None, as_json=False):
+    """`answer --vendor` for a validated Redesign? C (land as is) (answer-road-redo S6 / Case 2):
+    validate before stamping, stamp through early-redesign S8/S9 in a disposable clean linked worktree at the
+    validated tip (creating a forward commit even on zero changes so both refs participate in the lease), validate
+    again before publishing, write a single `Build-review: land` commit on the inspected round parent (on no ref yet),
+    and atomically push both descendants with exact leases on both old tips. Local refs move only once origin is read
+    back holding both SHAs; any stale lease, dirty input, changed choice, failed stamp or unsupported atomic push
+    publishes nothing locally and leaves zero unpublished commits on any ref `sync` can replay.
+    Exit 0 published, 3 no question stands, 2 refused/held (nothing published locally)."""
+    def refuse(why, held=False):
+        # one line, its prefix first: run-vendor tells a hold from a wait by it. None: origin holds the land already
+        prefix = {True: "land held: ", None: "the land is published on origin: "}.get(held, "the owner's answer is not taken: ")
+        print("build-review: " + prefix + " ".join(why.split()), file=sys.stderr)
+        return 2
+
+    ctx, err = _land_prepare(wt, branch, session)
+    if err:
+        return 3 if err[0] == "none" else refuse(err[0], held=err[1])
+    cli_name = cli or os.environ.get("REGATTA_BUILD_AGENT") or "codex"
+    common_dir = git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not common_dir:
+        return refuse("the repository's common git dir does not read", held=True)
+    repo_name = Path(common_dir).parent.name or "repo"
+    tmp_dir = tempfile.mkdtemp(prefix="build-review-land-")
+    checkout = Path(tmp_dir) / repo_name
+    try:
+        add = subprocess.run(["git", "-C", str(wt), "worktree", "add", "--detach", "--quiet", str(checkout), ctx["head"]],
+                             capture_output=True, text=True, timeout=120)   # a whole checkout, no fetch of one ref
+        if add.returncode:
+            return refuse("disposable checkout failed: %s" % last_line(add.stderr), held=True)
+        stamped, stamped_sha, err = _land_stamp(checkout, branch, ctx["btext"], ctx["head"], ctx["rel"], ctx["iid"], cli_name)
+        if err:
+            return refuse(err[0], held=err[1])
+        try:
+            stamped_rel, stamped_blob, _ = committed_brief(checkout, branch, stamped_sha)
+        except ValueError as ex:
+            return refuse(str(ex), held=True)
+        if stamped_rel != ctx["brel"] or not stamped_blob:
+            return refuse("the stamped brief no longer names the inspected brief", held=True)
+        stamped_brief_field = "%s@%s" % (quote(stamped_rel, safe="/._-"), stamped_blob)
+        err = _land_revalidate(wt, branch, ctx)
+        if err:
+            return refuse(err[0], held=err[1])
+        brief_field = "%s@%s" % (quote(ctx["brel"], safe="/._-"), ctx["bblob"])
+        land_sha, why = trailer_commit(
+            wt, ctx["round_tip"],
+            "Review loop: land as is after the hit at %s (%s %s)" % (ctx["hit"][:9], ctx["rel"], ctx["iid"]),
+            "land session=%s hit=%s doc=%s item=%s pick=C answer=%s brief=%s tip=%s work=%s stamped_brief=%s"
+            % (session or "-", ctx["hit"], quote(ctx["rel"], safe="/._-"), ctx["iid"],
+               ctx["wrote"], brief_field, stamped_sha, ctx["work"], stamped_brief_field))
+        if not land_sha:
+            return refuse(why)
+        with stop_after():   # a stop between origin's push and the local refs would leave this worktree behind the land
+            err = _land_publish(wt, branch, ctx, stamped_sha, land_sha)
+        if err:
+            return refuse(err[0], held=err[1])
+    finally:
+        _remove_disposable_worktree(wt, tmp_dir, checkout)
+    if not answered_at(local_trailers(wt, branch), ctx["hit"]):
+        return refuse("this host's round ref does not hold the land yet", held=None if ctx["remote_pub"] else False)
+    for p, d in diverged_records(wt, branch, ctx["hit"]):
+        d.update(answered="land", answered_at=d.get("ended"), answered_by=session, landed=d.get("ended"))
+        save(p, d)
+    info = {
+        "trailer": land_sha, "session": session or "-", "hit": ctx["hit"],
+        "doc": ctx["rel"], "item": ctx["iid"], "pick": "C", "answer": ctx["wrote"],
+        "brief": brief_field, "brief_path": ctx["brel"], "brief_blob": ctx["bblob"],
+        "stamped_brief": stamped_brief_field,
+        "tip": stamped_sha, "work": ctx["work"], "stamped": [list(x) for x in stamped],
+    }
+    if as_json:
+        print(json.dumps(info, sort_keys=True))
+    else:
+        print("build-review: land as is recorded at %s (tip %s): the step's count ends here and the stop is lifted"
+              % (land_sha[:9], stamped_sha[:9]))
+    return 0
+
+
+def vendor_answer(wt, branch, session, cli=None, expect=None, as_json=False):
+    """`answer --vendor`: dispatch a validated Redesign? B (continue, S5) or C (land as is, S6)."""
+    def refuse(why):
+        print("build-review: the owner's answer is not taken: %s" % why, file=sys.stderr)
+        return 2
+    hit, ts, why = vendor_hit(wt, branch)
+    if why:
+        return refuse(why)
+    if not hit:
+        return 3
+    unread = []
+    word, _, _, _ = vendor_judged(wt, branch, hit, ts, unread)
+    if unread:
+        return refuse("; ".join(unread))
+    if expect and word != expect:
+        return refuse("expected %s, but the open hit at %s reads %s" % (expect, hit[:9], word or "no vendor answer"))
+    if word == "continue":
+        return vendor_continue(wt, branch, session)
+    if word == "land":
+        with stoppable():   # the launcher's stop ends it through its `finally`: no disposable checkout is left
+            return vendor_land(wt, branch, session, cli=cli, as_json=as_json)
+    return refuse("the open hit at %s has no validated B (continue) or C (land as is) a vendor run may take" % hit[:9])
 
 
 def cont(wt, branch, session, proof=None):
@@ -13303,6 +13843,24 @@ def stoppable() -> "Iterator[None]":
 
 
 @contextlib.contextmanager
+def stop_after() -> "Iterator[None]":
+    """A SIGTERM in the block is taken once the block is done, as `stoppable` takes it: raised inside it, subprocess.run
+    would SIGKILL the git at work, which leaves its index.lock or a push whose answer nobody read."""
+    came: list[int] = []
+    try:
+        old = signal.signal(signal.SIGTERM, lambda *_: came.append(1))
+    except ValueError:   # off the main thread, an in-process caller
+        old = None
+    try:
+        yield
+    finally:
+        if old is not None:
+            signal.signal(signal.SIGTERM, old)
+        if came:
+            sys.exit(143)
+
+
+@contextlib.contextmanager
 def rebuild_lock(path: Path) -> "Iterator[bool]":
     """Whether this call is the one at work on the replacement of PATH's checkout, held to the end of the block. The kernel
     lets it go however the call ends."""
@@ -14482,10 +15040,11 @@ def hit_verb(wt, branch, item=False, vendor=False):
     pre-flight, which leaves a branch with a Redesign? question to a Claude run (round 1's review). With ITEM, prints a
     second line: `road: split` where the hit is a split's to take up (split_resumes: a vendor run resumes it, no owner
     answer is owed), else `open for the owner: <doc> <D<n>>` or `answered by the owner: <doc> <D<n>>` when the hit's item
-    reads and the hit is not on the split road. VENDOR (answer-road-redo S5): the second line is `vendor: continue <doc>
-    <D<n>>` for the owner's validated B, or `vendor: unwritten` for an owner's question no copy of the branch holds an
-    item of, each a vendor run's to act on, and beside exit 3 `vendor: taken <doc> <D<n>>` for a B whose loop has had no
-    round yet, under the brief it was taken on (taken_answer); and what does not read, origin's round ref and the branch's copies
+    reads and the hit is not on the split road. VENDOR (answer-road-redo S5–S6): the second line is `vendor: continue
+    <doc> <D<n>>` for the owner's validated B, `vendor: land <doc> <D<n>>` for C, or `vendor: unwritten` for an owner's
+    question no copy of the branch holds an item of, each a vendor run's to act on, and beside exit 3 `vendor: taken
+    <doc> <D<n>>` for a B whose loop has had no round yet (taken_answer) or `vendor: landed <session> <tip> <hit> <doc>
+    <D<n>>` for a standing vendor land (standing_land_on); what does not read, origin's round ref and the branch's copies
     included, is exit 2, a hit or none."""
     hit, ts, why = (vendor_hit if vendor else open_hit)(wt, branch)
     says, unread = ("", "", "", ""), []
@@ -14511,7 +15070,31 @@ def hit_verb(wt, branch, item=False, vendor=False):
     taken = taken_answer(wt, branch, ts) if vendor else None
     if taken:
         print("vendor: taken %s %s" % (unquote(str(taken.get("doc") or "")), taken.get("item")))
+        return 3
+    if vendor and round_ref(branch):
+        land, lwhy = standing_land_on(wt, branch, fetch=False)   # vendor_hit synced the ref just now
+        if lwhy:
+            print("build-review: %s: %s" % (lwhy, HIT_UNJUDGED), file=sys.stderr)
+            return 2
+        if land:
+            print("vendor: landed %s %s %s %s %s" % (
+                land["session"], land["tip"], land["hit"], quote(land["doc"], safe="/._-"), land["item"]))
     return 3   # never 1, which an uncaught error also exits with (AGENTS.md: a probe's refuse exit)
+
+
+def standing_land_verb(wt, branch):
+    """`standing-land`: print the standing vendor Redesign? C land JSON read across the newer of local and origin round
+    refs (standing_land_on). Exit 0 standing, 3 none, 2 unread/diverged/behind."""
+    if not round_ref(branch):
+        return 3
+    land, why = standing_land_on(wt, branch, fetch=True)
+    if why:
+        print("build-review: %s: %s" % (why, HIT_UNJUDGED), file=sys.stderr)
+        return 2
+    if not land:
+        return 3
+    print(json.dumps(land, sort_keys=True))
+    return 0
 
 
 def main(argv, ruled=""):
@@ -14647,7 +15230,10 @@ def main(argv, ruled=""):
     an.add_argument("worktree")
     an.add_argument("doc", nargs="?", default=None)
     an.add_argument("item", nargs="?", default=None)
-    an.add_argument("--vendor", action="store_true", help="a vendor run's take: a validated B alone, its continue proved on origin; anything else exits 2, recording nothing")
+    an.add_argument("--vendor", action="store_true", help="a vendor run's take: a validated B (continue) or C (land as is), proved on origin; anything else exits 2, recording nothing")
+    an.add_argument("--cli", choices=VENDORS, default=None, help="with --vendor: vendor CLI identity for C stamp commits")
+    an.add_argument("--expect", choices=("continue", "land"), default=None, help="with --vendor: require this answer kind")
+    an.add_argument("--json", action="store_true", help="with --vendor: print the recorded land JSON")
     sp = sub.add_parser("split")
     sp.add_argument("worktree")
     sp.add_argument("--phase", choices=PHASES, default="build", action=Once)
@@ -14677,14 +15263,16 @@ def main(argv, ruled=""):
     ht = sub.add_parser("hit")
     ht.add_argument("worktree")
     ht.add_argument("--item", action="store_true", help="also print `road: split` for a split's hit, else `open for the owner: <doc> <D<n>>` or `answered by the owner: <doc> <D<n>>` when the hit's item reads")
-    ht.add_argument("--vendor", action="store_true", help="a vendor run's read: `vendor: continue <doc> <D<n>>` or `vendor: unwritten` for what it acts on; an unread origin or copy exits 2")
+    ht.add_argument("--vendor", action="store_true", help="a vendor run's read: `vendor: continue|land <doc> <D<n>>`, `vendor: unwritten`, or beside exit 3 `vendor: taken|landed …`; an unread origin or copy exits 2")
+    sl = sub.add_parser("standing-land")
+    sl.add_argument("worktree")
     ss = sub.add_parser("split-standing")
     ss.add_argument("worktree")
     ss.add_argument("--stuck", metavar="HIT", help="run-vendor's: leave the split of HIT, the open hit, to a Claude run")
     sd = sub.add_parser("stands")
     sd.add_argument("repo")
     sd.add_argument("branch")
-    sd.add_argument("--vendor", action="store_true", help="a Cap park item answered A or C (parked --vendor's accept) stands not, nor a build's hit on the split road, nor an owner's hit answered B or with no item yet")
+    sd.add_argument("--vendor", action="store_true", help="a Cap park item answered A or C (parked --vendor's accept) stands not, nor a build's hit on the split road, nor an owner's hit answered B or C or with no item yet")
     an.add_argument("--phase", choices=PHASES, default="build", action=Once)
     lm = sub.add_parser("limit")
     lm.add_argument("key")
@@ -15232,6 +15820,8 @@ def main(argv, ruled=""):
         return 0
     if a.verb == "hit":
         return hit_verb(a.worktree, branch, item=a.item, vendor=a.vendor)
+    if a.verb == "standing-land":
+        return standing_land_verb(a.worktree, branch)
     if a.verb == "split-standing":
         return split_standing_verb(a.worktree, branch, a.stuck)
     if a.verb == "carried":
@@ -15446,7 +16036,10 @@ def main(argv, ruled=""):
             if a.vendor and (a.doc or a.item):
                 print("build-review: answer --vendor judges the open hit's own item: name no doc or item", file=sys.stderr)
                 return 2
-            return vendor_continue(a.worktree, branch, session) if a.vendor else answer(a.worktree, branch, session, a.doc, a.item)
+            if a.verb == "answer" and not a.vendor and (a.expect or a.cli or a.json):
+                print("build-review: --expect, --cli and --json go with answer --vendor alone: nothing is taken", file=sys.stderr)
+                return 2
+            return vendor_answer(a.worktree, branch, session, cli=a.cli, expect=a.expect, as_json=a.json) if a.vendor else answer(a.worktree, branch, session, a.doc, a.item)
         except (ValueError, OSError, subprocess.TimeoutExpired) as ex:
             print("build-review: %s refused: the preparation does not read (%s)" % (a.verb, ex), file=sys.stderr)
             return 2

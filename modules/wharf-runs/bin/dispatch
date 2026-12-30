@@ -3125,7 +3125,7 @@ arm_repo_missing() {
 # Only a confirmed branch question retires a carried Claude or unqueued draw (a claimed vendor word is run_vendor's
 # pre-flight's to judge): `stands --vendor`, so a Cap park answered A (the fix round
 # run-vendor's pre-flight lets a vendor build) or C (a stop it ends held) is none and keeps its draw, and so is a
-# Redesign? answered B or not written yet, which run-vendor acts on. A ref or a copy that does not read (exit 2) is never
+# Redesign? answered B or C, or not written yet, which run-vendor acts on. A ref or a copy that does not read (exit 2) is never
 # "no question": it draws and keeps no arm (answer-road-redo S5). A judge that crashed keeps the arm's existing fault road, and an
 # answer with no words is none. Never under --dry-run: stands syncs the round ref with origin's (a fetch, a ref write,
 # a push when this copy is ahead), so a dry run says it would ask, as ask's own dry run does
@@ -8676,7 +8676,7 @@ run_vendor() {
         else
           # a typed one-shot has no entry to park: a Cap park item an A answer may yet let this vendor's fix round take
           # (parked --vendor) waits, its open ask or a state a commit or an answer fixes alike (a dirty brief, an answer
-          # that does not read); a Cap park B and a Redesign? A or C are the Claude build prompt's, refused for good
+          # that does not read); a Cap park B and a Redesign? A are the Claude build prompt's, refused for good
           [ -z "${bm_tip:-}" ] || base_unmerge
           local pcls=vendor-preflight; [ "$ask_park" != 1 ] || pcls=ask
           case "$why" in
@@ -9651,15 +9651,22 @@ no_handover() {   # RC — a default or ask run with no hand-over: its record sa
   ho_declined=1
 }
 ho_judged=0; ho_spec_defer=0; ho_rule=""; ho_by=""; ho_m=""; ho_prep=0; ho_unproved=""   # the last two: prepared_stays' answer
-# claude_excepted: may a Claude run start on a landing round's brief, or one that cannot be told? 0 yes: a standing Redesign?
-# hit or a Claude-only Cap park answer; 1 neither; 2 none found, but a reader could not tell (only `hit`'s and `stands`'
-# exit 3 say none). A stored answer that waits is none: the launcher applies it, for a vendor as for Claude. A brief
-# that is not valid UTF-8 (4) names no park answer: `stands` cannot read it (it crashes, exit 1), so it is not asked
+# claude_excepted: may a Claude run start on a landing round's brief, or one that cannot be told? 0 yes: a Claude-only
+# Redesign? hit or a Claude-only Cap park answer; 1 neither; 2 none found, but a reader could not tell (only `hit`'s and
+# `stands`' exit 3, or a vendor-handled hit, say none). A stored answer that waits is none: the launcher applies it, for
+# a vendor as for Claude. A brief that is not valid UTF-8 (4) names no park answer: `stands` cannot read it (it crashes,
+# exit 1), so it is not asked
 claude_excepted() {   # <landing_brief's exit>
-  local rc unsure=0 stand
-  rc=0; python3 "$p_review" hit "$wt" >/dev/null 2>&1 || rc=$?
-  [ "$rc" != 0 ] || return 0
-  [ "$rc" = 3 ] || unsure=1
+  local rc unsure=0 stand hit
+  rc=0; hit=$(python3 "$p_review" hit --item --vendor "$wt" 2>/dev/null) || rc=$?
+  if [ "$rc" = 0 ]; then
+    case $'\n'"$hit"$'\n' in
+      *$'\n'"vendor: continue"*|*$'\n'"vendor: land"*|*$'\n'"road: split"$'\n'*) ;;
+      *) return 0;;
+    esac
+  elif [ "$rc" != 3 ]; then
+    unsure=1
+  fi
   if [ "$1" != 4 ]; then
     rc=0; stand=$(python3 "$p_review" stands --vendor "$repo" "$branch" 2>/dev/null) || rc=$?
     if [ "$rc" = 0 ] && [ -n "$stand" ]; then return 0; fi
@@ -10178,6 +10185,20 @@ prompt_host() {
 # identity here, a dirty tree) is a host failure (host_fail): a claimed entry goes back to the queue for another host,
 # never dropped as a conflict. A curated branch merges nothing (ships-default R11), and one whose curated state does
 # not read waits, since a skip would start the step without its predecessors' code.
+# A step landed as is on the owner's answer (answer-road-redo S6) starts no builder turn on a rerun, and a merge of main on
+# its tip would read as a later task's commit: 0, said under $1, when a vendor's run must leave the tip as it stands. Only
+# exit 3 says none stands: an unread record (2) and a judge that crashed (1) leave it too, and run-vendor judges it again and
+# waits, or merges main itself.
+land_stands() {
+  local out rc
+  vendor_pending || return 1
+  out=$(python3 "$p_review" standing-land "$wt" 2>/dev/null); rc=$?
+  case "$rc:$out" in
+    0:{*) echo "== $1: skipped, $branch is landed as is on the owner's answer"; return 0;;
+    3:*) return 1;;
+  esac
+  echo "== $1: skipped, whether $branch is landed as is did not read; run-vendor judges it"
+}
 after_merge() {
   local b v m judged=(${afters[@]+"${afters[@]}"})
   merge_run_left || return 1   # before every skip below
@@ -10196,6 +10217,7 @@ after_merge() {
     v=$(python3 "$here/bin/landed.py" judge "$repo" "$b" 2>&1) \
       || { set_fail_class wait after-unlanded 600; echo "FAILED: --after $b has not landed (${v:-no answer}); not running"; return 1; }
   done
+  land_stands --after && return 0
   if git -C "$wt" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
     set_fail_class job merge-left   # a person's merge to end, no conflict of the branch's: merge_run_left's comment
     echo "FAILED: a merge is already open in $wt; not running"; return 1
@@ -10556,6 +10578,7 @@ base_merge() {
   fi
   [ "$w" != off ] || { echo "== base merge: off (wharf-runs/base-merge); the run starts on its own base"; return 0; }
   [ "$dforge" != none ] || return 0   # no remote: no origin/<main> to merge
+  land_stands "base merge" && return 0
   # a live session holds the worktree (checkpoint's lock: not handed over, seen within OWNER_TTL, run-vendor's own
   # rule): a person's tab or a run that is still going. Its tree never moves under it, and no undo resets it later
   gd="$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null)/claude"
@@ -11263,7 +11286,7 @@ json.dump(d, open(p, "w"))' "$pending_dir/record" "$vendor_pending_restore" || e
   # review-vendors (the landing half of S4 and S6): a vendor landing review round (its brief's last `## Fix round`
   # holds `Review: landing <cli> <tip>`, handover.landing_review) never runs on Claude, whatever drew it here or fell
   # back to this road: vendor exhaustion holds, never a silent Claude review (R2). Dispatch it with --harness codex|agy.
-  # Exception: a standing Redesign? hit, or a Claude-only Cap park answer (`stands --vendor`) requires Claude.
+  # Exception: a Redesign? hit no vendor run acts on, or a Claude-only Cap park answer (`stands --vendor`), requires Claude.
   # a reader that could not tell (exit 3, a crash) is read as a landing round here: refused for now, never a Claude run
   landing_brief "$brief"; lbrief_rc=$?
   if [ "$lbrief_rc" != 1 ]; then

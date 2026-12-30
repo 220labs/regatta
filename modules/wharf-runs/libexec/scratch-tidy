@@ -216,7 +216,7 @@ AGENTS = re.compile(r"(?:%s)" % "|".join((
     r"merge-judge|remedy|remedy-judge|remedy-judge-git|remedy-turn|regatta-render|builder-chrome|"
     r"dispatch-tier|dispatch-raise|dispatch-peer|seed-index|restore-index|remedy-size|intent-bundle|intent-import|pending-step|"
     r"queue-write|landing-bundle|landing-import|answerapply|dry-merge|judged-tree|screen-name)\." + RAND,
-    r"(?:landing-replay|quality-sc|quality-ruff)-" + RAND,
+    r"(?:build-review-land|landing-replay|quality-sc|quality-ruff)-" + RAND,
     r"(?:harness-research|vendor-links|vendor-index|sync-wt|sync-idx|pr-round|pr-restack|stalecopy|codex-worker|"
     r"tidy-apply|tidy-sort|boardsign|held-base|held-main|held-park|redesign-index)-" + RAND,
     r"(?:backlog-index|ci-seed|crew-report|crew-report-drain|decisions-bench|evolve-(?:meta|meta-dry|probes|rec)|fence-probe|"

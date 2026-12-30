@@ -6486,7 +6486,7 @@ class Hits(Copies):
         bad += not ok
 
 
-GO, NOT = "vendor: continue docs/plan.md D2", "no validated B"
+GO, LAND, NOT = "vendor: continue docs/plan.md D2", "vendor: land docs/plan.md D2", "no validated B"
 h = Hits("hits")
 none = h.at("# plan\n", "no item yet")
 ask = h.at(h.text(""), "asked")
@@ -6504,13 +6504,15 @@ h.take(2, "  which is no answer to take", NOT)
 h.put(ask, none); h.expect(0, "vendor: unwritten", 3, "an open item origin never held was asked of nobody: the run relays it"); h.take(2, "  and nothing is taken", NOT)
 h.put(ask, ask); h.expect(0, open_line, 0, "an open item origin holds is the owner's"); h.take(2, "  and nothing is taken", NOT)
 h.put(b, ask); h.expect(0, GO, 3, "the owner's B: a vendor run goes on")
-for tip, line, what in ((a, done, "A is a Claude run's"), (land, done, "so is C, until S6"), (agents, "", "a builder's own B is no answer"),
+h.put(land, land); h.expect(0, LAND, 3, "the owner's C: a vendor run lands as is (S6)")
+for tip, line, what in ((a, done, "A is a Claude run's"), (agents, "", "a builder's own B is no answer"),
                         (edited, "", "nor a B whose option was rewritten"), (cond, open_line, "nor a condition nobody judged"),
                         (twice, done, "nor one of two items of the hit")):
     h.put(tip, tip); h.expect(0, line, 0, "  " + what); h.take(2, "    and is not taken", NOT)
 h.put(other, other); h.expect(0, "vendor: unwritten", 3, "  another hit's B answers nothing here")
 h.put(ask, b); h.expect(2, "", 3, "a B on origin alone waits for this worktree's fast-forward"); h.take(2, "  not taken from here")
-h.put(b, h.at(h.text("C"), base=b)); h.expect(2, "", 0, "a B here that origin's newer copy takes back is no B"); h.take(2, "  nor taken")
+h.put(b, h.at(h.text("A"), base=b)); h.expect(2, "", 0, "a B here that origin's newer copy takes back to A is no B"); h.take(2, "  nor taken")
+h.put(b, h.at(h.text("C"), base=b)); h.expect(2, "", 3, "a B here behind origin's newer C waits for fast-forward"); h.take(2, "  nor taken")
 h.put(b, a); h.expect(0, done, 0, "diverged copies that answer apart settle nothing")
 h.put(b, agents); h.expect(0, done, 0, "  nor where one of them is a builder's")
 h.put(b, b); h.git("update-ref", "refs/remotes/origin/" + h.branch, h.git("rev-parse", b + "^{tree}"))
@@ -6598,6 +6600,237 @@ g.armed(" road=ask\nReplayed-From: " + first); g.hit = first
 g.expect(0, GO, 3, "a replayed hit is bound by its first id"); g.take(0, "  and answered by it")
 print("  %s   the continue names that id" % ("ok  " if br.trailers(g.wt, g.git("rev-parse", g.ref))[-1]["hit"] == first else "FAIL"))
 bad += br.trailers(g.wt, g.git("rev-parse", g.ref))[-1]["hit"] != first
+
+# answer-road-redo S6 (Case 2 + standing_land): vendor Redesign? C stamping in a disposable clean checkout,
+# single Build-review: land trailer with dual exact-lease atomic push, zero-change forward commit, and standing_land
+# across the newer of local & origin round refs
+class LandHits(Hits):
+    """A branch with a real Course doc (S2 open or done) and an armed Redesign? hit answered C."""
+    def __init__(self, name, step_status="not started", brief_text=None):
+        self._step_status = step_status
+        self._brief_text = FILES if brief_text is None else brief_text
+        super().__init__(name)
+
+    def armed(self, road):
+        self.hit = br.append(self.wt, self.branch, "Review round 3", "round 3 found=7 fixed=7 left=0 check=green added=0 "
+                             "source=build session=x tip=- work=%s armed=A%s" % (br.work_of(self._brief_text), road))[0]
+
+    def at(self, body, message="Owner answers", base=None):
+        path = os.path.join(self.wt, self.brief)
+        if not os.path.exists(path):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write(self._brief_text)
+        return Copies.at(self, body, message, base)
+
+    def plan(self, answer=""):
+        return ("# plan\n\nStatus: building — 0 of 0 decisions answered · action plan: 0 of 1 steps done\n\n"
+                "## Action plan\n\n- **S2 — build it** — the work · session `sr-worker` | project `repo` · "
+                "status: %s\n\n## Open feedback\n\n"
+                "- **D2 — %s: the build's review loop is not converging** (rule A)\n"
+                "  - A — split and redo: this branch stops\n"
+                "  - B — continue one more cap: counted afresh\n"
+                "  - C — land as is: handed over\n\n  Reversible: no\n\n  ➤ Answer: %s\n"
+                % (self._step_status, br.hit_title(self.branch, self.hit), answer))
+
+    def refs_now(self):
+        return (self.git("rev-parse", "HEAD"),
+                self.git("rev-parse", self.ref),
+                self.git("ls-remote", "origin", "refs/heads/" + self.branch).split("\t")[0],
+                self.git("ls-remote", "origin", self.ref).split("\t")[0])
+
+
+def check_s6(cond, label, detail=""):
+    global bad
+    print("  %s   %s%s" % ("ok  " if cond else "FAIL", label, "" if cond else ": %r" % (detail,)))
+    bad += not cond
+
+
+import json
+os.environ["CLAUDE_CODE_SESSION_ID"] = "vend-c"
+lc = LandHits("land-c")
+ask_c = lc.at(lc.plan(""), "asked")
+ans_c = lc.at(lc.plan("C"), "Owner answers C", base=ask_c)
+lc.put(ans_c, ans_c)
+lc.expect(0, LAND, 3, "S6: C reads vendor: land and clears stands --vendor")
+# 1. Invalid session id or dirty worktree refuses and publishes nothing
+snap = lc.refs_now()
+os.environ["CLAUDE_CODE_SESSION_ID"] = "-"
+rc, out, err = lc.run("answer", "--vendor", "--expect", "land", "--cli", "codex", "--json", lc.wt)
+os.environ["CLAUDE_CODE_SESSION_ID"] = "vend-c"
+check_s6(rc == 2 and "land held:" in err and lc.refs_now() == snap, "S6: invalid session id refuses and publishes nothing", (rc, err))
+dirty_f = os.path.join(lc.wt, "dirty.txt")
+with open(dirty_f, "w") as f:
+    f.write("dirt\n")
+rc, out, err = lc.run("answer", "--vendor", "--expect", "land", "--cli", "codex", "--json", lc.wt)
+check_s6(rc == 2 and "land held:" in err and lc.refs_now() == snap, "S6: dirty worktree publishes nothing", (rc, err, lc.refs_now(), snap))
+os.unlink(dirty_f)
+# 2. Failed stamp (step not in tree) refuses and publishes nothing
+lm = LandHits("land-miss", brief_text="Steps: S99 of docs/plan.md\n")
+lm_c = lm.at(lm.plan("C"), "Owner answers C")
+lm.put(lm_c, lm_c)
+snap_m = lm.refs_now()
+rc, out, err = lm.run("answer", "--vendor", "--expect", "land", "--cli", "codex", "--json", lm.wt)
+check_s6(rc == 2 and "land held:" in err and lm.refs_now() == snap_m, "S6: missing step refuses and publishes nothing", (rc, err))
+# 3. Stale branch lease (rival branch commit lands on origin right before push) rejects BOTH refs atomically
+snap = lc.refs_now()
+real_tc = br.trailer_commit
+
+
+def race_branch(*a):
+    br.trailer_commit = real_tc
+    rival = lc.at(lc.plan("C") + "\n<!-- rival -->\n", "rival", base=ans_c)
+    lc.git("push", "-q", "origin", rival + ":refs/heads/" + lc.branch)
+    lc.git("reset", "-q", "--hard", ans_c)
+    return real_tc(*a)
+
+
+br.trailer_commit = race_branch
+rc, out, err = lc.run("answer", "--vendor", "--expect", "land", "--cli", "codex", "--json", lc.wt)
+now = lc.refs_now()
+check_s6(rc == 2 and now[0] == snap[0] and now[1] == snap[1] and now[3] == snap[3] and now[2] != snap[2],
+         "S6: stale branch lease rejects both refs atomically and mutates nothing locally", (rc, err, now, snap))
+lc.put(ans_c, ans_c); lc.git("update-ref", "refs/remotes/origin/" + lc.branch, ans_c)
+# 4. Stale round-ref lease rejects BOTH refs atomically
+snap = lc.refs_now()
+
+
+def race_round(*a):
+    br.trailer_commit = real_tc
+    late = real_tc(lc.wt, lc.git("rev-parse", lc.ref), "Review round 4", "round 4 found=1 fixed=1 left=0 session=y")[0]
+    lc.git("push", "-q", "origin", late + ":" + lc.ref)
+    return real_tc(*a)
+
+
+br.trailer_commit = race_round
+rc, out, err = lc.run("answer", "--vendor", "--expect", "land", "--cli", "codex", "--json", lc.wt)
+now = lc.refs_now()
+check_s6(rc == 2 and now[0] == snap[0] and now[1] == snap[1] and now[2] == snap[2] and now[3] != snap[3],
+         "S6: stale round-ref lease rejects both refs atomically and mutates nothing locally", (rc, err, now, snap))
+lc.git("push", "-q", "-f", "origin", lc.git("rev-parse", lc.ref) + ":" + lc.ref)
+# 5. Remote without --atomic support publishes nothing
+lc.git("--git-dir=" + lc.wt + ".git", "config", "receive.advertiseAtomic", "false")
+snap = lc.refs_now()
+rc, out, err = lc.run("answer", "--vendor", "--expect", "land", "--cli", "codex", "--json", lc.wt)
+check_s6(rc == 2 and "land held:" in err and lc.refs_now() == snap, "S6: remote without --atomic publishes nothing", (rc, err))
+lc.git("--git-dir=" + lc.wt + ".git", "config", "--unset", "receive.advertiseAtomic")
+# 6. Answer changed between stamping and publication is caught before push
+import vendorlib as _vl
+snap = lc.refs_now()
+real_ss = _vl.stamp_steps
+
+
+def race_choice(*a, **kw):
+    _vl.stamp_steps = real_ss
+    res = real_ss(*a, **kw)
+    revoked = lc.at(lc.plan("A"), "Owner changed to A", base=ans_c)
+    lc.git("push", "-q", "origin", revoked + ":refs/heads/" + lc.branch)
+    lc.git("reset", "-q", "--hard", ans_c)
+    return res
+
+
+_vl.stamp_steps = race_choice
+rc, out, err = lc.run("answer", "--vendor", "--expect", "land", "--cli", "codex", "--json", lc.wt)
+now = lc.refs_now()
+check_s6(rc == 2 and now[0] == snap[0] and now[1] == snap[1] and now[3] == snap[3],
+         "S6: changed choice between stamping and publication publishes nothing", (rc, err, now, snap))
+lc.put(ans_c, ans_c); lc.git("update-ref", "refs/remotes/origin/" + lc.branch, ans_c)
+# 7. Happy path: stamps S2 in disposable clean checkout, publishes single Build-review: land + stamped tip atomically
+pre_brief_blob = lc.git("rev-parse", ans_c + ":" + lc.brief)
+pre_round = lc.git("rev-parse", lc.ref)
+rc, out, err = lc.run("answer", "--vendor", "--expect", "land", "--cli", "codex", "--json", lc.wt)
+info = json.loads(out) if rc == 0 else {}
+now = lc.refs_now()
+last_t = br.trailers(lc.wt, now[1])[-1]
+want_t = dict(kind="land", session="vend-c", hit=lc.hit, doc=PLAN, item="D2", pick="C", answer=ans_c,
+              brief="%s@%s" % (lc.brief, pre_brief_blob), tip=now[0])
+check_s6(rc == 0 and now[0] == now[2] and now[1] == now[3] and now[0] != ans_c and lc.git("rev-parse", now[0] + "^") == ans_c,
+         "S6: atomic dual-lease push advances branch and round ref together", (rc, err, now))
+check_s6(lc.git("rev-parse", now[1] + "^") == pre_round and {k: last_t.get(k) for k in want_t} == want_t and "completion" not in last_t,
+         "S6: single Build-review: land trailer carries full hit, answer, session, brief path@blob, result tip, no completion=", last_t)
+check_s6("status: done " in lc.git("show", now[0] + ":" + PLAN) and info.get("stamped") == [[PLAN, "S2"]],
+         "S6: S2 stamped done on committed tip", info)
+check_s6(lc.run("answer", "--vendor", lc.wt)[0] == 3, "S6: second answer --vendor sees no open hit (exit 3)")
+# 8. Zero-change forward commit when step is already done (and when brief names no steps)
+lz = LandHits("land-zero", step_status="done 2026-12-28 " + "claude/laptop/2026-10-02-land-zero")
+lz_c = lz.at(lz.plan("C"), "Owner answers C")
+lz.put(lz_c, lz_c)
+rc, out, err = lz.run("answer", "--vendor", "--expect", "land", "--cli", "codex", "--json", lz.wt)
+lz_now = lz.refs_now()
+check_s6(rc == 0 and lz_now[0] == lz_now[2] != lz_c and lz.git("rev-parse", lz_now[0] + "^") == lz_c
+         and lz.git("rev-parse", lz_now[0] + "^{tree}") == lz.git("rev-parse", lz_c + "^{tree}"),
+         "S6: zero-change forward commit created when steps already done", (rc, err, lz_now))
+# 9. standing_land across the newer of local & origin round refs, supersession, uncommitted brief edit, park/legacy lands
+rc_sl, out_sl, err_sl = lc.run("standing-land", lc.wt)
+sl = json.loads(out_sl) if rc_sl == 0 else {}
+check_s6(rc_sl == 0 and sl.get("session") == "vend-c" and sl.get("tip") == now[0] and sl.get("hit") == lc.hit,
+         "S6: standing-land reads published vendor land", (rc_sl, out_sl, err_sl))
+rc_h, out_h, _ = lc.run("hit", "--item", "--vendor", lc.wt)
+check_s6(rc_h == 3 and out_h.strip() == "vendor: landed vend-c %s %s %s D2" % (now[0], lc.hit, PLAN),
+         "S6: hit --vendor reports vendor: landed beside exit 3", (rc_h, out_h))
+# uncommitted brief edit counts for nothing
+with open(os.path.join(lc.wt, lc.brief), "a") as f:
+    f.write("\n## Uncommitted task\n")
+check_s6(lc.run("standing-land", lc.wt)[0] == 0, "S6: uncommitted brief edit does not change standing_land")
+lc.git("checkout", "-q", "--", lc.brief)
+# local round ref behind origin's land: origin (newer) wins
+lc.git("update-ref", lc.ref, pre_round)
+check_s6(lc.run("standing-land", lc.wt)[0] == 0, "S6: standing-land picks newer origin round ref over older local")
+lc.git("update-ref", lc.ref, now[1])
+# origin round ref behind local's land: local (newer) wins
+lc.git("push", "-q", "-f", "origin", pre_round + ":" + lc.ref)
+check_s6(lc.run("standing-land", lc.wt)[0] == 0, "S6: standing-land picks newer local round ref over older origin")
+# diverged local and origin round refs fail closed (exit 2)
+div_r = real_tc(lc.wt, pre_round, "Review round 4", "round 4 found=1 fixed=1 left=0 session=y")[0]
+lc.git("push", "-q", "-f", "origin", div_r + ":" + lc.ref)
+rc_div, _, err_div = lc.run("standing-land", lc.wt)
+check_s6(rc_div == 2 and br.HIT_UNJUDGED in err_div, "S6: diverged local and origin round refs fail closed (exit 2)", (rc_div, err_div))
+div_before = lc.refs_now()
+rc_div_hit, _, err_div_hit = lc.run("hit", "--item", "--vendor", lc.wt)
+check_s6(rc_div_hit == 2 and br.HIT_UNJUDGED in err_div_hit and lc.refs_now() == div_before,
+         "S6: vendor hit preflight refuses divergence without replaying or publishing the land", (rc_div_hit, err_div_hit))
+lc.git("push", "-q", "-f", "origin", now[1] + ":" + lc.ref)
+# dispatched trace note does not supersede standing_land
+br.append(lc.wt, lc.branch, "Dispatched: land-c", "dispatched")
+check_s6(lc.run("standing-land", lc.wt)[0] == 0, "S6: Build-review: dispatched note does not supersede standing_land")
+# worktree behind landed tip fails closed (exit 2)
+lc.git("reset", "-q", "--hard", ans_c)
+rc_bh, _, err_bh = lc.run("standing-land", lc.wt)
+check_s6(rc_bh == 2 and br.HIT_UNJUDGED in err_bh, "S6: worktree behind landed tip waits (exit 2)", (rc_bh, err_bh))
+# worktree diverged from landed tip fails closed (exit 2)
+div_tip = lc.at(lc.plan("C") + "\n<!-- diverged -->\n", "diverged tip", base=ans_c)
+lc.git("reset", "-q", "--hard", div_tip)
+rc_dt, _, err_dt = lc.run("standing-land", lc.wt)
+check_s6(rc_dt == 2 and br.HIT_UNJUDGED in err_dt, "S6: worktree diverged from landed tip waits (exit 2)", (rc_dt, err_dt))
+lc.git("reset", "-q", "--hard", now[0])
+# partial publish / missing landed tip commit fails closed (exit 2)
+ghost = "f" * 40
+ghost_sha = real_tc(lc.wt, pre_round, "Review loop: land with unpushed tip",
+                    "land session=vend-c hit=%s doc=%s item=D2 pick=C answer=%s brief=%s@%s tip=%s work=%s"
+                    % (lc.hit, PLAN, ans_c, lc.brief, pre_brief_blob, ghost, br.work_of(FILES)))[0]
+lc.git("update-ref", lc.ref, ghost_sha)
+lc.git("push", "-q", "-f", "origin", ghost_sha + ":" + lc.ref)
+rc_gh, _, err_gh = lc.run("standing-land", lc.wt)
+check_s6(rc_gh == 2 and br.HIT_UNJUDGED in err_gh, "S6: missing/unfetched landed tip fails closed (exit 2)", (rc_gh, err_gh))
+lc.git("update-ref", lc.ref, now[1])
+lc.git("push", "-q", "-f", "origin", now[1] + ":" + lc.ref)
+# committed new brief / commit past landed tip supersedes standing_land (later task proceeds normally)
+with open(os.path.join(lc.wt, lc.brief), "w") as f:
+    f.write("Steps: S3 of docs/plan.md\n")
+lc.git("commit", "-qam", "later task")
+check_s6(lc.run("standing-land", lc.wt)[0] == 3, "S6: later task commit past landed tip clears standing_land (exit 3)")
+lc.git("reset", "-q", "--hard", now[0])
+# newer round supersedes standing_land
+br.append(lc.wt, lc.branch, "Review round 1", "round 1 found=0 fixed=0 left=0 check=green source=build session=z")
+check_s6(lc.run("standing-land", lc.wt)[0] == 3, "S6: newer round supersedes standing_land (exit 3)")
+# park land and legacy plain land never count as standing_land
+for label, trl in (("park land", "land session=p by=park"), ("legacy land", "land session=p"),
+                   ("pilot completion=", "land session=p hit=%s doc=%s item=D2 pick=C answer=%s brief=%s@%s tip=%s completion=done"
+                    % (lc.hit, PLAN, ans_c, lc.brief, pre_brief_blob, now[0]))):
+    p_sha = real_tc(lc.wt, pre_round, "Review loop: " + label, trl)[0]
+    lc.git("update-ref", lc.ref, p_sha)
+    lc.git("push", "-q", "-f", "origin", p_sha + ":" + lc.ref)
+    check_s6(lc.run("standing-land", lc.wt)[0] == 3, "S6: %s grants no standing_land (exit 3)" % label)
 sys.exit(bool(bad))
 PY
 mkdir -p "$T/park-copies"; python3 "$T/park-copies.py" "$B/build-review" "$T/park-copies" || fails=$((fails+1))
@@ -8120,16 +8353,26 @@ wty_rec.write_text('{\n')
 o_typed_torn_rec = br.owners_trip(wty, br_typ, fin, {})
 wty_rec.unlink()
 
-# 4. Unreadable origin round ref fails closed even with _SYNCED empty or finish=False
+# 4. Unreadable local and origin round refs each fail closed with _SYNCED empty or finish=False
 stub_br = tdir / "stub_br"
 stub_br.mkdir(exist_ok=True)
-(stub_br / "git").write_text(
-    "#!/bin/sh\nfor a in \"$@\"; do\n  case \"$a\" in *refs/build-review/*) printf 'fatal: stub round ref err\\n' >&2; exit 1;; esac\ndone\nexec \"%s\" \"$@\"\n" % real_git
-)
-(stub_br / "git").chmod(0o755)
+
+def round_read_stub(origin_only=False):
+    (stub_br / "git").write_text(
+        "#!/bin/sh\norigin_read=\nfor a in \"$@\"; do\n"
+        "  case \"$a\" in ls-remote) origin_read=1;; *refs/build-review/*)\n"
+        + ('    [ -n "$origin_read" ] || continue\n' if origin_only else "")
+        + "    printf 'fatal: stub round ref err\\n' >&2; exit 1;; esac\ndone\n"
+        + 'exec "%s" "$@"\n' % real_git)
+    (stub_br / "git").chmod(0o755)
+
+round_read_stub()
 old_path = os.environ.get("PATH", "")
 os.environ["PATH"] = str(stub_br) + ":" + old_path
 try:
+    br._SYNCED.clear()
+    o_unreadable_local = br.owners_trip(wty, br_typ, fin, {})
+    round_read_stub(origin_only=True)
     br._SYNCED.clear()
     o_unreadable_origin = br.owners_trip(wty, br_typ, fin, {})
     br._SYNCED[(str(wty), br_typ)] = "failed"
@@ -8249,7 +8492,8 @@ print(
     o_typed_other_rec is None,
     isinstance(o_typed_own_rec, str) and "build-phase review record" in o_typed_own_rec,
     isinstance(o_typed_torn_rec, str) and "build-phase review record" in o_typed_torn_rec,
-    isinstance(o_unreadable_origin, str) and "origin's round ref did not read" in o_unreadable_origin,
+    isinstance(o_unreadable_local, str) and "its round ref does not read" in o_unreadable_local
+    and isinstance(o_unreadable_origin, str) and "origin's round ref did not read" in o_unreadable_origin,
     isinstance(o_sync_fail_bld, str) and "origin's round ref did not read" in o_sync_fail_bld,
     rc_no_orig == 0 and not has_orig_ref,
     isinstance(o_no_orig, str) and "dispatched build" in o_no_orig,

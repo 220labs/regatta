@@ -2855,15 +2855,15 @@ def dispatch_cmd():
     return [str(p)] if p else None
 
 
-def claude_question(top, branch, until=None):
-    """Why the fresh run of BRANCH must be Claude's, or None (build-cap-park D1-A, the skipper's pick, 2026-11-21): a
-    Redesign? question or a Cap park item stands on it (wharf-runs' `build-review stands`, read from the branch's refs
-    here, where no worktree of it may be), whose answer only a Claude run's build prompt acts on. A coin drawn for the
-    resume could pick a vendor arm that run-vendor's pre-flight declines, and under draw-override `none` the queue
-    re-queues that draw hourly with no end, so the answer is never carried out; the resume then draws no coin
-    (DISPATCH_ARM=-), which leaves the 2026-11-11 rule that a draw stands untouched. Exit 3 is "none"; any other answer,
-    a read that fails or stalls included, is no coin too (a Claude run in place of a draw that was never made). No
-    build-review here: None, the draw as before. ASK_BUILD_REVIEW stands in (a test's stub)."""
+def claude_question(top, branch, until=None, *, pending_owner_answer=False):
+    """Why BRANCH must resume on Claude, or None (build-cap-park D1-A; answer-road-redo S6).
+    `stands --vendor` judges the committed refs, which may still hold an unanswered Redesign? or Cap park item.
+    An attended owner's pending answer on the open resume road has not been applied yet: a standing question
+    (exit 0) defers the arm choice to fire's post-apply judge. This grants no choice; the scripted apply and
+    validated hit still decide. Other standing questions suppress the draw (DISPATCH_ARM=-), avoiding a vendor
+    preflight refusal that requeues the same draw forever. Exit 3 allows the draw; other exits, a read that fails
+    or stalls included, suppress it. No build-review here: None, the draw as before. ASK_BUILD_REVIEW is a test stub.
+    """
     if os.environ.get("ASK_BUILD_REVIEW"):
         cmd = shlex.split(os.environ["ASK_BUILD_REVIEW"])
     else:
@@ -2872,10 +2872,10 @@ def claude_question(top, branch, until=None):
     if not cmd or not top or not branch:
         return None
     left = (until - time.time()) if until is not None else 60.0
-    rc, so, se = run_cmd(cmd + ["stands", str(top), branch], min(60.0, left))
+    rc, so, se = run_cmd(cmd + ["stands", "--vendor", str(top), branch], min(60.0, left))
     if rc == -1:
         return "build-review stands did not answer (%s)" % (se or "TimeoutExpired")
-    if rc == 3:
+    if rc == 3 or (rc == 0 and pending_owner_answer):
         return None
     return (so.strip() or se.strip() or "build-review stands exit %d" % rc).splitlines()[-1][:200]
 
@@ -3541,12 +3541,13 @@ def resume(a, line, why, local_top=None, guarded=False, until=None, given=None):
     if a.dry_run:
         resume_owner_intake(a, line, top, rel, local_top, guarded)
         print("would resume: nothing listens at %s (%s) — %s" % (a.to or "the run", why, " ".join(shlex.quote(x) for x in argv)))
-        print("would ask build-review stands %s %s first: a Redesign? or Cap park question standing there dispatches it "
+        print("would ask build-review stands --vendor %s %s first: a Redesign? or Cap park question standing there dispatches it "
               "with DISPATCH_ARM=- (no builder coin)" % (shlex.quote(str(top)), shlex.quote(a.branch)))
         if local_top:
             hand_over_own_lock(local_top, a.branch, dry=True)
         return 0
-    claude_why = claude_question(top, a.branch, until=until)
+    claude_why = claude_question(top, a.branch, until=until,
+                               pending_owner_answer=not guarded and asklib.owner_source(a.source) and not unattended_caller())
     if claude_why:
         print("ask: the fresh run draws no builder coin, as a Claude run acts on it: %s" % claude_why)
     if asklib.owner_source(a.source) and not unattended_caller() and until - time.time() < INTAKE_FLOOR:

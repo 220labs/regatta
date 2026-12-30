@@ -14725,6 +14725,617 @@ First step description.
         self.assertIn(" hit=%s " % hit, taken[0])
         self.assertFalse(Path(os.environ["CLAUDE_AUDIT"]).exists())
 
+    def _plan_for_land(self, status="not started", steps="Steps: S1 of docs/plan.md\n"):
+        (self.wt / "docs/plan.md").write_text(
+            "# Plan\n\nStatus: building — 0 of 0 decisions answered · action plan: 0 of 1 steps done\n\n"
+            "## Action plan\n\n- **S1 — build it** — the work · session `sr-worker` | project `repo` · "
+            "status: %s\n" % status)
+        self.brief.write_text("# Build\n\n" + steps)
+        v.git(self.wt, "add", "docs")
+        v.git(self.wt, "commit", "-qm", "plan and brief")
+
+    def _answer_land_resume(self):
+        """An attended owner's real send-only intake; only the fleet dispatcher is a recording stand-in."""
+        cfg = self.config_copy()
+        (cfg / "regatta").mkdir(exist_ok=True)
+        (cfg / "regatta/owner").write_text("Sam\n")
+        queued = self.root / "resume.json"
+        dispatch = self.root / "resume-dispatch.py"
+        dispatch.write_text(
+            "import json, os, sys\nfrom pathlib import Path\n"
+            "assert '--resume-entry' in sys.argv and '--answer' in sys.argv\n"
+            "Path(__file__).with_name('resume.json').write_text(json.dumps({"
+            "'argv':sys.argv[1:],'arm':os.environ.get('DISPATCH_ARM'),"
+            "'actor':os.environ.get('REGATTA_QUEUE_ACTOR')}))\nprint('queued owner answer')\n")
+        env = dict(os.environ, REGATTA_CONFIG=str(cfg), ASK_DISPATCH=shlex.join([sys.executable, str(dispatch)]),
+                   ASK_BUILD_REVIEW=shlex.join([sys.executable, str(B / "build-review")]),
+                   ASK_NO_KEY_FILES="1", ASK_NO_PR="1", LANDED_NO_GH="1", ASK_NO_ADOPT="1",
+                   ASK_SESSIONS_DIR=str(self.root / "sessions"), ASK_QUEUE_DIR=str(self.root / "asks"),
+                   ATTENTION_LOG_DIR=str(self.root / "attention"))
+        for key in list(env):
+            if key.startswith(("CLAUDE_CODE_", "DISPATCH_")) or key in (
+                    "REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED", "REGATTA_QUEUE_ACTOR"):
+                env.pop(key)
+        ask = B.parents[1] / "helm/bin/ask"
+        argv = [sys.executable, str(ask), "answer", str(self.brief), "D7", "C", "--from", "Sam",
+                "--source", "Sam, chat", "--to", "ended-build", "--branch", "claude/laptop/build",
+                "--repo", str(self.repo), "--send-only"]
+        return ask, argv, env, queued
+
+    def test_empty_redesign_owner_c_resume_reaches_vendor_land(self):
+        self.built_branch()
+        self._plan_for_land()
+        hit = self.redesign_hit("")
+        before = v.git(self.wt, "rev-parse", "HEAD")
+        ask, argv, env, queued = self._answer_land_resume()
+        r = cmd(*argv, env=env, timeout=90)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        wake = json.loads(queued.read_text())
+        self.assertNotEqual(wake["arm"], "-", "the unapplied owner C must retain vendor eligibility")
+        self.assertEqual(wake["actor"], "person")
+        self.assertEqual(v.git(self.wt, "rev-parse", "HEAD"), before, "ordinary empty intake is still deferred")
+        row = wake["argv"][wake["argv"].index("--answer") + 1]
+        self.assertIn("Sam, chat", json.loads(row)[0]["line"])
+        # Fire's scripted apply commits the supplied row before the vendor judge makes any grant.
+        pend = cmd(sys.executable, ask, "pend", "--worktree", self.wt, "--answer", row, env=env, timeout=30)
+        self.assertEqual(pend.returncode, 0, pend.stdout + pend.stderr)
+        applied = cmd(sys.executable, ask, "apply", "--json", cwd=self.wt, env=env, timeout=60)
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertEqual([json.loads(l)["status"] for l in applied.stdout.splitlines()], ["applied"])
+        v.git(self.wt, "push", "-q", "origin", "HEAD:refs/heads/claude/laptop/build")
+        judged = cmd(sys.executable, B / "build-review", "hit", "--vendor", self.wt, timeout=60)
+        self.assertEqual(judged.returncode, 0, judged.stdout + judged.stderr)
+        self.assertIn("vendor: land ", judged.stdout)
+        pre = self.launch("--preflight")
+        self.assertEqual(pre.returncode, 0, pre.stdout + pre.stderr)
+        r = self.launch(CLEAN_REVIEWS="1")
+        st = self.state()
+        self.assertEqual((r.returncode, st["outcome"], st["turns"], st["rounds"]), (0, "clean", 0, 0), r.stdout + r.stderr)
+        self.assertEqual(st["review_mode"], "land_as_is")
+        self.assertEqual(st["standing_land"]["hit"], hit)
+        self.assertIn("status: done ", v.git(self.wt, "show", "HEAD:docs/plan.md"))
+        self.assertFalse(self.audit.exists())
+
+    def test_pending_owner_answer_keeps_unread_resume_on_claude(self):
+        self.built_branch()
+        self._plan_for_land()
+        self.redesign_hit("")
+        _, argv, env, queued = self._answer_land_resume()
+        judge = self.root / "unread-stands.py"
+        judge.write_text("import sys\nassert sys.argv[1:3] == ['stands','--vendor']\n"
+                         "print('round refs unread HIT_UNJUDGED')\nsys.exit(2)\n")
+        env["ASK_BUILD_REVIEW"] = shlex.join([sys.executable, str(judge)])
+        r = cmd(*argv, env=env, timeout=90)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(queued.read_text())["arm"], "-")
+        self.assertIn("HIT_UNJUDGED", r.stdout)
+
+    def test_pending_owner_answer_defers_only_a_readable_standing_question(self):
+        helm_bin = B.parents[1] / "helm/bin"
+        with patch.object(sys, "path", [str(helm_bin)] + sys.path):
+            ask = v.common.load_source("vendor_owner_resume_judge", helm_bin / "ask")
+        for rc in (0, 3, 2, 1, -1):
+            for pending in (False, True):
+                with self.subTest(rc=rc, pending=pending), patch.dict(os.environ, ASK_BUILD_REVIEW="judge"), \
+                        patch.object(ask, "run_cmd", return_value=(rc, "standing question", "unread")) as run:
+                    why = ask.claude_question(self.repo, "claude/laptop/build", pending_owner_answer=pending)
+                    self.assertEqual(why is None, rc == 3 or (rc == 0 and pending))
+                    self.assertEqual(run.call_args.args[0], ["judge", "stands", "--vendor", str(self.repo), "claude/laptop/build"])
+
+    def test_a_redesign_c_stamps_and_lands_atomically_without_a_builder_turn(self):
+        # answer-road-redo S6 (Case 2): C stamps S1 in a disposable clean checkout, publishes single Build-review: land
+        # and stamped tip atomically on origin, starts zero builder turns and runs no review loop
+        self.built_branch()
+        self._plan_for_land()
+        hit = self.redesign_hit("C")
+        pre_tip = v.git(self.wt, "rev-parse", "HEAD")
+        pre_blob = v.git(self.wt, "rev-parse", "HEAD:" + str(self.brief.relative_to(self.wt)))
+        pre = self.launch("--preflight")
+        self.assertEqual(pre.returncode, 0, pre.stdout + pre.stderr)
+        self.assertNotIn("Build-review: land ", self.round_ref_on_origin(), "preflight publishes nothing")
+        r = self.launch(CLEAN_REVIEWS="1")
+        st = self.state()
+        self.assertEqual((r.returncode, st["outcome"], st["turns"], st["rounds"]), (0, "clean", 0, 0), r.stdout + r.stderr)
+        self.assertFalse(self.audit.exists(), "C starts no builder turn")
+        self.assertEqual(st["review_mode"], "land_as_is")
+        self.assertEqual(st["land_session"], st["session"])
+        self.assertEqual(st["standing_land"]["hit"], hit)
+        self.assertEqual(st["standing_land"]["brief"], "%s@%s" % (self.brief.relative_to(self.wt).as_posix(), pre_blob))
+        origin = cmd("git", "-C", self.wt, "config", "--get", "remote.origin.url").stdout.strip()
+        ot_tip = cmd("git", "--git-dir", origin, "rev-parse", "refs/heads/claude/laptop/build").stdout.strip()
+        self.assertEqual(st["tip"], ot_tip)
+        self.assertNotEqual(ot_tip, pre_tip)
+        self.assertIn("status: done ", cmd("git", "--git-dir", origin, "show", ot_tip + ":docs/plan.md").stdout)
+        lands = [l for l in self.round_ref_on_origin().splitlines() if l.startswith("Build-review: land ")]
+        self.assertEqual(len(lands), 1, lands)
+        self.assertIn(" hit=%s " % hit, lands[0])
+        self.assertIn(" pick=C ", lands[0])
+        self.assertIn(" tip=%s " % ot_tip, lands[0])
+        self.assertNotIn("completion=", lands[0])
+        br = v.common.load_source("vendor_legacy_land", B / "build-review")
+        legacy = dict(br.trailers(str(self.wt), br.round_ref("claude/laptop/build"))[-1])
+        legacy.pop("stamped_brief")
+        with patch.object(br, "newer_round_trailers", return_value=([legacy], None)):
+            self.assertIsNotNone(br.standing_land_on(str(self.wt), "claude/laptop/build")[0],
+                                 "older land records still stand when stamping left the brief unchanged")
+
+    def test_a_standing_land_survives_limit_retry_and_fresh_rerun_without_review_mode(self):
+        # answer-road-redo S6 (run-vendor:2878 / D1=A): a rerun after a limit stop, retry or fresh fire starts with a
+        # fresh session and review_mode reset to build, reads standing_land from the newer of local & origin round
+        # refs, remembers original land_session, and runs no builder turn or review loop; a later task runs normally
+        self.built_branch()
+        self._plan_for_land()
+        hit = self.redesign_hit("C")
+        first_rec = json.loads(self.record.read_text())
+        r1 = self.launch(CLEAN_REVIEWS="1")
+        st1 = self.state()
+        self.assertEqual((r1.returncode, st1["outcome"]), (0, "clean"), r1.stdout + r1.stderr)
+        orig_sess, landed_tip = st1["session"], st1["tip"]
+        # Rerun 1: fresh session, review_mode NOT carried, local round ref behind origin's land
+        br = v.common.load_source("vendor_s6_br", B / "build-review")
+        ref = br.round_ref("claude/laptop/build")
+        pre_round = v.git(self.wt, "rev-parse", ref + "^")
+        v.git(self.wt, "update-ref", ref, pre_round)
+        rerun_rec = dict(first_rec, session="rerun-after-limit", vendor_limit_built="1")
+        self.record.write_text(json.dumps(rerun_rec))
+        self.audit.unlink(missing_ok=True)
+        r2 = self.launch(CLEAN_REVIEWS="1")
+        st2 = self.state()
+        self.assertEqual((r2.returncode, st2["outcome"], st2["turns"], st2["rounds"]), (0, "clean", 0, 0), r2.stdout + r2.stderr)
+        self.assertFalse(self.audit.exists(), "standing_land rerun starts no builder turn")
+        self.assertEqual(st2["review_mode"], "land_as_is")
+        self.assertEqual(st2["land_session"], orig_sess)
+        self.assertEqual(st2["standing_land"]["hit"], hit)
+        self.assertEqual(st2["tip"], landed_tip)
+        # Rerun 2: later task committed on branch -> standing_land no longer applies, normal build runs
+        self.brief = self.brief.with_name("2026-11-05-build.md")
+        self.brief.write_text("# Later step\n\nBuild the next thing.\n")
+        v.git(self.wt, "add", "docs")
+        v.git(self.wt, "commit", "-qm", "later task")
+        v.git(self.wt, "push", "-q", "origin", "HEAD:refs/heads/claude/laptop/build")
+        self.record.write_text(json.dumps(dict(first_rec, session="later-step-sess")))
+        self.audit.unlink(missing_ok=True)
+        r3 = self.launch(CLEAN_REVIEWS="1")
+        st3 = self.state()
+        self.assertEqual((r3.returncode, st3["outcome"]), (0, "clean"), r3.stdout + r3.stderr)
+        self.assertEqual(st3["turns"], 1, "later task runs its builder turn normally")
+        self.assertIsNone(st3.get("land_session"))
+
+    def test_a_redesign_c_failed_stamp_or_stale_lease_publishes_nothing(self):
+        # answer-road-redo S6 (Case 2): failed stamp holds without publishing (not even retiring refs/wip);
+        # rejected push waits without publishing
+        import vendorcheckpoint
+        self.built_branch()
+        self._plan_for_land(steps="Steps: S99 of docs/plan.md\n")
+        self.redesign_hit("C")
+        (self.wt / "half.py").write_text("half = 1\n")
+        v.git(self.wt, "add", "half.py")
+        wip = v.git(self.wt, "commit-tree", v.git(self.wt, "write-tree"), "-p", "HEAD", "-m",
+                    "wip\n\n%s\nBranch: claude/laptop/build\nSnapshot-Time: 1\nReason: cut" % vendorcheckpoint.TAG)
+        v.git(self.wt, "reset", "-q", "--hard")
+        v.git(self.wt, "push", "-q", "origin", wip + ":refs/wip/claude/laptop/build")
+        origin = cmd("git", "-C", self.wt, "config", "--get", "remote.origin.url").stdout.strip()
+        ot_before = cmd("git", "--git-dir", origin, "rev-parse", "refs/heads/claude/laptop/build").stdout.strip()
+        or_before = cmd("git", "--git-dir", origin, "rev-parse", "refs/build-review/claude/laptop/build").stdout.strip()
+        r = self.launch(CLEAN_REVIEWS="1")
+        st = self.state()
+        self.assertEqual((r.returncode, st["outcome"], st["turns"]), (1, "held", 0), r.stdout + r.stderr)
+        self.assertEqual(cmd("git", "--git-dir", origin, "rev-parse", "refs/heads/claude/laptop/build").stdout.strip(), ot_before)
+        self.assertEqual(cmd("git", "--git-dir", origin, "rev-parse", "refs/build-review/claude/laptop/build").stdout.strip(), or_before)
+        self.assertEqual(cmd("git", "--git-dir", origin, "rev-parse", "refs/wip/claude/laptop/build").stdout.strip(), wip,
+                         "failed stamp must not retire origin's wip snapshot")
+        # Now fix the step target and block push on origin: waits (exit 4) and publishes nothing locally or on origin
+        self._plan_for_land(steps="Steps: S1 of docs/plan.md\n")
+        self.redesign_hit("C")
+        ot_before = cmd("git", "--git-dir", origin, "rev-parse", "refs/heads/claude/laptop/build").stdout.strip()
+        or_before = cmd("git", "--git-dir", origin, "rev-parse", "refs/build-review/claude/laptop/build").stdout.strip()
+        hook = Path(origin) / "hooks/pre-receive"
+        hook.write_text("#!/bin/sh\nexit 1\n"); hook.chmod(0o755)
+        try:
+            self.record.write_text(json.dumps(dict(json.loads(self.record.read_text()), ended=None, outcome=None)))
+            r2 = self.launch(CLEAN_REVIEWS="1")
+        finally:
+            hook.unlink()
+        self.assertEqual(r2.returncode, 4, r2.stdout + r2.stderr)
+        self.assertEqual(v.git(self.wt, "rev-parse", "HEAD"), ot_before)
+        self.assertEqual(v.git(self.wt, "rev-parse", "refs/build-review/claude/laptop/build"), or_before)
+        self.assertEqual(cmd("git", "--git-dir", origin, "rev-parse", "refs/heads/claude/laptop/build").stdout.strip(), ot_before)
+        self.assertEqual(cmd("git", "--git-dir", origin, "rev-parse", "refs/build-review/claude/laptop/build").stdout.strip(), or_before)
+        self.assertEqual(cmd("git", "--git-dir", origin, "rev-parse", "refs/wip/claude/laptop/build").stdout.strip(), wip)
+
+    def test_a_self_targeting_brief_keeps_its_land_across_reruns(self):
+        self.built_branch()
+        rel = self.brief.relative_to(self.wt).as_posix()
+        self.brief.write_text(
+            "# Build\nSteps: S1 of %s\n\n"
+            "Status: building — 0 of 0 decisions answered · action plan: 0 of 1 steps done\n\n"
+            "## Action plan\n\n- **S1 — build it** — the work · session `sr-worker` | project `repo` · "
+            "status: not started\n" % rel)
+        v.git(self.wt, "commit", "-qam", "brief targets its own step")
+        self.redesign_hit("C")
+        original_blob = v.git(self.wt, "rev-parse", "HEAD:" + rel)
+        first_record = self.record.read_text()
+        first = self.launch(CLEAN_REVIEWS="1")
+        st = self.state()
+        self.assertEqual((first.returncode, st["turns"], st["rounds"]), (0, 0, 0), first.stdout + first.stderr)
+        stamped_blob = v.git(self.wt, "rev-parse", "HEAD:" + rel)
+        self.assertNotEqual(stamped_blob, original_blob, "the stamp changed the brief itself")
+        self.record.write_text(json.dumps(dict(json.loads(first_record), session="self-target-rerun")))
+        again = self.launch(CLEAN_REVIEWS="1")
+        resumed = self.state()
+        self.assertEqual((again.returncode, resumed["turns"], resumed["rounds"]), (0, 0, 0), again.stdout + again.stderr)
+        self.assertEqual((resumed["tip"], resumed["land_session"]), (st["tip"], st["session"]))
+        self.assertEqual(resumed["standing_land"]["brief"], rel + "@" + original_blob)
+        self.assertEqual(resumed["standing_land"]["stamped_brief"], rel + "@" + stamped_blob)
+        self.assertFalse(self.audit.exists(), "neither the land nor its rerun starts a builder turn")
+        br = v.common.load_source("vendor_self_target_bindings", B / "build-review")
+        land = br.trailers(str(self.wt), br.round_ref("claude/laptop/build"))[-1]
+        for field in ("brief", "stamped_brief"):
+            with self.subTest(wrong_binding=field), patch.object(
+                    br, "newer_round_trailers", return_value=([dict(land, **{field: rel + "@" + "f" * 40})], None)):
+                self.assertEqual(br.standing_land_on(str(self.wt), "claude/laptop/build"), (None, None))
+
+    def test_vendor_preflight_keeps_divergent_land_refs_unchanged(self):
+        self.built_branch()
+        self._plan_for_land()
+        self.redesign_hit("C")
+        ref, branch = "refs/build-review/claude/laptop/build", "refs/heads/claude/laptop/build"
+        parent = v.git(self.wt, "rev-parse", ref)
+        with patch.dict(os.environ, CLAUDE_CODE_SESSION_ID="land-divergence"):
+            landed = cmd(sys.executable, B / "build-review", "answer", "--vendor", "--cli", "codex", self.wt)
+        self.assertEqual(landed.returncode, 0, landed.stdout + landed.stderr)
+        br = v.common.load_source("vendor_land_divergence", B / "build-review")
+        rival, why = br.trailer_commit(str(self.wt), parent, "Another host's round",
+                                      "round 4 found=0 fixed=0 left=0 check=green source=build session=other")
+        self.assertIsNotNone(rival, why)
+        v.git(self.wt, "push", "-q", "--force-with-lease=" + ref + ":" + v.git(self.wt, "rev-parse", ref),
+              "origin", rival + ":" + ref)
+        before = v.git(self.wt, "rev-parse", "HEAD", ref), v.git(self.wt, "ls-remote", "origin", branch, ref)
+        direct = cmd(sys.executable, B / "build-review", "standing-land", self.wt)
+        self.assertEqual(direct.returncode, 2, direct.stdout + direct.stderr)
+        preflight = cmd(sys.executable, B / "build-review", "hit", "--item", "--vendor", self.wt)
+        self.assertEqual(preflight.returncode, 2, preflight.stdout + preflight.stderr)
+        self.assertIn(v.HIT_UNJUDGED, preflight.stderr)
+        self.assertNotIn("vendor: landed", preflight.stdout)
+        self.assertEqual((v.git(self.wt, "rev-parse", "HEAD", ref),
+                          v.git(self.wt, "ls-remote", "origin", branch, ref)), before)
+
+    def _land_cli(self, *extra, session="land-review", **kw):
+        with patch.dict(os.environ, CLAUDE_CODE_SESSION_ID=session):
+            return cmd(sys.executable, B / "build-review", "answer", *(extra or ("--vendor", "--expect", "land", "--cli", "codex")), self.wt, **kw)
+
+    def _land_stands(self, pending=True, judge=None):
+        """dispatch's own land_stands, on this worktree and the real build-review: its exit and its line."""
+        text = (B / "dispatch").read_text()
+        body = text[text.index("land_stands() {"):text.index("after_merge() {")]
+        r = cmd("bash", "--norc", "-uc", "vendor_pending() { return %d; }\np_review=$1 wt=$2 branch=b\n%s\nland_stands 'base merge'" % (
+            0 if pending else 1, body), "x", judge or B / "build-review", self.wt)
+        return r.returncode, r.stdout + r.stderr
+
+    def test_a_moved_main_leaves_a_landed_tip_as_it_stands(self):
+        self.built_branch()
+        self._plan_for_land()
+        self.redesign_hit("C")
+        self.assertEqual(self._land_stands()[0], 1, "an open question lands nothing yet: main is merged as ever")
+        first = json.loads(self.record.read_text())
+        r = self.launch(CLEAN_REVIEWS="1")
+        self.assertEqual((r.returncode, self.state()["turns"]), (0, 0), r.stdout + r.stderr)
+        rc, said = self._land_stands()
+        self.assertEqual(rc, 0, said)
+        self.assertIn("base merge: skipped, b is landed as is", said)
+        self.assertEqual(self._land_stands(pending=False), (1, ""), "a Claude run merges main as before")
+        crashed = self.root / "crashed-judge"
+        crashed.write_text("raise BlockingIOError(11, 'fork')\n")
+        rc, said = self._land_stands(judge=crashed)
+        self.assertEqual(rc, 0, "a judge that crashed is no word that nothing landed")
+        self.assertIn("did not read", said)
+        self.record.write_text(json.dumps(dict(first, session="rerun-moved-main")))
+        self.audit.unlink(missing_ok=True)
+        r = self.launch(CLEAN_REVIEWS="1")
+        self.assertEqual((r.returncode, self.state()["turns"], self.state()["review_mode"]), (0, 0, "land_as_is"), r.stdout + r.stderr)
+        self.assertFalse(self.audit.exists())
+        # both of dispatch's merges of main ask it, before either touches the tree
+        text = (B / "dispatch").read_text()
+        for name, ask in (("after_merge() {", "land_stands --after && return 0"), ("\nbase_merge() {", 'land_stands "base merge" && return 0')):
+            body = text[text.index(name):]
+            self.assertLess(body.index(ask), body.index(" fetch -q origin "), name)
+        self.brief = self.brief.with_name("2026-11-05-build.md")
+        self.brief.write_text("# Later step\n\nBuild the next thing.\n")
+        v.git(self.wt, "add", "docs")
+        v.git(self.wt, "commit", "-qm", "later task")
+        self.assertEqual(self._land_stands()[0], 1, "a later task takes main as ever")
+        v.git(self.wt, "remote", "set-url", "origin", str(self.root / "gone.git"))
+        rc, said = self._land_stands()
+        self.assertEqual(rc, 0, said)
+        self.assertIn("did not read", said)
+
+    def test_a_stop_during_a_lands_stamp_leaves_no_disposable_checkout(self):
+        self.built_branch()
+        self._plan_for_land()
+        self.redesign_hit("C")
+        ref, branch = "refs/build-review/claude/laptop/build", "refs/heads/claude/laptop/build"
+        before = v.git(self.wt, "rev-parse", "HEAD", ref), v.git(self.wt, "ls-remote", "origin", branch, ref)
+        hooks = Path(v.git(self.wt, "rev-parse", "--path-format=absolute", "--git-path", "hooks"))
+        hooks.mkdir(exist_ok=True)
+        mark, tmp = self.root / "stamping", self.root / "land-tmp"
+        tmp.mkdir()
+        hook = hooks / "pre-commit"
+        hook.write_text("#!/bin/sh\n: > %s\nsleep 5\n" % shlex.quote(str(mark)))
+        hook.chmod(0o755)
+        self.addCleanup(hook.unlink)
+        p = subprocess.Popen([sys.executable, str(B / "run-vendor"), str(self.wt), "--cli", "codex", "--record", str(self.record),
+                              "--brief", str(self.brief), "--effort", "xhigh"], env=dict(os.environ, TMPDIR=str(tmp)),
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        try:
+            until = time.monotonic() + 90
+            while not mark.exists() and p.poll() is None and time.monotonic() < until:
+                time.sleep(0.05)
+            self.assertTrue(mark.exists(), "the stop lands while the stamp is committed")
+            p.terminate()
+            out = p.communicate(timeout=90)[0]
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.communicate()
+        self.assertNotEqual(p.returncode, 0, out)
+        self.assertNotIn("build-review-land-", v.git(self.wt, "worktree", "list", "--porcelain"))
+        self.assertEqual(list(tmp.glob("build-review-land-*")), [])
+        self.assertEqual((v.git(self.wt, "rev-parse", "HEAD", ref), v.git(self.wt, "ls-remote", "origin", branch, ref)), before)
+
+    def test_a_long_or_two_line_stamp_failure_is_held(self):
+        self.built_branch()
+        self._plan_for_land(steps="Steps: %s of docs/plan.md\n" % ", ".join("S%d" % n for n in range(90, 150)))
+        self.redesign_hit("C")
+        r = self.launch(CLEAN_REVIEWS="1")
+        self.assertEqual((r.returncode, self.state()["outcome"]), (1, "held"), r.stdout + r.stderr)
+        self.assertIn("land held: ", self.state()["end_reason"])
+        br = v.common.load_source("vendor_land_two_lines", B / "build-review")
+        err = io.StringIO()
+        with patch.object(br, "_land_prepare", return_value=(None, ("keel says:\nno such step", True))), contextlib.redirect_stderr(err):
+            self.assertEqual(br.vendor_land(str(self.wt), "claude/laptop/build", "s"), 2)
+        self.assertEqual(err.getvalue(), "build-review: land held: keel says: no such step\n")
+
+    def test_diverged_rounds_replay_for_a_vendors_read_and_an_answer_does_not(self):
+        self.built_branch()
+        ref, branch = "refs/build-review/claude/laptop/build", "claude/laptop/build"
+        br = v.common.load_source("vendor_diverged_rounds", B / "build-review")
+        words = "round %d found=1 fixed=1 left=0 check=green added=0 source=build session=%s tip=-"
+        shared = br.append(str(self.wt), branch, "Review round 1", words % (1, "both"))[0]
+        words_of = {"round": words % (2, "mine"), "cap": "cap session=mine rounds=1", "clean": "clean session=mine rounds=1",
+                    "continue": "continue session=mine hit=%s doc=d item=D7 pick=B answer=%s" % (shared, "f" * 40)}
+        for kind, want in (("round", 3), ("cap", 3), ("clean", 3), ("continue", 2)):
+            with self.subTest(kind=kind):
+                theirs, why = br.trailer_commit(str(self.wt), shared, "Review round 2", words % (2, "theirs"))
+                self.assertIsNotNone(theirs, why)
+                mine, why = br.trailer_commit(str(self.wt), shared, "ours", words_of[kind])
+                self.assertIsNotNone(mine, why)
+                held = v.git(self.wt, "ls-remote", "origin", ref).split()[0]
+                v.git(self.wt, "push", "-q", "--force-with-lease=%s:%s" % (ref, held), "origin", "%s:%s" % (theirs, ref))
+                v.git(self.wt, "update-ref", ref, mine)
+                r = cmd(sys.executable, B / "build-review", "hit", "--vendor", self.wt)
+                self.assertEqual(r.returncode, want, r.stdout + r.stderr)
+                tip = v.git(self.wt, "ls-remote", "origin", ref).split()[0]
+                self.assertEqual(tip != theirs, kind != "continue", "this host's rounds and ends are replayed onto origin, an answer never")
+                self.assertEqual(v.git(self.wt, "rev-parse", ref) == mine, kind == "continue")
+
+    def test_a_land_leaves_other_worktree_records_and_says_when_only_this_tree_lags(self):
+        self.built_branch()
+        self._plan_for_land()
+        self.redesign_hit("C")
+        away = self.root / "away-tree"
+        v.git(self.wt, "worktree", "add", "-q", "--detach", str(away))
+        away.rename(self.root / "moved-tree")   # a mount that does not answer now
+        lock = Path(v.git(self.wt, "rev-parse", "--path-format=absolute", "--git-path", "index.lock"))
+        lock.write_text("")
+        try:
+            r = self._land_cli()
+        finally:
+            lock.unlink()
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("the land is published on origin: this worktree could not fast-forward", r.stderr)
+        self.assertNotIn("is not taken", r.stderr)
+        listed = v.git(self.wt, "worktree", "list", "--porcelain")
+        self.assertIn("away-tree", listed)
+        self.assertNotIn("build-review-land-", listed)
+        self.assertEqual(len([l for l in self.round_ref_on_origin().splitlines() if l.startswith("Build-review: land ")]), 1)
+
+    def test_a_land_whose_round_ref_is_locked_here_says_it_is_published(self):
+        self.built_branch()
+        self._plan_for_land()
+        self.redesign_hit("C")
+        ref = "refs/build-review/claude/laptop/build"
+        lock = Path(v.git(self.wt, "rev-parse", "--path-format=absolute", "--git-common-dir")) / (ref + ".lock")
+        lock.write_text("")
+        try:
+            r = self._land_cli()
+        finally:
+            lock.unlink()
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("the land is published on origin: this host's round ref does not hold the land yet", r.stderr)
+        self.assertNotIn("is not taken", r.stderr)
+
+    def test_a_land_held_on_its_old_snapshot_is_still_in_the_record(self):
+        import vendorcheckpoint
+        self.built_branch()
+        self._plan_for_land()
+        self.redesign_hit("C")
+        branch = "claude/laptop/build"
+        (self.wt / "half.py").write_text("half = 1\n")
+        v.git(self.wt, "add", "half.py")
+        wip = v.git(self.wt, "commit-tree", v.git(self.wt, "write-tree"), "-p", "HEAD", "-m",
+                    "wip\n\n%s\nBranch: %s\nSnapshot-Time: 1\nReason: cut" % (vendorcheckpoint.TAG, branch))
+        v.git(self.wt, "reset", "-q", "--hard")
+        v.git(self.wt, "push", "-q", "origin", "%s:refs/wip/%s" % (wip, branch))
+        hook = Path(v.git(self.wt, "config", "--get", "remote.origin.url")) / "hooks/update"
+        hook.write_text('#!/bin/sh\ncase "$1" in *recovery-*) echo no >&2; exit 1;; esac\n')
+        hook.chmod(0o755)
+        self.addCleanup(hook.unlink)
+        r = self.launch(CLEAN_REVIEWS="1")
+        st = self.state()
+        self.assertEqual((r.returncode, st["outcome"], st["turns"], st["review_mode"]), (1, "held", 0, "land_as_is"), r.stdout + r.stderr)
+        self.assertEqual(st["standing_land"]["tip"], v.git(self.wt, "ls-remote", "origin", "refs/heads/" + branch).split()[0])
+        self.assertIn("a Redesign? land as is has no builder turn", st["end_reason"])
+        self.assertNotIn("landing review round", st["end_reason"])
+
+    def test_a_vendors_read_with_no_question_fetches_the_round_ref_once(self):
+        self.built_branch()
+        br = v.common.load_source("vendor_one_fetch", B / "build-review")
+        br.append(str(self.wt), "claude/laptop/build", "Review round 1",
+                  "round 1 found=1 fixed=1 left=0 check=green added=0 source=build session=s tip=-")
+        real, fetches = subprocess.run, []
+
+        def run(argv, *a, **kw):
+            if "fetch" in argv and any("refs/build-review/" in str(x) for x in argv):
+                fetches.append(argv)
+            return real(argv, *a, **kw)
+        br._SYNCED.clear()
+        with patch.object(br.subprocess, "run", run), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(br.hit_verb(str(self.wt), "claude/laptop/build", item=True, vendor=True), 3)
+        self.assertEqual(len(fetches), 1, fetches)
+
+    def test_an_expectation_without_vendor_takes_nothing(self):
+        self.built_branch()
+        self._plan_for_land()
+        self.redesign_hit("B")
+        before = self.round_ref_on_origin()
+        for extra in (("--expect", "land"), ("--json",), ("--cli", "codex")):
+            with self.subTest(extra=extra):
+                r = self._land_cli(*extra)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn("go with answer --vendor alone", r.stderr)
+                self.assertEqual(self.round_ref_on_origin(), before)
+
+    def test_zero_change_land_refuses_code_added_by_a_commit_hook(self):
+        self.built_branch()
+        self._plan_for_land(status="done")
+        self.redesign_hit("C")
+        ref, branch = "refs/build-review/claude/laptop/build", "refs/heads/claude/laptop/build"
+        before = v.git(self.wt, "rev-parse", "HEAD", ref), v.git(self.wt, "ls-remote", "origin", branch, ref)
+        hooks = Path(v.git(self.wt, "rev-parse", "--path-format=absolute", "--git-path", "hooks"))
+        hooks.mkdir(exist_ok=True)
+        mark = self.root / "hook-ran"
+        hook = hooks / "pre-commit"
+        hook.write_text("#!/bin/sh\nprintf 'extra = 1\\n' > extra.py\ngit add extra.py\n: > %s\n" % shlex.quote(str(mark)))
+        hook.chmod(0o755)
+        with patch.dict(os.environ, CLAUDE_CODE_SESSION_ID="land-hook"):
+            result = cmd(sys.executable, B / "build-review", "answer", "--vendor", "--cli", "codex", self.wt)
+        self.assertTrue(mark.exists(), "the real hook ran in the disposable checkout")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("zero-change forward commit changed the tree", result.stderr)
+        self.assertEqual((v.git(self.wt, "rev-parse", "HEAD", ref),
+                          v.git(self.wt, "ls-remote", "origin", branch, ref)), before)
+        self.assertEqual(v.git(self.wt, "status", "--porcelain"), "")
+        hook.unlink()
+        original = v.git(self.wt, "rev-parse", "HEAD")
+        with patch.dict(os.environ, CLAUDE_CODE_SESSION_ID="land-without-hook"):
+            retry = cmd(sys.executable, B / "build-review", "answer", "--vendor", "--cli", "codex", self.wt)
+        self.assertEqual(retry.returncode, 0, retry.stdout + retry.stderr)
+        self.assertEqual(v.git(self.wt, "rev-parse", "HEAD^"), original)
+        self.assertEqual(v.git(self.wt, "rev-parse", "HEAD^{tree}"), v.git(self.wt, "rev-parse", original + "^{tree}"))
+
+    def test_standing_land_brief_read_failures_wait_on_both_cli_routes(self):
+        self.built_branch()
+        self._plan_for_land()
+        self.redesign_hit("C")
+        with patch.dict(os.environ, CLAUDE_CODE_SESSION_ID="land-brief-faults"):
+            landed = cmd(sys.executable, B / "build-review", "answer", "--vendor", "--cli", "codex", self.wt)
+        self.assertEqual(landed.returncode, 0, landed.stdout + landed.stderr)
+        br = v.common.load_source("vendor_land_brief_faults", B / "build-review")
+        head, ref = v.git(self.wt, "rev-parse", "HEAD"), "refs/build-review/claude/laptop/build"
+        before = v.git(self.wt, "rev-parse", "HEAD", ref), v.git(self.wt, "ls-remote", "origin")
+        real_run = subprocess.run
+        for route in (["standing-land"], ["hit", "--item", "--vendor"]):
+            for tip in (head, head + "^"):
+                for operation in ("ls-tree", "cat-file"):
+                    for failure in ("timeout", "oserror"):
+                        with self.subTest(route=route, tip=tip, operation=operation, failure=failure):
+                            reading, injected = {}, []
+
+                            def faulty_run(argv, *args, **kw):
+                                if (argv[0] == "git" and "-C" in argv
+                                        and str(argv[argv.index("-C") + 1]) == str(self.wt)):
+                                    if "ls-tree" in argv and "-z" in argv and argv[-1] == "docs/handoff/":
+                                        reading["tip"] = argv[argv.index("--full-tree") + 1]
+                                    if (reading.get("tip") == tip and operation in argv
+                                            and (operation == "ls-tree" or "blob" in argv)):
+                                        injected.append(operation)
+                                        if failure == "timeout":
+                                            raise subprocess.TimeoutExpired(argv, br.NET_TIMEOUT)
+                                        raise OSError("brief read refused")
+                                return real_run(argv, *args, **kw)
+
+                            out, err = io.StringIO(), io.StringIO()
+                            with patch.object(br.subprocess, "run", side_effect=faulty_run), \
+                                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                                rc = br.main([*route, str(self.wt)])
+                            self.assertEqual(injected, [operation], "the actual brief Git read was faulted")
+                            self.assertEqual(rc, 2, out.getvalue() + err.getvalue())
+                            self.assertTrue(err.getvalue().rstrip().endswith(br.HIT_UNJUDGED), err.getvalue())
+                            self.assertNotIn("vendor: landed", out.getvalue())
+                            self.assertEqual((v.git(self.wt, "rev-parse", "HEAD", ref),
+                                              v.git(self.wt, "ls-remote", "origin")), before)
+
+    def _land_local_revocation(self, phase):
+        self.built_branch()
+        self._plan_for_land()
+        self.redesign_hit("C")
+        br = v.common.load_source("vendor_land_local_revocation", B / "build-review")
+        ref = "refs/build-review/claude/laptop/build"
+        before_round, before_origin = v.git(self.wt, "rev-parse", ref), v.git(self.wt, "ls-remote", "origin")
+        real_judged, real_revalidate, real_trailer = br.vendor_judged, br._land_revalidate, br.trailer_commit
+        reading, revoked = [], []
+
+        def revoke():
+            self.assertFalse(revoked, "one local revocation, never pushed")
+            text = self.brief.read_text()
+            self.assertEqual(text.count("  C\n"), 1)
+            self.brief.write_text(text.replace("  C\n", "  A\n"))
+            v.git(self.wt, "commit", "-qam", "Owner revokes C locally")
+            revoked.append(v.git(self.wt, "rev-parse", "HEAD"))
+
+        def judged(*args, **kw):
+            result = real_judged(*args, **kw)
+            if phase == "answer-read" and reading:
+                revoke()   # after the answer snapshot, before the immutable provenance reads
+            return result
+
+        def revalidate(*args, **kw):
+            reading.append(True)
+            try:
+                return real_revalidate(*args, **kw)
+            finally:
+                reading.clear()
+
+        def trailer(*args, **kw):
+            result = real_trailer(*args, **kw)
+            if phase == "trailer" and args[-1].startswith("land session="):
+                revoke()   # after validation, immediately before _land_publish
+            return result
+
+        out, err = io.StringIO(), io.StringIO()
+        with patch.dict(os.environ, CLAUDE_CODE_SESSION_ID="land-local-revocation"), \
+                patch.object(br, "vendor_judged", side_effect=judged), \
+                patch.object(br, "_land_revalidate", side_effect=revalidate), \
+                patch.object(br, "trailer_commit", side_effect=trailer), \
+                patch.object(br, "net", wraps=br.net) as network, \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = br.main(["answer", "--vendor", "--expect", "land", "--cli", "codex", str(self.wt)])
+        self.assertEqual(len(revoked), 1, "the owner committed after the inspected snapshot")
+        self.assertEqual(rc, 2, out.getvalue() + err.getvalue())
+        self.assertIn("moved before publication", err.getvalue())
+        self.assertFalse(any("push" in call.args[1:] for call in network.call_args_list), "no publication attempted")
+        self.assertEqual(v.git(self.wt, "rev-parse", "HEAD"), revoked[0], "the owner's new commit remains")
+        self.assertEqual(v.git(self.wt, "rev-parse", ref), before_round)
+        self.assertEqual(v.git(self.wt, "ls-remote", "origin"), before_origin, "neither origin ref moves")
+        self.assertEqual(v.git(self.wt, "status", "--porcelain"), "")
+        self.assertIn("status: not started", (self.wt / "docs/plan.md").read_text())
+
+    def test_local_c_revocation_during_answer_read_publishes_neither_ref(self):
+        self._land_local_revocation("answer-read")
+
+    def test_local_c_revocation_during_trailer_write_publishes_neither_ref(self):
+        self._land_local_revocation("trailer")
+
     def built_branch(self):
         (self.wt / "built.py").write_text("built = 1\n")
         v.git(self.wt, "add", "built.py"); v.git(self.wt, "commit", "-qm", "the build whose loop diverged")
@@ -14913,6 +15524,60 @@ First step description.
         self.assertIn("answered elsewhere while this run started", self.state()["end_reason"])
         self.assertFalse(self.audit.exists())
 
+    def test_a_redesign_b_changed_to_c_during_start_is_not_taken_as_continue(self):
+        self.built_branch()
+        self._plan_for_land()
+        self.redesign_hit("B")
+        (self.repo / "other.py").write_text("main side\n")
+        self.git("add", "other.py"); self.git("commit", "-qm", "main moves"); self.git("push", "-q", "origin", "main")
+        hooks = Path(v.git(self.wt, "rev-parse", "--path-format=absolute", "--git-path", "hooks"))
+        hooks.mkdir(exist_ok=True)
+        change, mark = self.root / "change-answer.py", self.root / "changed-answer"
+        change.write_text(
+            "from pathlib import Path\nimport subprocess\n"
+            "p = Path(%r)\np.write_text(p.read_text().replace('  B\\n', '  C\\n'))\n"
+            "subprocess.run(['git', '-C', %r, 'commit', '-qam', 'Owner changes to C'], check=True)\n"
+            "subprocess.run(['git', '-C', %r, 'push', '-q', 'origin', 'HEAD:refs/heads/claude/laptop/build'], check=True)\n"
+            % (str(self.brief), str(self.wt), str(self.wt)))
+        for name in ("post-merge", "post-commit"):
+            hook = hooks / name
+            hook.write_text("#!/bin/sh\n[ -e %s ] || { : > %s; env -u GIT_DIR -u GIT_INDEX_FILE %s %s; }\n"
+                            % tuple(shlex.quote(str(p)) for p in (mark, mark, sys.executable, change)))
+            hook.chmod(0o755)
+        r = self.launch(CLEAN_REVIEWS="1")
+        self.assertTrue(mark.exists(), "the owner changed the answer while main merged")
+        self.assertEqual(self.state()["turns"], 0, r.stdout + r.stderr)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("expected continue", self.state()["end_reason"])
+        self.assertNotIn("Build-review: land ", self.round_ref_on_origin())
+        self.assertNotIn("Build-review: continue ", self.round_ref_on_origin())
+        self.assertFalse(self.audit.exists(), "the changed answer starts no builder or review turn")
+
+    def test_standing_land_distinguishes_absent_and_unread_local_round_refs(self):
+        v.git(self.wt, "remote", "remove", "origin")
+        ref = "refs/build-review/claude/laptop/build"
+        path = Path(v.git(self.wt, "rev-parse", "--path-format=absolute", "--git-path", ref))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        br = v.common.load_source("vendor_local_ref_read", B / "build-review")
+        for value in ("broken\n", "ref: refs/build-review/missing\n", "f" * 40 + "\n"):
+            with self.subTest(ref=value):
+                path.write_text(value)
+                r = cmd(sys.executable, B / "build-review", "standing-land", self.wt)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn(v.HIT_UNJUDGED, r.stderr)
+                self.assertIsNone(br.ref_tip(str(self.wt), ref))
+                self.assertEqual(path.read_text(), value, "reading does not repair or remove the broken ref")
+        path.unlink()
+        self.assertEqual(br.ref_tip(str(self.wt), ref), "")
+        self.assertEqual(cmd(sys.executable, B / "build-review", "standing-land", self.wt).returncode, 3)
+        path.mkdir()   # a prefix shared with longer branch names is no round ref
+        self.assertEqual(br.ref_tip(str(self.wt), ref), "")
+        path.rmdir()
+        v.git(self.wt, "update-ref", ref, "HEAD")
+        v.git(self.wt, "pack-refs", "--all")
+        self.assertFalse(path.exists(), "the valid ref is packed")
+        self.assertEqual(br.ref_tip(str(self.wt), ref), v.git(self.wt, "rev-parse", "HEAD"))
+
     def test_an_unwritten_question_whose_doc_does_not_read_stays_claudes(self):
         two = "".join("\n- **D1 — %s?**\n  - A — x\n\n  ➤ Answer:\n" % n for n in ("first", "second"))
         self.brief.write_text(self.brief.read_text() + two)
@@ -14929,17 +15594,28 @@ First step description.
         self.assertEqual((self.state()["outcome"], self.state()["turns"]), ("held", 0), r.stdout + r.stderr)
         self.assertNotIn("continue session=", self.round_ref_on_origin())
 
-    def test_a_redesign_answer_that_is_not_b_stays_claudes(self):
+    def test_a_redesign_answer_that_is_not_b_uses_its_own_road(self):
         ref, brief = "refs/build-review/claude/laptop/build", self.brief.read_text()
         for answer in ("A", "C", ""):
             with self.subTest(answer=answer):
                 self.brief.write_text(brief)
                 self.redesign_hit(answer)
                 v.git(self.wt, "push", "-q", "origin", ref)
+                before = v.git(self.wt, "rev-parse", "HEAD", ref)
+                origin_before = v.git(self.wt, "ls-remote", "origin", "refs/heads/claude/laptop/build", ref)
                 r = self.launch("--preflight")
-                self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
-                self.assertIn(("answered by the owner: %s D7" if answer else "open for the owner: %s D7")
-                              % self.brief.relative_to(self.wt), r.stderr)
+                if answer == "C":
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                else:
+                    self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+                    self.assertIn(("answered by the owner: %s D7" if answer else "open for the owner: %s D7")
+                                  % self.brief.relative_to(self.wt), r.stderr)
+                self.assertFalse(self.audit.exists(), "preflight starts no builder turn")
+                self.assertEqual(v.git(self.wt, "rev-parse", "HEAD", ref), before,
+                                 "preflight leaves the local branch and round ref unchanged")
+                self.assertEqual(v.git(self.wt, "ls-remote", "origin", "refs/heads/claude/laptop/build", ref),
+                                 origin_before, "preflight publishes neither stamps nor a land decision")
+                self.assertEqual(v.git(self.wt, "status", "--porcelain"), "")
                 v.git(self.wt, "push", "-q", "origin", ":" + ref)
                 v.git(self.wt, "update-ref", "-d", ref)
 
@@ -30263,9 +30939,9 @@ class StandsPreflightTests(unittest.TestCase):
                                out=self.rv.PARKED_STANDS + "\nopen for the owner: docs/handoff/2026-12-19-x.md D1\n")
         self.assertIn("open for the owner: docs/handoff/2026-12-19-x.md D1", with_cap)
         self.assertIsNone(self.judged(self.rv.redesign_stands, 3, "hit"))
-        # answer-road-redo S5: what a vendor run acts on is no refusal; what does not read is neither "no question"
+        # answer-road-redo S5–S6: what a vendor run acts on is no refusal; what does not read is neither "no question"
         # nor this builder's fault, but a wait
-        for line in ("vendor: continue docs/plan.md D2", "vendor: unwritten", "road: split"):
+        for line in ("vendor: continue docs/plan.md D2", "vendor: land docs/plan.md D2", "vendor: unwritten", "road: split"):
             self.assertIsNone(self.judged(self.rv.redesign_stands, 0, "hit", out="abcdef1234567\n" + line + "\n"))
         # no fault of this row keeps an unwritten question from the owner: a Claude run writes it, in dispatch's words.
         # agybuild's own pre-flight runs here: it returns its refusal and raises nothing

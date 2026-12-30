@@ -43,6 +43,12 @@
 
 
 
+- answer-road-redo S6 (2026-12-29, `docs/answer-road-redo-2026-12-22.md`): `ask`'s `claude_question` now queries
+  `build-review stands --vendor` (moved together with `dispatch`'s `claude_excepted` now that `Redesign? C` runs on
+  vendors too), so resuming an answered `Redesign?` B or C no longer forces Claude (`tests/test_ask.sh`).
+- answer-road-redo S6 owner intake (2026-12-30): an attended owner's answer carried by the open resume road
+  defers a standing question's arm choice until fire applies and validates it. An empty `Redesign?` answered C
+  through `ask answer --send-only` retains vendor eligibility; unread evidence still suppresses the draw.
 - A question's card leaves out the receipt keel writes over a saved page note (keel-save-notes S1).
 
 - idea-start S32 (2026-12-29): on the backlog's Course doc a room's yes gives way, on an idea and on a step, to a signed

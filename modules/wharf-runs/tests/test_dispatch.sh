@@ -3531,7 +3531,7 @@ check "$pstays" "0 1 0" "  a folder that is no checkout 0, a checkout with no pr
 echo "check-inline-isolated: claude_excepted tells no exception from one it could not read"
 cat > "$T/lrev-reader/review.py" <<'PY'
 import os, sys
-rc, out = os.environ["RV_" + sys.argv[1].upper()].split(":")
+rc, out = os.environ["RV_" + sys.argv[1].upper()].split(":", 1)
 print(out, end="")
 sys.exit(int(rc))
 PY
@@ -3542,6 +3542,12 @@ lexc() {
    export RV_HIT="$1" RV_STANDS="$2"; claude_excepted "${3:-3}"; printf '%s' "$?")
 }
 check "$(lexc 3: 3:) $(lexc 0:h 3:) $(lexc 3: 0:D1)" "1 0 0" "  none 1; a hit or a park answer 0"
+check "$(lexc "0:h
+vendor: land docs/p.md D2" 3:) $(lexc "0:h
+vendor: continue docs/p.md D2" 3:) $(lexc "0:h
+road: split" 3:) $(lexc "0:h
+vendor: unwritten" 3:) $(lexc "0:h
+open for the owner: docs/p.md D2" 3:)" "1 1 1 0 0" "  vendor-handled hit (land/continue/split) is no Claude exception; unwritten or open owner hit is"
 check "$(lexc 2: 3:) $(lexc 3: 2:)" "2 2" "  a round ref or a standing item that does not read: 2"
 check "$(lexc 3: 1: 4) $(lexc 3: 1: 3)" "1 2" "  a brief that is not valid UTF-8 (4): stands, which crashes on one, is not asked"
 

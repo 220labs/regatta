@@ -965,9 +965,9 @@ class Checkpoints:
             self.put(snapshot_recoveries=kept)
         unpublished = [rec for rec in kept if not rec.get("pushed")]
         if unpublished:
-            raise v.Held("a landing review round keeps the vendor snapshot it would discard, and %s did not reach origin "
-                         "(%s); origin's snapshot stays until it does: dispatch the round again" % (
-                             ", ".join("%s at %s" % (rec["sha"][:12], rec["ref"]) for rec in unpublished),
+            raise v.Held("%s: the vendor snapshot this run would discard is kept first, and %s did not reach origin "
+                         "(%s); origin's snapshot stays until it does: dispatch it again" % (
+                             why, ", ".join("%s at %s" % (rec["sha"][:12], rec["ref"]) for rec in unpublished),
                              "; ".join(str(rec.get("note") or "not pushed") for rec in unpublished)))
 
     def discard_saved(self, observed: str) -> None:
