@@ -135,9 +135,13 @@ class Card(unittest.TestCase):
                 subprocess.run(["git", "-C", t, "config", "remote.origin.url", url], check=True)
                 self.assertEqual(gh_prs.origin_slug(t), slug, url)
                 run = mock.Mock(return_value=mock.Mock(returncode=0, stdout="[]"))
-                with mock.patch.object(gh_prs, "origin_slug", lambda _t, slug=slug: slug), mock.patch.object(subprocess, "run", run):
+                with mock.patch.object(gh_prs, "origin_slug", lambda _t, remote="origin", slug=slug: slug if remote == "origin" else None), mock.patch.object(subprocess, "run", run):
                     helmlib._gh_prs(t, "all", 5)
                 self.assertEqual("--repo" in run.call_args[0][0], bool(slug))
+            for url in ("https://github.com/o/fork.git", "https://github.com/up/tool.git"):
+                subprocess.run(["git", "-C", t, "config", "remote.%s.url" % ("upstream" if "up/" in url else "origin"), url], check=True)
+            with mock.patch.object(gh_prs, "listed", side_effect=lambda slug, *_a, **kw: [{"number": 1, "url": slug, "by": kw.get("search")}]):
+                self.assertEqual([(p["url"], p["by"]) for p in helmlib._gh_prs(t, "all", 5)], [("o/fork", None), ("up/tool", "author:@me")])   # those opened on the parent too
 
 
 class Merged(unittest.TestCase):
@@ -312,15 +316,21 @@ class Brief(unittest.TestCase):
         ref = {"label": "sealed ship", "url": "https://example.invalid/s", "kind": "ship", "id": "x"}
         out.update(headline="A sealed day", achievements=[{"text": "sealed door", "repo": "delta", "big": True, "refs": [ref]}])
         (Path(self.t.name) / B.KEPT).write_text(json.dumps(kept))
-        (Path(self.t.name) / B.FIGURES).write_text(json.dumps({"x": [{"kind": "diagram", "src": "data:a", "caption": "c", "url": None}, {"kind": "shot", "src": "d" * B.FIGURES_MAX}]}))
+        (Path(self.t.name) / B.FIGURES).write_text(json.dumps({"fence": "k", "ships": {"x": [{"kind": "diagram", "src": "data:a", "caption": "a sealed door", "url": None}, {"kind": "shot", "src": "d" * B.FIGURES_MAX}]}}))
         self.days[0]["ships"][0]["url"] = "https://example.invalid/s"
         B.attach(self.days, "k", lambda v: v.replace("sealed", "<s>"), lambda ts: "12:00")
         self.assertEqual((d["brief"]["headline"], d["brief"]["achievements"]),
                          ("A <s> day", [{"text": "<s> door", "repo": "delta", "big": True, "refs": [dict(ref, label="<s> ship")]}]))
         self.assertEqual([(f["kind"], f["url"]) for f in d["ships"][0]["figures"]], [("diagram", "https://example.invalid/s")])   # the second passes the page's bound
         f = d["ships"][0]["figures"][0]
+        self.assertEqual(f["caption"], "a <s> door")
         self.assertNotIn("src", f)   # the state is polled whole: the image has a file of its own
         self.assertEqual(B.pictures(self.days), {f["key"]: "data:a"})
+        cache = Path(self.t.name) / "day-figures"
+        cache.mkdir()
+        (cache / "drawn").write_text("x")
+        B.attach(self.days, "another", str, lambda ts: "12:00")   # drawn under another fence: off the page and off the disk
+        self.assertEqual((d["ships"][0]["figures"], (Path(self.t.name) / B.FIGURES).exists(), cache.exists(), B.pictures(self.days)), ([], False, False, {}))
 
     def test_a_figure_read_in_part_is_high_or_nothing(self):
         for n, d in enumerate(self.days):
@@ -454,6 +464,46 @@ class Brief(unittest.TestCase):
         self.assertEqual(B.blurb(body), "The search can write to a new index, and read it in shadow.")
         self.assertLessEqual(len(B.blurb("word " * 400)), B.SAID)
         self.assertEqual(B.blurb(None), "")
+        self.assertEqual(B.blurb("Now `day_brief.py` reads HELM_DAY_JOB, and _the whole_ __put_figures__ runs once a day."), "Now day_brief.py reads HELM_DAY_JOB, and the whole put_figures runs once a day.")
+        self.assertEqual(B.blurb("The sealed scope's ledger now adds up on its own.\n\nThe open side can print its table as well.", hides=lambda t: "sealed" in t),
+                         "The open side can print its table as well.")
+
+        for text, kept in (("Fixes the login loop that signed people out every hour.", True), ("Plan pages now open in one click from every card.", True),
+                           ("Fixes #12, which signed people out every hour of the day.", False), ("Refs: https://example.invalid/a/very/long/address/indeed", False),
+                           ("Check: green on every machine that there is to run it on.", False), ("Step S3 — the third of the plan, as its doc describes it.", False)):
+            self.assertEqual(bool(B.blurb(text)), kept, text)
+
+    def test_no_raw_word_is_read_without_a_fence(self):
+        for fence in (mock.Mock(torn=True, blind=False), mock.Mock(torn=False, blind=True)):
+            with mock.patch.dict(sys.modules, {"backlog": mock.Mock(Fence=lambda _c, fence=fence: fence)}), mock.patch.object(B.helmlib, "_common"):
+                self.assertIsNone(B._hides())
+        fence = mock.Mock(torn=False, blind=False, scrub=lambda t: t.replace("sealed", "<scope>"))
+        with mock.patch.dict(sys.modules, {"backlog": mock.Mock(Fence=lambda _c: fence)}), mock.patch.object(B.helmlib, "_common"):
+            self.assertEqual([B._hides()(t) for t in ("a sealed door", "a door")], [True, False])
+        with mock.patch.dict(os.environ, {"PLAN_NO_GH": ""}), mock.patch.object(B.gh_prs, "listed") as listed:
+            self.assertEqual(B.bodies(self.days[0], {"delta"}, None), {})
+        self.assertFalse(listed.called)
+        fake = mock.Mock()
+        with mock.patch.dict(sys.modules, {"day_figures": fake}), mock.patch.object(B, "_hides", lambda: None):
+            B.draw(self.days, "s", "k")
+        self.assertFalse(fake.figures.called or (Path(self.t.name) / B.FIGURES).exists())
+
+    def test_a_fence_set_while_a_day_is_prepared_holds_before_the_model(self):
+        root = Path(self.t.name)
+        gate = mock.Mock(_picked_dir=lambda _repo: "")
+        common = mock.Mock(__file__=__file__)
+        common.load_source.return_value = gate
+        for at in ("draw", "bodies"):
+            (root / "overview-reports.json").write_text(json.dumps({"sig": "s", "days": self.days}))
+
+            def moves(*_a):
+                (root / "overview-reports.json").write_text(json.dumps({"sig": "another", "days": []}))
+                return {}
+            with mock.patch.object(B, "collect", lambda _d: None), mock.patch.object(B, "draw", lambda *_a: None), mock.patch.object(B, "bodies", lambda *_a: {}), \
+                    mock.patch.object(B, at, moves), mock.patch.object(B, "ask") as ask, mock.patch.object(B, "_hides", lambda: None), mock.patch.object(B.helmlib, "_common", lambda: common), \
+                    mock.patch.object(B.os, "nice", lambda _n: 0), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(B._run(root, "s", "k"), 0)
+            self.assertFalse(ask.called, at)
 
     def test_the_days_words_are_asked_once_a_repo(self):
         d = day("2026-11-01")
@@ -461,7 +511,7 @@ class Brief(unittest.TestCase):
                        dict(row("#3"), repo="tenant", url="https://github.com/o/tenant/pull/3")]
         run = mock.Mock(return_value=mock.Mock(returncode=0, stdout=json.dumps([{"url": "https://github.com/o/delta/pull/1", "body": "It now opens a door for everyone who asks for it."}])))
         with mock.patch.dict(os.environ, {"PLAN_NO_GH": ""}), mock.patch.object(B.subprocess, "run", run), mock.patch.object(B.helmlib, "_common"):
-            self.assertEqual(B.bodies(d, {"delta"}), {"https://github.com/o/delta/pull/1": "It now opens a door for everyone who asks for it."})
+            self.assertEqual(B.bodies(d, {"delta"}, lambda _t: False), {"https://github.com/o/delta/pull/1": "It now opens a door for everyone who asks for it."})
         self.assertEqual([c[0][0][4] for c in run.call_args_list], ["o/delta"])
         self.days[0].update(landed=d["landed"], orphans=[dict(d["landed"][0], title="A door")])
         doc, items = B.packet(self.days, 0, {"delta"}, {"https://github.com/o/delta/pull/1": "said"})
@@ -475,10 +525,14 @@ class Brief(unittest.TestCase):
         self.days[0]["ships"] = [{"id": i, "url": None} for i in ("doc:delta:docs/tide.md", "doc:delta:docs/gone.md", "doc:closed:docs/tide.md", "plan-1")]
         fake = mock.Mock(figures=mock.Mock(return_value=[{"src": "data:x"}]))
         with mock.patch.dict(sys.modules, {"day_figures": fake}), mock.patch.object(B.helmlib, "repo_tops", lambda: {"delta": [top], "closed": [top]}), \
-                mock.patch.object(B.helmlib, "guarded", lambda n: n == "closed"):
-            B.draw(self.days)
+                mock.patch.object(B.helmlib, "guarded", lambda n: n == "closed"), mock.patch.object(B, "_hides", lambda: str):
+            B.draw(self.days, "s", "k")   # no reports copy of this sig: a fence moved while it drew, and nothing is kept
+            self.assertFalse((Path(self.t.name) / B.FIGURES).exists())
+            (Path(self.t.name) / "overview-reports.json").write_text(json.dumps({"sig": "s"}))
+            fake.figures.reset_mock()
+            B.draw(self.days, "s", "k")
         self.assertEqual([c[0][:3] for c in fake.figures.call_args_list], [(top, "docs/tide.md", "words")])
-        self.assertEqual(json.loads((Path(self.t.name) / B.FIGURES).read_text()), {"doc:delta:docs/tide.md": [{"src": "data:x"}]})
+        self.assertEqual(json.loads((Path(self.t.name) / B.FIGURES).read_text()), {"fence": "k", "ships": {"doc:delta:docs/tide.md": [{"src": "data:x"}]}})
 
     def _run(self, logins, answer, code=0):
         """The job over a stand-in claude that keeps what it was sent."""

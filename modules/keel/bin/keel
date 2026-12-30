@@ -9381,6 +9381,7 @@ MERMAID_URLS = tuple(u % MERMAID_VERSION for u in ("https://cdn.jsdelivr.net/npm
 MERMAID_MAX = 8 * 1024 * 1024
 MERMAID_TIMEOUT = 8
 MERMAID_RETRY = 600
+MERMAID_OWN = re.compile(r"\b(?:parse|lexical|syntax) error\b|no diagram type detected", re.I)   # words about the text: never the run's fault
 
 
 def _keel_cache():
@@ -9642,7 +9643,7 @@ def mermaid_draw(todo, d, got, own, deadline=None):
         except (Stop, OSError) as e:   # OSError: a KEEL_CHROME that will not start
             res, why = None, str(e)
     errs = {r.get("err") if isinstance(r, dict) else None for r in res} if isinstance(res, list) else set()
-    if isinstance(res, list) and len(res) > 1 and len(errs) == 1 and None not in errs:
+    if isinstance(res, list) and len(res) > 1 and len(errs) == 1 and None not in errs and not MERMAID_OWN.search(str(next(iter(errs)))):
         # every job failed the same way: the run's fault (an old Chromium, the build), not each diagram's
         why = "every diagram failed alike: %s" % " ".join(str(next(iter(errs))).split())[:200]
         res = None

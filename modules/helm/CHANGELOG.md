@@ -33,7 +33,8 @@
   The page is drawn, not listed: the headline is its title, the top achievements are tiles, landings show by the hour and as
   dots per project, and a finished ship's card has its pictures, its goal bars and its steps on a timeline. A picture opens
   large on a click. The pictures are in `figures.json`, read once by key, so the state the page polls stays small.
-  Export PDF prints the report alone, on A4 or Letter.
+  Export PDF prints the report alone, on A4 or Letter. No paragraph of a pull request, picture or caption that names a
+  confidential scope is read or shown, and a changed fence removes every picture drawn before it.
 - Backlog Course reads (2026-12-28): failed Git reads stop publication and keep page Saves pending for retry,
   preserving holds, answer authors and Open feedback. Missing documents and root parents remain empty; pruned
   dropped commits hold no pass. Releases dated beyond the clock allowance cover no later hold, including stored

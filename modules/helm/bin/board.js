@@ -2299,21 +2299,21 @@
     setTimeout(function () { URL.revokeObjectURL(u); }, 60000);
     toast('No tab could open here: the page to print was saved as a file');
   }
-  addEventListener('beforeprint', function () {
+  function paperOn() {
     if (!onDay() || V.print) return;
     var r = document.documentElement;
     V.print = { theme: r.getAttribute('data-theme'), night: r.hasAttribute('data-night'), title: document.title };
     r.setAttribute('data-theme', 'light'); r.removeAttribute('data-night'); r.classList.add('dayprint'); document.title = paperTitle();
     render(); paperLinks($('#main'));
-  });
-  addEventListener('afterprint', function () {
+  }
+  function paperOff() {
     var was = V.print, r = document.documentElement;
     if (!was) return;
     V.print = null; r.classList.remove('dayprint'); document.title = was.title;
     if (was.theme === null) r.removeAttribute('data-theme'); else r.setAttribute('data-theme', was.theme);
     if (was.night) r.setAttribute('data-night', '');
     render();
-  });
+  }
   function engineHTML() {   // the Engine room's body (engine.js); without its files, the board's ops line and Intake cards as before
     if (EV()) return EV().html();
     var h = S.header || {};
@@ -3383,6 +3383,8 @@
     var q = (V.view === 'decide' || V.view === 'skippers') && kdc && kdc.K && kdc.K.cur && kdc.K.cur();
     if (q && q.dataset && q.dataset.doc && q.dataset.n) touchMetric(q.dataset.doc, q.dataset.n, true);
   }, true);
+  addEventListener('beforeprint', paperOn);
+  addEventListener('afterprint', paperOff);
   addEventListener('resize', function () {
     if (Math.abs(innerWidth - lastW) > 40) { lastW = innerWidth; render(); }
     placeBoats();

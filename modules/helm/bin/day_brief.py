@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import statistics
 import subprocess
 import sys
@@ -42,8 +43,9 @@ CALL_S = 240
 OLD = 2 * 3600     # a running day read longer ago than this says so
 SHIP_DAYS = 45     # how far back a finished ship's spend is read
 COLLECT_S = 1500
-DRAW_S = 120          # what the ships' pictures may take of a run
-READ_S = 900          # what each part may take of it: with CALLS calls of CALL_S after it, a slow run still ends inside EVERY
+DRAW_S = 60           # what the ships' pictures may take of a run
+WORDS_S = 45          # and the words of one day's pull requests
+READ_S = 840          # what each part may take of it: with both above and CALLS calls of CALL_S after it, a slow run still ends inside EVERY
 SHAPE = 2          # the kept summary's: a day kept under another is written again
 LISTS = (("achievements", 14), ("issues", 8), ("anomalies", 4))
 BIG = 3            # achievements the page shows as cards
@@ -290,7 +292,7 @@ def attach(days, fence_key, clean, clock, wide=None):
     confidential since may be in its words). CLEAN scrubs a line, CLOCK(ts) gives a shown time; WIDE: put_blocked."""
     put_resources(days, clock)
     put_blocked(days, fence_key, clean, wide)
-    put_figures(days)
+    put_figures(days, fence_key, clean)
     kept = _json(_root() / KEPT) or {}
     if kept and kept.get("fence") != fence_key:   # words written under another fence: gone, not only unshown
         try:
@@ -337,24 +339,34 @@ def _figure_key(f):
 def pictures(days):
     """{key: the image} of every picture DAYS names: the board's figures.json. The page polls its state whole every 30 s, so
     the images stay out of it and are fetched once."""
-    kept = _json(_root() / FIGURES)
     want = {f.get("key") for d in days or () for s in d.get("ships") or () for f in s.get("figures") or ()}
-    all_ = {_figure_key(f): f.get("src") for v in (kept.values() if isinstance(kept, dict) else ()) for f in v or ()}
+    all_ = {_figure_key(f): f.get("src") for v in _drawn().values() for f in v or ()}
     return {k: v for k, v in all_.items() if k in want}
 
 
-def put_figures(days):
+def _drawn(fence_key=None):
+    """{ship id: its pictures} as the job kept them; under FENCE_KEY alone where one is given."""
+    kept = _json(_root() / FIGURES)
+    ships = kept.get("ships") if isinstance(kept, dict) and fence_key in (None, kept.get("fence")) else None
+    return ships if isinstance(ships, dict) else {}
+
+
+def put_figures(days, fence_key, clean):
     """What the job drew, on each finished ship: the picture's words, size and key (pictures() holds the image); the newest
-    days' first, up to FIGURES_MAX in all."""
-    kept, left = _json(_root() / FIGURES) or {}, FIGURES_MAX
+    days' first, up to FIGURES_MAX in all. Pictures drawn under another fence leave the disk, their cached copies too: a
+    repo made confidential since may be in them."""
+    kept, left, was = _drawn(fence_key), FIGURES_MAX, _json(_root() / FIGURES)
+    if was is not None and not (isinstance(was, dict) and was.get("fence") == fence_key):
+        (_root() / FIGURES).unlink(missing_ok=True)
+        shutil.rmtree(str(_root() / "day-figures"), ignore_errors=True)
     for d in reversed(days):
         for s in d["ships"]:
             s["figures"] = []
-            for f in kept.get(s["id"]) or () if isinstance(kept, dict) else ():
+            for f in kept.get(s["id"]) or ():
                 size = len(f.get("src") or "")
                 if size <= left:
                     left -= size
-                    s["figures"].append(dict({k: v for k, v in f.items() if k != "src"}, key=_figure_key(f), url=f.get("url") or s.get("url")))
+                    s["figures"].append(dict({k: v for k, v in f.items() if k != "src"}, caption=clean(f.get("caption") or ""), key=_figure_key(f), url=f.get("url") or s.get("url")))
 
 
 def kick(sig, fence_key):
@@ -402,15 +414,36 @@ def collect(days):
         print("day-resources: %s" % type(e).__name__)
 
 
-def draw(days):
+def _moved(sig):
+    """Whether the reports copy is no longer SIG's: the board built one under another fence, or took this one away."""
+    return (_json(_root() / "overview-reports.json") or {}).get("sig") != sig
+
+
+def _hides():
+    """Whether a text holds a confidential scope's word, as the registry stands now; None where the fence does not read:
+    then no raw text is read. The page's rows are scrubbed already, a pull request's body and a doc's pictures are not."""
+    try:
+        import backlog
+        fence = backlog.Fence(helmlib._common())
+    except Exception as e:   # noqa: BLE001  # cq: broad-except no fence, nothing raw read
+        print("no fence: %s" % type(e).__name__)
+        return None
+    return None if fence.torn or fence.blind else lambda text: fence.scrub(text) != text
+
+
+def draw(days, sig, fence_key):
     """Each finished ship's pictures, out of its own doc and the folder beside it (day_figures), kept for put_figures.
-    A plan.json ship has no doc; a doc whose path the fence rewrote is not found, so it is never read."""
+    A plan.json ship has no doc; a doc whose path the fence rewrote is not found, so it is never read. A picture whose
+    own words name a confidential scope is left out; a raster's pixels are not read, only its name and its caption."""
+    hides = _hides()
     try:
         import day_figures
     except ImportError:
         return
+    if hides is None:
+        return
     tops, out, until = helmlib.repo_tops(), {}, time.time() + DRAW_S
-    was = _json(_root() / FIGURES) or {}
+    was = _drawn(fence_key)
     for s in (s for d in reversed(days) for s in d["ships"]):
         kind, _, rest = str(s["id"]).partition(":")
         repo, _, rel = rest.partition(":")
@@ -420,43 +453,52 @@ def draw(days):
         if time.time() > until:
             out[s["id"]] = was.get(s["id"]) or []
             continue
-        out[s["id"]] = day_figures.figures(top, rel, (top / rel).read_text(encoding="utf-8", errors="replace"), s.get("url"), until)
-    _save(_root() / FIGURES, out)
+        out[s["id"]] = day_figures.figures(top, rel, (top / rel).read_text(encoding="utf-8", errors="replace"), s.get("url"), until, hides)
+    if not _moved(sig):
+        _save(_root() / FIGURES, {"fence": fence_key, "ships": out})
 
 
-_SKIP = re.compile(r"^\W*(?:check|checks|evidence|learnings|shipped|held|do this now|undo|generated with|step|steps|plan|closes|fixes|refs?)\b", re.I)
+# a label ("Check: green", "Step S3 — …") or a pointer ("Fixes #12") says nothing of the change; "Fixes the login loop" does
+_SKIP = re.compile(r"^\W*(?:(?:do this now|generated with)\b|(?:checks?|evidence|learnings|shipped|held|undo|steps?|plan)(?:\s+[A-Z]?\d[\w.]*)?\s*(?:[:—–]|$)"
+                   r"|(?:closes|fixes|refs?):?\s+(?:issue\s+)?(?:\S*#\d|https?:))", re.I)
 
 
-def blurb(body, n=SAID):
-    """A pull request's own words on what it brings: its first paragraphs that are prose, without marks, code or tables."""
+def blurb(body, n=SAID, hides=None):
+    """A pull request's own words on what it brings: its first paragraphs that are prose, without marks, code or tables,
+    and none that HIDES (a confidential scope's word in it)."""
     text = re.sub(r"```.*?(?:```|\Z)|<!--.*?-->", "\n\n", str(body or ""), flags=re.S)
     out = []
     for para in re.split(r"\n\s*\n", text):
         lines = [x.strip() for x in para.splitlines() if x.strip() and not re.match(r"\s*(?:#|\||>|[-*]\s*\[[ xX]\])", x)]
         said = re.sub(r"^[-*]\s+", "", re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", " ".join(lines)))
-        said = re.sub(r"[*`_]{1,3}(?=\S)|(?<=\S)[*`_]{1,3}", "", said)
-        if len(said) >= 40 and not _SKIP.match(said):
+        said = re.sub(r"[*`]{1,3}(?=\S)|(?<=\S)[*`]{1,3}", "", said)
+        said = re.sub(r"(?<!\w)(_{1,3})(?=\S)(.+?)(?<=\S)\1(?!\w)", r"\2", said)   # a pair around words: an identifier keeps its own
+        if len(said) >= 40 and not _SKIP.match(said) and not (hides and hides(para)):
             out.append(said)
         if sum(map(len, out)) >= n:
             break
     return _line(" ".join(out), n)
 
 
-def bodies(day, allowed):
-    """{a landing's url: blurb()} of the day's pull requests in the repos ALLOWED names: one GitHub search a repo. One that
-    does not answer leaves its titles alone."""
+def bodies(day, allowed, hides):
+    """{a landing's url: blurb()} of the day's pull requests in the repos ALLOWED names: one GitHub search a repo, WORDS_S
+    in all. One that does not answer leaves its titles alone; HIDES None (no fence that reads): titles alone too."""
     slugs, out = {}, {}
     for r in day["landed"]:
         m = re.match(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/\d+$", str(r.get("url") or ""))
         if m and r.get("repo") in allowed:
             slugs[m.group(1)] = True
-    if os.environ.get("PLAN_NO_GH"):
+    if hides is None or os.environ.get("PLAN_NO_GH"):
         return out
+    until = time.time() + WORDS_S
     span = "merged:%s..%s" % tuple(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(day[k])) for k in ("starts", "ends"))
     helmlib._common()   # puts gh back to the host's own login
     for slug in slugs:
+        left = until - time.time()
+        if left < 1:
+            break
         try:
-            out.update({p["url"]: blurb(p.get("body")) for p in gh_prs.listed(slug, "url,body", "merged", 300, search=span)})
+            out.update({p["url"]: blurb(p.get("body"), hides=hides) for p in gh_prs.listed(slug, "url,body", "merged", 300, search=span, timeout=left)})
         except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.TimeoutExpired):
             continue
     return out
@@ -501,7 +543,7 @@ def packet(days, i, allowed, said=None):
     return doc, items
 
 
-def _line(v, n=260):
+def _line(v, n=200):   # the page cuts a line here too (helm_render.scrub), mid-word
     s = re.sub(r"\s+", " ", v).strip() if isinstance(v, str) else ""
     return helmlib.clip(s, n)
 
@@ -596,12 +638,12 @@ def _run(root, sig, fence_key):
         return 0
     days = reports["days"]
     collect(days)
-    if (_json(root / "overview-reports.json") or {}).get("sig") != sig:   # collecting takes minutes: a fence set meanwhile holds before a model reads a word
+    if _moved(sig):   # collecting takes minutes: a fence set meanwhile holds before a model reads a word
         print("the fence or the week moved on: the next run reads it")
         return 0
     put_resources(days, lambda ts: time.strftime("%H:%M", time.localtime(ts)))   # DAYS hold what stood before this run
     try:
-        draw(days)
+        draw(days, sig, fence_key)
     except Exception as e:   # noqa: BLE001  # cq: broad-except a picture that will not draw costs itself, never the summary
         print("no pictures: %s" % type(e).__name__)
     common = helmlib._common()
@@ -639,7 +681,10 @@ def _run(root, sig, fence_key):
             continue   # another day's repo may have a login of its own
         names = {r["repo"] for k in ("landed", "ships", "groups", "stopped", "blocked") for r in d.get(k) or () if r.get("repo")} | {x for s in d["ships"] for x in s.get("repos") or ()}
         allowed = {r for r in names if login_of(r) == login}
-        doc, items = packet(days, i, allowed, bodies(d, allowed))
+        doc, items = packet(days, i, allowed, bodies(d, allowed, _hides()))
+        if _moved(sig):   # drawing, GitHub and the call before took minutes too
+            print("the fence or the week moved on: the next run reads it")
+            return 0
         made += 1
         try:
             got, served = ask(gate, row, login, doc)

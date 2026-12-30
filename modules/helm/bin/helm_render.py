@@ -5229,7 +5229,7 @@ def _day_ships(days, index, plan_ships, whole, step_at, ship_prs, ship_brs, ship
             sorted(d["landed"], key=lambda x: -x["_t"]), index, plan_ships, stamped, lambda ts: dt.datetime.fromtimestamp(ts, tz).strftime("%b %d"))
 
 
-_BRANCHES = {}   # {checkout: (read at, its branch)}
+_DOC_BRANCH = {}   # {checkout: (read at, its branch)}
 
 
 def _blocked(records):
@@ -5243,10 +5243,11 @@ def _doc_url(r):
     top = next(iter(helmlib.repo_tops().get(r["repo"]) or ()), None)
     if top is None or r["sid"] != "doc:%s:%s" % (r["repo"], r["rel"]):
         return None
-    if top not in _BRANCHES or time.time() - _BRANCHES[top][0] > 60:   # a week's answers ask for a few hundred docs of a dozen checkouts
-        _BRANCHES[top] = (time.time(), _checkout_branch(top))
-    branch, slug = _BRANCHES[top][1], _github_slug(r["repo"])
-    return _page(r["repo"], branch, r["rel"]).get("url") or ("https://github.com/%s/blob/%s/%s" % (slug, branch, r["rel"]) if slug else None)
+    if top not in _DOC_BRANCH or time.time() - _DOC_BRANCH[top][0] > 60:   # a week's answers ask for a few hundred docs of a dozen checkouts
+        _DOC_BRANCH[top] = (time.time(), _checkout_branch(top))
+    branch, slug = _DOC_BRANCH[top][1], _github_slug(r["repo"])
+    there = slug and (Path(top) / r["rel"]).is_file()   # a doc still on its own branch has no file on this one: no link, never a 404
+    return _page(r["repo"], branch, r["rel"]).get("url") or ("https://github.com/%s/blob/%s/%s" % (slug, branch, r["rel"]) if there else None)
 
 
 # Reports is a week of history and the board's dearest view (58 s of a 258 s pass at a load of 59, 2026-12-18: usage-report's
@@ -6252,7 +6253,12 @@ def overview(deploy=False, as_json=False):
     put_state()
     put_json("engine.json", eng)
     put_json("backlog.json", bl)   # the deploy reads every BOARD_DEPLOYED file
-    put_json("figures.json", day_brief.pictures(st.get("days")))
+    try:
+        figs = day_brief.pictures(st.get("days"))
+    except Exception as e:   # noqa: BLE001  # cq: broad-except pictures that will not read cost themselves, never the board
+        print("helm board: the report's pictures did not read (%s)" % type(e).__name__, file=sys.stderr)
+        figs = {}
+    put_json("figures.json", figs)
     put_page()
     board_phase("backlog")
     fresh = backlog_fresh(bl)

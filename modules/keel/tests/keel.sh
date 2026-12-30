@@ -6511,6 +6511,11 @@ MDRAW_CACHE="$T/mdraw-allerr" FAKE_CHROME_MODE=allerr mfetch "$K/dia.md" pin-fak
 check "$(cat "$T/diaa.out") $(ls "$T/mdraw-allerr/mermaid-svg" | grep -c '[.]err$')" "not drawn True cached 0" \
   "mermaid: every job failing alike caches no diagram's failure"
 has "$T/diaa.err" "every diagram failed alike: mermaid is not defined" "…and says the run failed"
+# …but words about the text are the diagram's own, however alike both themes say them: one broken fence holds nothing off.
+printf '# D\n\n```mermaid\nflowchart TD\n  BADPARSE -->\n```\n' > "$K/diab.md"
+MDRAW_CACHE="$T/mdraw-own" mfetch "$K/diab.md" pin-fake "$MC" "$T/diab.html" > /dev/null 2> "$T/diab.err"
+check "$(ls "$T/mdraw-own/mermaid-svg" | grep -c '[.]err$') $(ls "$T/mdraw-own/mermaid-svg" | grep -c failed)" "2 0" \
+  "mermaid: a lone fence that does not parse is cached as its own failure, the run stands"
 # Another keel drawing now is not a failure: said as such, and its marker left alone.
 mkdir -p "$T/mdraw-lock/mermaid-svg"; printf 'drawing, pid %d\n' $$ > "$T/mdraw-lock/mermaid-svg/render.failed"
 MDRAW_CACHE="$T/mdraw-lock" mfetch "$K/dia.md" pin-fake "$MC" "$T/dial.html" > "$T/dial.out" 2> "$T/dial.err"

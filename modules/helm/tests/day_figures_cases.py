@@ -138,11 +138,13 @@ def runs():
 
 REAL = F._keel()
 check(REAL is not None and hasattr(REAL, "safe_svg"), True, "keel loads beside helm")
-DRAWN = []   # (the fence's text, the deadline) of each mermaid_svgs call
+DRAWN = []   # (the fence's text, the deadline) of each one asked of mermaid_svgs
+CALLS = []   # how many each call asked
 
 
 def mermaid_svgs(sources, deadline=None):
     out, missed = {}, 0
+    CALLS.append(len(sources))
     for src in sources:
         DRAWN.append((src, deadline))
         if "REFUSED" in src:
@@ -368,15 +370,15 @@ check((kinds(got), got[0]["caption"], got[0]["w"], got[0]["h"]), (["diagram"], "
       "the first fence that draws")
 check((mime, b"SECOND" in data, b'style="background:#fff"' in data, b"dark" in data),
       ("image/svg+xml", True, True, False), "the light one, on white")
-check(len(DRAWN), 2, "no fence past it is drawn")
+check(CALLS, [3], "one call draws them all: a refused fence sent alone reads as a run that failed")
 del DRAWN[:]
-figures(rel, fence("SECOND"))
+figures(rel, text)
 check(DRAWN, [], "the second pass draws nothing")
 when = time.time() + 100
 figures(rel, fence("TIMED"), deadline=when)
 check(DRAWN[-1][1], when + 6, "keel keeps its deploy's reserve: the deadline handed on holds it")
 del DRAWN[:]
-check((figures(rel, fence("LATER") + fence("NEXT")), len(DRAWN)), ([], 1),
+check((figures(rel, fence("LATER") + fence("NEXT")), len(DRAWN)), ([], 2),
       "a fence that only missed this time stands as the first")
 check(figures(rel, fence("HEAVY") + fence("NEXT")), [], "the first that draws being over the cap, none is shown")
 check(figures(rel, "```python\nx\n```\n"), [], "no mermaid fence, no diagram")
@@ -392,6 +394,11 @@ check((kinds(figures(rel, text)), DRAWN), (["image", "shot"], []), "at most two,
 check(kinds(figures(rel, fence("ALL"))), ["shot", "diagram"], "with no picture: prototype then diagram")
 STAND.safe_svg = None
 check(kinds(figures(rel, text)), ["shot", "diagram"], "one source that raises costs only itself")
+STAND.safe_svg = REAL.safe_svg
+names = lambda word: lambda t: word in t   # noqa: E731
+check([kinds(figures(rel, text, hides=names(w_))) for w_ in ("![a]", "ALL", "<svg", "<")],
+      [["shot", "diagram"], ["image", "shot"], ["shot", "diagram"], ["diagram"]],
+      "a source with a hidden word is left out: the image line, the diagram, the svg's own text, the prototype's page")
 STAND.safe_svg = REAL.safe_svg
 F._KEEL[:] = [None]
 check(kinds(figures(rel, text)), ["shot"], "no keel: what was drawn before is still shown")
@@ -467,6 +474,11 @@ for today, target, want in (
         ("40%", "under 10%", bar(40, 10, unit="%")),
         ("1, by rule", "3 or more a scope", bar(1, 3)),
         ("$3.50 a run", "under $1", bar(3.5, 1, unit="$")),
+        ("$1.2k", "$900", bar(1200, 900, unit="$")),
+        ("$3M a year", "$500k a year", bar(3000000, 500000, unit="$")),
+        ("10k rows", "8000", bar(10000, 8000, unit="rows")),
+        ("3 a day", "1 daily", bar(3, 1)),
+        ("3 a day", "0 a week", bar(3, 0)),
         ("1,200 lines", "300 lines", bar(1200, 300, unit="lines")),
         ("6h", "under 1 hour", bar(6, 1, unit="h")),
         ("3 days on 2026-01-02", "1 day", bar(3, 1, unit="days")),
@@ -488,6 +500,11 @@ for today, target, label in (
         ("3 to 5", "1", "a range in words"),
         ("2026-01-02", "1", "a date"),
         ("5 days", "3 hours", "units that differ"),
+        ("3 a day", "10 a week", "counts over different spans"),
+        ("$5 a day", "$100 a month", "money over different spans"),
+        ("40 minutes a day", "10 minutes weekly", "time over different spans"),
+        ("$5m", "$900", "a size it does not read"),
+        ("3 million", "2", "a size in words"),
         ("40%", "3", "a share against a count"),
         ("$4", "2 runs", "money against runs"),
         ("2 of 8", "3 of 3", "parts of different wholes"),

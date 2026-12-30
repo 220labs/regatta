@@ -1754,7 +1754,7 @@ def pr_cache_path(top):
 
 def _gh_prs(top, state, limit):
     import gh_prs
-    return [p for p in gh_prs.listed(gh_prs.origin_slug(top), PR_FIELDS, state, limit, top=top) if p.get("number")]
+    return [p for p in gh_prs.own(top, PR_FIELDS, state, limit) if p.get("number")]
 
 
 def repo_prs(top, cached_only=False):
@@ -1790,8 +1790,8 @@ def repo_prs(top, cached_only=False):
         if "github.com" not in url:
             return None
     try:
-        rows = {p["number"]: p for p in _gh_prs(top, "all", PR_RECENT)}
-        rows.update({p["number"]: p for p in _gh_prs(top, "open", 1000)})
+        rows = {p.get("url") or p["number"]: p for p in _gh_prs(top, "all", PR_RECENT)}   # a fork and its parent number alike
+        rows.update({p.get("url") or p["number"]: p for p in _gh_prs(top, "open", 1000)})
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
         return d["prs"] if d and age is not None and age < PR_STALE else None
     prs = sorted(rows.values(), key=lambda p: -int(p["number"]))

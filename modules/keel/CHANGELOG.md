@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A page's lone Mermaid diagram that does not parse is cached as its own failure. Its two themes failing alike read as a
+  failed browser run, which held every diagram on the host off for ten minutes (`MERMAID_OWN`).
 - A branch's Course page has an **Approve** button. One click records the owner's yes in the doc (`approved <date>` on its
   Status line, by the pull or the lookout) and starts nothing; the line under the buttons says so and names the
   `dispatch --ship` a session runs once the doc is on main. It is drawn on a `claude/*` branch's page where no decision is

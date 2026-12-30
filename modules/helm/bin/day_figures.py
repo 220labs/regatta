@@ -41,7 +41,7 @@ BLANK_SCALE = 0.25              # the blank probe's device scale: 240x135 decode
 BLANK_EDGES = 0.01              # a probe with fewer of its pixels on an edge than this shows next to nothing
 PROTO_FILES, PROTO_BYTES = 200, 8 * 1024 * 1024
 DIAGRAMS = 4                    # fences tried for the first that draws
-RASTERS = (".png", ".jpg", ".jpeg", ".gif", ".webp")
+RASTERS = (".png", ".jpg", ".jpeg", ".webp")   # what the page shows (board.js, IMG_RE)
 SVG_READ = 1024 * 1024          # read this much of an svg: cleaning drops comments, so it may come in under MAX_BYTES
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".mjs": "text/javascript; charset=utf-8", ".json": "application/json", ".svg": "image/svg+xml",
@@ -244,12 +244,13 @@ def _svg(data):
     return (svg.encode("utf-8"), w, h) if w > 0 and h > 0 else None
 
 
-def _picture(path):
-    """(mime, bytes, w, h) of the picture file at PATH, or None: another kind, unreadable or over MAX_BYTES."""
+def _picture(path, hides):
+    """(mime, bytes, w, h) of the picture file at PATH, or None: another kind, unreadable, over MAX_BYTES or an svg whose
+    source HIDES."""
     ext = os.path.splitext(path)[1].lower()
     if ext == ".svg":
         data = _read(path, SVG_READ)
-        got = _svg(data) if data else None
+        got = _svg(data) if data and not hides(data.decode("utf-8", errors="replace")) else None
         got = ("image/svg+xml",) + got if got else None
     elif ext in RASTERS:
         data = _read(path, MAX_BYTES)
@@ -260,13 +261,13 @@ def _picture(path):
     return got if got and len(got[1]) <= MAX_BYTES else None
 
 
-def _image(top, base, folder, lines, fence):
+def _image(top, base, folder, lines, fence, hides):
     """(mime, bytes, w, h, alt) of the first image line that shows a usable file of the doc's folder, or None."""
     for line, inside in zip(lines, fence):
-        m = None if inside else IMAGE_LINE.match(line.strip())
+        m = None if inside or hides(line) else IMAGE_LINE.match(line.strip())
         parts = _within(base, folder, m.group("path")) if m else None
         path = _plain_path(top, parts) if parts else None
-        got = _picture(path) if path else None
+        got = _picture(path, hides) if path else None
         if got:
             return got + (m.group("alt"),)
     return None
@@ -341,7 +342,7 @@ def _chrome(chrome, args, timeout):
     """One headless Chrome, its whole process group killed when TIMEOUT runs out or the caller is cut short: killing
     Chrome alone leaves its renderers running. No --user-data-dir, as keel's chrome_run (a fresh one hung a Mac)."""
     cmd = [chrome, "--headless=new", "--disable-gpu", "--no-first-run", "--hide-scrollbars", "--use-mock-keychain",
-           "--disable-background-networking", "--disable-component-update"]
+           "--disable-background-networking", "--disable-component-update", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]
     cmd += ["--no-sandbox"] if sys.platform.startswith("linux") else []
     p = subprocess.Popen(cmd + args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     try:
@@ -448,12 +449,12 @@ def _shoot(chrome, files, deadline):
     return (kind[0], data, kind[1], kind[2]) if len(data) <= MAX_BYTES else None
 
 
-def _shot(top, folder, cache, deadline):
+def _shot(top, folder, cache, deadline, hides):
     root = _plain_path(top, folder + ["prototype"])
     if not root or not os.path.isdir(root):
         return None
     files = _proto_files(root)
-    if files is None:
+    if files is None or any(hides(n + "\n" + b.decode("utf-8", errors="replace")) for n, b in files.items()):
         return None
 
     def draw():
@@ -484,40 +485,36 @@ def _white(svg):
     return ("image/svg+xml", data, w, h) if len(data) <= MAX_BYTES else None
 
 
-def _diagram(lines, cache, deadline):
-    """The first mermaid fence that draws, light, or None. keel draws it (mermaid_svgs, its own cache and Chrome)."""
+def _diagram(lines, cache, deadline, hides):
+    """The first mermaid fence that draws, light, or None. keel draws them (mermaid_svgs, its own cache and Chrome), all the
+    candidates in one run: one fence alone that Mermaid refuses reads there as a run that failed, which holds every
+    diagram on the host off for ten minutes."""
     k = _keel()
     if k is None:
         return None
-    for _, src in k.mermaid_fences(lines)[:DIAGRAMS]:
-        src = k.mermaid_text(src)
-        if not src:
-            continue
-        missed = []
+    srcs = [t for t in (k.mermaid_text(src) for _, src in k.mermaid_fences(lines)[:DIAGRAMS]) if t and not hides(t)]
+    if not srcs:
+        return None
 
-        def draw():
-            # keel keeps DEPLOY_MIN of a deadline back for a page's deploy; here the whole of it is the drawing's
-            late = None if deadline is None else deadline + getattr(k, "DEPLOY_MIN", 0)
-            got, later = k.mermaid_svgs([src], deadline=late)
-            if src not in got:
-                missed.append(later)
-                raise _Passing()   # keel keeps a fence Mermaid refuses, and backs off a Chrome that failed, itself
-            return _white(got[src][0])
+    def draw():
+        # keel keeps DEPLOY_MIN of a deadline back for a page's deploy; here the whole of it is the drawing's
+        late = None if deadline is None else deadline + getattr(k, "DEPLOY_MIN", 0)
+        got, later = k.mermaid_svgs(srcs, deadline=late)
+        first = next((t for t in srcs if t in got), None)
+        if later and first != srcs[0]:
+            raise _Passing()   # one before it may draw next time; keel keeps a fence Mermaid refuses, and backs off a failed Chrome
+        return _white(got[first][0]) if first else None
 
-        drawn = _cached(cache, [b"diagram", getattr(k, "MERMAID_SHA256", "").encode(), src.encode("utf-8")], draw)
-        if drawn:
-            return drawn
-        if missed != [0]:
-            return None   # the first that draws is too heavy, or nothing draws just now
-    return None
+    return _cached(cache, [b"diagram", getattr(k, "MERMAID_SHA256", "").encode()] + [t.encode("utf-8") for t in srcs], draw)
 
 
 # --- the two calls ---------------------------------------------------------------------------------------------------
 
-def figures(top, rel, text, url=None, deadline=None):
+def figures(top, rel, text, url=None, deadline=None, hides=lambda _text: False):
     """At most two pictures of the doc at TOP/REL, whose words are TEXT: [{kind, src, caption, url, w, h}].
 
-    DEADLINE (time.time()) bounds the drawing: no Chrome starts with less than a few seconds left. Never raises."""
+    DEADLINE (time.time()) bounds the drawing: no Chrome starts with less than a few seconds left. HIDES(text): whether a
+    source says what the page may not, which leaves it out; a raster's pixels are not read. Never raises."""
     try:
         parts = str(rel).split("/")
         if str(rel).startswith("/") or ".." in parts or not parts[-1].endswith(".md"):
@@ -533,9 +530,9 @@ def figures(top, rel, text, url=None, deadline=None):
         print("day-figures: %s: %s" % (rel, e), file=sys.stderr)
         return []
     out = []
-    sources = (("image", "Picture", lambda: _image(top, base, folder, lines, fence)),
-               ("shot", "Prototype", lambda: _shot(top, folder, cache, deadline)),
-               ("diagram", "How it works", lambda: _diagram(lines, cache, deadline)))
+    sources = (("image", "Picture", lambda: _image(top, base, folder, lines, fence, hides)),
+               ("shot", "Prototype", lambda: _shot(top, folder, cache, deadline, hides)),
+               ("diagram", "How it works", lambda: _diagram(lines, cache, deadline, hides)))
     for kind, plainly, source in sources:
         if len(out) >= MOST:
             break
@@ -563,7 +560,12 @@ _SECOND = re.compile(r"\d|[→—–?…\[\]();]|->|\s-\s|\b(?:for|and|or|vs|ver
                      r"one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|half|twice|none|zero)\b", re.I)
 # a word that starts a clause, so it is no unit
 _CLAUSE = frozenset("a an the per each every of on in at by from with without for than since until across once after "
-                    "before when while via as so is are was were stand stands".split())
+                    "before when while via as so is are was were stand stands "
+                    "hourly daily nightly weekly monthly quarterly yearly".split())
+_TIMES = {"k": 1e3, "K": 1e3, "M": 1e6, "B": 1e9, "bn": 1e9}
+_TIMES_WORD = re.compile(r"^\s*(?:k|m|mn|mm|b|bn|thousands?|millions?|billions?)\b", re.I)
+# "3 a day" and "10 a week" are two scales: what a number is counted over
+_OVER = re.compile(r"(?:\b(?:an?|per|each|every)\s+|/\s*)([A-Za-z]+)|\b(hour|dai|night|week|month|quarter|year)ly\b", re.I)
 _UNITS = {"h": "hour", "hr": "hour", "hrs": "hour", "min": "minute", "mins": "minute", "sec": "second", "s": "second",
           "d": "day", "wk": "week", "pt": "point", "pts": "point"}
 
@@ -580,12 +582,17 @@ def _claim(words):
 
 
 def _quantity(words):
-    """(number, unit, "of M" or "") where WORDS are one quantity, else None."""
+    """(number, unit, "of M" or "", what it is counted over or "") where WORDS are one quantity, else None."""
     s = _claim(words)
     m = _QUANTITY.match(s)
     if not m:
         return None
-    rest, unit = s[m.end():], ""
+    rest, unit, times = s[m.end():], "", 1
+    big = re.match(r"(k|K|M|B|bn)(?![A-Za-z])", rest)   # "10k", "$1.2M"
+    if big:
+        times, rest = _TIMES[big.group(1)], rest[big.end():]
+    if _TIMES_WORD.match(rest):   # "$3 million", "$5m": a size this does not read, never a unit
+        return None
     stuck = re.match(r"([A-Za-z×]+)(?=$|[\s,.])", rest)   # "6h", "2x"
     if stuck:
         unit, rest = stuck.group(1), rest[stuck.end():]
@@ -600,9 +607,11 @@ def _quantity(words):
         word = re.match(r"([A-Za-z][A-Za-z/-]*)(?=$|[\s,.])", rest)
         if word and word.group(1).lower() not in _CLAUSE:
             unit = word.group(1)
-    n = float(m.group("n").replace(",", ""))
+    n = round(float(m.group("n").replace(",", "")) * times, 6)
+    over = _OVER.search(rest)
+    over = _unit_key(over.group(1) or {"dai": "day"}.get(over.group(2).lower(), over.group(2))) if over else ""
     of = "of " + m.group("of").replace(",", "") if m.group("of") else ""
-    return (int(n) if n.is_integer() else n), unit, of
+    return (int(n) if n.is_integer() else n), unit, of, over
 
 
 def _unit_key(unit):
@@ -614,7 +623,7 @@ def _agree(quantities):
     """The unit every one of QUANTITIES is counted in ("" when they name none), or None when they differ."""
     ofs = {q[2] for q in quantities if q[2]}
     units = {_unit_key(q[1]) for q in quantities if q[1]}
-    if len(ofs) > 1 or len(units) > 1 or (ofs and units):
+    if len(ofs) > 1 or len(units) > 1 or (ofs and units) or len({q[3] for q in quantities if q[3] and q[0]}) > 1:
         return None
     # a share, money or a part of a whole says so on every side; only nought is the same without it
     if (ofs or units & {"%", "$"}) and any(q[0] and not q[1] and not q[2] for q in quantities):
