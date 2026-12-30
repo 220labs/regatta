@@ -149,6 +149,11 @@ cases = {
   "unread-run": (row([2.5, 2.8, 3.0]), ON, {"run": None}, None),
   "cold-unread-run": (row([0.1, 0.2, 0.1], busy=3), ON, {"run": None}, None, (), 5),
   "hot-held-run": (row([2.5, 2.8, 3.0]), ON, {"run": 6}, None, {"run"}),
+  # a run cap of 0, the owner's pause: no rule moves it (zero-limits-split S3)
+  "zero-hot": (row([2.5, 2.8, 3.0], busy=1, cap=0), ON, {"run": 0}, None),
+  "zero-cold": (row([0.1, 0.2, 0.1], busy=1, cap=0), ON, {"run": 0}, None, (), 5),
+  "zero-bounds": (row([1.0, 1.1, 1.2], cap=0), {"mode": "on", "run": (2, 4)}, {"run": 0}, None),
+  "zero-advise": (row([0.1, 0.2, 0.1], cap=0), {"mode": "advise"}, {"run": 0}, None),
   # run demand: the busy slots plus what this host could claim now (dispatch-queue claimable)
   "cold-queued": (row([0.1, 0.2, 0.1], busy=1), ON, {"run": 3}, None, (), 2),
   "cold-queued-short": (row([0.1, 0.2, 0.1], busy=1), ON, {"run": 3}, None, (), 1),
@@ -216,6 +221,9 @@ has "$(rule advise-no-bounds-cold)" "no bounds to grow into" "advise with no bou
 has "$(rule unread-run)" "hot - hot; wharf-runs/run-cap unread: holds" "hot, the run cap unread: nothing changed"
 has "$(rule cold-unread-run)" "cold - wharf-runs/run-cap unread: holds" "cold, the run cap unread: never grown blind"
 has "$(rule hot-held-run)" "hot - hot; wharf-runs/run-cap held by hand: holds" "hot, the run cap held outside its bounds: never moved"
+for z in "hot hot" "cold cold" "bounds hold" "advise cold"; do
+  has "$(rule "zero-${z% *}")" "${z#* } - wharf-runs/run-cap is 0; reef holds it" "a run cap of 0 (${z% *}): held, the key named"
+done
 has "$(rule cold-queued)" "cold run:3>4" "cold, one run slot busy, two claimable entries queued: the run cap grows"
 has "$(rule cold-queued)" "1 of 3 run slots busy, 2 more queued for here: run cap 3 → 4" "  its note names what waits"
 has "$(rule cold-queued-short)" "cold - room, and 1 of 3 run slots busy, 1 more queued for here: no need to grow" "cold, demand under the cap: holds, naming what waits"
@@ -274,6 +282,10 @@ if a[:2] == ["limit", "set"]:   # the writer limit records: a session's id names
     open("$T/sids", "a").write("%s %s\n" % (os.environ.get("CLAUDE_CODE_SESSION_ID"), os.environ.get("CODEX_SESSION_ID")))
 keys = ("wharf-runs/run-cap",)   # the one limit reef moves: any other key is refused
 if a[:2] == ["limit", "get"] and len(a) == 5 and a[2] in keys and a[3] == "--on":
+    if os.path.exists("$T/late") and "get" in open("$T/late").read():   # the owner pauses after reef's first read
+        os.remove("$T/late"); d.setdefault(a[2], {})[a[4]] = 0; json.dump(d, open(st, "w"))
+    elif os.path.exists("$T/late"):
+        open("$T/late", "w").write("get")
     print("%s  %s  %s  live" % (a[2], a[4], d.get(a[2], {}).get(a[4], 3))); sys.exit()
 if a[:2] == ["limit", "set"] and len(a) == 4 and a[2] == "lighthouse/reef" and ":" in a[3]:
     if os.environ.get("STUB_FAIL"):
@@ -403,6 +415,56 @@ has "$out" "another reef turn is running here" "and says so"
 check "$(cat "$T/calls")" "" "and reads and writes nothing"
 kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; rm -f "$LC/reef.lock.held"
 
+echo "-- a run cap of 0, the owner's pause: never written over (zero-limits-split S3)"
+cap() { printf '{"wharf-runs/run-cap": {"host-a": %s}}' "$1" > "$T/limits.json"; }
+capnow() { python3 -c "import json;print(json.load(open('$T/limits.json'))['wharf-runs/run-cap']['host-a'])"; }
+aged() { python3 - "$LC/reef.jsonl" <<'PY'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+for r in rows: r["at"] -= 7200
+open(sys.argv[1], "w").write("".join(json.dumps(r) + "\n" for r in rows))
+PY
+}
+mkdir -p "$(cfg_own wharf-runs)"; echo "host-a:0" > "$(cfg_own wharf-runs/run-cap)"
+line "host-a:mode=on,run=2-4"
+for loads in "2.6 2.9 3.1" "0.1 0.2 0.1" "1.0 1.1 1.2"; do
+  read -r l1 l2 l3 <<< "$loads"
+  rm -f "$LC/reef.jsonl"; cap 0; : > "$T/calls"; mkrow "$l1" "$l2" "$l3"
+  out=$(STUB_QUEUED=5 python3 "$RF" apply --row "$T/row.json" 2>&1); check "$?" "0" "paused, load $loads, under its floor: exit 0"
+  has "$out" "wharf-runs/run-cap is 0 for host-a: starts are paused here; reef holds it" "  the key that paused it named"
+  hasnt "$(cat "$T/calls")" "limit set" "  and nothing written"
+done
+has "$(python3 "$RF" plan --row "$T/row.json" 2>&1)" "wharf-runs/run-cap is 0 for host-a: starts are paused here; reef holds it" "reef plan says the same"
+# a raise past the ceiling set by hand, paused, then resumed at that same value: still the owner's
+printf '%s\n' "{\"at\": $(( $(date +%s) - 7200 )), \"host\": \"host-a\", \"key\": \"wharf-runs/run-cap\", \"to\": 6, \"seen\": 6, \"tried\": true, \"range\": \"2-4\", \"mode\": \"on\"}" > "$LC/reef.jsonl"
+out=$(python3 "$RF" apply --row "$T/row.json" 2>&1)
+has "$out" "set by hand (reef left 6); the cooldown starts now; wharf-runs/run-cap is 0 for host-a" "a pause over a hand set: seen, and named a pause"
+hasnt "$out" "outside its bounds" "  never as a value outside the bounds"
+aged; line "host-a:mode=on,run=2-5"; python3 "$RF" apply --row "$T/row.json" >/dev/null 2>&1
+check "$(capnow)" "0" "the range changed while paused: the pause stands"
+aged; cap 6; rm -f "$(cfg_own wharf-runs/run-cap)"; python3 "$RF" apply --row "$T/row.json" >/dev/null 2>&1
+check "$(capnow)" "6" "resumed past the ceiling by hand: held, as any hand set"
+# the pause another key set: the limit does not read, the sampler's row says 0
+rm -f "$LC/reef.jsonl"; : > "$T/calls"
+python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));d["slots"]={"busy":0,"cap":0};json.dump(d,open(sys.argv[1],"w"))' "$T/row.json"
+printf '#!/bin/sh\necho "$*" >> "%s"\nexit 1\n' "$T/calls" > "$T/bin/regatta-unread"; chmod +x "$T/bin/regatta-unread"
+out=$(DISPATCH_MAX_RUNS=0 REEF_TOOL_REGATTA="$T/bin/regatta-unread" python3 "$RF" apply --row "$T/row.json" 2>&1)
+has "$out" "DISPATCH_MAX_RUNS is 0: starts are paused here; reef holds it" "a pause by the variable, read off the row: held, that key named"
+hasnt "$(cat "$T/calls")" "limit set" "  and nothing written"
+# a builder whose owner's cap does not read answers 0 too: unread, no pause, and no floor written over it
+echo '{torn' > "$(cfg_own wharf-runs/builder-source)"; echo "$T/share" > "$(cfg_own wharf-runs/slot-share)"
+rm -f "$LC/reef.jsonl"; cap 0; : > "$T/calls"; mkrow 2.6 2.9 3.1
+out=$(python3 "$RF" apply --row "$T/row.json" 2>&1)
+has "$out" "wharf-runs/run-cap unread: holds" "a 0 no key explains: unread, holds"
+hasnt "$(cat "$T/calls")" "limit set" "  and nothing written"
+rm -f "$(cfg_own wharf-runs/builder-source)" "$(cfg_own wharf-runs/slot-share)"
+# the owner pauses between reef's read and its write
+rm -f "$LC/reef.jsonl"; cap 3; : > "$T/calls"; : > "$T/late"
+out=$(python3 "$RF" apply --row "$T/row.json" 2>&1); check "$?" "0" "a pause set during the turn: exit 0"
+has "$out" "wharf-runs/run-cap reads 0 now, not 3: nothing is written over it" "  said"
+check "$(capnow)" "0" "  and it stands"
+rm -f "$T/late" "$LC/reef.jsonl" "$T/limits.json"
+
 echo "-- run demand through reef plan"
 rm -f "$LC/reef.jsonl"; line "host-a:mode=on,run=1-5"; mkrow 0.1 0.2 0.1
 python3 - "$T/row.json" <<'PY'
@@ -460,6 +522,10 @@ rm -f "$(cfg_own lighthouse/reef)"; : > "$T/calls"
 REGATTA_UNATTENDED=1 python3 "$RF" seed >/dev/null 2>&1; check "$?" "2" "seed under an unattended caller: refused"
 hasnt "$(cat "$T/calls")" "limit" "and reads nothing"
 STUB_FAIL=1 python3 "$RF" seed >/dev/null 2>&1; check "$?" "3" "a refused write: exit 3"
+cap 0; : > "$T/calls"
+out=$(python3 "$RF" seed 2>&1); check "$?" "0" "seed on a paused host: exit 0"
+check "$out" "reef host-a: run cap 0, a pause: no line written" "  said"
+hasnt "$(cat "$T/calls")" "limit set" "  and neither a line nor a cap written"
 
 echo "-- reef seed --rows: every row of a node, from its cores"
 # the node: its user's row host-a, and two builders, each its own home, config, ledger and clone (a link to this one).
@@ -577,11 +643,11 @@ fresh codex; echo vendorbox > "$T/codex/.config/regatta/wharf-runs/host"; echo "
 has "$(rows)" "set lighthouse/reef vendorbox:mode=on,run=1-$N" "a builder under a name of its own, which the node's road to it carries: seeded"
 rm -f "$(cfg_own regatta/fleet-ssh)"; has "$(rows)" "this row reads as vendorbox, not host-a-gpt,host-a-codex" "…with no such road: refused"
 echo host-a-gpt > "$T/codex/.config/regatta/wharf-runs/host"
-# a run cap of 0 is a pause: a line would clamp it to its floor
+# a run cap of 0 is a pause: nothing to seed
 fresh codex; mkdir -p "$T/codex/.config/regatta/live/wharf-runs"; echo host-a-gpt:0 > "$T/codex/.config/regatta/live/wharf-runs/run-cap"
 out=$(rows); check "$?" "0" "a builder paused by a run cap of 0: exit 0"
 has "$out" "reef host-a-gpt: run cap 0, a pause: no line written" "…said"
-hasnt "$(lines)" "host-a-gpt:" "…and none written, so no turn lifts the pause"
+hasnt "$(lines)" "host-a-gpt:" "…and none written"
 # a builder whose owner's published cap is missing reads 0 as well: unread, never a pause
 fresh codex; echo '{torn' > "$T/codex/.config/regatta/wharf-runs/builder-source"; echo "$T/share" > "$T/codex/.config/regatta/wharf-runs/slot-share"
 out=$(rows); check "$?" "3" "a builder whose owner's cap does not read: exit 3, so node-up owes the row"
@@ -824,6 +890,9 @@ STUB_FAIL=1 python3 "$RF" apply --seed --row "$T/row.json" > /dev/null 2>&1
 check "$([ -e "$LC/reef-seed" ] && echo kept || echo gone)" "kept" "a refused seed keeps the marker: the next sweep tries again"
 STUB_FAIL=1 python3 "$RF" apply --seed --row "$T/row.json" > /dev/null 2>&1
 check "$(grep -c '"seeded": false' "$LC/reef.jsonl")" "1" "…a second refusal for the same reason logs nothing new"
+cap 0; : > "$T/calls"; python3 "$RF" apply --seed --row "$T/row.json" > /dev/null 2>&1; check "$?" "0" "a marker on a paused host: exit 0"
+hasnt "$(cat "$T/calls")" "limit set" "…nothing written"
+check "$([ -e "$LC/reef-seed" ] && echo kept || echo gone)" "kept" "…and the marker waits for a positive cap"
 rm -f "$T/limits.json"
 cat > "$T/bin/regatta-norun" <<PY
 #!/usr/bin/env python3
@@ -1134,7 +1203,25 @@ printf '{"wharf-runs/run-cap": {"host-a": 3}}' > "$T/limits.json"
 out=$(STUB_CI_FAIL=1 python3 "$RF" apply --row "$T/row.json" 2>&1)
 has "$(cat "$T/calls")" "limit set wharf-runs/run-cap host-a:2" "a ci stop that failed over ssh: the step CI took is made instead"
 check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; c=[x for x in r if x.get("key")=="wharf/ci-runners" and "fit" in x]; print(c[-1]["fit"], c[-1]["tried"])' "$LC/reef.jsonl")" "1 False" "  and the failed ci move is no tried change (a clamp failing each sweep never holds the run cap)"
-rm -f "$LC/reef.jsonl"; : > "$T/calls"; printf '{"up": 9}' > "$T/ci.json"
+rm -f "$LC/reef.jsonl"; : > "$T/calls"; printf '{"up": 9}' > "$T/ci.json"; cap 0
+out=$(python3 "$RF" apply --row "$T/row.json" 2>&1)
+has "$out" "change wharf/ci-runners 9 → 8" "the run cap paused: the ci sail goes on"
+has "$out" "the run cap is 0: starts are paused here; reef holds it" "  beside the run cap's hold"
+hasnt "$(cat "$T/calls")" "limit set" "  which is not written"
+python3 - "$LC/reef.jsonl" "$T/row.json" <<'PY'
+import json, sys, time
+now = int(time.time())
+d = json.load(open(sys.argv[2])); d["history"] = [[now - 300 * i, 2.9, 60.0, 0.0] for i in range(3)]; json.dump(d, open(sys.argv[2], "w"))
+open(sys.argv[1], "w").write(json.dumps({"at": now - 1080, "host": "host-a", "key": "wharf-runs/run-cap", "to": 0, "seen": 0,
+                                         "tried": True, "range": "1-4", "mode": "on"}) + "\n")
+PY
+has "$(python3 "$RF" plan --row "$T/row.json" 2>&1)" "reef holds it; held: the last change was 18 min ago" "  the ci sail's cooldown named beside the pause"
+# a pause first seen in the turn that clamps the ci count: recorded all the same, or the resume would read as reef's own value
+printf '%s\n' "{\"at\": $(( $(date +%s) - 7200 )), \"host\": \"host-a\", \"key\": \"wharf-runs/run-cap\", \"from\": 4, \"to\": 3, \"done\": true, \"mode\": \"on\"}" > "$LC/reef.jsonl"
+line "host-a:mode=on,run=1-4,ci=1-4"; printf '{"up": 9}' > "$T/ci.json"
+has "$(python3 "$RF" apply --row "$T/row.json" 2>&1)" "change wharf/ci-runners 9 → 4" "a pause beside a ci count out of range: the count clamped"
+has "$(cat "$LC/reef.jsonl")" '"seen": 0' "  and the pause recorded as the owner's"
+cap 3
 rm -f "$LC/reef.jsonl" "$T/ci.json" "$(cfg_own wharf/ci-runner-local)"
 unset REEF_TOOL_CI_PROVIDER REEF_CI_REPO
 

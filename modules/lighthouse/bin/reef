@@ -19,13 +19,14 @@ so that regatta's jobs and CI run smoothly at the capacity that we can").
                      grows back to it; a host with a line, any line, is left alone. A new node asks for it once: its
                      clone unit leaves SEED_PENDING as it joins the fleet (wharf-runs' node/agent.payload.yaml), and the
                      first sweep after (`hosts`' reef_soon) seeds through `apply --seed`, the config settled by then;
-                     the marker goes once a line stands, so a line the owner removes later is never written again
+                     the marker goes once a line stands, so a line the owner removes later is never written again. A
+                     host whose run cap is 0, a pause, gets no line, and the marker waits for a positive cap
     reef seed --rows [--dry-run]
                      on a node, by its user: a line for each of its rows from the machine's cores, `mode=on,run=1-<cores>`,
                      the owner row's with the load it judges (`load=whole`, or `pool` where CI runners run here). It
                      writes a row that never had a line and replaces a line reef seeded; one set by hand (or a `*:` one)
                      stands, and so does the want of one whose last word is an unset (or, under a builder row's
-                     older name, a mode other than on): whose word was last is read from the log `regatta limit` keeps. A row whose run cap is 0, a pause, gets no line. A builder's row is seeded as
+                     older name, a mode other than on): whose word was last is read from the log `regatta limit` keeps. A paused row gets no line, as above. A builder's row is seeded as
                      that user through sudo (`reef seed --cores`, a builder's own row alone, and only under a name its node
                      knows it by), since a node has no ssh road to it: its line, its ledger and its run cap are its own. A line keyed to a name no row carries is named, never removed. node-up runs it once the
                      builders stand (wharf-runs' node/node-up.py)
@@ -46,6 +47,11 @@ owner set by hand outside them, below); `run=N-N` pins a value. No line, or `mod
 A `check=` range is a word reef read until checks-ci-only (2026-12-22) and passes over now: check runs no whole suite
 where a repo's CI does and takes no slot, so there is no second limit to move. A line that still says it reads as
 before without it, and `reef bounds` prints the line as read, so `regatta limit set` takes no new one.
+
+A run cap of 0 is the owner's pause (zero-limits-split S3, 2026-12-30): reef never moves it, neither back inside the
+bounds nor by load, and never writes one, since a range's floor is 1 or more. `reef plan` names the key that paused the
+host; the cap is read again right before a write, and a 0 read there stands. The ci sail goes on. A 0 that
+no key explains (a builder whose owner's published cap does not read) is unread, no pause, and holds as any unread cap.
 
 The owner's word stands: a limit that reads other than reef last left it was set by hand (`regatta limit set`, from
 any host), so reef records what it saw and holds a whole cooldown, then judges from that value on samples taken
@@ -320,6 +326,13 @@ def current(host, which):
     return None
 
 
+def pause_words(host: str) -> "str | None":
+    """Why HOST's run cap reads 0, in words that name the key (dispatch-rc's run_pause), or None where nothing pauses it:
+    a builder whose owner's cap does not read answers 0 too. A peer that is missing or older says a pause, which holds."""
+    rc = common.load_source("reef_hosts", str(Path(__file__).resolve().parent / "hosts")).rc_mod()
+    return rc.run_pause(host, 0) if rc and hasattr(rc, "run_pause") else "%s is 0" % LIMITS["run"]
+
+
 def ci_alias():
     """(this host's runner login's ssh alias, None) from CI_LOCAL, or (None, why): absent, unreadable, or not one alias."""
     lines, err = common.config_read(CI_LOCAL)
@@ -481,23 +494,31 @@ def run_words(busy, queued, cap):
                                           else ", %d more queued for here" % queued if queued else "")
 
 
-def decide(row, b, cur, now, last_change=None, held=(), queued=0):
+def held_words(now: float, last_change: float) -> str:
+    return "held: the last change was %d min ago (one per %d min)" % ((now - last_change) // 60, COOLDOWN // 60)
+
+
+def decide(row, b, cur, now, last_change=None, held=(), queued=0, paused=None):
     """The plan: {"state", "why", "changes": [(which, from, to, why)], "note"} for the row, the bounds B, the
     current values CUR ({"run": n}), the last change's time on this host, HELD, the limits a hand set holds (never moved), and QUEUED, the queued
     entries this host could claim now (None: unread, counted as none), or a callable that reads them, called only
-    when the run cap's growth is judged (plan["queued"] says what it read). Pure but for that callable: the suite's."""
+    when the run cap's growth is judged (plan["queued"] says what it read). A run cap of 0 is a pause, held before any
+    rule, PAUSED its words (pause_words). Pure but for that callable: the suite's."""
     state, why = judge(row, now, last_change, b.get("load", "own"))
     plan = {"state": state, "why": why, "changes": [], "note": ""}
     if b.get("mode") == "off":
         plan["note"] = "off (%s)" % KEY
         return plan
     rng, n = b.get("run"), cur.get("run")
+    if n == 0:
+        plan["paused"] = plan["note"] = "%s; reef holds it" % (paused or "%s is 0" % LIMITS["run"])
+        return plan
     # back inside the bounds first: an owner's narrower line, or a value set by hand outside it
     if "run" not in held and rng and isinstance(n, int) and not rng[0] <= n <= rng[1]:
         plan["changes"].append(("run", n, min(max(n, rng[0]), rng[1]), "outside its bounds %d-%d" % rng))
         return plan
     if last_change and now - last_change < COOLDOWN:
-        plan["note"] = "held: the last change was %d min ago (one per %d min)" % ((now - last_change) // 60, COOLDOWN // 60)
+        plan["note"] = held_words(now, last_change)
         return plan
     if state == "hot":
         if "run" in held:
@@ -588,7 +609,9 @@ def decide_ci(plan, row, b, cur, now, last_change=None, held=(), info=None):
         plan["changes"].append(("ci", n, min(max(n, rng[0]), rng[1]), "outside its bounds %d-%d" % rng))
         return plan
     if last_change and now - last_change < COOLDOWN:
-        return plan   # decide() said so already
+        if plan.get("paused"):   # else decide() said so already
+            note(held_words(now, last_change))
+        return plan
     if state == "hot":
         if n > rng[0]:
             plan["changes"].append(("ci", n, n - 1, "whole " + why))
@@ -721,6 +744,9 @@ def make_plan(a, host):
     cur = {k: current(host, k) for k in LIMITS}
     if cur["run"] is None and isinstance((row.get("slots") or {}).get("cap"), int):
         cur["run"] = row["slots"]["cap"]
+    paused = pause_words(host) if cur["run"] == 0 else None
+    if cur["run"] == 0 and not paused:
+        cur["run"] = None   # no key pauses this row: its owner's cap did not read
     # the ci sail is read only where the line gives it a range: a host without one makes no ssh call
     sails = [k for k in SAIL_KEYS if k in LIMITS or b.get(k)]
     ci_why, ci_info = None, {}
@@ -747,22 +773,22 @@ def make_plan(a, host):
             if k in spent:
                 continue
             rk = b.get(k)
-            if rk and isinstance(cur.get(k), int) and not rk[0] <= cur[k] <= rk[1] \
+            if rk and cur.get(k) and isinstance(cur[k], int) and not rk[0] <= cur[k] <= rk[1] \
                     and (k in seen or hand.get(k) == (cur[k], rng_s[k])):
                 held.add(k)
     last = last_change(host)
-    plan = decide(row, b, cur, now, last, held, lambda: queued_here(host))
+    plan = decide(row, b, cur, now, last, held, lambda: queued_here(host), paused)
     plan = decide_ci(plan, row, b, cur, now, last, held, ci_info)
     if ci_why:
         plan["ci_unread"] = ci_why
     held_note = "; ".join("held: %s %d was set by hand outside its bounds %d-%d (reef leaves it while the value and its range stand)"
                           % ((SAIL_KEYS[k], cur[k]) + tuple(b[k])) for k in sorted(held))
     if seen and b["mode"] == "on" and any(c[3].startswith("outside its bounds") for c in plan["changes"]):
-        seen = {k: v for k, v in seen.items() if k in held}   # another limit comes back inside first
+        seen = {k: v for k, v in seen.items() if k in held or v == 0}   # another limit comes back inside first
     elif seen and b["mode"] == "on":
         plan["changes"] = []
         plan["note"] = "held: %s set by hand (reef left %s); the cooldown starts now" % (
-            ", ".join("%s %d" % (SAIL_KEYS[k], v) for k, v in seen.items()), ", ".join(str(was[k]) for k in seen))
+            ", ".join("%s %d" % (SAIL_KEYS[k], v) for k, v in seen.items()), ", ".join(str(was[k]) for k in seen)) + ("; " + plan["paused"] if plan.get("paused") else "")
     elif b["mode"] != "on":
         seen = {}
     if held_note:
@@ -858,7 +884,7 @@ def cmd_apply(a):
             off = None
             print("reef %s: limit's log does not read (%s), so whether a line was taken off cannot be told: no seed" % (host, e),
                   file=sys.stderr)
-        rc = 3 if off is None else 0 if off else seed(host, srow)
+        rc = 3 if off is None else 0 if off else seed(host, srow, asked=True)
         if rc in (0, 2):   # a line stands now, or one the owner must fix: the node's one seed is spent either way
             try:
                 pend.unlink()
@@ -922,7 +948,10 @@ def cmd_apply(a):
 
 
 def write_limit(plan, host, k, f, t, why):
-    """One limit's step through `regatta limit set`, recorded; 0 written, 3 not."""
+    """One limit's step through `regatta limit set`, recorded; 0 written, or left at a pause set since the plan read it, 3 not."""
+    if current(host, k) == 0:
+        print("  %s reads 0 now, not %d: nothing is written over it" % (LIMITS[k], f))
+        return 0
     entry = {"at": plan["at"], "host": host, "key": LIMITS[k], "from": f, "to": t, "why": why, "mode": plan["mode"]}
     # limit set reads the value back itself and exits 3 when it reads otherwise: its 0 is the proof
     # --why: limit set refuses a change without one (since 2026-11-04); every write reef tried failed on it
@@ -1179,11 +1208,12 @@ def since_read(host, b, src, last):
     return 0
 
 
-def seed(host, row=None, dry_run=False, cores=None):
+def seed(host, row=None, dry_run=False, cores=None, asked=False):
     """Write HOST's first line from its own limits where it has none (0: written or a line stands; 2: a line that
     does not read; 3: limits unread or the write refused). ROW: the sampler's, whose slots.cap stands in for an
     unread run cap, as make_plan reads it. CORES: the line the machine's cores give instead, which also replaces the
-    line a seed wrote while no hand has set it since, and is not written where one was taken off or the run cap is 0."""
+    line a seed wrote while no hand has set it since, and is not written where one was taken off. A run cap of 0, a
+    pause, writes none: 0, or 3 where a node ASKED for its one seed, which then waits for a positive cap."""
     try:
         b, src = bounds(host)
         last = last_write(host) if cores else {}
@@ -1212,16 +1242,13 @@ def seed(host, row=None, dry_run=False, cores=None):
     cur = {k: current(host, k) for k in LIMITS}
     if cur["run"] is None and isinstance(((row or {}).get("slots") or {}).get("cap"), int):
         cur["run"] = row["slots"]["cap"]
-    if cores and cur["run"] == 0:
-        # a builder whose owner's cap does not read answers 0 too (dispatch-rc's shared_cap): unread, no pause
-        rc = common.load_source("reef_hosts", str(Path(__file__).resolve().parent / "hosts")).rc_mod()
-        if rc and hasattr(rc, "run_pause") and not rc.run_pause(host, 0):
+    if cur["run"] == 0:
+        if not pause_words(host):
             print("reef %s: the run cap reads 0 with no pause set (the owner's published cap is missing or stale): no line written"
                   % host, file=sys.stderr)
             return 3
-        # a pause: a line would clamp it back to its floor
         print("reef %s: run cap 0, a pause: no line written" % host)
-        return 0
+        return 3 if asked else 0
     if not all(isinstance(v, int) and v >= 1 for v in cur.values()):
         print("reef %s: run cap %s unread: no line written" % (host, cur["run"]), file=sys.stderr)
         return 3
