@@ -386,11 +386,11 @@ h.overview_state = lambda: {"kind": "overview", "as_of": time.time(), "header": 
 h.budget_hold = lambda _=None: None
 import asklib   # the data road asks for a CLI with --base and --replace: a stand-in, as no runner has spacesheep
 asklib.sheep_cli, asklib.sheep_env, h.sheep_pins = (lambda: "/stand-in/spacesheep"), (lambda c: {}), (lambda *a: True)
-calls, fail = [], []
+calls, fail, figs = [], [], []
 def dd(d, files, space=None, title=None, message=None, by=None, base=None, got=None, replace=False):
     if got is not None:
         got["version"] = "v%d" % (len(calls) + 1)
-    calls.append(("index.html" in files, space))
+    calls.append(("index.html" in files, space)); figs.append("figures.json" in files)
     if fail and "index.html" not in files:
         raise RuntimeError(fail[0])
     return space or "s1", "https://spacesheep.dev/@example/s1-board"
@@ -398,6 +398,9 @@ h.deploy_dir = dd
 o1 = h.overview(deploy=True)
 cards.append("b"); o2 = h.overview(deploy=True)
 print("first whole, then data:", calls, o2[-1])
+h.day_brief.pictures = lambda days: {"k": "data:x"}
+cards.append("b2"); h.overview(deploy=True); cards.append("b3"); h.overview(deploy=True)
+print("the pictures:", figs); del calls[2:]
 fail.append("refused here"); cards.append("c"); o3 = h.overview(deploy=True)
 print("data refused, the whole goes:", calls[2:], [l[:40] for l in o3 if l.startswith("sheep")])
 fail.clear()
@@ -426,13 +429,14 @@ except RuntimeError as e:
 PY
 out="$(env -u PLAN_NO_DEPLOY PLAN_CACHE_DIR="$T/bdata-cache" python3 "$T/bdata.py" "$B" "$T/bdata-cfg" 2>&1)"
 check "$(printf '%s\n' "$out" | grep '^first whole')" "first whole, then data: [(True, None), (False, 's1')] sheep: the board's data alone (s1)" \
-  "the first deploy sends the whole page; a card change after it sends state.json, engine.json and backlog.json alone"
+  "the first deploy sends the whole page; a card change after it sends the data files alone"
+check "$(printf '%s\n' "$out" | grep '^the pictures')" "the pictures: [True, False, True, False]" "the daily report's pictures go up once, not with every change of cards"
 check "$(printf '%s\n' "$out" | grep '^data refused')" "data refused, the whole goes: [(False, 's1'), (True, 's1')] ['sheep: the data alone did not go, the wh', 'sheep: https://spacesheep.dev/@example/s']" \
   "a refused data-alone version falls back to the whole page in the same pass, and says so"
 check "$(printf '%s\n' "$out" | grep '^a new shell')" "a new shell goes whole: [(True, 's1')]" "a page whose shell changed (board.js, the CSS, keel's foundation) goes whole"
 check "$(printf '%s\n' "$out" | grep '^a day-old')" "a day-old whole deploy goes whole again: [(True, 's1')]" \
   "the inlined first paint is never older than BOARD_SHELL_AGE: past it the whole page goes again"
-check "$(printf '%s\n' "$out" | grep '^deploy_data')" "deploy_data: s1 create_version s1 True True ['state.json', 'engine.json', 'backlog.json'] overview" \
+check "$(printf '%s\n' "$out" | grep '^deploy_data')" "deploy_data: s1 create_version s1 True True ['state.json', 'engine.json', 'backlog.json', 'figures.json'] overview" \
   "deploy_data sends the data files as one background version that keeps index.html"
 check "$(printf '%s\n' "$out" | grep '^no key')" "no key: no spacesheep key or keel on t" "deploy_data with no key raises, so the caller deploys whole"
 echo "the board's versions: each publish builds on the one before, so the data road never meets no_base"

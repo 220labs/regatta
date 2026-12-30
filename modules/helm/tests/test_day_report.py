@@ -318,6 +318,9 @@ class Brief(unittest.TestCase):
         self.assertEqual((d["brief"]["headline"], d["brief"]["achievements"]),
                          ("A <s> day", [{"text": "<s> door", "repo": "delta", "big": True, "refs": [dict(ref, label="<s> ship")]}]))
         self.assertEqual([(f["kind"], f["url"]) for f in d["ships"][0]["figures"]], [("diagram", "https://example.invalid/s")])   # the second passes the page's bound
+        f = d["ships"][0]["figures"][0]
+        self.assertNotIn("src", f)   # the state is polled whole: the image has a file of its own
+        self.assertEqual(B.pictures(self.days), {f["key"]: "data:a"})
 
     def test_a_figure_read_in_part_is_high_or_nothing(self):
         for n, d in enumerate(self.days):

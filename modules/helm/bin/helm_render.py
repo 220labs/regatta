@@ -131,13 +131,14 @@ def page(state, title):
 BOARD_FILES = ("board.html", "board.css", "board_voice.js", "board_idea.js", "board.js")
 # the Engine room (engine-room S3): its rules, its adapter and its view, inlined before board.js, which calls them
 ENGINE_FILES = ("engine.css", "engine_adapter.js", "engine.js")
-BOARD_SLOT = re.compile(r"\{\{(TITLE|FOUNDATION|DECISION_CSS|DECISION_JS|BOARD_CSS|BOARD_JS|STATE|ENGINE_CSS|ENGINE_JS|ENGINE|BACKLOG_CSS|BACKLOG_JS|BACKLOG|RECEIPT)\}\}")
+BOARD_SLOT = re.compile(r"\{\{(TITLE|FOUNDATION|DECISION_CSS|DECISION_JS|BOARD_CSS|BOARD_JS|STATE|ENGINE_CSS|ENGINE_JS|ENGINE|BACKLOG_CSS|BACKLOG_JS|BACKLOG|RECEIPT|FIGURES)\}\}")
 
 
-def board_page(state, title, engine=None, backlog_doc=None, shell=False):
+def board_page(state, title, engine=None, backlog_doc=None, shell=False, figures=None):
     """The board: board.html with board.css, board_voice.js, board_idea.js, board.js, the Engine room's files, keel's foundation, the first snapshot
     and the Engine room's first document inlined (null when the caller has none: the page says unread). `shell`: the
-    page with every snapshot left out, what overview() hashes to tell a new page from new data (BOARD_DATA)."""
+    page with every snapshot left out, what overview() hashes to tell a new page from new data (BOARD_DATA). `figures`:
+    the daily report's pictures ({key: image}), for a page with no figures.json beside it."""
     k = _keel()
     try:
         tpl, css, vjs, ijs, js = ((HERE / n).read_text(encoding="utf-8") for n in BOARD_FILES)
@@ -170,6 +171,7 @@ def board_page(state, title, engine=None, backlog_doc=None, shell=False):
             "ENGINE": snapshot(engine),
             "BACKLOG_CSS": bcss.replace("</", "<\\/"), "BACKLOG_JS": bjs.replace("</script", "<\\/script"),
             "BACKLOG": snapshot(backlog_doc),
+            "FIGURES": snapshot(figures),
             "RECEIPT": html.escape(json.dumps(rcpt or {}, ensure_ascii=False, sort_keys=True), quote=True),
             "STATE": snapshot(state)}
     if shell:
@@ -5688,15 +5690,15 @@ def board_sig(st, eng=None):
                                      ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
 
 
-BOARD_DEPLOYED = ("index.html", "state.json", "engine.json", "backlog.json")
+BOARD_DEPLOYED = ("index.html", "state.json", "engine.json", "backlog.json", "figures.json")
 # The board's data alone (the owner, 2026-12-13: "could we separate deployment of the page itself and the answers, so
 # that answers can be deployed without the full page redeploys? the page should still redeploy fully on other
 # changes"): while the page (board_page's shell, every snapshot left out) is the one last deployed whole, a change of
-# cards, receipts or the Engine room sends these three files alone and keeps index.html (deploy_data); the page reads
-# them at load and every 30 s. A new shell, a new space, an unrecorded address, a whole deploy older than
+# cards, receipts or the Engine room sends these files alone and keeps index.html (deploy_data); the page reads them at
+# load and every 30 s, but figures.json, the daily report's pictures, only when the state names one it lacks. A new shell, a new space, an unrecorded address, a whole deploy older than
 # BOARD_SHELL_AGE (so its inlined first paint is never older than that) or no version of the space recorded on this
 # Mac (board_deploy) sends the whole page.
-BOARD_DATA = ("state.json", "engine.json", "backlog.json")
+BOARD_DATA = ("state.json", "engine.json", "backlog.json", "figures.json")
 BOARD_SHELL_AGE = 86400
 
 
@@ -5754,6 +5756,19 @@ def board_phase(name):
         pass
 
 
+def _figures_mark(d, space, write=False):
+    """Whether D's figures.json is what SPACE holds already, as this Mac's last deploy of it recorded (WRITE records it).
+    A data version keeps the files it is not sent, so pictures that did not change are not uploaded every pass."""
+    f = cache_root() / "overview-figures.sha"
+    try:
+        now = "%s %s" % (space, hashlib.sha256((d / "figures.json").read_bytes()).hexdigest())
+        if write:
+            _write(f, now)
+        return f.read_text(encoding="utf-8").strip() == now
+    except (OSError, ValueError):
+        return False
+
+
 def board_data_alone(d, space, last, mark, out):
     """The pass's data alone (BOARD_DATA, board_deploy's data road), marking LAST with MARK once it went. True when the
     pass is done: the data went, or a create_version was tried and failed with too little time left for the whole page
@@ -5762,8 +5777,9 @@ def board_data_alone(d, space, last, mark, out):
     always after a refusal that took no time (NoDataRoad), else a late pass would wait on every pass while the shell
     mark stays fresh (round 16's review). Each outcome is a line in OUT."""
     try:
-        board_deploy(d, BOARD_DATA, space)
+        board_deploy(d, tuple(f for f in BOARD_DATA if f != "figures.json" or not _figures_mark(d, space)), space)
         _write(last, mark)
+        _figures_mark(d, space, write=True)
         out.append("sheep: the board's data alone (%s)" % space)
         return True
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
@@ -6236,6 +6252,7 @@ def overview(deploy=False, as_json=False):
     put_state()
     put_json("engine.json", eng)
     put_json("backlog.json", bl)   # the deploy reads every BOARD_DEPLOYED file
+    put_json("figures.json", day_brief.pictures(st.get("days")))
     put_page()
     board_phase("backlog")
     fresh = backlog_fresh(bl)
@@ -6319,6 +6336,7 @@ def board_pass(st, eng, bl, w, out, put_state, put_page):
             put_page()
         _write(last, f"{uuid} {sig}")
         _write(shell_mark, f"{uuid} {shell}")
+        _figures_mark(w, uuid, write=True)
         out.append("sheep: %s" % (url or uuid))
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
         out.append("sheep: deploy failed — %s" % " ".join(str(e).split()))   # one line: the poll joins the lines it reads

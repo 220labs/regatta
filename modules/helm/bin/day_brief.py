@@ -49,7 +49,7 @@ LISTS = (("achievements", 14), ("issues", 8), ("anomalies", 4))
 BIG = 3            # achievements the page shows as cards
 SAID = 320         # characters of a pull request's own words the model reads
 FIGURES = "day-figures.json"
-FIGURES_MAX = 1_200_000   # characters of pictures on the page: state.json is polled whole, so the newest days go first
+FIGURES_MAX = 1_200_000   # characters of pictures on the page, the newest days' first; in a file of their own (pictures())
 WORDS = {"fix": "fixes", "upkeep": "upkeep"}
 
 PROMPT = """You write the summary at the top of a daily report for the owner of a software shop run by coding agents. \
@@ -330,8 +330,22 @@ def _said(x, clean):
     return dict(x, text=clean(x["text"]), refs=[dict(r, label=clean(r["label"])) for r in x.get("refs") or ()])
 
 
+def _figure_key(f):
+    return hashlib.sha256(str(f.get("src") or "").encode()).hexdigest()[:16]
+
+
+def pictures(days):
+    """{key: the image} of every picture DAYS names: the board's figures.json. The page polls its state whole every 30 s, so
+    the images stay out of it and are fetched once."""
+    kept = _json(_root() / FIGURES)
+    want = {f.get("key") for d in days or () for s in d.get("ships") or () for f in s.get("figures") or ()}
+    all_ = {_figure_key(f): f.get("src") for v in (kept.values() if isinstance(kept, dict) else ()) for f in v or ()}
+    return {k: v for k, v in all_.items() if k in want}
+
+
 def put_figures(days):
-    """The pictures the job drew, on each finished ship: the newest days' first, up to FIGURES_MAX in all."""
+    """What the job drew, on each finished ship: the picture's words, size and key (pictures() holds the image); the newest
+    days' first, up to FIGURES_MAX in all."""
     kept, left = _json(_root() / FIGURES) or {}, FIGURES_MAX
     for d in reversed(days):
         for s in d["ships"]:
@@ -340,7 +354,7 @@ def put_figures(days):
                 size = len(f.get("src") or "")
                 if size <= left:
                     left -= size
-                    s["figures"].append(dict(f, url=f.get("url") or s.get("url")))
+                    s["figures"].append(dict({k: v for k, v in f.items() if k != "src"}, key=_figure_key(f), url=f.get("url") or s.get("url")))
 
 
 def kick(sig, fence_key):

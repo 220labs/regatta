@@ -452,7 +452,7 @@ eng = json.loads((d / "engine.json").read_text())
 page = (d / "index.html").read_text()
 snap = re.findall(r'<script type="application/json" id="engine-snapshot">(.*?)</script>', page, re.S)
 print(sorted(eng["sources"]) == ["alarms", "budgets", "hosts", "intake", "ops", "usage"], len(snap) == 1 and json.loads(snap[0]) == eng,
-      "window.ENGINE_ADAPT" in page and "window.ENGINE_VIEW" in page and ".eroom" in page, h.BOARD_DEPLOYED == ("index.html", "state.json", "engine.json", "backlog.json"),
+      "window.ENGINE_ADAPT" in page and "window.ENGINE_VIEW" in page and ".eroom" in page, h.BOARD_DEPLOYED == ("index.html", "state.json", "engine.json", "backlog.json", "figures.json"),
       "{{ENGINE" not in page)
 PY
 check "$(python3 "$T/overview.py" "$B" 2>&1 | tail -1)" "True True True True True" \
