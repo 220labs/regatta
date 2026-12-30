@@ -3,6 +3,23 @@
 ## Unreleased
 
 
+- vm-pipeline S9 landing review (2026-12-30): real Packer refused both templates (a validation message must be a
+  sentence; `endswith` needs 1.13), and the finalizer refused every agent image over Orca's packaged test keys and the
+  Claude installer's own state. Both pass now. An image without docker, gh, tailscale or orca-ide is refused, as are
+  `.netrc`, git, docker and podman logins and the builder's journal. A hangup cleans up as SIGTERM does (not under
+  nohup), Compute Engine's own words for a refused disk start the gcloud bake, its capture is no longer cut at 3
+  minutes, a failed one names the image that may exist, and its cleanup goes on where the operations read fails.
+
+- vm-pipeline S9 scan follow-up (2026-12-30): both forbidden-path and PEM-content scans cover all of
+  `/etc` and `/usr/local`, rejecting private keys in `/etc/ssl/private` and `/usr/local/etc` before
+  Packer or gcloud capture. Regressions also cover non-PEM sign-in and secrets paths in those roots.
+
+- vm-pipeline S9 review fixes (2026-12-30): the PEM scan covers all of `/opt` and `/srv`;
+  cancellation waits for a new subprocess handle before starting bounded cleanup. An arm64 hyperdisk
+  rejection by Packer now runs the gcloud bake: the same render and finalizer, no service account or temporary SSH login,
+  cleanup proof from a stopped VM before candidate capture, and marked builder resources removed on exit.
+  `scratch-tidy` recognizes the bake suite's temporary folders (`tests/image_bake.py`, `tests/test_scratch_tidy.py`).
+
 - Running Antigravity builds pass their login's 5-hour soft bar and pace on later turns, reviews and merge runs.
   The login's own reading still enforces hard and weekly ceilings, locks, cooldowns and person holds. An owner's
   soft refusal yields only under the 5-hour hard ceiling the owner judges by, which now goes out with every login's bars;
@@ -68,6 +85,18 @@
   waits for an allowed berth, never parked by this, aged by the unclaimed clock or charged a landing try; a claim's start
   reads the key again. `lib/shared_builders.py` asks the core and, on an older one, keeps placement where no key is set and
   refuses where one is. `all` is refused until the confinement handover (`tests/test_shared_builders.py`).
+- vm-pipeline S9 (2026-12-29, `docs/vm-pipeline-2026-12-28.md`): `yard-node image bake ROLE --arch amd64|arm64 [--dry-run]`
+  bakes candidate GCE images for `agent` and `ci` from `yard-node render ROLE --stage bake` through Packer (D1-A:
+  `image/agent.pkr.hcl`, `image/ci.pkr.hcl`, `image/finalize.sh`, `node/image_bake.py`). Builders boot stock Ubuntu
+  24.04 (`n2-standard-4` / `pd-balanced` 20 GB on `amd64`, `c4a-standard-4` / `hyperdisk-balanced` 10 GB on `arm64` for
+  `ci` so no CI disk grows) with no service account, no external IP by default (IAP SSH), no project SSH keys or OS Login,
+  per-`(role, arch)` locking, and `finalize.sh` scrubbing builder logins, GCE sudoers, host keys, caches and Tailscale
+  state, running `cloud-init clean --logs --machine-id` and scanning for every R1 item before writing to
+  `yard-<role>-<arch>-candidate`. Refuses unattended callers as `image.sh --apply` does (`tests/image_bake.py`).
+  Review fixes also scan Podman registration volumes and Antigravity sign-ins, reject empty CLI overrides,
+  preserve Packer failure output, and allow bounded signal cleanup before escalation, naming the builder VM.
+  Continuation verification and remaining CI access limits: `docs/vm-pipeline-2026-12-28/verification-S9.md`.
+
 - early-redesign S35 (2026-12-29): the early judge may rule on a severity 1 finding its verifier confirmed with evidence.
   `build-review approach` alone reads it so, and only in a round that trips no stop of its own: one not settled, here or in an earlier round, one beside an earlier round of another session's, one with no evidence and a severity
   that does not read still go to the owner, as does every other exception, and D11's later trips, the split road and a landing
