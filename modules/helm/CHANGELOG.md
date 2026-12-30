@@ -30,6 +30,10 @@
   pictures its own doc holds. A fork's clone reads its own pull requests (`bin/gh_prs.py`), where `gh` answered with the
   parent's and the fork's landings never showed. `bin/day_figures.py` finds a finished ship's pictures, up to two: its
   doc's own figure, its prototype's screen, its diagram; and draws a goal's numbers as bars where they compare.
+  The page is drawn, not listed: the headline is its title, the top achievements are tiles, landings show by the hour and as
+  dots per project, and a finished ship's card has its pictures, its goal bars and its steps on a timeline. A picture opens
+  large on a click. The pictures are in `figures.json`, read once by key, so the state the page polls stays small.
+  Export PDF prints the report alone, on A4 or Letter.
 - Backlog Course reads (2026-12-28): failed Git reads stop publication and keep page Saves pending for retry,
   preserving holds, answer authors and Open feedback. Missing documents and root parents remain empty; pruned
   dropped commits hold no pass. Releases dated beyond the clock allowance cover no later hold, including stored

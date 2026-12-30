@@ -334,7 +334,7 @@
       var dh = dayHead(); e = 'Reports · Day report'; h1 = dh.h1; sub = dh.sub;
     } else if (V.view === 'reports') {
       e = 'Reports · Completed';
-      if (daysList().length) { var R = dayData(V.day); h1 = R.headline; sub = esc(R.range) + (R.today ? ' · so far' + (at ? ', as of ' + hhmm(at) : '') : ''); }
+      if (daysList().length) { var R = dayData(V.day); h1 = R.said ? esc(R.said) : R.headline; sub = (R.said ? R.headline + ' ' : '') + R.took3 + '<span class="vrange">' + esc(R.range) + (R.today ? ' · so far' + (at ? ', as of ' + hhmm(at) : '') : '') + '</span>'; }
       else { h1 = plural(c.done, 'card') + ' done today.'; sub = 'Today\'s spend ' + money(h.today_cost || 0) + '.'; }
     } else if (V.view === 'backlog') {
       e = 'Backlog · read-only'; h1 = 'Every candidate, estimated and ranked.';
@@ -1704,16 +1704,15 @@
     var m = String(D.date).match(/(\d+)-(\d+)-(\d+)/), t0 = m ? new Date(+m[1], +m[2] - 1, +m[3], 7).getTime() : nowMs();
     var wd = esc(D.wd || WDL[zp(t0).wd] || 'day'), shipN = groups ? groups.length : Object.keys(shipsHit).length;
     // report-truth: a day no usage CSV holds yet says so, never $0 (usage-report collects a day once it ends)
-    var spentS = sp.pending ? 'spend counted once collected' : money(spendSum), spentL = sp.pending ? 'Spend is counted once collected.' : money(spendSum) + ' spent.';
+    var spentL = sp.pending ? 'Spend is counted once collected.' : money(spendSum) + ' spent.';
     var res = obj(D.resources) ? D.resources : {}, usd = obj(res.infra) ? num(res.infra.usd) : null, spentM = obj(res.attention) ? num(res.attention.active_min) : null;
     var part = [res.tokens, res.infra, res.attention].some(function (p) { return obj(p) && p.state === 'partial'; });
     if (usd === 0 && res.infra.state !== 'ok') usd = null;   // nothing but unread rows and a zero is no bill
-    if (sp.read) spentS = spentL = (part ? 'at least ' : '') + money(spendSum) + ' of tokens' + (usd === null ? '' : ', ' + dollars(usd) + ' of infra') + (spentM === null ? '' : ', ' + mins(spentM) + ' of your time');
+    if (sp.read) spentL = (part ? 'at least ' : '') + money(spendSum) + ' of tokens' + (usd === null ? '' : ', ' + dollars(usd) + ' of infra') + (spentM === null ? '' : ', ' + mins(spentM) + ' of your time');
     if (sp.read) spentL = spentL.charAt(0).toUpperCase() + spentL.slice(1) + '.';
-    var headline = n <= 2 ? 'A quiet ' + wd + ': ' + (n === 1 ? 'one landing' : n + ' landings') + ', ' + plural(took, 'pick') + ' by the skippers, ' + spentS + '.' :
-      n + ' changes landed' + (groups && !shipN ? '' : ' across ' + plural(shipN || 1, 'ship')) + '; you answered ' + by.you.length + ', the skippers took ' + took + '. ' + spentL;
+    var headline = n <= 2 ? 'A quiet ' + wd + ': ' + (n === 1 ? 'one landing' : n + ' landings') + '.' : (D.prs_unread ? 'At least ' : '') + n + ' changes landed' + (groups && !shipN ? '' : ' across ' + plural(shipN || 1, 'ship')) + '.';
     var range = D.range || (dt(t0) + ', 07:00 → ' + dt(t0 + DAY) + ' 07:00');
-    return { D: D, by: by, took: took, spend: spendSum, sp: sp, headline: headline, today: !!D.today, range: range };
+    return { D: D, by: by, took: took, spend: spendSum, sp: sp, headline: headline, said: str((briefOf(D) || {}).headline), took3: spentL, today: !!D.today, range: range };
   }
   function stepDay(dl) {
     var ds = daySeg() ? reportDays().map(function (d) { return d.day; }) : daysList().map(function (d) { return d.date; }); if (!ds.length) return;
@@ -1741,8 +1740,9 @@
     return '<div class="rbar" data-k="rbar"><span class="seg"><a' + (on ? '' : ' class="on"') + ' href="?view=reports" data-seg="completed">Completed</a>' +
       (D.state === 'off' ? '' : '<a' + (on ? ' class="on"' : '') + ' href="?view=reports&amp;seg=day" data-seg="day">Day report</a>') +
       '<a class="later">Week<small>not yet</small></a><a class="later">A ship\'s story<small>not yet</small></a><a class="later">Cost<small>not yet</small></a></span><span class="sp"></span>' +
+      (on || !daysList().length ? '' : '<button type="button" class="btn sm rpdf" data-act="daypdf" title="The day as a PDF: print it, or save it">Export PDF</button>') +
       (link ? '<a class="rpage" href="' + esc(link) + '" target="_blank" rel="noopener">the day report’s page ↗</a>' : '') +
-      '<span class="why"><span class="kc">←</span> <span class="kc">→</span> a day back or on · ' + (on ? dayZone() + ' day, midnight to midnight' : 'the day runs 07:00 to 07:00') + '</span></div>';
+      '<span class="why"><span class="kc">←</span> <span class="kc">→</span> a day back or on' + (on ? ' · ' + dayZone() + ' day, midnight to midnight' : '') + '</span></div>';
   }
   function dayHead() {
     var R = reportDay();
@@ -1872,75 +1872,281 @@
       return '<div class="rline" data-find><span class="tm' + (s.state === 'ok' ? '' : ' t-bad') + '">' + esc(s.state) + '</span><span>' + esc(s.name) + '<span class="rdoc">' + esc(s.detail) + '</span></span><span></span></div>';
     }).join('') + '<p class="dim small">A source that did not read says unread, never zero. Written ' + esc(R.made) + ', ' + esc(R.tz) + ' time, with no model call.</p></div>';
   }
-  /* ── Reports · Completed (docs/daily-report-2026-12-28.md, part C): the summary, the finished ships, what the day took,
-     then the landings under their ships. Every new field may be missing: it reads "not collected yet", never 0. ── */
+  /* ── Reports · Completed (docs/daily-report-v3-2026-12-29.md, part C): the day in one screen — its biggest wins as cards,
+     what needs a look beside them, the hours it landed in — then each project's landings as dots, the finished ships with
+     their pictures, what the day took, and the long lists as one-line rows that open on a click. Every field may be
+     missing: it reads "not collected yet", never 0. V.print draws the same day for paper (dayPrint). ── */
   // # cq: new-giant board_page inlines this one script; splitting a view out changes helm_render, a change of its own
   function obj(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
   function objs(v) { return (Array.isArray(v) ? v : []).filter(obj); }
   function num(v) { return typeof v === 'number' && isFinite(v) ? v : null; }
+  function str(v) { return typeof v === 'string' ? v.trim() : ''; }
   var NOTYET = '<span class="notyet">not collected yet</span>';
   function val(v) { return (typeof v === 'string' && v.trim()) || num(v) !== null ? esc(v) : NOTYET; }
   function httpsUrl(u) { return /^https:\/\/[^\s"'<>`]+$/.test(u || '') ? u : ''; }
-  function outLink(u, words) { u = httpsUrl(u); return u ? '<a href="' + esc(u) + '" target="_blank" rel="noopener">' + words + '</a>' : ''; }
+  function outLink(u, words, cls) { u = httpsUrl(u); return u ? '<a' + (cls ? ' class="' + cls + '"' : '') + ' href="' + esc(u) + '" target="_blank" rel="noopener">' + words + '</a>' : ''; }
   function dayShip(s) {   // a ship the board knows links to its page here; else to its own https address; else it is a name
     var id = s.id == null ? '' : String(s.id), r = id && shipOf(id);
-    if (r) return shipLink(r);
+    if (r && !(V.print && httpsUrl(s.url))) return shipLink(r);   // on paper the board's own page is no address
     var name = String(s.name || id || 'unnamed ship'), inner = art('pennant', 13) + esc(name), hue = ' data-hue="' + hueOf(id || name) + '"';
     return httpsUrl(s.url) ? '<a class="ship"' + hue + ' href="' + esc(s.url) + '" target="_blank" rel="noopener">' + inner + '</a>' : '<span class="ship"' + hue + '>' + inner + '</span>';
   }
-  /* a fold or a "+N more" is V.folds[date|name]: the poll rebuilds the view from V, so it stays open over a redraw */
-  function foldBtn(key, cls, words) {
-    return '<button type="button" class="' + cls + (V.folds[key] ? ' on' : '') + '" data-k="fold-' + esc(key) + '" data-act="fold" data-fold="' + esc(key) + '" title="' + (V.folds[key] ? 'Close' : 'Open') + '">' + words + '</button>';
+  /* one ref of a summary line: a ship this board knows opens its page here, else its https address, else plain words */
+  function refLink(r) {
+    var id = str(r.id), s = id && shipOf(id), words = str(r.label) || (s ? shipName(s) : ''), far = httpsUrl(r.url);
+    if (!words) return '';
+    var ship = !!s || r.kind === 'ship' || r.kind === 'doc', inner = (ship ? art('pennant', 11) : '') + '<span>' + esc(words) + '</span>', hue = ship ? ' data-hue="' + hueOf(id || words) + '"' : '';
+    if (s && !(V.print && far)) return '<a class="rref"' + hue + ' data-goship="' + esc(id) + '" href="?view=ship&amp;ship=' + encodeURIComponent(id) + '">' + inner + '</a>';
+    return far ? '<a class="rref"' + hue + ' href="' + esc(far) + '" target="_blank" rel="noopener">' + inner + '</a>' : '<span class="rref off"' + hue + '>' + inner + '</span>';
   }
-  function briefHTML(D) {
-    var B = obj(D.brief) ? D.brief : null;
-    if (!B || B.state !== 'ok') return '<p class="dim small brief-none" data-k="rbrief">No summary yet for this day.</p>';
-    var texts = function (v) { return (Array.isArray(v) ? v : []).filter(function (x) { return typeof x === 'string' && x.trim(); }).map(function (x) { return '<li>' + esc(x) + '</li>'; }); };
-    var issues = objs(B.issues).filter(function (x) { return typeof x.text === 'string' && x.text.trim(); });
-    issues = issues.filter(function (x) { return x.blocker; }).concat(issues.filter(function (x) { return !x.blocker; }))
-      .map(function (x) { return '<li>' + (x.blocker ? '<span class="st bad">blocker</span> ' : '') + esc(x.text) + '</li>'; });
-    var col = function (cls, title, lis) { return '<div class="bcol ' + cls + '"><h3 class="rsub">' + title + '</h3>' + (lis.length ? '<ul>' + lis.join('') + '</ul>' : '<p class="dim small">None noted.</p>') + '</div>'; };
-    var by = [typeof B.made === 'string' && B.made ? 'written ' + esc(B.made) : '', typeof B.model === 'string' && B.model ? esc(B.model) : ''].filter(Boolean);
-    return '<section class="brief" data-k="rbrief"><div class="brief-cols">' + col('ach', 'Achievements', texts(B.achievements)) + col('iss', 'Issues', issues) + col('anom', 'Anomalies', texts(B.anomalies)) + '</div>' +
-      (by.length ? '<p class="brief-by">AI summary · ' + by.join(' · ') + '</p>' : '') + '</section>';
+  function refsHTML(refs) { var h = refs.map(refLink).join(''); return h ? '<span class="refs">' + h + '</span>' : ''; }
+  /* one line the summary says: a plain string (a day written before the refs) or {text, refs, …}; anything else is none */
+  function saidOf(x) {
+    var o = obj(x) ? x : {}, t = typeof x === 'string' ? x.trim() : str(o.text);
+    return t ? { text: t, refs: objs(o.refs), repo: str(o.repo), big: o.big === true, blocker: !!o.blocker } : null;
+  }
+  function saidList(v) { return (Array.isArray(v) ? v : []).map(saidOf).filter(Boolean); }
+  function briefOf(D) { return obj(D.brief) && D.brief.state === 'ok' ? D.brief : null; }
+  /* the wins: the ones the summary marked `big`, else its first three; the rest go under their project */
+  function winsOf(D) {
+    var all = saidList((briefOf(D) || {}).achievements), big = all.filter(function (a) { return a.big; });
+    var top = (big.length ? big : all).slice(0, 3);
+    return { top: top, rest: all.filter(function (a) { return top.indexOf(a) < 0; }) };
+  }
+  /* a fold or a "+N more" is V.folds[date|name]: the poll rebuilds the view from V, so it stays open over a redraw. On paper
+     it is its words alone */
+  function isOpen(key) { return !!V.folds[key] || (V.found && !V.print); }   // a word in the find box opens every list, or a folded row would never be found
+  function foldBtn(key, cls, words) {
+    if (V.print) return '<div class="' + cls + '" data-k="fold-' + esc(key) + '">' + words + '</div>';
+    return '<button type="button" class="' + cls + (isOpen(key) ? ' on' : '') + '" data-k="fold-' + esc(key) + '" data-act="fold" data-fold="' + esc(key) + '" title="' + (isOpen(key) ? 'Close' : 'Open') + '">' + words + '</button>';
+  }
+
+  /* ── the top of the day: the week's strip, the wins, what needs a look ── */
+  function weekHTML(ds, D) {
+    var mx = Math.max.apply(null, ds.map(function (d) { return (d.landed || []).length; }).concat([1]));
+    return '<div class="days" data-k="days">' + ds.map(function (d) {
+      var n = (d.landed || []).length, sp = daySpend(d), ev = d.events || [], you = ev.filter(function (e) { return e.who === 'you'; }).length;
+      var says = d.label + ': ' + (d.prs_unread ? 'at least ' : '') + n + ' landed, ' + ev.length + ' decided (' + you + ' by you), ' + (sp.pending ? 'spend counted once collected' : money(sp.n));
+      return '<button type="button" class="day' + (d.date === D.date ? ' on' : '') + '" data-day="' + esc(d.date) + '" data-k="day-' + esc(d.date) + '" title="' + esc(says) + '"><i class="dbar"><em style="height:' + Math.round(n / mx * 100) + '%"></em></i>' +
+        '<b>' + (d.prs_unread ? '≥' : '') + n + '</b><span class="dl">' + (d.today ? 'today' : esc(String(d.label || d.date).replace(/ \w+$/, ''))) + '</span></button>';
+    }).join('') + '</div>';
+  }
+  function winsHTML(D, top) {
+    if (!top.length) return briefOf(D) ? '' : '<p class="dim small brief-none" data-k="rbrief">No summary yet for this day.</p>';
+    return '<section class="wins n' + top.length + '" data-k="rwins">' + top.map(function (a, i) {
+      return '<article class="win" data-k="win-' + i + '" data-hue="' + hueOf(a.repo || a.text) + '"><div class="win-h">' + (a.repo ? esc(a.repo) : 'landed') + '</div><p>' + esc(a.text) + '</p>' + refsHTML(a.refs) +
+        '<span class="win-sea">' + art('sloop', 46) + art('waves') + '</span></article>';
+    }).join('') + '</section>';
+  }
+  function heldRow(tm, words, why, right) { return '<div class="rline"><span class="tm">' + tm + '</span><span>' + words + (why ? '<span class="rdoc">' + esc(why) + '</span>' : '') + '</span><span class="rr">' + esc(right || '') + '</span></div>'; }
+  /* what needs a look: the summary's issues, blockers first, and behind one line the landings that stopped and the steps
+     that wait, as the board's own records hold them (a day with no issue written shows the first of them at once) */
+  function looksHTML(D, also) {
+    var B = briefOf(D) || {}, li = function (cls, tag, x) { return '<li class="' + cls + '">' + tag + '<span>' + esc(x.text) + refsHTML(x.refs) + '</span></li>'; };
+    var issues = saidList(B.issues), odd = saidList(B.anomalies), key = D.date + '|held', raw = [];
+    issues = issues.filter(function (x) { return x.blocker; }).concat(issues.filter(function (x) { return !x.blocker; }));
+    var stopped = objs(D.stopped), blocked = objs(D.blocked);
+    stopped.forEach(function (s) { raw.push(heldRow(esc(s.t || ''), outLink(s.url, esc(s.what)) || esc(s.what), 'did not merge: ' + str(s.why), s.repo)); });
+    blocked.forEach(function (s) {
+      var name = str(s.ship) || str(s.id) || 'a ship';
+      raw.push(heldRow(esc(s.step || ''), refLink({ id: s.id, url: s.url, label: name, kind: 'ship' }) + ' ' + esc(s.title), str(s.why), s.repo));
+    });
+    var words = [stopped.length ? plural(stopped.length, 'landing') + ' did not merge' : '', blocked.length ? plural(blocked.length, 'step') + ' blocked' : '', D.blocked === null ? 'the blocked steps did not read' : ''].filter(Boolean).join(' · ');
+    var open = isOpen(key), first = !issues.length && raw.length && raw.length <= 3;
+    var held = first ? '<div class="held-rows">' + raw.join('') + '</div>' : raw.length ? foldBtn(key, 'foldbtn mini', words) + (open ? '<div class="held-rows">' + raw.join('') + '</div>' : '') : words ? '<p class="dim small">' + words + '.</p>' : '';
+    var none = briefOf(D) && !raw.length ? '<p class="allclear">' + art('sloop', 26) + 'Clear water: no blocker or issue noted.</p>' : '';
+    var cols = [];
+    if (issues.length || held || none) cols.push('<div class="look iss' + (none ? ' clear' : '') + '"><h3 class="rsub">Blockers and issues</h3>' + (issues.length ? '<ul>' + issues.map(function (x) { return li(x.blocker ? 'stop' : 'warn', x.blocker ? '<span class="st bad">blocker</span>' : '<i class="mk"></i>', x); }).join('') + '</ul>' : none) + held + '</div>');
+    if (odd.length) cols.push('<div class="look anom"><h3 class="rsub">Out of the ordinary</h3><ul>' + odd.map(function (x) { return li('odd', '<i class="mk"></i>', x); }).join('') + '</ul></div>');
+    if (also.length) cols.push('<div class="look also2"><h3 class="rsub">Also done</h3><ul>' + also.map(function (x) { return li('won', '<i class="mk"></i>', x); }).join('') + '</ul></div>');
+    return cols.length ? '<section class="looks n' + cols.length + '" data-k="rlooks">' + cols.join('') + '</section>' : '';
+  }
+  function briefBy(D) {
+    var B = briefOf(D) || {}, by = [str(B.made) ? 'written ' + esc(B.made) : '', str(B.model) ? esc(B.model) : ''].filter(Boolean);
+    return by.length ? '<p class="brief-by" data-k="rby">AI summary · ' + by.join(' · ') + '</p>' : '';
+  }
+
+  /* ── the day at sea: its three counts over the hours it landed in, 07:00 to 07:00, a sloop where a ship came in ── */
+  function hourOf(t) { var m = /^(\d{1,2}):(\d\d)$/.exec(t || ''); return m && +m[1] < 24 && +m[2] < 60 ? (+m[1] + 17) % 24 + m[2] / 60 : null; }   // hours since 07:00
+  function seaHTML(D, R) {
+    var landed = objs(D.landed), all = R.took + R.by.you.length, bins = [], i, h = '';
+    for (i = 0; i < 24; i++) bins.push(0);
+    landed.forEach(function (l) { var at = hourOf(l.t); if (at !== null) bins[Math.floor(at)]++; });
+    var mx = Math.max.apply(null, bins), hr = function (n) { return ('0' + (n + 7) % 24).slice(-2) + ':00'; }, top = bins.indexOf(mx);
+    var fig = function (n, label, sm) { return '<div class="fig"><b>' + n + '</b> <span class="fl">' + label + '</span><div class="sm">' + sm + '</div></div>'; };
+    var kind = function (k) { return landed.filter(function (l) { return l.kind === k; }).length; };
+    h += '<div class="figs">' + fig((D.prs_unread ? '<small>at least</small> ' : '') + landed.length, 'landed', plural(kind('pr'), 'PR') + (kind('branch') ? ' · ' + plural(kind('branch'), 'branch', 'branches') + ' launched' : '')) +
+      fig(D.ships_done || 0, (D.ships_done === 1 ? 'ship' : 'ships') + ' finished', plural((D.finished || []).length, 'step') + ' done') + fig(all, 'decided', 'you ' + R.by.you.length + ' · the skippers ' + R.took) + '</div>';
+    if (mx) {
+      var now = D.today && num(D.starts) !== null ? Math.max(0, Math.min(100, (nowMs() - D.starts * 1000) / 864e3)) : null;
+      var crew = objs(D.ships).map(function (s) {
+        var g = objs(D.groups).filter(function (x) { return x.id === s.id; })[0], ats = g ? objs(g.steps).map(function (x) { return hourOf(x.t); }).filter(function (x) { return x !== null; }) : [];
+        return ats.length ? { s: s, at: Math.max.apply(null, ats) } : null;
+      }).filter(Boolean);
+      var seen = {}, boats = crew.map(function (c) {
+        var b = Math.floor(c.at), up = seen[b] = (seen[b] || 0) + 1;
+        return '<a class="sboat" data-hue="' + hueOf(c.s.id) + '" href="#' + rshipId(c.s) + '" data-jump="' + rshipId(c.s) + '" style="left:' + ((b + 0.5) / 24 * 100).toFixed(2) + '%;bottom:calc(' + Math.round(bins[b] / mx * 58) + 'px + ' + (up - 1) * 20 + 'px)" title="' + esc(str(c.s.name) || 'a ship') + ' finished">' + art('sloop', 26) + '</a>';
+      }).join('');
+      h += '<div class="hours">' + bins.map(function (n, j) { return '<i title="' + hr(j) + ' to ' + hr(j + 1) + ': ' + n + ' landed"><em style="height:' + (n ? Math.max(3, Math.round(n / mx * 58)) : 0) + 'px"></em>' + (j === top ? '<b>' + n + '</b>' : '') + '</i>'; }).join('') + boats +
+        (now !== null && now < 100 ? '<span class="nowl" style="left:' + now.toFixed(2) + '%"></span>' : '') + '</div><div class="hax"><span>07:00</span><span>13:00</span><span>19:00</span><span>01:00</span><span>07:00</span></div>';
+    }
+    return '<section class="dsea" data-k="rsea"><div class="lbl2">' + (mx ? 'Landings by the hour' : 'The day') + '</div>' + h + art('waves') + '</section>';
+  }
+
+  /* ── what each project got: every landing one dot that opens its pull request, the project's wins beside them ── */
+  var PIP = [['s', 'ship step', 'ship steps'], ['o', 'other change', 'other changes'], ['f', 'bug fix', 'bug fixes'], ['u', 'upkeep', 'upkeep']];
+  function projectsHTML(D, rest) {
+    var landed = objs(D.landed), by = Object.create(null), kind = Object.create(null), k = function (l) { return str(l.url) || str(l.what); };
+    objs(D.fixes).forEach(function (l) { kind[k(l)] = 'f'; }); objs(D.upkeep).forEach(function (l) { kind[k(l)] = 'u'; });
+    landed.forEach(function (l) { var r = str(l.repo) || 'no repo named'; (by[r] = by[r] || []).push({ l: l, k: kind[k(l)] || (l.ship ? 's' : 'o') }); });
+    var repos = Object.keys(by).sort(function (a, b) { return by[b].length - by[a].length || (a < b ? -1 : 1); });
+    if (!repos.length) return '';
+    var dots = function (rows) {
+      return PIP.map(function (p) { return rows.filter(function (x) { return x.k === p[0]; }).map(function (x) {
+        var l = x.l, u = httpsUrl(l.url), t = ' class="pip ' + p[0] + '" title="' + esc([str(l.what), str(l.title) || str(l.step), str(l.t)].filter(Boolean).join(' · ')) + '"';
+        return u ? '<a' + t + ' href="' + esc(u) + '" target="_blank" rel="noopener" tabindex="-1"></a>' : '<i' + t + '></i>';   // the folded lists hold the same links for the keyboard
+      }).join(''); }).join('');
+    };
+    var mine = function (r) { return rest.filter(function (a) { return a.repo === r; }); };
+    var small = repos.filter(function (r) { return by[r].length <= 3 && !mine(r).length; }), one = small.length > 1 ? small : [], used = {};
+    landed.forEach(function (l, i) { used[kind[k(l)] || (l.ship ? 's' : 'o')] = 1; });
+    return '<section class="projs" data-k="rprojs"><div class="gh"><h2 class="lbl">What each project got <b>' + repos.length + '</b></h2><span class="why pkey">' + PIP.filter(function (p) { return used[p[0]]; }).map(function (p) { return '<span><i class="pip ' + p[0] + '"></i>' + p[2] + '</span>'; }).join('') + '</span></div>' +
+      repos.filter(function (r) { return one.indexOf(r) < 0; }).map(function (r) {
+        var rows = by[r], wins = mine(r);
+        return '<div class="proj" data-k="proj-' + esc(r) + '" data-hue="' + hueOf(r) + '" data-find><div class="pj-n"><b>' + rows.length + '</b><span>' + esc(r) + '</span></div><div class="pj-b"><div class="pips">' + dots(rows) + '</div>' +
+          (wins.length ? '<ul>' + wins.map(function (a) { return '<li>' + esc(a.text) + refsHTML(a.refs) + '</li>'; }).join('') + '</ul>' : '') + '</div></div>';
+      }).join('') + (one.length ? '<div class="proj few" data-k="proj-few"><div class="pj-n"><span>a few each</span></div><div class="pj-b">' + one.map(function (r) { return '<span class="pfew" data-hue="' + hueOf(r) + '">' + esc(r) + '<span class="pips">' + dots(by[r]) + '</span></span>'; }).join('') + '</div></div>' : '') + '</section>';
+  }
+
+  /* ── the finished ships: the picture first, then what it brings, its numbers, its goals and its course ── */
+  var IMG_RE = /^data:image\/(svg\+xml|png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;   // an <img> runs no script, and nothing but these bytes gets into one
+  function rshipId(s) { return 'rs-' + hid(String(s.id == null ? s.name : s.id)); }
+  /* The pictures themselves stay out of the polled state: a figure names one by its key. The map {key: data URI} is the
+     figures-snapshot slot on a one-file page, else figures.json beside the page, read when the day on screen names a key the
+     map lacks and never by the poll. A key a read did not bring is asked once (FIG.asked): only a new key reads again */
+  var FIG = { map: null, asked: Object.create(null), busy: null, left: 0 };
+  function figTake(m) { if (obj(m)) Object.keys(m).forEach(function (k) { if (typeof m[k] === 'string' && IMG_RE.test(m[k])) FIG.map[k] = m[k]; }); }
+  function figSrc(f) {   // the picture's bytes; '' while a read may still bring them, null when there is none to show
+    if (typeof f.src === 'string' && IMG_RE.test(f.src)) return f.src;
+    if (!FIG.map) {
+      FIG.map = Object.create(null);
+      try { figTake(JSON.parse(document.getElementById('figures-snapshot').textContent)); } catch (e) { /* no slot, or null in it: the file */ }
+    }
+    var k = str(f.key);
+    return !k ? null : FIG.map[k] || (FIG.asked[k] === 'gone' ? null : '');
+  }
+  function figsOf(s) { return objs(s.figures).filter(function (f) { var x = figSrc(f); return x || (x === '' && !V.print); }).slice(0, 2); }   // paper waits for nothing: a picture is there or left out
+  function figAsk(D) {
+    var want = [];
+    objs(D.ships).forEach(function (s) { objs(s.figures).forEach(function (f) { var k = str(f.key); if (figSrc(f) === '' && !FIG.asked[k]) { FIG.asked[k] = 'wait'; want.push(k); } }); });
+    if (!want.length) return;
+    var stop = window.AbortController ? new AbortController() : null, t = setTimeout(function () { if (stop) stop.abort(); }, 20000);
+    FIG.left++;
+    FIG.busy = fetch('figures.json', { cache: 'no-cache', signal: stop ? stop.signal : undefined }).then(function (r) { return r.ok ? r.json() : null; }).then(figTake).catch(function () { /* offline, file:, no such file */ }).then(function () {
+      clearTimeout(t); FIG.left--;
+      want.forEach(function (k) { FIG.asked[k] = 'gone'; });
+      if (V.view === 'reports' && !V.print) render();
+    });
+  }
+  /* what a print waits for: the read under way, at most MS; null when every picture is here or known not to come */
+  function figWait(ms) { return FIG.left ? Promise.race([FIG.busy, new Promise(function (ok) { setTimeout(ok, ms); })]) : null; }
+  function figWide(f) { return !(num(f.w) > 0 && num(f.h) > 0) || f.w / f.h >= 1.9; }   // a diagram this wide takes the card's whole width, and scrolls at its own size when opened
+  /* its box comes from w and h alone (--w, --r: board.css), so the empty place a picture still on its way holds is the very
+     box the picture then fills, and nothing below it moves */
+  function figImg(f, name) {
+    var w = num(f.w), h = num(f.h), src = figSrc(f), sized = w > 0 && h > 0, box = ' class="pic-b' + (sized || !src ? ' sized' : '') + '"' + (sized || !src ? ' style="--w:' + (sized ? Math.round(w) : 900) + 'px;--r:' + (sized ? w / h : 3).toFixed(4) + '"' : '');
+    return src ? '<img' + box + ' src="' + src + '" alt="' + esc(str(f.caption) || 'A picture of ' + name) + '">' : '<span' + box + ' title="' + esc(str(f.caption)) + '"></span>';
+  }
+  function shipFigs(D, s) {
+    var fs = figsOf(s), name = str(s.name) || 'the ship';
+    return !fs.length ? '' : '<div class="rs-figs' + (fs.length > 1 && !fs.some(figWide) ? ' two' : '') + '">' + fs.map(function (f, i) {
+      var cap = [esc(str(f.caption)), outLink(f.url, 'source ↗')].filter(Boolean).join(' · '), img = figImg(f, name), here = !!figSrc(f);
+      return '<figure class="fg">' + (V.print || !here ? '<div class="fg-b' + (here ? '' : ' wait') + '">' + img + '</div>' : '<button type="button" class="fg-b" data-act="figure" data-fig="' + esc(D.date + '|' + i + '|' + s.id) + '" title="Open it larger">' + img + '<span class="zoom">⤢</span></button>') + (cap ? '<figcaption>' + cap + '</figcaption>' : '') + '</figure>';
+    }).join('') + '</div>';
+  }
+  function figureSheet(key) {   // a picture larger, in the board's own sheet; the key names its day, its place and its ship
+    var p = String(key).split('|'), D = daysList().filter(function (d) { return d.date === p[0]; })[0] || {}, id = p.slice(2).join('|');
+    var s = objs(D.ships).filter(function (x) { return String(x.id) === id; })[0], f = s && figsOf(s)[+p[1]];
+    if (!f || !figSrc(f)) return;
+    $('#sheet').innerHTML = '<button type="button" class="iconbtn x" data-act="close" title="Close  esc">✕</button><h2>' + esc(str(s.name) || 'A finished ship') + '</h2><figure class="fg big' + (figWide(f) ? ' wide' : '') + '"><div class="fg-b" tabindex="0">' + figImg(f, str(s.name) || 'the ship') + '</div>' + (str(f.caption) ? '<figcaption>' + esc(f.caption) + '</figcaption>' : '') + '</figure>';
+    openSheet();
+  }
+  function chartOf(m) {   // before, expected, landed on one scale: only where both ends of the goal are numbers
+    var c = obj(m.chart) ? m.chart : null;
+    return c && num(c.was) !== null && num(c.target) !== null && c.was >= 0 && c.target >= 0 && !(num(c.landed) < 0) ? { was: c.was, target: c.target, landed: num(c.landed), unit: str(c.unit) } : null;
+  }
+  function goalHTML(m, said) {
+    var c = chartOf(m), got = m.measured == null || m.measured === '' ? '' : val(m.measured), h = '<div class="imp' + (c ? ' ch' : '') + '"><div class="im">' + val(m.metric) + '</div>';
+    if (!c) return h + '<div class="iw"><i>was</i><span>' + val(m.today) + '</span></div><div class="iw"><i>expected</i><span>' + val(m.target) + '</span></div>' + (got || said ? '<div class="iw landed"><i>landed</i><span>' + (got || '<span class="notyet">not measured yet</span>') + '</span></div>' : '') + '</div>';
+    var mx = Math.max(c.was, c.target, c.landed || 0) || 1, unit = c.unit === '%' ? '%' : '';
+    var bar = function (cls, label, v, full) { return '<div class="ib ' + cls + '" title="' + esc(label + ': ' + (str(full) || v)) + '"><i>' + label + '</i><span class="it"><em style="width:' + (v / mx * 100).toFixed(1) + '%"></em></span><b>' + v.toLocaleString('en-US') + unit + '</b></div>'; };
+    return h + bar('was', 'was', c.was, m.today) + bar('exp', 'expected', c.target, m.target) + (c.landed !== null ? bar('got', 'landed', c.landed, m.measured) : got ? '<div class="iw landed"><i>landed</i><span>' + got + '</span></div>' : said ? '<div class="ib none"><i>landed</i><span class="it"></span><b class="notyet">not measured yet</b></div>' : '') +
+      (c.unit && !unit ? '<div class="iu">in ' + esc(c.unit) + '</div>' : '') + '</div>';
   }
   function impactHTML(D, s) {
     if (!Array.isArray(s.impact)) return '<p class="dim small rimp-none">Impact ' + NOTYET + '.</p>';
     var all = objs(s.impact), key = D.date + '|impact|' + s.id;
     if (!all.length) return '<p class="dim small rimp-none">No impact measure stated.</p>';
-    var cell = function (label, v, cls) { return '<span' + (cls ? ' class="' + cls + '"' : '') + '><i>' + label + '</i>' + v + '</span>'; };
-    return '<div class="rimp"><div class="imp imp-h"><span>Impact</span><span>Was</span><span>Expected</span><span>Landed</span></div>' +
-      (V.folds[key] ? all : all.slice(0, 4)).map(function (m) {
-        var got = m.measured == null || m.measured === '' ? '<span class="notyet">not measured yet</span>' : val(m.measured);
-        return '<div class="imp"><span class="im">' + val(m.metric) + '</span>' + cell('was', val(m.today)) + cell('expected', val(m.target)) + cell('landed', got, 'landed') + '</div>';
-      }).join('') + (all.length > 4 ? foldBtn(key, 'lnk more', V.folds[key] ? 'Show fewer' : '+' + (all.length - 4) + ' more') : '') + '</div>';
+    var got = all.some(function (m) { return (m.measured != null && m.measured !== '') || (chartOf(m) || {}).landed != null; });   // none measured: said once under the goals, not on each
+    all = all.filter(chartOf).concat(all.filter(function (m) { return !chartOf(m); }));
+    return '<div class="rimp"><h4 class="rsub">What it should change</h4><div class="imps">' + (isOpen(key) ? all : all.slice(0, GOALS)).map(function (m) { return goalHTML(m, got); }).join('') + '</div>' +
+      (got ? '' : '<p class="dim small rimp-none">Landed impact: not measured yet.</p>') + (all.length > GOALS ? foldBtn(key, 'lnk more', isOpen(key) ? 'Show fewer' : '+' + (all.length - GOALS) + ' more') : '') + '</div>';
+  }
+  /* a ship's course, start to finish: each step a mark at the day it landed, marks of one stretch stacked. With no
+     picture it is the ship's picture, so it takes the board's own sky and sea */
+  var LEGS = 18, GOALS = 2;
+  function voyageHTML(s, solo) {
+    var tl = objs(s.timeline).filter(function (x) { return num(x.at) !== null; }).sort(function (a, b) { return a.at - b.at; }), had = Array.isArray(s.timeline);
+    var t0 = num(s.started), t1 = tl.length ? tl[tl.length - 1].at : null;
+    if (tl.length && (t0 === null || t0 > tl[0].at)) t0 = tl[0].at;
+    if (t1 === null && t0 !== null && num(s.days) !== null) t1 = t0 + s.days * 86400;
+    if (!tl.length && !solo) return '';
+    var legs = {}, high = 0, marks = tl.map(function (x) {
+      var i = t1 > t0 ? Math.min(LEGS - 1, Math.floor((x.at - t0) / (t1 - t0) * LEGS)) : LEGS - 1, up = legs[i] = (legs[i] || 0) + 1; high = Math.max(high, Math.min(up, 6));
+      return { x: x, i: i, up: up };
+    }).filter(function (m) { return m.up <= 6; }).map(function (m) {
+      var more = m.up === 6 ? legs[m.i] - 6 : 0, step = str(m.x.step);
+      return '<i class="vm" style="left:' + ((m.i + 0.5) / LEGS * 100).toFixed(2) + '%;bottom:' + (m.up - 1) * 24 + 'px" title="' + esc([step, str(m.x.title), dt(m.x.at * 1000, 1)].filter(Boolean).join(' · ')) + '">' + (more > 0 ? '+' + (more + 1) : esc(step.replace(/^S(?=\d)/, '').slice(0, 3))) + '</i>';
+    }).join('');
+    var bare = tl.length ? '' : had ? 'no step carries a date' : 'step dates ' + NOTYET, days = num(s.days) === null ? '' : plural(s.days, 'day') + (bare ? '' : '<span class="wide"> from start to finish</span>');
+    var ends = t0 === null ? '<span>' + bare + '</span>' : '<span>' + dt(t0 * 1000).slice(4) + '</span><span>' + [days, bare].filter(Boolean).join(' · ') + '</span><span>' + (t1 === null ? '' : dt(t1 * 1000).slice(4)) + '</span>';
+    return '<div class="voy' + (solo ? ' solo' : '') + '"><div class="voy-in" style="height:' + (Math.max(1, high) * 24 + 12) + 'px">' + marks + '<span class="voy-end">' + art('finishLine', solo ? 44 : 32) + '</span></div>' + (solo ? art('waves') : '') + '<div class="voy-ax">' + ends + '</div></div>';
   }
   function finishedShipsHTML(D) {
     var done = objs(D.ships);
     if (!done.length) return '';
-    var stat = function (label, v) { return '<div class="rs-stat"><span class="fl">' + label + '</span><b>' + (v === null ? NOTYET : v) + '</b></div>'; };
+    var stat = function (label, v, one) { return '<div class="rs-stat"><b>' + (v === null ? NOTYET : v) + '</b><span class="fl">' + (v === '1' && one ? one : label) + '</span></div>'; };
     var count = function (v) { return num(v) === null ? null : esc(v); };
     return '<section class="rships" data-k="rships"><div class="gh"><h2 class="lbl ok">Finished ships <b>' + done.length + '</b></h2></div>' + done.map(function (s) {
-      var st = Array.isArray(s.steps) && num(s.steps[0]) !== null && num(s.steps[1]) !== null ? esc(s.steps[0]) + ' of ' + esc(s.steps[1]) : null;
-      return '<article class="rship" data-k="rship-' + esc(s.id) + '" data-find><div class="rs-h">' + dayShip(s) + '<span class="st ok">finished</span>' + (s.repo ? '<span class="rs-repo">' + esc(s.repo) + '</span>' : '') + '</div>' +
-        '<p class="rs-brings">' + (typeof s.brings === 'string' && s.brings.trim() ? esc(s.brings) : 'What it brings: ' + NOTYET + '.') + '</p>' +
-        '<div class="rs-stats">' + stat('Steps', st) + stat('Days', count(s.days)) + stat('PRs', count(s.prs)) + stat('Spend', num(s.eff) !== null ? dollars(s.eff) + 'e' : num(s.cost) === null ? null : money(s.cost)) + stat('Decisions', count(s.decisions)) + '</div>' +
-        impactHTML(D, s) + '</article>';
+      var st = Array.isArray(s.steps) && num(s.steps[0]) !== null && num(s.steps[1]) !== null ? esc(s.steps[0]) + ' of ' + esc(s.steps[1]) : null, figs = shipFigs(D, s);
+      return '<article class="rship' + (figs && !figsOf(s).some(figWide) ? ' pic' : '') + '" id="' + rshipId(s) + '" data-k="rship-' + esc(s.id) + '" data-hue="' + hueOf(s.id == null ? s.name : s.id) + '" data-find>' + (figs || voyageHTML(s, true)) + '<div class="rs-b"><div class="rs-h">' + dayShip(s) + (s.repo ? '<span class="rs-repo">' + esc(s.repo) + '</span>' : '') + '</div>' +
+        '<p class="rs-brings">' + (str(s.brings) ? esc(s.brings) : 'What it brings: ' + NOTYET + '.') + '</p>' +
+        '<div class="rs-stats">' + stat('steps', st) + stat('days', count(s.days), 'day') + stat('PRs', count(s.prs), 'PR') + stat('spend', num(s.eff) !== null ? dollars(s.eff) + 'e' : num(s.cost) === null ? null : money(s.cost)) + stat('decisions', count(s.decisions), 'decision') + '</div>' +
+        impactHTML(D, s) + (figs ? voyageHTML(s, false) : '') + '</div></article>';
     }).join('') + '</section>';
   }
+
+  /* ── what the day took: three figures, each with one split bar ── */
   function mins(m) { m = Math.round(m); return m < 60 ? m + ' m' : Math.floor(m / 60) + ' h' + (m % 60 ? ' ' + (m % 60) + ' m' : ''); }
   function compactN(n) {
     var u = n >= 1e9 ? [1e9, 'B'] : n >= 1e6 ? [1e6, 'M'] : n >= 1e3 ? [1e3, 'k'] : [1, ''];
     return (n / u[0]).toFixed(u[0] > 1 && n / u[0] < 10 ? 1 : 0) + u[1];
   }
+  /* a split bar and its key: PARTS [{name, n, words, note}] in the collector's own order, so a part keeps its shade from day
+     to day; a part with no number is in the key alone */
+  function splitHTML(parts) {
+    var tot = parts.reduce(function (a, p) { return a + (p.n > 0 ? p.n : 0); }, 0), sh = function (i) { return ' sh' + Math.min(i, 4); };
+    return (tot ? '<div class="split">' + parts.map(function (p, i) { return p.n > 0 ? '<i class="' + sh(i).trim() + '" style="flex:' + (p.n / tot).toFixed(4) + '" title="' + p.name + '"></i>' : ''; }).join('') + '</div>' : '') +
+      '<div class="skey">' + parts.map(function (p, i) { return '<div class="sk1"' + (p.tip ? ' title="' + esc(p.tip) + '"' : '') + '><i class="sw' + sh(i) + '"></i><span>' + p.name + (p.note ? ' <span class="dim">' + p.note + '</span>' : '') + '</span><b>' + p.words + '</b></div>'; }).join('') + '</div>';
+  }
   /* one resource tile: a part that is missing is "not collected yet", an unread one says so with its why, a partial one
      is a floor ("at least", the why on hover). BODY gives {big, lead, more} from a part that read, or null for no figure */
-  function resTile(key, title, part, body) {
+  function resTile(key, title, hue, part, body) {
     var p = obj(part) ? part : null, why = p && typeof p.why === 'string' ? p.why : '';
     var b = p && p.state !== 'unread' ? body(p) : null;
     var floor = !!b && (p.state === 'partial' || b.floor), lead = b && (floor ? 'at least' : b.lead);
     var big = b ? (lead ? '<small>' + lead + '</small> ' : '') + b.big : p && p.state === 'unread' ? '<span class="notyet">unread</span>' : NOTYET;
-    return '<div class="tile part" data-k="res-' + key + '"><div class="fl">' + title + '</div><div class="big"' + (floor && why ? ' title="' + esc(why) + '"' : '') + '>' + big + '</div>' +
+    return '<div class="tile part" data-hue="' + hue + '" data-k="res-' + key + '"><div class="fl">' + title + '</div><div class="big"' + (floor && why ? ' title="' + esc(why) + '"' : '') + '>' + big + '</div>' +
       (b ? b.more : p && why ? '<div class="sm">' + esc(why) + '</div>' : '') + '</div>';
   }
   var DISTRACT = { paste: 'paste', handback: 'hand-back', permission: 'permission prompt', ask: 'ask', login: 'login', repeat: 'repeat' };
@@ -1950,113 +2156,164 @@
     var line = [['messages', 'message'], ['sessions', 'session'], ['switches', 'switch', 'switches']].map(function (w) {
       var n = num(a[w[0]]); return n === null ? w[0] + ' ' + NOTYET : plural(n, w[1], w[2]);
     }).join(' · ');
-    var I = obj(a.interruptions) ? a.interruptions : {}, total = num(I.total);
-    var kinds = Object.keys(I).filter(function (k) { return k !== 'total' && num(I[k]) > 0; }).sort(function (x, y) { return I[y] - I[x]; }).slice(0, 3)
-      .map(function (k) { return '<span class="nowrap">' + plural(I[k], Object.prototype.hasOwnProperty.call(DISTRACT, k) ? DISTRACT[k] : esc(k)) + '</span>'; });
-    return { lead: 'about', big: mins(m), more: '<div class="sm">' + line + '</div><div class="sm distract">' + (total === null ? 'distractions ' + NOTYET :
-      '<b>' + total + '</b> ' + (total === 1 ? 'distraction' : 'distractions') + (kinds.length ? ': ' + kinds.join(' · ') : '')) + '</div>' };
+    var I = obj(a.interruptions) ? a.interruptions : {}, total = num(I.total), known = ['paste', 'handback', 'permission', 'ask'], left = 0;
+    var parts = known.filter(function (k) { return num(I[k]) > 0; }).map(function (k) { return { name: DISTRACT[k] + (I[k] === 1 ? '' : 's'), n: I[k], words: I[k] }; });
+    Object.keys(I).forEach(function (k) { if (k !== 'total' && known.indexOf(k) < 0 && num(I[k]) > 0) left += I[k]; });
+    if (left) parts.push({ name: 'other', n: left, words: left });
+    return { lead: 'about', big: mins(m), more: '<div class="sm">' + line + '</div><div class="sm distract">' + (total === null ? 'distractions ' + NOTYET : '<b>' + total + '</b> ' + (total === 1 ? 'distraction' : 'distractions')) + '</div>' + (total !== null && parts.length ? splitHTML(parts) : '') };
   }
   function tokenBody(t) {
     var vs = objs(t.vendors), eff = vs.filter(function (v) { return num(v.eff) !== null; });
     if (!eff.length) return null;
     return { floor: vs.some(function (v) { return v.state !== 'ok' || num(v.eff) === null; }), big: dollars(eff.reduce(function (a, v) { return a + v.eff; }, 0)) + 'e',
-      more: '<div class="vrows">' + vs.map(function (v) {
-        var n = num(v.tokens), e = num(v.eff), gap = v.state === 'unread' ? '<span class="notyet">unread</span>' : NOTYET;
-        return '<div class="vrow"' + (v.state === 'partial' ? ' title="read in part"' : '') + '><span>' + esc(v.name || v.vendor || 'vendor') + '</span><span class="dim">' + (n === null ? '' : compactN(n) + ' tokens') + '</span><b>' +
-          (e === null ? gap : (v.state === 'partial' ? '≥ ' : '') + dollars(e) + 'e') + '</b></div>';
-      }).join('') + '</div>' };
+      more: splitHTML(vs.map(function (v) {
+        var n = num(v.tokens), e = num(v.eff);
+        return { name: esc(v.name || v.vendor || 'vendor'), n: e, note: n === null ? '' : compactN(n) + ' tokens', tip: v.state === 'partial' ? 'read in part' : '',
+          words: e === null ? (v.state === 'unread' ? '<span class="notyet">unread</span>' : NOTYET) : (v.state === 'partial' ? '≥ ' : '') + dollars(e) + 'e' };
+      })) };
   }
   function infraBody(i) {
     if (num(i.usd) === null) return null;
-    return { big: dollars(i.usd), more: '<div class="vrows">' + objs(i.rows).map(function (r) {
-      return '<div class="vrow"><span>' + esc(r.name) + '</span><span></span><b>' + (num(r.usd) === null ? NOTYET : dollars(r.usd)) + '</b>' + (r.detail ? '<span class="vdetail">' + esc(r.detail) + '</span>' : '') + '</div>';
-    }).join('') + '</div>' };
+    return { big: dollars(i.usd), more: splitHTML(objs(i.rows).map(function (r) { return { name: esc(r.name), n: num(r.usd), note: '', tip: str(r.detail), words: num(r.usd) === null ? NOTYET : dollars(r.usd) }; })) };
   }
   function resourcesHTML(D) {
     var R = obj(D.resources) ? D.resources : {};
-    return '<div class="tiles res" data-k="rtiles">' + resTile('time', 'Your time', R.attention, timeBody) + resTile('tokens', 'Tokens', R.tokens, tokenBody) + resTile('infra', 'Infra', R.infra, infraBody) + '</div>';
+    return '<section class="took" data-k="rres"><div class="gh"><h2 class="lbl">What it took</h2></div><div class="tiles res" data-k="rtiles">' + resTile('time', 'Your time', 'gold', R.attention, timeBody) + resTile('tokens', 'Tokens', 'violet', R.tokens, tokenBody) + resTile('infra', 'Infra', 'teal', R.infra, infraBody) + '</div></section>';
   }
-  function figuresHTML(D, R) {
-    var landed = D.landed || [], all = R.took + R.by.you.length, stk = function (n, c) { return n ? '<i class="' + c + '" style="flex:' + n + '"></i>' : ''; };
-    var fig = function (n, label, sm) { return '<div class="fig"><div><b>' + n + '</b> <span class="fl">' + label + '</span></div><div class="sm">' + sm + '</div></div>'; };
-    return '<div class="figs" data-k="rfigs">' +
-      fig(landed.length, 'Landed', plural(landed.filter(function (l) { return l.kind === 'pr'; }).length, 'PR') + ' · ' + plural(landed.filter(function (l) { return l.kind === 'branch'; }).length, 'branch', 'branches') + ' launched') +
-      fig(all, 'Decided', 'you ' + R.by.you.length + ' · <span class="t-ok">auto ' + R.by.auto.length + '</span> · <span class="t-irr">dnd ' + R.by.dnd.length + '</span> · <span class="t-held">yolo ' + R.by.yolo.length + '</span></div><div class="stack">' + stk(R.by.you.length, 'who-you') + stk(R.by.auto.length, 'who-auto') + stk(R.by.dnd.length, 'who-dnd') + stk(R.by.yolo.length, 'who-yolo')) +
-      fig((D.finished || []).length, 'Finished', 'steps · ' + plural(D.ships_done || 0, 'ship') + ' finished') + '</div>';
-  }
+
+  /* ── the long lists, one line each: its count, its share as a bar, and its rows behind a click ── */
   /* one landing: its time, what it was (linked through the https check), and the repo; WHO prefixes a ship's step */
   function landRow(l, who, find) {
-    var what = typeof l.what === 'string' && l.what ? esc(l.what) : NOTYET;
+    var what = str(l.what) ? esc(l.what) : NOTYET, says = str(l.title) || (l.step ? (who || '') + l.step : '');
     var whatH = outLink(l.url, what) || '<span class="' + (l.kind === 'pr' ? 'mono' : 't-run') + '">' + what + '</span>';
-    return '<div class="rline"' + (find ? ' data-find' : '') + '><span class="tm">' + esc(l.t) + '</span><span>' + whatH + (l.step ? ' · ' + esc((who || '') + l.step) : '') +
+    return '<div class="rline"' + (find ? ' data-find' : '') + '><span class="tm">' + esc(l.t) + '</span><span>' + whatH + (says ? ' · ' + esc(says) : '') +
       (l.why ? '<span class="rdoc">' + esc(l.why) + '</span>' : '') + '</span><span class="rr">' + esc(l.repo || '') + '</span></div>';
   }
-  function shipGroupsHTML(D) {   // the landed steps under their ship, the ship named once; then the rest, bug fixes and upkeep folded
-    var groups = objs(D.groups), other = objs(D.orphans);
-    var h = groups.map(function (g) {
-      var st = objs(g.steps), of = num(g.done) !== null && num(g.of) !== null ? esc(g.done) + ' of ' + esc(g.of) : 'progress ' + NOTYET;
-      return '<div class="rgroup" data-k="rg-' + esc(g.id) + '" data-find><div class="rh">' + dayShip(g) + '<span class="cnt">' + st.length + ' landed · ' + of + (g.finished ? ' · <span class="t-ok">finished</span>' : '') + '</span>' +
-        (g.repo ? '<span class="rg-repo">' + esc(g.repo) + '</span>' : '') + '</div>' + st.map(function (x) {
+  function listRow(D, name, title, count, bar, note, body) {
+    var key = D.date + '|' + name;
+    return '<div class="rfold" data-k="rfold-' + name + '">' + foldBtn(key, 'foldbtn', '<span class="ft">' + title + ' <b>' + count + '</b></span><span class="fbar">' + bar + '</span><span class="fnote">' + note + '</span>') + (isOpen(key) ? '<div class="fbody">' + body() + '</div>' : '') + '</div>';
+  }
+  function share(n, of) { return '<i style="width:' + (of ? Math.max(1, Math.round(n / of * 100)) : 0) + '%"></i>'; }
+  var UNDERWAY = 6;
+  /* the ships under way: each one line, its course to the finish with the day's own stretch lit, its steps behind a click */
+  function shipRowsHTML(D) {
+    var groups = objs(D.groups).slice().sort(function (a, b) { return objs(b.steps).length - objs(a.steps).length; }), key = D.date + '|ships', left = groups.length - UNDERWAY;
+    if (!groups.length) return '';
+    return '<section class="sway" data-k="rsway"><div class="gh"><h2 class="lbl">Ships that moved <b>' + groups.length + '</b></h2><span class="why">the bright stretch is this day’s</span></div>' + (isOpen(key) ? groups : groups.slice(0, UNDERWAY)).map(function (g) {
+      var st = objs(g.steps), done = num(g.done), of = num(g.of), ok = done !== null && of > 0, k = D.date + '|ship|' + g.id;
+      var day = ok ? Math.min(done, st.filter(function (x) { return x.step; }).length) : 0, words = '<b>+' + st.length + '</b> · ' + (g.finished ? '<span class="t-ok">finished</span>' : ok ? done + ' of ' + of : 'progress ' + NOTYET);
+      return '<div class="rgroup swrow" data-k="rg-' + esc(g.id) + '" data-hue="' + hueOf(g.id) + '" data-find><div class="rh">' + dayShip(g) +
+        foldBtn(k, 'swb', '<span class="swt">' + (ok ? '<i class="was" style="width:' + ((done - day) / of * 100).toFixed(1) + '%"></i><i class="dn" style="width:' + (day / of * 100).toFixed(1) + '%"></i>' : '') + '</span><span class="cnt">' + words + '</span>') + '</div>' +
+        (isOpen(k) ? st.map(function (x) {
           var prs = objs(x.prs).map(function (p) { return outLink(p.url, esc(p.what)) || '<span>' + esc(p.what) + '</span>'; }).join(' ');
           return '<div class="rline step"><span class="tm">' + esc(x.t) + '</span><span>' + (x.step ? '<b class="ref">' + esc(x.step) + '</b> ' : '') + val(x.title) + '</span><span class="rr">' + prs + '</span></div>';
-        }).join('') + '</div>';
-    }).join('');
-    if (other.length) h += '<div class="rother" data-k="rother"><div class="rsub">Other landings · ' + other.length + '</div>' + other.map(function (l) { return landRow(l, '', true); }).join('') + '</div>';
-    [['fixes', 'Bug fixes'], ['upkeep', 'Upkeep']].forEach(function (f) {
-      var list = objs(D[f[0]]), key = D.date + '|' + f[0];
-      if (list.length) h += '<div class="rfold" data-k="rfold-' + f[0] + '">' + foldBtn(key, 'foldbtn', f[1] + ' <b>' + list.length + '</b>') + (V.folds[key] ? list.map(function (l) { return landRow(l, '', true); }).join('') : '') + '</div>';
-    });
-    return h || '<p class="dim small">Nothing landed in this window.</p>';
+        }).join('') : '') + '</div>';
+    }).join('') + (left > 0 ? foldBtn(key, 'lnk more', isOpen(key) ? 'Show fewer' : '+' + plural(left, 'more ship')) : '') + '</section>';
   }
-  function looseListsHTML(D, snames) {   // a kept copy from before the ship join (no `groups`): the Landed and Finished lists by ship and loose
-    var landed = D.landed || [], finished = D.finished || [], byShip = Object.create(null), shipOrd = [];
-    landed.forEach(function (l) { var k = l.ship || 'loose'; if (!byShip[k]) { byShip[k] = []; if (k !== 'loose') shipOrd.push(k); } byShip[k].push(l); });
+  function looseLandedHTML(D, snames) {   // a kept copy from before the ship join (no `groups`): the landings by ship and loose
+    var byShip = Object.create(null), shipOrd = [];
+    (D.landed || []).forEach(function (l) { var k = l.ship || 'loose'; if (!byShip[k]) { byShip[k] = []; if (k !== 'loose') shipOrd.push(k); } byShip[k].push(l); });
     if (byShip.loose) shipOrd.push('loose');
-    return (shipOrd.length ? shipOrd.map(function (s) {
+    return shipOrd.map(function (s) {
       return '<div class="rgroup" data-find><div class="rh">' + (s === 'loose' ? '<span class="ship loose">loose</span>' : rshipLink(s, snames[s] || byShip[s][0].ship_name)) + '<span class="cnt">' + byShip[s].length + '</span></div>' + byShip[s].map(function (l) {
         return landRow(l, s === 'loose' ? '' : (snames[s] || s) + ' ');
       }).join('') + '</div>';
-    }).join('') : '<p class="dim small">Nothing landed in this window.</p>') +
-      '<div class="gh mt"><h2 class="lbl">Finished <b>' + finished.length + '</b></h2></div>' + (finished.length ? finished.map(function (f) {
-        return '<div class="rline" data-find><span class="tm">' + esc(f.step) + '</span><span>' + rshipLink(f.ship_id || f.ship, f.ship) + (f.title ? ' · ' + esc(f.title) : '') + '</span><span class="rr">' + esc(f.t || 'step') + '</span></div>';
-      }).join('') : '<p class="dim small">No steps finished in this window.</p>');
+    }).join('');
   }
-  function reportsHTML() {
-    if (daySeg()) return dayReportHTML();
-    var ds = daysList();
-    if (!ds.length) return (dayReport().state === 'off' ? '' : reportsBar()) + grp('done', 'Done today', 'every card that ended since the morning', col('Done today'), '', 'Nothing ended yet today.');
-    var R = dayData(V.day), D = R.D, snames = D.ship_names || {};
-    var h = reportsBar() +
-      '<div class="days" data-k="days">' + (function () {
-        var rows = ds.map(function (d) { var sp = daySpend(d), ev = d.events || [], you = ev.filter(function (e) { return e.who === 'you'; }).length; return { d: d, landed: (d.landed || []).length, you: you, sk: ev.length - you, spend: sp.n, pending: sp.pending }; });
-        var mx = { landed: 1, dec: 1, spend: 0.0001 }; rows.forEach(function (r) { mx.landed = Math.max(mx.landed, r.landed); mx.dec = Math.max(mx.dec, r.you + r.sk); mx.spend = Math.max(mx.spend, r.spend); });
-        var pc = function (v, m) { return Math.round(v / m * 100) + '%'; };
-        return rows.map(function (r) {
-          var d = r.d;
-          return '<button type="button" class="day' + (d.date === D.date ? ' on' : '') + '" data-day="' + esc(d.date) + '" data-k="day-' + esc(d.date) + '" title="' + esc(d.label + ': ' + r.landed + ' landed, ' + (r.you + r.sk) + ' decided (' + r.you + ' by you), ' + (r.pending ? 'spend counted once collected' : money(r.spend))) + '"><span class="dayin"><div class="dl">' + esc(String(d.label || d.date).replace(/ \w+$/, '')) + (d.today ? '<span class="tdy"> · today</span>' : '') + '</div>' +
-            '<div class="dr lead"><b>' + r.landed + '</b><span>landed</span><i class="bar"><em style="width:' + pc(r.landed, mx.landed) + '"></em></i></div>' +
-            '<div class="dr more"><b>' + (r.you + r.sk) + '</b><span>decided · you ' + r.you + '</span><i class="bar stk" style="width:' + pc(r.you + r.sk, mx.dec) + '"><em style="width:' + (r.you + r.sk ? Math.round(r.you / (r.you + r.sk) * 100) : 0) + '%"></em></i></div>' +
-            '<div class="dr more"><b class="mono">' + (r.pending ? '—' : money(r.spend)) + '</b><span>' + (r.pending ? 'counted once collected' : 'spent') + '</span><i class="bar dim"><em style="width:' + pc(r.spend, mx.spend) + '"></em></i></div></span></button>';
-        }).join('');
-      })() + '</div>';
-    var landed = D.landed || [], spendMap = D.spend || {}, grouped = Array.isArray(D.groups);
-    h += briefHTML(D) + resourcesHTML(D) + finishedShipsHTML(D) + figuresHTML(D, R);
-    var all = R.took + R.by.you.length;
-    if (landed.length <= 2) h += '<div class="quietday" data-k="quietday">' + art('quietNight', 44) + '<div><b>A quiet day, on purpose or not.</b> Nothing was stuck for more than an hour and no ship slipped. The week\'s report will say whether quiet days cost a due date.</div></div>';
-    var evRow = function (e) { return '<div class="rline ev"><span class="tm">' + esc(e.t) + '</span><span><b>D' + esc(String(e.d).replace(/^D/i, '')) + '</b> ' + esc(e.q) + ' <span class="pk">→ ' + esc(e.pick) + (e.text && e.text !== e.pick ? ': ' + esc(e.text) : '') + '</span><span class="rdoc">' + esc(e.doc) + '</span></span><span class="rr">' + (e.who === 'you' ? '' : modeWord(e.who)) + '</span></div>'; };
-    h += '<div class="rlists" data-k="rlists"><div data-k="rleft"><div class="gh"><h2 class="lbl ok">Landed <b>' + landed.length + '</b></h2><span class="why">' + (grouped ? 'each ship’s steps under its name' : 'by ship, then repo; each links to its PR') + '</span></div>' +
-      (grouped ? shipGroupsHTML(D) : looseListsHTML(D, snames)) + '</div>' +
-      '<div data-k="rright"><div class="gh"><h2 class="lbl">Decided <b>' + all + '</b></h2><span class="why">each answer as it was given, with its time</span></div>' +
-      '<div class="rsub">By you · ' + R.by.you.length + '</div>' + (R.by.you.length ? R.by.you.map(evRow).join('') : '<div class="rline"><span></span><span class="dim">You answered nothing this day.</span><span></span></div>') +
+  function finishedRow(f) { return '<div class="rline" data-find><span class="tm">' + esc(f.step) + '</span><span>' + rshipLink(f.ship_id || f.ship, f.ship) + (f.title ? ' · ' + esc(f.title) : '') + '</span><span class="rr">' + esc(f.t || 'step') + '</span></div>'; }
+  function decidedHTML(R) {
+    var evRow = function (e) { return '<div class="rline ev"><span class="tm">' + esc(e.t) + '</span><span><b>D' + esc(String(e.d).replace(/^D/i, '')) + '</b> ' + (outLink(e.url, esc(e.q)) || esc(e.q)) + ' <span class="pk">→ ' + esc(e.pick) + (e.text && e.text !== e.pick ? ': ' + esc(e.text) : '') + '</span><span class="rdoc">' + esc(e.doc) + '</span></span><span class="rr">' + (e.who === 'you' ? '' : modeWord(e.who)) + '</span></div>'; };
+    return '<div class="rsub">By you · ' + R.by.you.length + '</div>' + (R.by.you.length ? R.by.you.map(evRow).join('') : '<p class="dim small">You answered nothing this day.</p>') +
       '<div class="rsub">By the modes · ' + R.took + '</div>' + (R.took ? ['auto', 'dnd', 'yolo'].map(function (m) {
         var ev = R.by[m]; if (!ev.length) return '';
         return '<div class="rline mode"><span class="tm">' + modeWord(m) + '</span><span>' + plural(ev.length, 'pick') + ' taken by ' + m + ' <button type="button" class="lnk" data-act="listmode" data-mode2="' + m + '">' + (V.list === m ? 'hide' : 'list them') + '</button></span><span class="rr">' + TAKES[m].join(', ') + '</span></div>' + (V.list === m ? ev.map(evRow).join('') : '');
-      }).join('') : '<div class="rline"><span></span><span class="dim">No mode picks recorded this day.</span><span></span></div>') +
-      '<div class="gh mt"><h2 class="lbl">Spend <b>' + (R.sp.pending ? '—' : money(R.spend)) + '</b></h2><span class="why">' + (R.sp.pending ? 'counted once every Mac has collected the day' : R.sp.read ? 'this Mac\'s sessions by ship, else repo; the rest in one line' : D.spend_source === 'usage' ? 'by ship, else repo; every session, this Mac\'s and the hosts that push here' : 'by ship; adds up to the day') + '</span></div><table class="spendt">' + Object.keys(spendMap).sort(function (a, b) { return (+spendMap[b] || 0) - (+spendMap[a] || 0); }).map(function (k) {
-        return '<tr><td>' + (k === 'loose' ? '<span class="ship loose">loose runs</span>' : k === 'confidential' ? '<span class="ship loose">confidential scopes</span>' : rshipLink(k, snames[k])) + '</td><td class="r"><span class="bar" data-hue="' + hueOf(k === 'loose' ? '' : k) + '" style="width:' + (R.spend > 0 ? Math.round((+spendMap[k] || 0) / R.spend * 140) : 0) + 'px"></span>' + money(spendMap[k]) + '</td></tr>';
-      }).join('') + (R.sp.read && R.sp.n > R.sp.own ? '<tr><td><span class="ship loose">other machines and vendors</span></td><td class="r">' + money(R.sp.n - R.sp.own) + '</td></tr>' : '') + '<tr class="tot"><td>the day</td><td class="r">' + (R.sp.pending ? '—' : money(R.spend)) + '</td></tr></table></div></div>';
-    return h;
+      }).join('') : '<p class="dim small">No mode picks recorded this day.</p>');
   }
+  function spendHTML(D, R, snames) {
+    var map = D.spend || {};
+    return '<p class="dim small">' + (R.sp.pending ? 'Counted once every Mac has collected the day.' : R.sp.read ? 'This Mac’s sessions by ship, else repo; the rest in one line.' : D.spend_source === 'usage' ? 'By ship, else repo; every session, this Mac’s and the hosts that push here.' : 'By ship; adds up to the day.') + '</p><table class="spendt">' +
+      Object.keys(map).sort(function (a, b) { return (+map[b] || 0) - (+map[a] || 0); }).map(function (k) {
+        return '<tr><td>' + (k === 'loose' ? '<span class="ship loose">loose runs</span>' : k === 'confidential' ? '<span class="ship loose">confidential scopes</span>' : rshipLink(k, snames[k])) + '</td><td class="r"><span class="bar" data-hue="' + hueOf(k === 'loose' ? '' : k) + '" style="width:' + (R.spend > 0 ? Math.round((+map[k] || 0) / R.spend * 140) : 0) + 'px"></span>' + money(map[k]) + '</td></tr>';
+      }).join('') + (R.sp.read && R.sp.n > R.sp.own ? '<tr><td><span class="ship loose">other machines and vendors</span></td><td class="r">' + money(R.sp.n - R.sp.own) + '</td></tr>' : '') + '<tr class="tot"><td>the day</td><td class="r">' + (R.sp.pending ? '—' : money(R.spend)) + '</td></tr></table>';
+  }
+  function listsHTML(D, R, snames) {
+    var landed = D.landed || [], finished = D.finished || [], all = R.took + R.by.you.length, joined = Array.isArray(D.groups);
+    var stk = function (n, c) { return n ? '<i class="' + c + '" style="flex:' + n + '"></i>' : ''; }, rows = function (list) { return function () { return list.map(function (l) { return landRow(l, '', true); }).join(''); }; };
+    var h = joined ? shipRowsHTML(D) : '';
+    h += '<section class="lists" data-k="rlists"><div class="gh"><h2 class="lbl">All the rest</h2>' + (V.print ? '' : '<span class="why">a line opens its list</span>') + '</div>';
+    if (joined) [['orphans', 'Other landings'], ['fixes', 'Bug fixes'], ['upkeep', 'Upkeep']].forEach(function (f) {
+      var list = objs(D[f[0]]);
+      if (list.length) h += listRow(D, f[0], f[1], list.length, share(list.length, landed.length), Math.round(list.length / Math.max(1, landed.length) * 100) + '% of landings', rows(list));
+    });
+    else if (landed.length) h += listRow(D, 'landed', 'Landed', landed.length, share(1, 1), 'by ship', function () { return looseLandedHTML(D, snames); });
+    if (!landed.length) h += '<p class="dim small rnone" data-k="rnone">' + (D.prs_unread ? 'The landings did not read: no count, never zero.' : 'Nothing landed in this window.') + '</p>';
+    if (finished.length) h += listRow(D, 'finished', 'Steps done', finished.length, '', plural(D.ships_done || 0, 'ship') + ' finished', function () { return finished.map(finishedRow).join(''); });
+    h += listRow(D, 'decided', 'Decided', all, '<span class="stack">' + stk(R.by.you.length, 'who-you') + stk(R.by.auto.length, 'who-auto') + stk(R.by.dnd.length, 'who-dnd') + stk(R.by.yolo.length, 'who-yolo') + '</span>',
+      ['you ' + R.by.you.length].concat(['auto', 'dnd', 'yolo'].filter(function (m) { return R.by[m].length; }).map(function (m) { return modeWord(m) + ' ' + R.by[m].length; })).join(' · '), function () { return decidedHTML(R); });
+    return h + listRow(D, 'spend', 'Spend', R.sp.pending ? '—' : money(R.spend), '', R.sp.pending ? 'counted once collected' : 'by ship, else repo', function () { return spendHTML(D, R, snames); }) + '</section>';
+  }
+  function reportsHTML() {
+    V.found = !!V.find.trim();
+    if (daySeg()) return dayReportHTML();
+    var ds = daysList();
+    if (!ds.length) return (dayReport().state === 'off' ? '' : reportsBar()) + grp('done', 'Done today', 'every card that ended since the morning', col('Done today'), '', 'Nothing ended yet today.');
+    var R = dayData(V.day), D = R.D, wins = winsOf(D), repos = {}, n = (D.landed || []).length;
+    if (!V.print) figAsk(D);
+    objs(D.landed).forEach(function (l) { repos[str(l.repo)] = 1; });
+    var rest = wins.rest.filter(function (a) { return a.repo && repos[a.repo]; }), also = wins.rest.filter(function (a) { return rest.indexOf(a) < 0; });
+    return (V.print ? '' : reportsBar() + weekHTML(ds, D)) + winsHTML(D, wins.top) + looksHTML(D, also) + briefBy(D) +
+      (n <= 2 && !D.prs_unread ? '<div class="quietday" data-k="quietday">' + art('quietNight', 64) + '<div><b>A quiet day, on purpose or not.</b> ' + (n ? (n === 1 ? 'One change' : 'Two changes') + ' landed.' : D.today ? 'Nothing has landed so far.' : 'Nothing landed.') + '</div></div>' : '') +
+      seaHTML(D, R) + projectsHTML(D, rest) + finishedShipsHTML(D) + resourcesHTML(D) + listsHTML(D, R, D.ship_names || {});
+  }
+
+  /* ── the day on paper. Beside this board `window.print()` prints it: beforeprint draws the day for paper (V.print: no
+     strip, no week, folds as their one line, light) and afterprint puts the page back. Inside another page's frame that
+     call prints nothing of use: a sandboxed frame may not print, and spacesheep answers it with a PDF its server makes from
+     the space's bare address, which opens on Decide and never on this day. So a framed board writes the day into a tab of
+     its own, whole in itself, and that tab prints; where no tab may open, the same page is saved as a file. ── */
+  function onDay() { return V.view === 'reports' && !daySeg() && daysList().length > 0; }
+  function paperLinks(root) { [].forEach.call(root.querySelectorAll('a[href^="?"], a[href^="#"]'), function (a) { a.removeAttribute('href'); }); }   // the board's own pages have no address off this board
+  function paperTitle() { var D = dayData(V.day).D; return 'Daily report ' + (D.date || ''); }
+  function dayPage() {   // the whole document, as text: this page's own styles, the day's body, and one line that prints it
+    var t = document.createElement('template'), old = V.print;
+    V.print = true; try { t.innerHTML = head() + reportsHTML(); } finally { V.print = old; }
+    paperLinks(t.content);
+    var box = document.createElement('div'); box.appendChild(t.content);
+    var css = $$('style').map(function (s) { return s.textContent; }).join('\n');
+    return '<!doctype html><html lang="en" class="dayprint" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>' + esc(paperTitle()) + '</title><style>' + css + '</style></head><body data-view="reports">' +
+      '<p class="paperbar no-print"><button type="button" class="btn primary" onclick="print()">Print or save as PDF</button></p><main class="main" id="main" data-view="reports">' + box.innerHTML + '</main>' +
+      '<scr' + 'ipt>addEventListener("load",function(){Promise.race([Promise.all([].map.call(document.images,function(i){return i.decode?i.decode().catch(function(){}):0})),new Promise(function(k){setTimeout(k,4000)})]).then(function(){setTimeout(function(){print()},80)})})</scr' + 'ipt></bo' + 'dy></html>';
+  }
+  function dayPdf() {
+    if (!onDay()) return;
+    var w = null, late = figWait(4000);
+    if (window.parent === window) { if (late) late.then(function () { window.print(); }); else window.print(); return; }
+    try { w = window.open('', '_blank'); } catch (e) { w = null; }   // at once, on the press itself: after a wait a browser would block it
+    if (late) late.then(function () { dayWrite(w); }); else dayWrite(w);
+  }
+  function dayWrite(w) {
+    var page = dayPage();
+    if (w) try { w.document.open(); w.document.write(page); w.document.close(); return; } catch (e) { try { w.close(); } catch (e2) { /* its own page now */ } }
+    var a = document.createElement('a'), u = URL.createObjectURL(new Blob([page], { type: 'text/html' }));
+    a.href = u; a.download = paperTitle().toLowerCase().replace(/[^a-z0-9]+/g, '-') + '.html'; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(u); }, 60000);
+    toast('No tab could open here: the page to print was saved as a file');
+  }
+  addEventListener('beforeprint', function () {
+    if (!onDay() || V.print) return;
+    var r = document.documentElement;
+    V.print = { theme: r.getAttribute('data-theme'), night: r.hasAttribute('data-night'), title: document.title };
+    r.setAttribute('data-theme', 'light'); r.removeAttribute('data-night'); r.classList.add('dayprint'); document.title = paperTitle();
+    render(); paperLinks($('#main'));
+  });
+  addEventListener('afterprint', function () {
+    var was = V.print, r = document.documentElement;
+    if (!was) return;
+    V.print = null; r.classList.remove('dayprint'); document.title = was.title;
+    if (was.theme === null) r.removeAttribute('data-theme'); else r.setAttribute('data-theme', was.theme);
+    if (was.night) r.setAttribute('data-night', '');
+    render();
+  });
   function engineHTML() {   // the Engine room's body (engine.js); without its files, the board's ops line and Intake cards as before
     if (EV()) return EV().html();
     var h = S.header || {};
@@ -2833,8 +3090,9 @@
   /* ── render: the first draw and every poll, region by region ── */
   function filter() {   // a doc shows while its title or any of its questions matches (the council's filter)
     var w = V.find.trim().toLowerCase();
+    if (V.view === 'reports' && !!w !== !!V.found) { render(); return; }   // the first letter opens the day's folded lists, the last one gone folds them (reportsHTML sets V.found, render filters)
     // Fleet's run cards, Ships' cards, Skippers' cards, Reports' groups and a ship page's For you too
-    $$('#main .doc:not(.batch), #main .one, #main .vbody .grp .card, #main .memo-row, #main .fc[data-find], #main .sl-card[data-find], #main .sec .card[data-find], #main .sk[data-find], #main .rgroup[data-find], #main .rline[data-find], #main .rship[data-find], #side .docs li, #csheet .docs li').forEach(function (el) {
+    $$('#main .doc:not(.batch), #main .one, #main .vbody .grp .card, #main .memo-row, #main .fc[data-find], #main .sl-card[data-find], #main .sec .card[data-find], #main .sk[data-find], #main .rgroup[data-find], #main .rline[data-find], #main .rship[data-find], #main .proj[data-find], #side .docs li, #csheet .docs li').forEach(function (el) {
       el.classList.toggle('hid', !!w && el.textContent.toLowerCase().indexOf(w) < 0);
     });
     if (!kdc) return;
@@ -3027,6 +3285,8 @@
       var fbx = $('#main textarea[data-feedback="' + a.dataset.doc.replace(/["\\]/g, '\\$&') + '"]'); if (fbx) fbx.focus();
     }
     else if (act === 'fold' && a.dataset.fold) { V.folds[a.dataset.fold] = !V.folds[a.dataset.fold]; render(); }
+    else if (act === 'daypdf') dayPdf();
+    else if (act === 'figure' && a.dataset.fig) figureSheet(a.dataset.fig);
     else if (act === 'listmode') { V.list = V.list === a.dataset.mode2 ? '' : a.dataset.mode2; render(); }
     else if (act === 'open' && a.dataset.key) { B.act('open', a.dataset.key); toast('Opening in a new VS Code window'); }
     else if (act === 'land' && a.dataset.card) landSheet(a.dataset.card);

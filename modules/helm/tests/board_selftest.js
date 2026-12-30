@@ -10,26 +10,39 @@
   var q = new URLSearchParams(location.search), label = q.get('selftest'), out = [], H = window.HELM;
   function read(name, ok, got) { out.push({ name: name, ok: !!ok, got: got === undefined ? '' : String(got) }); }
   function shown(el) { return !!el && getComputedStyle(el).display !== 'none' && el.getClientRects().length > 0; }
-  function $(s) { return document.querySelector(s); }
-  function $$(s) { return Array.prototype.slice.call(document.querySelectorAll(s)); }
+  function $(s, el) { return (el && el.querySelector ? el : document).querySelector(s); }
+  function $$(s, el) { return Array.prototype.slice.call((el && el.querySelector ? el : document).querySelectorAll(s)); }
+  var later = null;   // a case whose reads settle after its task: its promise
   function post() { parent.postMessage({ board: label, out: out }, '*'); }
   function key(k, repeat) { document.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, repeat: !!repeat })); }
   function clone(o) { return JSON.parse(JSON.stringify(o)); }
 
-  /* a day as the collectors and the ship join give it (docs/daily-report-2026-12-28.md, "what the page reads") */
+  /* a day as the collectors and the ship join give it (docs/daily-report-v3-2026-12-29.md, the data contract). An
+     achievement, an issue and an anomaly each stand here both as {text, refs} and as the plain string an older day keeps */
+  var drawn = function (w, h) { return 'data:image/svg+xml;base64,' + btoa('<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + h + '"><rect width="' + w + '" height="' + h + '" fill="#cde"/></svg>'); };
+  var SVG = drawn(2400, 380), TALL = drawn(500, 900);
   function dayFixture() {
     var pr = function (n) { return [{ what: '#' + n, url: 'https://example.invalid/pr/' + n }]; };
     var row = function (n, t, why) { return { ship: null, ship_name: null, repo: 'demo', kind: 'pr', what: '#' + n, url: 'https://example.invalid/pr/' + n, step: null, t: t, why: why }; };
     var fixes = [row(2601, '08:10'), row(2602, '09:40')], upkeep = [row(2603, '07:30')], orphans = [row(2590, '10:02', 'no ship names this branch')];
+    var step = function (n, t) { var x = row(n, t); x.ship = 'harbour'; x.ship_name = 'Harbour lights'; return x; }, far = row(2611, '12:20'); far.repo = 'lagoon';
+    var T0 = Date.UTC(2026, 9, 24, 18) / 1000;
     return {
-      landed: [row(2573, '01:13'), row(2575, '02:40'), row(2580, '11:05')].concat(fixes, upkeep, orphans),
+      landed: [step(2573, '01:13'), step(2575, '02:40'), step(2580, '11:05')].concat(fixes, upkeep, orphans, [far]),
+      stopped: [{ repo: 'demo', t: '09:12', what: '#2620', why: 'its check failed twice', url: 'https://example.invalid/pr/2620' }],
+      blocked: [{ id: 'harbour', repo: 'demo', ship: 'Harbour lights', step: 'S16', title: 'Print the chart', why: 'waits for the printer', url: 'https://example.invalid/ship/harbour' }],
       brief: { state: 'ok', made: '13:05', model: 'a small model',
-        achievements: ['Harbour lights reads the tide tables and draws them on the chart', 'The tide ship finished: all 12 steps landed'],
-        issues: [{ text: 'The chart export is slow on a phone', blocker: false }, { text: 'Two runners are offline, so checks queue for about an hour', blocker: true }],
+        headline: 'Every harbour got its tide tables',
+        achievements: [{ text: 'Harbour lights draws the tides on the chart', repo: 'demo', big: true, refs: [{ label: '#2573', url: 'https://example.invalid/pr/2573', kind: 'pr' }, { label: 'Harbour lights', url: 'https://example.invalid/ship/harbour', kind: 'ship', id: 'harbour' }] },
+          { text: 'The tide ship finished', repo: 'demo', big: true }, { text: 'The lagoon page opens faster', repo: 'lagoon', refs: [{ label: 'a plan with no address', url: '', kind: 'doc' }] },
+          'An older line with no source'],
+        issues: ['The chart export is slow on a phone', { text: 'Two runners are offline, so checks queue for about an hour', blocker: true, refs: [{ label: 'S16 · Print the chart', url: 'https://example.invalid/ship/harbour', kind: 'ship' }] }],
         anomalies: ['Token spend is three times the week’s usual day'] },
       ships: [{ id: 'tides', name: 'Tide tables for every harbour', url: 'https://example.invalid/ship/tides', repo: 'demo',
-        brings: 'A skipper reads the next high water for any harbour on the chart, without opening a second page.', steps: [12, 12], days: 9.2, prs: 14, cost: 41.2, eff: 97.3, decisions: 3,
-        impact: [{ metric: 'Lookups answered on the chart', today: '0 %', target: '90 %', measured: null }, { metric: 'Time to the next high water', today: '40 s', target: '3 s', measured: '2 s' },
+        brings: 'A skipper reads the next high water for any harbour on the chart, without opening a second page.', steps: [12, 12], days: 9.2, prs: 14, cost: 41.2, eff: 97.3, decisions: 1, started: T0,
+        figures: [{ kind: 'figure', src: SVG, caption: 'How a tide reaches the chart', url: 'https://example.invalid/doc', w: 2400, h: 380 }, { kind: 'shot', src: TALL, caption: 'The page on a phone', url: '', w: 500, h: 900 }],
+        timeline: [{ step: 'S1', title: 'Read one harbour', at: T0 + 86400 }, { step: 'S2', title: 'Read them all', at: T0 + 90000 }, { step: 'S12', title: 'Publish the page', at: T0 + 9.2 * 86400 }],
+        impact: [{ metric: 'Lookups answered on the chart', today: '0 %', target: '90 %', measured: null }, { metric: 'Time to the next high water', today: '40 s', target: '3 s', measured: '2 s', chart: { was: 40, target: 3, landed: 2, unit: 's' } },
           { metric: 'Pages opened per lookup', today: '2', target: '1', measured: '1' }, { metric: 'Harbours covered', today: '12', target: '140', measured: null },
           { metric: 'Stale tables a week', today: '5', target: '0', measured: null }, { metric: 'Support asks a month', today: '7', target: '2', measured: null }] }],
       resources: {
@@ -50,8 +63,11 @@
     var x = '"\'><img src=x onerror="window.__pwned=1">', js = 'javascript:window.__pwned=2';
     var row = { ship: x, ship_name: x, repo: x, kind: x, what: x, url: js, step: x, t: x, why: x };
     return {
-      brief: { state: 'ok', made: x, model: x, achievements: [x, { toString: 1 }], issues: [{ text: x, blocker: x }], anomalies: [x] },
-      ships: [{ id: x, name: x, url: js, repo: x, brings: x, steps: [x, x], days: x, prs: x, cost: x, decisions: x, impact: [{ metric: x, today: x, target: x, measured: x }, null] }, null],
+      brief: { state: 'ok', made: x, model: x, headline: x, achievements: [x, { toString: 1 }, { text: x, repo: x, big: true, refs: [{ label: x, url: js, kind: x, id: x }, null, { label: x, url: 'https://example.invalid/"onmouseover="x' }] }],
+        issues: [{ text: x, blocker: x, refs: x }], anomalies: [x, { text: x, refs: [{ label: x, url: js }] }] },
+      stopped: [row, null], blocked: [{ id: x, repo: x, ship: x, step: x, title: x, why: x, url: js }],
+      ships: [{ id: x, figures: [{ src: 'https://example.invalid/a.png', caption: x }, { src: 'data:image/svg+xml;utf8,<svg onload="window.__pwned=3">', caption: x }, { src: 'data:text/html;base64,AAAA', caption: x }, { src: SVG + '" onerror="window.__pwned=4', caption: x }, { src: x }],
+        timeline: [{ step: x, title: x, at: 1793000000 }, { step: x, title: x, at: x }, null], started: x, name: x, url: js, repo: x, brings: x, steps: [x, x], days: x, prs: x, cost: x, decisions: x, impact: [{ metric: x, today: x, target: x, measured: x, chart: { was: x, target: 4, landed: x, unit: x } }, { metric: x, today: x, target: x, measured: x, chart: { was: 9, target: 4, landed: 5, unit: x } }, null] }, null],
       resources: { attention: { state: 'partial', why: x, active_min: 5, messages: x, sessions: x, switches: x, interruptions: { total: 2, '__proto__x': 2 } },
         infra: { state: 'ok', why: x, usd: 3, rows: [{ name: x, usd: x, detail: x }] }, tokens: { state: 'partial', why: x, vendors: [{ vendor: x, name: x, tokens: x, eff: 1, state: x }] } },
       groups: [{ id: x, name: x, url: js, repo: x, done: x, of: x, finished: x, steps: [{ step: x, title: x, t: x, prs: [{ what: x, url: js }] }] }],
@@ -1028,7 +1044,7 @@
       txt($('#main .rbar')) + ' ' + document.documentElement.scrollWidth + '/' + w);
     read('Reports: 7-day strip with scaled bars, 3 resource tiles, the landed and decided figures, spend in effective $e',
       $$('#main .days .day').length === 7 && /today/.test(txt($('#main .days .day.on'))) && $$('#main .tiles .tile').length === 3 && $$('#main .figs .fig').length === 3 &&
-      /\$0\.050e/.test(txt($('#main .spendt tr.tot'))) && /1 branch launched/.test(txt($('#main .figs'))),
+      new Set($$('#main .days .day .dbar em').map(function (e) { return e.style.height; })).size > 1 && !$('#main .spendt') && /\$0\.050e/.test(txt($('#main [data-k="rfold-spend"]'))) && /1 branch launched/.test(txt($('#main .figs'))),
       $$('#main .days .day').length + ' | ' + txt($('#main .tiles')) + ' | ' + txt($('#main .figs')));
     var hadQuietToday = !!$('#main .quietday');
     k2('ArrowLeft'); var dLeft = ($('#main .days .day.on') || {}).dataset.day, quietLeft = !!$('#main .quietday');
@@ -1037,14 +1053,18 @@
     read('Reports: ← and [ step to an earlier quiet day (quietday banner), → and ] step back to today',
       !hadQuietToday && dLeft === '2026-11-01' && quietLeft && dBrk === '2026-10-31' && dBack === '2026-11-02' && !$('#main .quietday'),
       [hadQuietToday, dLeft, quietLeft, dBrk, dBack].join(' '));
+    var unfold = function (name) { click($('#main [data-act="fold"][data-fold$="|' + name + '"]')); };
+    var allShut = !$('#main .fbody') && !$('#main .rline.ev');
+    ['landed', 'finished', 'decided', 'spend'].forEach(unfold);
     var listBtn = $('#main [data-act="listmode"][data-mode2="auto"]');
     var evBefore = $$('#main .rline.ev').length;
     click(listBtn); var evExpanded = $$('#main .rline.ev').length;
     click($('#main [data-act="listmode"][data-mode2="auto"]'));
-    read('Reports: Landed by ship and loose, Finished steps, Decided By you and expandable modes, Spend table',
-      $$('#main .rgroup').length === 3 && /#401/.test(txt($('#main .rlists'))) && /step 0/.test(txt($('#main .rlists'))) &&
-      evBefore === 1 && evExpanded === 2 && /the day/.test(txt($('#main .spendt'))),
-      evBefore + '->' + evExpanded + ' groups=' + $$('#main .rgroup').length);
+    read('Reports: each long list is one line until it is opened: landed by ship and loose, steps done, decided by you and expandable modes, the spend table',
+      allShut && $$('#main .rgroup').length === 3 && /#401/.test(txt($('#main .lists'))) && /step 0/.test(txt($('#main .lists'))) &&
+      evBefore === 1 && evExpanded === 2 && /the day/.test(txt($('#main .spendt'))) && /\$0\.050e/.test(txt($('#main .spendt tr.tot'))),
+      [allShut, evBefore + '->' + evExpanded, 'groups=' + $$('#main .rgroup').length].join(' '));
+    ['landed', 'finished', 'decided', 'spend'].forEach(unfold);
 
     // 2b. The day report (the issue loop's S16): day-report's report.json as the poll read it
     click($('#main .rbar [data-seg="day"]'));
@@ -1087,8 +1107,8 @@
       drOn === '2026-11-01' && /Unread, not zero\..*no report was written/.test(drUnread) && drNoTiles && txt($('#main .rbar .seg a.on')) === 'Completed' && $$('#main .days .day').length === 7,
       [drOn, drUnread, drNoTiles, txt($('#main .rbar .seg a.on'))].join(' | '));
 
-    // 2c. Reports, the second cut (docs/daily-report-2026-12-28.md part C): the fixtures are the day the collectors and
-    // the join give, set on the last day over the poll's own road (H.apply), and taken back after
+    // 2c. Reports · Completed, the third cut (docs/daily-report-v3-2026-12-29.md part C): the fixtures are the day the
+    // collectors and the join give, set on the last day over the poll's own road (H.apply), and taken back after
     var baseDay = clone(H.S()), lastDay = function (snap) { return snap.days[snap.days.length - 1]; };
     var dayWith = function (fields, drop) {
       var snap = clone(baseDay), d = lastDay(snap); snap.as_of += 1;
@@ -1098,53 +1118,131 @@
     };
     var before = function (a, b) { return !!a && !!b && !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING); };
     var sideways = function () { return document.documentElement.scrollWidth <= w + 1; };
+    var inTurn = function (sels) { return sels.every(function (x, i) { return !!$(x) && (!i || before($(sels[i - 1]), $(x))); }); };
+    // the one-file page's slot of pictures (null, or not there, on every other), read when the first figure asks
+    var slot = document.getElementById('figures-snapshot');
+    if (!slot) { slot = document.createElement('script'); slot.type = 'application/json'; slot.id = 'figures-snapshot'; document.body.appendChild(slot); }
+    slot.textContent = JSON.stringify({ inlined: SVG });
     var full = dayFixture();
     dayWith(full);
-    var bf = $('#main .brief'), sh = $('#main .rships'), tl = $('#main .tiles.res'), cl = $('#main .rlists'), card = $('#main .rship');
-    var impBefore = $$('#main .rship .imp:not(.imp-h)').length, rowsTxt = txt($('#main [data-k="rleft"]')), tilesTxt = txt(tl);
-    read('Reports, a full day: summary, finished ships at full width, the three resources, then the steps under their ship, orphans with why, fixes and upkeep folded',
-      before($('#main .days'), bf) && before(bf, tl) && before(tl, sh) && before(sh, cl) && Math.abs(card.getBoundingClientRect().width - bf.getBoundingClientRect().width) <= 1 &&
-      /blocker\s*Two runners are offline/.test(txt(bf)) && txt($('#main .bcol.iss li')).indexOf('blocker') === 0 && /written 13:05/.test(txt(bf)) &&
-      $$('#main .rship').length === 1 && /12 of 12/.test(txt(card)) && /\$97e/.test(txt(card)) && /At least \$91e of tokens, \$14 of infra, 5 h 12 m of your time\./.test(txt($('#main'))) && /\$91e/.test(txt($('#main .spendt tr.tot'))) && /other machines and vendors/.test(txt($('#main .spendt'))) && /not measured yet/.test(txt(card)) && impBefore === 4 && /\+2 more/.test(txt(card)) && !!card.querySelector('a.ship[href="https://example.invalid/ship/tides"]') &&
-      /about 5 h 12 m/.test(tilesTxt) && /148 messages · 21 sessions · 63 switches/.test(tilesTxt) && /97 distractions: 40 pastes · 31 hand-backs · 14 asks/.test(tilesTxt) &&
-      /at least \$91e/.test(tilesTxt) && /Claude812M tokens\$83e/.test(tilesTxt) && /\$14(?!\.)/.test(tilesTxt) && /212 machine-hours/.test(tilesTxt) && !!$('#main .tile.part .big[title="one host did not answer"]') &&
-      /2 landed · 11 of 17/.test(rowsTxt) && rowsTxt.split('Harbour lights').length === 2 && /01:13S14 Read the tide tables#2573/.test(rowsTxt) && /Other landings · 1.*no ship names this branch/.test(rowsTxt) &&
-      /Bug fixes 2/.test(rowsTxt) && /Upkeep 1/.test(rowsTxt) && !/#2601|#2603/.test(rowsTxt) && sideways(),
-      [impBefore, txt(bf).slice(0, 80), tilesTxt.slice(0, 260), rowsTxt.slice(0, 260), document.documentElement.scrollWidth + '/' + w].join(' | '));
+    var headTxt = txt($('#main .vh')), wins = $$('#main .win'), looks = txt($('#main .looks')), sea = $('#main .dsea');
+    read('Reports, a full day in one screen: the summary\'s headline over the counts, the big wins as cards, the blocker first, the oddities, the day at sea, then projects, ships, what it took and the lists',
+      txt($('#main .vh h1')) === 'Every harbour got its tide tables' && /8 changes landed across 2 ships\. At least \$91e of tokens, \$14 of infra, 5 h 12 m of your time\./.test(headTxt) &&
+      inTurn(['#main .days', '#main .wins', '#main .looks', '#main .dsea', '#main .projs', '#main .rships', '#main .tiles.res', '#main .sway', '#main .lists']) &&
+      wins.length === 2 && /Harbour lights draws the tides/.test(txt(wins[0])) && txt($('#main .look.iss li')).indexOf('blocker') === 0 && /slow on a phone/.test(looks) && /three times/.test(txt($('#main .look.anom'))) &&
+      /An older line with no source/.test(txt($('#main .also2'))) && /written 13:05/.test(txt($('#main .brief-by'))) && sideways(),
+      [headTxt, wins.length, looks.slice(0, 160), document.documentElement.scrollWidth + '/' + w].join(' | '));
+    var links = function (el) { return $$('a[href]', el).map(function (a) { return a.getAttribute('href'); }); };
+    read('Reports: a source is a link to its https page, a source with no address is plain words, and one naming a ship this board knows opens its page here',
+      links(wins[0]).join(' ') === 'https://example.invalid/pr/2573 https://example.invalid/ship/harbour' && $$('a', wins[0]).every(function (a) { return a.target === '_blank' && /noopener/.test(a.rel); }) &&
+      !!$('#main .look.iss li a.rref[href="https://example.invalid/ship/harbour"]') && /a plan with no address/.test(txt($('#main .proj span.rref.off'))),
+      links(wins[0]).join(' '));
+    var known = (H.S().timeline || [])[0], refDay = dayFixture();
+    refDay.brief.achievements = [{ text: 'A ship of this board', big: true, refs: [{ label: 'its name', url: '', kind: 'ship', id: known && known.id }, { label: 'a stranger', url: '', kind: 'ship', id: 'no-such-ship' }] }];
+    dayWith(refDay);
+    var here = $('#main .win a.rref'), alone = !!$('#main .wins.n1');
+    read('Reports: a ship named by its id alone links to this board\'s page of it, an id the board does not know stays words',
+      !!known && !!here && here.dataset.goship === known.id && here.getAttribute('href') === '?view=ship&ship=' + encodeURIComponent(known.id) && !here.target && /a stranger/.test(txt($('#main .win span.rref.off'))) && alone,
+      here ? here.outerHTML.slice(0, 160) : 'no link');
+    dayWith(full);
+    var pj = $$('#main .proj').map(txt), hrs = $$('#main .hours > i em').filter(function (e) { return parseFloat(e.style.height) > 0; }).length, held = $('#main .look [data-fold$="|held"]');
+    var pipsOf = function (k) { return $$('#main .proj .pip.' + k).length; }, heldTxt = txt(held);
+    click(held);
+    read('Reports: every landing is one dot under its project by kind, linked to its PR, the project\'s own wins beside it; the hours stand on the sea; what stopped and what is blocked opens from one line',
+      pj.length === 2 && /^7\s*demo/.test(pj[0]) && /^1\s*lagoon.*opens faster/.test(pj[1]) && [pipsOf('s'), pipsOf('o'), pipsOf('f'), pipsOf('u')].join() === '3,2,2,1' &&
+      !!$('#main .proj a.pip[href="https://example.invalid/pr/2601"][target="_blank"]') && hrs === 8 && /8\s*landed/.test(txt(sea)) &&
+      /1 landing did not merge · 1 step blocked/.test(heldTxt) && /#2620.*its check failed twice/.test(txt($('#main .held-rows'))) && /S16.*Print the chart.*waits for the printer/.test(txt($('#main .held-rows'))),
+      [pj.join(' / '), ['s', 'o', 'f', 'u'].map(pipsOf).join(), hrs, heldTxt, txt($('#main .held-rows'))].join(' | '));
+    click($('#main .look [data-fold$="|held"]'));
+    var card = $('#main .rship'), img = $('img', card), marks = $$('.vm', card), bars = $$('.ib', card);
+    read('Reports: a finished ship leads with its picture on white with its caption for alt text, then what it brings, its numbers, a chart where the goal is numbers and words where not, and its course',
+      $$('#main .rship').length === 1 && Math.abs(card.getBoundingClientRect().width - $('#main .dsea').getBoundingClientRect().width) <= 1 && !!img && img.src === SVG && img.alt === 'How a tide reaches the chart' &&
+      getComputedStyle($('.fg-b', card)).backgroundColor === 'rgb(255, 255, 255)' && before(img, $('.rs-h', card)) && $$('img', card).length === 2 && $$('img', card)[1].getBoundingClientRect().height <= 381 && img.getBoundingClientRect().width <= card.getBoundingClientRect().width && !!$('figcaption a[href="https://example.invalid/doc"]', card) && !!card.querySelector('a.ship[href="https://example.invalid/ship/tides"]') &&
+      /12 of 12\s*steps/.test(txt(card)) && /\$97e/.test(txt(card)) && /1\s*decision(?!s)/.test(txt(card)) && $$('.imp', card).length === 2 && /\+4 more/.test(txt(card)) &&
+      bars.length === 3 && /was\s*40/.test(txt(bars[0])) && parseFloat($('em', bars[0]).style.width) === 100 && parseFloat($('em', bars[1]).style.width) === 7.5 && /landed\s*2/.test(txt(bars[2])) && /not measured yet/.test(txt(card)) &&
+      marks.length === 3 && marks.map(txt).join() === '1,2,12' && /S12 · Publish the page/.test(marks[2].title) && parseFloat(marks[2].style.left) > parseFloat(marks[0].style.left),
+      [$$('.imp', card).length, bars.length, marks.map(function (m) { return m.style.left; }).join(), txt(card).slice(0, 240)].join(' | '));
+    $('.fg-b', card).focus(); click($('.fg-b', card));
+    var big = $('#sheet.on img'), boxEl = $('#sheet .fg-b'), bigOk = !!big && big.src === SVG && /Tide tables for every harbour/.test(txt($('#sheet'))) && boxEl.tabIndex === 0 && big.getBoundingClientRect().width >= 2400 && boxEl.scrollWidth > boxEl.clientWidth && big.getBoundingClientRect().left >= boxEl.getBoundingClientRect().left && sideways();
+    key('Escape'); bigOk = bigOk && !$('#sheet').classList.contains('on') && document.activeElement === $('#main .rship .fg-b');
+    click($$('#main .rship .fg-b')[1]); var tall = $('#sheet.on img'); bigOk = bigOk && !!tall && tall.src === TALL && tall.getBoundingClientRect().height <= innerHeight;
+    click($('#sheet [data-act="close"]'));
+    var tilesTxt = txt($('#main .tiles.res'));
+    read('Reports: a wide picture opens at its own size and scrolls in its box, a tall one whole on the screen, Esc closes it and gives the focus back; the three resources each show one split with its key, a partial one as a floor',
+      bigOk && !$('#sheet').classList.contains('on') && /about\s*5 h 12 m/.test(tilesTxt) && /148 messages · 21 sessions · 63 switches/.test(tilesTxt) && /97 distractions/.test(tilesTxt) && /pastes\s*40\s*hand-backs\s*31/.test(tilesTxt) &&
+      /at least\s*\$91e/.test(tilesTxt) && /Claude\s*812M tokens\s*\$83e/.test(tilesTxt) && /\$14(?!\.)/.test(tilesTxt) && !!$('#main .sk1[title^="212 machine-hours"]') && !!$('#main .tile.part .big[title="one host did not answer"]') &&
+      $$('#main .tiles.res .split').map(function (x) { return x.children.length; }).join() === '5,2,2',
+      [bigOk, tilesTxt.slice(0, 260), $$('#main .tiles.res .split').map(function (x) { return x.children.length; }).join()].join(' | '));
     // folds and "+N more" are kept over a redraw, keep the focus, and are buttons Return and Space reach
-    var fx = $('#main [data-act="fold"][data-fold$="|fixes"]'), more = $('#main .rship [data-act="fold"]');
-    var keyFree = [fx, more].every(function (b) { return !!b && b.tagName === 'BUTTON' && b.type === 'button' && ['Enter', ' '].every(function (k) {
+    var foldOf = function (name) { return $('#main [data-act="fold"][data-fold$="|' + name + '"]'); }, moreOf = function () { return $('#main .rship [data-act="fold"]'); };
+    var shut = txt($('#main .sway')) + txt($('#main .lists')), keyFree = [foldOf('fixes'), moreOf()].every(function (b) { return !!b && b.tagName === 'BUTTON' && b.type === 'button' && ['Enter', ' '].every(function (k) {
       b.focus(); var ev = new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }); b.dispatchEvent(ev); return !ev.defaultPrevented; }); });
-    click(more); click($('#main [data-act="fold"][data-fold$="|fixes"]'));
-    fx = $('#main [data-act="fold"][data-fold$="|fixes"]'); fx.focus();
+    click(moreOf()); click(foldOf('ship|harbour')); click(foldOf('orphans')); click(foldOf('spend')); click(foldOf('fixes')); foldOf('fixes').focus();
     var again = clone(H.S()); again.as_of += 1; again.header.today_cost = 9; H.apply(again);
-    var openAfter = $$('#main .rship .imp:not(.imp-h)').length, fixesAfter = txt($('#main [data-k="rfold-fixes"]')), held = document.activeElement === $('#main [data-act="fold"][data-fold$="|fixes"]');
-    click($('#main [data-act="fold"][data-fold$="|fixes"]')); click($('#main .rship [data-act="fold"]'));
-    read('Reports: an opened fold and "+N more" stay open over a redraw with the focus on the button, close again, and Return and Space are left to the button',
-      keyFree && openAfter === 6 && /#2601/.test(fixesAfter) && /#2602/.test(fixesAfter) && held && !/#2601/.test(txt($('#main [data-k="rfold-fixes"]'))) && $$('#main .rship .imp:not(.imp-h)').length === 4,
-      [keyFree, openAfter, fixesAfter.slice(0, 80), held].join(' | '));
+    var opened = txt($('#main .sway')) + txt($('#main .lists')), impOpen = $$('#main .rship .imp').length, heldFocus = document.activeElement === foldOf('fixes');
+    click(moreOf()); ['ship|harbour', 'orphans', 'spend', 'fixes'].forEach(function (n) { click(foldOf(n)); });
+    read('Reports: the ships that moved and the lists stand folded as one line with its count, open on a click, stay open over a redraw with the focus on the button, and close again',
+      /\+2 · 11 of 17/.test(shut) && /Other landings\s*1/.test(shut) && /Bug fixes\s*2/.test(shut) && /Upkeep\s*1/.test(shut) && !/#2601|#2603|Read the tide tables/.test(shut) && keyFree && impOpen === 6 && heldFocus &&
+      /S14\s*Read the tide tables\s*#2573/.test(opened) && /no ship names this branch/.test(opened) && /#2601/.test(opened) && /#2602/.test(opened) && /\$91e/.test(opened) && /other machines and vendors/.test(opened) &&
+      $$('#main .rship .imp').length === 2 && txt($('#main .sway')) + txt($('#main .lists')) === shut,
+      [shut.slice(0, 200), keyFree, impOpen, heldFocus, opened.slice(0, 300)].join(' | '));
+    H.find('#2601'); var foundRows = $$('#main .rline[data-find]:not(.hid)').map(txt); H.find('');
+    read('Reports: a word in the find box reaches a row inside a folded list, and the lists fold again without it',
+      foundRows.length === 1 && /#2601/.test(foundRows[0]) && !$('#main .fbody'), foundRows.join(' | '));
+    // the PDF: this page stands in a frame, where the board writes the day into a tab of its own (dayPdf)
+    var realOpen = window.open, page = '', saved = null, realClick = HTMLAnchorElement.prototype.click, wasTheme = document.documentElement.dataset.theme;
+    window.open = function () { return { document: { open: function () {}, write: function (x) { page += x; }, close: function () {} } }; };
+    click($('#main .rbar [data-act="daypdf"]'));
+    window.open = function () { return null; };
+    HTMLAnchorElement.prototype.click = function () { saved = this.download; };
+    click($('#main .rbar [data-act="daypdf"]'));
+    window.open = realOpen; HTMLAnchorElement.prototype.click = realClick;
+    var paper = new DOMParser().parseFromString(page, 'text/html'), pm = paper.querySelector('main') || paper.body, pq = function (x) { return pm.querySelectorAll(x).length; };
+    read('Reports: Export PDF in a frame writes the day alone into its own tab, light, with its styles, its picture, https links only and each list as its one line; where no tab opens the same page is saved as a file',
+      window.parent !== window && paper.title === 'Daily report 2026-11-02' && paper.documentElement.className === 'dayprint' && paper.documentElement.dataset.theme === 'light' && /@page/.test(page) && /Every harbour got its tide tables/.test(pm.textContent) &&
+      pq('.rship img') === 2 && pq('.rbar, .days, button, [href^="?"], [href^="#"]') === 0 && pq('a[href^="https://"]') > 8 && /Bug fixes 2/.test(pm.textContent.replace(/\s+/g, ' ')) && !/#2601/.test(pm.textContent) && (page.match(/<script/g) || []).length === 1 &&
+      saved === 'daily-report-2026-11-02.html' && !!$('#main .rbar') && document.documentElement.dataset.theme === wasTheme,
+      [paper.title, pq('.rship img'), pq('.rbar, .days, button, [href^="?"], [href^="#"]'), pq('a[href^="https://"]'), saved].join(' | '));
+    var titleWas = document.title;
+    dispatchEvent(new Event('beforeprint'));
+    var onPaper = [document.documentElement.classList.contains('dayprint'), document.documentElement.dataset.theme, document.title, !$('#main .rbar'), !$('#main .days'), !$('#main button'), !!$('#main .foldbtn'), !$('#main a[href^="?"]')].join();
+    dispatchEvent(new Event('afterprint'));
+    read('Reports: the browser\'s own print draws the day for paper and puts the board back after',
+      onPaper === 'true,light,Daily report 2026-11-02,true,true,true,true,true' && !document.documentElement.classList.contains('dayprint') && document.documentElement.dataset.theme === wasTheme && document.title === titleWas && !!$('#main .rbar') && !!$('#main .days'),
+      [onPaper, document.title].join(' | '));
+    var bare = dayFixture(); bare.ships[0].figures = []; bare.brief.issues = []; bare.brief.headline = ''; bare.prs_unread = ['one-repo']; bare.blocked = null;
+    dayWith(bare);
+    var solo = $('#main .rship .voy.solo'), firstHeld = txt($('#main .held-rows')), floor = txt($('#main .figs')), h1Bare = txt($('#main .vh h1')), blockedTxt = txt($('#main .look.iss'));
+    bare.brief = { state: 'none' }; bare.ships = [{ id: 'tides', name: 'Tide tables' }]; dayWith(bare);
+    var thin = txt($('#main .rship'));
+    read('Reports: a ship with no picture shows its course large, a day with no issue written shows what stopped at once, an unread repo makes a floor, and a ship with nothing collected says so',
+      !!solo && $$('.vm', solo).length === 3 && !$('#main .rship img') && /#2620/.test(firstHeld) && /at least 8/.test(floor) && /^At least 8 changes landed/.test(h1Bare) && !/Clear water/.test(blockedTxt) &&
+      thin.split('not collected yet').length >= 7 && !/\b0\b/.test(thin) && sideways(),
+      [firstHeld, floor.slice(0, 60), h1Bare, thin].join(' | '));
     dayWith({ resources: null, landed: [], finished: [], ships: [], groups: [], fixes: [], upkeep: [], orphans: [], brief: { state: 'none' } });
     var empty = txt($('#main .vbody:not([hidden])')), emptyTiles = txt($('#main .tiles.res'));
-    var noShips = !$('#main .rships'), noFolds = !$('#main .rfold'), noCard = !$('#main .brief');
+    var noShips = !$('#main .rships') && !$('#main .projs') && !$('#main .sway'), noFolds = !$('#main [data-k="rfold-fixes"], #main [data-k="rfold-landed"]'), noCard = !$('#main .wins'), quietEmpty = txt($('#main .quietday'));
     dayWith({ resources: { attention: { state: 'unread', why: 'no transcript read' }, infra: { state: 'ok' }, tokens: { state: 'partial', vendors: [{ name: 'Codex', tokens: null, eff: null, state: 'unread' }] } } });
     var unreadTiles = txt($('#main .tiles.res'));
-    read('Reports, a day with nothing collected: one line for the summary, no ships, each resource says not collected yet or unread with why, never a zero',
-      /No summary yet for this day\./.test(empty) && noCard && noShips && noFolds && /Nothing landed in this window/.test(empty) && emptyTiles.split('not collected yet').length === 4 && !/\$0|\b0 m\b/.test(emptyTiles) &&
+    read('Reports, a day with nothing collected: one line for the summary, the quiet card, no ships, each resource says not collected yet or unread with why, never a zero',
+      /No summary yet for this day\./.test(empty) && noCard && noShips && noFolds && /Nothing has landed so far/.test(quietEmpty) && /Nothing landed in this window/.test(empty) && emptyTiles.split('not collected yet').length === 4 && !/\$0|\b0 m\b/.test(emptyTiles) &&
       /unread\s*no transcript read/.test(unreadTiles) && unreadTiles.split('not collected yet').length >= 3 && !/\$0/.test(unreadTiles),
-      [emptyTiles, unreadTiles].join(' | '));
+      [emptyTiles, unreadTiles, quietEmpty].join(' | '));
     dayWith({}, ['brief', 'resources', 'ships', 'groups', 'fixes', 'upkeep', 'orphans']);
-    var oldTxt = txt($('#main [data-k="rleft"]'));
-    read('Reports, a kept copy with no groups: the Landed and Finished lists by ship and loose, as before',
-      $$('#main .rgroup').length === 3 && /loose/.test(oldTxt) && /ship 0 s1/.test(oldTxt) && /Finished 1/.test(oldTxt) && /step 0/.test(oldTxt) && /No summary yet/.test(txt($('#main'))) && !$('#main .rships'),
+    unfold('landed'); unfold('finished');
+    var oldTxt = txt($('#main .lists'));
+    read('Reports, a kept copy with no groups: the landed and finished lists by ship and loose, each behind its line',
+      $$('#main .rgroup').length === 3 && /loose/.test(oldTxt) && /ship 0 s1/.test(oldTxt) && /Steps done\s*1/.test(oldTxt) && /step 0/.test(oldTxt) && /No summary yet/.test(txt($('#main'))) && !$('#main .rships'),
       oldTxt.slice(0, 200));
+    unfold('landed'); unfold('finished');
     window.__pwned = 0;
     var bad = hostileDay();
     dayWith(bad);
     $$('#main [data-act="fold"]').forEach(function (b) { click($('#main [data-act="fold"][data-fold="' + b.dataset.fold.replace(/["\\]/g, '\\$&') + '"]')); });
-    var view = $('#main .vbody:not([hidden])'), bt = txt(view), hrefs = [].slice.call(view.querySelectorAll('a[href]')).map(function (a) { return a.getAttribute('href'); });
+    var view = $('#main .vbody:not([hidden])'), bt = txt($('#main')), hrefs = [].slice.call(view.querySelectorAll('a[href]')).map(function (a) { return a.getAttribute('href'); });
     var said = bt.split('<img src=x').length - 1;
-    read('Reports: a hostile string in every new field is printed as text, and only an https address is linked',
-      !view.querySelector('img') && !view.querySelector('[onerror]') && !window.__pwned && said >= 24 && hrefs.every(function (h2) { return !/^\s*(javascript|data|http):/i.test(h2); }) && sideways(),
+    read('Reports: a hostile string in every field is printed as text, only an https address is linked, and only a picture\'s own bytes make an image',
+      !view.querySelector('img') && !$('#main [onerror], #main [onmouseover], #main [onload]') && !window.__pwned && said >= 30 && hrefs.every(function (h2) { return !/^\s*(javascript|data|http):/i.test(h2); }) && sideways(),
       [said, !!view.querySelector('img'), window.__pwned, hrefs.join(' ').slice(0, 200), document.documentElement.scrollWidth + '/' + w].join(' | '));
     H.apply(baseDay);
 
@@ -1228,6 +1326,43 @@
       !/\/srv\/acct-a/.test(JSON.stringify(H.S())) && !!vsCardLink && txt(vsCardLink) === 'Open in VS Code' && !vsCardLink.hasAttribute('target'),
       JSON.stringify([noOpenWithoutWt, openEnv && openEnv.key, launchedHref, vsLink && vsLink.getAttribute('href'), vsCardLink && txt(vsCardLink)]));
     read('Hashes: real 16-hex c-prefixed item_hash is preserved on drafts (only k<15> fallback is stripped)', keptCHash, JSON.stringify(savedDrafts));
+    function pictures() {   // last, for its reads settle after this task: the runner posts once it has
+      K.K.release(); k2('g'); k2('r'); var wasOpen = window.open;
+      // the pictures' own file: named by key, read once for the day on screen, never by the poll
+      var realFetch = window.fetch, asks = [], answer = null;
+      window.fetch = function (u) { if (String(u) !== 'figures.json') return realFetch.apply(window, arguments); asks.push(u); return new Promise(function (ok, no) { answer = function (m) { if (m) ok({ ok: true, json: function () { return Promise.resolve(m); } }); else no(new Error('offline')); }; }); };
+      var settle = function () { return new Promise(function (ok) { setTimeout(ok, 30); }); };
+      var keyed = function (keys) { var d = dayFixture(); d.ships[0].figures = keys.map(function (k) { return { kind: 'diagram', key: k, caption: 'picture ' + k, url: '', w: 2400, h: 380 }; }); return d; };
+      dayWith(keyed(['inlined']));
+      var inl = $('#main .rship img'), inlOk = !!inl && inl.src === SVG && !asks.length;
+      dayWith(keyed(['late', 'bad']));
+      var blanks = $$('#main .rship .fg-b.wait .pic-b'), blankBox = blanks[0] && blanks[0].getBoundingClientRect(), asked1 = asks.length, noPress = !$('#main .rship [data-act="figure"]');
+      var tick = clone(H.S()); tick.as_of += 1; H.apply(tick); var asked2 = asks.length;
+      var held2 = '', tabs = 0; window.open = function () { tabs++; return { document: { open: function () {}, write: function (x) { held2 += x; }, close: function () {} } }; };
+      click($('#main .rbar [data-act="daypdf"]')); var early = held2.length;
+      answer({ late: SVG, bad: 'data:image/svg+xml;base64,AAAA" onerror="window.__pwned=5', other: 'https://example.invalid/a.png' });
+      return settle().then(function () {
+        var shown = $$('#main .rship img'), box = shown[0] && shown[0].getBoundingClientRect(), printed = new DOMParser().parseFromString(held2, 'text/html').querySelectorAll('.rship img').length;
+        read('Reports: a picture named by its key comes from the page\'s own slot, else from one read of figures.json; its place is kept meanwhile, a value that is no picture is refused, and the poll never asks',
+          inlOk && blanks.length === 2 && noPress && asked1 === 1 && asked2 === 1 && shown.length === 1 && shown[0].src === SVG && Math.abs(box.width - blankBox.width) <= 1 && Math.abs(box.height - blankBox.height) <= 1 && !window.__pwned && !!$('#main .rship [data-act="figure"]'),
+          [inlOk, blanks.length, noPress, asked1, asked2, shown.length, box && box.height, blankBox && blankBox.height].join(' | '));
+        read('Reports: Export PDF opens its tab at once and writes the day only when the pictures have come', tabs === 1 && early === 0 && printed === 1, [tabs, early, printed].join(' | '));
+        window.open = wasOpen;
+        dayWith(keyed(['never'])); var second = asks.length; answer(null);
+        return settle().then(function () {
+          var gone = !$('#main .rship img') && !!$('#main .rship .voy.solo');
+          var next = clone(H.S()); next.as_of += 1; H.apply(next); k2('ArrowLeft'); k2('ArrowRight'); var quiet = asks.length;
+          dayWith(keyed(['never', 'fresh'])); var third = asks.length; answer({ never: SVG, fresh: TALL });
+          return settle().then(function () {
+            read('Reports: with figures.json gone the card shows its course as with no picture and asks no more, until the state names a new key, whose read brings the old one too',
+              second === 2 && gone && quiet === 2 && third === 3 && $$('#main .rship img').map(function (i) { return i.src; }).join() === [SVG, TALL].join(), [second, gone, quiet, third, $$('#main .rship img').length].join(' | '));
+            window.fetch = realFetch;
+            H.apply(baseDay);
+          });
+        });
+      });
+    }
+    later = pictures();
     read('no script error in S6 cases', !(window.__errs || []).length, (window.__errs || []).join(' | '));
   }
 
@@ -1445,6 +1580,6 @@
   // the theme's observer runs after this task: read it, then post
   setTimeout(function () {
     try { if (label === 'reconcile') after(); } catch (e) { read('the case ran (after)', false, e && (e.stack || e.message) || e); }
-    post();
+    if (later) later.catch(function (e) { read('the late cases ran', false, e && (e.stack || e.message) || e); }).then(post); else post();
   }, 60);
 })();
