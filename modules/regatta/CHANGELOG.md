@@ -5,8 +5,17 @@
 - `jev`: read the local non-Drive key copy (`regatta/jev.env`) ahead of a Drive-backed `regatta/.env` outside `claude-host`, keep `.env` first wherever it reads without Drive so rotated keys take effect, keep trying a Drive-backed `.env` while `jev.env` is absent, refuse symlinked or non-regular `jev.env`, and name `jev.env` on a 401/403 from the copy (jev-gates-split S8).
 - Worktree owner writes share a stable lock with checkpoint claims and interrupted merge cleanup.
 
+- The open-berth missing-registry fixture places its overlay marker after core import, so the case reaches
+  its refusal check without demanding unrelated overlay keys.
+
 - `common.AGENT_MARKS` and `agent_mark()` (2026-12-29): what an agent's shell carries, whichever agent, in one list; it was
   helm's `idea_capture.py`'s, and plumb's readers of a confidential scope now refuse on it too.
+- `common.open_berths` (mirror-push-split S24, 2026-12-29): lists the sorted lower-cased known fleet hosts admitted by
+  `scope_yard_allowed(scope, host, reg=..., require_known=True, nodes=snap)` for at least one non-confidential scope,
+  using one registry read and one node snapshot, failing closed on a torn registry, a missing
+  registry beside an overlay or an unreadable `repos` pattern, and giving its reason beside the hosts it can tell where
+  node config does not read.
+
 - `run_context`: a record holds `remote_only`, which a sandboxed vendor turn's launcher stamps and no later stamp takes
   back; the read gives `roots`, the folders such a call may read files under (vendor-github-parity-redo S6).
 - Known open sources pass a confidential scope whose member list is absent, null or empty; null is a valid empty

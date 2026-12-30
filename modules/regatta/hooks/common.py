@@ -3833,6 +3833,45 @@ def yard_drives(scope, yard, reg, me=None):
     return scope_yard_allowed(scope, yard, reg=reg, me=me_name, remote_peer=peer)[0]
 
 
+def open_berths(reg=None, path=None, me=None):
+    """(hosts, why): sorted lower-cased known fleet hosts that scope_yard_allowed(scope, host, reg=...,
+    require_known=True, nodes=snap) admits for at least one non-confidential scope, using one registry
+    read and one node snapshot. Fails closed (empty list + why) on a torn registry, a missing
+    registry beside an overlay or a `repos` pattern this Python refuses. Where a node folder or this
+    host's node config does not read, WHY says so beside the hosts that can still be told: a host left
+    out of such a list is unknown, not refused. Never raises."""
+    if reg is None:
+        reg, torn = read_registry(path)
+        p = Path(path) if path else (repos_json() or (CONFIG / "wharf" / "repos.json"))
+        if torn:
+            return [], "the registry %s does not read: no open berths can be told" % p
+        if reg is None:
+            if overlay_installed(dangling_too=True):
+                return [], "the registry %s is missing beside an overlay: no open berths can be told" % p
+            return [], None
+    elif (not isinstance(reg, dict) or not isinstance(reg.get("repos") or {}, dict)
+          or not isinstance(reg.get("scopes") or {}, dict) or registry_malformed(reg)):
+        return [], "the registry does not read: no open berths can be told"
+    scopes = reg.get("scopes") if isinstance(reg.get("scopes"), dict) else {}
+    open_scopes = [n for n, sc in scopes.items() if isinstance(sc, dict) and not _fenced_flag(sc)]
+    if not open_scopes:
+        return [], None
+    me_name = me or host_name()
+    try:   # Python 3.9's fnmatch raises on a reversed range in a scope's `repos` glob
+        snap = _nodes_snapshot(reg, me=me_name)
+        peers, nwhy, _held, _shared, scoped, _held_peers, errs = snap
+        eff_scoped = scoped if not nwhy else (errs.get("local_scoped") or {})
+        eff_peers = peers if not nwhy else (errs.get("local_peers") or {})
+        candidates = set(_fleet_yard_hosts(reg, eff_peers, eff_scoped))
+        candidates.update(h for h, owner in eff_scoped.items() if owner in open_scopes)
+        admitted = [h for h in sorted(candidates)
+                    if any(scope_yard_allowed(sc, h, reg=reg, me=me_name, require_known=True, nodes=snap)[0]
+                           for sc in open_scopes)]
+    except re.error as exc:
+        return [], "a scope's repos pattern does not read (%s): no open berths can be told" % exc
+    return admitted, ("the nodes here cannot all be told: %s" % nwhy) if nwhy else None
+
+
 def refused_yards(me=None, path=None):
     """[(scope, why)]: the scopes whose `yard` names ME that the one yard rule refuses here, so ME's tick drives none
     of their ships. For the tick to say so: allowed_yard_hosts leaves such a yard out without a word. [] when the

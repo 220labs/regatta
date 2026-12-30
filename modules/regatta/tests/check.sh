@@ -1571,6 +1571,34 @@ rm -r "$T/config/wharf-runs"
 check "$(YH "$T/ys.json" "$SY"'; print(sy("lf", r["scopes"]["lf"]))')" "False" "    …nor a yard this host cannot tell (no folder, no guest alias): fenced as before"
 check "$(YH "$T/yd3.json" 'ok, w = common.scope_yard_allowed("one", "studio"); print(ok, "does not read" in (w or ""))')" "False True" \
   "  a torn registry: refused, said why"
+# open_berths (mirror-push-split S24): known fleet hosts admitted by scope_yard_allowed(..., require_known=True) for at least one open scope
+printf '{"repos": {"open-r": {"hosts": ["peer-a", "sec-agent", "studio-gpt"]}, "sec-r": {"hosts": ["sec-only"]}},\n "scopes": {"opn": {"repos": ["open-r"]}, "opn2": {"repos": ["open-r"], "berths": ["peer-b"]},\n  "sec": {"repos": ["sec-r"], "confidential": true, "berths": ["sec-agent", "sec-only"]},\n  "badc": {"repos": ["sec-r"], "confidential": "true", "berths": ["bad-host"]}}}\n' > "$T/yob.json"
+mkdir -p "$T/config/wharf-runs/nodes/box"; echo sec > "$T/config/wharf-runs/nodes/box/scope"; echo box-ssh > "$T/config/wharf-runs/nodes/box/ssh"
+mkdir -p "$T/config/wharf-runs/nodes/shr"; echo shr-ssh > "$T/config/wharf-runs/nodes/shr/ssh"
+printf 'studio\nbox-agent\n' > "$T/config/lighthouse/hosts"
+check "$(YH "$T/yob.json" 'print(common.open_berths(reg=r, me="laptop"))')" "(['peer-a', 'peer-b', 'shr-agent', 'studio'], None)" \
+  "  open_berths: admits open-scope berths and shared nodes; excludes confidential nodes (named or folder-bound), confidential-only hosts, malformed-flag scopes, builders and invented hosts"
+check "$(YH "$T/yob.json" 'print(common.open_berths(path="'"$T/yd3.json"'")[0], "does not read" in (common.open_berths(path="'"$T/yd3.json"'")[1] or ""))')" "[] True" \
+  "  open_berths: torn registry fails closed"
+check "$(YH "$T/yob.json" 'print(common.open_berths(path="'"$T/no-such.json"'"))')" "([], None)" \
+  "  open_berths: missing registry without overlay returns empty with no error"
+mkdir -p "$T/config/wharf-runs/nodes/oth"; printf '\377\n' > "$T/config/wharf-runs/nodes/oth/ssh"
+check "$(YH "$T/yob.json" 'h, w = common.open_berths(reg=r, me="laptop"); print(h, "cannot all be told" in (w or ""))')" "['peer-a', 'peer-b', 'studio'] True" \
+  "  open_berths: a node folder that does not read gives its reason beside the hosts still told"
+rm -r "$T/config/wharf-runs/nodes/oth"
+check "$(YH "$T/yob.json" 'exec("def bad(*a, **k): raise common.re.error(\"bad range\")"); common._fleet_yard_hosts = bad; h, w = common.open_berths(reg=r, me="laptop"); print(h, "pattern does not read" in (w or ""))')" "[] True" \
+  "  open_berths: a repos pattern Python 3.9 refuses fails closed, with no raise"
+check "$(YH "$T/yob.json" 'exec("def bad(*a, **k): raise common.re.error(\"bad range\")"); common._nodes_snapshot = bad; h, w = common.open_berths(reg=r, me="laptop"); print(h, "pattern does not read" in (w or ""))')" "[] True" \
+  "    …nor where the node snapshot meets it first"
+# Import the core before placing the marker: this fixture does not install the overlay's required keys.
+mkdir -p "$T/config/regatta"
+check "$(YH "$T/yob.json" '(common.CONFIG / "regatta" / "overlay").write_text("fixture\n"); h, w = common.open_berths(path="'"$T/no-such.json"'"); print(h, "missing beside an overlay" in (w or ""))')" "[] True" \
+  "  open_berths: missing registry beside overlay fails closed"
+rm -f "$T/config/regatta/overlay"
+printf '{"repos": {"sec-r": {}}, "scopes": {"sec": {"repos": ["sec-r"], "confidential": true, "berths": ["studio"]}}}\n' > "$T/yobc.json"
+check "$(YH "$T/yobc.json" 'print(common.open_berths(reg=r, me="laptop"))')" "([], None)" \
+  "  open_berths: confidential scopes alone admit no open berth"
+rm -rf "$T/config/wharf-runs"
 rm -r "$T/config/lighthouse"
 # the fleet queue's two rows (dispatch-queue S2): a home, and the queue-sweep job beside it
 mkdir -p "$T/config/wharf-runs"; echo off > "$T/config/wharf-runs/queue-repo"
