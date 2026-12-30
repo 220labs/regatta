@@ -63,7 +63,8 @@ hosts publish no sample, and an install without the regatta config dir publishes
 ## Focused time
 
 For the daily report's count of the owner's time, the extension also keeps when its local window was
-focused and in use: one line `{"start", "end", "folder"}` per spell, the folder being the workspace's,
-appended to `state/helm/vscode-time/<yyyy-mm>.jsonl` under the regatta config dir (mode 0600). No file
-name and no text is written, nothing leaves the machine, and a remote host or an install without the
-config dir writes nothing.
+focused and in use: one line `{"start", "end", "top", "worktree"}` per spell, `top` a digest of the
+checkout (16 hex digits of its path's sha256) and `worktree` the worktree's folder name where there is
+one, appended to `state/helm/vscode-time/<yyyy-mm>.jsonl` under the regatta config dir (mode 0600). No
+path, no file name and no text is written, nothing leaves the machine, and a remote host or an install
+without the config dir writes nothing.

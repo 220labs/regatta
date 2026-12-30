@@ -3,7 +3,7 @@
 ## Unreleased
 
 - The owner's time on the board and in VS Code (2026-12-29, `docs/owner-time-2026-12-29.md`): the extension appends each
-  spell its local window is focused and in use to `state/helm/vscode-time/`, times and the workspace folder alone
+  spell its local window is focused and in use to `state/helm/vscode-time/`, times, a digest of the checkout and the worktree's name, never a path
   (`vscode/src/spells.ts`). `bin/board_seen.js` and `board_seen.py` do the same for the board on screen, one room event an
   hour; two lines in `helm_render.py`, named in the module, still have to load them. Cases: `tests/test_board_seen.py`.
 - A question's card leaves out the receipt keel writes over a saved page note (keel-save-notes S1).

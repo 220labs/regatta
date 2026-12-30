@@ -7,9 +7,11 @@ scopes only: no page's text, no note's body, no recording's words. What each cov
   pages       keel's reads.jsonl, one row a minute while a Course page is visible and touched (its memo-read), and the Helm
               board's own spells (`<log dir>/owner-time/board-*.jsonl`, helm's board_seen.py)
   recordings  sparks' notes (crew-report's `notes`, `notes_by`, `audio_roots`): one recording per audio file, however many notes
-  vscode      `<config>/state/helm/vscode-time/*.jsonl`, the regatta extension's focused-and-active spells
+  vscode      `<config>/state/helm/vscode-time/*.jsonl`, the regatta extension's focused-and-active spells, each with the digest
+              of its checkout (checkout()), never a path
   logged()    `<log dir>/owner-time/prompts-*.jsonl`, hooks/attention.py's rows of a confidential scope's sessions
 """
+import hashlib
 import json
 import os
 import re
@@ -58,6 +60,14 @@ def answer(spans, whys, read=True):
     return {"spans": spans, "state": "unread" if not read else "partial" if any(whys) else "ok", "why": "; ".join(w for w in whys if w)}
 
 
+def checkout(folder):
+    """(the digest of the checkout FOLDER is in, its worktree's name or None), as the extension writes them (spells.ts placeOf)."""
+    parts = folder.split("/")
+    cut = next((i for i in range(len(parts) - 2) if parts[i:i + 2] == [".claude", "worktrees"] and parts[i + 2]), None)
+    top = folder if cut is None else "/".join(parts[:cut])
+    return hashlib.sha256(top.encode("utf-8", "replace")).hexdigest()[:16], None if cut is None else parts[cut + 2]
+
+
 class Whose:
     """Whom a folder, a branch or a name belongs to: a session where the branch says so, else a scope, else nobody."""
 
@@ -67,10 +77,11 @@ class Whose:
         for name, sc in (self.reg.get("scopes") or {}).items():
             repos = sc.get("repos") if isinstance(sc, dict) else None
             self.names[name] = {name} | {Path(r).name for r in repos if isinstance(r, str) and not common.is_glob(r)} if isinstance(repos, list) else {name}
-        self.branch, self.worktree = {}, {}
+        self.branch, self.worktree, self.tops = {}, {}, None
         for session, about in sessions.items():
-            if "worktrees" in Path(str(about.get("cwd"))).parts:
-                self.worktree.setdefault(about["cwd"], []).append(session)
+            place = checkout(str(about.get("cwd") or ""))
+            if place[1]:
+                self.worktree.setdefault(place, []).append(session)
             for branch, at in (about.get("branches") or {}).items():
                 if branch.startswith("claude/") and at >= self.branch.get(branch, (0, None))[0]:
                     self.branch[branch] = at, session
@@ -85,9 +96,21 @@ class Whose:
     def place(self, path, branch=None):
         if branch in self.branch and not self.resolve.scopes(path):
             return "session", self.branch[branch][1]
-        if len(self.worktree.get(path, ())) == 1:
-            return "session", self.worktree[path][0]
-        return "overhead", self.scope(path)
+        return self._tree(checkout(path)) or ("overhead", self.scope(path))
+
+    def _tree(self, place):
+        """The one session that worked in the worktree PLACE, or None."""
+        return ("session", self.worktree[place][0]) if len(self.worktree.get(place, ())) == 1 else None
+
+    def digest(self, top, worktree):
+        """Whose the checkout with the digest TOP is: one the registry or a scope lists (helm's repo list is the registry's
+        clones). Any other is nobody's: a digest names no path."""
+        if self.tops is None:
+            listed = list(self.reg.get("repos") or ()) + [r for sc in (self.reg.get("scopes") or {}).values() if isinstance(sc, dict) for r in sc.get("repos") or ()]
+            paths = [str(self.common.PROJECTS / os.path.expanduser(r)) for r in listed if isinstance(r, str) and not self.common.is_glob(r)]
+            self.tops = {checkout(p)[0]: p for path in paths for p in (os.path.realpath(path), path)}
+        path = self.tops.get(top)
+        return self._tree((top, worktree)) or ("overhead", self.scope(path) if path else None)
 
     def named(self, text):
         """The scopes whose name, or a repo's of theirs, stands in TEXT as a word."""
@@ -227,17 +250,14 @@ def _cache(path, kept):
 
 
 def vscode(common, whose, since, end):
-    """VS Code's focused-and-active time. A window open on a worktree one session works in is that session's, one on a repo
-    its scope's, any other nobody's."""
+    """VS Code's focused-and-active time. A window open on a worktree one session works in is that session's, one on a known
+    checkout its scope's, any other nobody's. A row with a `folder` is an unreleased build's, which kept the path: not read."""
     files = sorted((common.CONFIG / "state" / "helm" / "vscode-time").glob("*.jsonl"))
     if not files:
         return answer([], ["no VS Code log on this Mac yet"], False)
     got, bad = spells(files)
-    spans = []
-    for a, b, r in got:
-        where = r.get("folder") if isinstance(r.get("folder"), str) else ""
-        if b > since and a < end:
-            spans.append((a, b, "vscode", whose.place(where)))
+    got = [x for x in got if "folder" not in x[2]]
+    spans = [(a, b, "vscode", whose.digest(*(v if isinstance(v, str) else None for v in (r.get("top"), r.get("worktree"))))) for a, b, r in got if b > since and a < end]
     first = min((a for a, _b, _r in got), default=None)
     return answer(spans, ["a VS Code log did not read" if bad else "", "VS Code's log starts later" if first is None or first > since else ""])
 
