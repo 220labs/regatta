@@ -130,6 +130,12 @@
   it, the seed and its dry run say reef moves it from then on.
 - git-256-wording (2026-12-29): `account pin` reads git 2.56's words for a `.git` file whose folder is gone as it reads the older
   ones: no repo there, so a pin written for the worktree that was there no longer holds. Any other git error keeps the pin.
+- `ops ingest` follows GitHub's pagination links on fresh and unchanged pages of issues and comments.
+  Open registry repos on github.com use conditional GETs. Other hosts, a renamed repo, beacon's sink (its contacts are
+  never kept on disk) and a listing that ends on a full page stay on `gh`.
+  Unchanged pages cost no hourly allowance. A failed page leaves the repo's cursors in place and the summary says why.
+  An ambiguous continuation refuses the repo instead of accepting a partial listing, and one deadline a listing covers
+  its cache lookups, pages and retries.
 - The primary fast-forward pass no longer counts an untracked session worktree folder as uncommitted work, in repos
   on the workflow or off it, with wharf or without. No ignore rule is written, so git still refuses a fast-forward that
   would overwrite session work; other untracked files and tracked changes still block the pass.

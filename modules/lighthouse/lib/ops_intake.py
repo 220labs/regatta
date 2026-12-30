@@ -4,10 +4,14 @@
 Moved out of bin/ops to keep it under quality's giant line.
 """
 
+from concurrent.futures import Future, TimeoutError as FutureTimeout
 import json
 import os
 from pathlib import Path
+import re
+import subprocess
 import sys
+import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
@@ -19,6 +23,147 @@ RECORD_LABELS = ("ship", "step", "job", "jobs-day")
 RECORD_MARKS = ("<!-- helm-issues ", "<!-- moves ")   # an issue's own (and a step's closing comment's), a job comment's
 WRITERS = ("OWNER", "MEMBER", "COLLABORATOR")   # a stranger who types a marker hides nothing
 RECORDS_KEPT = 2000  # the record numbers a repo's state remembers, the newest
+
+
+def _machine_token(o: Any, left: float) -> str:
+    """Only github.com's login can go to the core API. Leave other hosts to gh."""
+    try:
+        cp = subprocess.run(["gh", "auth", "token", "--hostname", "github.com"], env=o.child_env(),
+                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=min(10, left))
+        return cp.stdout.strip() if cp.returncode == 0 else ""
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return ""
+
+
+def _maybe_sink(common: Any, slug: str) -> bool:
+    """Whether SLUG is beacon's `sink.repo`, or a config that is there but does not read leaves that open."""
+    p = _beacon_config(common)
+    try:
+        d = json.loads(p.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return p.is_symlink()  # no beacon here, unless its link's target is gone
+    except (OSError, ValueError, RecursionError):
+        return True
+    sink = (d.get("sink") or {}) if isinstance(d, dict) else None
+    if not isinstance(sink, dict):
+        return True
+    repo = sink.get("repo")
+    return repo is not None and (not isinstance(repo, str) or repo.count("/") != 1 or repo.lower() == slug.lower())
+
+
+def repo_reader(o: Any, slug: str) -> Callable[..., List[dict]]:
+    """One deadline per listing, including eligibility, authentication and every advertised page."""
+    if os.environ.get("LIGHTHOUSE_OPS_GH") or os.environ.get("GH_HOST", "").lower() not in ("", "github.com"):
+        return o.gh_lines
+    try:
+        from common import api_page
+        if o.common.API != "https://api.github.com":
+            return o.gh_lines
+        if _maybe_sink(o.common, slug):
+            return o.gh_lines  # strangers' words: the core's road would keep each page's body on disk
+    except (ImportError, AttributeError):  # no core with conditional page reads
+        return o.gh_lines
+    tok = None
+
+    def read(path: str, paginate: bool = True) -> List[dict]:
+        end = time.monotonic() + o.GH_TIMEOUT
+        number = 1
+        result: Future = Future()
+
+        # gh_lines' own words: a reason that differs from the last pass's writes a row, and which wait ends first is a race
+        late = "gh took over %d s" % o.GH_TIMEOUT
+
+        def remaining() -> float:
+            left = end - time.monotonic()
+            if left <= 0:
+                raise o.Refused(late)
+            return left
+
+        def listing() -> List[dict]:
+            nonlocal tok, number
+            if tok is None:
+                eligible = o.common._etag_dir() and o.common._etag_open("/repos/%s/" % slug)
+                tok = _machine_token(o, remaining()) if eligible else ""
+            if not tok:
+                return o.gh_lines(path, paginate, timeout=remaining())
+            rows: List[dict] = []
+            url = "/" + path
+            seen = set()
+            while url:
+                if url in seen:
+                    raise o.Refused("GitHub repeated a page link")
+                seen.add(url)
+                status, page, link = api_page(url, tok=tok, timeout=remaining(), deadline=end)
+                if status in (301, 302, 307, 308):  # a renamed repo: gh follows, and keeps nothing under the old name
+                    return o.gh_lines(path, paginate, timeout=remaining())
+                if not status:
+                    remaining()  # the deadline's own refusal, where that is what cut the request
+                if status != 200:
+                    reason = page.get("message") if isinstance(page, dict) else None
+                    why = "HTTP %d" % status if status else "no answer"
+                    raise o.Refused("GitHub page %d: %s%s" % (number, why, ": " + str(reason)[:200] if reason else ""),
+                                    status=status)
+                if not isinstance(page, list) or not all(isinstance(row, dict) for row in page):
+                    raise o.Refused("GitHub page %d: invalid list" % number)
+                rows.extend(page)
+                url = _next_page(o, url, link) if paginate else ""
+                if paginate and not url and len(page) >= 100:
+                    # A 304 may carry no Link, so a full last page cannot show that a further one has begun since.
+                    return o.gh_lines(path, paginate, timeout=remaining())
+                number += 1
+            return rows
+
+        def run() -> None:
+            try:
+                result.set_result(listing())
+            except o.Refused as exc:
+                result.set_exception(exc)
+            except Exception as exc:  # noqa: BLE001  # cq: broad-except propagate worker failures without response text
+                result.set_exception(o.Refused("GitHub page %d failed (%s)" % (number, type(exc).__name__)))
+
+        # Neither filesystem lookups nor a slow response body have a socket timeout.
+        threading.Thread(target=run, daemon=True).start()
+        try:
+            rows = result.result(timeout=remaining())
+        except FutureTimeout:
+            raise o.Refused(late) from None
+        remaining()
+        return rows
+
+    return read
+
+
+def _next_page(o: Any, url: str, link: str) -> str:
+    """Keep the fenced slug even when GitHub spells the continuation with a numeric repository id."""
+    token = r"[!#$%&'*+.^_`|~0-9A-Za-z-]+"
+    param = r'\s*;\s*(' + token + r')(?:\s*=\s*("(?:[^"\\]|\\.)*"|' + token + r'))?'
+    targets = []
+    while link.strip():
+        match = re.match(r'\s*<([^<>]+)>((?:' + param + r')*)\s*(?:,|$)', link)
+        if not match:
+            raise o.Refused("GitHub returned an invalid page link")
+        relations = []
+        for p in re.finditer(param, match[2]):
+            if p[1].lower() == "rel":
+                value = p[2] or ""
+                if value.startswith('"'):
+                    value = re.sub(r'\\(.)', r'\1', value[1:-1])
+                relations.append(value.lower().split())
+        if len(relations) > 1 or relations == [[]]:
+            raise o.Refused("GitHub returned ambiguous page relations")
+        if relations and "next" in relations[0]:
+            targets.append(match[1])
+        link = link[match.end():]
+    if len(targets) > 1:
+        raise o.Refused("GitHub returned ambiguous next page links")
+    if not targets:
+        return ""
+    endpoint = url.partition("?")[0]
+    target, _, query = targets[0].partition("?")
+    target = target.removeprefix("https://api.github.com")
+    if not query or (target != endpoint and not re.fullmatch(r"/repositories/[0-9]+/" + endpoint.split("/", 4)[4], target)):
+        raise o.Refused("GitHub returned an invalid next page link")
+    return endpoint + "?" + query
 
 
 def is_record(labels: Any, body: Any) -> bool:
@@ -71,10 +216,14 @@ def split_records(
     return keep, comments, sorted(records, key=int)[-RECORDS_KEPT:], gone
 
 
+def _beacon_config(common: Any) -> Path:
+    return Path(os.environ.get("BEACON_CONFIG") or common.CONFIG / "beacon" / "config.json").expanduser()
+
+
 def beacon_sink(common: Any) -> Optional[str]:
     """beacon's `sink.repo` (owner/name) from its config (bin/beacon's path: $BEACON_CONFIG, else the config
     dir's beacon/config.json), or None: read for the slug alone, never validated here."""
-    p = Path(os.environ.get("BEACON_CONFIG") or common.CONFIG / "beacon" / "config.json").expanduser()
+    p = _beacon_config(common)
     try:
         d = json.loads(p.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError, UnicodeDecodeError):

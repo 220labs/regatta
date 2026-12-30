@@ -1364,7 +1364,7 @@ INTAKE_DEADLINE = 300    # s a whole pass; a repo still out then is unread and k
 RECONCILE = 86400        # s between a repo's `state=open` re-reads (S5: a gone issue's card dropped)
 RECONCILE_STALE_MULT = ops_intake.RECONCILE_STALE_MULT
 NO_READ = 5              # ingest's exit when the pass read no repo at all (never 1, a crash's; 2 and 3 are taken)
-GH_TIMEOUT = 60          # s one `gh api --paginate` read
+GH_TIMEOUT = 60          # s one listing, including all its pages
 GH_WORKERS = 6           # repos read side by side: 39 repos x 2 reads well inside 10 minutes
 PROJECT_PAGES = 10       # 100 items a page: a Project's read is bounded
 KINDS = ("deadman", "stall", "budget", "contact", "override", "bug")   # a label naming one is the kind; first wins, else `other`
@@ -1458,13 +1458,13 @@ def is_public_twin(repo: object, slug: object, repos: object, reg: object = None
     return ops_intake.is_public_twin(repo, slug, repos, common, repo_fenced_fn=repo_fenced, reg=reg, host=host)
 
 
-def gh_lines(path, paginate=True):
+def gh_lines(path, paginate=True, timeout=None):
     """[object] from `gh api --paginate PATH --jq '.[]'` — one JSON object a line — or raise Refused with
     the reason. The machine account's gh; the desk's marker never reaches it. ops.gh_lines is the suite's seam."""
     gh = os.environ.get("LIGHTHOUSE_OPS_GH") or "gh"
     try:
         cp = subprocess.run([gh, "api"] + (["--paginate"] if paginate else []) + ["-H", "Accept: application/vnd.github+json", path, "--jq", ".[]"],
-                            capture_output=True, text=True, timeout=GH_TIMEOUT, env=child_env(), stdin=subprocess.DEVNULL)
+                            capture_output=True, text=True, timeout=GH_TIMEOUT if timeout is None else timeout, env=child_env(), stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         raise Refused("gh took over %d s" % GH_TIMEOUT)
     except OSError as e:
@@ -1490,20 +1490,21 @@ def read_repo(slug, since, csince=None, reconcile=False):
     pass cards what is open, never the repo's history). `reconcile` (once a day a repo) reads the open set whole
     as well, so a deleted, transferred or closed-unseen issue's card is dropped; else the third is None. The fourth,
     on a first pass only, is the repo's most recently updated issue (any state), the first cursor's source."""
+    read = ops_intake.repo_reader(OPS, slug)
     q = "sort=updated&direction=asc&per_page=100"
     if not since:
         # the first cursor is the newest update of any issue, open or closed, one page and read first: the open
         # set's newest may be months old, and a cursor there replays the history since (S5's landing review); an
         # update after this read is past the cursor, one before it is in the open read
-        head = gh_lines("repos/%s/issues?sort=updated&direction=desc&per_page=1&state=all" % slug, paginate=False)
-        return [i for i in gh_lines("repos/%s/issues?state=open&%s" % (slug, q)) if "pull_request" not in i], [], None, head
-    issues = [i for i in gh_lines("repos/%s/issues?state=all&%s&since=%s" % (slug, q, urllib.parse.quote(since)))
+        head = read("repos/%s/issues?sort=updated&direction=desc&per_page=1&state=all" % slug, paginate=False)
+        return [i for i in read("repos/%s/issues?state=open&%s" % (slug, q)) if "pull_request" not in i], [], None, head
+    issues = [i for i in read("repos/%s/issues?state=all&%s&since=%s" % (slug, q, urllib.parse.quote(since)))
               if "pull_request" not in i]
-    comments = [c for c in gh_lines("repos/%s/issues/comments?%s&since=%s" % (slug, q, urllib.parse.quote(csince or since)))
+    comments = [c for c in read("repos/%s/issues/comments?%s&since=%s" % (slug, q, urllib.parse.quote(csince or since)))
                 if "/pull/" not in str(c.get("html_url") or "")]
     still = None
     if reconcile:
-        still = {str(i.get("number")) for i in gh_lines("repos/%s/issues?state=open&%s" % (slug, q)) if "pull_request" not in i}
+        still = {str(i.get("number")) for i in read("repos/%s/issues?state=open&%s" % (slug, q)) if "pull_request" not in i}
     return issues, comments, still, None
 
 
@@ -1753,8 +1754,7 @@ def ingest(now=None, only=None, openings=None):
                            (st_repos.get(k) or {}).get("comments_since"), due(k))
             for k in ordered}
     done, _ = wait(list(futs.values()), timeout=INTAKE_DEADLINE)
-    # the queued reads are cancelled: the interpreter joins a pool's threads at exit, so a repo still queued
-    # would be read after the pass gave it up (a running one ends within twice GH_TIMEOUT: two reads a repo)
+    # Cancel queued reads: the interpreter joins the workers at exit, even for repos the pass gave up.
     pool.shutdown(wait=False, cancel_futures=True)
     if only is None:
         # a twin is listed by a file in a clone's working tree: one pass that cannot read it (a checkout

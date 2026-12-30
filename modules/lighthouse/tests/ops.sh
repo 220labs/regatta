@@ -506,6 +506,13 @@ cat > "$T/gh" <<'PY'
 #!/usr/bin/env python3
 import json, os, sys
 T = os.environ["OPS_T"]
+if sys.argv[1:3] == ["auth", "token"]:
+    assert "LIGHTHOUSE_DESK" not in os.environ
+    assert sys.argv[3:] == ["--hostname", "github.com"]
+    with open(os.path.join(T, "auth.calls"), "a") as f:
+        f.write("auth\n")
+    print("bot")
+    sys.exit(0)
 path = next((a for a in sys.argv[1:] if a.startswith(("repos/", "search/"))), "")
 with open(os.path.join(T, "gh.calls"), "a") as f:
     f.write(path + "\n")
@@ -541,6 +548,236 @@ for l in sys.stdin:
     r = json.loads(l); print(" ".join(str(r.get(k, "-")) for k in sys.argv[1:]))' "$@"; }
 sha() { python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:16])' "$1"; }
 ST="$T/logs/intake-state.json"
+ghans '{"repos/acme/secret/": [0, [{"id": 7}]], "repos/acme/alpha/": [0, [{"id": 8}]]}'
+PATH="$T:$PATH" GH_HOST="" LIGHTHOUSE_OPS_GH="" LIGHTHOUSE_DESK=1 REGATTA_GH_ETAG=1 XDG_CACHE_HOME="$T/cache" REGATTA_GH_CALLS_DIR="$T/gh-counts" python3 - "$OPS" <<'PY'
+import importlib.machinery, importlib.util, io, json, os, sys, threading, time, urllib.request
+from email.message import Message
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+loader = importlib.machinery.SourceFileLoader("ops", sys.argv[1])
+ops = importlib.util.module_from_spec(importlib.util.spec_from_loader("ops", loader))
+loader.exec_module(ops)
+ops.common.LOG_DIR = Path(os.environ["OPS_T"]) / "etag-logs"
+since = "2026-10-22T10:00:00Z"
+issues = [{"id": n, "number": n} for n in range(1, 101)]
+comments = [{"id": n} for n in range(201, 300)]
+calls = []
+limited = redirect = full = False
+ops.ops_intake.time = SimpleNamespace(monotonic=lambda: len(calls))  # each GET takes a second
+ops.common.time = SimpleNamespace(monotonic=ops.ops_intake.time.monotonic, time=time.time)
+
+class Transport(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        path, tag = req.selector, req.get_header("If-none-match")
+        calls.append((path, tag, req.get_header("Authorization") == "Bearer bot", req.timeout))
+        headers = Message()
+        status, rows = 200, []
+        if "/secret/" in path:
+            rows = [{"body": "confidential"}]
+        elif redirect:
+            status, headers["Location"] = 301, "/repos/acme/secret/issues"
+        elif path.endswith("?after=cursor") and limited:
+            status, rows = 403, {"message": "API rate limit exceeded"}
+        elif full and not tag:
+            rows = issues
+        elif tag:
+            status = 304  # no Link: it must come from the kept page
+        elif "/comments?" in path:
+            rows = comments  # 99, no continuation
+        elif path.endswith("?after=cursor"):
+            rows = issues[1:]
+        else:
+            rows = issues[:1]
+            headers["Link"] = '<https://api.github.com/repositories/123/issues?after=cursor>; rel="next"'
+        headers["ETag"] = '"same"'
+        response = urllib.response.addinfourl(io.BytesIO(json.dumps(rows).encode()), headers, req.full_url, status)
+        response.msg = "stand-in"
+        return response
+
+urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({}), Transport()))
+for tag in (None, '"same"'):
+    calls.clear()
+    assert ops.read_repo("acme/alpha", since) == (issues, comments, None, None)
+    assert [c[3] for c in calls] == [ops.GH_TIMEOUT, ops.GH_TIMEOUT - 1, ops.GH_TIMEOUT], calls
+    assert all(t == tag and machine for _, t, machine, _ in calls), calls
+    assert calls[1][0] == "/repos/acme/alpha/issues?after=cursor"
+
+limited = True
+ops.save_intake_state({"repos": {"alpha": {"since": since, "reconciled": 1}}})
+rows, summary, _, count = ops.ingest(now=2, only={"alpha", "secret"})
+assert count == 0 and "page 2" in summary and "API rate limit exceeded" in summary, summary
+assert ops.load_intake_state()["repos"]["alpha"]["since"] == since
+assert len(calls) == 5 and all(c[0].startswith("/repos/acme/alpha/") for c in calls)
+assert ops.read_repo("acme/secret", since)[:2] == ([{"id": 7}], [{"id": 7}])
+assert len(calls) == 5
+auth = Path(os.environ["OPS_T"]) / "auth.calls"
+before = auth.read_text()
+with patch.dict(os.environ, GH_HOST="enterprise.invalid"):
+    assert ops.read_repo("acme/alpha", since)[0] == [{"id": 8}]
+assert len(calls) == 5 and auth.read_text() == before
+
+def refuses(reason):
+    try:
+        ops.read_repo("acme/alpha", since)
+    except ops.Refused as exc:
+        assert reason in str(exc), exc
+    else:
+        raise AssertionError("accepted a failed listing")
+
+redirect = True
+with patch.object(ops.common, "_etag_write", wraps=ops.common._etag_write) as write:
+    assert ops.read_repo("acme/alpha", since)[:2] == ([{"id": 8}], [{"id": 8}])  # a renamed repo: gh follows
+    assert len(calls) == 7 and not write.called
+redirect, full = False, True
+for tag in (None, '"same"'):  # row 101 came after the full page was kept, and its 304 has no Link
+    calls.clear()
+    grown = issues + [{"id": 101, "number": 101}]
+    with patch.object(ops, "gh_lines", return_value=grown) as whole:
+        assert ops.read_repo("acme/alpha", "2026-10-22T10:30:00Z")[0] == grown
+        assert calls[0][1] == tag and whole.call_args_list[0].args[0].startswith("repos/acme/alpha/issues?state=all"), calls
+full = limited = False
+sink = Path(os.environ["OPS_T"]) / "sink.json"
+dangling = sink.with_name("sink-link.json")
+dangling.symlink_to(sink.with_name("sink-gone.json"))
+def through_gh(config):
+    calls.clear()
+    with patch.dict(os.environ, BEACON_CONFIG=str(config)), patch.object(ops.common, "_etag_write") as write:
+        rows = ops.read_repo("acme/alpha", since)[0]
+        assert bool(calls) == (rows != [{"id": 8}]) and (calls or not write.called), calls
+    return not calls
+for text in ('{"sink": {"type": "github", "repo": "Acme/Alpha"}}', '{"sink": {"repo": "acme/al', "[]", '{"sink": "acme/alpha"}',
+             '{"sink": {"repo": "alpha"}}'):
+    sink.write_text(text)
+    assert through_gh(sink), "a sink's contacts could go through the kept road: " + text
+assert through_gh(dangling)
+for text in ('{"sink": {"type": "github", "repo": "acme/inbox"}}', '{"sink": {"type": "file"}}', '{"sink": null}'):
+    sink.write_text(text)
+    assert not through_gh(sink), "another repo's sink sent this one to gh: " + text
+assert not through_gh(sink.with_name("sink-gone.json"))
+with patch.object(ops.common, "_etag_read", side_effect=RecursionError("private")):
+    refuses("page 1 failed (RecursionError)")
+
+clock = 0
+ops.ops_intake.time = SimpleNamespace(monotonic=lambda: clock)
+def eligibility(path):
+    global clock
+    clock += delay
+    return False
+with patch.object(ops.common, "_etag_open", eligibility), patch.object(ops, "gh_lines", return_value=[]) as fallback:
+    delay = 4
+    ops.read_repo("acme/alpha", since)
+    assert [c.kwargs["timeout"] for c in fallback.call_args_list] == [ops.GH_TIMEOUT - 4, ops.GH_TIMEOUT]
+    delay = 130
+    refuses("gh took over %d s" % ops.GH_TIMEOUT)
+    assert fallback.call_count == 2
+
+ops.ops_intake.time = time
+ops.common.time = time
+redirect = limited = False
+
+class Pages(Transport):
+    def https_open(self, req):
+        path, tag = req.selector, req.get_header("If-none-match")
+        calls.append((path, tag))
+        headers = Message()
+        status, rows = (304 if tag else 200), []
+        if "/comments?" not in path:
+            if "after=third" in path:
+                rows = issues[-1:]
+                if limited:
+                    status, rows = 403, {"message": "API rate limit exceeded"}
+            else:
+                rows = issues[:100]
+                after = ("third" if "after=second" in path else "second") + str(case)
+                prev = '<https://api.github.com/repositories/123/issues?page=1>; rel="prev"'
+                nxt = '<https://api.github.com/repositories/123/issues?after=%s>; %s' % (after, style)
+                if not tag or replay == "split":
+                    headers["Link"] = prev if separate or replay == "split" else prev + ", " + nxt
+                    if separate or replay == "split":
+                        headers["Link"] = nxt
+        headers["ETag"] = '"same"'
+        response = urllib.response.addinfourl(io.BytesIO(json.dumps(rows).encode()), headers, req.full_url, status)
+        response.msg = "stand-in"
+        return response
+
+urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({}), Pages()))
+for case, (style, separate) in enumerate((("rel=next", False), ('type="application/json"; rel="next"', False),
+                                           ('rel="prev next"', False), ('rel="next"', True))):
+    stamp = "2026-10-22T11:00:0%dZ" % case
+    replay = ""
+    for replay in ("", "split", "headerless"):
+        calls.clear()
+        expected = issues[:100] * 2 + issues[-1:]
+        assert ops.read_repo("acme/alpha", stamp) == (expected, [], None, None)
+        assert len(calls) == 4 and all(tag == (None if replay == "" else '"same"') for _, tag in calls), calls
+    limited = True
+    for cached in (False, True):
+        calls.clear()
+        with patch.object(ops.common, "_etag_read", wraps=ops.common._etag_read) as read:
+            if not cached:
+                read.side_effect = lambda f: None
+            try:
+                ops.read_repo("acme/alpha", stamp)
+            except ops.Refused as exc:
+                assert "page 3" in str(exc) and "API rate limit exceeded" in str(exc), exc
+            else:
+                raise AssertionError("accepted a truncated listing")
+        assert len(calls) == 3 and all(tag == ('"same"' if cached else None) for _, tag in calls), calls
+    limited = False
+
+url = "/repos/acme/alpha/issues?state=open"
+valid = '<https://api.github.com/repos/acme/alpha/issues?page=2>; rel=next'
+for bad in (valid + ", " + valid, valid + '; rel="prev"', valid + "; rel", "unreadable",
+            '<https://api.github.com/repos/acme/secret/issues?page=2>; rel=next'):
+    try:
+        ops.ops_intake._next_page(ops, url, bad)
+    except ops.Refused:
+        pass
+    else:
+        raise AssertionError("accepted an ambiguous or invalid continuation: " + bad)
+
+# Release a lookup only after the caller has refused; join its worker before judging late GETs or writes.
+for boundary, stop_at in (("eligibility", 1), ("eligibility", 2), ("read", 1), ("retry", 3)):
+    release, entered = threading.Event(), threading.Event()
+    workers, opens = [], []
+    def worker(*args, **kwargs):
+        t = threading.Thread(*args, **kwargs)
+        workers.append(t)
+        return t
+    def pause():
+        entered.set()
+        assert release.wait(5), "lookup was never released"
+    def eligibility(path):
+        opens.append(path)
+        if boundary != "read" and len(opens) == stop_at:
+            pause()
+        return True
+    def kept(f):
+        if boundary == "read":
+            pause()
+        return {"body": "{", "etag": '"same"', "link": ""}
+    calls.clear()
+    try:
+        with patch.object(ops.common, "_etag_open", eligibility), patch.object(ops.common, "_etag_read", kept), \
+                patch.object(ops.common, "_etag_write", wraps=ops.common._etag_write) as write, \
+                patch.object(ops.ops_intake, "_machine_token", return_value="bot"), \
+                patch.object(ops.ops_intake, "threading", SimpleNamespace(Thread=worker)), patch.object(ops, "GH_TIMEOUT", 0.2):
+            try:
+                refuses("took over")
+                assert entered.is_set(), (boundary, stop_at)
+            finally:
+                release.set()
+                for t in workers:
+                    t.join(5)
+                    assert not t.is_alive()
+            assert len(calls) == (1 if boundary == "retry" else 0) and not write.called, calls
+    finally:
+        release.set()
+ops.common = None
+assert ops.read_repo("acme/secret", since)[0] == [{"id": 7}]
+PY
+check "$?" "0" "ops ingest: conditional pages replay whole, a rate-limited page refuses the repo, confidential reads stay on gh"
 ghans '{"repos/acme/alpha/issues?state=open": [0, [
    {"id": 101, "number": 1, "state": "open", "created_at": "2026-10-20T10:00:00Z", "updated_at": "2026-10-21T10:00:00Z", "html_url": "https://github.com/acme/alpha/issues/1",
     "labels": [{"name": "contact"}], "user": {"login": "someone"}, "author_association": "NONE", "body": "Hi, write to jane@example.com about the order"},
