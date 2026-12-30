@@ -38,7 +38,8 @@ each with its reason, cost (list and effective), outcome and pull request, from 
 records here and on the ssh peers, the brief in git, `gh` and the logbook (`helm/logbook-repo`); a source that did not read
 says unread, a confidential scope is counted and never named. usage-report's daily render runs it and deploys the page
 (`lib/day-report.html`) to one stable space; its header says the rest.
-`day-resources` gives helm's daily report what each day cost, as numbers alone: the owner's active time and interruptions,
+`day-resources` gives helm's daily report what each day cost: the owner's active time and interruptions, with the titles and
+links of the day's longest open sessions and the key of the fence they were read under,
 infra in real dollars, and tokens per vendor, each `ok`, `partial` or `unread`; its header says the rest.
 Completed work (issue loop S20) joins closed logbook issues to merged pull requests and retained run records,
 showing the start road (`backlog`, `session`, `owner`, `closer`) separately from the landing (`unattended`, `typed`).

@@ -11,6 +11,8 @@
   reading is assumed and not measured, what no log saw, and the longest sessions with their links. `day_brief.owner_time`
   hands the board these fields alone: a session whose title or scope is confidential loses title and link, its minutes under
   "other sessions" or, for a confidential scope, in the one line "confidential scopes"; the model's packet holds totals. A day
+  read under another fence names no session until it is read again: `day-resources` keeps the key with each day. A room that did
+  not read is asked for viewing times again after 15 minutes, not at every pass. A day
   counted the old way renders as it did and is no usual figure for a new one.
 - A question's card leaves out the receipt keel writes over a saved page note (keel-save-notes S1).
 

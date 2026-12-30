@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `day-resources --fence KEY` (2026-12-29): each day keeps the key of the fence its sessions' titles were judged by; under another
+  key a kept day's titles leave the file, and a reading that keeps its minutes takes no title nor scope from it.
 - The owner's time is one clock (2026-12-29, `docs/owner-time-2026-12-29.md`): the daily report's `active_min` counted typed
   messages alone, 2 minutes a burst, and read about a third of a working day. It is now the union of what they typed,
   answered and pressed, the replies they read, Course pages, recordings, VS Code's focused time and the board's

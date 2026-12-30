@@ -249,7 +249,8 @@ def _number(v):
 def owner_time(att, clean=None, fence=None):
     """plumb's `attention` part as the board may hold it, field by field: another person reads the board, and the kept file
     names confidential scopes. A session keeps its title and link only where the fence lets the whole title through;
-    any other's minutes are under `other_min`. Confidential scopes are one number together. No FENCE: no session, no such number.
+    any other's minutes are under `other_min`. Confidential scopes are one number together. No FENCE (it does not read, or the day
+    was read under another, whose titles nothing here can judge): no session, no such number.
     No CLEAN: no words at all, what the job's packet is built from. A day counted before 2026-12-29 has no `parts`."""
     say = clean or (lambda _t: "")
     n = {k: _number(att.get(k)) for k in COUNTS}
@@ -275,9 +276,9 @@ def owner_time(att, clean=None, fence=None):
     return out
 
 
-def put_resources(days, clock, clean=None, fence=None):
+def put_resources(days, clock, clean=None, fence=None, fence_key=None):
     """What day-resources last wrote, on DAYS: each one's three parts (the owner's time through owner_time) and each finished
-    ship's spend."""
+    ship's spend. FENCE_KEY: this build's; a day read under another names no session until it is read again."""
     res = _json(_resources_file()) or {}
     costs = res.get("ships") if isinstance(res.get("ships"), dict) else {}
     for s in (s for d in days for s in d["ships"]):
@@ -287,7 +288,7 @@ def put_resources(days, clock, clean=None, fence=None):
         got = res.get(d["date"])
         d["resources"] = {k: got.get(k) for k in ("attention", "infra", "tokens")} if isinstance(got, dict) else None
         if d["resources"] and isinstance(got.get("attention"), dict):
-            d["resources"]["attention"] = owner_time(got["attention"], clean, fence)
+            d["resources"]["attention"] = owner_time(got["attention"], clean, fence if fence_key and got.get("fence") == fence_key else None)
         at = got.get("at") or 0 if isinstance(got, dict) else 0
         if d["resources"] and at < min(d["ends"], time.time() - OLD):   # read while the day still ran, and not since: a floor
             for part in (p for p in d["resources"].values() if isinstance(p, dict) and p.get("state") in ("ok", "partial")):
@@ -335,7 +336,7 @@ def attach(days, fence_key, clean, clock, wide=None, fence=None):
     """Put what is kept on DAYS: resources, the summary, each finished ship's line and the kind of each landing on no
     ship. FENCE_KEY: the fence the rows were built under; a summary written under another is not shown (a repo made
     confidential since may be in its words). CLEAN scrubs a line, CLOCK(ts) gives a shown time; WIDE: put_blocked; FENCE: owner_time."""
-    put_resources(days, clock, clean, fence)
+    put_resources(days, clock, clean, fence, fence_key)
     put_blocked(days, fence_key, clean, wide)
     put_figures(days, fence_key, clean)
     kept = _json(_root() / KEPT) or {}
@@ -443,7 +444,7 @@ def _resources_file():
     return _root() / "day-resources.json"
 
 
-def collect(days):
+def collect(days, fence_key):
     tool = helmlib.peer("day-resources")
     if not tool:
         print("day-resources: plumb is not installed here")
@@ -451,7 +452,7 @@ def collect(days):
     ships = {s["id"]: s["branches"] for d in days for s in d["ships"] if s.get("branches")}
     since = max(min([time.time()] + [s["started"] for d in days for s in d["ships"] if s.get("started")]), time.time() - SHIP_DAYS * 86400)
     try:
-        r = subprocess.run([sys.executable, str(tool), "--out", str(_resources_file()), "--ships", json.dumps(ships), "--ships-since", str(since), "--timeout", str(READ_S),
+        r = subprocess.run([sys.executable, str(tool), "--out", str(_resources_file()), "--ships", json.dumps(ships), "--ships-since", str(since), "--timeout", str(READ_S), "--fence", fence_key,
                             "--windows", json.dumps([[d["date"], d["starts"], d["ends"]] for d in days])], stdin=subprocess.DEVNULL, capture_output=True,
                            text=True, timeout=COLLECT_S)
         print("day-resources: exit %d %s" % (r.returncode, (r.stderr + r.stdout).strip()[-500:]))
@@ -682,7 +683,7 @@ def _run(root, sig, fence_key):
         print("the reports copy moved on: the next run reads it")
         return 0
     days = reports["days"]
-    collect(days)
+    collect(days, fence_key)
     if _moved(sig):   # collecting takes minutes: a fence set meanwhile holds before a model reads a word
         print("the fence or the week moved on: the next run reads it")
         return 0

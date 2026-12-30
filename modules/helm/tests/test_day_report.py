@@ -236,7 +236,7 @@ class Brief(unittest.TestCase):
         asked = []
         with mock.patch.object(B.helmlib, "peer", lambda n: "tool"), mock.patch.object(B.subprocess, "run", lambda a, **k: asked.append(a) or mock.Mock(returncode=0, stderr="", stdout="")), \
                 contextlib.redirect_stdout(io.StringIO()):
-            B.collect(self.days)
+            B.collect(self.days, "k")
         words = dict(zip(asked[0], asked[0][1:]))
         self.assertEqual(json.loads(words["--ships"]), {"x": [["delta", "claude/h/a"], ["delta", "claude/h/b"]]})
         self.assertAlmostEqual(float(words["--ships-since"]), time.time() - B.SHIP_DAYS * DAY, delta=60)
@@ -372,7 +372,7 @@ class Brief(unittest.TestCase):
         self.days[5]["landed"] = [dict(r, repo="elsewhere") for r in self.days[5]["landed"]]   # no login of its own: the days before still get theirs
         (root / "overview-reports.json").write_text(json.dumps({"sig": "s", "days": self.days}))
 
-        def collect(_days):
+        def collect(_days, _key):
             B._save(B._resources_file(), {"days": {d["date"]: {"at": time.time(), "infra": {"state": "ok", "usd": 5}} for d in self.days}})
 
         def ask(_gate, _row, _login, doc):
@@ -390,7 +390,7 @@ class Brief(unittest.TestCase):
         for left in ({"sig": "another", "days": self.days}, None):   # built under the new fence, or removed by the poll
             (root / "overview-reports.json").write_text(json.dumps({"sig": "s", "days": self.days}))
 
-            def collect(_days, left=left):
+            def collect(_days, _key, left=left):
                 (root / "overview-reports.json").write_text(json.dumps(left)) if left else (root / "overview-reports.json").unlink()
             with mock.patch.object(B, "collect", collect), mock.patch.object(B, "ask") as ask, mock.patch.object(B.helmlib, "_common") as common, \
                     mock.patch.object(B.os, "nice", lambda _n: 0), contextlib.redirect_stdout(io.StringIO()) as said:
@@ -418,9 +418,9 @@ class Brief(unittest.TestCase):
                                         {"title": "A bad  link", "url": "javascript:x", "scope": None, "min": 10}],
                      "clock_span": [1, 2]}, **kw)
 
-    def spent(self, att, fence, clean=lambda v: v.replace("sealed", "<scope>")):
+    def spent(self, att, fence, clean=lambda v: v.replace("sealed", "<scope>"), key="k"):
         d = dict(self.days[0], ends=time.time() - DAY)
-        B._save(B._resources_file(), {"days": {d["date"]: {"at": time.time(), "attention": att}}})
+        B._save(B._resources_file(), {"days": {d["date"]: {"at": time.time(), "fence": key, "attention": att}}})
         B.attach([d], "k", clean, lambda ts: "12:00", fence=fence)
         return d["resources"]["attention"]
 
@@ -437,6 +437,41 @@ class Brief(unittest.TestCase):
         self.assertEqual({k: v["min"] for k, v in got["parts"].items()}, {"typing": 100, "reading": 200, "pages": None, "overhead": 20})
         # a scope no registry flags is no confidential line, and no name either: the day's other minutes
         self.assertEqual(self.spent(self.attention(by_scope=[{"scope": "red", "min": 300, "overhead": 0}]), fence)["confidential_min"], 0)
+
+    def test_a_day_read_under_another_fence_names_no_session(self):
+        import backlog
+        import helm_render
+        common = helmlib._common()
+        open_reg = {"scopes": {}, "repos": {"cellar": {}, "tide": {}}}
+        closed = {"scopes": {"hush": {"confidential": True, "repos": ["cellar"]}}, "repos": open_reg["repos"]}
+        att = self.attention(by_scope=[{"scope": None, "min": 300, "overhead": 0}], by_session_top=[
+            {"title": "Merger price for the big client", "url": "vscode://anthropic.claude-code/open?session=a-1", "scope": None, "min": 300}])
+
+        def shown(reg, guarded, counted_under):
+            with mock.patch.object(common, "read_registry", lambda *_a, **_k: (reg, False)), mock.patch.object(helmlib, "GUARDED", guarded), mock.patch.object(helmlib, "guard_unread", lambda **_k: False):
+                fence, now = backlog.Fence(common), helm_render._fence_key(reg, {n: s for n, s in reg["scopes"].items() if s.get("confidential")})
+                d = dict(self.days[0], ends=time.time() - DAY)
+                B._save(B._resources_file(), {"days": {d["date"]: {"at": time.time(), "fence": counted_under or now, "attention": att}}})
+                B.attach([d], now, str, lambda ts: "12:00", fence=fence)
+            return d["resources"]["attention"]
+        guarded = set(helmlib.GUARDED)
+        with mock.patch.object(helmlib, "GUARDED", guarded):
+            was = helm_render._fence_key(open_reg, {})
+        self.assertEqual(shown(open_reg, guarded, was)["top"][0]["title"], "Merger price for the big client")
+        # its repo made confidential, or put on the guard list, since: the title says neither, so the key does
+        for reg, names in ((closed, guarded), (open_reg, guarded | {"cellar"})):
+            got = shown(reg, names, was)
+            self.assertEqual((got["active_min"], "top" in got), (300, False))
+            self.assertNotIn("Merger", json.dumps(got))
+            self.assertIn("top", shown(reg, names, None))   # read again under it: plumb left out what it may not name
+        self.assertNotIn("top", self.spent(self.attention(), mock.Mock(torn=False, blind=False, conf={}, scrub=str), key=None))   # counted before days had a key
+
+    def test_the_collector_is_told_the_fence(self):
+        with mock.patch.object(B.helmlib, "peer", lambda _n: "/x/day-resources"), mock.patch.object(B.subprocess, "run") as run, contextlib.redirect_stdout(io.StringIO()):
+            run.return_value = mock.Mock(returncode=0, stdout="", stderr="")
+            B.collect([dict(d, starts=1, ends=2) for d in self.days], "key-1")
+        cmd = run.call_args[0][0]
+        self.assertEqual(cmd[cmd.index("--fence") + 1], "key-1")
 
     def test_an_unread_fence_names_no_session(self):
         for fence in (None, mock.Mock(torn=True, blind=False, conf={}), mock.Mock(torn=False, blind=True, conf={})):
@@ -558,7 +593,7 @@ class Brief(unittest.TestCase):
             def moves(*_a):
                 (root / "overview-reports.json").write_text(json.dumps({"sig": "another", "days": []}))
                 return {}
-            with mock.patch.object(B, "collect", lambda _d: None), mock.patch.object(B, "draw", lambda *_a: None), mock.patch.object(B, "bodies", lambda *_a: {}), \
+            with mock.patch.object(B, "collect", lambda *_a: None), mock.patch.object(B, "draw", lambda *_a: None), mock.patch.object(B, "bodies", lambda *_a: {}), \
                     mock.patch.object(B, at, moves), mock.patch.object(B, "ask") as ask, mock.patch.object(B, "_hides", lambda: None), mock.patch.object(B.helmlib, "_common", lambda: common), \
                     mock.patch.object(B.os, "nice", lambda _n: 0), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(B._run(root, "s", "k"), 0)
@@ -608,7 +643,7 @@ class Brief(unittest.TestCase):
             gate._picked_dir = lambda repo: logins.get(repo)
             return gate
         with mock.patch.dict(os.environ, {"CLAUDE_BIN": str(claude)}), mock.patch.object(helmlib._common(), "load_source", load), \
-                mock.patch.object(B, "collect", lambda days: None), mock.patch.object(B, "CALLS", 1):
+                mock.patch.object(B, "collect", lambda *_a: None), mock.patch.object(B, "CALLS", 1):
             B.run("s", "k")
         return (root / "sent").read_text() if (root / "sent").exists() else None
 
