@@ -1,0 +1,85 @@
+# Release Regatta's helm VS Code extension (220labs/regatta) to Open VSX.
+#
+# Triggered by `helloworld nightly` (gh workflow run openvsx.yml --repo 220labs/regatta --ref main)
+# after Marketplace reads back, or by hand on the public twin's `main`. Publishes by Open VSX
+# Trusted Publishing (OIDC) from the `openvsx` environment, whose GitHub deployment branch policy
+# allows `main` only — no PAT on any Mac or in repo secrets. In the private repo, and on any
+# other ref, both jobs are skipped.
+#
+# Two jobs, so only the publish step can mint the OIDC token: `npm ci` and the check run
+# dev-dependency code, which never gets `id-token: write`. The publish job has no checkout and no
+# npm cache; it downloads the build job's .vsix.
+name: openvsx
+on:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: openvsx-release
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.repository == '220labs/regatta' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: modules/helm/vscode/package-lock.json
+      - name: build, test and package
+        id: pkg
+        working-directory: modules/helm/vscode
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund --ignore-scripts
+          npm run check
+          version="$(node -p "require('./package.json').version")"
+          vsix="regatta-${version}.vsix"
+          [[ "$vsix" =~ ^regatta-[0-9A-Za-z.+-]+\.vsix$ ]]
+          test -f "$vsix"
+          echo "vsix=$vsix" >> "$GITHUB_OUTPUT"
+      - name: upload vsix
+        uses: actions/upload-artifact@v4
+        with:
+          name: vsix
+          path: modules/helm/vscode/${{ steps.pkg.outputs.vsix }}
+          if-no-files-found: error
+          retention-days: 1
+  publish:
+    needs: build
+    if: github.repository == '220labs/regatta' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: openvsx
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: download vsix
+        uses: actions/download-artifact@v4
+        with:
+          name: vsix
+          path: dist
+      - name: publish to Open VSX (OIDC)
+        env:
+          # ovsx 1.2.0 is the first with --trusted-publishing (0.10.6 reads only OVSX_PAT, then
+          # prompts for one); it needs Node 22, set above. The same pin as the sibling extension's.
+          OVSX_VERSION: '1.2.0'
+          npm_config_ignore_scripts: 'true'
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(dist/*.vsix)
+          if [ "${#files[@]}" -ne 1 ]; then
+            echo "::error::expected exactly one .vsix in dist/, got ${#files[@]}"
+            exit 1
+          fi
+          npx --yes "ovsx@${OVSX_VERSION}" publish --trusted-publishing "${files[0]}"

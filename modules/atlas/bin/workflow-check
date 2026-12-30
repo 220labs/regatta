@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""workflow-check <file.js>... — does each Claude Code workflow script load as the Workflow tool loads it.
+
+A lint stricter than the loader: it also refuses what the loader takes but a reader should not
+meet (a template in meta, a phase used but not declared), and a meta it cannot read plainly
+(double quotes, comments inside it).
+
+Checked, per file: it starts with `export const meta = {...}`, a pure literal (no template, no
+interpolation), with a `name` and a `description`; every title in `meta.phases` is a phase the body
+uses (a `phase('…')` call or an agent's `phase: '…'`), and every phase the body uses is in
+`meta.phases`, as the progress display matches them exactly; and the body parses with `node
+--check`, wrapped in an async function the way the runtime runs it (a top-level `return` and
+`await` are legal there, and an unwrapped `node --check` refuses them). Without node the parse is
+skipped and says so. Prints `<passed>/<total> load`; exit 0 when all do, 1 when one does not.
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+def meta_block(src):
+    m = re.match(r"\s*export const meta = \{", src)
+    if not m:
+        return None, "does not start with `export const meta = {`"
+    depth, i = 0, m.end() - 1
+    while i < len(src):
+        c = src[i]
+        if c in "'\"":  # skip a quoted string, escapes included
+            q, i = c, i + 1
+            while i < len(src) and src[i] != q:
+                i += 2 if src[i] == "\\" else 1
+        elif c == "`":
+            return None, "meta holds a template literal; it must be a pure literal"
+        elif c == "/" and src[i + 1:i + 2] in ("/", "*"):
+            return None, "meta holds a comment; keep it outside the literal"
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return src[m.start():i + 1], None
+        i += 1
+    return None, "meta's braces never close"
+
+
+STR = r"'((?:[^'\\]|\\.)*)'"
+
+
+def unescape(s):
+    return re.sub(r"\\(.)", r"\1", s)
+
+
+def strip_strings(text):
+    """Each string becomes 'S' (or '' when empty), so keys and operators read plainly."""
+    return re.sub(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"", lambda m: "''" if len(m.group(0)) == 2 else "'S'", text)
+
+
+def top_level(bare):
+    """The stripped meta at brace and bracket depth 1: its own keys, none of a phase's."""
+    out, depth = [], 0
+    for c in bare:
+        if c in "{[":
+            depth += 1
+            if depth == 1:
+                continue
+        elif c in "}]":
+            depth -= 1
+        if depth == 1:
+            out.append(c)
+    return "".join(out)
+
+
+def titles(meta):
+    """The titles inside `phases: [...]` only: a top-level `title` is the run's own."""
+    m = re.search(r"\bphases:\s*\[", meta)
+    if not m:
+        return []
+    depth, i = 0, m.end() - 1
+    while i < len(meta):
+        c = meta[i]
+        if c in "'\"":
+            q, i = c, i + 1
+            while i < len(meta) and meta[i] != q:
+                i += 2 if meta[i] == "\\" else 1
+        elif c == "[":
+            depth += 1
+        elif c == "]":
+            depth -= 1
+            if depth == 0:
+                break
+        i += 1
+    return [unescape(t) for t in re.findall(r"title:\s*" + STR, meta[m.end():i])]
+
+
+def check(path, node):
+    src = open(path, encoding="utf-8").read()
+    meta, err = meta_block(src)
+    if err:
+        return err
+    bare = strip_strings(meta)
+    for token, what in (("...", "a spread"), ("(", "a call"), ("+", "an operator"), ("?", "an operator"),
+                        ("|", "an operator"), ("&", "an operator"), ("*", "an operator")):
+        if token in bare:
+            return f"meta holds {what}; the loader takes only plain literals"
+    if re.search(r"-(?!\s*\d)", bare):
+        return "meta holds an operator; the loader takes only plain literals"
+    for word in re.findall(r"(?<![\w$'])[A-Za-z_$][\w$]*(?![\w$])(?!\s*:)", bare[bare.index("{"):]):
+        if word not in ("true", "false", "null"):
+            return f"meta holds the name {word} as a value; the loader takes only plain literals"
+    top = top_level(bare[bare.index("{"):])
+    for key in ("name", "description"):
+        if not re.search(rf"\b{key}:\s*'S'", top):
+            return f"meta has no {key}"
+    body = src[len(src[:src.index(meta)]) + len(meta):]
+    declared = set(titles(meta))
+    used = {unescape(t) for t in re.findall(r"\bphase\(\s*" + STR + r"\s*\)", body) + re.findall(r"\bphase:\s*" + STR, body)}
+    if declared != used:
+        missing, unused = sorted(used - declared), sorted(declared - used)
+        return f"phases differ — used but not in meta: {missing}; in meta but never used: {unused}"
+    if not node:
+        return None
+    with tempfile.TemporaryDirectory() as d:
+        wrapped = os.path.join(d, "w.mjs")
+        with open(wrapped, "w", encoding="utf-8") as f:
+            f.write("const meta = " + meta[meta.index("{"):]
+                    # No parameters: the runtime's agent, log, args and the rest are globals, which a
+                    # body may shadow with its own const; a parameter of the same name would refuse it.
+                    + "\nexport default async function () { 'use strict';\n"
+                    + body + "\n}\n")
+        r = subprocess.run([node, "--check", wrapped], capture_output=True, text=True)
+        if r.returncode:
+            lines = r.stderr.strip().splitlines() or ["?"]
+            return "does not parse: " + next((l for l in lines if re.match(r"\w*Error:", l)), lines[-1])
+    return None
+
+
+def main(argv):
+    if not argv:
+        print(__doc__.strip().splitlines()[0])
+        return 2
+    node = shutil.which("node")
+    if not node:
+        print("  note node is not installed — the parse is skipped, the rest checked")
+    bad = 0
+    for p in argv:
+        err = check(p, node)
+        if err:
+            bad += 1
+            print(f"  {p}: {err}")
+    print(f"{len(argv) - bad}/{len(argv)} load")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

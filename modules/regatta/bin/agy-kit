@@ -1,0 +1,1525 @@
+#!/usr/bin/env python3
+"""agy-kit — install the small Antigravity kit on one person's Mac: linked notes, the UI trial, Spacesheep, a Messages reader. Stdlib, Python 3.9.
+
+    agy-kit [--check]                 bring this Mac to what the installed release says; --check only says what is missing
+    agy-kit --from DIR [--signer FILE]
+                                      verify the unpacked release DIR, install it, then the same. Run from inside an
+                                      unpacked release, DIR is that release. The first install needs --signer: the
+                                      release key, got by another road than the release
+    agy-kit rollback                  go back to the release before this one; again, and it is forward once more
+    agy-kit remove                    take out what the kit put in; notes, sign-in, trial records and your list of chats stay
+    agy-kit messages on|off           build the Messages reader's app on this Mac, or take it out; off until you say so
+    A run that nobody watches may only --check. The tools the launchers start judge that for themselves; Spacesheep does not.
+
+One row per step: `ok` ready, `made` done now and read back, `owed` a person's step or a missing prerequisite, `FAIL` an
+error. Exit 1 on a FAIL, else 3 on an owed, else 0; 2 is a usage error. A second run changes nothing. `--check` is offline: no
+write, prompt or download, and it opens no note and no message.
+
+**A release** is a folder: files at the paths they have in the repository, `VERSION`, `SHA256SUMS` over all of them, and
+`SHA256SUMS.sig`, an `ssh-keygen -Y` signature (libexec/agy-release makes it). It is read once into memory; what was
+verified is what is written. A missing file, one not listed, a link, a path that leaves the folder or a digest that differs
+refuses the whole release, at the first install and at each later one, and so does an agy-kit that does not start here. The key is pinned at the first; an older version is refused.
+
+**Where things go**, all under the home folder and never read from the environment:
+    .local/share/regatta-agy/   releases/<version>/, bin/ (launchers), tools/, notes/, and two links: current, and
+                                before-<version>, the release that was current before that one
+    .config/regatta-agy/        home, wharf/repos.json (a registry that opens nothing), allowed_signers
+    .local/state/regatta-agy/   kit.json: the digest of each file written, and when Spacesheep last answered
+    .gemini/config/             rules/regatta-agy.md, skills/remember and skills/recall, and, once signed in, Spacesheep's
+                                own MCP entry and /sheep skill
+A file is replaced only while it still holds what the kit wrote; another's file, or an edited one, is named and left. /sheep is
+the exception: it brings itself up to date, so one the kit put there and that keeps the package's mark still counts as the kit's.
+
+**The launchers** in bin/ start a tool with a cleared environment: PASSED is all that goes through, so no variable of another
+Regatta, vault or test reaches it. They name `current`, so an upgrade or a rollback moves them all at once, and the Python that installed the kit.
+
+**Spacesheep** is the pinned npm package, fetched by curl and held to its sha512 and to a digest of its tree; npm is not
+needed, Node 20 is. Signing in is the person's. Its installer runs in a scratch home folder, and the kit takes the MCP entry and
+/sheep it made there: no other tool's file is within its reach. The text of /sheep comes from spacesheep.dev and is not pinned.
+
+**Messages.** A release may bring the reader (imessage-rig); without it the row stays `owed`. `messages on` seals the reader, the core it
+needs and imessage-rig's window.py in one program, `Regatta Messages.app`, compiled from window.m by Apple's own tools and signed ad
+hoc for this Mac: the only thing the person gives Full Disk Access to. macOS ties that access to the exact build, so a release that
+changes the reader builds it again and asks for it again. The launcher bin/imessage-rig opens the app: that asks in a window of its own
+each time, answers there, and hands nothing back. The row's date is of the last `check` that passed in it. The kit opens no message.
+Test: tests/agy-kit.sh.
+"""
+import argparse
+import base64
+import contextlib
+import datetime
+import errno
+import fcntl
+import hashlib
+import io
+import json
+import os
+import plistlib
+import re
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import types
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterator, List, NoReturn, Optional, Sequence, Set, Tuple
+
+HOME = Path.home()
+DATA = HOME / ".local" / "share" / "regatta-agy"
+CONF = HOME / ".config" / "regatta-agy"
+STATE = HOME / ".local" / "state" / "regatta-agy"
+GEMINI = HOME / ".gemini" / "config"   # agy ignores GEMINI_CLI_HOME (traps-guards)
+NOTES, CURRENT, RELEASES, BEFORE = DATA / "notes", DATA / "current", DATA / "releases", "before-"
+RECORD = STATE / "kit.json"
+SIGNERS = CONF / "allowed_signers"
+MCP = GEMINI / "mcp_config.json"
+SHEEP = GEMINI / "skills" / "sheep" / "SKILL.md"
+SHEEP_AT = SHEEP.relative_to(HOME).as_posix()   # as the record names it
+TOP = Path(os.path.normpath(os.path.join(os.path.realpath(__file__), "../../../..")))   # the release this file is in, or a checkout
+
+KIT, NOTES_TOOL, PROOF = "modules/regatta/bin/agy-kit", "modules/atlas/bin/linked-notes", "modules/lighthouse/bin/agy-proof"
+RULE = "modules/regatta/templates/agy/rules/regatta-agy.md"
+SKILLS = "modules/atlas/templates/agy/skills/%s/SKILL.md"
+READER = "modules/imessage-rig/bin/imessage-rig"
+SEALED = (READER, "modules/regatta/hooks/common.py", "modules/regatta/hooks/login_road.py")   # what the reader's app holds beside WINDOW's .py
+WINDOW = "modules/imessage-rig/window/window"
+SUMS, SIG = "SHA256SUMS", "SHA256SUMS.sig"
+SIGNED_AS = "agy-kit"   # the signature's identity and namespace
+FILE_MAX = 4 << 20
+
+# the npm package: version, the registry's sha512 of its tarball, and tree() of the files in it. All three move together
+SHEEP_PIN = ("1.46.0",
+             "V/hlXhhUO7jnQzGBP+MOyJK9gsDXACZTWDsK0Pe1K+P7vk6jffrpaIiRq1NfOdMA27Fz6p+7CL4W+JpgKaB4wg==",
+             "08d88b8b7ba9d2a6895d8b26e2d5fd8099ae9c1750d424f773cb42927eb791b6")
+SHEEP_URL = "https://registry.npmjs.org/spacesheep/-/spacesheep-%s.tgz" % SHEEP_PIN[0]
+SHEEP_DIR = DATA / "tools" / "spacesheep"
+SHEEP_CLI = SHEEP_DIR / SHEEP_PIN[0] / "package" / "bin" / "spacesheep.js"
+SHEEP_MARK = b"spacesheep-skill-version"   # what its installer knows its own /sheep by
+# Antigravity alone, and /sheep alone: the three official skills would also start a daily refresh at each session
+SHEEP_ONLY = ("--only", "antigravity", "--skip", "design,docs,sheets", "--no-login", "--json")
+
+# the marks of a run nobody watches go through too: the tools refuse a person's decision by them
+UNATTENDED = ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS")
+PASSED = {"HOME", "PATH", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR", "TZ", "COLUMNS", "LINES", "SSH_CONNECTION",
+          "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy", "NODE_USE_ENV_PROXY",
+          "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "CLAUDE_CODE_SESSION_ATTENDED", *UNATTENDED}
+NODE_DIRS = "/opt/homebrew/bin:/usr/local/bin"   # an app's shell has neither on its PATH
+
+# the reader's app. TOOLS is Apple's and only root writes there; the shims in /usr/bin go where a setting of the person's sends them
+TOOLS, CODESIGN, OPEN = "/Library/Developer/CommandLineTools", "/usr/bin/codesign", "/usr/bin/open"
+APP, APP_ID = DATA / "Regatta Messages.app", "dev.220labs.regatta-messages"
+APP_LIST, APP_RUNS, APP_SEAL = (APP / "Contents" / x for x in ("Info.plist", "MacOS/regatta-messages", "_CodeSignature/CodeResources"))
+APP_FILES = {f.relative_to(HOME).as_posix(): f for f in (APP_LIST, APP_RUNS, APP_SEAL)}   # as the record names them
+CLANG = ("-O2", "-Wall", "-fobjc-arc", "-mmacosx-version-min=13.0", "-isysroot", f"{TOOLS}/SDKs/MacOSX.sdk", "-framework", "Cocoa",
+         f'-DPYTHON="{TOOLS}/usr/bin/python3"', "-sectcreate", "__TEXT", "__program", "program", "-o", APP_RUNS.relative_to(DATA).as_posix(), "window.m")
+GRANT_LEFT = "Messages: macOS keeps its own list: take Regatta Messages out of System Settings > Privacy & Security > Full Disk Access yourself"
+CHECKED = STATE / "imessage-rig" / "checked.json"   # window.py's word: the build whose `check` passed, and the day
+READER_USAGE = """imessage-rig check | chats [--unlisted [--match TEXT]] [--limit N] | read --chat NAME|#N|self [--last N]
+             | allow NAME|#N | disallow NAME|#N        N is 10 chats or 5 messages unless you say, and 50 at most
+Each asks you in a window of its own and answers there alone: nothing comes back here."""
+
+PLAIN = r"(?:[A-Za-z0-9_][A-Za-z0-9._-]*/)*[A-Za-z0-9_][A-Za-z0-9._-]*"   # relative, and no part starts with a dot
+LISTED = re.compile(rf"([0-9a-f]{{64}})  ({PLAIN})")
+VERSION = re.compile(r"(?:0|[1-9][0-9]{0,3})(?:\.(?:0|[1-9][0-9]{0,3})){2}")   # one spelling for one version
+PUBLIC_KEY = re.compile(r"(?:^|\s)((?:ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp\d+|sk-ssh-ed25519@openssh\.com"
+                        r"|sk-ecdsa-sha2-nistp256@openssh\.com) [A-Za-z0-9+/]+={0,3})(?=\s|$)")
+WORST = {"ok": 0, "made": 0, "owed": 3, "FAIL": 1}
+CLOSED_REGISTRY = b'{"repos":{},"scopes":{}}\n'   # a missing one would open every repository to a reader
+HALF = ".agy-kit-"   # starts the name of a file or link being written; one left behind is nobody's state
+GONE = "the installed release is gone: run agy-kit from the unpacked release"
+USERS_OWN = {"imessage-rig"}   # in CONF: the person's lists, kept by `remove`
+
+
+class Refused(Exception):
+    """A step that stops here: its row's text, and the row's verdict."""
+    def __init__(self, text: str, verdict: str = "FAIL") -> None:
+        super().__init__(text)
+        self.verdict = verdict
+
+
+class Unjudged(Refused):
+    """What could not be asked: no word on whether it is good."""
+
+
+class Unread(Unjudged):
+    """The same for a file that is there and does not open: that may last."""
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def shown(path: Any) -> str:
+    """A path for a message: `~` for the home folder, and nothing a terminal would act on."""
+    text = str(path)
+    text = "~" + text[len(str(HOME)):] if text.startswith(str(HOME) + os.sep) else text
+    return "".join(c if c.isprintable() else "?" for c in text)
+
+
+def last_words(out: bytes) -> str:
+    """The end of what a tool said, for the end of a row: each line set in, so that none reads as a row of the kit's."""
+    lines = [shown(line)[:300] for line in out.decode(errors="replace").splitlines() if line.strip()]
+    return "".join(f"\n        {line}" for line in lines[-8:])
+
+
+def command(name: str) -> str:
+    return shlex.quote(str(DATA / "bin" / name))
+
+
+def named(name: str) -> Dict[str, str]:
+    """For the kit's own tool NAME, whose messages then name its launcher, not the file."""
+    return {"AGY_KIT_COMMAND": command(name)}
+
+
+def clean_env() -> Dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k in PASSED or k.startswith("LC_")}
+    # an empty or relative folder is read against the one this was started in: a release's own ssh-keygen would judge that release
+    env["PATH"] = ":".join([d for d in (env.get("PATH") or os.defpath).split(":") if os.path.isabs(d)] + [NODE_DIRS])
+    return dict(env, HOME=str(HOME), REGATTA_CONFIG=str(CONF), REGATTA_STATE=str(STATE), SPACESHEEP_NO_UPDATE_CHECK="1")
+
+
+def call(*cmd: str, timeout: int = 60, stdin: bytes = b"", fds: Sequence[int] = (), cwd: Optional[Path] = None, errors: bool = False, **env: str) -> Tuple[int, bytes]:
+    """(exit, stdout, with ERRORS stderr too) of a tool in the cleared environment, with ENV over it; -1 where it could not start or did not end."""
+    try:
+        r = subprocess.run(cmd, input=stdin, stdout=subprocess.PIPE, stderr=subprocess.STDOUT if errors else subprocess.DEVNULL, env={**clean_env(), **env},
+                           pass_fds=tuple(fds), timeout=timeout, cwd=cwd)
+    except (OSError, subprocess.TimeoutExpired):
+        return -1, b""
+    return r.returncode, r.stdout
+
+
+def read_plain(path: Path, limit: int = FILE_MAX) -> Optional[bytes]:
+    """A plain file's bytes, None where nothing is there. A link, a folder or a file past LIMIT is refused."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        kind = Refused if e.errno == errno.ELOOP else Unread   # a link is an answer
+        raise kind(f"{shown(path)} is a link or does not open ({e.strerror})")
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise Refused(f"{shown(path)} is no plain file")
+    with os.fdopen(fd, "rb") as f:
+        data = f.read(limit + 1)
+    if len(data) > limit:
+        raise Refused(f"{shown(path)} is too long")
+    return data
+
+
+def write(path: Path, data: bytes, mode: int) -> None:
+    """All of DATA or nothing, and read back."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=HALF)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            os.fchmod(fd, mode)
+            f.flush()
+            os.fsync(fd)   # before the rename: a power cut must not leave the name with no text behind it
+        os.replace(tmp, path)
+    finally:
+        with contextlib.suppress(FileNotFoundError):   # it has its own name by now, unless something stopped this
+            os.unlink(tmp)
+    if read_plain(path) != data:
+        raise Refused(f"{shown(path)} does not hold what was written")
+
+
+def private(d: Path, make: bool) -> bool:
+    """D is a folder of this user alone. Made where MAKE says so; False where it is missing."""
+    try:
+        st = os.lstat(d)
+    except FileNotFoundError:
+        if not make:
+            return False
+        d.parent.mkdir(parents=True, exist_ok=True)
+        os.mkdir(d, 0o700)
+        os.chmod(d, 0o700)
+        return True
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid():
+        raise Refused(f"{shown(d)} is a link, no folder, or another user's: the kit writes nothing there")
+    if st.st_mode & 0o077:
+        raise Refused(f"{shown(d)} opens to other users: chmod 700 it")
+    return True
+
+
+def walk(top: Path, at: str = "", skip: Set[str] = frozenset()) -> Iterator[str]:
+    """Each file under TOP but its SKIP folders, as a relative path. A link or a device refuses the tree."""
+    with os.scandir(top / at) as entries:
+        for e in sorted(entries, key=lambda x: x.name):
+            rel = f"{at}/{e.name}" if at else e.name
+            if rel in skip:
+                continue
+            if e.is_dir(follow_symlinks=False):
+                yield from walk(top, rel)
+            elif not e.is_file(follow_symlinks=False):
+                raise Refused(f"{shown(top / rel)} is a link or no plain file")
+            elif e.name != ".DS_Store":   # Finder leaves one in any folder it showed
+                yield rel
+
+
+def tree(top: Path) -> Optional[str]:
+    """One digest of every path and file under TOP; None where there is no such folder, or it holds more than plain files."""
+    if not top.is_dir() or top.is_symlink():
+        return None
+    with contextlib.suppress(Refused):
+        return sha("".join(f"{sha(read_plain(top / p) or b'')}  {p}\n" for p in sorted(walk(top))).encode())
+    return None
+
+
+# --- a release -------------------------------------------------------------------------------------------------------
+
+class Release:
+    def __init__(self, top: Path, version: str, files: Dict[str, bytes]) -> None:
+        self.top, self.version, self.files = top, version, files
+
+
+def key_in(text: str, where: str) -> str:
+    keys = {k for line in text.splitlines() if not line.lstrip().startswith("#") for k in PUBLIC_KEY.findall(line)}
+    if len(keys) != 1:
+        raise Refused(f"{where} holds {len(keys)} public keys, not one")
+    return keys.pop()
+
+
+def signer(given: Optional[str]) -> str:
+    """The release key: the pinned one, or the one GIVEN at the first install. They never differ."""
+    pinned = read_plain(SIGNERS, 1 << 14)
+    if given:
+        data = read_plain(Path(os.path.expanduser(given)), 1 << 14)   # an unknown ~user stays as typed
+        if data is None:
+            raise Refused(f"--signer: {shown(given)} is not there")
+        key = key_in(data.decode(errors="replace"), "--signer")
+        if pinned is None or key_in(pinned.decode(errors="replace"), shown(SIGNERS)) == key:
+            return key
+        raise Refused(f"--signer names another key than the pinned one ({shown(SIGNERS)}). If its owner told you the key "
+                      "changed, delete that file and run this again")
+    if pinned is None:
+        raise Refused("no release key is pinned yet: add --signer FILE to this command, the key its owner gave you by another road "
+                      "than the release", "owed")
+    return key_in(pinned.decode(errors="replace"), shown(SIGNERS))
+
+
+def signers_line(key: str) -> bytes:
+    return f'{SIGNED_AS} namespaces="{SIGNED_AS}" {key}\n'.encode()
+
+
+def verify(sums: bytes, sig: bytes, key: str) -> bool:
+    """Is SIG the key's signature of SUMS? Both reach ssh-keygen through pipes: the bytes judged are the bytes used. Unjudged
+    where ssh-keygen did not start, did not end, was killed or gave another exit than its two answers. A 255 may still be a
+    failure of its own: way_back() asks again before anything is deleted by it."""
+    ends = []
+    try:
+        for data in (signers_line(key), sig):
+            r, w = os.pipe()
+            ends.append(r)
+            os.write(w, data)   # under 16 KiB, which a pipe holds
+            os.close(w)
+        said = call("ssh-keygen", "-Y", "verify", "-f", f"/dev/fd/{ends[0]}", "-I", SIGNED_AS, "-n", SIGNED_AS,
+                    "-s", f"/dev/fd/{ends[1]}", stdin=sums, fds=ends)[0]
+    finally:
+        for fd in ends:
+            os.close(fd)
+    if said not in (0, 255):
+        raise Unjudged("ssh-keygen did not run as it should, so the signature is not judged: run this again")
+    return said == 0
+
+
+def read_release(top: Path, key: str) -> Release:
+    """The release in TOP, every byte of it verified, or Refused."""
+    top = Path(os.path.realpath(top))
+    if not top.is_dir():
+        raise Refused(f"{shown(top)} is no folder")
+    sums, sig = read_plain(top / SUMS, 1 << 16), read_plain(top / SIG, 1 << 13)
+    if sums is None or sig is None:
+        raise Refused(f"{shown(top)} is no release: {SUMS} and {SIG} are not both there")
+    if not verify(sums, sig, key):
+        raise Refused(f"{shown(top)}: the signature is not by the release key")
+    listed: Dict[str, str] = {}
+    for line in sums.decode(errors="replace").splitlines():
+        m = LISTED.fullmatch(line)
+        if not m or m.group(2) in (SUMS, SIG) or m.group(2).lower() in {p.lower() for p in listed}:
+            raise Refused(f"{shown(top)}: {SUMS} holds a line that is no digest and plain path, or a path twice")
+        listed[m.group(2)] = m.group(1)
+    found = set(walk(top)) - {SUMS, SIG}
+    for what, paths in (("missing", set(listed) - found), ("not listed", found - set(listed))):
+        if paths:
+            raise Refused(f"{shown(top)}: {what}: {', '.join(shown(p) for p in sorted(paths)[:5])}")
+    files = {}
+    for p, digest in listed.items():
+        files[p] = read_plain(top / p) or b""
+        if sha(files[p]) != digest:
+            raise Refused(f"{shown(top)}: {p} is not the file that was signed")
+    version = files.get("VERSION", b"").decode(errors="replace").strip()
+    if not VERSION.fullmatch(version) or KIT not in files or files["VERSION"] != f"{version}\n".encode():   # as signed_as() looks for it
+        raise Refused(f"{shown(top)}: a release holds {KIT} and a VERSION of three numbers on one line")
+    files[SUMS], files[SIG] = sums, sig
+    return Release(top, version, files)
+
+
+def order(version: str) -> Tuple[int, ...]:
+    return tuple(int(x) for x in version.split("."))
+
+
+def linked(link: Path) -> Optional[str]:
+    """The version CURRENT, or a link beside it, names."""
+    try:
+        to = os.readlink(link)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise Refused(f"{shown(link)} is no link of the kit's")
+    if os.path.dirname(to) != RELEASES.name or not VERSION.fullmatch(os.path.basename(to)):
+        raise Refused(f"{shown(link)} leads out of the kit's releases")
+    return os.path.basename(to)
+
+
+def point(link: Path, version: str) -> None:
+    tmp = link.with_name(f"{HALF}{link.name}-{os.getpid()}")
+    os.symlink(f"{RELEASES.name}/{version}", tmp)
+    os.replace(tmp, link)
+
+
+def before() -> Optional[str]:
+    """The release `rollback` goes to."""
+    now = linked(CURRENT)
+    return linked(DATA / (BEFORE + now)) if now else None
+
+
+def switch(to: str, back: Optional[str]) -> None:
+    """Make TO the current release, and BACK the one before it. TO's own link to BACK comes first, so one rename moves both:
+    a run killed at any point leaves the old pair or the new one."""
+    last = DATA / (BEFORE + to)
+    if back:
+        point(last, back)
+    elif os.path.lexists(last):   # an earlier time that TO was current left it
+        last.unlink()
+    point(CURRENT, to)
+
+
+def sweep(key: str) -> None:
+    """The current release and the one before it stay, and no other. One that way_back() rules out goes too."""
+    last = before()
+    if last and not way_back(last, key, str(linked(CURRENT))):
+        (DATA / f"{BEFORE}{linked(CURRENT)}").unlink()
+    keep = {linked(CURRENT), before()}
+    for link in DATA.glob(BEFORE + "*"):
+        if link.name != f"{BEFORE}{linked(CURRENT)}":
+            link.unlink()
+    for old in os.listdir(RELEASES):
+        if old not in keep and (RELEASES / old).is_symlink():
+            (RELEASES / old).unlink()
+        elif old not in keep and (RELEASES / old).is_dir():   # Finder's .DS_Store may lie beside them
+            shutil.rmtree(RELEASES / old, ignore_errors=True)   # the release is in place whatever stays of an old one
+
+
+def outside_repositories(rel: Release) -> None:
+    """Notes stay out of every repository, and linked-notes refuses to write them inside one: say so before installing."""
+    if NOTES_TOOL not in rel.files:
+        return
+    tool = types.ModuleType("linked_notes")
+    tool.__file__ = str(rel.top / NOTES_TOOL)
+    try:
+        exec(compile(rel.files[NOTES_TOOL], tool.__file__, "exec"), tool.__dict__)   # verified above, and nothing runs at import
+    except Exception as e:   # cq: broad-except another release's code runs here, and may raise anything
+        raise Refused(f"release {rel.version}: its linked-notes does not start here ({type(e).__name__}): ask for a newer release")
+    if not hasattr(tool, "outside"):   # a later release's may have none; its `register` still refuses
+        return
+    try:
+        tool.outside(types.SimpleNamespace(root=str(NOTES)))
+    except tool.Refused as e:
+        raise Refused(f"{e} (your home folder, if you keep it in Git): the kit cannot keep notes on this Mac as it is")
+
+
+def unpack(rel: Release, top: Path) -> None:
+    for p, data in rel.files.items():
+        f = top / p
+        f.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        write(f, data, 0o700 if "bin" in Path(p).parts else 0o600)
+
+
+def mend(rel: Release) -> None:
+    """The current release's files, one by one in place: `current` names this folder, and never finds it gone."""
+    dest = RELEASES / rel.version
+    if dest.is_symlink():
+        raise Refused(f"{shown(dest)} is a link")
+    more = set(walk(dest)) - set(rel.files)   # a link in there refuses first: nothing is written through one
+    unpack(rel, dest)
+    for p in more:
+        (dest / p).unlink()
+
+
+def starts(top: Path, version: str) -> None:
+    """Refuses a release whose agy-kit does not start here: once it is current, neither would the launcher's `rollback`."""
+    now = linked(CURRENT)
+    for python in sorted({sys.executable, launcher_python()}):   # go_on()'s, and the launchers'
+        if call(python, "-I", "-B", str(top / KIT), "--help")[0] != 0:
+            raise Refused(f"release {version} does not start with {shown(python)}, so " + (
+                f"{now} stays the current one" if now else "it was not installed") + ": ask for a newer release")
+
+
+def stage(rel: Release) -> None:
+    """REL's files under releases/<version>, whole or not at all."""
+    dest, new = RELEASES / rel.version, RELEASES / f".new-{os.getpid()}"
+    private(new, True)
+    unpack(rel, new)
+    try:
+        starts(new, rel.version)
+    except Refused:
+        shutil.rmtree(new, ignore_errors=True)
+        raise
+    if os.path.lexists(dest):   # it did not verify: activate() looked
+        os.rename(dest, RELEASES / f".old-{os.getpid()}")
+    os.rename(new, dest)
+
+
+def installed(version: str, key: str) -> Release:
+    """The release of that VERSION on this disk, every byte of it verified, or Refused."""
+    if (RELEASES / version).is_symlink():
+        raise Refused(f"{shown(RELEASES / version)} is a link: the kit keeps its releases in folders of its own")
+    rel = read_release(RELEASES / version, key)
+    if rel.version != version:
+        now = linked(CURRENT)
+        raise Refused(f"{shown(RELEASES / version)} holds release {rel.version}, not {version}" + (   # --from takes no older one
+            f": run agy-kit --from an unpacked release {version}" if not now or order(version) >= order(now) else ""))
+    return rel
+
+
+def lies_there(version: str, key: str) -> Optional[Release]:
+    with contextlib.suppress(Refused, OSError):
+        return installed(version, key)
+    return None
+
+
+def signed_as(version: str, key: str) -> Optional[bytes]:
+    """The signed list of the release of that VERSION on this disk, though a file it names has changed since."""
+    at = RELEASES / version
+    with contextlib.suppress(Refused, OSError):
+        sums, sig = read_plain(at / SUMS, 1 << 16), read_plain(at / SIG, 1 << 13)
+        own = sha(f"{version}\n".encode()).encode() + b"  VERSION"   # the folder may hold another version's
+        if not at.is_symlink() and sums and sig and own in sums.splitlines() and verify(sums, sig, key):
+            return sums
+    return None
+
+
+def way_back(version: str, key: str, sound: str) -> int:
+    """0 for a release that was judged and is damaged, gone or signed by a key since retired. One that could not be judged now
+    is kept, as `rollback` judges it again before it goes there: 1 where a file of it does not read, else 2, as for a whole one.
+    ssh-keygen fails as it refuses, so a no counts once SOUND, a release that verified a moment ago, still does, and it is said twice."""
+    for _ in range(2):
+        try:
+            installed(version, key)
+            return 2
+        except (Unread, OSError):
+            return 1
+        except Unjudged:
+            return 2
+        except Refused:
+            if not lies_there(sound, key):
+                return 2
+    return 0
+
+
+def installable(rel: Release, key: str) -> bool:
+    """Refuses a release that may not follow the installed one. True where REL already lies there whole."""
+    now = linked(CURRENT)
+    if now and order(rel.version) < order(now) and not (CURRENT / KIT).is_file():   # the launcher's `rollback` cannot start
+        last = before()
+        raise Refused(f"release {rel.version} is older than {now}, whose files are gone: " + (
+            f"`python3 {shlex.quote(str(rel.top / KIT))} rollback` goes back to {last}" if last and (RELEASES / last).is_dir() else
+            f"run agy-kit from an unpacked {now} or a newer release"))
+    if now and order(rel.version) < order(now):
+        raise Refused(f"release {rel.version} is older than the installed {now}: `{command('agy-kit')} rollback` goes back")
+    there = lies_there(rel.version, key)
+    if (there.files[SUMS] if there else signed_as(rel.version, key)) not in (None, rel.files[SUMS]):
+        raise Refused(f"release {rel.version} is installed with other contents: one version names one release")
+    return there is not None
+
+
+def activate(rel: Release, key: str) -> bool:
+    """Make REL the current release. False where it already was."""
+    there, now = installable(rel, key), linked(CURRENT)
+    if not there and now == rel.version:
+        with contextlib.suppress(Refused, OSError):   # what this cannot mend, stage() replaces
+            mend(rel)
+    if not there and not lies_there(rel.version, key):
+        stage(rel)
+        installed(rel.version, key)
+    if there and now != rel.version:   # stage() did not try it now, and this Mac's Python may have changed since it did
+        starts(RELEASES / rel.version, rel.version)
+    if now != rel.version:   # back to the one in use, unless only the one before it is good
+        last = [(way_back(v, key, rel.version), v) for v in (now, before()) if v and v != rel.version]
+        good, back = max(last, key=lambda x: x[0], default=(0, None))
+        switch(rel.version, back if good else None)
+    sweep(key)
+    return not there or now != rel.version
+
+
+def go_on(*args: str) -> NoReturn:
+    """The rest is the current release's own code to do, an older one's after a rollback: `--after`, `--check` and `--signer` never change."""
+    top = os.path.realpath(CURRENT)
+    if not os.path.isfile(CURRENT / KIT):
+        raise Refused(GONE)
+    if os.path.realpath(CURRENT / KIT) != os.path.join(top, KIT):   # code outside it would hand over again, for ever
+        raise Refused(f"a link inside {shown(top)} leads out of it: run agy-kit --from an unpacked release of that version")
+    if sys.stdout:   # None where it was closed
+        sys.stdout.flush()
+    os.execve(sys.executable, [sys.executable, "-I", "-B", str(CURRENT / KIT), *args], os.environ)
+
+
+@contextlib.contextmanager
+def alone(wait: int = 0) -> Iterator[None]:
+    """One agy-kit writes at a time. What it judges by is read inside."""
+    for d in (DATA, CONF, STATE, RELEASES):
+        private(d, True)
+    with open(STATE / "lock", "a") as f:
+        os.chmod(STATE / "lock", 0o600)
+        end = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > end:
+                    raise Refused("another agy-kit is at work on this Mac")
+                time.sleep(0.2)
+            except OSError as e:   # some network folders have no locks
+                raise Refused(f"{shown(STATE / 'lock')} cannot be locked: {e.strerror}")
+        # what a killed run left half written, in every folder that write() and point() are used in
+        for d in (DATA, CONF, CONF / "wharf", STATE, DATA / "bin", GEMINI / "rules", Path(os.path.realpath(MCP)).parent,
+                  *(GEMINI / "skills" / n for n in ("remember", "recall", "sheep")), *(f.parent for f in APP_FILES.values())):
+            with contextlib.suppress(OSError):   # not there, or a folder of the person's that is closed to us
+                for name in os.listdir(d):
+                    if name.startswith(HALF):
+                        (d / name).unlink()
+        builds = DATA / "tools" / "reader"   # and an app it had built and not put in its place
+        if not builds.is_symlink() and not builds.parent.is_symlink():
+            for old in builds.glob(".new-*"):
+                shutil.rmtree(old, ignore_errors=True)
+            drop_empty(builds)
+        yield
+
+
+# --- the steps -------------------------------------------------------------------------------------------------------
+
+class Kit:
+    def __init__(self, check: bool) -> None:
+        self.check = check
+        self.said: Set[str] = set()
+        self.quiet = False   # the next process says these rows, and counts them
+        self.wanted = {SHEEP_AT}   # every file this release puts in; /sheep comes last, after the others were judged
+        self.record = self.load()
+
+    def row(self, verdict: str, text: str) -> None:
+        if not self.quiet:
+            self.said.add(verdict)
+            print(f"{verdict:<5} {text}")
+
+    def code(self) -> int:
+        return 1 if "FAIL" in self.said else 3 if "owed" in self.said else 0
+
+    def step(self, name: str, run: Callable[[], None]) -> bool:
+        try:
+            run()
+            return True
+        except Refused as e:
+            self.quiet = False
+            self.row(e.verdict, f"{name}: {e}")
+        except OSError as e:
+            self.quiet = False
+            self.row("FAIL", f"{name}: {e.strerror or e}: {shown(e.filename or '')}")
+        return False
+
+    @staticmethod
+    def load() -> Dict[str, Any]:
+        data = read_plain(RECORD)
+        if data is None:
+            return {"version": 1, "files": {}}
+        with contextlib.suppress(ValueError, RecursionError):
+            doc = json.loads(data)
+            if isinstance(doc, dict) and doc.get("version") == 1 and isinstance(doc.get("files"), dict) and \
+                    isinstance(doc.get("spacesheep", {}), dict) and \
+                    all(isinstance(v, list) and all(isinstance(x, str) for x in v) for v in doc["files"].values()):
+                return doc
+        raise Refused(f"{shown(RECORD)}, the kit's own record, does not read: delete it and run `{command('agy-kit')}` "
+                      "by itself, before any --from: it finds its own files again, all but /sheep and the Messages reader")
+
+    def save(self) -> None:
+        data = (json.dumps(self.record, indent=2, sort_keys=True) + "\n").encode()
+        if not self.check and read_plain(RECORD) != data:
+            write(RECORD, data, 0o600)
+
+    def put(self, wanted: Sequence[Tuple[Path, bytes, int]], strict: bool = False) -> List[Tuple[str, str]]:
+        """(verdict, why) of each PATH holding its DATA. Only the kit's own unedited file is replaced; STRICT, an edit is a FAIL.
+
+        The record names a new digest before the file has it and drops the old one after: killed between, it is still the kit's."""
+        known, said, writes = self.record["files"], [], []
+        for path, data, mode in wanted:
+            rel = path.relative_to(HOME).as_posix()
+            self.wanted.add(rel)
+            have, wrote = read_plain(path), known.get(rel, [])
+            now = stat.S_IMODE(os.lstat(path).st_mode) if have == data else 0
+            done = have == data and not now & 0o077 & ~mode and not mode & 0o500 & ~now   # no wider, and still runs
+            if have is not None and have != data and sha(have) not in wrote:
+                said.append(("FAIL" if strict else "owed", f"{shown(path)} was edited: move it away and run agy-kit again") if wrote
+                            else ("FAIL", f"{shown(path)} is there and is not the kit's: move it away and run agy-kit again"))
+            elif self.check:
+                gone = have is None and strict and wrote
+                said.append(("ok", "") if done else ("FAIL" if gone else "owed", f"{shown(path)} is {'gone' if gone else 'not in place'}"))
+            else:
+                said.append(("ok" if done else "made", ""))
+                writes.append((rel, path, data, mode, done))
+                known[rel] = wrote if wrote == [sha(data)] else [*(x for x in wrote if x != sha(data)), sha(data)]
+        if writes:
+            self.save()
+        for rel, path, data, mode, done in writes:
+            if not done:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                write(path, data, mode)
+            known[rel] = [sha(data)]
+        if writes:
+            self.save()
+        return said
+
+    def files(self, what: str, wanted: Sequence[Tuple[Path, bytes, int]], strict: bool = False) -> None:
+        got = self.put(wanted, strict)
+        bad = [g for g in got if g[1]]
+        for verdict, why in bad:
+            self.row(verdict, f"{what}: {why}")
+        if not bad:
+            self.row("made" if any(v == "made" for v, _ in got) else "ok", what)
+
+    def take_out(self, rel: str) -> bool:
+        """A file the kit put in goes, unless it was edited (own_sheep() judges /sheep): then it is named. Is it gone?"""
+        path, have = HOME / rel, b""
+        link = next((d for d in path.parents if (d == APP or APP in d.parents) and d.is_symlink()), None) if rel in APP_FILES else None
+        if link:   # what it leads to is a place the person chose
+            self.row("owed", f"{shown(path)} is behind a link, {shown(link)}, so it stays: delete both yourself if you want it gone")
+            return False
+        try:
+            have = read_plain(path)
+        except Unread as e:
+            self.row("owed", f"{e}, so it stays: delete it yourself if you want it gone")
+            return False
+        except Refused:   # a link or a folder in its place is an edit too
+            pass
+        if have is not None and sha(have) not in self.record["files"][rel]:
+            self.row("owed", f"{shown(path)} was edited, so it stays: delete it yourself if you want it gone")
+            return False
+        if self.check:
+            if have is not None:
+                why = "is still there, and the Messages reader is off" if rel in APP_FILES and not self.reads() else "is another release's"
+                self.row("owed", f"{shown(path)} {why}: run agy-kit to take it out")
+            return False
+        path.unlink(missing_ok=True)
+        if path.parent != GEMINI / "rules":
+            drop_empty(path.parent)
+        for d in (APP / "Contents", APP) if rel in APP_FILES else ():
+            drop_empty(d)
+        return True
+
+    def other_releases(self) -> None:
+        """What only another release puts in goes: a rollback leaves nothing of the newer one live."""
+        had = self.reads() and not self.check and not set(APP_FILES) <= self.wanted
+        if had:
+            self.no_reader()   # first, as in messages_off(): a file that cannot go stops the loop
+        for rel in sorted(set(self.record["files"]) - self.wanted):
+            if self.take_out(rel):   # one that stays is still the kit's, and no foreign state
+                del self.record["files"][rel]
+                self.save()
+                had = had or rel in APP_FILES   # what an `off` that failed had left
+        if had:
+            self.no_reader()
+            self.row("owed", GRANT_LEFT)
+
+    def foreign(self) -> None:
+        """Refuses a configuration folder with anything in it that is neither the kit's nor the person's lists."""
+        known = set(self.record["files"]) | {x.relative_to(HOME).as_posix() for x in (SIGNERS, CONF / "home", CONF / "wharf" / "repos.json")}
+        for p in walk(CONF, skip=USERS_OWN) if private(CONF, False) else ():
+            if (CONF / p).relative_to(HOME).as_posix() not in known and not Path(p).name.startswith(HALF):
+                raise Refused(f"{shown(CONF / p)} is not the kit's: another setup's state is never taken over")
+
+    def platform(self) -> None:
+        system = call("uname", "-sm")[1].decode(errors="replace").split()
+        version = call("sw_vers", "-productVersion")[1].decode(errors="replace").strip()
+        major = re.match(r"\d+", version)
+        if system not in (["Darwin", "arm64"], ["Darwin", "x86_64"]) or not major or int(major.group()) < 13:
+            raise Refused(f"macOS 13 or newer, on Apple silicon or 64-bit Intel, is needed; this is {' '.join(system)} {version}")
+        if os.geteuid() == 0 or os.stat(HOME).st_uid != os.geteuid():
+            raise Refused("run it as the Mac's own user, never with sudo")
+        self.row("ok", f"macOS {version} on {system[1]}")
+        git = shutil.which("git", path=clean_env()["PATH"])
+        # Apple's own git is a stub that opens a dialog where the command line tools are missing
+        if not git or git == "/usr/bin/git" and call("xcode-select", "-p")[0]:
+            self.row("owed", "Git: run `xcode-select --install`, then agy-kit again")
+
+    def config(self, key: str) -> None:
+        for d in (DATA, CONF, STATE, CONF / "wharf"):
+            private(d, not self.check)
+        self.foreign()
+        self.files(f"the kit's own configuration ({shown(CONF)})", [
+            (SIGNERS, signers_line(key), 0o600), (CONF / "home", f"{CURRENT}\n".encode(), 0o600),
+            (CONF / "wharf" / "repos.json", CLOSED_REGISTRY, 0o600)], strict=True)
+
+    def notes(self, rel: Release) -> None:
+        outside_repositories(rel)
+        there = private(NOTES, False)
+        if not there and self.check:
+            raise Refused(f"{shown(NOTES)} is not made yet", "owed")
+        private(NOTES, True)
+        self.row("ok" if there else "made", f"notes folder ({shown(NOTES)}); `{command('linked-notes')} check` reads what is in it")
+        if no_project():
+            self.row("owed", f"no project is registered: `{command('linked-notes')} register <short-id> '<project folder>'`")
+
+    def agent_files(self, rel: Release) -> None:
+        wanted = [(GEMINI / "rules" / "regatta-agy.md", rel.files[RULE], 0o644)]
+        for name in ("remember", "recall"):
+            text = rel.files[SKILLS % name].replace(b"@LINKED_NOTES@", command("linked-notes").encode())
+            if re.search(rb"@[A-Z_]+@", text):
+                raise Refused(f"the {name} skill has a placeholder this kit cannot fill")
+            wanted.append((GEMINI / "skills" / name / "SKILL.md", text, 0o644))
+        self.files("Antigravity's rule, /remember and /recall", wanted)
+
+    def launchers(self, reader: bool) -> None:
+        private(DATA / "bin", not self.check)
+        kit, python = shlex.quote(str(CURRENT / KIT)), shlex.quote(launcher_python())
+        self.files(f"launchers ({shown(DATA / 'bin')})", [
+            (DATA / "bin" / name, os.fsencode(f"#!/bin/sh\n# Written by agy-kit: {name}, from the current release.\n"
+             f'python={python}\n[ -x "$python" ] || python=python3\n'
+             f'[ -f {kit} ] || {{ echo "agy-kit: {GONE}" >&2; exit 2; }}\nexec "$python" -I -B {kit}{word} "$@"\n'), 0o700)
+            for name, word in (("agy-kit", ""), ("linked-notes", " run linked-notes"), ("agy-proof", " run agy-proof"),
+                               ("spacesheep", " run spacesheep"), *([("imessage-rig", " run imessage-rig")] if reader else []))])
+
+    def proof(self) -> None:
+        """What a person saw the UI do, by the trial's own records."""
+        rc, out = call(sys.executable, "-I", "-B", str(CURRENT / PROOF), "check", **named("agy-proof"))
+        if rc == -1:
+            raise Refused("the UI trial's check did not finish: run agy-kit again")
+        rows = [line.split(None, 1) for line in out.decode(errors="replace").splitlines()]
+        if rc not in (0, 1, 3) or not rows or any(len(r) != 2 or r[0] not in WORST for r in rows):
+            raise Refused(f"the UI trial's records in {shown(STATE / 'agy-proof')} do not read: `{command('agy-proof')} check` says why")
+        for verdict, text in rows:
+            self.row(verdict, f"Antigravity UI: {text}")
+
+    # Messages
+
+    def reads(self) -> bool:
+        """Did the person turn the reader on, and not off since? What lies on the disk does not say."""
+        return self.record.get("reader") is True
+
+    def no_reader(self) -> None:
+        self.record.pop("reader", None)
+        self.save()
+        forget_check()
+
+    def app_stays(self) -> None:
+        """Names an app that lies there with the reader off and that no other row names: one whose files the record has is take_out()'s."""
+        if os.path.lexists(APP) and not set(APP_FILES) & set(self.record["files"]):
+            self.row("owed", f"Messages: {shown(APP)} is there, and the kit did not put it there as far as it knows: delete it yourself")
+
+    def messages(self, rel: Release, turn_on: bool = False) -> None:
+        if READER not in rel.files:
+            self.app_stays()
+            raise Refused("this release has no reader. A later one brings it", "owed")
+        if not turn_on and not self.reads():
+            self.app_stays()
+            return self.row("ok", f"Messages: the reader is off, as it starts. `{command('agy-kit')} messages on` builds it, if you want it")
+        build, program, plist = sealed(rel)
+        whole = self.app_is_whole(plist)
+        if not whole and self.check:
+            raise Refused("the reader's app is not there as this release builds it: run agy-kit", "owed")
+        if not whole:
+            built = build_app(rel, program, plist)
+            if not set(APP_FILES) & set(self.record["files"]) and any(read_plain(f) not in (None, data) for f, data, _ in built):
+                raise Refused(f"{shown(APP)} is there and is not the kit's: move it away, then `{command('agy-kit')} messages on`")
+            self.record["reader"] = True   # put() saves it, with the first name of a file
+            if any(read_plain(f) != data for f, data, _ in built):
+                CHECKED.unlink(missing_ok=True)
+            for verdict, why in self.put(built):
+                if why:
+                    raise Refused(why, verdict)
+        elif not self.reads():   # `off` could not read the files it had to take out
+            self.record["reader"] = True
+            self.save()
+        rc, out = call(str(APP_RUNS), "--self-test", timeout=120, errors=True)
+        if rc != 0:
+            apples("usr/bin/python3")
+            raise Refused(f"the reader's app does not start from its place, {shown(APP)}: tell who gave you the kit{last_words(out)}")
+        self.row("ok" if whole else "made", f"Messages: the reader's app ({shown(APP)})")
+        day = access_shown(build)
+        if not day:
+            raise Refused(f"Full Disk Access is yours to give, to this app alone, never to Antigravity, a terminal or Python. `open -R {shlex.quote(str(APP))}` "
+                          "shows it in Finder: drag it into System Settings > Privacy & Security > Full Disk Access, in the place of an older one. Then "
+                          f"`{command('imessage-rig')} check`, whose window names whatever else is missing", "owed")
+        self.row("ok", f"Messages: its check passed on {day}; `{command('imessage-rig')} check` asks again")
+
+    def app_is_whole(self, plist: bytes) -> bool:
+        """Is the app on disk the one the kit built from this release? One that holds anything else is refused, and one no record names
+        is for put() to know by its bytes. put() names two digests of a file until each has its new bytes."""
+        have, known = {at: read_plain(f) for at, f in APP_FILES.items()}, {at: self.record["files"].get(at, []) for at in APP_FILES}
+        odd = [APP_FILES[at] for at, data in have.items() if data is not None and any(known.values()) and sha(data) not in known[at]]
+        if private(APP, False):
+            odd += [APP / p for p in walk(APP) if APP / p not in APP_FILES.values() and not Path(p).name.startswith(HALF)]
+        if odd:
+            raise Refused(f"{shown(odd[0])} is not as the kit built it: move {shown(APP)} away and run agy-kit " + ("again" if self.reads() else "messages on"))
+        return have[next(iter(APP_FILES))] == plist and all(have[at] is not None and known[at] == [sha(have[at])] for at in APP_FILES) \
+            and os.access(APP_RUNS, os.X_OK)
+
+    def messages_off(self) -> None:
+        there = self.reads() or os.path.lexists(APP)
+        self.no_reader()   # first: one that stops early has still said no
+        for at in sorted(set(APP_FILES) & set(self.record["files"])):
+            if self.take_out(at):
+                del self.record["files"][at]
+                self.save()
+        self.app_stays()
+        self.row("made" if there else "ok", "Messages: the reader is off; your list of chats stays")
+        if there:
+            self.row("owed", GRANT_LEFT)
+
+    # Spacesheep
+
+    def spacesheep(self) -> None:
+        node = find_node()
+        if not node:
+            raise Refused("Node 20 or newer is needed (https://nodejs.org), then run agy-kit again", "owed")
+        # a link would make its MCP entry, judged by where it leads, somebody else's
+        there = not SHEEP_CLI.parents[2].is_symlink() and tree(SHEEP_CLI.parents[1]) == SHEEP_PIN[2]
+        if not there:
+            if self.check:
+                raise Refused(f"the command line {SHEEP_PIN[0]} is not in place", "owed")
+            fetch_spacesheep()
+        self.row("ok" if there else "made", f"Spacesheep command line {SHEEP_PIN[0]}: `{command('spacesheep')}`")
+        signed = self.signed_in(node)
+        self.step("Spacesheep in Antigravity", lambda: self.bridge(node, signed))
+
+    def signed_in(self, node: str) -> Optional[bool]:
+        """Did Spacesheep answer for this person's account? None: it did not answer. --check goes by the last answer's date."""
+        last = self.record.get("spacesheep") or {}
+        proven = last.get("cli") == SHEEP_PIN[0] and bool(last.get("signed_in"))
+        if self.check:
+            saved = has_key()
+            if saved and not proven:
+                return self.row("owed", "Spacesheep sign-in: one is saved, and this version has not confirmed it: run agy-kit")
+            proven = proven and saved   # the person may have signed out since
+            self.row("ok" if proven else "owed", f"Spacesheep sign-in: confirmed {last['signed_in']}" if proven else
+                     f"Spacesheep sign-in is not confirmed: `{command('spacesheep')} login`, then agy-kit again")
+            return proven
+        rc = call(node, str(SHEEP_CLI), "spaces", "list")[0]
+        if rc == 0:
+            self.record["spacesheep"] = {"cli": SHEEP_PIN[0], "signed_in": datetime.date.today().isoformat()}
+            self.row("ok", "Spacesheep sign-in: it answered just now")
+        elif rc == 3:   # its code for no key; one that was revoked is a 1, as a dead line is
+            self.record.pop("spacesheep", None)
+            self.row("owed", f"Spacesheep sign-in, with your own account: `{command('spacesheep')} login`, then agy-kit again")
+        else:
+            self.row("owed", "Spacesheep did not answer, or no longer takes this sign-in" + (
+                f" (last confirmed {last['signed_in']})" if proven else "") + f": run agy-kit again, and if it stays `{command('spacesheep')} login`")
+        self.save()
+        return {0: True, 3: False}.get(rc)
+
+    def own_sheep(self, skill: Optional[bytes]) -> bool:
+        """Is SKILL, the text of /sheep, the kit's? /sheep brings itself up to date, so for one the kit put in its mark counts."""
+        known = self.record["files"].get(SHEEP_AT, [])
+        if known and SHEEP_MARK in (skill or b"") and sha(skill or b"") not in known:
+            known.append(sha(skill or b""))
+        return skill is None or sha(skill) in known
+
+    def bridge(self, node: str, signed: Optional[bool]) -> None:
+        """Spacesheep's MCP entry and /sheep, in Antigravity alone."""
+        doc = read_mcp()
+        entry, others = sheep_entries(doc)
+        if others:
+            raise Refused(f"{shown(MCP)} already connects Spacesheep another way ({', '.join(shown(n) for n in others)}): the "
+                          "kit leaves it. Take it out and run agy-kit again to use the kit's pinned one")
+        skill = read_plain(SHEEP)
+        if skill is not None and SHEEP_MARK not in skill:
+            raise Refused(f"{shown(SHEEP)} is there and is not Spacesheep's: move it away and run agy-kit again")
+        if skill and entry and is_pinned(entry):
+            return self.row("ok", "Spacesheep in Antigravity: its MCP entry and /sheep")
+        if self.check or not signed:
+            state = ("not connected yet" if not entry else "it still runs another version of the kit's" if not names_pin(entry) else
+                     "the Node it was connected with is gone" if not is_pinned(entry) else "/sheep is missing")
+            raise Refused(f"{state}: " + ("run agy-kit" if signed else "sign in first" if signed is False else "run agy-kit again once Spacesheep answers"), "owed")
+        self.connect(node, skill)
+        self.row("made", "Spacesheep in Antigravity: its MCP entry and /sheep. Restart Antigravity to load them")
+
+    def connect(self, node: str, skill: Optional[bytes]) -> None:
+        """Its MCP entry, among the person's own, and /sheep, unless they had one the kit did not bring."""
+        kept = Path(os.path.realpath(MCP))
+        if os.path.islink(MCP) and not os.access(kept.parent, os.W_OK | os.X_OK):
+            raise Refused(f"{shown(MCP)} is a link into {shown(kept.parent)}, which is not there or takes no writes: "
+                          "mend that and run agy-kit again", "owed")
+        entry, text = from_installer(node, self.own_sheep(skill))
+        if text is not None:
+            verdict, why = self.put([(SHEEP, text, 0o644)])[0]
+            if why:
+                raise Refused(why, verdict)
+        doc = read_mcp()   # as it is now: the installer took a while, and other programs write it too
+        old, others = sheep_entries(doc)
+        if others:
+            raise Refused(f"another program connected Spacesheep in {shown(MCP)} just now: run agy-kit again")
+        old = old or {}   # what the person set on it stays: an off switch, a variable
+        # the app hands its own environment on: blank, neither variable goes before the saved sign-in
+        env = {"SPACESHEEP_KEY": "", "SPACESHEEP_ORIGIN": "", **(old["env"] if isinstance(old.get("env"), dict) else {}), **sheep_env()}
+        write_mcp(dict(doc, mcpServers=dict(doc.get("mcpServers", {}), spacesheep={**old, **entry, "env": env})))
+
+    # the whole
+
+    def apply(self, rel: Release, key: str, made: bool) -> None:
+        last = before()
+        self.row("made" if made else "ok", f"release {rel.version}, signed" + (f"; before it {last}" if last else ""))
+        done = [self.step("configuration", lambda: self.config(key)), self.step("notes", lambda: self.notes(rel)),
+                self.step("Antigravity", lambda: self.agent_files(rel)), self.step("launchers", lambda: self.launchers(READER in rel.files))]
+        if self.reads() and READER in rel.files:
+            self.wanted |= set(APP_FILES)
+        if done[0] and done[2] and done[3]:   # each said what it wants
+            self.step("another release's files", self.other_releases)
+        self.step("Antigravity UI", self.proof)
+        self.step("Messages", lambda: self.messages(rel))
+        self.step("Spacesheep", self.spacesheep)
+        self.save()
+
+    def remove(self) -> None:
+        trial = GEMINI / "rules" / "agy-proof-global.md"
+        if os.path.lexists(trial):
+            raise Refused(f"a UI trial is open: `{command('agy-proof')} check` names the command that ends it")
+        for f in sorted((STATE / "agy-proof").glob("*/trial.json")):   # its `clean` is one of the tools that go
+            try:
+                where = shlex.quote(json.loads(read_plain(f) or b"")["dir"])
+            except (ValueError, KeyError, TypeError, RecursionError):   # `clean` does not read it either
+                raise Refused(f"a UI trial's record, {shown(f)}, does not read: delete the folder it is in and run this again")
+            raise Refused(f"a UI trial is open: `{command('agy-proof')} clean {where}` ends it")
+        doc = read_mcp()   # each refusal comes before the first deletion
+        for d in (DATA / "bin", RELEASES, DATA / "tools"):
+            private(d, False)
+        entry, _ = sheep_entries(doc)
+        with contextlib.suppress(Refused):   # take_out() judges a link or a folder there
+            self.own_sheep(read_plain(SHEEP))
+        if entry:
+            write_mcp(dict(doc, mcpServers={k: v for k, v in doc["mcpServers"].items() if k != "spacesheep"}))
+            self.row("made", "Spacesheep is out of Antigravity")
+        for name, other in doc.get("mcpServers", {}).items():
+            if other is not entry and starts_kits(other):
+                self.row("owed", f"Antigravity's MCP entry {shown(name)} is not as the kit wrote it, so it stays, and the Spacesheep it starts goes: take it "
+                                 f"out of {shown(MCP)}")
+        read = self.reads() or os.path.lexists(APP)
+        self.no_reader()   # first, as in messages_off()
+        CHECKED.with_name("lists.lock").unlink(missing_ok=True)
+        drop_empty(CHECKED.parent)
+        # Antigravity's files first, then the pinned key and the launchers: one that stops early can be run again
+        for rel in sorted(self.record["files"], key=lambda x: (not x.startswith(".gemini/"), x)):
+            if self.take_out(rel):
+                del self.record["files"][rel]
+        self.app_stays()
+        if read:
+            self.row("owed", GRANT_LEFT)
+        for f in (*DATA.glob(BEFORE + "*"), CURRENT):   # before what they name: a link is believed
+            f.unlink(missing_ok=True)
+        for d in (RELEASES, DATA / "tools"):
+            if d.is_dir():
+                shutil.rmtree(d)
+        for f in (RECORD, STATE / "lock"):   # after all it lists: with the record there, `remove` can be run again
+            f.unlink(missing_ok=True)
+        for d in (CONF / "wharf", CONF, STATE, NOTES, DATA / "bin", DATA):
+            drop_empty(d)
+        self.row("made", "the kit is removed")
+        rest = [shown(d) for d in (NOTES, CONF, STATE, HOME / ".config" / "spacesheep", SHEEP) if d.exists()]
+        if rest:
+            self.row("ok", f"yours, and kept: {', '.join(rest)}")
+
+
+def no_project() -> bool:
+    """Is no project registered? A map that does not read is for `linked-notes check` to say."""
+    with contextlib.suppress(Refused, ValueError, RecursionError):
+        data = read_plain(NOTES / "projects.json")
+        doc = json.loads(data) if data is not None else {"projects": {}}
+        return isinstance(doc, dict) and doc.get("projects") == {}
+    return False
+
+
+def launcher_python() -> str:
+    """The Python the launchers start: this one, by its own path, as a project's folder may bring a `python3` that does not run.
+    While the one they name still starts it stays, whatever Python runs this."""
+    with contextlib.suppress(Refused, ValueError):
+        named = re.search(rb"(?m)^python=(.+)$", read_plain(DATA / "bin" / "agy-kit") or b"")
+        words = shlex.split(os.fsdecode(named.group(1))) if named else []
+        if len(words) == 1 and os.path.isabs(words[0]) and call(words[0], "-I", "-B", "-c", "")[0] == 0:
+            return words[0]
+    return sys.executable or "python3"
+
+
+def drop_empty(d: Path) -> None:
+    with contextlib.suppress(OSError):   # not empty, or not there: it stays as it is
+        (d / ".DS_Store").unlink()
+    with contextlib.suppress(OSError):
+        d.rmdir()
+
+
+# --- Messages --------------------------------------------------------------------------------------------------------
+
+def sealed(rel: Release) -> Tuple[str, bytes, bytes]:
+    """(the build's number, the program that goes in the reader's app, its Info.plist). The number is of all that is compiled."""
+    bundle = {"home": str(HOME), "registry": CLOSED_REGISTRY.decode(), "files": {Path(p).name: rel.files[p].decode() for p in SEALED}}
+    judge = rel.files[WINDOW + ".py"].decode()
+    build = sha(repr((CLANG, APP_ID, bundle, judge, rel.files[WINDOW + ".m"])).encode())
+    keys = {"CFBundleExecutable": APP_RUNS.name, "CFBundleIdentifier": APP_ID, "CFBundleName": APP.stem, "CFBundlePackageType": "APPL",
+            "CFBundleShortVersionString": "1.0", "CFBundleVersion": "1", "LSMinimumSystemVersion": "13.0", "RegattaBuild": build}
+    return build, f"BUNDLE = {dict(bundle, build=build)!r}\n{judge}".encode(), plistlib.dumps(keys)
+
+
+def apples(*parts: str) -> None:
+    """Each of PARTS of Apple's command line tools is there. A macOS upgrade may take them away."""
+    for p in parts:
+        if not os.path.exists(f"{TOOLS}/{p}"):
+            raise Refused(f"Apple's command line tools are needed, and {TOOLS}/{p} is not there: run `xcode-select --install`, then this again", "owed")
+
+
+def build_app(rel: Release, program: bytes, plist: bytes) -> List[Tuple[Path, bytes, int]]:
+    """The app's files, compiled and signed on this Mac, once the program in it has loaded."""
+    apples("usr/bin/clang", "usr/bin/python3", "SDKs/MacOSX.sdk")
+    with scratch(DATA / "tools" / "reader") as tmp:
+        for f in APP_FILES.values():
+            (tmp / f.relative_to(DATA)).parent.mkdir(parents=True, exist_ok=True)
+        for name, data in (("window.m", rel.files[WINDOW + ".m"]), ("program", program), (str(APP_LIST.relative_to(DATA)), plist)):
+            write(tmp / name, data, 0o600)
+        for what, cmd in (("compile", (f"{TOOLS}/usr/bin/clang", *CLANG)), ("sign", (CODESIGN, "-s", "-", "-f", "-o", "runtime", "-i", APP_ID, APP.name)),
+                          ("verify", (CODESIGN, "--verify", "--strict", APP.name)), ("start", (str(tmp / APP_RUNS.relative_to(DATA)), "--self-test"))):
+            rc, out = call(*cmd, timeout=300, cwd=tmp, errors=True)
+            if rc:
+                raise Refused(f"the reader's app did not {what} on this Mac (exit {rc}): nothing was put in place. Run this again, and tell who "
+                              f"gave you the kit if it stays{last_words(out)}")
+        return [(f, read_plain(tmp / f.relative_to(DATA)) or b"", 0o700 if f == APP_RUNS else 0o600) for f in APP_FILES.values()]
+
+
+def access_shown(build: str) -> Optional[str]:
+    """The day `imessage-rig check` last passed with this BUILD: the app's own note, as the kit opens no store."""
+    with contextlib.suppress(Refused, ValueError, RecursionError):
+        doc = json.loads(read_plain(CHECKED) or b"")
+        if isinstance(doc, dict) and doc.get("build") == build and re.fullmatch(r"\d{4}-\d\d-\d\d", str(doc.get("on"))):
+            return doc["on"]
+    return None
+
+
+def forget_check() -> None:
+    for f in (CHECKED, *CHECKED.parent.glob(f".{CHECKED.name}.*")):   # and a note cut short. The rig's lock stays: a change of the list may hold it
+        f.unlink(missing_ok=True)
+    drop_empty(CHECKED.parent)
+
+
+# --- Spacesheep ------------------------------------------------------------------------------------------------------
+
+def find_node() -> Optional[str]:
+    """The first Node on the PATH that is new enough: an old one may come before it. A version manager's `node` picks the real one by
+    the folder it is started in and by the home folder, so it is asked in the person's home, and the real one is the answer."""
+    for d in clean_env()["PATH"].split(os.pathsep):
+        node = shutil.which("node", path=d) if d else None
+        version = re.match(rb"v(\d+)\.", call(node, "--version", cwd=HOME)[1]) if node else None
+        if node and version and int(version.group(1)) >= 20:
+            rc, exe = call(node, "-p", "process.execPath", cwd=HOME)
+            return os.fsdecode(exe).rstrip("\n") if rc == 0 and exe else node
+    return None
+
+
+@contextlib.contextmanager
+def scratch(top: Path = SHEEP_DIR) -> Iterator[Path]:
+    """An empty folder in TOP, beside the package's versions, gone after. One that a killed run left goes first."""
+    for d in (DATA / "tools", top):
+        private(d, True)
+    for old in top.glob(".new-*"):
+        shutil.rmtree(old, ignore_errors=True)
+    tmp = Path(tempfile.mkdtemp(dir=top, prefix=".new-"))
+    try:
+        yield tmp
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+        if top != SHEEP_DIR:
+            drop_empty(top)
+
+
+def fetch_spacesheep() -> None:
+    """The pinned package, whole and verified, in its own version's folder."""
+    with scratch() as tmp:
+        tgz = tmp / "package.tgz"
+        rc = call("curl", "-q", "-fsSL", "--proto", "=https", "--max-time", "120", "--max-filesize", str(FILE_MAX), "-o", str(tgz),
+                  SHEEP_URL, timeout=150)[0]
+        data = read_plain(tgz) if rc == 0 else None
+        if data is None:
+            raise Refused(f"{SHEEP_URL} did not download (curl exit {rc}): run agy-kit again")
+        if base64.b64encode(hashlib.sha512(data).digest()).decode() != SHEEP_PIN[1]:
+            raise Refused(f"{SHEEP_URL} is not the reviewed package: nothing of it was unpacked")
+        tgz.unlink()
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+            for m in tar:
+                body = tar.extractfile(m) if m.isfile() and re.fullmatch("package/" + PLAIN, m.name) else None
+                if body is None:
+                    raise Refused(f"{SHEEP_URL} holds more than plain files")
+                (tmp / m.name).parent.mkdir(parents=True, exist_ok=True)
+                write(tmp / m.name, body.read(), 0o600)
+        if tree(tmp / "package") != SHEEP_PIN[2]:
+            raise Refused(f"{SHEEP_URL} did not unpack to the reviewed files")
+        dest = SHEEP_DIR / SHEEP_PIN[0]
+        if os.path.lexists(dest):   # not the reviewed files any more: the caller looked
+            os.rename(dest, tmp / "old")
+        private(dest, True)
+        os.rename(tmp / "package", dest / "package")
+
+
+def sheep_env() -> Dict[str, str]:
+    """Where the sign-in is, whatever the environment of the app or the installer that asks says."""
+    return {"SPACESHEEP_CONFIG_DIR": str(HOME / ".config" / "spacesheep"), "SPACESHEEP_NO_UPDATE_CHECK": "1"}
+
+
+def has_key() -> bool:
+    """Is a sign-in saved? Whether it still counts, only Spacesheep can say."""
+    with contextlib.suppress(OSError, ValueError, RecursionError):
+        doc = json.loads(Path(sheep_env()["SPACESHEEP_CONFIG_DIR"], "config.json").read_bytes())
+        return isinstance(doc, dict) and bool(doc.get("key"))
+    return False
+
+
+def install_sheep(node: str, home: Path, *more: str) -> Dict[str, Any]:
+    """Its own installer's JSON answer, with HOME for a home folder and the person's sign-in."""
+    rc, out = call(node, str(SHEEP_CLI), "install", *SHEEP_ONLY, *more, timeout=180, HOME=str(home), **sheep_env())
+    if rc == 3:
+        raise Refused(f"it wants a new sign-in: `{command('spacesheep')} login`, then agy-kit again", "owed")
+    with contextlib.suppress(ValueError):
+        doc = json.loads(out)
+        if rc == 0 and isinstance(doc, dict) and all(isinstance(doc.get(k), list) for k in ("harnesses", "skills", "official_skills")):
+            wrong = [str(x["error"]) for k in ("harnesses", "skills") for x in doc[k] if x.get("error")] + (
+                [str(doc["skill_error"])] if doc.get("skill_error") else [])
+            if wrong:
+                raise Refused(f"its installer says: {shown('; '.join(wrong))}")
+            return doc
+    raise Refused(f"its installer stopped (exit {rc}): run agy-kit again")
+
+
+def from_installer(node: str, skill: bool) -> Tuple[Dict[str, Any], Optional[bytes]]:
+    """(the MCP entry, the text of /sheep where SKILL asks for it) as its installer makes them for Antigravity in an empty home."""
+    with scratch() as home:
+        at = home / GEMINI.relative_to(HOME)
+        (at / "skills").mkdir(parents=True)   # it writes /sheep only where this folder is
+        doc = install_sheep(node, home, *(() if skill else ("--no-skill",)))
+        if [h.get("id") for h in doc["harnesses"]] != ["antigravity"] or doc["official_skills"]:
+            raise Refused("its installer went for more than Antigravity's MCP entry and /sheep: nothing of it was taken")
+        entry, others = sheep_entries(parse_mcp(read_plain(at / MCP.name) or b""))
+        text = read_plain(at / SHEEP.relative_to(GEMINI)) if skill else None
+        if others or not entry or not is_pinned(entry) or skill and SHEEP_MARK not in (text or b""):
+            raise Refused("its installer ran, and made no MCP entry or no /sheep: run agy-kit again")
+        return entry, text
+
+
+def read_mcp() -> Dict[str, Any]:
+    """Antigravity's MCP configuration. One that is no JSON object is left alone."""
+    try:
+        return parse_mcp(MCP.read_bytes())   # it may be a link to where the person keeps it
+    except FileNotFoundError:
+        return {}
+
+
+def write_mcp(doc: Dict[str, Any]) -> None:
+    """All of DOC or nothing, in the file the person keeps: a link to it stays a link."""
+    try:
+        data = (json.dumps(doc, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode()
+    except (ValueError, RecursionError):   # half a character pair, a number past a float, or lists too deep to write
+        raise Refused(f"{shown(MCP)} holds something the kit cannot write back, so it was left alone: mend it and run this again")
+    MCP.parent.mkdir(parents=True, exist_ok=True)
+    kept = Path(os.path.realpath(MCP))
+    write(kept, data, stat.S_IMODE(os.stat(kept).st_mode) if kept.exists() else 0o600)
+
+
+def once(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+    """An object of the person's file. json keeps the last of a repeated key, and writing that back would lose the others."""
+    doc = dict(pairs)
+    if len(doc) != len(pairs):
+        raise ValueError("a key comes twice")
+    return doc
+
+
+def parse_mcp(data: bytes) -> Dict[str, Any]:
+    if not data.strip():
+        return {}
+    with contextlib.suppress(ValueError, RecursionError):
+        doc = json.loads(data, object_pairs_hook=once)
+        if isinstance(doc, dict) and doc.get("mcpServers", {}) is None:   # no servers, as without the key
+            del doc["mcpServers"]
+        if isinstance(doc, dict) and isinstance(doc.get("mcpServers", {}), dict):
+            return doc
+    raise Refused(f"{shown(MCP)} is not plain JSON, names a key twice, or its mcpServers is no object: it was left alone. Mend it and run this again")
+
+
+def reaches_sheep(name: str, entry: Any) -> bool:
+    """Its installer's own test (lib/harnesses.js, reachesSpacesheep): what it would put its entry in the place of."""
+    if name == "spacesheep" or "mcp.spacesheep.dev" in json.dumps(entry):
+        return True
+    if not isinstance(entry, dict):
+        return False
+    command_, args = entry.get("command"), entry.get("args")
+    words = [w for w in (*(command_ if isinstance(command_, list) else [command_]), *(args if isinstance(args, list) else []))
+             if isinstance(w, str)]
+    return bool(re.search(r"spacesheep(\.js)?\"?\s+mcp\s+headers", str(entry.get("headersHelper") or ""))) or "mcp" in words and any(
+        re.search(r"spacesheep(\.js)?$|(^|/)spacesheep(@[\w.-]+)?$", w.replace("\\", "/")) for w in words)
+
+
+def real(path: str) -> str:
+    """Where a path out of the person's file leads; empty for text no file can be named by, and for a relative one: the kit writes
+    none, and it would be read against the folder this was started in."""
+    with contextlib.suppress(ValueError):
+        return "" if b"\0" in os.fsencode(path) or not os.path.isabs(path) else os.path.realpath(path)
+    return ""
+
+
+def in_kits(path: str) -> bool:
+    """Is PATH a file of the kit's own Spacesheep, or was it one until the home folder it names was renamed?"""
+    at = real(path)
+    return at.startswith(os.path.realpath(SHEEP_DIR) + os.sep) or bool(at) and not os.path.lexists(at) and bool(
+        re.search(f"/{re.escape(SHEEP_DIR.relative_to(HOME).as_posix())}/[^/]+/package/bin/spacesheep\\.js$", path))
+
+
+def starts_kits(entry: Any) -> bool:
+    """Does an MCP ENTRY name a file of the kit's own Spacesheep, or its launcher, be it inside a shell's words, after a `~` too?"""
+    if not isinstance(entry, dict):
+        return False
+    words = [w for v in (entry.get("command"), entry.get("args")) for w in (v if isinstance(v, list) else [v]) if isinstance(w, str)]
+    return any(in_kits(w) or any(p.relative_to(HOME).as_posix() in w for p in (SHEEP_DIR, DATA / "bin" / "spacesheep")) for w in words)
+
+
+def sheep_entries(doc: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], List[str]]:
+    """(the kit's own entry, the names of any other that reaches Spacesheep)."""
+    mine, others = None, []
+    for name, entry in doc.get("mcpServers", {}).items():
+        args = entry.get("args") if isinstance(entry, dict) else None
+        if name == "spacesheep" and isinstance(args, list) and args[1:] == ["mcp"] and isinstance(args[0], str) and \
+                in_kits(args[0]):
+            mine = entry
+        elif reaches_sheep(name, entry) or starts_kits(entry):
+            others.append(name)
+    return mine, others
+
+
+def names_pin(entry: Dict[str, Any]) -> bool:
+    return os.path.realpath(entry["args"][0]) == os.path.realpath(SHEEP_CLI) and SHEEP_CLI.is_file()
+
+
+def is_pinned(entry: Dict[str, Any]) -> bool:
+    """Does the kit's own ENTRY name the pinned package, and a program that can run it?"""
+    node = entry.get("command")
+    return names_pin(entry) and isinstance(node, str) and bool(real(node)) and os.access(node, os.X_OK)
+
+
+# --- the command line ------------------------------------------------------------------------------------------------
+
+def connects_more(args: List[str]) -> bool:
+    """Would this Spacesheep command replace the pinned package, connect or disconnect other tools, report sessions, or leave a
+    background job that runs the package after `remove`? The groups named last do little else, so of them only the harmless verbs pass,
+    and only where no flag hides the verb."""
+    first = args[0] if args else ""
+    # what follows a `--` is another program's; the package reads one right after a flag as that flag's value, and reads on
+    end = next((i for i, w in enumerate(args) if w == "--" and i and not args[i - 1].startswith("-")), len(args))
+    words = args[:end]
+    if first == "mirror" and "on" in words[1:] or " ".join(args[:2]) == "skills refresh" or any(w.split("=")[0] == "--service" for w in words):
+        return True
+    if first in ("mcp", "sessions", "memory", "machine") and args[1:]:
+        return args[1] not in ("status", "list", "get", "export", "off", "help", "-h", "--help")   # `uninstall` is out of every tool
+    return first in ("install", "update") or first.startswith("-") and first not in ("-h", "--help", "-v", "--version")
+
+
+def run_tool(name: str, args: List[str]) -> int:
+    """One of the kit's tools, for its launcher."""
+    if name == "spacesheep":
+        node = find_node()
+        if connects_more(args):
+            print(f"agy-kit: not from here. The kit pins Spacesheep {SHEEP_PIN[0]}, connects Antigravity alone, reports no session "
+                  "and starts no background job; `agy-kit remove` disconnects it. For any other command, put its flags last", file=sys.stderr)
+            return 2
+        if not node or not SHEEP_CLI.is_file():
+            print("agy-kit: Node 20 or the Spacesheep command line is missing: run agy-kit", file=sys.stderr)
+            return 2
+        os.execve(node, [node, str(SHEEP_CLI), *args], clean_env())
+    if name == "imessage-rig":
+        return ask_reader(args)
+    tool = str(CURRENT / {"linked-notes": NOTES_TOOL, "agy-proof": PROOF}[name])
+    os.execve(sys.executable, [sys.executable, "-I", "-B", tool, *args], {**clean_env(), **named(name)})
+
+
+def ask_reader(args: List[str]) -> int:
+    """Hand ARGS to the reader's app, which judges them, asks the person and answers in its own window."""
+    if not args or args[0] in ("-h", "--help"):
+        print(READER_USAGE)
+        return 0
+    if args == ["--self-test"]:   # the kit's own, with no window
+        print(READER_USAGE, file=sys.stderr)
+        return 2
+    if not watched():
+        print("agy-kit: Messages are for the person at this Mac to read, and nobody watches this run", file=sys.stderr)
+        return 2
+    on = False
+    with contextlib.suppress(Refused, OSError):   # a record that does not read says no yes
+        on = Kit(True).reads()
+    if not on or not APP_RUNS.is_file():
+        print(f"agy-kit: the Messages reader is off: `{command('agy-kit')} messages on` builds it", file=sys.stderr)
+        return 2
+    print("Regatta Messages asks in its own window, and answers there", flush=True)
+    os.execve(OPEN, [OPEN, "-n", "-W", str(APP), "--args", *args], clean_env())
+
+
+def source(a: argparse.Namespace) -> Optional[Path]:
+    """The release folder to install from, where there is one."""
+    if a.source:
+        return Path(os.path.expanduser(a.source))
+    unpacked = os.path.lexists(TOP / SUMS) and TOP.parent != Path(os.path.realpath(RELEASES))
+    return TOP if unpacked else None
+
+
+def setup(a: argparse.Namespace) -> int:
+    kit = Kit(a.check)
+    from_ = source(a)
+    here = TOP.parent == Path(os.path.realpath(RELEASES)) and TOP == Path(os.path.realpath(CURRENT))
+    kit.quiet = not here if a.check and not from_ else not a.check and (from_ is not None or not here)   # go_on() follows
+    if not kit.step("this Mac", kit.platform):
+        return kit.code()
+
+    def judge(new: Optional[Release]) -> None:
+        kit.foreign()
+        if new:
+            outside_repositories(new)
+
+    def release() -> None:
+        if not here and not a.source and TOP == Path(os.path.realpath(CURRENT)):   # handing over to itself would never end
+            raise Refused(f"{shown(RELEASES / str(linked(CURRENT)))} is a link: run agy-kit --from an unpacked release of that version")
+        if a.check and not a.signer and read_plain(SIGNERS) is None and linked(CURRENT):   # --check pins nothing
+            raise Refused("no release key is pinned: run agy-kit --signer FILE first, without --check", "owed")
+        key = signer(a.signer)
+        new = read_release(from_, key) if from_ else None
+        judge(new)
+        now = linked(CURRENT)
+        fresh = bool(a.signer and read_plain(SIGNERS) is None)   # a key not pinned yet: it did not sign what is installed
+        if a.check and new and (installable(new, key), fresh or now != new.version)[1]:
+            kit.row("owed", f"release {new.version} is signed and whole: without --check it is installed")
+        if not now and (a.check or not new):
+            raise Refused("nothing is installed" + ("" if new else ": run agy-kit from the unpacked release"), "owed")
+        if a.check and new and (fresh or now != new.version and not here):
+            return   # the installed release is for its own code to judge, by its own key: `--check` without this folder
+        if a.check and not new and not here:
+            go_on("--check")
+        if a.check:
+            kit.apply(installed(str(now), key), key, False)
+            return
+        with alone(30 if a.after else 0):
+            kit.record = kit.load()   # another run may have ended since
+            judge(new)
+            if new:
+                installable(new, key)
+                made = activate(new, key)
+                if read_plain(SIGNERS) is None:   # after the switch: until then the installed release answers to the old key
+                    kit.put([(SIGNERS, signers_line(key), 0o600)], strict=True)
+            elif here and TOP == Path(os.path.realpath(CURRENT)):
+                kit.apply(installed(TOP.name, key), key, a.after == "made")
+                return
+            else:
+                made = a.after == "made"
+        go_on("--after", "made" if made else "ok", *(("--signer", a.signer) if a.signer and not new else ()))   # that one pins it
+    kit.step("release", release)
+    return kit.code()
+
+
+def rollback() -> None:
+    if not linked(CURRENT):
+        raise Refused("nothing is installed")
+    with alone():
+        to = before()
+        if not to:
+            raise Refused("there is no release before this one")
+        if read_plain(SIGNERS) is None:
+            raise Refused("no release key is pinned: run agy-kit --signer FILE first, then agy-kit rollback", "owed")
+        key = signer(None)
+        installed(to, key)
+        starts(RELEASES / to, to)
+        switch(to, linked(CURRENT))
+        sweep(key)
+    go_on("--after", "made")
+
+
+def remove(kit: Kit) -> None:
+    if not any(os.path.lexists(p) for p in (CURRENT, RECORD, RELEASES, STATE / "lock")):   # a first install that was killed
+        return kit.row("ok", "nothing is installed")                                       # leaves the last two
+    if os.path.lexists(CURRENT) and not os.path.lexists(RECORD):
+        raise Refused("the kit's own record is gone: run agy-kit, which finds its own files again, all but /sheep and the Messages reader, then remove", "owed")
+    with alone():
+        kit.record = kit.load()
+        kit.remove()
+
+
+def messages(kit: Kit, state: str) -> None:
+    """Turn the reader on or off, by the current release's own code."""
+    if not linked(CURRENT):
+        raise Refused("nothing is installed: run agy-kit from the unpacked release", "owed")
+    if TOP != Path(os.path.realpath(CURRENT)):
+        go_on("messages", state)
+    kit.platform()
+    with alone():
+        kit.record = kit.load()
+        if state == "off":
+            return kit.messages_off()
+        if read_plain(SIGNERS) is None:
+            raise Refused("no release key is pinned: run agy-kit --signer FILE first, then agy-kit messages on", "owed")
+        kit.messages(installed(TOP.name, signer(None)), True)
+
+
+def watched() -> bool:
+    """agy-proof's own test. A job may carry no mark at all: it has no terminal either."""
+    flag = os.environ.get("CLAUDE_CODE_SESSION_ATTENDED")
+    return not any(os.environ.get(k) for k in UNATTENDED) and (flag == "1" or not flag and bool(sys.stdin and sys.stdin.isatty()))
+
+
+def attended() -> None:
+    """The release key, an install, its removal and the reader are the person's to decide."""
+    if not watched():
+        raise Refused("installing, going back, removing and the Messages reader are a person's decision, and nobody watches this run: --check alone, or "
+                      "run it yourself in a terminal")
+
+
+def main(argv: List[str]) -> int:
+    if argv[:1] == ["run"] and argv[1:2] and argv[1] in ("linked-notes", "agy-proof", "spacesheep", "imessage-rig"):
+        return run_tool(argv[1], argv[2:])
+    p = argparse.ArgumentParser(prog="agy-kit", description="The small Antigravity kit: install, check, roll back, remove.")
+    p.add_argument("verb", nargs="?", choices=("rollback", "remove", "messages"), help="without one: install or bring up to date")
+    p.add_argument("state", nargs="?", choices=("on", "off"), help="messages: build the reader's app, or take it out")
+    p.add_argument("--check", action="store_true", help="say what is missing; write nothing, stay offline")
+    p.add_argument("--from", dest="source", metavar="DIR", help="an unpacked release to install")
+    p.add_argument("--signer", metavar="FILE", help="the release key, at the first install")
+    p.add_argument("--after", choices=("made", "ok"), help=argparse.SUPPRESS)   # go_on()'s, so every release takes it
+    a = p.parse_args(argv)
+    if "" in (a.source, a.signer):   # a variable that is not set, most likely: no plain run in its place
+        p.error("an empty folder or file name")
+    if not a.check:
+        attended()
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if stream is None:   # closed: a pipe would get its number, and a program started here has its own stream there instead
+            os.open(os.devnull, os.O_RDWR)
+    os.umask(0o077)   # every folder made on the way too
+    if not a.verb:
+        return setup(a)
+    if a.check or a.source or a.signer or a.after:
+        p.error(f"{a.verb} takes no option")
+    if (a.verb == "messages") != bool(a.state):
+        p.error("on and off go with messages, and it takes one of them")
+    kit = Kit(False)
+    if a.verb == "rollback":
+        kit.step("rollback", rollback)
+    elif a.verb == "messages":
+        kit.step("Messages", lambda: messages(kit, a.state))
+    else:
+        kit.step("remove", lambda: remove(kit))
+    return kit.code()
+
+
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Refused as e:
+        print(f"{e.verdict:<5} {e}")
+        sys.exit(WORST[e.verdict])

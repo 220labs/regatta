@@ -7,6 +7,18 @@
 # on that Mac: it attaches a window to the same server (`orca open` there reported
 # desktopWindowStatus "available" against a headless serve).
 #
+# At login on macOS, `loginwindow` (`persistentAppPreLaunch`) can reopen the plain desktop Orca app
+# before the LaunchAgent starts, and whether macOS also saves `Orca --serve` itself as an open app at
+# restart is unsettled without a live reboot probe. macOS has no supported per-app default to opt one
+# app out of `loginwindow`'s reopen-at-login (`TALLogoutSavesState` is global; `ApplePersistenceIgnoreState`
+# only drops saved windows, leaving a reopened desktop Orca windowless). So the LaunchAgent runs a
+# short POSIX sh handover before `exec`ing `orca serve --supervise`: once per login session (keyed on
+# boot session UUID and `loginwindow` pid), if a desktop Orca with no `serve` holds the profile and no Orca
+# serve process runs, it sends polite `SIGTERM` to the desktop pid(s) (never `osascript`, which needs a
+# TCC Automation grant an unattended LaunchAgent lacks and can block on its prompt; never `SIGKILL`),
+# waits up to 15 s, and then `exec`s `orca serve --supervise`. It never touches Orca while serve already
+# serves, and never runs again on a later KeepAlive respawn in the same login session.
+#
 # The LaunchAgent's label is config, read on the Mac the agent is installed on (the remote side for
 # HOST, this Mac for `here`), from ${REGATTA_CONFIG:-$HOME/.config/regatta}/wharf-runs/:
 #   serve-label           the label, first non-blank line; org.regatta.orca-serve when absent
@@ -146,7 +158,7 @@ EOF
     unit_text
     if [ "$linger" != yes ]; then echo "+ loginctl enable-linger $me"; fi
     echo "+ screen -S orca-serve -X quit"
-    echo "+ pkill -f '$SERVE_PROC'"
+    echo "+ pkill -f '$SERVE_PROC'"  # cq: pkill-f the dry run prints the command it would run
     echo "+ (wait up to 30 s for it to go)"
     echo "+ systemctl --user daemon-reload"
     echo "+ systemctl --user enable $unit"
@@ -172,7 +184,7 @@ EOF
   mv "$file.new" "$file"
   echo "stopping the Orca running now (up to 30 s)..."
   screen -S orca-serve -X quit >/dev/null 2>&1 || true
-  pkill -f "$SERVE_PROC" 2>/dev/null || true
+  pkill -f "$SERVE_PROC" 2>/dev/null || true  # cq: pkill-f the serve process's own command line, no shared folder
   for i in $(seq 1 15); do pgrep -f "$SERVE_PROC" >/dev/null || break; sleep 2; done
   echo "starting ${unit}..."
   systemctl --user daemon-reload
@@ -237,6 +249,84 @@ ip=$(/Applications/Tailscale.app/Contents/MacOS/Tailscale ip -4 2>/dev/null | he
 if [ -z "$ip" ]; then
   if [ "$DRYRUN" = 1 ]; then ip='<tailscale ip>'; else echo "no Tailscale address on this Mac" >&2; exit 1; fi
 fi
+start_script_xml() {
+  sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g' <<'STARTSH'
+login_id=${ORCA_SERVE_LOGIN_ID:-}
+if [ -z "$login_id" ]; then
+  boot=$(sysctl -n kern.bootsessionuuid 2>/dev/null | LC_ALL=C awk 'NR==1 && NF==1 && $1 ~ /^[A-Za-z0-9-]+$/ {print $1; exit}')
+  lw=$(ps -xww -o pid=,args= 2>/dev/null | LC_ALL=C awk '$2 ~ /(^|\/)loginwindow$/ && $1 ~ /^[0-9]+$/ {print $1; exit}')
+  if [ -n "$boot" ] && [ -n "$lw" ]; then
+    login_id="$boot-$lw"
+  fi
+fi
+stamp=${ORCA_SERVE_STAMP:-}
+if [ -z "$stamp" ]; then
+  if [ -n "${HOME:-}" ] && { [ -d "$HOME/Library/Caches" ] || mkdir -p "$HOME/Library/Caches" 2>/dev/null; }; then
+    stamp="$HOME/Library/Caches/orca-serve-login.$0"
+  elif [ -n "${TMPDIR:-}" ] && [ -d "$TMPDIR" ]; then
+    stamp="${TMPDIR%/}/orca-serve-login.$0"
+  fi
+fi
+do_handover=0
+if [ -n "$login_id" ] && [ -n "$stamp" ]; then
+  prev=$(cat "$stamp" 2>/dev/null || true)
+  if [ "$prev" != "$login_id" ]; then
+    if (printf '%s\n' "$login_id" > "$stamp.tmp.$$") 2>/dev/null && mv -f "$stamp.tmp.$$" "$stamp" 2>/dev/null; then
+      do_handover=1
+    else
+      rm -f "$stamp.tmp.$$" 2>/dev/null || true
+    fi
+  fi
+fi
+scan_orca() {
+  out=$(ps -xww -o pid=,args= 2>/dev/null) || return 1
+  printf '%s\n' "$out" | LC_ALL=C awk '
+    {
+      pid = $1
+      if (pid !~ /^[0-9]+$/ || pid + 0 <= 1) next
+      line = $0
+      sub(/^[ \t]*[0-9]+[ \t]+/, "", line)
+      if (line !~ /^[^ ]*\/Orca\.app\/Contents\/MacOS\/Orca($| )/) next
+      rest = line
+      sub(/^[^ ]*\/Orca\.app\/Contents\/MacOS\/Orca/, "", rest)
+      if (rest ~ /(^| )--serve($| |=)/ || rest ~ /\/cli\/index\.js serve($| )/) {
+        serve = 1
+        next
+      }
+      if (rest ~ /(^| )--type=/ || rest ~ /\/app\.asar(\.unpacked)?\/out\// || rest ~ /(^| )[^ ]*\.(m|c)?js($| )/) next
+      dpids = (dpids ? dpids " " : "") pid
+    }
+    END {
+      if (serve) print "serve"
+      else if (dpids) print "desktop " dpids
+      else print "none"
+    }
+  '
+}
+if [ "$do_handover" = 1 ]; then
+  state=$(scan_orca) || state=none
+  case "$state" in
+    (desktop\ *)
+      ${ORCA_SERVE_KILL:-kill} -TERM ${state#desktop } 2>/dev/null || true
+      wait_s=${ORCA_SERVE_QUIT_WAIT:-15}
+      case "$wait_s" in (""|*[!0-9]*) wait_s=15 ;; esac
+      step_s=${ORCA_SERVE_QUIT_STEP:-1}
+      i=0
+      while [ "$i" -lt "$wait_s" ]; do
+        cur=$(scan_orca) || break
+        case "$cur" in
+          (desktop\ *) ;;
+          (*) break ;;
+        esac
+        sleep "$step_s"
+        i=$((i + 1))
+      done
+      ;;
+  esac
+fi
+exec "$@"
+STARTSH
+}
 plist_text() {
   cat <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -244,6 +334,9 @@ plist_text() {
 <plist version="1.0"><dict>
   <key>Label</key><string>$label</string>
   <key>ProgramArguments</key><array>
+    <string>/bin/sh</string><string>-c</string>
+    <string>$(start_script_xml)</string>
+    <string>$label</string>
     <string>$orca</string><string>serve</string><string>--supervise</string>
     <string>--pairing-address</string><string>$ip</string>
   </array>
@@ -261,7 +354,7 @@ if [ "$DRYRUN" = 1 ]; then
   echo "+ plutil -lint $plist"
   remove_old
   echo "+ screen -S orca-serve -X quit"
-  echo "+ pkill -f 'Orca.app/Contents/MacOS/Orca .*serve'"
+  echo "+ pkill -f 'Orca.app/Contents/MacOS/Orca .*serve'"  # cq: pkill-f the dry run prints the command it would run
   echo "+ (wait up to 30 s for the Orca app to quit)"
   run launchctl bootout "gui/$uid/$label" 2>/dev/null
   run launchctl bootstrap "gui/$uid" "$plist"
@@ -277,7 +370,7 @@ mv "$plist.new" "$plist"
 remove_old
 echo "stopping the Orca running now (up to 30 s)..."
 screen -S orca-serve -X quit >/dev/null 2>&1 || true
-pkill -f "Orca.app/Contents/MacOS/Orca .*serve" 2>/dev/null || true
+pkill -f "Orca.app/Contents/MacOS/Orca .*serve" 2>/dev/null || true  # cq: pkill-f the Orca app's serve process, no shared folder
 for i in $(seq 1 15); do pgrep -x Orca >/dev/null || break; sleep 2; done
 echo "starting ${label}..."
 launchctl bootout "gui/$uid/$label" 2>/dev/null || true

@@ -1,0 +1,10 @@
+[Unit]
+Description=GARM rented runner accounting and budget stops
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/garm-ci.env
+ExecStart=/usr/bin/python3 ${CI_CHECKOUT}/modules/wharf/bin/ci-provider ${CI_CHECKOUT} --garm meter --pools ${CI_POOLS}
+TimeoutStartSec=240
+UMask=0077

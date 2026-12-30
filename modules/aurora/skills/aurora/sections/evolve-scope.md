@@ -3,8 +3,8 @@
 One scope of the registry at one explicit cycle id and evidence cutoff (`docs/self-improvement-scope-pass-2026-10-30.md`),
 run from `<anchor>` on the scope's login and yard in three ordered operations: **reconcile** last cycle's
 routed items and due benefit checks, **inspect** the window's delta through the fourteen lenses of
-`<module>/lenses.json` with one rotating deep lens, and **propose** at most five validated findings after a
-blinded critic checks the cold artefact. `<regatta>`, `<module>`, `<vault>`, `<layer>` and `<owner>`:
+`<module>/lenses.json` with one rotating deep lens, and **propose** at most the scope's findings cap of validated
+findings after a blinded critic checks the cold artefact. `<regatta>`, `<module>`, `<vault>`, `<layer>` and `<owner>`:
 the aurora skill's "Where things are". `--days N` widens the window (default 7).
 
 ## 0. Where and open — stop if not ready or earned quiet
@@ -16,14 +16,15 @@ the aurora skill's "Where things are". `--days N` widens the window (default 7).
 
 Each prints `<name> <value>` lines (`<anchor>`, `<staging>`, `<profile>`, `<deep-lens>`, `<outside>`,
 `<dream>`, `<draft>`, `<inbox>`, `<section>`, `<words>`, `<memory>`, `<members>`, `<records-branch>`).
-On `ready no — <why>` from either, stop, say the why in one line, and write nothing. Never post to the
+On `ready no — <why>` from either, stop, say the why in one line, and write nothing; but where
+`scope-pass where` prints `vault-records yes`, `evolve where`'s word alone decides. Never post to the
 bulletin from this pass: `weekly-run` posts from the vault. Read only this scope's repos, `<vault>` and
 `<layer>` — never another scope's folders, and never `<projects>` wholesale.
 
 Run the zero-token collectors and open the collector manifest:
 
 ```bash
-<module>/bin/evolve open <scope> --quiet-exit
+<module>/bin/evolve open <scope> --day <date> --quiet-exit
 ```
 
 `open` and `record` take this session's id from the environment as the pass's own (`--session` names another),
@@ -33,7 +34,8 @@ or `sextant/<date>-research.json`, marking `outside: stale` when absent or incom
 findings, picks this cycle's `<deep-lens>`, and runs `evolve coverage --scope <scope> --open`.
 - **Exit 3 (`quiet`)**: every required collector reported fresh, no declared source or git ref outside
   `dreams/` and `evolve/` moved since the last `complete` pass, no exclusion is overdue, and no
-  `benefit_check` is due. `open` wrote the `quiet` receipt at zero model cost — stop and write nothing else.
+  `benefit_check` is due. `open` wrote the `quiet` receipt at zero model cost, or kept the day's `complete` one
+  and said so — stop and write nothing else.
 - **Exit 2**: a collector, the registry, `lenses.json` or the scope's profile failed (`held` / `failed`,
   never quiet, leaving the last complete cutoff where it was). Say why in one line and stop.
 
@@ -58,17 +60,22 @@ Gather the scoped readers not already in `open`'s packet:
 <regatta> interruptions --days 7 --list all --scope <scope>
 <regatta> repos --branches --scope <scope>
 <module>/bin/evolve meetings --scope <scope>
+<module>/bin/evolve people --scope <scope>
 <module>/bin/evolve conformance --scope <scope> --days 7
 ```
 
 Walk every lens in `<module>/lenses.json` not listed in `<profile>`'s `not_applicable`, reading its
-declared sources and `<profile>`'s `sources`, `bars` and `observation_windows`:
+declared sources and `<profile>`'s `sources`, `bars` and `observation_windows`. `open` fetched each repo and counts what
+origin holds as read by this pass: where a checkout is behind, read the file from origin's primary branch
+(`git show origin/<primary>:<file>`, `main` in most repos):
 - **1–6** (`strategy`, `commercial`, `product`, `engineering`, `tools`, `process`): `north-star`
   (`north-star.json`), `principles` (`PRINCIPLES.md`), `ops` intake and `beacon`, `probes`, `todo`
   (`TODO.md`), `board` (`keel`), `review-gate` (`review-gate.jsonl`), `build-review`
   (`build-review.jsonl`), `trim`, `helm`, `dispatch`, `account`, `week-digest`, `interruptions`, and
-  `repo-git`.
-- **7–8** (`people`, `meetings`): only what the owner wrote and committed — `meeting-notes` in
+  `repo-git`. A pass on Antigravity or Codex reads the goals with `<regatta> sextant north-star show --json`, never
+  by opening the file: it may be a link into the vault, which the guard closes to a vendor.
+- **7–8** (`people`, `meetings`): only what the owner wrote and committed — `evolve people`'s dated waits,
+  oldest first (a name marked `not in helm/people` is a guess: open the line before citing it) — and `meeting-notes` in
   `<anchor>/meetings/` (`templates/meeting.md`: pre-brief `Read before`, after-action, dated if-then
   commitments `Confirmed: yes|pending`). Never read mail, calendar, contact books, recordings or an
   employer tool's transcripts; absent notes stay `source_missing`.
@@ -90,19 +97,25 @@ root mechanism rather than skimming. Every candidate must earn its `kind`:
 - **`strength`**: repeatable mechanism ≥ 2 MADs past fleet median with `n >= 5` (under 5: watch line
   only), naming `capitalize_as` (`double_down | transfer_trial | extract | sounding`).
 
-## 3. Blinded critic and draft — at most five findings
+## 3. Blinded critic and draft — at most the scope's findings cap
+
+The cap: `evolve open` prints it (`findings cap: N (profile|default)`, `findings_cap` in its JSON); 5 unless the
+scope's profile sets `findings_max` (1–20). A wider cap is a wider budget, never a lower bar: propose only findings
+that earn their `kind`, however few.
 
 Draft in `<staging>` (for `atlas`, `<staging>` sits outside `<vault>` so `atlas`'s SessionEnd hook never
 commits unchecked dirt; for other scopes `<staging>` is `<anchor>`):
 1. `<staging>/evolve/<date>.findings.json` — `findings` schema (`version: 1`, `scope`, `cycle`, `cutoff`,
-   at most 5 `findings`), each `action_id` from `<module>/bin/evolve action-id <id> <version> <target_scope>`,
+   at most the cap's `findings`), each `action_id` from `<module>/bin/evolve action-id <id> <version> <target_scope>`,
    with `evidence_refs` counts, `acceptance_check`, dated `benefit_check`, `outcome_class` and `status`.
 2. `<staging>/evolve/<date>.md` — readable summary: `# Evolve — <scope> — <date>`, `## Reconciled`,
    `## Deep lens: <deep-lens>`, `## Outside` (`complete` or `outside: stale`), `## Findings`, and
    `## Feedback from <owner>`.
 3. When `<dream>` and `<draft>` apply (non-layer anchors), write `<dream>` and `<draft>` (`# Upstream — <date>`,
-   generalised `U1…` lines with counts and kinds only; confidential scopes name no `<members>`, path,
-   `<words>` entry or scope name, and run `<module>/bin/scope-pass check <scope> --judge` until `clean`).
+   generalised `U1…` lines with counts and kinds only; confidential scopes name no path or listed file
+   of the scope, confidential node host or `<words>` entry — bare scope, repo and branch names pass —
+   and run `<module>/bin/scope-pass check <scope> --judge` until `clean`).
+   In `<dream>`, each P- and Q-item ends with `➤ Recommended: <pick>` followed by an empty `➤ Answer:` line that only the owner fills.
 
 Run the blinded critic over the cold artefact (stripped of owner preferences and overrule history; on a
 confidential scope Anthropic-only inside the node, never an external challenger):
@@ -112,20 +125,22 @@ confidential scope Anthropic-only inside the node, never an external challenger)
 <module>/bin/evolve validate findings <staging>/evolve/<date>.findings.json --scope <scope>
 ```
 
-Drop or tighten any finding the critic or validator flags (unrunnable `acceptance_check`, missing
-`counterevidence`, undated `benefit_check`, a `blind_spot` that adds no sensor, or an `id` holding its cycle).
+`critic` exits 2 with `critic: skipped, the model did not run (…)` when its model call cannot run: the findings
+had no critic, so say so in the summary, never "clean". Drop or tighten any finding the critic or validator flags (unrunnable `acceptance_check`, missing
+`counterevidence`, undated `benefit_check`, a `blind_spot` that adds no sensor, an `id` holding its cycle, or a
+count past the cap).
 
 ## 4. Record and report
 
 ```bash
-<module>/bin/evolve record <scope>
+<module>/bin/evolve record <scope> --day <date>
 ```
 
 `record` validates the findings, commits `atlas`'s files into `<vault>` (through `knowledge-commit`, never
 leaving drafts in the layer) or commits `evolve/<date>.*` with `scope-pass record <scope>` onto
 `<records-branch>` (removing untracked working-tree copies, judging and writing `<inbox>` and the export
 receipt), exports an open scope's findings list for plumb's `asks` matcher (never a confidential scope's),
-and promotes the opening manifest (`evolve coverage --scope <scope> --promote`):
+and commits the opening manifest beside them, the baseline the next pass of every host with the same profile, lenses file, North Star and registry entry is judged against:
 - **0** — recorded (`complete`). Unattended: stop. Interactive: one line per upstream item, top finding,
   and `<records-branch>` (or `<vault>/evolve/<date>.md` for `atlas`).
 - **3** — held: a confidential scan or `scope.upstream` `leak` moved the draft to `dreams/<date>-upstream-held.md`;

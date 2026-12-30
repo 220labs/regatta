@@ -30,6 +30,10 @@ and one line when anything is unsafe. Your part: map the flag, name the branch f
 | `--cancel` | `pickup move --cancel` | a pending move, or a cloud move `/teleport` never took |
 | `--check <id>` | `pickup move --check <id>` | the fork's first reply against the source's model and effort (R2) |
 
+A confidential scope's branch goes only to a host the registry allows for its repo, never the cloud; the
+script refuses the rest before it writes anything. Relay that refusal and stop: never carry the conversation
+another way.
+
 A `--to` acts on this session's own branch: run it from this session's directory, no REF.
 Words after the flag that are an instruction rather than a name ("…and finish the deploy")
 go along as `--note '<instruction>'`; the target gets them after its orientation. Always
@@ -76,7 +80,8 @@ interactive by nature. Say which one this run exercised:
 Every handoff ends this session's job. The very last thing said, in upper case, so the owner can
 tell a finished move from a working session. `<OWNER>, ` opens each line: the owner's name from the
 core's `regatta/owner` key, upper-cased, as the core's `ADDRESS` has it (no owner configured: the line
-starts at `THIS`); `<PEER>` is the target's name from `wharf-runs/ssh` and `<LAPTOP>` the laptop's from `regatta/laptop`,
+starts at `THIS`); `<PEER>` is the target's name from `wharf-runs/ssh` and `<LAPTOP>` the laptop the move goes to (`--to`'s host as
+`pickup` printed it: `regatta/laptops` may name two),
 upper-cased, one word each (the Stop check matches `\S+` there):
 
 | outcome | line |
@@ -88,6 +93,10 @@ upper-cased, one word each (the Stop check matches `\S+` there):
 | `--from`, `--from-cloud` into VS Code | `✅ <OWNER>, THIS WAS ONLY THE MOVE — CLOSE THIS SESSION. THE WORK CONTINUES IN THE NEW TAB.` |
 | `--from-cloud` into Terminal | `✅ <OWNER>, THIS WAS ONLY THE MOVE — CLOSE THIS SESSION. THE WORK CONTINUES IN TERMINAL.` |
 | `--to-cloud` | `🛑 <OWNER>, THIS SESSION GOES TO THE CLOUD FROM THE NEW TERMINAL WINDOW — ANSWER /TELEPORT THERE, THEN CLOSE THIS TAB.` |
+
+A 🛑 line that asks a command typed (`TYPE /MOVE …`) has the reply carry it too, in a fenced block at its top under
+**Do this now** (the owner's rules): keel's Stop check refuses the `WAITS TO MOVE` line without one; the `READY TO MOVE` line,
+which it does not judge, carries its block by the same rule.
 
 `--cancel` and `--check` hand nothing over: no closing line.
 

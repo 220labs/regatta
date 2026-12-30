@@ -1,0 +1,775 @@
+"""shell_reader, the small reader of shell text the checkpoint hook asks beside its own reading, and the hook's bound
+(docs/hook-guard-gaps-redo-2026-12-24.md, S1 to S3).
+
+Pure cases: a command in, the commands a shell would run out, or Unmodelled. Nothing is run, no disk, no network."""
+import sys
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hooks"))
+import shell_reader as r  # noqa: E402
+
+D = "python3 scripts/deploy.py x.yaml"
+DW = D.split()
+S = "S='cd x\nsudo reboot'; "
+SW = "S=cd x\nsudo reboot"
+
+
+def words(command):
+    """Each command's words; an assignment, a mark or a keyword that stands alone is left out."""
+    return [[w.value for w in c.words] for c in r.scan(command).cmds if c.words]
+
+
+def why(command):
+    """The reason `command` is left to main, or None when it is read."""
+    try:
+        r.scan(command)
+        return None
+    except r.Unmodelled as e:
+        return str(e)
+
+
+def runs(command):
+    """The commands offers() gives for `command`, each substitution's before the command that holds it."""
+    return [" ".join(o.words) for o in r.offers(command, "/s")]
+
+
+class Reader(unittest.TestCase):
+    def reads(self, table):
+        for command, want in table:
+            with self.subTest(command):
+                self.assertEqual(words(command), want)
+
+    def leaves(self, table):
+        for command, reason in table:
+            with self.subTest(command[:80]):
+                self.assertEqual(why(command), reason)
+
+    def test_held_group_13_read(self):
+        self.reads([
+            (f"x=${{line%% #*}}; {D}", [DW]),
+            (f"echo start;>log {D}", [["echo", "start"], DW]),
+            (f"true;2>/dev/null {D}", [["true"], DW]),
+            (f"ls||</dev/null {D}", [["ls"], DW]),
+            ("test -f a&&>/srv/x.plist", [["test", "-f", "a"]]),
+            (S + 'ssh box "$S"', [["ssh", "box", "$S"]]),
+            (S + 'eval "$S"', [["eval", "$S"]]),
+            (S + 'bash -c "$S"', [["bash", "-c", "$S"]]),
+            (S + 'echo "$S" | bash', [["echo", "$S"], ["bash"]]),
+            (S + 'bash <<< "${S}"', [["bash"]]),
+            (S + 'su r -c "$S"', [["su", "r", "-c", "$S"]]),
+            ("ssh host 'uptime\nrm x'", [["ssh", "host", "uptime\nrm x"]]),
+            (f"docker exec c sh -c 'ls\n{D}'", [["docker", "exec", "c", "sh", "-c", f"ls\n{D}"]]),
+            (f"echo hi # {D}", [["echo", "hi"]]),
+            (f"echo ${{x%% #*}} # {D}", [["echo", "${x%% #*}"]]),
+            ("cat scripts/deploy.py |& head", [["cat", "scripts/deploy.py"], ["head"]]),
+            ("cat scripts/deploy.py &> /tmp/x", [["cat", "scripts/deploy.py"]]),
+            ("{ cat scripts/deploy.py; }; { ls; } | bash", [["cat", "scripts/deploy.py"], ["ls"], ["bash"]]),
+            (S + 'git commit -m "$S"', [["git", "commit", "-m", "$S"]]),
+            ("git commit -m 'x\nsudo reboot'", [["git", "commit", "-m", "x\nsudo reboot"]]),
+            ("awk -F'\"|:' '{print $2}' f", [["awk", "-F\"|:", "{print $2}", "f"]]),
+            ("awk '{print $1 | \"sort -u\"}' f", [["awk", '{print $1 | "sort -u"}', "f"]]),
+            ("awk '$2 ~ /a|b/ {print}' f", [["awk", "$2 ~ /a|b/ {print}", "f"]]),
+            ("cat f | xargs sed -n 5p", [["cat", "f"], ["xargs", "sed", "-n", "5p"]]),
+            ("ssh host 'uptime\n# never reboot here\ndf -h'", [["ssh", "host", "uptime\n# never reboot here\ndf -h"]])])
+        self.assertEqual([w.value for w in r.scan(S + "ls").cmds[0].assigns], [SW])
+
+    def test_held_group_13_left_to_main(self):
+        self.leaves([
+            (f"cat <<EOF.x\nhi\nEOF.x\n{D}", "a here-document"),
+            (f"f() {{ echo '{D}'; }}; f | bash", "an array, a function or a glob group"),
+            ("x=($(sudo reboot))", "an array, a function or a glob group"),
+            (f'cmd=({D}); "${{cmd[@]}}"', "an array, a function or a glob group"),
+            ("local cmd=(sudo apt)", "an array, a function or a glob group"),
+            ("case $x in\n  reboot) sudo reboot ;;\nesac", "case"),
+            ("cat scripts/deploy.py; case $x in a) ls;; esac | bash", "case"),
+            ("ssh host \"$(cat <<'EOF'\nls\nreboot\nEOF\n)\"", "a here-document")])
+
+    def test_every_other_reason(self):
+        self.leaves([
+            ("echo ${ ls; }", "a substitution"), ("echo ${|ls; }", "a substitution"),
+            ("cat ${(e):-'$(ls)'}", "a substitution"),
+            ("${x:-<(ls)}", "a substitution"), ('echo "${x#<(sudo reboot)}"', "a substitution"), ('echo "${x/b/>(ls)}"', "a substitution"), ("echo $[1+2]", "arithmetic"),
+            ("((x++))", "arithmetic"), ("for ((;;)); do ls; done", "arithmetic"), ("cat <<-E\nx\nE", "a here-document"),
+            ("ls ;; ls", "case"), ("esac", "esac"), ("function f { ls; }", "function"), ("select x in a; do ls; done", "select"),
+            ("coproc ls", "coproc"), ("for x\nin a; do ls; done", "in"), ("ls @(a|b)", "an array, a function or a glob group"),
+            ("(ls) (x)", "an array, a function or a glob group"), ("(ls) x", "words after a group or a test"),
+            ("if a; then b; fi x", "words after a group or a test"), ("ls)", "a stray )"), ("ls; }", "a stray }"), ("(ls; }", "a stray }"),
+            ("while a; do b; fi", "a stray fi"), ("(ls", "a group never closes"), ("if a; then b", "a group never closes"),
+            ("{ ls }", "a } that opens nowhere"), ("echo 'a", "a quote never closes"), ('echo "a', "a quote never closes"),
+            ("echo $'a", "a quote never closes"), ("echo ${x", "a ${ never closes"), ("echo ${x:-a\nb}", "a ${ never closes"),
+            ("[[ -n a\n]]", "a [[ never closes"), ("[[ a # ]]", "a [[ never closes"), ("echo a >", "a redirect with no target"),
+            ("echo > #x", "a redirect with no target"), ("echo > \\\n  \n", "a redirect with no target"), ("echo \\", "a backslash ends the text"),
+            ("exec {fd}> f", "a redirect that names its descriptor"), (">f if a; then b; fi", "a keyword after a redirect"),
+            (">f [[ a && b ]]", "a keyword after a redirect"), ("a 2147483648>f b", "a descriptor of two digits"),
+            ("nice -n 10>f sudo x", "a descriptor of two digits"),
+            ("for x do ls; done", "a for header"), ("for $x in a; do ls; done", "a for header"),
+            ('echo "${x%\'}\'}"', "a single quote in a quoted ${"), ("echo $\\\n(ls)", "a $ before a continued line")])
+
+    def test_a_substitution(self):
+        self.reads([
+            ('a "$(x)" b$(y)c `z` ""', [["a", "$()", "b$()c", "$()", ""]]), ("a <(x) b>(y) 2>(z)", [["a", "$()", "b$()", "2$()"]]),
+            ("$(x) a", [["$()", "a"]]), ('a "${u:-$(x "}")}" ${u:-`x`}', [["a", "${u:-$()}", "${u:-$()}"]]), ("a $() $(<f) $( # c\n)", [["a", "$()", "$()", "$()"]]),
+            ("[[ -n $(x) && -e <(y) || $z == \"`w`\" ]] && b", [["[[", "-n", "$()", "-e", "$()", "$z", "==", "$()", "]]"], ["b"]]),
+            ("RANDOM=$(x) a >& \"$(y)\"", [["a"]]), ("for f in $(x); do a; done", [["a"]])])
+        for command, want in (
+                ("x=$(a; b | c) d", ["a", "b", "c", "d"]), ('a "$(b "$(c ")")")" e', ["c )", "b $()", "a $() e"]), ("a `b \\`c \\\\\\`d\\\\\\`\\``", ["d", "c $()", "b $()", "a $()"]),
+                ("a > >(b) 2> \"$(c)\"", ["b", "c", "a"]), ("{ a; } > >(b)", ["a", "b"]), ("[[ $(a) =~ (x|y) ]] && b", ["a", "b"]),
+                ("a $( (b) ) $( { c; } ) $(if d; then e; fi)", ["b", "c", "d", "e", "a $() $() $()"]), ("for x in $(a); do b; done", ["a", "b"]),
+                ("m=${u:-$(sudo a)} b", ["a", "b"]), ("a '$(b)' \\$(c", None), ("a '$(b)' '`c`' \"\\$(d)\" \"\\`e\\`\"", ["a $(b) `c` $(d) `e`"]),
+                ('x="`grep -c \\"a|reboot\\" f`"', ["grep -c a|reboot f"]), ('a `b \\"c d\\"`', ['b "c d"', "a $()"]), ("a $(b\\\n c)", ["b c", "a $()"]),
+                ("a $(b)$(c) && d", ["b", "c", "a $()$()", "d"]), ("a $(time b) $(! c)", ["b", "c", "a $() $()"])):
+            with self.subTest(command):
+                self.assertEqual(None if why(command) else runs(command), want)
+
+    def test_a_substitution_left_to_main(self):
+        self.leaves([
+            ("a $(b", "a substitution never closes"), ("a $(b # )", "a quote in a comment in a substitution"), ("a `b", "a substitution never closes"), ("a <(b; (c)", "a substitution never closes"),
+            ("a $(b # it's\n)", "a quote in a comment in a substitution"), ('a "$(b # \\\n)\nc)"', "a quote in a comment in a substitution"),
+            ("a <(b # x\\\\\n)\nc)", "a quote in a comment in a substitution"),   # bash 3.2 runs c, here and in the next five
+            *((x % r'`b \"d;c;\"`', "a backslash in a backtick pair in a ${") for x in (
+                'a "${x:-%s}"', 'a "${x%%%s}"', 'a "${x:-"%s"}"', 'a "${x:-${y:-%s}}"', 'a ${x:0:"%s"}')), ("a $(b))", "a stray )"), ("a $( { b )", "a stray )"), ("a $(b; (c)", "a substitution never closes"),
+            ("a $(case $x in b) c;; esac)", "case"), ("a `f() { b; }`", "an array, a function or a glob group"), ("a &>(b)", "a redirect with no target"), ("a >>(b)", "a redirect with no target"),
+            *((f'a "${{x:-"`{x}`"}}"', "a backslash in a backtick pair in a ${") for x in (r"b \;c;", r"b \|c", r"b \&c", r"b \'x';c;'y\'", r"x=1\ c", "x=1\\\tc", r"b;\(c\)", r"\! c", r"b 'a\.c'", r"b \\\;c")),   # and here
+            ("$(a)=x b", "a program after a ="), ("$(a)$'\\x41'", "an escape in $'…'"), ("m[$(a)]=1 b", "a subscript"), ("a $m[$(b)]", "a subscript"), ("a >& '$(b)'$(c)", "a quoted substitution the shell may run"),
+            ("[[ '$'$(a)'(b)' -eq 1 ]]", "a quoted substitution the shell may run"), ("[[ func$(a)tions[ls]=5 -eq 5 ]]", "a table of what names run")])
+        for command, want in ((r'a "${x:-$(e "`b \"d;c;\"`")}"', ["b d;c;", "e $()", "a ${x:-$()}"]), ("a $(b # \\x\n)", ["b", "a $()"]),   # the shells agree
+                              ("a `b # x\\\n'\nc #'`", ["b", "c", "a $()"]), ('a "`b # x\\\n\'\nc #\'`"', ["b", "c", "a $()"]), ("a `b # x\\\nc`", ["b", "a $()"]),
+                              ("a `'b\\\n' x`", ["b x", "a $()"]), ("a `b # x\\\\\nc`", ["b", "c", "a $()"]), ('a "${x:-"`b \\`c\\` \\$y \\\\\\\\\\\nd`"}"', ["c", "b $() $y \\d", 'a ${x:-"$()"}']),
+                              (r'a "${x:-`b`}`b \"d;c;\"`"', ["b", "b d;c;", "a ${x:-$()}$()"])):
+            self.assertEqual(runs(command), want, command)
+        self.assertEqual(runs("${u:-$(a '$(' \"it's\" '{ x; }')} b '$' >& ${v:-$(c 'functions[ls]')}"),   # what a substitution holds is no text of its holder
+                         ["a $( it's { x; }", "c functions[ls]", "${u:-$()} b $"])
+
+    def test_a_substitution_the_shells_read_apart(self):
+        """Where bash 3.2 or zsh runs a c, or gives b another argument, and a plain reading has neither."""
+        self.leaves([
+            *((c, "a $'…' in a substitution in a ${") for c in (
+                """a "${u:-$(b $'x;c;')}\"""", """v="${u:=$(b $'x\\nc')}\"""", """a "${u:-$(b; $(d $'x;c'))}\"""", """a "${u:-$(b <(d $'x;c'))}\"""")),
+            *((c, "a } in a substitution in a ${") for c in (
+                """a "${u:-$(b {} '"|c "')}\"""", """a "${u:-$({ b; } ; d '"|c "')}\"""", """a "${u:-$(b $(d {x,y}) '"|c "')}\"""")),
+            *((c, "a quote in a comment in a substitution") for c in ("a ${u:-$(b # } | c\n)}", "v=${u:-$(b # {w} & c\n)}")),
+            *((c, "a brace list in a quoted substitution") for c in (
+                """a "$(b "{x'"',";c;"}"\\')\"""", """a "$("{b" "x,"c d"}")\"""", """a "$("{b"; "x,"c d"}")\"""", """a "`b "{x'"',"\nc\n"}' `\"""", """a > "$("{b" "{x},"c d"}")\"""",
+                """a "$(b "{$,x}(c)")\"""", """a "$(b "{x,$}(c)")\"""", """a "`b "x{$,y}(c) z"`\"""", """a "$("{b`e # }`" "x,"c d"}")\"""",
+                """a "$("{b" "x,"c d"$(e {)}")\"""", """a "$(b "{a..Z}c #"'"`"'\\' )\"""", """a "$(b {'"{x\\',y'; c 'z\\'})\"""", "a <(b {#,x}'\nc\n')", "a <(b {x,#}'\nc\n')",
+                "a <({ e a,c x; })", "a >({ b ,c x; })", 'a "$(d <({ e a,c x; }))"', "a <({ b\n,c x; })")),
+            *((c, "backslashes behind a $( in a backtick pair") for c in (r"a `b $(\\\\c x)`", r'a "`b $(\\\\c x)`"', r"a `b $(d $(\\\\c x))`",
+                "a `b $(\\\n\\\\\\\\c x)`", "a `b $\\\n(\\\\\\\\c x)`")),
+            *((c, "a # behind a blank in a substitution") for c in ("a \"$(b \\ #'\n) $(c)')\"",)),
+            *((c, "a ) or a # in a ${ in a substitution") for c in ("""a "$(b ${z%)} '$(c)')\"""", "a \"$(b ${z% #} '\n) $(c)')\"", "a \"$(b ${z%\\ #} '\n) $(c)')\"")),
+            *((c, "a $$ in a substitution") for c in ("""a `b "$$[']" ']"; c #'`""", 'a $($$"c" x)', 'a <($$"c" x)', """a `b "$$(')" ')"; c #'`""", """a $(b "$$(')" ')"; c #')""")),
+            *((c, "a backslash behind a redirect in a backtick pair") for c in (
+                r"a `v=1>\\c`", r'a "`v=1>\\c y`"', r"a `b x<\\y`", r"a `b x>\$c d`", r"a `b x>\`c\` d`", r'a "`v=1>\"c\" y`"', r"a `v=1<1\\c y`", r"a `2&\\c`", "a `v=1>\\\n\\\\c`"))])
+        self.assertEqual([runs(c) for c in (
+            'a "${u:-$(b +%s)}"', """IFS=$'\\n' a $(b $'\\t') {}""", """a "$(b '{"x": "y", "z": 1}' "{\\"x\\": 1, \\"y\\": 2}" "{x,y}")\"""", 'a "${u:-$(b ${w:-x} "}")}"', r"a `b '\\$' >c 2>&1`")],
+            [["b +%s", "a ${u:-$()}"], ["b \t", "a $() {}"], ['b {"x": "y", "z": 1} {"x": 1, "y": 2} {x,y}', "a $()"], ["b ${w:-x} }", "a ${u:-$()}"], [r"b \$", "a $()"]])
+        for command, want in (("a <(b '{x, y}' f) <(c \"{print $1, $2}\" g) <(d {x,y})", ["b {x, y} f", "c {print $1, $2} g", "d {x,y}", "a $() $() $()"]),
+                              ('a "$$(b)" $$"c"', ["a $$(b) $$c"]), ("a <({ b ../x; c; }) <( { d x,y; e; } )", ["b ../x", "c", "d x,y", "e", "a $() $()"]),
+                              ('a <(b {"x","y"}; c)', ['b {x,y}', "c", "a $()"]), ("a <(b $(d {x,y} e; { f 1,2; }))", ["d {x,y} e", "f 1,2", "b $()", "a $()"]),
+                              (r'a "$(b "${f%)}" ${f%\)} \  # c' "\n)\"", [r"b ${f%)} ${f%\)}  ", "a $()"]), ('a $(b "$$ (c)")', ["b $$ (c)", "a $()"]), (r"a `b $(\\c)`", ["c", "b $()", "a $()"])):
+            self.assertEqual(runs(command), want, command)
+
+    def test_a_sum(self):
+        self.reads([("a $((1+2)) x$(( (n + ${m}) * 3 << 2 ))y \"$((16#ff & $#))\" $((n>1?2:3))", [["a", "$()", "x$()y", "$()", "$()"]]),
+                    ("i=$((i+1)); [[ $((i % 2)) -eq 0 ]] && b", [["[[", "$()", "-eq", "0", "]]"], ["b"]])])
+        self.leaves([(c, "arithmetic") for c in ("a $((b) | (c))", "a $((1 + $(b)))", "a $((`b`))", "a $((m['$(b)']))", "a $((1", "a $(((((1)))))", "a $((1\n+2))", "a $((1 <(b)))")])
+        self.leaves([("a $((BASH_CMDS=5)); 0", "a table of what names run")])
+
+    def test_a_quoted_substitution_the_shell_runs(self):
+        self.leaves([(c, "a quoted substitution the shell may run") for c in (
+            "cat ${x:'m[$(x)]'}", "cat ${x:$'m[$(x)]'}", 'cat ${x:"m[\\$(x)]"}', "cat ${x:'m[`x`]'}",
+            "[[ ${z:-'n[$'\\(x\\)]} -eq 1 ]]", "[[ -v ${z-n[\\$'(x)]'} ]]", 'cat ${HOME:n[\\$"(x)]"}', "cat >& ${x:-log\\$\\(x\\)}",
+            '[[ "${x:-m[\\$}(y)]" -eq 1 ]]', "[[ 'm[$'\"(x)]\" -eq 1 ]]", "make >& 'log<(x)'", "make >& a\\>\\(x\\)", "make >& '${ x; }'",
+            "make >& 'log$(sudo reboot)'", 'make 1>& "log\\$(x)"', "make >& 'a`x`'", "[[ 'x[$(sudo reboot)]' -eq 1 ]]", "[[ -v 'x[$(x)]' ]]",
+            "[[ 'x[`x`]' -lt 1 ]]", '[[ ${u:-"m[\\$\\\n(x)]"} -eq 1 ]]', 'make >& ${u:-"\\$\\\n(x)"}', "[[ 'm[$\\\n(x)]' -eq 1 ]]",
+            "[[ m['$'(x)] -eq 1 ]]", "[[ m[\\$(x)] -eq 1 ]]", '[[ 1 -lt "m[\\$"(x)] ]]', '[[ m[$"(x)"] -eq 1 ]]', "make >& ${x/a/'{$,b}(y)'}",
+            "make >& '<{a,(y)}'", "make >& '>{b,(sudo reboot)}'", "make 1>& '{a,$}{c,(y)}'", "make >& '{a,<}{(y),b}'", "make >& ${x/a/'<{a,(y)}'}")])
+        self.reads([("[[ $ip =~ ^([0-9]{1,3}\\.){3}[0-9]+$ ]] && a", [["[[", "$ip", "=~", "^", "[0-9]{1,3}.", "{3}[0-9]+$", "]]"], ["a"]]),
+                    ('a >& "$log" b >& ${x}.log 2>&1', [["a", "b"]])])
+        self.reads([("echo '$(x)' > '$(x)'", [["echo", "$(x)"]]), ("[[ $x -eq '1' ]]", [["[[", "$x", "-eq", "1", "]]"]])])
+
+    def test_a_subscript_inside_braces(self):
+        self.leaves([(c, "a subscript") for c in ("cat ${m['$(sudo reboot)']}", "cat ${m[}'$(x)']}", "cat ${m[')'}'$(x)']}", "cat ${m[']'}'$(x)']}",
+                                                  "cat ${m[$'$(x)']}", "cat ${#m[\\$(x)]}", 'cat "${!m[\'x\']}"')])
+        for typed in ("${m[@]}", "${#m[*]}", "${m[$i + 1]}", "${m[${#m[@]}-1]}", "${m[${i}]}", '${m["$k"]}', '"${m["$k"]:-x}"', "${m[1]%.*}"):
+            with self.subTest(typed):
+                self.assertEqual(words(f"echo {typed}; ls"), [["echo", typed.strip('"') if typed[0] == '"' else typed], ["ls"]])
+
+    def test_a_subscript_after_a_bare_name(self):   # zsh evaluates it
+        self.leaves([(f"cat {c}", "a subscript") for c in ("$x['$(y)']", "$x['`y`']", "$#x['$(y)']", "$~x['$(y)']", "$?['$(y)']", "$$['$(y)']",
+                                                           ">f$x['$(y)']", "$m[ 1 ]", "$m[1;y]", "$m[(r)a]",
+                                                           "$é['$(y)']", "\"$x[\"'$(y)'\"]\"", '"$x[m[\\$(y)]]"', '"$x[\\$(y)]"')])
+        self.leaves([(f"cat {c}", "a continued line inside a name") for c in (
+            '"$x\\\n["\'$(y)\'"]"', '"$x\\\n\\\n[m[\\$(y)]]"', '"$x\\\ny[m[\\$(y)]]"', '"$#\\\nx[m[\\$(y)]]"', '"$~\\\nx[m[\\$(y)]]"')])
+        self.reads([('cat "$x\\\n y" "$x\\\n"', [["cat", "$x y", "$x"]])])
+        self.reads([("a $m[1] $m[$x] $m[${#m}] $m[1,-1] $m[\"$k\"]", [["a", "$m[1]", "$m[$x]", "$m[${#m}]", "$m[1,-1]", "$m[$k]"]]),
+                    ("a \"$x[1] $m[$i] $x\" ${x}[1] $x\\['$(y)']", [["a", "$x[1] $m[$i] $x", "${x}[1]", "$x[$(y)]"]])])
+
+    def test_a_modifier_after_a_bare_name(self):   # zsh's `:F:…:` evaluates what it holds
+        self.leaves([(c, "a quoted substitution the shell may run") for c in (
+            "cat $x:F:'m[$(y)]':h", 'cat "$x[1]:F:m[\\$(y)]:h"', "cat $m[${m[1]}]:F:'m[$(y)]':h", "cat $#x:h:F:'m[$(y)]':h", "cat $~x:s/a/b/:gF:'m[`y`]':h",
+            "cat >$x:F:'m[$(y)]':h", "z=$x:F:'m[$(y)]':h", "for f in $1:F:'m[$(y)]':h; do a; done", 'cat "$x:\\\nF:m[\\$(y)]:h"')])
+        self.reads([("cat $PWD:/Files \"$h:$x:F\" $x:h '$x:F $(y)' $x'$(y)'", [["cat", "$PWD:/Files", "$h:$x:F", "$x:h", "$x:F $(y)", "$x$(y)"]])])
+
+    def test_a_modifier_that_writes_a_dollar(self):   # zsh's `:s/1/\$/`, in a value it evaluates
+        self.leaves([(c, "a quoted substitution the shell may run") for c in (
+            "for SECONDS in 'path['$n:s/1/\\$/'(x)]'; do a; done", "SECONDS='path['$n:s/1/\\$/'(x)]' a", "SECONDS='path['${n:s/1/\\$/}'(x)]' a",
+            "[[ 'path['$n:s/1/\\$/'(x)]' -eq 1 ]] && a", "SECONDS='path['$n:ws/1/\\$/'(x)]'", "SECONDS='path[$'$n:s/1/\\(/'x)]'", "SECONDS='path['${n:&}'(x)]'")])
+        self.reads([("a ${x:s/a/b/} ${x:0:3} $f:s/a/b/", [["a", "${x:s/a/b/}", "${x:0:3}", "$f:s/a/b/"]]),
+                    ('[[ $x =~ ^(a|b)$ && "${y:start:1}" == c ]] && d', [["[[", "$x", "=~", "^", "a", "b", "$", "${y:start:1}", "==", "c", "]]"], ["d"]])])
+
+    def test_a_program_after_an_equals_sign(self):   # zsh runs it, bash finds none
+        self.leaves([(c, "a program after a =") for c in (
+            "=sudo reboot", "''=sudo reboot", '"\\\n"=sudo reboot', "x=1 $''\"\"=sudo reboot", "x=1 =sudo reboot", 'a | ="sudo" reboot')])
+        self.reads([("\\=x a", [["=x", "a"]]), ("[ a == b ]", [["[", "a", "==", "b", "]"]]), ("x= y", [["y"]])])
+        self.leaves([(c, "a program after a =") for c in (   # what leaves nothing hides the `=`, and a `${…}` may hold it
+            "${:-}=x a", "$u=x a", '"${u}"=x a', '"$*"=x a', "n=1 ${n#1}=x a", 'a | "${u:-""}"=x b', "$u[1]=x a", "$~u=x a", "$u:t=x a", '${u%"}"}=x a',
+            "${${u}}=x a", "${u:-=x} a", "${n/1/=x} a", "${u:==x} a", "${u:-${u:-=x}} a")])
+        self.leaves([(c, "a program after a =") for c in (   # a quote in a quote, or behind a flag, hides no `=`; a quoted one raises too
+            "${u#\"'\"}=x${u#\"'\"} a", '"${u%"\'"}"=x"${u%"\'"}" a', "${u:+\"'\"}=x${u:+\"'\"} a", "${u#$'\\''}=x${u#$'\\''} a",
+            "$u'=x' a", "$u\\=x a")])
+        self.reads([('"${u:=x}" a', [["${u:=x}", "a"]]), ("${u:=x} a", [["${u:=x}", "a"]]), ("$=u a", [["$=u", "a"]]), ("$u/x --a=b", [["$u/x", "--a=b"]]),
+                    ("a $u=x ${u:-=x}", [["a", "$u=x", "${u:-=x}"]])])
+
+    def test_a_flag_with_no_name(self):   # zsh makes nothing of `$~`, and reads `$~$$m[` as `$~$`, then `$m[`
+        self.leaves([(c, "a flag with no name") for c in (
+            "sudo$~ reboot", 'su$~""do reboot', 'sudo"$=" reboot', "sudo$^ reboot", "$~ sudo reboot", "a > f$~", "a > f$~{u}", "sudo$~^= reboot",
+            "$~''=x a", '$^""=x a', "a | time $~''=x b", "a $~$$m['$(y)']", "a $#$$m['$(y)']", "a $=$$m['$(y)']", "a $^$$m['$(y)']", "a $=~$$m['$(y)']",
+            "a $#$$$$m['$(y)']", "z=$~$$m['$(y)']", "a >$+$$m['$(y)']")])
+        self.reads([("a $~x $=x $#x $# $+x $$x $~@ \"^b$\" 'c$~' 'x$^'", [["a", "$~x", "$=x", "$#x", "$#", "$+x", "$$x", "$~@", "^b$", "c$~", "x$^"]])])
+        self.leaves([(c, "a flag with no name") for c in (   # an empty list behind a `$^` takes the word with it
+            "x$^@ sudo reboot", 'x"$^@" y', "x$~^* y", "x$^argv y", "typeset -a z; x$^z y", "sudo x$^@ y", "a $^x")])
+
+    def test_a_comment_character_of_the_texts_own(self):   # zsh's histchars: its `#` may be another
+        self.leaves([(c, "a comment character of the text's own") for c in (
+            "histchars='!^@'\na # ; sudo reboot", "HISTCHARS=x a", "for histchars in x; do a; done", ": ${histchars::=x}", "export histchars=x\na # ; b")])
+        self.leaves([(f"{c}\na # ; sudo reboot", "a comment character of the text's own") for c in (   # the name in pieces, where arithmetic sets it
+            "[[ hist''chars=5 -eq 5 ]]", "SECONDS=hist''chars=5", "[[ hist${u}chars=5 -eq 5 ]]", "path[hist${u}chars=5]=1", "a $path[hist${u}chars=5]",
+            'a "$path[hist${u}chars=5]"', "for SECONDS in hist''chars=5; do a; done", "[[ HIST$u:lCHARS=5 -eq 5 ]]")])
+        self.reads([("a hist''chars", [["a", "histchars"]])])
+
+    def test_a_name_past_ascii(self):   # zsh takes marks and digits that `\w` leaves out
+        self.leaves([(c, "an assignment to zsh alone") for c in ("\u0e01\u0e31=1 x a", "x\u0e31+=1 x a", "\uff11=1 x a", "x\u24d0[1]=1 x a")])
+        self.leaves([(c, "a subscript") for c in ("cat $x\u0e31['$(y)']", "cat \"${x\u0e31[}\"'$(y)'\"]}\"", "x\u0e31[ # ]=1 y")])
+        self.leaves([("a {x\u0e31}>f b", "a redirect that names its descriptor"), ("cat $x\u0e31:F:'m[$(y)]':h", "a quoted substitution the shell may run"),
+                     ('cat "$x\u0e31\\\n[m[\\$(y)]]"', "a continued line inside a name")])
+        self.reads([("a \u201cx\u201d \u2014 x\u0e31=1 $x\u0e31", [["a", "\u201cx\u201d", "\u2014", "x\u0e31=1", "$x\u0e31"]])])
+
+    def test_what_an_empty_quote_hides_in_braces(self):   # zsh takes the flags and the subscript behind it
+        self.leaves([(f"cat {c}", "a subscript") for c in (
+            "\"${\"\"m[}\"'$(x)'\"]}\"", "\"${[}\"'$(x)'\"]}\"", "\"${#[}\"'$(x)'\"]}\"", "\"${\"\"#m[}\"'$(x)'\"]}\"", "\"${\"\\\n\"m[}\"'$(x)'\"]}\"",
+            "\"${${m}\"\"[}\"'$(x)'\"]}\"", "\"${\"${m}\"\"\"[}\"'$(x)'\"]}\"", "${\"\"~u:-'*(+y)'}", "${''~u:-'*(+y)'}", "${\"\"^~u:-'*(+y)'}")])
+        self.leaves([(f"cat {c}", "a subscript") for c in (   # a flag or a `[` inside the quote, and a backslash behind the inner one
+            "\"${\"^\"m[}\"'$(x)'\"]}\"", "\"${\"~\"#m[}\"'$(x)'\"]}\"", "${\"~\"u:-'*(+y)'}", "${\"=\"~u:-'*(+y)'}", "\"${\"m[\"}\"'$(x)'\"]}\"", "${\"[\"}'$(x)'\"]\"",
+            "${${m}\\[}'$(x)'\"]\"", "${\"${m}\"\\[}'$(x)'\"]\"", "${\"${m}[\"}'$(x)'\"]\"")])
+        self.reads([("a \"${\"$x\"}\" ${\"${x}\":-b} ${\"${x[1]}\"%.*} ${${x}%.*}", [["a", '${"$x"}', '${"${x}":-b}', '${"${x[1]}"%.*}', "${${x}%.*}"]])])
+        self.reads([("a \"${\"${x}\"}\" ${x:-\"\"} \"${x:-\"\"}\" ${x#\"[\"}", [["a", '${"${x}"}', '${x:-""}', '${x:-""}', '${x#"["}']])])
+
+    def test_what_a_name_runs(self):   # an assignment that makes a function or an alias, or names another program
+        self.leaves([(c, "a table of what names run") for c in (
+            "functions[ls]='sudo reboot'; ls", "x=1 functions[ls]+=y; ls", "dis_functions[ls]=y", "commands[ls]=/sbin/reboot; ls", "BASH_CMDS[$n]=/sbin/reboot; ls",
+            "BASH_ALIASES[ls]=y", "aliases[ls]=y", "galiases[ls]=y", "saliases[txt]=y", "a ${functions[ls]::=y}; ls", 'a "${functions[ls]:=y}"', "${functions[ls]=y}",
+            "a | time functions[ls]=y b", "a ${#functions[ls]::=y}; ls", 'a "${#functions[ls]:=y}"; ls', "q=${#functions[ls]=y}; ls", "a ${functions[${l[@]}]::=y}; ls",
+            "a ${BASH_CMDS[${l[0]}]:=/sbin/reboot}; ls", "options[braceccl]=on; s{u}do r", "a ${options[braceccl]::=on}; s{u}do r", "x=1 options[rcquotes]=on")])
+        self.reads([("options=x a ${options} --b=c", [["a", "${options}", "--b=c"]]), ("my_options[1]=2 x", [["x"]]), ("my_functions[1]=2 x", [["x"]]),
+                    ("commands='a b' x $commands[git] ${my_funcs[1]:=2} commands[1]=2", [["x", "$commands[git]", "${my_funcs[1]:=2}", "commands[1]=2"]])])
+
+    def test_a_read_of_such_a_table_is_left_too(self):   # telling one from a write is what never ended; main judges the line
+        self.leaves([(c, "a table of what names run") for c in (
+            "[[ -n ${commands[git]} ]] && a", "[[ -n $commands[git] ]] && a", "[[ -n ${options[k]:-x} ]]", "[[ -n ${#functions[@]} ]]", "[[ -n ${BASH_CMDS[ls]} ]]",
+            "[[ -n options[k] ]]", "[[ $x = functions[a] ]] && b", "[[ functions[a]==1 ]] && b", "[[ $x == *$'\\t'* && -n ${commands[git]} ]] && b",
+            'a "${options[@]}"', "a ${options[k]:-z}", "a ${#functions[@]}", "a ${commands[${n[1]}]:-y}", "a ${BASH_CMDS[@]}", "a ${BASH_CMDS}", "m[$BASH_CMDS]=1 a", "a ${my_functions[1]:-2}",
+            'a "${x:+--options=[$y]}"', 'a "${z:-see options, default=[$y]}"')])   # and where a `[` stands behind the name
+
+    def test_a_table_the_last_reviews_found(self):
+        self.leaves([(c, "a table of what names run") for c in (
+            "[[ $!BASH_CMDS[zq]'|=5' -eq 5 ]]; zq", "[[ BASH_CMDS[zq]$!=5 -eq 5 ]]; zq", "[[ $!BASH_CMDS[zq]++ -eq 5 ]]; zq", "OPTIND=$!BASH_CMDS++; 0",
+            "OPTIND=$!BASH_CMDS[zq]'|=5'; zq",   # bash's `$!` is empty before a job
+            "n=1; [[ ${n/#/+&+BASH_CMDS[zq]+} -eq 5 ]]; zq", "n=1; [[ ${n:s/1/functions[zq]+/}+ -eq 5 ]]; zq", "n=1; SECONDS=$n:W,_,s/1/fxnctions/:W,_,s/x/u/[zq]=5; zq",
+            "n=11; [[ ${n//1/+}BASH_CMDS[zq] -eq 5 ]]; zq", "n=11; [[ ${n//1/+}functions[zq] -eq 5 ]]; zq", "n=11; [[ ${n:s/1/+/:&}functions[zq] -eq 5 ]]; zq",
+            "[[ ${n:s/1/fxnctions/:s/x/u/}'[zq]'${n:s/1/+/}+ -eq 5 ]]; zq",
+            "[[ functions${commands[qq]}${u}[zq]=5 -eq 5 ]]; zq", "SECONDS=functions${commands[qq]}${u}[zq]=5; zq", "[[ functions${functions[qq]}${u}[zq]=5 -eq 5 ]]; zq",
+            "[[ ${${commands[qq]:-fxnctions}/x/u}'[zq]=5' -eq 5 ]]; zq", "SECONDS=${${commands[qq]:-fxnctions}/x/u}'[zq]=5'; zq",
+            "[[ functions[(ws: :)zq]=5 -eq 5 ]]; zq", "[[ functions[(b: 1 :e)zq]=5 -eq 5 ]]; zq", "shopt -s extglob\n[[ BASH_CMDS[+( 5)]=5 -eq 5 ]]; '+( 5)'",
+            "m[BASH_CMDS=5]=1; 0", "m[BASH_CMDS+=5]=1; 0", "m[BASH_CMDS++]=1; 0", "m[$1BASH_CMDS=5]+=1; 0",   # an assignment's own subscript
+            "n=11; [[ ${n//1/ions[zq]=5,funct} -eq 5 ]]; zq", "n=11; [[ co${n//1/m}ands[zq]=5 -eq 5 ]]; zq",   # typed letters, written twice
+            "[[ ${m[1]//1/ions[zq]=5,funct} -eq 5 ]]; zq", "[[ $n:gs/1/ions[zq]=5,funct/ -eq 5 ]]; zq",
+            "[[ $n:F,1,gs/1/ions[zq]=5,funct/ -eq 5 ]]; zq", "SECONDS=${n:F,1,gs/1/ions[zq]=5,funct/}; zq",   # no colon before this `s`
+            "[[ ${${:-FUNCTION\u017f}:l}'[zq]=5' -eq 5 ]]; zq")])
+        self.reads([("[[ $# -gt 1 && $! != 5 ]]", [["[[", "$#", "-gt", "1", "$!", "!=", "5", "]]"]]), ('kill "$!" && wait $!', [["kill", "$!"], ["wait", "$!"]]),
+                    ('a "${p[$!]:-x=y}" "${IMG[0]:-my-app:latest}" ${${x%-*}[1]} "${URLS[0]:-https://a.b/files}"',
+                     [["a", "${p[$!]:-x=y}", "${IMG[0]:-my-app:latest}", "${${x%-*}[1]}", "${URLS[0]:-https://a.b/files}"]]),
+                    ("a ${m[1]//-/_} ${n//1/x}", [["a", "${m[1]//-/_}", "${n//1/x}"]])])
+
+    def test_a_table_whose_name_an_expansion_touches(self):   # beside a `$` its letters in their order are enough
+        self.leaves([(c, "a table of what names run") for c in (
+            "[[ $u:lfunctions[zq]=5 -eq 5 ]]; zq", "[[ \"$u:rfunctions[zq]=5\" -eq 5 ]]; zq", "SECONDS=$u:tfunctions[zq]=5; zq", "[[ $u[1]:lfunctions[zq]=5 -eq 5 ]]; zq",
+            "[[ funct$u:lions[zq]=5 -eq 5 ]]; zq", "[[ $u:q:lfunctions[zq]=5 -eq 5 ]]; zq", "[[ $*:lfunctions[zq]=5 -eq 5 ]]; zq", "[[ $u:h2functions[zq]=5 -eq 5 ]]; zq",
+            "[[ $~1functions[zq]=5 -eq 5 ]]; zq", "[[ $=1functions[zq]=5 -eq 5 ]]; zq", "SECONDS=$==1functions[zq]=5; zq", "[[ func$~1tions[zq]=5 -eq 5 ]]; zq",
+            "a ${n:0:$=1functions[zq]=5}; zq", "n=11; zq=1; [[ 5*(1,$n:gs/1/ions[zq]=5,0 ,funct/) -eq 5 ]]; zq")])   # a blank in `( … )` ends no word
+        self.reads([("[[ ( -n $a && -n $b ) || $s =~ ^(a b|c) ]] && d", [["[[", "-n", "$a", "-n", "$b", "$s", "=~", "^", "a", "b", "c", "]]"], ["d"]]),
+                    ('a "${1:-the options}" "${x:-commands}" "${f:-functions}"', [["a", "${1:-the options}", "${x:-commands}", "${f:-functions}"]])])
+
+    def test_letters_an_expansion_writes_of_its_own(self):   # bash: a prefix gives whole names, `@a` an `A`
+        self.leaves([(c, "a table of what names run") for c in (
+            "[[ ${!BASH_CM@}'[zq]=5' -eq 5 ]]; zq", "[[ ${!BASH_CM*}[zq]=5 -eq 5 ]]; zq", "OPTIND=${!BASH_CM@}[zq]=5; zq", "n=11; a ${n:${!BASH_CM@}[zq]=5}; zq",
+            "m[${!BASH_CM@}=5]=1; 0", "[[ ${!BASH_AL@}[zq]=5 -eq 5 ]]\nzq", "declare -A m; m[k]=v; [[ B${m[k]@a}SH_CMDS[zq]=5 -eq 5 ]]; zq", "[[ B${m@a}SH_CMDS[zq]=5 -eq 5 ]]; zq")])
+        self.reads([('a "${!AWS_@}" ${m@a} "${n@Q}"', [["a", "${!AWS_@}", "${m@a}", "${n@Q}"]]), ("[[ ${!m[@]} == x ]] && a", [["[[", "${!m[@]}", "==", "x", "]]"], ["a"]])])
+
+    def test_letters_an_assignment_writes_in_the_other_case(self):   # bash's `-u` attribute
+        self.leaves([(c, "a table of what names run") for c in (
+            "declare -u x; [[ ${x:=bash_cmds}[zq]=5 -eq 5 ]]; zq", "declare -u x; [[ ${x=bash_cmds}[zq]=5 -eq 5 ]]; zq", "declare -u x; OPTIND=${x:=bash_cmds}[zq]=5; zq",
+            "declare -u x; n=11; a ${n:${x:=bash_cmds}[zq]=5}; zq", "declare -u x; m[${x:=bash_cmds}=5]=1; 0", "declare -u x; [[ ${x:=bash_cm}DS[zq]=5 -eq 5 ]]; zq",
+            "declare -u x; y=x; [[ ${!y:=bash_cmds}[zq]=5 -eq 5 ]]; zq", "declare -u m; w=0; [[ ${m[${w[0]}]:=bash_cmds}[zq]=5 -eq 5 ]]; zq")])
+        self.reads([('a "${SCRATCH_DIR:=/tmp/scratch}"', [["a", "${SCRATCH_DIR:=/tmp/scratch}"]]), ('a "${BASH_LIB:=/usr/share/lib}"', [["a", "${BASH_LIB:=/usr/share/lib}"]]),
+                    ('a "${ARCHIVE_DIR:=/srv/backups/this-host}" "${x:=commands}"', [["a", "${ARCHIVE_DIR:=/srv/backups/this-host}", "${x:=commands}"]])])
+
+    def test_what_bash_and_zsh_read_apart(self):
+        self.leaves([(c, "a } that opens nowhere") for c in (
+            "{ a b } always { sudo reboot; }", "{ a b} always { sudo reboot; }", "{ x=1 } always { sudo reboot; }", "{ a {b,c}} always { d; }",
+            "{ a > f} always { b; }", "a }", "a $x}")])
+        self.leaves([(c, "a group with no blank") for c in ("{sudo reboot}", "a | {sudo reboot }", ">f {sudo reboot}", "time {x=1 sudo reboot}", '{"sudo" reboot}')])
+        self.leaves([(c, "an assignment to zsh alone") for c in ("1=2 sudo reboot", "1+=2 sudo reboot", "x=1 10=3 sudo reboot", "é=1 sudo reboot",
+                                                                 "ñ+=1 sudo reboot", "é[1]=2 sudo reboot")])
+        self.leaves([("cat $${x # }; sudo reboot", "a $$ before a {"), ("é[ # ]=1 x; sudo reboot", "a subscript")])
+        self.reads([("a é=1 $$ $$x", [["a", "é=1", "$$", "$$x"]])])
+        self.leaves([(c, "zsh's &!") for c in ("sleep 1 &!sudo reboot", "a &! b", "a &| b")])
+        self.leaves([(c, "a numeric glob") for c in ("cat f<1-9> b", "cat <-> b", "cat 1<2-3>f")])
+        self.leaves([(c, "a group in a ${") for c in ("cat ${u:-=(y)}", "cat ${u:-*(e:y:)}", "cat ${x:-{a} # }; sudo reboot", "cat ${x#{} # }; y")])
+        self.leaves([(c, "a substitution") for c in ("cat ${~u:-'*(+y)'}", "cat ${=~u:-'*(+y)'}")])
+        self.leaves([(c, "a $ at a brace list's edge") for c in ("cat {$,a}{x:'m[$(y)]'}", "cat {a,$}{x:'m[$(y)]'}")])
+        self.reads([("git log @{u} HEAD@{1} {} a{b 'c}' d\\}", [["git", "log", "@{u}", "HEAD@{1}", "{}", "a{b", "c}", "d}"]]),
+                    ('a "${x:-=(y)}" "${x:-{b}" "}"; c', [["a", "${x:-=(y)}", "${x:-{b}", "}"], ["c"]]), ("a <1 >f & !b", [["a"], ["!b"]]), ("a & ! b", [["a"], ["b"]])])
+
+    def test_a_brace_list(self):
+        self.leaves([(c, "a brace list as the program") for c in ("{sudo,} reboot", "{sudo,reboot}", "su{do,x} y", "x=1 a{1..3}", "a | ${x}{b,c}", "\\${sudo,b} y",
+                                                               "su{d'.'.d}o y", "su{d\\..d}o y", "su{d$'.'.d}o y", "su{d.''.d}o y", "su{d.$''.d}o y")])
+        self.leaves([(c, "a range that makes a quote") for c in (   # bash's `{A..z}` holds a backslash and a backtick
+            "echo {A..z}'$(x y)'", "echo {V..b..6}'$(x y)'", "for q in {A..z}'$(x y)'; do a; done", "echo > {A..z}'$(x y)'", "echo {Z..f..6}x{Z..f..6}")])
+        self.reads([("echo {a..z}{A..Z} '{A..z}' \"{A..z}\"", [["echo", "{a..z}{A..Z}", "{A..z}", "{A..z}"]])])
+        self.reads([("cp f{,.bak} {a..c}", [["cp", "f{,.bak}", "{a..c}"]]), ("x={a,b} y", [["y"]]), ("${x:-a,b} ./a.b", [["${x:-a,b}", "./a.b"]]), ('"${d:-..}"/x "$d"/../y', [["${d:-..}/x", "$d/../y"]])])
+
+    def test_a_dollar_quote(self):
+        self.reads([("echo $'a\\nb\\t\\\\\\'\\\"c'", [["echo", "a\nb\t\\'\"c"]]), ('echo $"a b"', [["echo", "a b"]]),
+                    ("echo \"$'x'\"", [["echo", "$'x'"]])])
+        for escape in ("\\x41", "\\101", "\\u0041", "\\e", "\\a", "\\cA", "\\\n", "\\\\\\r"):
+            with self.subTest(escape):
+                self.assertEqual(why(f"echo $'{escape}'"), "an escape in $'…'")
+
+    def test_words(self):
+        self.reads([
+            ("echo x#y; ls", [["echo", "x#y"], ["ls"]]), ("ls;#c\nls #d\n# e", [["ls"], ["ls"]]), ("echo $# ${#x}", [["echo", "$#", "${#x}"]]),
+            ("sudo \\\nreboot", [["sudo", "reboot"]]), ("su\\\n  do\\\n| x", [["su", "do"], ["x"]]), ("a\\ b 'c d'\"e $f\"g", [["a b", "c de $fg"]]),
+            ('echo "a\\"b\\c\\$" \'\'', [["echo", 'a"b\\c$', ""]]), ('echo "${x:-"a}b"}"; ls', [["echo", '${x:-"a}b"}'], ["ls"]]),
+            ("echo ${x:-'}'} ${y//\\}/_} ${z:-${w}} ${v:-a<b} a$", [["echo", "${x:-'}'}", "${y//\\}/_}", "${z:-${w}}", "${v:-a<b}", "a$"]]),
+            ("ls\r\nls", [["ls\r"], ["ls"]]), ('a "b\\\nc"', [["a", "bc"]]), ("$'if' a; c", [["if", "a"], ["c"]]),
+            ("a | b\nc d", [["a"], ["b"], ["c", "d"]]), ("", []), ("# only", [])])
+        cmd = r.scan("  ec'h'o a").cmds[0]
+        self.assertEqual([(w.start, w.end, w.quoted) for w in cmd.words], [(2, 8, True), (9, 10, False)])
+
+    def test_forms_one_shell_reads_its_own_way(self):   # a `time` to bash 3.2, `BASH_CMDS`, zsh's `MEND`, `m[1{]=2` and `:s`
+        after = "a group or a test after time's option"
+        self.leaves([(c, after) for c in (
+            "if time [[ a || x r ]]; then b; fi", "! time [[ a && x ]]", "while ! time [[ a && x ]]; do b; done", "until time [[ a || x ]]; do b; done",
+            "if a; then b; elif time [[ a && x ]]; then c; fi", "if time ! [[ a || x ]]; then b; fi", "! time { [[ a || x ]]\n}", "if time (x); then b; fi",
+            "if time if [[ a || x ]]\nthen b; fi; then c; fi")])
+        self.leaves([(c, "an option of the program time") for c in (
+            "if time -o f x r; then b; fi", "! time -p -o f x", "while time '-f' g x; do b; done", "time time -o f x", "time { time -o f x; }")])
+        self.reads([
+            ("if time a; then b; fi", [["a"], ["b"]]), ("if time -p a; then b; fi", [["a"], ["b"]]), ("time ! [[ a || b ]]", [["[[", "a", "b", "]]"]]),
+            ("! x; time [[ a || b ]]", [["x"], ["[[", "a", "b", "]]"]]), ("if a; then time [[ a || b ]]; fi", [["a"], ["[[", "a", "b", "]]"]]),
+            ("if a; time [[ b ]]; then c; fi", [["a"], ["[[", "b", "]]"], ["c"]]), ("if { time [[ a ]]; }; then b; fi", [["[[", "a", "]]"], ["b"]])])
+        self.leaves([(c, "a table of what names run") for c in (
+            "BASH_CMDS=/x; 0", "BASH_CMDS+=/x; 0", "x=1 BASH_ALIASES='y r'", "a ${BASH_CMDS:=/x}; 0", "a ${BASH_CMDS=/x}", "for BASH_CMDS in /x; do 0; done",
+            "BASH_CMDS[ls]=/x", "for BASH_ALIASES in x; do a; done")])
+        self.reads([("a $BASH_CMDS", [["a", "$BASH_CMDS"]]),
+                    ("MY_BASH_CMDS=1 BASH_CMDS2=1 commands=x functions=y a", [["a"]]), ("for commands in a; do b; done", [["b"]])])
+        held = "a quoted substitution the shell may run"
+        self.leaves([(c, held) for c in (
+            "[[ ab =~ b ]]; MEND='path[$(y)]'", "[[ ab =~ b ]]; x=1 MEND+='path[$(y)]' a", "[[ ab =~ b ]]; for MEND in 'path[$(y)]'; do a; done",
+            "MBEGIN='path[$(y)]'", "for MBEGIN in 'path[$(y)]'; do a; done")])
+        self.reads([("MEND=3 a $MBEGIN", [["a", "$MBEGIN"]]), ("for MEND in {1..3} 7; do a; done", [["a"]]), ("MATCH='$(y)' a", [["a"]])])
+        self.leaves([(c, "a subscript") for c in ("m[1{]=2 a", "m[{]=2", "m[1{]+=2 a", "x=1 m[1{]=2 a", "m[${x:-1}{]=2 a", "if m[{1,2}]=2 a; then b; fi")])
+        self.reads([("m[${i}]=2 a", [["a"]]), ("m[${x:-1}]={ a", [["a"]]), ("a m[1{]=2", [["a", "m[1{]=2"]])])
+        self.leaves([(c, held) for c in (
+            "a $PWD:s/r/$'x[$(y)]'/", "a $x:s/1/$x'[$(y)]'/", "a > $x:s/1/$'x[$(y)]'/", "z=$x:s/1/$'x[$(y)]'/", "a $x:s/1/$\"x[\\$(y)]\"/", "a $x:s/1/$'x[`y`]'/",
+            "a $x:gs/1/$'x[$(y)]'/", "a $x[1]:s/1/$'x[$(y)]'/", "a $y$x:s_1_$'x[$(y)]'_", "a $x:W:,:s/1/$'x[$(y)]'/", "a $x:l:s/1/$#'x[$(y)]'/",
+            "for q in $x:s/1/$'x[$(y)]'/; do a; done", "$x:s/1/$'x[$(y)]'/",
+            "a $x:W,_,s/1/$'x[$(y)]'/", "a $x:gW,/,gs/1/$'x[$(y)]'/", "a $x[1]:W,\"_\",s/1/$'x[$(y)]'/",   # no colon before this `s`
+            "a \"$m[@]:s/p/\"$'x[$(y)]'/", "a \"b $m[@]:W,_,s/p\"/$'x[$(y)]'/", "a \"${m[@]}$x:s/1/\"$'x[$(y)]'/")])   # and past the quotes
+        self.reads([("a \"$h:status (ok)\" \"$x[1]:Warning (b)\"", [["a", "$h:status (ok)", "$x[1]:Warning (b)"]]),
+                    ("a \"docker run -v $PWD:/app img:stable sh -c '(cd /app; make)'\"", [["a", "docker run -v $PWD:/app img:stable sh -c '(cd /app; make)'"]])])
+        self.reads([("a $x:s/1/b/ $x:h:t $f:src/x", [["a", "$x:s/1/b/", "$x:h:t", "$f:src/x"]]), ("a \"$h:src/$f\" \"$x:see\"", [["a", "$h:src/$f", "$x:see"]]),
+                    ("a ${x}:s/1/$'x[$(y)]'/", [["a", "${x}:s/1/x[$(y)]/"]])])
+
+    def test_keywords_and_tests(self):
+        self.reads([
+            ("if [[ a && b || (c < d) ]]; then x; fi", [["[[", "a", "b", "c", "d", "]]"], ["x"]]),
+            ("while ! [[ -n $x ]]; do y; done", [["[[", "-n", "$x", "]]"], ["y"]]), ("[[ a != b ]] && x", [["[[", "a", "!=", "b", "]]"], ["x"]]),
+            ("[[ $x =~ ^(a|b)$ ]]", [["[[", "$x", "=~", "^", "a", "b", "$", "]]"]]), ("time [[ a && b ]]", [["[[", "a", "b", "]]"]]),
+            ("if a; then b; elif c; then d; else e; fi", [["a"], ["b"], ["c"], ["d"], ["e"]]), ("time -p ! x", [["x"]]), ("time -- x", [["x"]]),
+            ("for f in a 'b c'; do x $f; done", [["x", "$f"]]), ("for f\ndo x; done", [["x"]]), ("until a; do b; done", [["a"], ["b"]]),
+            ("if (a) then { { b; } }; fi", [["a"], ["b"]]), ("echo if { done", [["echo", "if", "{", "done"]]),
+            ("\\if a; 'time' b", [["if", "a"], ["time", "b"]]), ("\\[[ a; b", [["[[", "a"], ["b"]])])
+        head = r.scan("for f in a b; do x; done").cmds
+        self.assertEqual([(c.kw, [w.value for w in c.assigns]) for c in head], [(["for"], ["f", "in", "a", "b"]), (["do"], []), (["done"], [])])
+
+    def test_a_keyword_right_after_a_test(self):
+        self.reads([
+            ("if [[ a ]] then sudo reboot; fi", [["[[", "a", "]]"], ["sudo", "reboot"]]), ("{ [[ a ]] }", [["[[", "a", "]]"]]),
+            ("while [[ a ]] do b; done", [["[[", "a", "]]"], ["b"]]), ("until [[ ! a ]] do b; done", [["[[", "!", "a", "]]"], ["b"]]),
+            ("if a; then [[ b ]] fi", [["a"], ["[[", "b", "]]"]]), ("[[ a ]] > f && b", [["[[", "a", "]]"], ["b"]])])
+        self.leaves([(c, "a ]] inside a group") for c in ("[[ a =~ (x ]] # ) ]]; sudo reboot", "[[ a =~ b(x ]] # ) ]] || y")])
+        self.leaves([(c, "a substitution") for c in ("! [[ -e =(sudo reboot) ]]", "[[ a&&=(y) ]] | b", "[[ x =~ (b) =(y) ]]")])
+        self.leaves([(c, "a ]] with no blank before it") for c in (   # bash's pattern goes on past it
+            "[[ a =~ (x)]] || 'm[$(y)]' -eq 1 ]]", "[[ a == @(x)]] || 'm[$(y)]' -eq 1 ]]", "[[ a =~ x|]] || 'm[$(y)]' -eq 1 ]]",
+            "[[ a =~ (x)\\\n]] || 'm[$(y)]' -eq 1 ]]", "[[ a =~ (x)]] || zz ]]; y")])
+        self.reads([("[[ a =~ ^(x|y)$ ]] && b", [["[[", "a", "=~", "^", "x", "y", "$", "]]"], ["b"]]), ("[[ (a) \\\n]] && b", [["[[", "a", "]]"], ["b"]])])
+        self.leaves([(c, "a [[ with no blank") for c in ("[[<-> & sudo reboot ]]", "[[(a) | b ]]", "[[<1-9> a | b ]]", "if [[(a) & b ]]; then c; fi")])
+        self.reads([("[[ $l =~ ^([^=]+)=(.*)$ ]] && x", [["[[", "$l", "=~", "^", "[^=]+", "=", ".*", "$", "]]"], ["x"]])])
+        self.leaves([(c, "a keyword right after fi or done") for c in (   # zsh takes the word as a program there, from a file or stdin
+            "if for q in 1; do a; done then [[ b || x ]]\nfi", "while for q in 1; do a; done do [[ b || x ]]\ndone", "if if a; then b; fi then (|# ); x; (b\n)\nfi",
+            "if for q in 1; do a; done ! [[ b || x ]]\nfi", "if for q in 1; do a; done time [[ b || x ]]\nfi", "if for q in 1; do a; done { [[ b || x ]]\n}\nfi",
+            "if a; then for q in 1; do b; done else c; fi", "if a; then while b; do c; done elif d; then e; fi", "if a; then if b; then c; fi else d; fi")])
+        self.reads([("for q in 1; do if a; then b; fi done", [["a"], ["b"]]), ("if { a; } then b; fi", [["a"], ["b"]]), ("if a; then b; fi\n! c", [["a"], ["b"], ["c"]])])
+        self.leaves([("[[ a ]] b", "words after a group or a test"), ("time [[ a ]] -p", "words after a group or a test"),
+                     ("if [[ a ]] > f then b; fi", "a keyword after a redirect")])
+
+    def test_a_group_or_a_test_that_is_a_word_to_zsh(self):
+        self.leaves([(c, "a group or a test after time's option") for c in (
+            "time -p [[ a || x r ]]", "time -- [[ a || x ]]", "time time [[ a || x ]]", "time -p -- [[ a || x ]]", "time -p ! [[ a || x ]]",
+            "time ! time [[ a && x ]]", "! time -p [[ a && x ]]", "time -p [[ a || >f ]]", "time -p (|# ); x; (b\n)", "time -p ! (|# ); x; (b\n)",
+            "time time (|# ); x; (b\n)", "time -p(|# ); x; (b\n)", "if a; then time -p [[ b || x ]]; fi",
+            "time { time [[ a || x ]]; }", "time if a; then time [[ b || x ]]; fi", "time for i in 1; do time [[ b || x ]]; done", "time a | (time ! [[ b || x ]])",
+            "time (time (a # ); x; (b\n))", "time { a; { time [[ b || x ]]; }; }",   # inside what another `time` measures
+            "time -p { [[ a || x ]]\n}", "time -- if [[ a || x ]]\nthen b; fi", "time time while [[ a || x ]]\ndo b; done", "time { time { [[ a || x ]]\n}\n}", "time -p { a; }",
+            "a | time b | { time [[ c || x ]]; }", "a |& >f time ! b |\n(time (a # ); x; (b\n))", "if x=1 time a | { time [[ b || x ]]; }\nthen c; fi",
+            "time a | ; { time [[ b || x ]]; }", "a | time b |\n; if time [[ c || x ]]; then d; fi")])   # to zsh a pipe goes on over a `;`
+        self.leaves([(c, "an array, a function or a glob group") for c in (
+            "shopt -s extglob\n!(a # ); x; (b\n)", "a >'!'; !(|# ); x; (b\n)", ": > '!'; !(+x)", ": > then; then(+x)", "if(a) then b; fi", "time(a)")])
+        self.reads([("if (a) then b; fi", [["a"], ["b"]]), ("! (a) && b", [["a"], ["b"]]), ("{(a); }", [["a"]]), ("time (a)", [["a"]]),
+                    ("time ! (a)", [["a"]]), ("time ! { a; }", [["a"]]), ("time ! [[ a || b ]]", [["[[", "a", "b", "]]"]])])
+        self.reads([("time { a; }; { time [[ b || c ]]; }", [["a"], ["[[", "b", "c", "]]"]]), ("time a || { time [[ b || c ]]; }", [["a"], ["[[", "b", "c", "]]"]]),
+                    ("time { time b; }", [["b"]]), ("time { a | b; }; time (c)", [["a"], ["b"], ["c"]]), ("time { [[ a || b ]]; }", [["[[", "a", "b", "]]"]])])
+        self.reads([("a | time b; { time [[ c || d ]]; }", [["a"], ["time", "b"], ["[[", "c", "d", "]]"]]), ("a | time b | { time c; }", [["a"], ["time", "b"], ["c"]]),
+                    ("a | { time b; } | { time [[ c || d ]]; }", [["a"], ["b"], ["[[", "c", "d", "]]"]])])
+
+    def test_time_is_a_program_after_a_pipe(self):
+        self.reads([
+            ("a | time -f f sudo x", [["a"], ["time", "-f", "f", "sudo", "x"]]), ("a |& time b", [["a"], ["time", "b"]]),
+            ("a |\ntime b", [["a"], ["time", "b"]]), ("a | { time b; }", [["a"], ["b"]]), ("a | (time b)", [["a"], ["b"]]),
+            ("time -p -- b", [["b"]]), ("time b -o f", [["b", "-o", "f"]])])
+        self.leaves([(c, "an option of the program time") for c in (   # bash's posix mode and dash run x
+            "time -o f x r", "time -p -o f x", "time -p -p b", "time -- -p b", "time '-p' x", "POSIXLY_CORRECT=1\ntime -o f x r",
+            "a ${POSIXLY_CORRECT:=1}\ntime -o f x", "for POSIXLY_CORRECT in 1; do a; done\ntime -o f x", "set -o posix\ntime -f f x")])
+        self.assertEqual(r.scan("time -p b").cmds[0].kw, ["time", "-p"])
+
+    def test_a_subscript_where_a_command_may_start(self):
+        for command in ("m[ # ]=1; sudo reboot", "m[a #b]; sudo reboot", "m[i + 1]=v sudo reboot", "m[1 & 2]=x sudo reboot", "m[${#n[@]}]=v x",
+                        "m[n[0]]=v sudo reboot", "m[']']=1 sudo reboot", 'm["x]y"]=1 x', "x=1 m[ 1 ]=2 y", "if m[ 1 ]=2 y; then z; fi", "m[1"):
+            with self.subTest(command):
+                self.assertEqual(why(command), "a subscript")
+        self.reads([("m[1]=x sudo reboot", [["sudo", "reboot"]]), ("m[${b}]+=x y", [["y"]]), ("echo m[ # ]", [["echo", "m["]]), ("[ a ]", [["[", "a", "]"]])])
+
+    def test_a_test_that_ends_where_a_condition_is_due(self):   # zsh takes that `]]` as a word and reads on
+        self.leaves([(c, "a ]] where a condition is due") for c in (
+            "[[ ]] && 'path[$(y)]' -eq 1 && -n a ]]", "[[ ! ]] || 'path[$(y)]' -eq 1 || -n a ]]", "[[ a && ]] && 'path[$(y)]' -eq 1 && -n a ]]",
+            "[[ '' || ]] && 'path[$(y)]' -eq 1 && -n a ]]", "[[ ]] && -n a ]] && b", "[[ ! ! ]] && -n a ]] && b")])
+        self.reads([("[[ $x == ! ]] && b", [["[[", "$x", "==", "!", "]]"], ["b"]]), ("[[ '!' ]]", [["[[", "!", "]]"]]),
+                    ("[[ a && ! b ]]", [["[[", "a", "!", "b", "]]"]]), ("[[ $x =~ ^(a|)$ ]]", [["[[", "$x", "=~", "^", "a", "$", "]]"]])])
+
+    def test_a_continued_line_joins_what_it_splits(self):
+        self.leaves([(c, "a continued line inside a word") for c in (
+            "x\\\n=1 sudo reboot", "2\\\n>f sudo reboot", "sudo 2\\\n>f reboot", "m\\\n[ # ]=1; x", "su\\\ndo x", "echo a\\\n#b", "echo ${\\\n x; }")])
+        self.leaves([(c, "a continued line inside an operator") for c in (
+            "sudo &\\\n>f reboot", "a |\\\n| b", "a |\\\n& b", "(\\\n(x++))", "a >\\\n>f", "[[ -e <\\\n(sudo reboot) ]]")])
+        self.reads([("a &&\\\nb |\\\n c \\\n| d", [["a"], ["b"], ["c"], ["d"]]), ("a \\\n2>f b", [["a", "b"]])])
+
+    def test_assignments(self):
+        cmd = r.scan('A=1 b[$i]+="x y" sudo C=2').cmds[0]
+        self.assertEqual(([w.value for w in cmd.assigns], [w.value for w in cmd.words]), (["A=1", "b[$i]+=x y"], ["sudo", "C=2"]))
+        self.reads([('"A"=1 x', [["A=1", "x"]]), ("1a=2 x", [["1a=2", "x"]])])
+
+    def test_a_number_of_the_shells_own(self):   # its value is evaluated
+        self.leaves([(c, "a quoted substitution the shell may run") for c in ("OPTIND='m[$(x)]'", "a; RANDOM='path[$(x)]' b", "SECONDS+='m[`x`]'",
+            "LINENO+='m[$(x)]'", "status+='m[$(x)]'", "SRANDOM='m[$(x)]'", "for OPTIND in 1 'm[$(x)]'; do a; done", "for RANDOM in 'm[`x`]'; do a; done",
+            "for OPTIND in {'m[','m[$'}{'1]','(x)]'}; do a; done",
+            "REPORTTIME='m[$(x)]'", "REPORTMEMORY='m[$(x)]'", "for SECONDS in 'path['{'$'..'%'}'(x)]'; do a; done", "for SECONDS in 'aliases['{'#'..'%'}'(x)]'; do a; done",
+            "for SECONDS in 'path['{'$'.$'.''%'}'(x)]'; do a; done", "for SECONDS in 'path['{'$'.${u:-.}'%'}'(x)]'; do a; done",
+            "for SECONDS in 'path['{\\$..3}'(x)]'; do a; done", "for SECONDS in 'path['${1}{'$'..'%'}'(x)]'; do a; done")])
+        self.reads([("for OPTIND in {1..3} {80,120} ${n} ${w[@]} 2; do a; done", [["a"]])])
+        self.reads([("OPTIND=1 a; S='$(x)' b", [["a"], ["b"]]), ("for OPTIND in 1 $n; do a; done; for x in '$(y)'; do b; done", [["a"], ["b"]])])
+
+    def test_redirects_stay_on_their_command(self):
+        for command, want in (
+                ("echo a 2>&1 >>f", [(">&", "2", "1"), (">>", "", "f")]), ("a &>f", [("&>", "", "f")]), ("a &>> f", [("&>>", "", "f")]),
+                ("a >|f", [(">|", "", "f")]), ("a <> f 3<&-", [("<>", "", "f"), ("<&", "3", "-")]), ("a <<< 'b c'", [("<<<", "", "b c")]),
+                ("a > \\\n f", [(">", "", "f")]), ("a >'x y'$z", [(">", "", "x y$z")]), ("(a) > f", [(">", "", "f")]),
+                ("while a; do b; done < f", [("<", "", "f")]), ("{ a; } 2> f", [(">", "2", "f")]),
+                ("test -f a&&>/srv/x.plist", [(">", "", "/srv/x.plist")]), ("> f", [(">", "", "f")])):
+            with self.subTest(command):
+                last = r.scan(command).cmds[-1]
+                self.assertEqual([(op, fd, w.value) for op, fd, w in last.redirs], want)
+        self.leaves([(c, "a digit before &>") for c in ("2&>f sudo reboot", "echo 2&>>f", "a && 12&>f b c")])
+        self.reads([("echo a2&>f 'b'1", [["echo", "a2", "b1"]]), ("echo a2>f b", [["echo", "a2", "b"]]), ("sudo >&- reboot", [["sudo", "reboot"]])])
+        self.leaves([(c, "a word after a closed descriptor") for c in (">&-sudo reboot", "sudo <&-reboot now")])
+        self.leaves([(c, "a descriptor that is moved") for c in ("a >&2-", "a 3>&1-", "a <&0- b", "a >&2\\-", "{ a; } >& 2-")])
+        self.reads([("a >&2-x 3>&- >&$n- <&-", [["a"]])])
+        self.leaves([(c, "a redirect to !") for c in ("echo x >! f", "echo x >>! f", "echo x &>! f", "echo x >!f")])
+
+    def test_pipes_and_groups(self):
+        def places(command):
+            cmds = r.scan(command).cmds
+            first = {c.pipe: k for k, c in reversed(list(enumerate(cmds)))}   # a pipe by the first command that stands in it
+            return [("".join(c.kw) + " ".join(w.value for w in c.words), first[c.pipe], c.stage, c.amp) for c in cmds]
+        self.assertEqual(places("a |& b |\n# c\n d & e"), [("a", 0, 0, False), ("b", 0, 1, True), ("d", 0, 2, False), ("e", 3, 0, False)])
+        self.assertEqual(places("a | ; b; c"), [("a", 0, 0, False), ("b", 0, 1, False), ("c", 2, 0, False)])   # zsh; a syntax error to bash
+        self.assertEqual(places("a |& (b; c | d) | e"), [("a", 0, 0, False), ("(", 0, 1, True), ("b", 2, 0, False), ("c", 3, 0, False),
+                                                       ("d", 3, 1, False), (")", 0, 1, True), ("e", 0, 2, False)])
+        for one, start, end in (("{ b; }", "{", "}"), ("while b; do c; done", "while", "done"), ("if b; then c | d; fi", "if", "fi"),
+                                ("for x in b; do c; done", "for", "done")):
+            with self.subTest(one):
+                got = places(f"a |& {one} | e")
+                self.assertEqual([got[1], *got[-2:]], [(start, 0, 1, True), (end, 0, 1, True), ("e", 0, 2, False)])
+                self.assertTrue(all(pipe and not amp for _, pipe, _, amp in got[2:-2]))   # what it holds: pipes of its own
+
+    def test_rarer_forms_one_shell_runs_unseen(self):
+        self.leaves([(c, "a quoted substitution the shell may run") for c in (
+            r"SECONDS='path['$n:W,/,s/1/\$/'(x)]' a", r"SECONDS='path['$n:F,1,s/1/\$/'(x)]' a", r"SECONDS='path['${n:gW,/,s/1/\$/}'(x)]' a",
+            r"[[ 'path['\$${u:-'(x)'}']' -eq 1 ]] && a", r'make >& "\$${u:-(x)}"', r"make >& '$'${n/#/'(x)'}", r"make >& '<'${n:+'(x)'}",
+            r'make >& ${x:-"<$y(z)"}', r"[[ 'm['${n/#/'$'&'(x)'}']' -eq 1 ]] && a", r"make >& ${n/#/'$'&'(x)'}",
+            r"SECONDS='path['${${u:-'1(x)'}:s/1/\$/}']'", r"SECONDS='path['${${:-'1(x)'}/1/\$}']'", r'[[ ${"${u:-path[1(x)]}"/1/\$} -eq 1 ]] && a')])
+        self.leaves([(f"cat \"{c}[}}\"'$(x)'\"]}}\"", "a subscript") for c in (
+            "${x[1]", "${@", "${*", "${?", "${-", "${!", "${#", "${#@", "${${x}", '${"${x}"', "${#${x}", "${${x}[1]", "${${x[1]}", '${"$x"', "${x@Q", "${x[0]@Q",
+            "${!x${*}", "${x@Q${n}", "${!x[1]${*}", "${!x[1]!${*}", "${x!${*}", "${x[1]a${*}", "${!m@U]",
+            "${!x]${*}", "${!x*${*}", "${!x[1]*${*}", "${x@Q{", "${x[1]@Q{", '${x@"}"', "${@@Q{", "${x@{", "${x@\\}")])
+        same = ["${!x*}", "${!x[*]}", "${*}", "${#*}", "${*:2}", "${*// /,}", "${x%%*}", "${x[0]%%*}", "${!x@}", "${!@}", "${x@Q}", "${x[@]@Q}", "${@@Q}"]
+        self.reads([("a " + " ".join(f'"{w}"' for w in same), [["a", *same]])])
+        self.leaves([(c, "a $$ before a quote") for c in (
+            r"echo $$'a\' # '; sudo reboot", r"x a$$'a\''$(y)''a\' z", "echo $$$$'a'", "a ${x:-$$'a'}")])
+        self.leaves([(c, "a keyword after an assignment") for c in (
+            "if x=1 if sudo reboot; then a; fi", "while x=1 while y; do z; done", "until x=1 until y; do z; done", "if x=1 then y; fi",
+            "if a; then x=1 else y; fi", "if m[1]=1 >f if y; then z; fi", "x=1 if a")])
+        self.leaves([(c, "a keyword after an assignment") for c in (
+            "if x=1 time if y; then z; fi", "if x=1 ! if y; then z; fi", "if x=1 time ! if y; then z; fi", "if x=1 time >f if y; then z; fi",
+            "if x=1 repeat 1 if y; then z; fi", "if x=1 coproc if y; then z; fi", "x=1 nocorrect SECONDS='m[$(y)]'")])
+        self.leaves([(c, "a keyword after a piped time") for c in (
+            "a | time ! [[ 'm[$(y)]' -eq 1 ]]", "a | time >f [[ 'm[$(y)]' -eq 1 ]]", "a |& time nocorrect SECONDS='m[$(y)]'", "if a | time if x; then b; fi",
+            "a | time foreach SECONDS in 'm[$(y)]'; b; end")])
+        self.leaves([("a | time =x b", "a program after a ="), ("a | time ! $u=x b", "a program after a ="), ("a | time {x,b} c", "a brace list as the program"),
+                     ("a | time {x b}", "a group with no blank"), ("a | time 1=2 x", "an assignment to zsh alone")])
+        self.leaves([(c, "a quoted substitution the shell may run") for c in ("a | time SECONDS='m[$(y)]' b", "a | time ! n=1 SECONDS='m[$(y)]'")])
+        self.leaves([("a | time m[1 & 2]=1 x", "a subscript"), ("repeat 1 SECONDS='m[$(y)]'", "repeat"), ("nocorrect SECONDS='m[$(y)]'", "nocorrect"),
+                     ("foreach SECONDS in 'm[$(y)]'; :; end", "foreach")])
+        self.reads([("a | time ! n=1 b if", [["a"], ["time", "!", "n=1", "b", "if"]]), ("LC_ALL=C time make -j4 if", [["time", "make", "-j4", "if"]]),
+                    ("a | time -p [[ b", [["a"], ["time", "-p", "[[", "b"]]), ("a repeat 2 foreach nocorrect", [["a", "repeat", "2", "foreach", "nocorrect"]])])
+        self.leaves([(c, "a subscript") for c in ("m[${x:-]}]=1 sudo reboot", "m[${x%]*}]+=1 y", "m[$x${y:-]}]=1 z",
+            "m[${x:-${u}]}]=1 sudo reboot", "m[a${x%${u}]}]+=1 y", "if m[${x:-${u}]}]=1 y; then a; fi", 'a ${"$x a"}')])
+        self.reads([("m[${i}]=1 a", [["a"]]), ("m[${x:-0}]=1 a", [["a"]])])
+        self.leaves([(c, "a value zsh runs") for c in ("STTY='sane; sudo reboot' a", "x=1 STTY+='; y' a", "a | time STTY='; y' b")])
+        self.reads([("a STTY=x", [["a", "STTY=x"]]), ("MY_STTY=x b", [["b"]])])
+        self.leaves([(c, "a NUL") for c in ("a\nz\0x b", 'a "$\0(y)"')])
+        self.leaves([(c, "a redirect that names its descriptor") for c in (
+            "cat {m[']$(x)']}>f", "exec {m[[]'$(x)']}>f", r"a {m['$(x)'a\]*]}<f", "a {m[\"$x]\"'$(x)']}<<<f")])
+        self.leaves([(c, "a redirect that names its descriptor") for c in (   # zsh takes it over a blank too
+            "a {fd} >f b", "a {fd}&>f b", "a {fd} &>>f b", "a {1} >f b", "a {fd} <<<q b", "a {fd} \\\n>&2 b", "a | b {fd}\t</dev/null c")])
+        self.reads([("find . -exec a {} >f", [["find", ".", "-exec", "a", "{}"]]), ("a {fd} 2>f '{fd}' >f {b,c} >f", [["a", "{fd}", "{fd}", "{b,c}"]]),
+                    ("a {fd}; >f b", [["a", "{fd}"], ["b"]])])
+        self.leaves([(c, "a name bash takes the quotes off twice") for c in (
+            "a >& \"'/srv/live.plist'\"", r"a >& 'b\c'", "a 1>& '\"b\"'", r"a >& \'b\'")])
+        self.reads([
+            ("[[ $a && ($b || $c) ]] && d", [["[[", "$a", "$b", "$c", "]]"], ["d"]]),
+            ('a "${x:-${y:-(none)}}" "${x:-/tmp/a$$}"', [["a", "${x:-${y:-(none)}}", "${x:-/tmp/a$$}"]]),
+            ('a "${@[1]}" "${${x}[1]}" "${x#[}" "${x:-${y}[}" "${x[1]/[ab]/}"', [["a", "${@[1]}", "${${x}[1]}", "${x#[}", "${x:-${y}[}", "${x[1]/[ab]/}"]]),
+            ("a $$$'b' \"$$'c'\" $?'d' $$ 'e'", [["a", "$$b", "$$'c'", "$?d", "$$", "e"]]),
+            ("a \"$d {'k':False}; f(1)\"", [["a", "$d {'k':False}; f(1)"]]),
+            ("x=1 'if' a", [["if", "a"]]), ("LC_ALL=C time a", [["time", "a"]]), ("x=1 echo if", [["echo", "if"]]),
+            ("m[${b:-1}]=x m[$b]=2 y", [["y"]]), ("a >& 'b c' >& \"$d/e.log\" > \"'f'\" 2>&1", [["a"]])])
+
+    def test_a_word_that_only_looks_like_the_grammars_own(self):
+        self.reads([("[[ a = ']]' || x ]]", [["[[", "a", "=", "]]", "x", "]]"]]), ("for if in a; do b; done", [["b"]]), ("<<< x | b", [["b"]])])
+        self.leaves([(">f (x)", "an array, a function or a glob group"), ("time ! { time [[ a || x ]]; }", "a group or a test after time's option")])
+
+    def test_what_the_second_reading_joins_or_sets(self):
+        self.leaves([(c, "a quoted substitution the shell may run") for c in (   # bash 5.3
+            "[[ 'm[${'$u' x; }]' -eq 1 ]]", "[[ 'm[${'$u'| x; }]' -eq 1 ]]", "[[ 'm[$'$u'{ x; }]' -eq 1 ]]", "[[ -v 'm['\\$$u'{ x; }]' ]]",
+            "OPTIND='m[${'${u:-' x; }'}']'", "OPTIND='m['${n/1/\\$}$u'{ x; }]'", '[[ "m[$"$u"{ x; }]" -eq 1 ]]', 'OPTIND="m[${u:-$}$u{ x; }]"')])
+        self.leaves([(c, "a table of what names run") for c in (
+            "[[ 'path[${functions[zq]::=x}]' -eq 1 ]]; zq", "SECONDS='path[${functions[zq]::=x}]'; zq", "[[ 'path[${aliases[zq]::=x}]' -eq 1 ]]\nzq",
+            "[[ 'path[${options[braceccl]::=on}]' -eq 1 ]]; z{q}w a", "a $v:F:functions[zq]=5:h; zq", 'a "$v:F:functions[zq]=5:h"; zq',
+            "[[ functions[zq]=5 -eq 5 ]]; zq", "[[ 'functions[zq]|=5' -eq 5 ]]; zq", "[[ 'functions[zq]++' -eq 5 ]]; zq", "SECONDS=++functions[zq]; zq",
+            "[[ BASH_CMDS[zq]=5 -eq 5 ]]; zq", "[[ 'BASH_CMDS[zq] = 5' -eq 5 ]]; zq", "[[ BASH_CMDS=5 -eq 5 ]]; 0", "OPTIND='BASH_CMDS[zq]=5'; zq",
+            "[[ 'm[${BASH_CMDS[zq]:=5}]' -eq 1 ]]; zq", 'SECONDS="$u"functions[zq]=5; zq', "[[ 'funct'$u'ions[zq]=5' -eq 5 ]]; zq")])
+        self.leaves([(c, "a substitution") for c in ('a "${{v} sudo reboot}"', "a \"${.a.b[}\"'$(x)'\"]}\"")])   # zsh past 5.9.3
+        self.reads([('[[ "${opts[k]}" = "a=b" && $z == \'$HOME\' && ${y} == c ]] && b "${v//\\$/_}" "${{ m.id }}"',
+                     [["[[", "${opts[k]}", "=", "a=b", "$z", "==", "$HOME", "${y}", "==", "c", "]]"], ["b", "${v//\\$/_}", "${{ m.id }}"]])])
+
+    def test_what_the_second_reading_makes_of_pieces(self):
+        self.leaves([(c, "a quoted substitution the shell may run") for c in (   # bash 5.3: a blank of `$'…'`, and a `$` that stands alone
+            r"[[ $'m[${\tx;}]' -eq 1 ]]", r"[[ $'m[${\nx;}]' -eq 1 ]]", r"[[ 'm[${'$'\t''x;}]' -eq 1 ]]", r"OPTIND=$'m[${\tx;}]'", r"[[ -v $'m[${\tx;}]' ]]",
+            r"OPTIND=m[$\{$u\ x\;\ \}]", 'n=1; OPTIND="m[${n/#/$&$u{ x; };}]"')])
+        self.leaves([(c, "a table of what names run") for c in (
+            "[[ 'functions[zq]=~5' -eq 5 ]]; zq", "[[ BASH_CMDS[zq]=~5 -eq 5 ]]; zq", "[[ 'BASH_CMDS[zq] =~ 5' -eq 5 ]]; zq", "[[ functions[(e)zq]=~5 -eq 5 ]]; zq",
+            "for SECONDS in 'functions[zq]=~5'; do a; done; zq", "a $v:F:functions[zq]=~5:h; zq",   # `=~` in arithmetic
+            "[[ 'path[${functions[zq]==5}]' -eq 1 ]]; zq", "SECONDS='path[${functions[zq]:==5}]'; zq", "[[ 'path[${functions[zq]'$u'==5}]' -eq 1 ]]; zq",   # it sets `=5`
+            "[[ 'funct'${u#x}'ions[zq]=5' -eq 5 ]]; zq", '[[ "${u#x}"functions[zq]=5 -eq 5 ]]; zq', "[[ 'funct'${u:+x}'ions[zq]=5' -eq 5 ]]; zq",
+            "[[ 'BASH_CM'${u[1]}'DS[zq]=5' -eq 5 ]]; zq", 'OPTIND="${u%x}"BASH_CMDS[zq]=5; zq', "[[ 'BASH_'${u:+${w}x}'CMDS[zq]=5' -eq 5 ]]; zq",
+            "[[ ${u:-funct}${w#x}ions[zq]=5 -eq 5 ]]; zq", "[[ 'funct'$u[1]'ions[zq]=5' -eq 5 ]]; zq", "[[ $1functions[zq]=5 -eq 5 ]]; zq", "[[ 'BASH'$u'_CMDS=5' -eq 5 ]]; 0",
+            "[[ BASH''_CMDS=5 -eq 5 ]]; 0", "[[ 'BASH_CMDS[zq]+'${u#x}'+' -eq 5 ]]; zq", "OPTIND='path[${BASH_CMDS[zq]'$u':=5}]'; zq", "OPTIND='path[${BASH_CMDS[zq'${u:-]}':=5}]'; zq",   # a name or an operator in pieces
+            "[[ ${${:-'FUNCTIONS[zq]=5'}:l} -eq 5 ]]; zq",
+            "[[ $'functions[zq]|=5' -eq 5 ]]; zq", "SECONDS=$'functions[zq]|=5'; zq", "[[ $'functions[zq]++' -eq 5 ]]; zq", "[[ $'BASH_CMDS[zq] = 5' -eq 5 ]]; zq",
+            '[[ $"BASH_CMDS[zq]|=5" -eq 5 ]]; zq', r"[[ $'\tfunctions[zq]=5' -eq 5 ]]; zq")])   # the last six: behind the `$` of a `$'…'`
+        self.reads([("[[ $x =~ ^options$ && $y = a[b] ]] && c", [["[[", "$x", "=~", "^options$", "$y", "=", "a[b]", "]]"], ["c"]]),
+                    ("m[$i+1]=2 a", [["a"]]), ("[[ $x == *$'\\t'* && -n ${cmds[git]} ]] && b", [["[[", "$x", "==", "*\t*", "-n", "${cmds[git]}", "]]"], ["b"]])])
+
+    def test_caps(self):
+        n, k = r.MAX_DEPTH, r.MAX_CMDS
+        for opened, closed in (("( ", " )"), ("{ ", "; }"), ("if a; then ", "; fi"), ("while a; do ", "; done"), ("${x:-", "}"), ('"${x:-', '}"')):
+            with self.subTest(opened):
+                self.assertIsNone(why(opened * n + "a" + closed * n))
+                self.assertEqual(why(opened * (n + 1) + "a" + closed * (n + 1)), "nested too deep")
+        for one, close in (("$(", ")"), ("<(", ")"), ('"$(', ')"'), ("${x:-$(", ")}")):   # with the `${…}` around them
+            deep = n // (2 if "{" in one else 1)
+            with self.subTest(one):
+                self.assertIsNone(why("a " + f"{one}a " * deep + close * deep))
+                self.assertEqual(why("a " + f"{one}a " * (deep + 1) + close * (deep + 1)), "nested too deep")
+        self.assertIsNone(why("a $( " + "( " * n + "a" + " )" * n + ")"))   # each list has its own groups
+        for one, count in (("a; ", 1), ("(a); ", 2), ("{ a; }; ", 2), ("$(a); ", 3), ("a `a`; ", 3), ("a $((1)); ", 2)):   # a group counts beside the command it holds
+            with self.subTest(one):
+                self.assertIsNone(why(one * (k // count)))
+                self.assertEqual(why(one * (k // count + 1)), "too many commands")
+        for one, per in (("if a; then b; fi\n", 3), ("if a; then\nb; fi\n", 4), ("! (a)\n", 3)):   # so does a keyword that stands alone
+            with self.subTest(one):
+                self.assertIsNone(why(one * (k // per)))
+                self.assertEqual(why(one * (k // per + 1)), "too many commands")
+        self.assertIsNone(why("#" * r.MAX_CHARS))
+        self.assertEqual(why("#" * (r.MAX_CHARS + 1)), "too long")
+
+
+HOSTILE = [   # the design's 30 inputs built to be slow (hostile.py)
+    "sed 's/a/b/;" + " " * 2000 + "p' f", "sed 's/a/b/;" + "\n" * 2000 + "p' f", "ls" + " " * 200000 + "; " + D, "ls" + " " * 199000 + "; " + D,
+    "ls" + "\n" * 50000 + D, "$(" * 9 + "sudo reboot" + ")" * 9, "$(" * 1500 + D + ")" * 1500, "(" * 3000 + D + ")" * 3000,
+    "cat > n.md <<EOF\n" + ("`a` " * 100 + "\n") * 490 + "EOF", "echo `echo " + "\\`ls\\` " * 200 + "`",
+    "echo " + "".join("\\" * (2 ** min(k, 6) - 1) + "`" for k in range(12)) + " x", "echo " + "'a' " * 20000 + "; " + D, "echo " + '"' * 9999,
+    "echo " + "it's " * 5000, "cat > n <<EOF\n" + "it is $(don't\n" * 3000 + "EOF",
+    "cat > n <<'EOF'\n" + "- line of text with a ; and a | and `x`\n" * 100000 + "EOF", "bash <<'EOF'\n" + "echo line\n" * 100000 + "EOF",
+    "bash <<'EOF'\n" + "echo line\n" * 5000 + "EOF", "ls; " * 20000 + D, "cat x | " * 5000 + "head", "ssh host " * 400 + D,
+    D + " --note '" + "a/b c " * 900 + "'", "cat " + " ".join(f"<<E{k}" for k in range(2000)) + "\n" + "".join(f"x\nE{k}\n" for k in range(2000)),
+    "echo " + "${x:-" * 5000, "[[ a " * 3000, "sed 's/" + "[^,]*," * 40 + "x' f", "S='a\n" + 'ssh h "$S"\n' * 10 + "'; ssh h \"$S\"",
+    "echo x " + "> /tmp/f " * 10000, "bash <<'EOF'\n" + "( " * 24000 + "x" + " )" * 24000 + "\nEOF", "echo " + "a" * 1_000_000]
+AT_THE_CAPS = ["{" * 99000, "echo ${x" + "'a'$y" * 19900 + "}", "echo ${m[" + "$i" * 49000 + "]}", "echo " + "${m[x " * 19000, "a[ " * 30000, "a[1]=2;" * 390 + "a[" + "x" * 97000, "x " + "a[ " * 30000, "1" * 99000, "${x:-" + "a<" * 49000 + "}", "a=1 " * 24000, "\\\n" * 49000 + "x",
+               "a " + "{" * 49000 + "}" * 49000, "a $m[" + "${m}" * 24000, "a " + "$" * 99000, "a >& '" + "$," * 49000 + "'", "a >& '" + "<" * 49000 + "('",
+               "a " + "$x:" * 32000, 'a "' + "$x\\\n" * 24000 + '"', 'a "$x' + "\\\n" * 49000 + '"', "a >& '" + "{" * 99000 + "'",
+               "a | time " + "! " * 24000, "a | time " + "n=1 " * 24000, "$" * 99000, "$" + "#" * 99000, "$u" + '"' * 98000 + "=", "$u" + "\\a" * 49000, "a " + "{fd} " * 19000,
+               "a {fd}" + " " * 99000, "a " + '${""' * 24000, "functions[" + "a" * 99000,
+               "a $" + "\u00e9" * 97000, 'a "$x' + "\u3055" * 97000 + '"', "\u00e9" * 97000, "a {" + "\u00e9" * 97000 + "-}>f", "a ${x" + "\u00e9" * 97000 + "}",   # letters past ASCII, in each pattern
+               "\u00e9" * 97000 + "[1", 'a "$x' + "\u00e9" * 97000 + '\\\n"', "a ${" + "functions[" * 9900 + "}", "$u" + "$=x" * 32000, "a $" + "~" * 98000 + "x", "a $" + "#" * 98000 + "$", "a ${" + '"$' * 49000,
+               "a >& '$" + "{" * 99000 + "'", "OPTIND=" + "\\$" * 49000, "for OPTIND in " + "'$' " * 24000 + "; do a; done", "[[ '$functions[" + "[a]" * 30000 + "' ]]",
+               "[[ " + "a=$u " * 19000 + "]]", "a " + "${x:-" * 6 + "$'a'" * 24000 + "=[" + "}" * 6, "OPTIND=$u=[" + "'f'u'n'c't'" * 9000,
+               "a " + "$(b) " * 130 + "x" * 98000, "a " + "`b` " * 130 + "`" + "x" * 98000, "a $((" + "1" * 98000, "a $((" + "(1" * 49000, "a $((" + "(1)" * 32000, "a $((" + "$a" * 49000 + "))",
+               "a " + "${x:-$(b " * 3 + "'$'{" * 24000 + ")}" * 3, "a $(b #" + "x" * 98000, "a " + "<(" * 49000, "a $(" + "a<" * 49000,
+               "OPTIND=$u=[" + "options" + "'" * 90000, "a " + "${x:-" * 6 + "$'a'" * 24000 + "snoitcnuf[" + "}" * 6, "a " + "${x:-" * 6 + ":g" * 45000 + "$snoitcnp[1]" + "}" * 6]
+
+
+class Time(unittest.TestCase):
+    def test_no_input_is_slow(self):
+        self.assertEqual(len(HOSTILE), 30)
+        # linear at the caps too, at most 0.5 s on Python 3.9 (six `${…}`, each judged whole, over a table's letters); a pattern that backtracks takes far longer
+        for command, bound in [(c, 0.5) for c in HOSTILE] + [(c, 1) for c in AT_THE_CAPS]:
+            with self.subTest(command[:60]):
+                start = time.process_time()
+                why(command)
+                self.assertLess(time.process_time() - start, bound)
+
+
+class Offers(unittest.TestCase):
+    """What the hook judges beside its own reading: offers() (S2)."""
+
+    def offers(self, table):
+        for command, want in table:
+            with self.subTest(command):
+                self.assertEqual([" ".join(o.words) for o in r.offers(command, "/s")], want)
+
+    def test_a_wrapper_comes_off_with_its_options_values_and_assignments(self):
+        self.offers([(f"{w} x a", ["x a"]) for w in (
+            "timeout -k 5 60", "timeout --signal=KILL $T", "nice -5", "nice -n5", "env -u Q A=b a.b=1", "env - A={1,2}", "env -a n", "sudo -nu r",
+            "sudo --user r A=1", "stdbuf -oL -e 0", "setsid -f", "flock -nw 5 /l", "ionice -tc 3", "chrt -T 5 -d 0", "chrt -o",
+            "nohup", "xargs -rn 1", "xargs --max-lines", "xargs -a f -I %", "caffeinate -it 5", "command -p", "exec -la q", "noglob", "-",
+            "/usr/bin/env", "'nice' -n 5", "\\time -f %e", "sudo -- timeout 5 nice")]
+            + [(f"a | time {w} x", ["a", "x"]) for w in ("-p", "!", "A=1", "-p ! A=1 B=2", "! nice")])
+        self.offers([("sudo -i", []), ("command -v x", []), ("command -pV x; y", ["y"]), ("A=1", []), ("timeout 5", []), ("sudo -u", []),
+                     ("flock -w 5 /l -c 'x a'", ["-c x a"]), ("env -S 'x a'", []), ("[[ -f x ]] && y", ["y"])])
+
+    def test_no_offer_where_another_word_may_be_the_program(self):
+        self.offers([(c, []) for c in ("sudo {x,} y", "sudo =x y", "sudo -u {r,x} y", "$u {x,} y",
+                                       "$u =x y", "sudo ${u:-$v} =x y", '"$@" {x,y}', "timeout {5,x} y")])
+        self.offers([("$TOP/x {a,b}", ["$TOP/x {a,b}"]), ("$u x", ["$u x"]), ("sudo $u=x y", ["y"]), ("env J='{\"a\":1,\"b\":2}' x", ["x"]),
+                     ("a | time -p {y,b}", ["a"])])
+
+    def test_a_substitution_starts_in_its_holders_folder_and_keeps_its_own_cd(self):
+        for command, want in (
+                ("cd a; x $(cd /b; y; (cd c; z)) $(w) <(cd d; v); u", [("y", "/b"), ("z", "/b/c"), ("w", "/s/a"), ("v", "/s/a/d"), ("x $() $() $()", "/s/a"), ("u", "/s/a")]),
+                ("cd $(x); y", [("x", "/s"), ("y", "/s")]), ("cd a; { cd b; } > >(x); (cd c) > >(y); z", [("x", "/s/a"), ("y", "/s/a/b"), ("z", "/s/a/b")]),
+                ("a `cd b; x \\`cd c; y\\``", [("y", "/s/b/c"), ("x $()", "/s/b"), ("a $()", "/s")]),
+                ("for q in $(cd a; x); do cd b; y; done; z", [("x", "/s/a"), ("y", "/s/b"), ("z", "/s/b")])):
+            with self.subTest(command):
+                self.assertEqual([(" ".join(o.words), o.here) for o in r.offers(command, "/s")], want)
+        self.assertEqual([o.typed for o in r.offers("nice x \"$(sudo y 'b c' >f)\" >\"`z  1`\" 'd'", "/s")], ["y 'b c' >f", "z  1", "x \"$()\" >\"$()\" 'd'"])
+
+    def test_a_program_a_substitution_may_leave_out(self):
+        self.offers([("$(a) x", ["a", "$() x"]), ("$(a) {x,} y", ["a"]), ("$(a)/b x", ["a", "$()/b x"]), ("$(awk '{print $1, $2}' f)/x y", ["awk {print $1, $2} f", "$()/x y"]),
+                     ("sudo -u $(a) x", ["a", "x"])])
+
+    def test_the_folder_a_cd_leaves_and_the_text_as_typed(self):
+        for command, want in (
+                ("cd a; x; cd ../b; y", [("x", "/s/a"), ("y", "/s/b")]), ("(cd a && x); y", [("x", "/s/a"), ("y", "/s")]),
+                ("{ cd /a; }; (x; (cd b; y); z)", [("x", "/a"), ("y", "/a/b"), ("z", "/a")]),
+                ('cd "$X"; cd -; popd; x', [("popd", "/s"), ("x", "/s")]), ("pushd -n /a; command cd b; x", [("x", "/a/b")]),
+                ("a |& sudo x 'b c' >f | y", [("a", "/s"), ("x 'b c' >f", "/s"), ("y", "/s")]),
+                (">f x; if nice x; then { y; }; fi", [("x", "/s"), ("x", "/s"), ("y", "/s")])):
+            with self.subTest(command):
+                self.assertEqual([(o.typed, o.here) for o in r.offers(command, "/s")], want)
+
+
+class Bound(unittest.TestCase):
+    """The sizes past which the hook reads nothing: over_bound() (S2)."""
+    LINES = "echo a line\n" * 1100
+
+    def test_inside(self):
+        for command in (
+                f"cat > f <<'END-X'\n{self.LINES}END-X\nls", f"cat > f <<\\EOF\n{self.LINES}EOF", f"cat <<A > f <<'B'\na\nA\n{self.LINES}B",
+                f"git commit -m \"a\nb\nc\" && cat > f <<'EOF'\n{self.LINES}EOF", f"x \"$(cat <<'EOF'\n{self.LINES}EOF\n)\"",
+                f"cat > f <<-EOF\ncat <<-EOF\n{self.LINES}\tEOF\nls", f"cat > f <<'EOF'\n  cat <<-EOF\n{self.LINES}  EOF\nEOF", "",
+                f"cat > f <<!\n{self.LINES}!", f"cat > f <<E'O'F\n{self.LINES}EOF", (f"cat > f <<'EOF'\n{self.LINES}EOF\n").replace("\n", "\r\n"),
+                "cat > f <<'EOF'\n" + "  -e SOME_VARIABLE=value \\\n" * 1100 + "EOF"):
+            with self.subTest(command[:40]):
+                self.assertIsNone(r.over_bound(command))
+
+    def test_past_it_by_the_size_named(self):
+        for command, name in (
+                ("a\n" * 100_001, "characters 200,002 > 200,000"), ("ls" + " " * 199_000, "line lengths squared, summed"),
+                ("ls" + "\n" * 3000, "blank runs, summed"), ("$(" * 801, "substitutions opened"), ("cat <<EOF\n" + "`a` " * 801 + "\nEOF", "substitutions opened"),
+                ("echo abcdefghijklmnopqrs\n" * 900, "characters outside here-documents"), (self.LINES, "separators"),
+                (f"# <<X\n{self.LINES}", "separators"), (f"echo '<<X'\n{self.LINES}X", "separators"), ("a " * 2001, "words"),
+                ("cat " + " ".join(f"<<E{k}" for k in range(501)) + "".join(f"\nE{k}" for k in range(501)), "separators"),
+                ("  -e SOME_VARIABLE=value \\\n" * 330, "line lengths squared, summed"),
+                *((cd + "; x " + "a " * 200, "`cd` levels times words") for cd in (
+                    "cd " + "s/" * 500, "c\\d " + "s/" * 500, 'cd "a b/' + "s/" * 500 + '"', "bash -c 'cd " + "s/" * 500 + "'")),
+                ("cd " + "s/" * 500 + ";" + "a/b;" * 200, "`cd` levels times words"),
+                ("cd " + "s/" * 500 + ";" + "(a/b)" * 200, "`cd` levels times words")):
+            with self.subTest(name, command=command[:20]):
+                self.assertIn(name, r.over_bound(command) or "")
+
+    def test_each_size_takes_time_by_the_length_alone(self):
+        for piece in ("(", "`a", "(`", "')'", "<<'a ", "$'", "cd -a ", "\n\t", '"$(', "<<E\n"):   # a stack searched for its backtick took 53 s
+            text = ((piece * 300)[:300] + "\n") * 330 + ("`a" * 150 + "\n") * 330
+            start = time.process_time()
+            list(r.measures(text))
+            with self.subTest(piece):
+                self.assertLess(time.process_time() - start, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -2,8 +2,8 @@
 """sextant-run — where /sextant's things are, and the module's own weekly runner. Stdlib, Python 3.9.
 
     sextant-run where               one `<name> <value>` line each — module, regatta, layer, layer-name,
-                                    vault, vault-name, ideas, logs, reports, projects, owner: the
-                                    placeholders /sextant uses. Exit 3 when the layer or the vault is
+                                    vault, vault-name, ideas, north-star, logs, reports, projects, owner:
+                                    the placeholders /sextant uses. Exit 3 when the layer or the vault is
                                     MISSING; any other non-zero is a crash, "could not tell".
     sextant-run run <cwd> [--dry-run]
                                     /sextant unattended in <cwd>, without aurora (the design's G29): what
@@ -17,7 +17,8 @@ Kept off PATH (libexec, the design's C1): the skill runs it from its own base di
 **where.** The layer and the vault are atlas's two knowledge repos, read through atlas's own reader
 (its `lib/atlaslib.py`, found as `regatta has atlas` finds the module), never a copy of its rules:
 atlas absent, both are MISSING. `ideas` is Sparks' pool (its `pool_dirs()`), the folder the sounding
-queue and the proposals live in. `logs` is the core's log dir, `reports` plumb's
+queue and the proposals live in. `north-star` is `sextant north-star`'s file; MISSING when there is none, it does not
+open, or it is in or links into a cloud drive this process has no grant for. `logs` is the core's log dir, `reports` plumb's
 daily usage reports (its `local_reports`, read through usage-report's own config reader; MISSING
 when plumb is absent), `projects` and `owner` the core's keys (the owner defaults to "the owner").
 
@@ -28,14 +29,15 @@ of weekly-run's writer guards: claude in auto mode with the queue's reading verb
 `soundings add` or `mark`. It exports SOUNDINGS_BY_HAND, so `soundings next` prints the line the owner
 would type for each candidate instead of commands it could not run (G27). The run is capped
 (SEXTANT_CAP seconds, 10800: three hours, as weekly-run's), its process group ended at the cap, as
-weekly-run's `capped` ends one (the group, not the leader). It runs only on the host `aurora/host`
-names, as weekly-run's night does (the core's `weekly_host`, which says why): two Macs writing the
+weekly-run's `capped` ends one (the group, not the leader). It runs only on the night's host (the registry's
+role `night`, else `aurora/host`), as weekly-run's night does (the core's `weekly_host`, which says why): two Macs writing the
 same entry conflict on push, and a host added later must not run it by default. A real run's refusal
 (that rule's, no folder, no claude) posts one bulletin line through atlas, as weekly-run's does; atlas
 absent, the log line alone says it.
 
 Environment: SEXTANT_CLAUDE stands in for claude (a bash line; it sees SEXTANT_ALLOWED and
-SEXTANT_DENIED, one rule per line — the tests); SEXTANT_LOG_DIR over the core's log dir; SEXTANT_CAP.
+SEXTANT_DENIED, one rule per line — the tests); SEXTANT_LOG_DIR over the core's log dir; SEXTANT_CAP;
+NORTH_STAR over the config dir's North Star file.
 """
 import datetime
 import os
@@ -44,7 +46,6 @@ import signal
 import subprocess
 import sys
 import time
-from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
 MOD = Path(__file__).resolve().parent.parent
@@ -66,14 +67,14 @@ def atlas():
     f = m / "lib" / "atlaslib.py" if m else None
     if not f or not f.is_file():
         return None
-    return SourceFileLoader("atlaslib", str(f)).load_module()
+    return common.load_source("atlaslib", str(f))
 
 
 def ideas():
     """Sparks' pool, the first topic-split notes folder its configs name, or None."""
     argv, sys.argv = sys.argv, ["sparks"]
     try:
-        return (SourceFileLoader("sparks", str(MOD / "bin" / "sparks")).load_module().pool_dirs() or [None])[0]
+        return (common.load_source("sparks", str(MOD / "bin" / "sparks")).pool_dirs() or [None])[0]
     except (Exception, SystemExit):
         return None
     finally:
@@ -86,7 +87,7 @@ def reports():
     if not f:
         return None
     try:
-        return SourceFileLoader("usage_report", str(f)).load_module().load_config().get("local_reports")
+        return common.load_source("usage_report", str(f)).load_config().get("local_reports")
     except (Exception, SystemExit):
         return None
 
@@ -105,13 +106,48 @@ def post(why, text, cwd):
         pass
 
 
+def into_drive(path):
+    """True when an absolute path leads into a cloud drive (the core's drive_backed() names the roots). Its parts, and
+    each link's target in the link's place, are walked one by one, and the walk ends at a drive's root: nothing in the
+    drive is looked at. A chain of 40 links counts as one."""
+    roots = [os.path.expanduser(r) for r in (os.environ.get("REGATTA_DRIVE_ROOTS") or "~/Library/CloudStorage").split(":") if r]
+    roots = {f(r) for r in roots for f in (os.path.abspath, os.path.realpath)}
+    at, todo, hops = Path(path.anchor), list(path.parts[1:]), 40
+    while todo:
+        part = todo.pop(0)
+        at = at.parent if part == ".." else at / part
+        if str(at) in roots or not hops:
+            return True
+        if at.is_symlink():
+            hops -= 1
+            to = at.parent / os.readlink(at)
+            at, todo = Path(to.anchor), [*to.parts[1:], *todo]
+    return False
+
+
+def north_star():
+    """The North Star's file, which the pass reads itself (no allow rule names the verb, whose `init` writes); None
+    when it does not open. The path is `sextant north-star`'s own: $NORTH_STAR, else the config dir's."""
+    try:
+        p = Path(os.environ.get("NORTH_STAR") or common.CONFIG / "sextant" / "north-star.json").expanduser()
+        full = p if p.is_absolute() else Path.cwd() / p  # whole: the pass reads it from a worktree
+        # an ungranted process blocks on a file in a cloud drive, and `where` would print nothing at all
+        if (into_drive(full) and not common.claude_host()) or not full.is_file():
+            return None
+        open(full, "rb").close()
+        return Path(os.path.realpath(full)) if ".." in full.parts else full  # the Read tool folds a `..` as text
+    except (OSError, RuntimeError, ValueError):  # a folder it may not search, an unknown ~user
+        return None
+
+
 def where():
     a = atlas()
     rows = [("module", MOD), ("regatta", REG)]
     for role in ("layer", "vault"):
         k, p = (a.key(role), a.repo(role)) if a else (None, None)
         rows += [(role, p or "MISSING"), (role + "-name", k[0] if k else role)]
-    rows += [("ideas", ideas() or "MISSING"), ("logs", Path(os.environ.get("SEXTANT_LOG_DIR") or common.LOG_DIR)),
+    rows += [("ideas", ideas() or "MISSING"), ("north-star", north_star() or "MISSING"),
+             ("logs", Path(os.environ.get("SEXTANT_LOG_DIR") or common.LOG_DIR)),
              ("reports", reports() or "MISSING"), ("projects", common.PROJECTS), ("owner", common.config_line("regatta/owner") or "the owner")]
     return rows
 
@@ -232,7 +268,8 @@ def run(cwd, dry):
     # posted as weekly-run's "no verdict" is, never a traceback in launchd's log alone (the landing
     # review, 2026-10-25: plugins are unpinned, so this module can update before the core)
     try:
-        verdict, line, notes = common.weekly_host("sextant")
+        # a dry run may ask past the rule, as weekly-run does: the installer, which has asked it, on a standby
+        verdict, line, notes = ("run", "", []) if dry and os.environ.get("WEEKLY_ANY_HOST") else common.weekly_host("sextant")
     except Exception as e:
         verdict, notes = "refuse", []
         line = "refused: the host rule could not be read (%s: %s)" % (type(e).__name__, e)
@@ -242,6 +279,8 @@ def run(cwd, dry):
         print(said)  # stdout, the dry run included: what a person or a log reader sees
     if verdict == "skip":
         return 0
+    if verdict == "closed" and common.closed_elsewhere("sextant"):
+        return 1   # a standby's closed night stays in the log: the home posts its own, as in weekly-run
     if verdict != "run":
         return refused(line)
     if not Path(cwd).is_dir():
@@ -258,7 +297,11 @@ def run(cwd, dry):
         say("refused: claude is not on PATH (%s)" % os.environ.get("PATH", ""))
         print("sextant-run: claude is not on PATH", file=sys.stderr)
         return refused("refused: claude is not on PATH")
-    env = dict(os.environ, WEEKLY_RUN="sextant", SOUNDINGS_BY_HAND=BY_HAND)
+    env = dict(os.environ)
+    env.pop("SESSIONPIPE_LAUNCHED_BY", None)   # it names the caller's own launcher, never this run's
+    if hasattr(common, "session_launch_env_into"):   # an older core: no launcher
+        env = common.session_launch_env_into(cwd, env)
+    env.update(WEEKLY_RUN="sextant", SOUNDINGS_BY_HAND=BY_HAND)
     if stand_in:
         env.update(SEXTANT_ALLOWED="\n".join(allowed), SEXTANT_DENIED="\n".join(denied))
         argv = ["bash", "-c", stand_in]

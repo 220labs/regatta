@@ -26,8 +26,8 @@
 # (the tests). An overlay that had the job under its own label passes that label and log, so the job
 # is replaced in place, never doubled; an overlay's own installer takes --plist, and --schedule
 # refuses where one is installed (the config dir's `regatta/overlay` marker, as aurora's does) unless
-# SEXTANT_SCHEDULE_BESIDE_OVERLAY is set. Only the host `aurora/host` names gets the job (the core's host rule, `regatta weekly-host`). Like the launcher, the plist names the main checkout's files
-# when run from a linked worktree.
+# SEXTANT_SCHEDULE_BESIDE_OVERLAY is set. Only the night's host gets the job, and a standby of the registry's role `night`
+# (the core's host rule, `regatta weekly-host`). Like the launcher, the plist names the main checkout's files when run from a linked worktree.
 #
 # Knobs (environment, all optional): SPARKS_LAUNCHER (the binary, ~/.local/bin/sparks-launcher),
 # SPARKS_LABEL (the launchd label and codesign identifier, local.sparks.launcher), SPARKS_CONFIG
@@ -186,8 +186,8 @@ case "${1:-}" in
       echo "install.sh --schedule: an overlay is installed here ($cfgdir/regatta/overlay): it schedules /sextant itself; not loading a second job" >&2
       exit 1
     fi
-    # Only the host aurora/host names gets the job (the core's host rule, common.weekly_host, which
-    # says why): elsewhere the run would only log its skip each week, or its refusal (the key empty,
+    # Only the night's host gets the job, and a standby of the registry's role `night` (exit 6), where each
+    # start skips (the core's host rule, common.weekly_host, which says why): elsewhere the run would only log its skip each week, or its refusal (the key empty,
     # unreadable, or missing). The core is found as this module's scripts find it (lib/find_core.py).
     # Any exit but the rule's own (no core, a core that does not load, a crash) could not tell: that
     # refuses too, with its exit code and last stderr line — a probe that could not tell never passes
@@ -196,14 +196,15 @@ case "${1:-}" in
           && python3 "$hooks/../bin/regatta" weekly-host sextant; } 2>"$err") || rc=$?
     why=$(tail -n 1 "$err"); rm -f "$err"
     case $rc in
-      0) ;;
+      0|6) ;;
       3|4|5) echo "install.sh --schedule: $(printf '%s\n' "$out" | tail -n 1) — not loading the job (--unschedule removes one loaded before)" >&2; exit 1 ;;
       *) echo "install.sh --schedule: the core's host rule could not tell whether this host runs /sextant (exit $rc${why:+: $why}) — not loading the job" >&2; exit 1 ;;
     esac
     # Then the runner's own dry run, as before the rule moved into the core: a sextant-run that dies
-    # past the rule would otherwise be loaded and die each week (the finish review, 2026-10-25)
+    # past the rule would otherwise be loaded and die each week (the finish review, 2026-10-25). The rule is
+    # answered above, so the plan is asked past it: a standby's would only skip.
     err=$(mktemp); rc=0
-    out=$(python3 "$self/libexec/sextant-run" run "${SEXTANT_CWD:-/}" --dry-run 2>"$err") || rc=$?
+    out=$(WEEKLY_ANY_HOST=1 python3 "$self/libexec/sextant-run" run "${SEXTANT_CWD:-/}" --dry-run 2>"$err") || rc=$?
     why=$(tail -n 1 "$err"); rm -f "$err"
     if [ "$rc" != 0 ] || ! printf '%s\n' "$out" | grep -q '^sextant-run: /sextant in '; then
       echo "install.sh --schedule: the runner's dry run planned no run (exit $rc${why:+: $why}) — not loading the job" >&2; exit 1

@@ -15,7 +15,8 @@ weekly pass (aurora's weekly-run runs it once a week, zero attended tokens):
   1 intake    `week-digest --json`: the owner's typed prompts, whole, every login dir, by their own
               time; a confidential scope's sessions are counted and never opened (its own pass reads them).
   2 sieve     a zero-token pre-label (machine / status / answer / ask / correction / task); a machine
-              prompt (a launcher's, an IDE block, pasted content) is not the owner's and goes no further.
+              prompt (a launcher's, an IDE block, pasted content) is not the owner's and goes no further;
+              a complete browser-instruction block is cut first (prompt_text), and a tag left over is machine.
               A launcher's prompt is judged by the core's `transcript.machine_start`, the one rule
               week-digest applies before it (which already leaves those out and counts them); the
               sieve's own list is what the owner types that is no ask (`/autofinish`, `dispatch …`).
@@ -70,7 +71,6 @@ import re
 import subprocess
 import sys
 from collections import Counter, defaultdict
-from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
@@ -165,7 +165,9 @@ TARGET_OF_HAND = {"I": "system", "Q": "question"}
 # asks and week-digest read one rule for it (evolve-readers: this list once held launchers machine_start missed).
 MACHINE = re.compile(r"^(<|/finish|/pickup|/autofinish|pickup |dispatch |Resume |The brief|Brief:|"
                      r"Continue (the|this) |Pick up |kind: build|Task:|Read first:|Unattended run|This is a dispatched)", re.I)
-PASTED = re.compile(r"<pasted_content|<system-reminder>|<ide_|<browser_instruction>|<command-name>", re.I)
+PASTED = re.compile(r"<pasted_content|<system-reminder>|<ide_|</?browser_instruction>|<command-name>", re.I)
+# The innermost block, cut again until none is left, so a nested one leaves no tail; any tag left after is PASTED's.
+BROWSER_BLOCK = re.compile(r"<browser_instruction>(?:(?!<browser_instruction>).)*?</browser_instruction>", re.S | re.I)
 STATUS = re.compile(r"^(status\??|how('s| is) it going\??|(any )?update\??|done\??|progress\??|where are (we|you)\??|"
                     r"what('s| is) the status\??|still (there|working)\??|are you (done|there)\??|ready\??|and\??|"
                     r"ok\??|k|go on|continue|proceed|carry on|next\??|\?+)$", re.I)
@@ -227,10 +229,30 @@ def _machine_start():
     return machine_start
 
 
+def _cut_block(m):
+    """A block glued between two words leaves a space, so the words stay apart; elsewhere it leaves nothing,
+    so a turn with no glued block keeps its text (and its prompt ID) as it was."""
+    s, a, b = m.string, m.start(), m.end()
+    return " " if a and b < len(s) and not s[a - 1].isspace() and not s[b].isspace() else ""
+
+
+def strip_browser(text):
+    while True:
+        cut = BROWSER_BLOCK.sub(_cut_block, text)
+        if cut == text:
+            return text
+        text = cut
+
+
+def prompt_text(text):
+    """The owner's words, before any classifier's length limit or theme/match input is built."""
+    return strip_browser(text).strip()
+
+
 def sieve(text):
     """(kind, level): kind is machine | status | answer | correction | ask | task; level a code or None."""
-    t = text.strip()
-    if _machine_start()(t) or PASTED.search(t) or MACHINE.match(t):
+    t = prompt_text(text)
+    if not t or _machine_start()(t) or PASTED.search(t) or MACHINE.match(t):
         return "machine", None
     if len(t) <= 40 and STATUS.match(t):
         return "status", None
@@ -273,7 +295,7 @@ def pick_theme(themes, sig, level):
 # ---- the gate ------------------------------------------------------------------------------------------
 
 def gate_module():
-    return SourceFileLoader("gate", str(Path(find_core.hooks()).parent / "bin" / "gate")).load_module()
+    return common.load_source("gate", str(Path(find_core.hooks()).parent / "bin" / "gate"))
 
 
 class Gate:
@@ -471,6 +493,32 @@ def ask_id(session, ts, text):
     return hashlib.sha1(f"{session}|{ts}|{text}".encode()).hexdigest()[:12]
 
 
+def reconcile_prompt_ids(prior, prompts):
+    """Rekey a replayed turn's raw-text ID to its stripped-text ID without losing labels or matches, and
+    drop a row whose turn strips to nothing. Only an exact hash of the same session, time and text is
+    an alias: a timestamp is no identity (two turns may share one), so a row no replay names stays as
+    it is. Main never wrote a browser-block row (PASTED sieved it machine since asks began), so a
+    ledger row's ID already is its stripped-text ID. Return discarded rows for theme cleanup."""
+    aliases = defaultdict(set)
+    removed = []
+    for s, p, text in prompts:
+        raw = ask_id(s["session"], p["ts"], p["text"])
+        i = ask_id(s["session"], p["ts"], text)
+        if not text:
+            removed.extend(prior.pop(old) for old in {raw, i} if old in prior)
+        elif raw != i:
+            aliases[i].add(raw)
+    for i, old_ids in aliases.items():
+        rows = [prior.pop(old) for old in sorted(old_ids | {i}) if old in prior]
+        if not rows:
+            continue
+        keep = max(rows, key=lambda r: (r.get("by") == "model", bool(r.get("match")),
+                                       bool(r.get("match_void")), r["id"] == i))
+        prior[i] = dict(keep, id=i)
+        removed.extend(r for r in rows if r is not keep)
+    return removed
+
+
 def iso_week(day):
     y, w, _ = dt.date.fromisoformat(day).isocalendar()
     return f"{y}-W{w:02d}"
@@ -570,6 +618,8 @@ def overrule_rows(days):
             continue
         if x.get("fenced") or x.get("project") == getattr(common, "CONFIDENTIAL", "(confidential)"):
             continue
+        if x.get("date") == "undated":
+            continue  # all-history interruptions can include answers with no proven date
         out.append({"id": ask_id(x.get("session", ""), x.get("ts", ""), x.get("question", "")),
                     "date": x.get("date"), "week": iso_week(x["date"]), "channel": x["channel"],
                     "kind": x["kind"], "project": x.get("project"), "session": x.get("session")})
@@ -597,28 +647,29 @@ def run_pass(a):
     machine = int((digest.get("machine") or {}).get("prompts", 0))   # the launchers' prompts week-digest left out
     again = {}   # an earlier pass's ask with no verdict, its text still in the digest: the matcher tries it again
     relabel = 0   # an earlier pass's prompt the classifier never labelled (the sieve's stand): classified again
-    left = []   # (theme, session) a row tried again held: let go below unless a kept row of the session holds it
-    for s in digest.get("sessions", []):
-        for p in s["prompts"]:
-            kind, level = sieve(p["text"])
-            if kind == "machine":
-                machine += 1
-                continue
-            i = ask_id(s["session"], p["ts"], p["text"])
-            if i in prior and prior[i].get("by") == "sieve" and not a.no_model and i not in texts:
-                old = prior.pop(i)   # read as fresh again, under its own id: the gate may label it this pass
-                relabel += 1
-                if old.get("theme"):
-                    left.append((old["theme"], old["session"]))
-            if i in prior:
-                if matchable(prior[i]) and not prior[i].get("match"):
-                    again[i] = p["text"]
-                continue
-            if i in texts:
-                continue
-            texts[i] = p["text"]
-            fresh.append({"id": i, "date": p["ts"][:10], "ts": p["ts"], "week": iso_week(p["ts"][:10]),
-                          "project": s["project"], "session": s["session"][:8], "sieve": kind, "sieve_level": level})
+    prompts = [(s, p, prompt_text(p["text"])) for s in digest.get("sessions", []) for p in s["prompts"]]
+    # A discarded duplicate's theme stays only while a kept row still holds that session in it.
+    left = [(r["theme"], r["session"]) for r in reconcile_prompt_ids(prior, prompts) if r.get("theme")]
+    for s, p, text in prompts:
+        kind, level = sieve(text)
+        if kind == "machine":
+            machine += 1
+            continue
+        i = ask_id(s["session"], p["ts"], text)
+        if i in prior and prior[i].get("by") == "sieve" and not a.no_model and i not in texts:
+            old = prior.pop(i)   # read as fresh again, under its own id: the gate may label it this pass
+            relabel += 1
+            if old.get("theme"):
+                left.append((old["theme"], old["session"]))
+        if i in prior:
+            if matchable(prior[i]) and not prior[i].get("match"):
+                again[i] = text
+            continue
+        if i in texts:
+            continue
+        texts[i] = text
+        fresh.append({"id": i, "date": p["ts"][:10], "ts": p["ts"], "week": iso_week(p["ts"][:10]),
+                      "project": s["project"], "session": s["session"][:8], "sieve": kind, "sieve_level": level})
     gate = Gate(enabled=not a.no_model)
     shown = {r["id"]: f"[{r['project']}] {texts[r['id']]}" for r in fresh}
     src = {r["id"]: r["project"] for r in fresh}
@@ -885,7 +936,8 @@ def claude_object(gate, row, prompt, schema, what):
         cmd = [os.environ.get("CLAUDE_BIN", "claude"), "-p", *gate.mod.claude_flags(row), "--output-format", "json",
                "--tools", "", "--setting-sources", "", "--no-session-persistence", "--json-schema", json.dumps(schema)]
         p = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=600,
-                           env={k: v for k, v in os.environ.items() if k != "CLAUDECODE"})
+                           env=(gate.mod.claude_env() if hasattr(gate.mod, "claude_env")   # a token login's token too;
+                                else {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}))   # an older core: as before
         res = json.loads(p.stdout)
         if not isinstance(res, dict):   # `null` or an error list on stdout: the call failed, never a traceback
             raise ValueError("the reply is not a JSON object")
@@ -1128,6 +1180,8 @@ def answer_rows(days):
     for x in rows:
         if x.get("channel") not in ("ask", "memo") or x.get("fenced") or x.get("project") == getattr(common, "CONFIDENTIAL", "(confidential)"):
             continue
+        if x.get("date") == "undated":
+            continue  # a CUSUM replay needs a dated answer
         if x.get("kind") not in ("recommended", "overruled", "other-option", "free-text") or not (x.get("ts") or x.get("date")):
             continue
         if x["kind"] == "free-text" and x.get("channel") == "ask" and not x.get("recommended"):
@@ -1289,7 +1343,12 @@ def cmd_golden(a):
         found = {}
         for s in digest.get("sessions", []):
             for p in s["prompts"]:
-                found[ask_id(s["session"], p["ts"], p["text"])] = {"project": s["project"], "text": p["text"]}
+                # run's IDs hash the stripped text (what it emits); the raw hash stays an alias for
+                # an ID read from an older output. The model only ever sees the stripped text.
+                text = prompt_text(p["text"])
+                if text:
+                    for i in {ask_id(s["session"], p["ts"], text), ask_id(s["session"], p["ts"], p["text"])}:
+                        found[i] = {"project": s["project"], "text": text}
         m, texts = golden_manifest(), golden_texts()
         gone = [e["id"] for e in batch if e["id"] not in found and e["id"] not in texts]
         if gone:
@@ -1369,6 +1428,8 @@ def cmd_baseline(a):
         print(f"asks: no corpus at {d} (it lives on one Mac only)", file=sys.stderr)
         return 2
     corpus = load_corpus(d)
+    for p in corpus.values():
+        p["text"] = prompt_text(p["text"])
     hand_target = {i: TARGET_OF_HAND.get(p["hand"]["class"], "none") for i, p in corpus.items()}
     print(f"baseline corpus: {len(corpus)} owner prompts, {sum(t == 'system' for t in hand_target.values())} hand-labelled "
           f"improvement asks, {sum(t == 'question' for t in hand_target.values())} gap questions (counts only; the text is never printed)")
@@ -1382,7 +1443,40 @@ def cmd_baseline(a):
     cache = d / "model-labels.json"   # per corpus: another corpus's ids would collide
     labels = {} if a.refresh else read_json(cache, {})
     gate = Gate()
-    need = {str(i): f"[{p['project']}] {p['text']}" for i, p in corpus.items() if str(i) not in labels and sv[i][0] != "machine"}
+    # a row the gate would refuse is never sent: it caches {} and keeps the sieve's stand, so no run is left with
+    # only a refusal to make. The gate's own rule (`vet` on evolve.ask's resolved row) judges each source, so a
+    # confidential scope's repo counts once the row's provider is not Anthropic, as well as jev's GUARDED; the
+    # source is normalised as Gate.label groups it
+    src_of = lambda p: p["project"] or "unknown"
+    guarded = set()
+    try:
+        row = gate.mod.resolve("evolve.ask") if gate.mod is not None else None
+        if row is not None:
+            for src in {src_of(p) for p in corpus.values()}:
+                try:
+                    gate.mod.vet(row, src)
+                except gate.mod.GateError:
+                    guarded.add(src)
+        elif gate.mod is not None:
+            guarded = set(gate.mod._jev_module().GUARDED)
+    except Exception:  # noqa: BLE001  # cq: broad-except the gate's rule unreadable falls back to jev's list
+        try:
+            guarded = set(gate.mod._jev_module().GUARDED) if gate.mod is not None else set()
+        except Exception:  # noqa: BLE001  # cq: broad-except jev unreadable leaves the gate's own refusal
+            guarded = set()
+    for i, p in corpus.items():
+        if src_of(p) in guarded and sv[i][0] != "machine":
+            labels.setdefault(str(i), {})
+    # a cached row with dimensions and no target (one the sieve read as machine before browser blocks were cut)
+    # is asked again; an empty cached row is a refusal, asked again only by --refresh
+    need = {str(i): f"[{p['project']}] {p['text']}" for i, p in corpus.items()
+            if sv[i][0] != "machine" and src_of(p) not in guarded
+            and (str(i) not in labels or (labels[str(i)] and "target" not in labels[str(i)]))}
+    # such a row's cached dimensions were read from the uncut text: dropped, so `extra` asks them again
+    for k in need:
+        if k in labels and "target" not in labels[k]:
+            for dim in ("kind", "level", "detect"):
+                labels[k].pop(dim, None)
     if need:
         bsrc = {str(i): p["project"] for i, p in corpus.items()}
         got = classify_rows(gate, need, bsrc)
@@ -1391,12 +1485,15 @@ def cmd_baseline(a):
             return 1
         # dimensions for what the hand labelled an ask or question too, so each dimension's agreement is measured
         extra = {str(i): f"[{p['project']}] {p['text']}" for i, p in corpus.items()
-                 if hand_target[i] != "none" and got.get(str(i), {}).get("target") not in ("system", "question")}
+                 if hand_target[i] != "none" and src_of(p) not in guarded
+                 and got.get(str(i), {}).get("target") not in ("system", "question")
+                 and not all(dim in labels.get(str(i), {}) for dim in ("kind", "level", "detect"))}
         for dim in ("kind", "level", "detect"):
             more = gate.label("evolve.ask", *DIMS[dim], extra, sources=bsrc)
             for k, v in more.items():
                 got.setdefault(k, {})[dim] = v
-        labels.update(got)
+        for k, v in got.items():   # merged, so a cached row's target outlives this round's dimensions
+            labels.setdefault(k, {}).update(v)
         write_json(cache, labels)
         print(f"\nmodel labelling: {gate.calls} gate calls, {common.cost_text(gate.cost)}")
     m = {int(k): v for k, v in labels.items()}
