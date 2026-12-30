@@ -13,6 +13,22 @@
   the build it is for, and a new run clears them. A login with only the old window keys in every layer keeps its
   flat bar.
 
+- Vendor GitHub parity S15 (2026-12-30): `bin/ghrelay.py`, the core of a folder relay that carries a sandboxed turn's `gh`
+  call to a broker outside: a client that judges and then writes one request (words, file bytes, stdin, `GH_REPO`), and a
+  broker that judges it again by wharf's one policy, on a context only its launcher gives, and runs gh in an empty folder.
+  The sandboxed client reads every file word and sends bounded bytes in numbered slots; the broker refuses path-only
+  requests and writes only supplied bytes into its private copies. Stdin and files together are limited to 16 MB.
+  The direct cases now run through `tests/test_agy.sh`, including forged paths, missing payloads and all allowed file flags.
+  Review fixes: parsed verb/flags select stdin, including implicit piped variable values; hyphens in literal values
+  no longer trigger stdin reads. Cleanup failures preserve gh's completed status, and replies admit both output streams.
+  Relay fixtures use the listed `ghgate-` temp prefix so scratch-tidy's closed inventory stays green.
+  Preliminary client validation leaves attendance to the trusted broker; retained output writers no longer block
+  reply publication or slot release, and trusted roots are canonicalized once when the broker is constructed.
+  The landing review's fixes: gh gets a short list of the launcher's variables, and `--jq` may read none; a call stopped
+  once it had started says why and that it may have run, never "refused"; a reader that leaves keeps gh's own status; the
+  relay has its own time limit (600 s); one failed heartbeat no longer ends the broker; a body file may be a link inside
+  the roots; a killed caller leaves no file behind.
+  Dormant: nothing imports or starts it until S7 (`tests/test_ghrelay.py` runs it on a stand-in gh).
 - scratch-tidy (2026-12-29): the loose-names case no longer makes two folders whose names differ by one capital letter, which
   a Mac's disk takes for one, and a case holds `pending-step.` to the fenced list.
 - blockquoted-stop-mark, quoted-mark-note-end (2026-12-30, logbook #7979, #6915): `handover._has_stop_mark()` now ignores

@@ -235,6 +235,9 @@ check "$(cat "$T/gh")" "gh-gate True
 True True True True True" "  its gh is the gate's: first on PATH, the no-token value, its process stamped remote-only with the start's facts"
 python3 "$(dirname "$0")/test_ghgate.py" > "$T/ghgate" 2>&1; check "$?" 0 "  lib/ghgate.py (test_ghgate.py)"
 [ "$(tail -1 "$T/ghgate")" = OK ] || cat "$T/ghgate"
+echo "GitHub relay core (S15)"
+python3 "$(dirname "$0")/test_ghrelay.py" > "$T/ghrelay" 2>&1; check "$?" 0 "  bin/ghrelay.py (test_ghrelay.py)"
+[ "$(tail -1 "$T/ghrelay")" = OK ] || cat "$T/ghrelay"
 H list --harness agy --json > "$T/list" 2>/dev/null; check "$(python3 -c 'import json, sys; print(len(json.load(open(sys.argv[1]))))' "$T/list")" "0" "  an ended run is in no list"
 
 echo "stop: a live run is listed, then ended by harness stop"
