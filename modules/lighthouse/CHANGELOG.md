@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `overlay` wires plumb's `attention.py` on UserPromptSubmit, Stop and a question's PostToolUse too, for the owner's time in
+  confidential scopes (`docs/owner-time-2026-12-29.md`), and `--check` names a login without it.
 - `ops judge`'s Mac reader pass (`ops_judge.run_read`, `read_pass`, `ref_call`; issue-loop S42, library only until S43)
   fetches the single offered ask, asks S41's desk preflight before any GitHub call, reconstructs the question locally
   with a stateless `Judge`, leases the ask only after preparation, confirms the winning row afresh, and asks S41's

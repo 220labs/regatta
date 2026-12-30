@@ -25,6 +25,11 @@ reader decides what counts: NOTICE_TYPES below, the ones that ask the owner for 
 2.1.296 emits 14 types (strings in the binary, review 2026-10-11); agent_completed,
 elicitation_complete/_response and auth_success are reports or repeats, not asks. The trust dialog fires nothing — it shows before any hook can run.
 
+On UserPromptSubmit, Stop and PostToolUse of a question (ANSWERS) it is the owner's clock instead (owner_time(); the daily
+report's time, docs/owner-time-2026-12-29.md): one line of numbers per event of a confidential scope's session, in
+<log dir>/owner-time/prompts-<yyyy-mm>.jsonl, since nothing outside a scope may read its transcripts afterwards. An open session is
+read from its transcript and gets no line.
+
 **Never prints** as a hook in an attended session: a PermissionRequest hook's stdout is a decision,
 and an empty one leaves the dialog to the owner. In an unattended session (`CLAUDE_UNATTENDED` /
 `REGATTA_UNATTENDED`), where `attention.py` is wired on every PermissionRequest (with no matcher),
@@ -206,6 +211,37 @@ def detail(inp):
     return ""
 
 
+ANSWERS = ("AskUserQuestion", "ExitPlanMode")
+
+
+def owner_time(data, now):
+    """One line {"at", "event", "session", "scope", "words", "typed"} of a confidential scope's session: when a prompt came,
+    how many words the last reply had, when a question was answered. A session's digest, the scope's name and numbers; no word,
+    title or folder. Nothing where no scope holds it, or which cannot be told. `typed` false: a launcher's or a notice."""
+    event = {"UserPromptSubmit": "prompt", "Stop": "reply", "PostToolUse": "answer"}[data["hook_event_name"]]
+    if os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "sdk-cli" or event == "answer" and data.get("tool_name") not in ANSWERS:
+        return   # nobody sits at a `claude -p`
+    core = _core()
+    reg, torn = core.read_registry() if core else (None, True)
+    if torn or not core.confidential_scopes(reg=reg or {}):
+        return
+    scopes = core.scope_resolver(reg).scopes
+    held = sorted({s for p in (data.get("cwd"), os.environ.get("CLAUDE_PROJECT_DIR")) if p for s in scopes(p)})
+    if not held or not data.get("session_id"):
+        return
+    import owner_sources
+    import owner_transcripts
+    import transcript
+    text = owner_transcripts.INJECTED.sub("", str(data.get("prompt") or "")).strip()
+    row = {"at": now.timestamp(), "event": event, "session": owner_transcripts.digest(data["session_id"]), "scope": held[0],
+           "words": owner_transcripts.load("crew-report").md_words(str(data.get("last_assistant_message") or "")) if event == "reply" else 0,
+           "typed": event == "answer" or event == "prompt" and bool(text) and transcript.machine_start(text) in (None, "weekly")}
+    folder = owner_sources.folder(core)
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / ("prompts-%s.jsonl" % now.strftime("%Y-%m")), "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row) + "\n")
+
+
 def _detached():
     """True in the process that is to write the row: a child of its own session, off the hook's pipes, so the hook
     ends at once (Claude Code acts on a hook's answer when its process ends). This one, where no child can be made."""
@@ -228,6 +264,10 @@ def main():
         return
     if isinstance(data, dict):
         ev, now = data.get("hook_event_name") or "", dt.datetime.now().astimezone()
+        if ev in ("UserPromptSubmit", "Stop", "PostToolUse"):
+            if _detached():   # judging the scope may wait on git, and a prompt never does
+                owner_time(data, now)
+            return
         if ev == "PermissionRequest" and unattended() and not _worktree_approvable(data):
             print(json.dumps({"hookSpecificOutput": {
                 "hookEventName": "PermissionRequest",
