@@ -1,4 +1,4 @@
-"""Strict-read, settlement, page-loss and receipt cases (keel-deploy-saves S12–S15), run by deploy_saves.sh: the real keel, as a command
+"""Strict-read, settlement, page-loss, receipt and publication-guard cases (keel-deploy-saves S12–S16), run by deploy_saves.sh: the real keel, as a command
 and loaded, against a stand-in CLI and MCP server that share one served page and one room."""
 import collections
 import contextlib
@@ -113,7 +113,7 @@ class Server(BaseHTTPRequestHandler):
             (T / "page.html").write_text(page)
             with open(T / "sent", "a") as f:
                 f.write("mcp\n")
-            out = {"ok": True, "version": "m%d" % len(Room.posts)}
+            out = {"ok": True, "outcome": "saved", "version": {"id": "m%d" % len(Room.posts)}}
         res = {"content": [{"type": "text", "text": bad or json.dumps(out)}], "isError": bool(bad)}
         self.reply(200, json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": res}))
 
@@ -131,17 +131,34 @@ class DeploySaves(unittest.TestCase):
             # Exercise the same handler and serialized bodies where a vendor sandbox refuses socket(). CLI calls
             # load a fresh Keel in this process; ordinary runs retain the real subprocess and loopback coverage.
             import urllib.request
-            def opened(_, req, *args, **kw):
+            def opened(_, req, data=None, timeout=None):
                 if not req.full_url.startswith("http://127.0.0.1:1/"):
                     raise AssertionError("unexpected test URL: " + req.full_url)
                 handler, response = Server.__new__(Server), io.BytesIO()
-                handler.path, handler.rfile = req.selector, io.BytesIO(req.data or b"")
-                handler.headers = {"Content-Length": str(len(req.data or b""))}
+                body = req.data if req.data is not None else (data or b"")
+                handler.path, handler.rfile = req.selector, io.BytesIO(body)
+                handler.headers = {"Content-Length": str(len(body))}
                 def reply(code, body, ctype="application/json"):
                     response.write(body.encode())
                     response.headers, response.status = {"Content-Type": ctype}, code
                 handler.reply = reply
-                handler.do_POST() if req.get_method() == "POST" else handler.do_GET()
+                call = handler.do_POST if req.get_method() == "POST" else handler.do_GET
+                if isinstance(timeout, (int, float)):
+                    err = []
+                    def run():
+                        try:
+                            call()
+                        except BaseException as e:
+                            err.append(e)
+                    th = threading.Thread(target=run, daemon=True)
+                    th.start()
+                    th.join(timeout)
+                    if th.is_alive():
+                        raise TimeoutError("timed out")
+                    if err:
+                        raise err[0]
+                else:
+                    call()
                 response.seek(0)
                 if response.status >= 400:
                     import urllib.error
@@ -782,6 +799,22 @@ class DeploySaves(unittest.TestCase):
         got = self.k.drain_saves(self.k.Mcp("k1", timeout=10), self.key, self.pin()["space"], path=self.doc, counts=counts, **kw)
         return [sv["seq"] for sv in got], counts["opens"], counts["reads"]
 
+    @contextlib.contextmanager
+    def held(self):
+        """Nothing sent by either transport, and the page, the pin's record of it, the local copy and git as they were."""
+        def now():
+            q = self.pin()
+            return ((T / "sent").read_text(), (T / "page.html").read_text(),
+                    [q.get(x) for x in ("sha", "version", "receipt_shown", "deployed")],
+                    self.k.page_dir(self.key).joinpath("index.html").read_text(),
+                    git("rev-parse", "HEAD", at=self.top))
+        was = now()
+        yield
+        self.assertEqual(now(), was)
+
+    def command(self):
+        return "sheep pull %s --write" % self.k.shlex.quote(str(self.doc))
+
     def test_unread_rooms(self):
         """Read whole or not at all, a second page like the first; the next drain takes what the bad one showed, once."""
         self.save(seq=3, D1="A")
@@ -969,7 +1002,7 @@ class DeploySaves(unittest.TestCase):
 
             def git_(top, *a, **kw):
                 r = real(top, *a, **kw)
-                if a[0] == word:
+                if next((x for x in a if not x.startswith("-")), None) == word:
                     git("update-ref", ref, new, at=self.top)
                 return r
             with self.subTest(word), patch.object(self.k, "git", git_):
@@ -988,10 +1021,11 @@ class DeploySaves(unittest.TestCase):
         real, was, asked = self.k.git, ((T / "sent").read_text(), self.pin()), []
 
         def git_(top, *a, **kw):
-            if a[0] == fails:
-                asked.append(a[0])
+            sub = next((x for x in a if not x.startswith("-")), None)
+            if sub == fails:
+                asked.append(sub)
                 if kw.get("check", True):
-                    raise self.k.Stop("git %s: unable to read tree" % a[0])
+                    raise self.k.Stop("git %s: unable to read tree" % sub)
                 return subprocess.CompletedProcess(a, 128, "", "unable to read tree")
             return real(top, *a, **kw)
         for road, words in ((lambda: self.k.sheep(self.doc), ("status", "log")),
@@ -1046,6 +1080,8 @@ class DeploySaves(unittest.TestCase):
         self.save(seq=3, who="sam", D2="A")
         self.drain()
         self.assertEqual([sv["seq"] for sv in self.k.waiting_saves(self.pin(), self.doc.read_text())], [3])
+        with self.held():
+            self.assertIn("1 Save from the page not taken in yet", self.keel("sheep", self.doc, rc=1).stderr)
         # preview names the settled Saves and consumes nothing
         head = git("rev-parse", "HEAD", at=self.top)
         preview = self.keel("sheep", "pull", self.doc).stdout
@@ -1072,8 +1108,11 @@ class DeploySaves(unittest.TestCase):
                          (["2026-12-24T10:01:00Z", "2026-12-24T10:02:00Z", "2026-12-24T10:03:00Z"],
                           "D2, less 2 Saves the doc settles"))
         # alone on the pin: preview still consumes nothing; written pull acknowledges it without a commit
-        # and the board hears it was left out, never taken
+        # and the board hears it was left out, never taken; a live deploy is not held by a settled Save
         self.pin(saves=[dict(Room.events[0], space=self.pin()["space"])], receipt=None)
+        self.commit("typo after settle", "Typo here.", "Fixed here.")
+        self.keel("sheep", self.doc)
+        self.assertIn("Fixed here.", (T / "page.html").read_text())
         head = git("rev-parse", "HEAD", at=self.top)
         self.keel("sheep", "pull", self.doc)
         self.assertEqual((len(self.pin()["saves"]), self.pin().get("receipt"), git("rev-parse", "HEAD", at=self.top)),
@@ -1122,6 +1161,8 @@ class DeploySaves(unittest.TestCase):
                 self.assertFalse(self.k.settled_exactly(sv, text))
                 self.assertIsNone(self.k.unclosed_settled_line(sv, text))
                 self.assertEqual([w["seq"] for w in self.k.waiting_saves(self.pin(), text)], [1])
+                with self.held():
+                    self.assertIn(self.command(), self.keel("sheep", self.doc, rc=1).stderr)
                 if sent is None:
                     with self.assertRaisesRegex(self.k.Stop, "no savedAt"):
                         self.k.settle_save(str(self.doc), "1", "try")
@@ -1163,17 +1204,31 @@ class DeploySaves(unittest.TestCase):
                 self.assertFalse(self.k.settled_exactly(sv, legacy_text))
                 self.assertIsNotNone(self.k.unclosed_settled_line(sv, legacy_text))
                 self.assertEqual([w["seq"] for w in self.k.waiting_saves(self.pin(), legacy_text)], [2 * n + 2])
+                with self.held():
+                    self.assertIn(self.command(), self.keel("sheep", self.doc, rc=1).stderr)
                 for args in (("sheep", "pull", self.doc), ("sheep", "pull", self.doc, "--write")):
                     r = self.keel(*args, rc=1)
                     self.assertRegex(r.stderr, r"close the code fence above line \d+ of docs/ds.md.*unclosed code fence")
                 self.assertEqual(self.k.answers_of(self.doc.read_text())[0].get("D1") or "", "")
                 self.assertEqual([w["seq"] for w in self.pin()["saves"]], [2 * n + 2])
+                # later words closing the open fence turn the trapped line into a closed example: page holds on ordinary pull and pull folds it
+                if label == "backtick":
+                    self.doc.write_text(legacy_text + "\n%s\n\nLater words.\n" % closer)
+                    self.commit("closed by later words")
+                    with self.held():
+                        self.assertIn(self.command(), self.keel("sheep", self.doc, rc=1).stderr)
+                    self.keel("sheep", "pull", self.doc, "--write")
+                    self.assertEqual((self.k.answers_of(self.doc.read_text())[0]["D1"], self.pin()["saves"]), ("B", []))
+                    self.doc.write_text(legacy_text)
+                    self.commit("restore legacy " + label)
+                    self.pin(saves=[sv])
                 # repair: close the fence above the genuine settlement record and commit, then retry pull
                 repaired = legacy_text.replace("\n> **Settled.**", "\n%s\n\n> **Settled.**" % closer, 1)
                 self.doc.write_text(repaired)
                 self.commit("repaired " + label)
                 self.assertTrue(self.k.settled_exactly(sv, self.doc.read_text()))
                 self.assertEqual(self.k.waiting_saves(self.pin(), self.doc.read_text()), [])
+                self.keel("sheep", self.doc)
                 said = self.keel("sheep", "pull", self.doc, "--write").stdout
                 self.assertIn("[save %d] → left out: the doc settles it" % (2 * n + 2), said)
                 self.assertEqual((self.k.answers_of(self.doc.read_text())[0].get("D1") or "", self.pin()["saves"]), ("", []))
@@ -1188,35 +1243,48 @@ class DeploySaves(unittest.TestCase):
                 self.assertTrue(self.k.settled_exactly(sv, live_text))
                 self.assertEqual(self.k.waiting_saves(self.pin(), live_text), [])
                 self.commit("settled " + label)
+                self.keel("sheep", self.doc)
                 self.keel("sheep", "pull", self.doc, "--write")
                 self.assertEqual((self.k.answers_of(self.doc.read_text())[0].get("D1") or "", self.pin()["saves"]), ("", []))
 
     def test_a_settled_save_holds_no_page(self):
-        """A live exact settlement clears `waiting_saves`, including for an already-taken Save pinned on this host."""
+        """A live exact settlement clears `waiting_saves` and live page holds, including for an already-taken Save."""
         self.save(seq=1, D1="B")
         self.drain()
+        self.commit("typo", "Typo here.", "Fixed here.")
         self.assertEqual([w["seq"] for w in self.k.waiting_saves(self.pin(), self.doc.read_text())], [1])
+        with self.held():
+            self.assertIn(self.command(), self.keel("sheep", self.doc, rc=1).stderr)
         with contextlib.redirect_stdout(io.StringIO()):
             self.k.settle_save(str(self.doc), "1", "old")
         self.commit("settled 1")
         self.assertEqual(self.k.waiting_saves(self.pin(), self.doc.read_text()), [])
-        # an old Save whose answer is already in git still waits on the pin until settled, and `settle_save` settles it
+        self.keel("sheep", self.doc)
+        self.assertIn("Fixed here.", (T / "page.html").read_text())
+        # an old Save whose answer is already in git still holds the page until settled, and `settle_save` frees it
         self.commit("git took D2", "  ➤ Recommended: B\n  ➤ Answer:\n\n- **D3", "  ➤ Recommended: B\n  ➤ Answer:\n  A\n\n- **D3")
         self.save(seq=2, D2="A")
         self.drain()
         self.assertEqual([w["seq"] for w in self.k.waiting_saves(self.pin(), self.doc.read_text())], [2])
+        with self.held():
+            self.assertIn(self.command(), self.keel("sheep", self.doc, rc=1).stderr)
         with contextlib.redirect_stdout(io.StringIO()):
             self.k.settle_save(str(self.doc), "2", "already taken")
         self.commit("settled 2")
         self.assertEqual(self.k.waiting_saves(self.pin(), self.doc.read_text()), [])
+        self.keel("sheep", self.doc)
+        self.assertIn(">A</textarea>", (T / "page.html").read_text())
 
     def test_an_approve_alone_holds_no_page(self):
-        """An Approve without words never counts as waiting, and stays on the pin until its judge can run."""
+        """An Approve without words never counts as waiting or holds a live deploy, and stays until its judge can run."""
         self.unseed_main()
         self.save(seq=1)
         Room.events[0]["data"].update(items={}, approve=True, seal="x")
         self.drain()
         self.assertEqual(self.k.waiting_saves(self.pin(), self.doc.read_text()), [])
+        self.commit("typo", "Typo here.", "Fixed here.")
+        self.keel("sheep", self.doc)
+        self.assertEqual(([sv["seq"] for sv in self.pin()["saves"]], "Fixed here." in (T / "page.html").read_text()), ([1], True))
         # unjudged (origin has no main yet): kept on the pin for its judge
         out = {}
         self.assertIn("an Approve waits in the pin, not judged:", self.unjudged_pull(out))
@@ -1230,14 +1298,19 @@ class DeploySaves(unittest.TestCase):
         self.assertEqual((self.pin()["saves"], [v for v, _ in out["approves"]]), ([], ["refused"]))
 
     def test_an_approve_with_words_says_what_holds_it(self):
-        """An Approve carrying words counts as waiting; while unjudged, pull keeps both and names the missing prerequisite."""
+        """An Approve carrying words holds live deploys; while unjudged, pull keeps both and names the missing prerequisite."""
         self.unseed_main()
         self.save(seq=1, D1="B")
         Room.events[0]["data"].update(approve=True, seal="x")
         self.drain()
+        self.commit("typo", "Typo here.", "Fixed here.")
         wait = self.k.waiting_saves(self.pin(), self.doc.read_text())
         self.assertEqual([sv["seq"] for sv in wait], [1])
         self.assertTrue(any(map(self.k.is_approve, wait)))
+        with self.held():
+            err = self.keel("sheep", self.doc, rc=1).stderr
+            self.assertIn(self.command(), err)
+            self.assertRegex(err, r"--write`, then deploy again \(one is an Approve with words:")
         # unjudged (no main on origin): neither words nor approval taken; names the missing prerequisite
         out = {}
         self.assertRegex(self.unjudged_pull(out), "an Approve with words waits in the pin, not judged:.*main")
@@ -1987,7 +2060,7 @@ class DeploySaves(unittest.TestCase):
             self.doc = self.doc.with_name("receipt%d.md" % seq)
             self.commit("renamed for receipt")
             self.key = old.replace(old.partition(":")[2], "docs/" + self.doc.name)
-            self.keel("sheep", self.doc)
+            self.assertIn("the page stays as it is", self.keel("sheep", self.doc, rc=1).stderr)
             adopted, space = self.pin()["saves"][0], self.pin()["space"]
             self.assertIs(adopted["source_team"], False)
             # First the adopting host commits, then the raw-drain host does: recover the other shape each time.
@@ -2345,7 +2418,7 @@ class DeploySaves(unittest.TestCase):
         for at in ("sp-r1", "sp-r2"):
             self.doc.write_text(re.sub(r"\n\nRouted:.*", "", self.doc.read_text()))
             self.route(at)
-            self.keel("sheep", self.doc)
+            self.assertIn("the page stays as it is", self.keel("sheep", self.doc, rc=1).stderr)
         self.assertIs(self.pin()["saves"][0]["source_team"], False)
         self.pin(gave_up_space=lost, saves=[{k: v for k, v in self.pin()["saves"][0].items() if k != "source_team"}] + [
             {"seq": 2, "at": "2026-12-24T10:02:00Z", "from": "sam", "data": {"items": {"D2": "A"}, "savedAt": "x"}}])
@@ -2383,7 +2456,7 @@ class DeploySaves(unittest.TestCase):
         self.drain()
         own = self.pin()["space"]
         self.route("sp-routed")
-        self.keel("sheep", self.doc)
+        self.assertIn("the page stays as it is", self.keel("sheep", self.doc, rc=1).stderr)
         self.assertEqual((self.pin()["space"], self.pin()["gave_up_space"]), ("sp-routed", own))
         self.save(seq=2, D2="A")
         self.keel("sheep", "pull", self.doc, "--write")
@@ -2399,7 +2472,7 @@ class DeploySaves(unittest.TestCase):
         fresh = lambda: self.k.update_pin(self.key, lambda q: dict(repo_path=str(self.top), saves=[sv]))
         fresh()
         self.assertIsNone(self.k.line_plan(self.doc)["lost_hold"])
-        self.keel("sheep", self.doc)
+        self.assertIn("the page stays as it is", self.keel("sheep", self.doc, rc=1).stderr)
         self.assertEqual(self.pin()["space"], "sp-routed")
         fresh()
         self.keel("sheep", "pull", self.doc, "--write")
@@ -2502,19 +2575,32 @@ class DeploySaves(unittest.TestCase):
         self.assertEqual((self.told(), self.told(self.served())), (([self.at(4)], [], []),) * 2)
 
     def test_a_held_receipt_goes_up_though_the_doc_is_unchanged(self):
-        """The pull kept git's answer, so nothing was committed: a preview and the lookout send nothing, a deploy shows it."""
+        """The pull kept git's answer, so nothing was committed: the lookout retries once, holds on a new Save, then stays quiet."""
         self.commit("git answers", *self.PICK)
         self.keel("sheep", self.doc)
         self.save(D1="A")
         head = git("rev-parse", "HEAD", at=self.top)
         self.assertEqual(self.held_pull(), ([self.at(1)], [], ["D1"]))
         was, n = self.pin(), self.sent()
+        self.assertEqual(self.look(dry=True), ["%s: would redeploy at %s" % (self.key, head[:7])])
+        self.assertEqual((self.pin()["receipt"], self.pin().get("receipt_shown"), self.sent()), (was["receipt"], was.get("receipt_shown"), n))
+        # with a new Save waiting, the lookout's retry holds and leaves receipt_shown as it was
         self.save(seq=2, D1="A")
         self.keel("sheep", "pull", self.doc)
-        self.assertEqual((self.look(dry=True), self.look()), ([], []))   # S16 adds the lookout's own retry
-        self.assertEqual((self.pin()["receipt"], self.pin().get("receipt_shown"), self.sent()), (was["receipt"], was.get("receipt_shown"), n))
-        self.shows()
-        self.assertEqual((self.told(self.served()), git("rev-parse", "HEAD", at=self.top)), (([self.at(1)], [], ["D1"]), head))
+        with self.held():
+            self.assertIn(self.command(), self.look()[0])
+        self.assertEqual(self.pin().get("receipt_shown"), was.get("receipt_shown"))
+        # once nothing waits, the lookout retries the unshown receipt once and then falls silent
+        self.pin(saves=[])
+        Room.events = Room.events[:1]
+        self.assertEqual(self.look(), ["%s: redeployed at %s" % (self.key, head[:7])])
+        self.assertEqual((self.told(self.served()), self.pin()["receipt_shown"], git("rev-parse", "HEAD", at=self.top)),
+                         (([self.at(1)], [], ["D1"]), self.pin()["receipt"], head))
+        self.assertEqual((self.look(dry=True), self.look()), ([], []))
+        # a non-Approve foreign Team pin (same-name clone owned elsewhere) with an unshown receipt is never retried here
+        self.pin(team="team-a", checkout=str(self.top.parent / "other" / ".git"), receipt_shown=None)
+        with patch.object(self.k, "sheep_blob", side_effect=AssertionError("must not redeploy foreign Team pin")):
+            self.assertEqual((self.look(dry=True), self.look()), ([], []))
 
     def test_an_answer_the_doc_kept_and_the_owner_then_gave_is_not_untaken(self):
         self.commit("git answers", *self.PICK)
@@ -2691,7 +2777,7 @@ class DeploySaves(unittest.TestCase):
                 Room.events = []
             self.save(seq=seq, **items)
             self.keel("sheep", "pull", self.key, "--write", "--plumb")
-            self.assertEqual((self.told(), self.sent()), (([self.at(seq)], [], kept), n))
+            self.assertEqual((self.told(), self.sent(), self.look()), (([self.at(seq)], [], kept), n, []))
 
     def test_an_ahead_checkout_shows_its_own_receipt(self):
         """The branch holds a commit origin lacks: the lookout leaves the page alone, and the checkout's deploy shows both."""
@@ -2718,6 +2804,7 @@ class DeploySaves(unittest.TestCase):
         self.assertEqual((self.pin().get("space"), self.told()), (None, want))
         self.assertIn("kept on the pin", self.keel("sheep", "pull", self.doc, "--write").stdout)
         self.keel("sheep", self.doc)   # the new page, whose own address its next deploy adds
+        Room.events = []   # the replacement space has its own empty room
         self.pin(receipt_shown=None)
         self.shows()
         self.assertEqual(self.told(self.served()), ([self.at(3)],) + want[1:])
@@ -2770,6 +2857,846 @@ class DeploySaves(unittest.TestCase):
             self.assertEqual((pin["space"], self.told(), self.k.pins()[old].get("receipt")),
                              (space, both if own.get("receipt_shown") else self.told(two), None))
             self.assertEqual(pin.get("receipt_shown"), own.get("receipt_shown") or one)
+
+    # ---- S16: guard each publication
+    def look_rows(self, **patches):
+        """One redeploy pass over a closed doc named only by a recent lookout row."""
+        rows = patch.object(self.k, "pass_rows", lambda: [{"doc": self.key, "ts": time.time()}])
+        with rows, contextlib.ExitStack() as st, contextlib.redirect_stderr(io.StringIO()):
+            for name, fn in patches.items():
+                st.enter_context(patch.object(self.k, name, fn))
+            return "\n".join(self.k.lookout_redeploy({}, self.k.pins(), False))
+
+    def test_three_picks_and_a_typo(self):
+        self.save(D1="B", D2="A", D3="B")
+        self.commit("typo", "Typo here.", "Fixed here.")
+        with self.held():
+            r = self.keel("line", self.doc, rc=1)
+        self.assertIn(self.command(), r.stderr)
+        self.assertEqual(len(r.stdout.splitlines()), 1, r.stdout)   # file link only: no page and no local form
+        self.assertNotIn("http", r.stdout)
+        with self.held():
+            self.assertIn(self.command(), self.keel("sheep", self.doc, rc=1).stderr)
+            row = json.loads(self.keel("sheep", "--hook", "--budget", "20", self.doc).stdout)
+        self.assertIn(self.command(), row["error"])
+        self.assertNotIn("url", row)
+        self.keel("sheep", "pull", self.doc, "--write")
+        self.keel("sheep", self.doc)
+        page, cache = (T / "page.html").read_text(), self.k.page_dir(self.key).joinpath("index.html").read_text()
+        head = git("rev-parse", "HEAD", at=self.top)
+        self.assertEqual((page, self.pin()["saves"], self.pin()["sha"], self.pin()["receipt_shown"]),
+                         (cache, [], head, self.pin()["receipt"]))
+        self.assertIn("Fixed here.", page)
+        self.assertEqual([page.count(">%s</textarea>" % x) for x in "AB"], [1, 2])
+        # repeat deploy after a stray note, resolved feedback, reverted A and cleared box replays nothing
+        self.save(seq=2)
+        Room.events[-1]["data"].update(feedback="resolved note", comments=[{"text": "stray one", "quote": "Gone line."}])
+        self.keel("sheep", "pull", self.doc, "--write")
+        self.assertEqual(self.doc.read_text().count("stray one"), 1)
+        text = self.doc.read_text().replace("resolved note", "").replace("  ➤ Answer:\n  B\n", "  ➤ Answer:\n  A\n", 1)
+        text = text.replace("  ➤ Answer:\n  A\n\n- **D3", "  ➤ Answer:\n\n- **D3")
+        self.doc.write_text(text)
+        self.commit("handled", "Fixed here.", "Fixed twice.")
+        head2 = git("rev-parse", "HEAD", at=self.top)
+        for _ in range(2):
+            self.keel("sheep", self.doc)
+        final = self.doc.read_text()
+        self.assertEqual((git("rev-parse", "HEAD", at=self.top), final.count("stray one"), "resolved note" in final,
+                          self.answers().get("D1"), self.answers().get("D2") or ""), (head2, 1, False, "A", ""))
+        self.assertIn("Fixed twice.", (T / "page.html").read_text())
+
+    def test_answers_road(self):
+        """A pick typed in git goes up by create_version alone; DeployHeld stops it and fallback rechecks too."""
+        self.keel("sheep", self.doc)   # second deploy puts the page's own address on it so answers_road is eligible
+        self.commit("pick", "  ➤ Recommended: A\n  ➤ Answer:\n\n- **D2", "  ➤ Recommended: A\n  ➤ Answer:\n  A\n\n- **D2")
+        self.save(D2="A")
+        with self.held():
+            self.assertIn(self.command(), self.keel("sheep", self.doc, rc=1).stderr)
+        self.keel("sheep", "pull", self.doc, "--write")
+        self.assertEqual((T / "sent").read_text().split()[2:], ["mcp"])
+        self.assertEqual((T / "page.html").read_text().count(">A</textarea>"), 2)
+        # create_version fails with a non-DeployHeld error while a Save lands: whole-page fallback rechecks and holds
+        self.commit("pick3", "  ➤ Recommended: A\n  ➤ Answer:\n\n---", "  ➤ Recommended: A\n  ➤ Answer:\n  B\n\n---")
+        real_call = self.k.Mcp.call
+        def fail_cv(mcp_self, name, args):
+            if name == "create_version":
+                self.save(seq=2, D1="B")
+                raise self.k.Stop("create_version busy")
+            return real_call(mcp_self, name, args)
+        with self.held(), patch.object(self.k.Mcp, "call", fail_cv), contextlib.redirect_stderr(io.StringIO()), \
+                self.assertRaisesRegex(self.k.DeployHeld, "1 Save from the page"):
+            self.k.sheep(self.doc)
+
+    def test_waiting_below_the_cursor_and_refused(self):
+        """A drained Save holds, a refused Save does not, and a fresh pin with no cursor drains from zero."""
+        self.save(D1="B")
+        self.k.sheep_drain()
+        self.assertEqual((len(self.pin()["saves"]), self.pin()["events_after"]), (1, 1))
+        self.commit("typo", "Typo here.", "Fixed here.")
+        with self.held():
+            self.keel("sheep", self.doc, rc=1)
+        self.pin(saves=[], refused_saves=[{"seq": 1, "why": "x"}])
+        self.keel("sheep", self.doc)
+        # fresh pin with no cursor and a Save already waiting in the room
+        self.commit("typo2", "Fixed here.", "Fixed twice.")
+        self.k.update_pin(self.key, lambda q: {k: v for k, v in q.items() if k not in ("events_after", "events_at", "saves")})
+        self.save(seq=2, D2="A")
+        with self.held():
+            self.assertIn(self.command(), self.keel("sheep", self.doc, rc=1).stderr)
+        self.assertEqual(([sv["seq"] for sv in self.pin()["saves"]], self.pin()["events_after"]), ([1, 2], 2))
+
+    def test_unread_room_holds_deploy_without_naming_pull(self):
+        """Malformed room answers, slow reads, tight budgets and missing keys hold deploy without advising a pull."""
+        self.commit("typo", "Typo here.", "Fixed here.")
+        cursor = self.pin().get("events_after")
+        save = {"seq": 9, "at": "2026-12-24T10:09:00Z", "name": "memo-save", "from": {"name": "sam"}}
+        for name, odd in {"no list": lambda a, o: {"next_after": 0}, "no cursor": lambda a, o: {"events": []},
+                          "text": lambda a, o: "busy", "no seq": lambda a, o: {"events": [{"name": "memo-open"}], "next_after": 1},
+                          "no answers": lambda a, o: {"events": [save], "next_after": 9},
+                          "same page again": lambda a, o: {"events": [dict(save, name="x")], "next_after": 9},
+                          "slow": lambda a, o: time.sleep(4) or o}.items():
+            with self.subTest(name), self.held():
+                Room.odd = odd
+                row = json.loads(self.keel("sheep", "--hook", "--budget", "15" if name == "slow" else "20", self.doc).stdout)
+                self.assertIn("room unreadable (live_events), deploy waits for the next pass; retry `keel sheep <doc>`", row["error"][:120])
+                self.assertNotIn("sheep pull", row["error"])
+                self.assertEqual(self.pin().get("events_after"), cursor)
+        Room.odd = None
+        with self.held():
+            row = json.loads(self.keel("sheep", "--hook", self.doc, env={"SPACESHEEP_KEY": ""}).stdout)
+            self.assertIn("no SPACESHEEP_KEY", row["error"][:120])
+            row = json.loads(self.keel("sheep", "--hook", "--budget", "7", self.doc).stdout)
+            self.assertIn("too little time left", row["error"][:120])
+        # a new page (space=None) enforces DEPLOY_MIN too, holding before writing HTML or calling deploy
+        fresh = self.top / "docs" / "late-new.md"
+        fresh.write_text(DOC)
+        self.commit("late new")
+        clock, real_page = [5000.0], self.k.sheep_page
+        def slow_page(*a, **kw):
+            clock[0] += 16.0
+            return real_page(*a, **kw)
+        with patch.object(self.k.time, "time", lambda: clock[0]), patch.object(self.k, "sheep_page", slow_page), \
+                self.held(), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.k.sheep_main(["--hook", "--budget", "20", str(fresh)]), 0)
+        self.assertIn("too little time left to deploy", json.loads(out.getvalue())["error"])
+        self.keel("sheep", self.doc)
+
+    def test_the_read_leaves_the_send_its_seconds(self):
+        """A borrowed client is bounded for the guard's read, restored on return or error, and rebudgeted before send."""
+        seen, mine = [], type("Client", (), {"timeout": 20})()
+        text, sha = self.doc.read_text(), self.shown
+        for left, most in ((20, 3), (9, 1), (None, 8)):
+            with patch.object(self.k, "drain_saves", lambda mcp, *a, **kw: seen.append(mcp.timeout)):
+                self.k.deploy_guard(self.key, self.pin()["space"], self.pin().get("receipt"), self.doc, "docs/ds.md", text, sha,
+                                    deadline=left and time.time() + left, mcp=mine)
+            self.assertLessEqual(seen[-1], most)
+            self.assertEqual(mine.timeout, 20)
+        with patch.object(self.k, "drain_saves", side_effect=self.k.Stop("boom")), self.assertRaises(self.k.DeployHeld):
+            self.k.deploy_guard(self.key, self.pin()["space"], self.pin().get("receipt"), self.doc, "docs/ds.md", text, sha,
+                                deadline=time.time() + 12, mcp=mine)
+        self.assertEqual(mine.timeout, 20)
+        # answers_road recomputes mcp.timeout from remaining time after guard
+        self.keel("sheep", self.doc)
+        self.commit("pick", "  ➤ Recommended: A\n  ➤ Answer:\n\n- **D2", "  ➤ Recommended: A\n  ➤ Answer:\n  A\n\n- **D2")
+        cv_t, clock = [], [1000.0]
+        real_call = self.k.Mcp.call
+        def spy_call(mcp_self, name, args):
+            if name == "create_version":
+                cv_t.append(mcp_self.timeout)
+            return real_call(mcp_self, name, args)
+        def slow_drain(*a, **kw):
+            clock[0] += 8.0
+            return []
+        with patch.object(self.k.time, "time", lambda: clock[0]), patch.object(self.k, "drain_saves", slow_drain), \
+                patch.object(self.k.Mcp, "call", spy_call):
+            self.k.sheep(self.doc, deadline=clock[0] + 18.0)
+        self.assertEqual(cv_t, [10])
+
+    def test_the_anchors_carry_leaves_the_guard_its_seconds(self):
+        """Optional anchor carry and adoption reserve GUARD_LEFT and skip below CARRY_LEFT."""
+        self.commit("typo", "Typo here.", "Fixed here.")
+        seen = []
+        def fake_carry(cli, pin, ctx, timeout=8, last=()):
+            seen.append(timeout)
+            return {}, [], None
+        clock = [2000.0]
+        with patch.object(self.k.time, "time", lambda: clock[0]), patch.object(self.k, "carry_anchors", fake_carry), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.k.sheep(self.doc, deadline=clock[0] + self.k.CARRY_LEFT - 1)
+        self.assertEqual(seen, [], "skipped below CARRY_LEFT to leave GUARD_LEFT for the guard")
+        self.commit("typo2", "Fixed here.", "Fixed twice.")
+        with patch.object(self.k.time, "time", lambda: clock[0]), patch.object(self.k, "carry_anchors", fake_carry):
+            self.k.sheep(self.doc, deadline=clock[0] + 20.0)
+        self.assertEqual(len(seen), 1)
+        self.assertLessEqual(3 * seen[0], 20 - self.k.GUARD_LEFT)
+        # adoption on main skips below CARRY_LEFT too
+        git("branch", "-f", "main", "HEAD", at=self.top)
+        old = self.key
+        git("checkout", "-q", "main", at=self.top)
+        mkey = old.replace("@claude/ds:", "@main:")
+        self.k.update_pin(mkey, lambda q: dict(space="sp-main", url="https://spacesheep.dev/@sam/sp-main"))
+        with patch.object(self.k.time, "time", lambda: clock[0]), patch.object(self.k, "read_threads", side_effect=AssertionError("read")):
+            self.assertIsNone(self.k.adopt_page(self.top, "main", "docs/ds.md", mkey, self.name, deadline=clock[0] + self.k.CARRY_LEFT - 1))
+
+    def test_a_key_off_the_team_loses_no_page_and_a_late_read_sends_none(self):
+        """Confirmed empty loss still checks Team membership, remaining time, receipt and source before sending."""
+        self.commit("typo", "Typo here.", "Fixed here.")
+        lost = self.pin()["space"]
+        (T / ("lost-" + lost)).touch()
+        for on in (False, None):
+            with self.held(), patch.object(self.k, "team_on", return_value=on), \
+                    self.assertRaisesRegex(self.k.DeployHeld, "list_teams"):
+                self.k.deploy_guard(self.key, lost, self.pin().get("receipt"), self.doc, "docs/ds.md",
+                                    self.doc.read_text(), git("rev-parse", "HEAD", at=self.top), team="t-crew")
+        clock = [3000.0]
+        def slow_gone(*a):
+            clock[0] += 10.0
+            return True
+        with self.held(), patch.object(self.k.time, "time", lambda: clock[0]), \
+                patch.object(self.k, "team_gone_read", slow_gone), \
+                self.assertRaisesRegex(self.k.DeployHeld, "too little time left to deploy"):
+            self.k.sheep(self.doc, deadline=clock[0] + 14.0)
+        def pulled_meanwhile(*a):
+            self.pin(receipt={"at": "now"})
+            return True
+        with self.held(), patch.object(self.k, "team_gone_read", pulled_meanwhile), \
+                self.assertRaisesRegex(self.k.DeployHeld, "pull answered the page"):
+            self.k.sheep(self.doc)
+        self.pin(receipt=None)
+        # concurrent space move during confirmed loss holds as page-changed (backlog key included)
+        bkey = self.key.replace("claude/ds:docs/ds.md", "claude/host/2026-12-24-backlog:docs/backlog/backlog.md")
+        self.k.update_pin(bkey, lambda q: dict(self.pin(), sha="0" * 40))
+        def moved_meanwhile(*a):
+            self.k.update_pin(bkey, lambda q: dict(q, space="sp-other"))
+            return True
+        with patch.object(self.k, "team_gone_read", moved_meanwhile), \
+                self.assertRaisesRegex(self.k.DeployHeld, "page changed while this one was made"):
+            self.k.deploy_guard(bkey, lost, None, None, self.k.COURSE_REL, self.doc.read_text(), git("rev-parse", "HEAD", at=self.top))
+        # with waiting Saves on a Team page: off/unread keeps space, on-Team binds, drops space and passes repo root to hold_lost
+        self.save(D1="B")
+        self.pin(saves=[dict(Room.events[0], space=lost)])
+        seen_top, real_hold_lost = [], self.k.hold_lost
+        def spy_hold_lost(key_, pin_, p_, src_, sha_, text_, top_):
+            seen_top.append(top_)
+            return real_hold_lost(key_, pin_, p_, src_, sha_, text_, top_)
+        for on, kept in ((False, lost), (None, lost), (True, None)):
+            with self.subTest(on), patch.object(self.k, "team_on", return_value=on), \
+                    patch.object(self.k, "hold_lost", spy_hold_lost), \
+                    self.assertRaisesRegex(self.k.DeployHeld, "no new page goes up" if on else "list_teams"):
+                self.k.deploy_guard(self.key, lost, self.pin().get("receipt"), self.doc, "docs/ds.md",
+                                    self.doc.read_text(), git("rev-parse", "HEAD", at=self.top), team="t-crew")
+            self.assertEqual(self.pin().get("space"), kept)
+        self.assertEqual(seen_top, [self.top])
+
+    def test_a_hold_on_the_retry_forgets_the_refused_base(self):
+        """A hold on either retry (refused base or live_parent) sends nothing and drops the refused base first."""
+        self.commit("typo", "Typo here.", "Fixed here.")
+        self.pin(version={"space": self.pin()["space"], "id": "stale"})
+        stops, real, lib = self.k.load_lib("stop_docs"), subprocess.run, self.k.load_lib
+        def run(cmd, *a, **kw):
+            if "stale" not in cmd:
+                return real(cmd, *a, **kw)
+            self.save(D1="B")
+            return subprocess.CompletedProcess(cmd, 1, "", "refused")
+        with patch.object(self.k, "load_lib", lambda m: stops if m == "stop_docs" else lib(m)), contextlib.redirect_stderr(io.StringIO()), \
+                patch.object(stops, "newest_own", lambda *a: "newest"), patch.object(stops, "base_refused", lambda r, res: r.stderr == "refused"), \
+                patch.object(self.k.subprocess, "run", run), self.assertRaisesRegex(self.k.DeployHeld, "1 Save from the page"):
+            self.k.sheep(self.doc)
+        self.assertNotIn("version", self.pin())
+        # a concurrent space move during the refused first deploy keeps the new space's version and holds on retry
+        Room.events = []
+        was_space, was_url = self.pin()["space"], self.pin()["url"]
+        self.pin(saves=[], events_after=0, version={"space": was_space, "id": "stale"})
+        asked_spaces, retried = [], []
+        def run_moved(cmd, *a, **kw):
+            if "stale" not in cmd:
+                if cmd[0] == str(T / "spacesheep"):
+                    retried.append(cmd)
+                return real(cmd, *a, **kw)
+            self.pin(space="sp-moved", url="https://spacesheep.dev/@sam/sp-moved", version={"space": "sp-moved", "id": "v-moved"})
+            return subprocess.CompletedProcess(cmd, 1, "", "refused")
+        with patch.object(self.k, "load_lib", lambda m: stops if m == "stop_docs" else lib(m)), contextlib.redirect_stderr(io.StringIO()), \
+                patch.object(stops, "newest_own", lambda _k, _c, _e, sp, *a: asked_spaces.append(sp) or "newest"), \
+                patch.object(stops, "base_refused", lambda r, res: r.stderr == "refused"), \
+                patch.object(self.k.subprocess, "run", run_moved), \
+                self.assertRaisesRegex(self.k.DeployHeld, "page changed while this one was made"):
+            self.k.sheep(self.doc)
+        self.assertEqual((asked_spaces, retried, self.pin()["space"], self.pin()["version"]),
+                         ([was_space], [], "sp-moved", {"space": "sp-moved", "id": "v-moved"}))
+        # a concurrent newer version on the same space survives a refused stale base when the retry holds
+        self.pin(space=was_space, url=was_url, version={"space": was_space, "id": "stale"}, receipt=None)
+        def run_newer(cmd, *a, **kw):
+            if "stale" not in cmd:
+                return real(cmd, *a, **kw)
+            self.pin(version={"space": was_space, "id": "v-newer"}, receipt={"at": "now"})
+            return subprocess.CompletedProcess(cmd, 1, "", "refused")
+        with patch.object(self.k, "load_lib", lambda m: stops if m == "stop_docs" else lib(m)), contextlib.redirect_stderr(io.StringIO()), \
+                patch.object(stops, "newest_own", lambda *a: "newest"), patch.object(stops, "base_refused", lambda r, res: r.stderr == "refused"), \
+                patch.object(self.k.subprocess, "run", run_newer), self.assertRaisesRegex(self.k.DeployHeld, "pull answered the page"):
+            self.k.sheep(self.doc)
+        self.assertEqual(self.pin()["version"], {"space": was_space, "id": "v-newer"})
+        self.pin(receipt=None, version=None)
+        # live_parent retry is guarded too
+        Room.events = []
+        self.pin(saves=[], events_after=0)
+        def run_parent(cmd, *a, **kw):
+            if cmd[0] != str(T / "spacesheep"):
+                return real(cmd, *a, **kw)
+            if "deploy" in cmd:
+                self.save(seq=2, D2="A")
+                return subprocess.CompletedProcess(cmd, 1, "", "conflict live_parent")
+            if "create_version" in cmd:
+                raise AssertionError("retry ran past guard")
+            return real(cmd, *a, **kw)
+        with patch.object(self.k, "load_lib", lambda m: stops if m == "stop_docs" else lib(m)), contextlib.redirect_stderr(io.StringIO()), \
+                patch.object(stops, "live_parent", lambda r, res: "p1" if "live_parent" in r.stderr else None), \
+                patch.object(stops, "live_is_older", lambda *a: True), \
+                patch.object(self.k.subprocess, "run", run_parent), self.assertRaisesRegex(self.k.DeployHeld, "1 Save from the page"):
+            self.k.sheep(self.doc)
+
+    def test_changed_while_made(self):
+        self.commit("typo", "Typo here.", "Fixed here.")
+        real = self.k.drain_saves
+        def during(what):
+            def drain(*a, **kw):
+                got = real(*a, **kw)
+                what()
+                return got
+            return patch.object(self.k, "drain_saves", drain)
+        for what in (lambda: self.pin(receipt={"at": "now"}), lambda: self.doc.write_text(DOC + "\nmine\n")):
+            with self.held(), during(what), self.assertRaises(self.k.DeployHeld) as e:
+                self.k.sheep(self.doc)
+            self.assertIn("retry `keel sheep <doc>`", str(e.exception)[:120])
+            self.pin(receipt=None)
+            git("checkout", "--", ".", at=self.top)
+        # space changed during drain
+        was_space = self.pin()["space"]
+        with during(lambda: self.pin(space="sp-other")), self.assertRaises(self.k.DeployHeld) as e:
+            self.k.sheep(self.doc)
+        self.assertIn("retry `keel sheep <doc>`", str(e.exception)[:120])
+        self.pin(space=was_space)
+        # blob ref moving during drain holds too (HEAD moves on purpose; page, sent and pin stay)
+        before = ((T / "sent").read_text(), (T / "page.html").read_text(), self.pin()["sha"])
+        with during(lambda: self.commit("moved", "Fixed here.", "Moved ref.")), \
+                self.assertRaisesRegex(self.k.DeployHeld, "doc changed while its page was made"):
+            self.k.sheep_blob(self.key)
+        self.assertEqual(((T / "sent").read_text(), (T / "page.html").read_text(), self.pin()["sha"]), before)
+        # colon-prefixed docs under a subdir use --literal-pathspecs in deploy_guard and doc_commit
+        (self.top / "docs" / "a.md").write_text(DOC)
+        self.commit("plain a")
+        colon = self.top / "docs" / ":a.md"
+        colon.write_text(DOC + "\nColon note.\n")
+        (self.top / "docs" / ":a").mkdir()
+        fig = self.top / "docs" / ":a" / "fig.svg"
+        fig.write_text("<svg/>\n")
+        self.commit("colon doc")
+        sha_colon = git("rev-parse", "HEAD", at=self.top)
+        magic = self.top / "docs" / ":(bad)a.md"
+        magic.write_text(DOC)
+        self.commit("magic doc")
+        sha_magic = git("rev-parse", "HEAD", at=self.top)
+        (self.top / "README.md").write_text("unrelated\n")
+        self.commit("unrelated")
+        self.assertEqual(self.k.doc_commit(colon.parent, colon.name), sha_colon)
+        self.k.deploy_guard("%s@claude/ds:docs/:a.md" % self.name, None, None, colon, "docs/:a.md", colon.read_text(), sha_colon)
+        self.k.deploy_guard("%s@claude/ds:docs/:(bad)a.md" % self.name, None, None, magic, "docs/:(bad)a.md", magic.read_text(), sha_magic)
+        fig.write_text("<svg> </svg>\n")
+        with self.assertRaisesRegex(self.k.DeployHeld, "doc changed while its page was made"):
+            self.k.deploy_guard("%s@claude/ds:docs/:a.md" % self.name, None, None, colon, "docs/:a.md", colon.read_text(), sha_colon)
+        git("checkout", "--", ".", at=self.top)
+
+    def test_team_let_go_and_pageless_guard_record_held_sha(self):
+        """Holding a pageless deploy after team_let_go or directly in deploy_guard records held_sha and fork for landing."""
+        self.save(D1="B")
+        base_main = git("rev-parse", "main", at=self.top)
+        self.k.update_pin(self.key, lambda q: {k: v for k, v in q.items() if k != "fork"})
+        with patch.object(self.k, "mirror_target", return_value=({"team": "t-crew"}, None)), \
+                patch.object(self.k, "team_cli_check", lambda *a, **kw: None), \
+                patch.object(self.k, "owner_email", return_value="sam@example"), \
+                contextlib.redirect_stderr(io.StringIO()), \
+                self.assertRaisesRegex(self.k.DeployHeld, "Saves from the lost page wait"):
+            self.k.sheep(self.doc)
+        p_br = self.pin()
+        self.assertEqual((p_br.get("space"), p_br.get("held_sha"), p_br.get("fork"), len(p_br.get("saves") or [])),
+                         (None, self.shown, base_main, 1))
+        # Fast-forward onto main: main adopts the carried Save instead of deploying a blank Team page
+        git("checkout", "-q", "main", at=self.top)
+        git("merge", "-q", "--ff-only", "claude/ds", at=self.top)
+        main_key = "%s@main:docs/ds.md" % self.name
+        with patch.object(self.k, "mirror_target", return_value=({"team": "t-crew"}, None)), \
+                patch.object(self.k, "team_cli_check", lambda *a, **kw: None), \
+                contextlib.redirect_stderr(io.StringIO()), \
+                self.assertRaisesRegex(self.k.DeployHeld, "Saves from the lost page wait"):
+            self.k.sheep(self.doc)
+        pins = self.k.pins()
+        self.assertEqual((pins[main_key].get("space"), len(pins[main_key].get("saves") or []),
+                          pins[self.key].get("moved_to"), pins[self.key].get("saves") or []),
+                         (None, 1, main_key, []))
+        # Direct pageless entry into deploy_guard also records held_sha and fork
+        git("checkout", "-q", "claude/ds", at=self.top)
+        dkey = "%s@claude/ds:docs/direct.md" % self.name
+        direct = self.top / "docs" / "direct.md"
+        direct.write_text(DOC)
+        self.commit("direct")
+        dsha = git("rev-parse", "HEAD", at=self.top)
+        sv = {"seq": 1, "at": self.at(1), "from": {"name": "sam"}, "data": {"items": {"D1": "B"}, "savedAt": self.at(1), "sha": dsha}}
+        self.k.update_pin(dkey, lambda _: {"repo_path": str(self.top), "old_space": "sp-pre", "saves": [sv]})
+        with self.assertRaisesRegex(self.k.DeployHeld, "1 Save from the page"):
+            self.k.deploy_guard(dkey, None, None, direct, "docs/direct.md", direct.read_text(), dsha)
+        p_dir = self.k.pins()[dkey]
+        self.assertEqual((p_dir.get("held_sha"), p_dir.get("fork")), (dsha, git("rev-parse", "main", at=self.top)))
+
+    def test_blob_and_backlog_sources(self):
+        """The lookout's redeploy and helm's own source both hold, each naming the right recovery command."""
+        self.save(D1="B")
+        self.commit("typo", "Typo here.", "Fixed here.")
+        with self.held(), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(self.k.DeployHeld, "docs/ds.md' --write"):
+                self.k.sheep_blob(self.key)
+            out = self.k.lookout_redeploy({self.key: {}}, self.k.pins(), False)
+            self.assertIn(self.command() + "`, then deploy again)", out[0])
+            git("checkout", "-q", "--detach", at=self.top)
+            with self.assertRaisesRegex(self.k.DeployHeld, "sheep pull %s --write --plumb" % self.key):
+                self.k.sheep(None, plain=True, src={"top": self.top, "branch": "claude/ds", "rel": "docs/ds.md", "slug": None, "figs": {},
+                                                   "key": self.key, "repo": self.name, "text": self.doc.read_text(),
+                                                   "sha": git("rev-parse", "HEAD", at=self.top)})
+        # Helm backlog key names `regatta helm backlog publish`, never `sheep pull`
+        bkey = self.key.replace("claude/ds:docs/ds.md", "claude/host/2026-12-24-backlog:docs/backlog/backlog.md")
+        self.k.update_pin(bkey, lambda q: dict(self.pin(), sha="0" * 40))
+        bsrc = {"top": self.top, "branch": "claude/host/2026-12-24-backlog", "rel": self.k.COURSE_REL, "slug": None, "figs": {},
+                "key": bkey, "repo": self.name, "text": self.doc.read_text(), "sha": git("rev-parse", "HEAD", at=self.top)}
+        with self.assertRaises(self.k.DeployHeld) as e:
+            self.k.sheep(None, plain=True, src=bsrc)
+        self.assertIn("`regatta helm backlog publish`", str(e.exception))
+        self.assertNotIn("sheep pull", str(e.exception))
+        # a hold with nothing to pull names the backlog's own retry too: `keel sheep` cannot publish that page
+        with self.assertRaisesRegex(self.k.DeployHeld, "page changed .*retry `regatta helm backlog publish`"):
+            self.k.deploy_guard(bkey, "sp-other", None, None, self.k.COURSE_REL, bsrc["text"], bsrc["sha"], src=bsrc)
+        self.keel("sheep", "pull", self.key, "--write", "--plumb")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.k.sheep_blob(self.key)
+        self.assertIn("Fixed here.", (T / "page.html").read_text())
+        self.assertIn(">B</textarea>", (T / "page.html").read_text())
+
+    def test_a_routed_doc_and_a_torn_map_give_no_blank_form(self):
+        """Neither a fresh Routed: page with a waiting Save nor a torn pin map falls back to a blank local form."""
+        self.route(self.pin()["space"])
+        self.save(D1="B")
+        f = T / "sheep" / "sheep.json"
+        whole = f.read_text()
+        f.write_text("{}")   # fresh host seeing only the doc's Routed: line
+        r = self.keel("line", self.doc, rc=1)
+        self.assertIn(self.command(), r.stderr)
+        self.assertNotIn("http", r.stdout)
+        self.assertEqual(list((T / "state" / "serve").glob("*.json")), [])
+        # torn map before line_plan AND torn between line_plan and sheep (pins_or_hold)
+        torn = whole[:-20]
+        f.write_text(torn)
+        r = self.keel("line", self.doc, rc=1)
+        self.assertNotIn("http", r.stdout)
+        self.assertEqual(list((T / "state" / "serve").glob("*.json")), [])
+        self.assertEqual(f.read_text(), torn)
+        f.write_text(whole)
+        plan = self.k.line_plan(self.doc)
+        f.write_text(whole[:-20])
+        with patch.object(self.k, "line_plan", return_value=plan), patch.object(self.k, "form_url") as form, \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.k.line_one(self.doc), 1)
+        form.assert_not_called()
+        self.assertNotIn("[course]", out.getvalue())
+        self.assertIn("pins unreadable", err.getvalue())
+
+    def test_no_key_and_no_page_is_silent(self):
+        """The hook says nothing of a doc with no page, reports a pinned stale page, and keeps a current page quiet."""
+        self.keel("sheep", self.doc)   # second deploy sets link_shown so page_current is True
+        def hook(doc):
+            return self.keel("sheep", "--hook", doc, env={"SPACESHEEP_KEY": ""}).stdout
+        self.assertIn("https://spacesheep.dev", hook(self.doc))   # current page needs no key or room read
+        self.commit("typo", "Typo here.", "Fixed here.")
+        self.assertIn("no SPACESHEEP_KEY", hook(self.doc))
+        fresh = self.top / "docs" / "fresh.md"
+        fresh.write_text(DOC)
+        self.commit("fresh")
+        self.assertEqual(hook(fresh), "")
+        self.assertEqual(hook(self.top / "docs" / "gone.md"), "")
+        # an unpinned doc with duplicate D-ids skips silently on a keyless host; a pinned one still reports the error
+        dup = self.top / "docs" / "dup.md"
+        dup.write_text("# Dup\n\n- **D1 — First?**\n  - A) One\n  ➤ Answer:\n\n- **D1 — Second?**\n  - A) Two\n  ➤ Answer:\n")
+        self.commit("dup")
+        self.assertEqual(hook(dup), "")
+        dkey = self.k.sheep_where(dup)[5]
+        self.k.update_pin(dkey, lambda _: {"repo_path": str(self.top), "space": "sp-dup", "url": "https://spacesheep.dev/@sam/sp-dup"})
+        self.assertIn("D1 appears twice", json.loads(hook(dup))["error"])
+        # a registry that does not read is reported for a pinned doc alone
+        torn = T / "torn-repos.json"
+        torn.write_text("{")
+        def torn_hook(doc):
+            return self.keel("sheep", "--hook", doc, env={"SPACESHEEP_KEY": "", "CLAUDE_REPOS_JSON": str(torn)}).stdout
+        self.assertEqual(torn_hook(fresh), "")
+        self.assertIn("do not read", json.loads(torn_hook(self.doc))["error"])
+        # a pageless pin whose Saves are Approve-alone or settled stays silent and never invokes deploy; a waiting Save holds
+        fkey = self.k.sheep_where(fresh)[5]
+        plain = self.top / "docs" / "plain.md"
+        plain.write_text("# Notes\n\nNo decisions here.\n")
+        self.commit("plain")
+        for label, saves, settle in (("approve", [{"seq": 1, "at": self.at(1), "from": {"name": "sam"},
+                                                   "data": {"approve": True, "sha": self.shown}}], False),
+                                     ("settled", [{"seq": 2, "at": self.at(2), "from": {"name": "sam"},
+                                                   "data": {"items": {"D1": "B"}, "savedAt": self.at(2), "sha": self.shown}}], True)):
+            with self.subTest(label):
+                if settle:   # the line names the whole event: a bare timestamp line counts only where git proves its page
+                    fresh.write_text(DOC + "\n> **Settled.** Save %s: [event %s] answered in review.\n"
+                                     % (self.at(2), self.k.source_save_id(saves[0], "sp-old")))
+                    self.commit("settle fresh")
+                self.k.update_pin(fkey, lambda _: {"repo_path": str(self.top), "old_space": "sp-old", "saves": saves})
+                with self.held():
+                    self.assertEqual(hook(fresh), "")
+        self.k.update_pin(fkey, lambda _: {"repo_path": str(self.top), "old_space": "sp-old",
+                                           "saves": [{"seq": 3, "at": self.at(3), "from": {"name": "sam"},
+                                                      "data": {"items": {"D1": "B"}, "savedAt": self.at(3), "sha": self.shown}}]})
+        with self.held():
+            self.assertIn("sheep pull", json.loads(hook(fresh))["error"])
+        # denied-scope and decision-less docs skip before reading sheep.json, even when the map is torn
+        pf = self.k.SHEEP_STATE / "sheep.json"
+        whole = pf.read_text()
+        pf.write_text(whole[:-20])
+        try:
+            self.assertEqual(hook(plain), "")
+            with patch.dict(os.environ, {"SPACESHEEP_KEY": ""}), \
+                    patch.object(self.k, "mirror_target", return_value=(None, "docs/fresh.md is never mirrored")), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(self.k.sheep_main(["--hook", str(fresh)]), 0)
+            self.assertEqual(out.getvalue(), "")
+        finally:
+            pf.write_text(whole)
+        git("checkout", "-q", "--detach", at=self.top)
+        self.assertEqual(hook(self.doc), "")
+
+    def test_current_page_reads_no_room(self):
+        """A current page reads no room and sends nothing; a genuinely new page has no room to read."""
+        self.keel("sheep", self.doc)   # second deploy sets link_shown so page_current is True
+        self.save(D1="B")
+        Room.posts.clear()
+        with self.held():
+            self.keel("sheep", self.doc)
+        self.assertEqual(Room.posts, [])
+        fresh = self.top / "docs" / "brandnew.md"
+        fresh.write_text(DOC)
+        self.commit("brandnew")
+        Room.posts.clear()
+        self.keel("sheep", fresh)
+        self.assertNotIn("live_events", Room.posts)
+
+    def test_first_drain_counts_as_the_owners_touch(self):
+        self.save(D1="B")
+        self.commit("typo", "Typo here.", "Fixed here.")
+        self.keel("sheep", self.doc, rc=1)
+        rows = [json.loads(x) for x in (T / "state" / "touches.jsonl").read_text().splitlines()]
+        self.assertEqual([r["event"] for r in rows if r["repo"].endswith(self.name) or self.name in r["path"]], ["save"])
+
+    def test_a_team_guest_overrules_no_answer(self):
+        """Team guest orderings and absent owner-viewers hold deploy; pull keeps owner answers and refuses guests."""
+        with patch.object(self.k, "team_read", return_value=True):
+            # owner first, guest second
+            self.save(seq=1, who="sam", D1="B")
+            self.save(seq=2, who="guest", D1="A")
+            self.commit("typo1", "Typo here.", "Fixed 1.")
+            with self.held(), self.assertRaises(self.k.DeployHeld):
+                self.k.sheep(self.doc)
+            with self.held():
+                self.assertIn(self.command(), self.look()[0])
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.k.sheep_pull(self.doc, write=True)
+            self.assertEqual((self.answers()["D1"], [r["seq"] for r in self.pin()["refused_saves"]],
+                              [r["saved"] for r in self.pin()["receipt"]["refused"]]), ("B", [2], [self.at(2)]))
+            # guest first, owner second: guest stays in refused_saves and receipt, never hidden behind later owner answer
+            self.save(seq=3, who="guest", D2="A")
+            self.save(seq=4, who="sam", D2="B")
+            self.commit("typo2", "Fixed 1.", "Fixed 2.")
+            with self.held(), self.assertRaises(self.k.DeployHeld):
+                self.k.sheep(self.doc)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.k.sheep_pull(self.doc, write=True)
+            self.assertEqual((self.answers()["D2"], 3 in [r["seq"] for r in self.pin()["refused_saves"]],
+                              self.at(3) in [r["saved"] for r in self.pin()["receipt"]["refused"]]), ("B", True, True))
+            # owner-viewers absent with conflicting priorities: both refused, priority unchanged
+            ov = Path(os.environ["REGATTA_CONFIG"]) / "keel" / "owner-viewers"
+            ov.unlink()
+            self.save(seq=5, who="sam")
+            Room.events[-1]["data"]["priority"] = "high"
+            self.save(seq=6, who="guest")
+            Room.events[-1]["data"]["priority"] = "low"
+            self.commit("typo3", "Fixed 2.", "Fixed 3.")
+            with self.held(), self.assertRaises(self.k.DeployHeld):
+                self.k.sheep(self.doc)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.k.sheep_pull(self.doc, write=True)
+            self.assertEqual((self.k.doc_priority(self.doc.read_text().split("\n")),
+                              [r["saved"] for r in self.pin()["receipt"]["refused"]]), ("normal", [self.at(5), self.at(6)]))
+            self.assertTrue({5, 6} <= {r["seq"] for r in self.pin()["refused_saves"]})
+
+    def test_lookout_cases_and_coverage(self):
+        """Late Save/comment after discovery, dark/rerouted/deleted branches, recent rows, subs and Team coverage."""
+        # 1a, 1b: late Save and late comment injected after event discovery; no hidden intake; next pass reports each
+        mcp, prev = self.k.Mcp("k1", timeout=10), collections.defaultdict(dict, pending=[])
+        evs0, st0 = self.k.lookout_events({self.key: ["D1", "D2", "D3"]}, prev, self.k.pins(), {}, [mcp, 0], False, [], only={self.key})
+        self.assertEqual(evs0, [])
+        self.commit("typo", "Typo here.", "Fixed here.")
+        self.save(seq=1, D1="B")
+        with self.held():
+            self.assertIn(self.command(), self.look()[0])
+        evs1, st1 = self.k.lookout_events({self.key: ["D1", "D2", "D3"]}, st0, self.k.pins(), {}, [mcp, 0], False, [], only={self.key})
+        self.assertEqual([e["kind"] for e in evs1], ["save"])
+        self.pin(saves=[])
+        Room.events = []
+        self.commit("typo2", "Fixed here.", "Fixed twice.")
+        Room.threads = [{"id": "c-late", "body": "a late comment", "anchor": "D1", "created_at": "2099-12-24T10:15:00Z"}]
+        head = git("rev-parse", "HEAD", at=self.top)
+        self.assertIn("redeployed at", self.look()[0])
+        self.assertEqual(git("rev-parse", "HEAD", at=self.top), head)   # no hidden comment intake
+        evs2, _ = self.k.lookout_events({self.key: ["D1", "D2", "D3"]}, st1, self.k.pins(), {}, [mcp, 0], False, [], only={self.key})
+        self.assertEqual([e["kind"] for e in evs2], ["comment"])
+        Room.threads = []
+        # 1c, 2, 3: dark/absent run, X rerouted to Y, and deleted origin (kept then pruned ref) never write or recreate
+        self.save(seq=2, D2="A")
+        self.drain()
+        self.doc.write_text(self.k.with_routed(self.doc.read_text(), "2026-12-24T09:00:00Z", self.pin()["space"], "claude/y"))
+        self.commit("rerouted", "Fixed twice.", "Fixed thrice.")
+        head_x = git("rev-parse", "HEAD", at=self.top)
+        with self.held():
+            self.assertIn(self.command(), self.look_rows())   # 5a: closed doc in recent rows is attempted and gives command
+        self.assertEqual(git("rev-parse", "HEAD", at=self.top), head_x)
+        git("push", "-q", "origin", ":claude/ds", at=self.top)
+        git("update-ref", "refs/remotes/origin/claude/ds", "HEAD", at=self.top)   # kept stale tracking ref
+        with self.held():
+            self.assertIn(self.command(), self.look_rows())
+        self.assertNotIn("claude/ds", git("ls-remote", "origin", at=self.top))
+        git("update-ref", "-d", "refs/remotes/origin/claude/ds", at=self.top)   # pruned tracking ref
+        self.assertEqual(self.look_rows(), "")
+        self.assertNotIn("claude/ds", git("ls-remote", "origin", at=self.top))
+        # 5b: subscription alone and Team alone are outside redeploy coverage; next explicit deploy gives the command
+        git("push", "-q", "origin", "claude/ds", at=self.top)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.k.lookout_redeploy({}, self.k.pins(), False), [])
+        with self.held():
+            self.assertIn(self.command(), self.keel("sheep", self.doc, rc=1).stderr)
+
+    def waits(self, taken, note, **odd):
+        """A pull takes note TAKEN in; then NOTE waits on the pin and holds redeploy without being cleared."""
+        def on(words, line, row=""):
+            at = next(i for i, l in enumerate(self.doc.read_text().split("\n")) if l.endswith(line))
+            return {"text": words, "at": at, "row": row, "quote": self.doc.read_text().split("\n")[at].strip()}
+        with self.subTest(note, **odd):
+            self.save(seq=len(Room.events) + 1)
+            Room.events[-1]["data"]["comments"] = [on(*taken)]
+            self.drain()
+            self.keel("sheep", "pull", self.doc, "--write")
+            self.commit("later", "Between.", "Between. More.")
+            sv = {"seq": 99, "at": "2099-12-24T10:00:00Z", "space": self.pin()["space"], "from": "sam",
+                  "data": {"sha": self.shown, "items": {}, "comments": [dict(on(*note), **odd)], "feedback": ""}}
+            self.pin(saves=[sv])
+            with self.held():
+                self.assertIn("1 Save from the page not taken in yet", self.look_rows())
+            self.assertEqual(self.pin()["saves"], [sv])
+            self.pin(saves=[])
+
+    def test_a_note_is_judged_whole_and_at_its_own_line(self):
+        table = "| | Gets |\n| --- | --- |\n| A | %s |\n"
+        self.commit("lines", "Typo here.\n", "Typo here.\n\n> Quoted.\n\nOther line.\n\n%s\nBetween.\n\n%s" % (table % "one", table % "two"))
+        self.keel("sheep", self.doc)
+        self.shown = self.pin()["sha"]
+        for pair in ((("Why?", "Typo here."), ("Why?\nIt doubles the cost, take B instead.", "Typo here.")),
+                     (("So?", "** Why?"), ("So?", "Typo here.")), (("Drop it.", "> Quoted."), ("Drop it.", "Typo here.")),
+                     (("how?", "| A | two |", "A"), ("how?", "| A | one |", "A")), (("No.", "Other line."), ("No.", "Typo here."))):
+            self.waits(*pair)
+        for quote in ("", "  "):
+            self.waits(("Here%s?" % quote, "Other line."), ("Here%s?" % quote, "Typo here."), quote=quote)
+        self.commit("twice", "Between.", "- tbd\n- tbd\n\nBetween.")
+        self.waits(("Whose?", "Other line."), ("Whose?", "- tbd"), at=0)
+        self.commit("reply", "** No.\n", "** No.\n> Dropped.\n")
+        self.waits(("Sure?", "> Dropped."), ("Sure?", "Other line."))
+
+    def test_the_same_note_on_a_row_of_the_same_name(self):
+        """Two tables within 40 lines with row A in each: the second note holds redeploy and pulls cleanly."""
+        table = "%s\n\n| | Gets |\n| --- | --- |\n| A | %s |\n\n"
+        self.commit("tables", "Typo here.\n", table % ("Typo here.", "one") + "Between.\n" * 20 + table % ("", "two"))
+        self.keel("sheep", self.doc)
+        self.shown = self.pin()["sha"]
+        for seq, label in ((1, "two"), (2, "one")):   # lower table first, within 40 lines
+            at = [i for i, l in enumerate(self.doc.read_text().split("\n")) if l == "| A | %s |" % label][0]
+            self.save(seq=seq)
+            Room.events[-1]["data"]["comments"] = [{"text": "why?", "quote": "| A | %s |" % label, "row": "A", "at": at}]
+            self.drain()
+            if seq == 2:
+                self.commit("later", "Between.\n", "Betwixt.\n")
+                with self.held():
+                    self.assertIn("1 Save from the page not taken in yet", self.look_rows())
+            self.keel("sheep", "pull", self.doc, "--write")
+            self.assertEqual(self.doc.read_text().count("(row “A”) why?"), seq)
+
+    def test_words_another_pull_wrote_hold_without_proof(self):
+        """Multi-paragraph, missing-anchor, nested, replied-to notes and quote-first answers all hold without proof."""
+        self.commit("table", "Typo here.\n", "Typo here.\n\n| Row | Say |\n| --- | --- |\n| Row X | yes |\n")
+        self.keel("sheep", self.doc)
+        self.shown = self.pin()["sha"]
+        self.save(D1="A")
+        self.save(seq=2, D1="B", D2="A\n> as the table says", D3="> as the table says\nB")
+        Room.events[1]["data"].update(feedback="all good", comments=[
+            {"text": "why us\n\nand them", "quote": "Typo here."}, {"text": "No.", "quote": "Typo here."},
+            {"text": "why that\n\ntwice", "quote": "Gone " * 20}])
+        self.drain()
+        waiting = self.pin()
+        self.keel("sheep", "pull", self.doc, "--write")
+        self.commit("reply", "** No.\n", "** No.\n\n> Yes.\n")
+        self.pin(**{x: waiting.get(x) for x in ("saves", "sha", "receipt", "applied")})
+        with self.held():
+            self.assertIn("2 Saves from the page not taken in yet", self.look_rows())
+        self.assertEqual(len(self.pin()["saves"]), 2)
+
+    def test_an_answer_keel_reads_as_none_is_no_answer(self):
+        self.commit("old shape", "---\n", "- **D4 — Fourth?** Body. A or B.\n  ➤ Answer:\n\n  B\n\n---\n")
+        self.save(D4="B")
+        self.drain()
+        with self.held():
+            self.assertIn("1 Save from the page not taken in yet", self.look_rows())
+        self.keel("sheep", "pull", self.doc, "--write")
+        self.assertEqual(self.k.answers_of(self.doc.read_text())[0]["D4"], "B")
+
+    def test_only_what_the_doc_holds_is_let_go(self):
+        """Old-shape answers, suffixes, priority, feedback and arrivals during the check all hold pending."""
+        self.save(D1="B")
+        self.drain()
+        self.commit("taken elsewhere", *self.PICK)
+        sv = self.pin()["saves"][0]
+        for more in ({"items": {"D3": "B"}}, {"comments": [{"text": "a note"}]}, {"feedback": "words"},
+                     {"approve": True, "items": {"D1": "B"}}, {"priority": "high"}, {"items": {"D1": "A"}},
+                     {"items": {"D1": "B\n> but only then"}}, {"items": {"D1": "B, later"}}):
+            with self.subTest(more), self.held():
+                saves = [sv, dict(sv, seq=2, at="2099-12-24T10:02:00Z", data={"sha": self.shown, **more})]
+                self.pin(saves=saves)
+                self.assertIn("2 Saves from the page not taken in yet", self.look_rows())
+                self.assertEqual(self.pin()["saves"], saves)
+        # arrival during the guard's own drain holds too
+        self.pin(saves=[])
+        Room.events = []
+        self.save(seq=3, D3="B")
+        with self.held():
+            self.assertIn("1 Save from the page not taken in yet", self.look_rows())
+        self.assertEqual([x["seq"] for x in self.pin()["saves"]], [3])
+
+    def test_a_records_closed_question_holds_no_page(self):
+        """A Save on a Record's closed question stays on the pin and the page is redrawn; one with a note still holds."""
+        self.commit("record", "Typo here.", "> **Record.** History: an open item here is stale.\n\nTypo here.")
+        git("push", "-q", "origin", "claude/ds:main", at=self.top)
+        git("fetch", "-q", "origin", at=self.top)
+        self.commit("after", "Typo here.", "Fixed here.")
+        self.save(D1="B")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.k.sheep(self.doc)
+        self.assertIn("Fixed here.", (T / "page.html").read_text())
+        self.assertEqual([sv["seq"] for sv in self.pin()["saves"]], [1])
+        self.save(seq=2)
+        Room.events[-1]["data"]["feedback"] = "One more thought."
+        self.commit("again", "Fixed here.", "Fixed twice.")
+        with self.held(), self.assertRaisesRegex(self.k.DeployHeld, "1 Save from the page"):
+            self.k.sheep(self.doc)
+
+    def test_a_hold_on_a_renewal_reaches_the_hooks_row(self):
+        """A current page whose Approve button is due again: the hook's row keeps the link and names the pull."""
+        self.keel("sheep", self.doc)
+        self.save(D1="B")
+        with patch.object(self.k, "approve_gone", return_value=True), self.held(), \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+            self.k.sheep_main(["--hook", str(self.doc)])
+        row = json.loads(out.getvalue())
+        self.assertEqual((row["url"], row["deployed"], "error" in row), (self.pin()["url"], False, False))
+        self.assertIn(self.command(), row["note"])
+
+    def test_an_adopted_pin_names_the_primary_checkout(self):
+        """Adoption in a linked worktree records the repo's primary checkout, which stands for the whole repo."""
+        wt = T / "work trees" / (self.name + "-linked")
+        git("worktree", "add", "-q", "-b", "claude/linked", str(wt), at=self.top)
+        new = "%s@claude/linked:docs/ds.md" % self.name
+        self.k.update_pin(self.key, lambda q: {k: v for k, v in q.items() if k != "repo_path"})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.k.adopt_pins(wt, new, self.key, self.k.pins(), "moved")
+        self.assertEqual((self.k.pins()[new]["space"], self.k.pins()[new]["repo_path"]), ("sp-1", str(self.top)))
+
+    def test_deploy_guard_rechecks_space_before_drain_and_reads_mirror_store(self):
+        """A moved space or torn map stops before draining, and mirror-only legacy settlements read src['gd']."""
+        # 1. Pin moved from sp-a to sp-b before deploy_guard: never drains sp-a onto sp-b
+        sp_a = self.pin()["space"]
+        self.save(seq=5, D1="B")
+        Room.events.append({"seq": 10, "at": "2026-12-20T10:10:00Z", "name": "memo-open", "from": {"name": "sam"}, "data": {}})
+        self.pin(space="sp-b", url="https://spacesheep.dev/@sam/sp-b", events_after=0, events_at="", saves=[])
+        Room.posts.clear()
+        with self.assertRaisesRegex(self.k.DeployHeld, "page changed while this one was made"):
+            self.k.deploy_guard(self.key, sp_a, self.pin().get("receipt"), self.doc, "docs/ds.md",
+                                self.doc.read_text(), self.shown)
+        self.assertEqual((Room.posts, self.pin()["space"], self.pin()["events_after"], self.pin()["saves"]),
+                         ([], "sp-b", 0, []))
+        # 2. Pin moved during drain while sp-b holds a Save: reports page changed, not waiting Saves
+        real = self.k.drain_saves
+        def move_during(*a, **kw):
+            got = real(*a, **kw)
+            self.pin(space="sp-c", saves=[dict(Room.events[0], space="sp-c")])
+            return got
+        self.pin(space=sp_a, url="https://spacesheep.dev/@sam/" + sp_a, saves=[], events_after=0)
+        Room.events = Room.events[:1]
+        with patch.object(self.k, "drain_saves", move_during), \
+                self.assertRaisesRegex(self.k.DeployHeld, "page changed while this one was made"):
+            self.k.deploy_guard(self.key, sp_a, self.pin().get("receipt"), self.doc, "docs/ds.md",
+                                self.doc.read_text(), self.shown)
+        # 3. Torn sheep.json before deploy_guard fails as pins unreadable without calling live_events
+        pf = self.k.SHEEP_STATE / "sheep.json"
+        whole = pf.read_text()
+        pf.write_text(whole[:-20])
+        Room.posts.clear()
+        try:
+            with self.assertRaisesRegex(self.k.DeployHeld, "pins unreadable"):
+                self.k.deploy_guard(self.key, sp_a, None, self.doc, "docs/ds.md", self.doc.read_text(), self.shown)
+            self.assertEqual(Room.posts, [])
+        finally:
+            pf.write_text(whole)
+        # 4. Mirror-only commit with a legacy timestamp-only settlement line redeploys cleanly via src["gd"]
+        self.pin(space=sp_a, url="https://spacesheep.dev/@sam/" + sp_a, saves=[], events_after=0, events_at="")
+        Room.events = []
+        self.route(sp_a)
+        sha0 = git("rev-parse", "HEAD", at=self.top)
+        self.keel("sheep", self.doc)
+        self.pin(sha=sha0)
+        self.save(seq=1, D1="B")
+        self.drain()
+        late = dict(self.pin()["saves"][0], space=sp_a)
+        # Push a commit settling save 1 from a sibling clone into origin so self.top lacks it while the mirror holds it
+        peer = T / ("peer-" + self.name)
+        subprocess.run(["git", "clone", "-q", "-b", "claude/ds", str(T / (self.name + ".git")), str(peer)], check=True)
+        pdoc = peer / "docs" / "ds.md"
+        pdoc.write_text(pdoc.read_text() + "\n> **Settled.** Save %s: answered in review.\n" % self.at(1))
+        git("add", "-A", at=peer)
+        git("commit", "-qm", "legacy settle on peer", at=peer)
+        git("push", "-q", "origin", "claude/ds", at=peer)
+        c2 = git("rev-parse", "HEAD", at=peer)
+        mirror = T / ("mirror-" + self.name + ".git")
+        subprocess.run(["git", "clone", "-q", "--bare", str(T / (self.name + ".git")), str(mirror)], check=True)
+        with patch.object(self.k, "origin_view", return_value=(mirror, "refs/heads/claude/ds")):
+            out = self.look()
+        self.assertEqual(out, ["%s: redeployed at %s" % (self.key, c2[:7])])
+        self.assertEqual(self.pin()["sha"], c2)
+        # the same Save on a lost page's pin holds no new page either: each earlier check reads src["gd"] too
+        self.pin(space=None, old_space=sp_a, fork=None, held_sha=None, sha=sha0, saves=[late])
+        with patch.object(self.k, "adopt_page", return_value=None), contextlib.redirect_stderr(io.StringIO()):
+            self.k.sheep_blob(self.key, "refs/heads/claude/ds", gd=mirror)
+        self.assertEqual((self.pin()["sha"], bool(self.pin()["space"])), (c2, True))
+        # Unsettled mirror-only pageless Save still resolves page_fork from src["gd"] when holding
+        self.pin(space=None, old_space=sp_a, fork=None, held_sha=None,
+                 saves=[{"seq": 2, "at": self.at(2), "space": sp_a, "from": {"name": "sam"},
+                         "data": {"items": {"D2": "A"}, "savedAt": self.at(2), "sha": sha0}}])
+        src = {"top": self.top, "gd": mirror, "ref": "refs/heads/claude/ds", "branch": "claude/ds", "rel": "docs/ds.md",
+               "slug": None, "figs": {}, "key": self.key, "repo": self.name, "text": pdoc.read_text(), "sha": c2}
+        with self.assertRaisesRegex(self.k.DeployHeld, "1 Save from the page"):
+            self.k.deploy_guard(self.key, None, self.pin().get("receipt"), None, "docs/ds.md", pdoc.read_text(), c2, src=src)
+        self.assertEqual((self.pin().get("held_sha"), self.pin().get("fork")), (c2, git("rev-parse", "main", at=mirror)))
 
 
 if __name__ == "__main__":

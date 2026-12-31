@@ -113,6 +113,8 @@ print(json.dumps({"space": sp}, indent=2))
 CALL
           ;;
   deploy) n=$(grep -c '^deploy' "$SHEEP_T/cli.log"); cp "$2/index.html" "$SHEEP_T/page.html"
+          [ -f "$SHEEP_T/events-during-deploy.json" ] && mv "$SHEEP_T/events-during-deploy.json" "$SHEEP_T/events.json"
+          [ -f "$SHEEP_T/room-refuse-during-deploy" ] && mv "$SHEEP_T/room-refuse-during-deploy" "$SHEEP_T/room-refuse"
           m=$(printf '%s\n' "$@" | grep -A1 '^-m$' | tail -1); echo "$m" > "$SHEEP_T/version-name"
           team=$(printf '%s\n' "$@" | grep -A1 '^--team$' | tail -1)
           space=$(printf '%s\n' "$@" | grep -A1 '^--space$' | tail -1)
@@ -493,11 +495,11 @@ python3 -c 'import json, sys; f = sys.argv[1]; d = json.load(open(f)); [d[k].upd
 srun sheep "$CD" > "$T/rt2.out" 2>&1; rc=$?
 check "$rc $(grep -c -- '--space sp-other' "$S/cli.log")" "0 0" "a pin whose page was swapped under a kept Team (M19's carry, an adoption): never deployed to"
 
-# A pinned page the server reports outside the Team: Saves drained first, then let go and left up as it is, never deleted
-# (confidential-doc-watch: keel deletes no page made before the deploy at hand)
+# A pinned page the server reports outside the Team: Saves typed while the deploy is in flight are drained first,
+# then let go and left up as it is, never deleted (confidential-doc-watch: keel deletes no page made before the deploy at hand)
 srun sheep "$CD" > /dev/null 2>&1
 printf 'moved\n' > "$S/mode"; printf '\nMoved.\n' >> "$CD"; git -C "$P/crew" commit -qam moved
-cat > "$S/events.json" <<'EOF2'
+cat > "$S/events-during-deploy.json" <<'EOF2'
 [{"seq": 9, "at": "2026-11-24T11:00:00Z", "name": "memo-save", "from": {"name": "Sam"}, "data": {"items": {"D1": "A - now"}, "comments": [], "feedback": ""}}]
 EOF2
 d0=$(deletes); s0=$(pin crew space); s0_raw=$(echo "$s0" | tr -d '"')
@@ -572,10 +574,10 @@ senv sh -c 'MEMO_SHEEP_MCP=http://127.0.0.1:9/mcp "$0" sheep watch --json' "$B/k
 check "$rc $(python3 -c 'import json, sys; print("unreachable" in json.load(open(sys.argv[1])).get("error", ""))' "$T/wa7.json" 2>&1)" "2 True" "…a server that will not answer: exit 2 and an error in JSON, never no answer"
 printf 'private\n' > "$S/vis-$s0_raw"
 
-# The update miss once more, with a room that will not read: the page is unbound before the drain, kept until it
-# drains, and then let go (left up) before a new Team page deploys
+# The update miss once more, with a room that goes down while the deploy is in flight: the page is unbound before
+# the drain, kept until it drains, and then let go (left up) before a new Team page deploys
 srun sheep "$CD" > /dev/null 2>&1
-printf 'moved\n' > "$S/mode"; : > "$S/room-refuse"; s0=$(pin crew space); s0_raw=$(echo "$s0" | tr -d '"'); w0=$(grep -c -- "--space $s0_raw" "$S/cli.log"); d0=$(deletes)
+printf 'moved\n' > "$S/mode"; : > "$S/room-refuse-during-deploy"; s0=$(pin crew space); s0_raw=$(echo "$s0" | tr -d '"'); w0=$(grep -c -- "--space $s0_raw" "$S/cli.log"); d0=$(deletes)
 printf '\nMoved twice.\n' >> "$CD"; git -C "$P/crew" commit -qam moved2
 srun sheep "$CD" > "$T/mr.out" 2>&1; rc=$?
 printf '\nAnd again.\n' >> "$CD"; git -C "$P/crew" commit -qam moved3
@@ -633,9 +635,9 @@ check "$(senv env MEMO_SHEEP_STATE="$T/host2" python3 -c 'import sys; from impor
 n0=$(deploys)
 senv env MEMO_SHEEP_STATE="$T/host2" "$B/keel" sheep "$CD" > "$T/h2.out" 2>&1; rc=$?
 check "$rc $(( $(deploys) - n0 ))" "1 0" "…and sheep there neither writes to it nor makes a page"
-# …and when the server then reports that shared page outside the Team while its room will not read, neither pin
+# …and when the server then reports that shared page outside the Team while its room goes down during the deploy, neither pin
 # writes to it again: the miss unbinds every pin on the page, and lets it go once drained, never deleting it
-printf 'moved\n' > "$S/mode"; : > "$S/room-refuse"; w0=$(grep -c -- "--space $SP" "$S/cli.log"); d0=$(deletes)
+printf 'moved\n' > "$S/mode"; : > "$S/room-refuse-during-deploy"; w0=$(grep -c -- "--space $SP" "$S/cli.log"); d0=$(deletes)
 for n in 1 2; do printf '\nRun %s.\n' "$n" >> "$CD"; git -C "$P/crew" commit -qam "run $n"; srun sheep "$CD" > "$T/tw$n.out" 2>&1; done
 git -C "$P/crew" checkout -q claude/x
 printf '\nSession.\n' >> "$CD"; git -C "$P/crew" commit -qam session; srun sheep "$CD" > "$T/tw3.out" 2>&1
@@ -1099,8 +1101,8 @@ out=$(senv env MEMO_SHEEP_STATE="$T/r1/st6" python3 "$T/r1/fr.py" "$B/keel" "$CD
 cp "$T/reg.good" "$(cfg_own wharf/repos.json)"
 check "$out" "$(printf "the scope registry does not read None\nTrue\nTrue")" "a registry caught mid-write: an open page's gate and pull say run it again, never judge by the Team rules"
 check "$(senv env MEMO_SHEEP_STATE="$T/r1/st7" python3 "$T/r1/fr.py" "$B/keel" "$CD" "$CK" pull 2>/dev/null)" "$(printf "text form\nowner-email")" "sheep pull stops, nothing taken, on Team comments it cannot attribute: the text form, or no owner address set"
-# …and sheep's own road: a pin moved off its missed page drains that page by the miss's cursor and lets it go (left up), then
-# deploys to its own Team page
+# …and sheep's own road: a pin moved off its missed page drains that page by the miss's cursor and lets it go (left up); its
+# own Team page is sent nothing while the Save it drained waits
 FRS="$T/fr-state"; mkdir -p "$FRS"
 frpin() { python3 -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1]))["crew@claude/x:docs/d.md"].get(sys.argv[2])))' "$FRS/sheep.json" "$1"; }
 printf '\nA page of its own.\n' >> "$CD"; git -C "$P/crew" commit -qam fr-own
@@ -1112,9 +1114,10 @@ cat > "$S/events.json" <<'EOF8'
 EOF8
 printf '\nMissed and moved.\n' >> "$CD"; git -C "$P/crew" commit -qam missed-moved
 senv env MEMO_SHEEP_STATE="$FRS" "$B/keel" sheep "$CD" > "$T/fr.out" 2>&1; rc=$?
-check "$rc $(( $(deletes) - d0 )) $(frpin team_miss) $(frpin space | tr -d '"') $(grep '^deploy' "$S/cli.log" | tail -1 | grep -c -- "--space $SPX") $(frpin let_go | grep -c sp-missed)" "0 0 null $SPX 1 1" "a pin moved off its undrained missed page: that page drained and let go, never deleted, and the doc deploys to its own Team page"
+check "$rc $(( $(deletes) - d0 )) $(frpin team_miss) $(frpin space | tr -d '"') $(grep '^deploy' "$S/cli.log" | tail -1 | grep -c -- "--space $SPX") $(frpin let_go | grep -c sp-missed)" "1 0 null $SPX 0 1" "a pin moved off its undrained missed page: that page drained and let go, never deleted, and the doc's own Team page waits for the Save taken off it (deploy_guard)"
 check "$(frpin saves | python3 -c 'import json, sys; print([s["data"]["items"] for s in json.load(sys.stdin) or []])')" "[{'D2': 'A - one'}]" "…the Save typed on the missed page drained into the pin first"
 rm -f "$S/events.json"
+python3 -c 'import json, sys; f = sys.argv[1]; d = json.load(open(f)); d["crew@claude/x:docs/d.md"]["saves"] = []; json.dump(d, open(f, "w"))' "$FRS/sheep.json"
 # …the owner's untaken comment on such a page holds it, and the pull reads that page first, so the next deploy lets it go
 # (the fix round's review)
 frmiss() { python3 -c 'import json, sys; f = sys.argv[1]; d = json.load(open(f)); d[sys.argv[3]]["team_miss"] = {"space": sys.argv[2], "url": "https://spacesheep.dev/@sam/" + sys.argv[2], "checkout": sys.argv[4], "events_after": 0}; json.dump(d, open(f, "w"))' "$FRS/sheep.json" "$1" "${2:-crew@claude/x:docs/d.md}" "$CK"; }

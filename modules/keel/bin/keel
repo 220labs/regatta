@@ -16687,12 +16687,13 @@ SS_ID_RE = re.compile(r"^(D\d+|b-[0-9a-f]{8}(?:-\d+)?)$")
 BOT_VIA = {"co-shepherd", "claude", "session", "agent", "bot", "mcp", "api", "spacesheep"}
 BOT_HEAD_RE = re.compile(r"\b(?:Claude|bot)\b|Co-shepherd|spacesheep\b|\basked by\b|🐑|🤖|\(via\b", re.I)
 DEPLOY_TIMEOUT = 25
-# The anchor carry (carry_anchors) reads the comments and the live page before a redeploy, each
-# within 8 s; under the hook's budget it runs only with CARRY_LEFT seconds left, and leaves the
-# deploy DEPLOY_MIN of them. A skipped carry is caught up by the next deploy, through the pin's
-# `ss` (every id this Mac rendered) where the live page no longer shows the old id.
-CARRY_LEFT = 12
 DEPLOY_MIN = 6
+# deploy_guard runs before each send, reserving DEPLOY_MIN for the upload and 2 s at least to read the room.
+# The anchor carry (carry_anchors), adoption and newest_own run only with CARRY_LEFT seconds left so they leave
+# GUARD_LEFT for the guard and deploy. A skipped carry is caught up by the next deploy, through the pin's
+# `ss` (every id this Mac rendered) where the live page no longer shows the old id.
+GUARD_LEFT = DEPLOY_MIN + 2
+CARRY_LEFT = GUARD_LEFT + 6
 # The page's shape. A pin of another shape is redeployed even when the memo's commit is the one it
 # shows: 2 (2026-10-14) is the form, where 1 (no `fmt`) was the read-only copy; 3 (2026-10-14) the
 # form as a whole document, the only shape spacesheep gives its page bridge (sheep_page); 4
@@ -17267,6 +17268,14 @@ def pins_strict():
         return load_lib("scope_publish").read_pins(SHEEP_STATE)
     except ValueError as e:
         raise Stop(str(e))
+
+
+def pins_or_hold():
+    """pins_strict(), as DeployHeld so `keel line` never falls back to a blank local form on a torn map."""
+    try:
+        return pins_strict()
+    except Stop as e:
+        raise DeployHeld("pins unreadable (sheep.json), deploy waits for the next pass; retry `keel sheep <doc>` — %s" % e)
 
 
 # laptop-load P13 (2026-12-15): three `sheep wait`s held 5.5 GB between them, one 26 minutes old. sheep.json is every
@@ -18185,6 +18194,9 @@ def adopt_pins(top, key, old, every, how):
     if kept is None:
         return None
     carry.update(kept, **({} if lost and mine.get("space") else {"adopted_from": old}))
+    if not (mine.get("repo_path") or carry.get("repo_path")):
+        # the primary checkout, as a deploy records it: a linked worktree here would stand for the whole repo (repo_tops)
+        carry["repo_path"] = was.get("repo_path") or (doc_key(Path(top) / rel) or [str(top)])[0]
     if have:
         carry["gave_up_space"] = have
     # The adopted page still shows the old document. Preserve a pageless successor's own carry.
@@ -18292,15 +18304,22 @@ def adopt_page(top, branch, rel, key, repo, ref="HEAD", deadline=None, text=None
         if not k or (left is not None and left < CARRY_LEFT):
             return None  # main's page stays this time; the next deploy asks again
         try:
-            t = 8 if left is None else max(2, min(8, int((left - DEPLOY_MIN) / 3)))
+            t = 8 if left is None else max(2, min(8, int((left - GUARD_LEFT) / 3)))
             mcp = LazyMcp(k, timeout=t)
             on_main = read_threads(mcp, k, have, timeout=t, fallback=left is None, team=team_read(every[key]))
             if not on_main and not waiting(every[key]):
                 # a Save still in main's room is the owner's word too: drained into main's pin first,
                 # by main's own cursor (the third landing review's finding 6); the handshake and
                 # live_events calls must fit what the hook has left, with the seam skipped on a deadline
-                if deadline is not None and deadline - time.time() - DEPLOY_MIN < t * (4 if mcp.m is None else 2):
-                    return None  # main's page stays this time; the next deploy asks again
+                if deadline is not None:
+                    left = deadline - time.time()
+                    calls = 4 if mcp.m is None else 2
+                    if left - GUARD_LEFT < 2 * calls:
+                        return None  # main's page stays this time; the next deploy asks again
+                    t = min(8, int((left - GUARD_LEFT) / calls))
+                    mcp.timeout = t
+                    if mcp.m is not None:
+                        mcp.m.timeout = t
                 drain_saves(mcp, key, have, row=pin_row(key, every[key]), seam=deadline is None)
                 every = pins_strict()
         except Exception as e:  # Stop, or a truncated answer: main's page stays
@@ -18441,6 +18460,102 @@ def page_lost(old, lost, team=None):
         "space", "url", "sha", "fmt", "events_after", "events_at", "events_tail", "opens_seen", "reads_seen", "version")}, old_space=lost)
 
 
+ROOM_LOST_RE = re.compile(r"not[ _]found|no such space|does not exist", re.I)
+
+
+def deploy_guard(key, space, shown, p, rel, text, sha, src=None, team=None, deadline=None, mcp=None):
+    """The last check before each send of KEY's page, on every road (keel-deploy-saves S16): drain SPACE's room, reload
+    the pin strictly, and raise DeployHeld unless no Save waits, the pin still names SPACE and receipt SHOWN, the source
+    still matches TEXT at SHA, and DEPLOY_MIN seconds remain. SPACE None is a new page (no room, but carried Saves can
+    still wait). A confirmed lost room holds backlog pages unchanged, binds and drops space for waiting Saves, and falls
+    through to recheck pin, receipt, source and remaining time. Not caught, until S8: a room that trickles past its
+    per-call timeouts."""
+    def held(why, more=""):
+        # reason and retry first: the checkpoint cuts a hold that names no pull at 120 characters
+        return DeployHeld("%s, deploy waits for the next pass; retry `%s`%s" % (why, retry, more and " — " + more))
+
+    def short(need):
+        return deadline is not None and deadline - time.time() < need
+
+    _, branch, _ = key_parts(key)
+    retry = "regatta helm backlog publish" if rel == COURSE_REL and re.fullmatch(COURSE_BRANCH, branch) else "keel sheep <doc>"
+    # waiting_saves, hold_lost and page_fork read git from the source's store (src["gd"] for mirror-only blobs),
+    # while team_read keeps the checkout root `top`.
+    top = src["top"] if src else (p.parents[rel.count("/")] if p else None)
+    git_top, ref = (src.get("gd") or top) if src else top, sha if src else "HEAD"
+    cur = pins_or_hold().get(key) or {}
+    if (cur.get("space") or None) != (space or None):
+        raise held("the doc's page changed while this one was made")
+    if space:
+        k = sheep_key()
+        if not k:
+            raise held("room unreadable (no SPACESHEEP_KEY)")
+        if short(GUARD_LEFT):
+            raise held("too little time left to read the room")
+        # three posts and a page or two of events, DEPLOY_MIN kept for the send; a borrowed client gets its timeout back
+        each = 8 if deadline is None else max(1, min(8, int((deadline - time.time() - DEPLOY_MIN) / 4)))
+        theirs, own = mcp, mcp and mcp.timeout
+        try:
+            if theirs:
+                theirs.timeout = min(own, each)
+            client = theirs or Mcp(k, timeout=each)
+            row = doc_row(p) if p else pin_row(key, cur)
+            if drain_saves(client, key, space, path=p, row=None if p else row, seam=deadline is None):
+                touch_row(row, "save")   # as sheep_drain: the owner answered, so no stand takes the doc as untouched (F9)
+        except Exception as e:  # cq: broad-except whatever the read met, it proved nothing: the page stays
+            why = str(e) if isinstance(e, Stop) else "%s: %s" % (type(e).__name__, e)
+            if not (ROOM_LOST_RE.search(why) and team_gone_read(space, deadline)):
+                raise held("room unreadable (live_events)", why[:200])
+            cur = pins_or_hold().get(key) or {}
+            if (cur.get("space") or None) != space:
+                raise held("the doc's page changed while this one was made")
+            if (team or team_read(cur, top, key)) and team_on(team or cur.get("team"), cur.get("team_id"), deadline) is not True:
+                raise held("room unreadable (list_teams)",
+                           "the page reads as gone, and team %s does not list this key" % (team or cur.get("team")))
+            if rel == COURSE_REL and re.fullmatch(COURSE_BRANCH, branch):
+                raise lost_hold(key, cur, p, src)
+            if waiting_saves(cur, text, git_top, rel, ref=ref):
+                policy = source_policy(cur, key)
+                cur = update_pin(key, lambda q: page_lost(q, space, policy))
+                hold_lost(key, cur, p, src, sha, text, git_top)
+        finally:
+            if theirs:
+                theirs.timeout = own
+    pin = pins_or_hold().get(key) or {}
+    if (pin.get("space") or None) != (space or None):
+        raise held("the doc's page changed while this one was made")
+    wait = waiting_saves(pin, text, git_top, rel, ref=ref)
+    if wait and pin.get("space"):
+        # a Save whose every answer is to a Record's closed question stays on the pin, where a pull leaves it too
+        # (record_leaves): holding for it would keep the old page's boxes up for good
+        closed = record_closed(git_top, ref, rel, text)
+        wait = [sv for sv in wait if not (closed and closed.issuperset(save_items(sv, text) or [None]))]
+    n = len(wait)
+    if n:
+        if not pin.get("space") and git_top and pin.get("held_sha") != sha:
+            fork = pin.get("fork") or (branch.startswith("claude/") and page_fork(git_top, sha))
+            update_pin(key, lambda q: dict(q, held_sha=sha, **({"fork": fork} if fork else {})) if not q.get("space") else q)
+        raise DeployHeld("%d Save%s from the page not taken in yet, so %s — run %s, then deploy again%s"
+                         % (n, "" if n == 1 else "s", "the page stays as it is" if pin.get("space") else "no new page goes up",
+                            pull_command(key, p, src),
+                            " (one is an Approve with words: where the pull says it is not judged, both wait until what it names is mended)"
+                            if any(map(is_approve, wait)) else ""))
+    if pin.get("receipt") != shown:
+        raise held("a pull answered the page while this one was made")
+    try:
+        if p:
+            same = not git(p.parent, "--literal-pathspecs", "status", "--porcelain", "--", *doc_paths(p.name)).stdout.strip() \
+                and doc_commit(p.parent, p.name) == sha and p.read_text() == text
+        else:
+            same = not (src and src.get("ref")) or doc_commit(src["gd"], rel, src["ref"]) == sha
+    except (Stop, OSError, ValueError) as e:
+        raise held("the doc could not be read again", str(e)[:200])
+    if not same:
+        raise held("the doc changed while its page was made")
+    if short(DEPLOY_MIN):
+        raise held("too little time left to deploy")
+
+
 def doc_paths(rel):
     """The doc and its figure folder: a re-rendered .svg alone changes the page (figure_html)."""
     return rel, posixpath.splitext(rel)[0]
@@ -18448,7 +18563,7 @@ def doc_paths(rel):
 
 def doc_commit(top, rel, ref="HEAD"):
     """The last commit on REF to the doc or its figure folder: the page's version names it."""
-    return git(top, "log", "-1", "--format=%H", ref, "--", *doc_paths(rel)).stdout.strip() \
+    return git(top, "--literal-pathspecs", "log", "-1", "--format=%H", ref, "--", *doc_paths(rel)).stdout.strip() \
         or git(top, "rev-parse", ref).stdout.strip()
 
 
@@ -18502,7 +18617,7 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
         if not cli:
             raise Stop("no spacesheep CLI on this Mac (orchestration build step 8 installs it)")
         team_cli_check(cli, timeout=10 if deadline is None else max(2, min(10, int(deadline - time.time()))))
-    pin = pins_strict().get(key) or {}   # a torn map would make a second page that no pin could then record
+    pin = pins_or_hold().get(key) or {}   # a torn map would make a second page that no pin could then record
     if not src and not head_attached(top):
         # a detached copy (line's road only) hands over a page, never deploys one (detached_page; the landing reviews,
         # 2026-12-07)
@@ -18514,7 +18629,7 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
     # another checkout's Team pin under a shared key, or its page named by the Routed: line, before any road rewrites
     # this pin (line_first, adopt_page, a twin): round 3 found line_first moving it first
     team_fence(pin, top, rel, r["space"] if r else None)
-    back = pin.get("moved_to") and moved_back(top, key, pin, text, pins_strict(), ref=sha if src else "HEAD")
+    back = pin.get("moved_to") and moved_back(top, key, pin, text, pins_or_hold(), ref=sha if src else "HEAD")
     if back:
         pin = adopt_lost(top, key, back, "is back: the rename that moved its page is gone")
     if pin.get("moved_to") and pin.get("moved_sha") in (None, sha):
@@ -18525,8 +18640,9 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
         # (review 2026-10-24)
         print("memo: %s changed since its page moved to %s — it deploys to a page of its own" % (rel, pin["moved_to"]), file=sys.stderr)
         pin = update_pin(key, lambda pin: {k: v for k, v in pin.items() if k not in ("moved_to", "moved_sha", "url", "sha")})
-    if not pin.get("space") and not waiting_saves(pin, text, top, rel, ref=sha if src else "HEAD"):   # before the line seeds a page an earlier pin of this doc lost
-        old, how = lost_before(top, branch, rel, key, repo, pins_strict(), sha if src else "HEAD", text)
+    store = (src or {}).get("gd") or top   # where SHA is: helm's poll mirror may hold a commit the checkout lacks
+    if not pin.get("space") and not waiting_saves(pin, text, store, rel, ref=sha if src else "HEAD"):   # before the line seeds a page an earlier pin of this doc lost
+        old, how = lost_before(top, branch, rel, key, repo, pins_or_hold(), sha if src else "HEAD", text)
         if old:
             pin = miss_road(key, pin, block, p, deadline, top, rel, text, sha if src else "HEAD")   # two misses take no adoption
             pin = adopt_lost(top, key, old, how)
@@ -18534,11 +18650,11 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
         pin = line_first(key, pin, r["space"])
         if not pin.get("space") and pin.get("old_space") != r["space"] and r["space"] not in (pin.get("let_go") or []):
             pin = update_pin(key, lambda p: dict(p, space=r["space"]))
-    hold_lost(key, pin, p, src, sha, text, top)
+    hold_lost(key, pin, p, src, sha, text, store)
     pin = miss_road(key, pin, block, p, deadline, top, rel, text, sha if src else "HEAD")
     if not pin.get("space") or branch == "main":
         adopted = adopt_page(top, branch, rel, key, repo, ref=sha if src else "HEAD", deadline=deadline, text=text)
-        hold_lost(key, adopted or pin, p, src, sha, text, top)   # a renamed or landed doc's, moved here by adopt_pins
+        hold_lost(key, adopted or pin, p, src, sha, text, store)   # a renamed or landed doc's, moved here by adopt_pins
         pin = miss_road(key, adopted, block, p, deadline, top, rel, text, sha if src else "HEAD") if adopted else pin
     if block and pin.get("space") and pin.get("team_space") != pin["space"]:
         # a page another pin on this Mac checked into this Team (a routed run's line naming the session's own page,
@@ -18575,6 +18691,7 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
         pin = team_let_go(key, lost, p, pin, deadline, top=top, rel=rel, text=text,
                           ref=sha if src else "HEAD")
         team_miss_settle(lost)   # every pin's mark of the page let go, a twin's included (as the other let-go roads)
+        hold_lost(key, pin, p, src, sha, text, store)
     if block:
         strays = team_strays_left(key, deadline, checkout=team_checkout(top), others=not pin.get("space"))
         if strays:
@@ -18605,6 +18722,8 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
                 if (pins().get(key) or {}).get("url") != pin["url"]:
                     raise
                 print("memo: %s's page stands without its Approve button — %s" % (rel, e), file=sys.stderr)
+                if notes is not None and isinstance(e, DeployHeld):   # the hook's row is all its caller reads
+                    notes.append("%s: %s" % (rel, e))
         return pin["url"], sha, False
     hold = team_hold(block["team"]) if block else None
     if hold:   # after the fast path: a page already current is no publish
@@ -18634,6 +18753,9 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
         raise Stop("spacesheep: %s: %s changed while the page was drawn — nothing deployed; run it again"
                    % (rel, NEVER_MIRRORED_KEY))
     import time
+
+    def guard(space_id, mcp=None):
+        deploy_guard(key, space_id, shown, p, rel, text, sha, src, block and block["team"], deadline, mcp)
     if not block and pin.get("space"):
         # the answers alone (answers_road): no carry read, no upload of the whole page, no swap of an open tab. The
         # pin's own last renames stand in for the carry, as on a deploy short of time: the blocks are the same
@@ -18651,7 +18773,8 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
         whole = figs or any(fam.get(id_family(sid), 0) > 1 for sid in (pin.get("aliases") or {}))
         # the label holds 80 characters (create_version's schema): the branch is cut, never the `@<sha7>` that ends it,
         # which newest_own reads the version's commit from
-        went = None if whole else answers_road(key, pin, text, road, "answers %s@%s" % (branch[:80 - 16], sha[:7]), deadline)
+        went = None if whole else answers_road(key, pin, text, road, "answers %s@%s" % (branch[:80 - 16], sha[:7]), deadline,
+                                               guard=guard)
         if went:
             out = page_dir(key)
             out.mkdir(parents=True, exist_ok=True)
@@ -18695,16 +18818,17 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
     # Accepted: where two hosts publish one branch's page and the server merged or rebased this host's publish onto the
     # other's, that version carries this host's name and the next deploy lays over the merged-in part. A mark refusing it
     # would leave the plain deploy, which clashes on every later commit (review round 2); the rare loss beats a stuck page.
+    target = pin.get("space")
     rec = pin.get("version") if isinstance(pin.get("version"), dict) else {}
-    base = rec.get("id") if pin.get("space") and rec.get("space") == pin["space"] else None
+    base = rec.get("id") if target and rec.get("space") == target else None
 
     def judged(need):
-        # NEED: the seconds a hook's budget must still hold (the read and the deploy after it)
+        # NEED: the seconds a hook's budget must still hold (the read, the guard and the deploy after it)
         left = None if deadline is None else deadline - time.time()
-        if not pin.get("space") or (left is not None and left < need):
+        if not target or (left is not None and left < need):
             return None
-        return stops.newest_own(keel_self(), cli, sheep_env(cli), pin["space"], top, sha,
-                                timeout if left is None else max(2, min(8, int(left - DEPLOY_MIN))))
+        return stops.newest_own(keel_self(), cli, sheep_env(cli), target, top, sha,
+                                timeout if left is None else max(2, min(8, int(left - GUARD_LEFT))))
     read = not base
     if read and pin.get("road") == "answers":
         # an answers version this host recorded none of (a mixed one) is the case the read is for: before the anchors' carry,
@@ -18718,8 +18842,8 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
     except OSError:
         last = []
     if pin.get("space") and (left is None or left >= CARRY_LEFT):
-        try:  # three reads at most, and under the hook's budget they leave the deploy DEPLOY_MIN seconds
-            carried, orphans, mcp = carry_anchors(cli, pin, ctx, timeout=8 if left is None else max(2, min(8, int((left - DEPLOY_MIN) / 3))),
+        try:  # three reads at most, and under the hook's budget they leave the guard and deploy GUARD_LEFT seconds
+            carried, orphans, mcp = carry_anchors(cli, pin, ctx, timeout=8 if left is None else max(2, min(8, int((left - GUARD_LEFT) / 3))),
                                                   last=last)
         except Exception as e:  # Stop, or a page of a shape never seen: a carry never stops the deploy
             carried, orphans = pin_aliases(pin, ctx["ss"]), []
@@ -18739,8 +18863,6 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
         # another would merge into one id; carry_anchors keeps the renamed ids unique
         page = re.sub(r' data-ss-id="([^"]+)"', lambda m: ' data-ss-id="%s"' % carried.get(m.group(1), m.group(1)), page)
         ctx["ss"] = {carried.get(sid, sid): v for sid, v in ctx["ss"].items()}
-    out.mkdir(parents=True, exist_ok=True)
-    (out / "index.html").write_text(page)
     cmd = [cli, "deploy", str(out), "-m", "%s@%s" % (branch, sha[:7]), "--no-manifest", "--json"]
     if block:   # the registry's id or slug; the server applies it to a new page and keeps an old page's own
         cmd += ["--team", block["team"]]
@@ -18777,10 +18899,15 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
                        "files": [{"path": "index.html", "content": page}]}
             cmd = [cli, "call", "create_version", "-", "--json"]
             kwargs["input"] = json.dumps(payload)
+        guard(space_id)
+        # past the guard only: the local copy is what the answers road and the carry read as the page last sent
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "index.html").write_text(page)
+        limit = timeout if deadline is None else max(3, min(timeout, int(deadline - time.time())))   # the guard's read took some
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True, env=sheep_env(cli), timeout=timeout, **kwargs)
+            r = subprocess.run(cmd, capture_output=True, text=True, env=sheep_env(cli), timeout=limit, **kwargs)
         except subprocess.TimeoutExpired:
-            raise Stop("spacesheep deploy timed out after %ds" % timeout)
+            raise Stop("spacesheep deploy timed out after %ds" % limit)
         try:
             res = json.loads(r.stdout)
         except ValueError:
@@ -18795,21 +18922,23 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
         if deadline is not None:
             timeout = max(3, min(timeout, int(deadline - time.time())))
     sp, began = load_lib("scope_publish") if block else None, time.time()
-    r, res = deploy(pin.get("space"), base=base)
+    r, res = deploy(target, base=base)
     if base and stops.base_refused(r, res):
         # the record named a version the live one cannot merge from (another writer since): once, onto the newest
         # version if it shows this commit or an ancestor, else the refusal stands as before (a retry, as the parent
-        # road's below, only with a read and a whole deploy's time left)
+        # road's below, only with a read and a whole deploy's time left). The refused record is spent first, whatever ends
+        # the retry (a hold, a timeout, no time for one): the next deploy takes the no-record road (the newest read) instead
+        # of naming the same base again (helm's board_deploy forgets its record before each deploy for the same reason).
+        # Drop only the exact refused record on TARGET and never rebind local `pin`, so a concurrent space move or newer
+        # version stays intact and deploy_guard still sees the move on the retry.
+        update_pin(key, lambda q: {k: v for k, v in q.items() if k != "version"}
+                   if q.get("space") == target and q.get("version") == {"space": target, "id": base} else q)
+        pin = {k: v for k, v in pin.items() if k != "version"}
         newest = judged(2 * DEPLOY_TIMEOUT)
         if newest and newest != base:
             print("memo: spacesheep refused the recorded base %s — %s goes over the live version %s"
                   % (base[:12], rel, newest[:12]), file=sys.stderr)
-            r, res = deploy(pin["space"], base=newest)
-        if r.returncode:
-            # still refused, or no retry (the hook's 20 s never hold one): the record is spent, so the next deploy
-            # takes the no-record road (the newest read) instead of naming the same base again (helm's board_deploy
-            # forgets its record before each deploy for the same reason)
-            pin = update_pin(key, lambda q: {k: v for k, v in q.items() if k != "version"})
+            r, res = deploy(target, base=newest)
     # A different host has no saved base. The server names the live version in this precise refusal;
     # build on that version once, preserving the server's conflict check if it moves again.
     parent = stops.live_parent(r, res)
@@ -18842,7 +18971,7 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
         on = team_on(block["team"], pin.get("team_id"), deadline) if deadline is None or deadline - time.time() >= 6 else None
         up = None if on is None else not on
     if (r.returncode and pin.get("space") and not (src or {}).get("unasked")
-            and (up is False if code else re.search(r"not[ _]found|no such space|does not exist", gone, re.I))
+            and (up is False if code else ROOM_LOST_RE.search(gone))
             and (deadline is None or deadline - time.time() >= DEPLOY_TIMEOUT)):
         lost = pin["space"]
         if not team_gone_read(lost, deadline):
@@ -18858,7 +18987,6 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
         if site:  # the new space's address is not known yet: the page goes up without the button, as any first deploy
             b64 = base64.b64encode(site.encode()).decode()
             page = page.replace('"site": "%s"' % b64, '"site": ""')  # json.dumps' default separators
-            (out / "index.html").write_text(page)
             site = None
         r, res = deploy(None)
     space = res.get("uuid") or res.get("id") or res.get("space_id")
@@ -20215,12 +20343,13 @@ def page_replacements(old, new, most=ANSWERS_ROAD_MAX, share=ANSWERS_ROAD_SHARE)
     return reps if t == new else None
 
 
-def answers_road(key, pin, text, page, label, deadline=None):
+def answers_road(key, pin, text, page, label, deadline=None, guard=lambda space, mcp: None):
     """The answers alone, when they are all that changed (ANSWERS_ROAD_MAX's comment): {"parent": <the version sent as
     create_version's `parent`>, "res": <its answer>} once the version is up, None for the whole road. The parent is the
     pin's recorded version of this space (keel-two-roads), and with none the road declines: laid on it, the server
-    merges or refuses what another writer published since, so the version made is this host's own to record. Never
-    raises: any refusal or failure leaves the page to the whole deploy."""
+    merges or refuses what another writer published since, so the version made is this host's own to record. Raises
+    GUARD's DeployHeld alone (deploy_guard, asked last before the send): any refusal or failure leaves the page to the
+    whole deploy."""
     if not (pin.get("space") and pin.get("url") and pin.get("fmt") == PAGE_FMT and pin.get("link_shown") == pin["url"]
             and pin.get("page_sig") and pin.get("shape") and pin.get("shape") == answers_shape(text)):
         return None
@@ -20242,15 +20371,20 @@ def answers_road(key, pin, text, page, label, deadline=None):
     if not (reps and k and parent):
         return None
     left = None if deadline is None else deadline - time.time()
-    if left is not None and left < 6:
+    if left is not None and left < GUARD_LEFT:
         return None
     try:
         mcp = Mcp(k, timeout=20 if left is None else max(3, min(20, int(left / 3))))
         # no `live_patch`: open tabs reload onto the new version as after any deploy, their drafts kept by the page. A card
         # patched in place kept its old answer (spacesheep's morph leaves a textarea's text as typed) and lost what the
         # page's script adds at load (the ✎ Note button, the buoys, the Take listener): the landing review, item 6
+        guard(pin["space"], mcp)
+        if deadline is not None:
+            mcp.timeout = max(3, min(20, int(deadline - time.time())))
         res = mcp.call("create_version", {"space_id": pin["space"], "parent": parent, "replacements": reps,
                                           "label": label[:80]})
+    except DeployHeld:
+        raise
     except Exception as e:  # cq: broad-except Stop, the network, or an answer of a shape never seen: the whole road goes
         print("memo: the answers alone did not go up (%s) — the whole page goes instead" % e, file=sys.stderr)
         return None
@@ -24636,7 +24770,7 @@ def sheep_blob(key, ref=None, gd=None, unasked=False):
     ref to the doc or its figure folder names the version, as a checkout's deploy names it. UNASKED: a page
     redrawn though nobody asked (record_pages) is never put up as a new one where its space is gone."""
     name, branch, rel = key_parts(key)
-    pin = pins_strict().get(key) or {}
+    pin = pins_or_hold().get(key) or {}
     top = Path(pin_row(key, pin)["repo"])
     if pin.get("moved_to"):  # before the blob: a renamed doc's old path is not on its branch
         return moved_page(key, pin, top)
@@ -24708,18 +24842,43 @@ SHEEP_USAGE = ("usage: keel sheep <doc> | sheep pull <doc> [--write] [--plumb] [
                "sheep check <doc> | sheep drain [--if-due] | sheep prune [--dry-run] | sheep watch [--json] | sheep --hook [--budget S] <doc>…")
 
 
+def sheep_hook_skip(doc: object) -> bool:
+    """True when a keyless `sheep --hook` skips DOC silently (no branch, no decisions, or unpinned without waiting Saves)."""
+    try:
+        p, top, _, rel, _, key, repo = sheep_where(doc)
+    except Stop:
+        return True
+    block, why = mirror_target(repo, rel, p, team_where=p)
+    refused = why if why and not block else ""
+    if "never mirrored" in refused:
+        return True
+    try:
+        text = p.read_text()
+    except OSError as e:
+        raise Stop("%s: %s" % (rel, e))
+    if not item_count(text):
+        return True
+    pin = pins_or_hold().get(key) or {}
+    if not (pin.get("space") or (pin.get("saves") and waiting_saves(pin, text, top, rel))):
+        return True   # no page to update: whatever else does not read, there is nothing to report
+    if refused:
+        raise Stop(refused)
+    return False
+
+
 def sheep_main(args):
     """`sheep <doc>`, `sheep pull <doc> [--write]`, `sheep check <doc>`, and `sheep --hook
     [--budget S] <doc>…` (the checkpoint hook: one JSON line per doc as it goes, a silent skip
-    without the CLI or a key, no deploy started once the budget is spent, always exit 0)."""
+    without the CLI, or without a key for a doc with no page, no deploy started once the budget is spent, always exit 0)."""
     if args and args[0] == "--hook":
         import time
         args = args[1:]
         budget = 20.0
         if args[:1] == ["--budget"] and len(args) > 1:
             budget, args = float(args[1]), args[2:]
-        if not sheep_bin() or not sheep_key():
+        if not sheep_bin():
             return 0
+        keyless = not sheep_key()
         end = time.time() + budget
         for doc in args:
             row = {"doc": str(Path(doc).resolve())}
@@ -24730,11 +24889,13 @@ def sheep_main(args):
                 continue
             notes = []   # the budget's warning: checkpoint's 🐑 note shows a row's `note`; nobody reads stderr here
             try:
+                if keyless and sheep_hook_skip(doc):
+                    continue
                 row["url"], row["sha"], row["deployed"] = sheep(doc, timeout=min(DEPLOY_TIMEOUT, int(left)), deadline=end, notes=notes)
                 if notes:
                     row["note"] = "; ".join(notes)
             except Stop as e:
-                if "never mirrored" in str(e) or "no decisions" in str(e):
+                if not isinstance(e, DeployHeld) and ("never mirrored" in str(e) or "no decisions" in str(e)):
                     continue
                 row["error"] = str(e)
             except Exception as e:  # a hook never fails the turn
@@ -34036,9 +34197,11 @@ def lookout_redeploy(asks, pinned, dry, only=None, skip=(), main_fetched=None, a
         view = origin_view(tops[name], branch, fetch_first=False) if name in tops else None
         if not view:
             continue
+        owed = bool(receipt_pending(pin)) and pin_drawn_here(pin, tops[name], every=pinned)
         doc_sha = git(view[0], "--literal-pathspecs", "log", "-1", "--format=%H", view[1], "--",
-                      *(doc_paths(rel) if key in records else (rel,)), check=False).stdout.strip()   # a figure's commit names a version too
-        if not doc_sha or (pin.get("sha") and (doc_sha == pin["sha"] and key not in records or git(view[0], "merge-base", "--is-ancestor", pin["sha"], doc_sha, check=False).returncode)):
+                      *(doc_paths(rel) if key in records or owed else (rel,)), check=False).stdout.strip()   # a figure's commit names a version too
+        if not doc_sha or (pin.get("sha") and (doc_sha == pin["sha"] and key not in records and not owed
+                                               or git(view[0], "merge-base", "--is-ancestor", pin["sha"], doc_sha, check=False).returncode)):
             continue
         if key in ap and not pin_drawn_here(pin, tops[name], every=pinned):
             out.append("%s: the host holding the page's pin redeploys it" % key)
@@ -34057,7 +34220,9 @@ def lookout_redeploy(asks, pinned, dry, only=None, skip=(), main_fetched=None, a
             u, sha, did = sheep_blob(key, view[1], gd=view[0], unasked=key not in wanted)
             out.append("%s: redeployed at %s" % (key, sha[:7]) if did else "%s: already at %s" % (key, sha[:7]))
         except Exception as e:
-            out.append("%s: not redeployed (%s)" % (key, str(e) if isinstance(e, DeployHeld) else str(e)[:120]))
+            err = str(e)
+            recovery = isinstance(e, DeployHeld) and (" sheep pull " in err or "`regatta helm backlog publish`" in err)
+            out.append("%s: not redeployed (%s)" % (key, err if recovery else err[:120]))
     return out
 
 

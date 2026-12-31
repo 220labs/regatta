@@ -46,6 +46,11 @@ UNBOUND = "D1's answer was written by 0123abcde (x), under an agent's trailer: n
     "here or on origin (%s)"
 
 
+def roomless(pin):
+    """PIN without the empty fields a read of an empty room leaves (deploy_guard, before each send)."""
+    return {f: v for f, v in pin.items() if v or f not in ("saves", "events_after", "events_at", "opens_seen", "reads_seen")}
+
+
 class StopDocs(unittest.TestCase):
     def setUp(self):
         self.scratch = tempfile.TemporaryDirectory(dir=TEMP)
@@ -997,19 +1002,25 @@ class StopDocs(unittest.TestCase):
                     ", ".join(extra) or "space_id, label and files are required")}], "isError": True}), stderr="")
             return NS(returncode=0, stdout=json.dumps(reply), stderr="")
         def update(key, fn):
-            pins[key] = fn(pins.get(key, {}))
+            pins[key] = roomless(fn(pins.get(key, {})))
             return pins[key]
         self.add()
         key = "repo@claude/test/2026-12-13-demo:docs/handoff/2026-12-13-demo-ask.md"
         pins[key] = dict(pin or {"space": "page"})
         real_run = subprocess.run
+        class EmptyRoom:
+            def __init__(self, *a, **kw):
+                pass
+
+            def call(self, name, args):
+                return {"events": [], "next_after": 0} if name == "live_events" else {"ok": True}
         with contextlib.ExitStack() as stack:
-            for name, value in {"pins": lambda: pins, "pins_strict": lambda: pins, "update_pin": update, "sheep_bin": lambda: "fake-space",
+            for name, value in {"pins": lambda: pins, "pins_strict": lambda: pins, "pins_or_hold": lambda: pins, "update_pin": update, "sheep_bin": lambda: "fake-space",
                                 "never_mirrored": lambda *a: None, "adopt_page": lambda *a, **kw: None,
                                 "sheep_page": lambda *a, **kw: ("<html>new page</html>", {"ss": {}}),
                                 "sheep_book": lambda *a, **kw: None, "page_current": lambda *a: False,
-                                "page_dir": lambda *a: self.top / "page-cache",
-                                "carry_anchors": lambda *a, **kw: ({}, [], None)}.items():
+                                "page_dir": lambda *a: self.top / "page-cache", "sheep_key": lambda: "key",
+                                "Mcp": EmptyRoom, "carry_anchors": lambda *a, **kw: ({}, [], None)}.items():
                 stack.enter_context(patch.object(k, name, value))
             stack.enter_context(patch.object(subprocess, "run", run))
             yield calls, pins, key
@@ -1221,10 +1232,12 @@ class StopDocs(unittest.TestCase):
             return NS(returncode=rc, stdout=json.dumps(body), stderr=err)
 
         class Mcp:
-            def __init__(self, *a, **kw):
-                pass
+            def __init__(self, key, timeout=30, **kw):
+                self.timeout = timeout   # deploy_guard lowers it for its own read
 
             def call(self, name, args):
+                if name == "live_events":
+                    return {"events": [], "next_after": 0}
                 mcp.append((name, args))
                 return dict(created or {"ok": True})
 
@@ -1233,13 +1246,13 @@ class StopDocs(unittest.TestCase):
             return {}, [], None
 
         def update(key, fn):
-            pins[key] = fn(pins.get(key, {}))
+            pins[key] = roomless(fn(pins.get(key, {})))
             return pins[key]
         self.add()
         key = "repo@%s:docs/handoff/2026-12-13-demo-ask.md" % self.git("rev-parse", "--abbrev-ref", "HEAD")
         pins[key] = dict(pin or {"space": "page", "url": self.URL})
         with contextlib.ExitStack() as stack:
-            for name, value in {"pins": lambda: pins, "pins_strict": lambda: pins, "update_pin": update, "sheep_bin": lambda: "fake-space",
+            for name, value in {"pins": lambda: pins, "pins_strict": lambda: pins, "pins_or_hold": lambda: pins, "update_pin": update, "sheep_bin": lambda: "fake-space",
                                 "never_mirrored": lambda *a: None, "adopt_page": lambda *a, **kw: None,
                                 "sheep_page": lambda *a, **kw: (next(pages), {"ss": {}}),
                                 "sheep_book": lambda *a, **kw: None, "page_current": lambda *a: False,

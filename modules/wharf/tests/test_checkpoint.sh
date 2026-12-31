@@ -11,7 +11,8 @@
 set -u
 MOD="$(cd "$(dirname "$0")/.." && pwd)"   # the wharf module ($M is a fixture repo further down)
 HOOK="$MOD/hooks/checkpoint.py"
-T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+ROOMPID=""   # the page mirror cases' room server
+T=$(mktemp -d); trap '[ -n "$ROOMPID" ] && kill "$ROOMPID" 2>/dev/null; rm -rf "$T"' EXIT
 cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 # The config dir, before any case moves HOME: the caller's when it names one (an overlay's private
 # values, and its `legacy` checkout where keel and autofinish are found until they move), else a
@@ -1737,6 +1738,15 @@ for error, expected in ((quoted, quoted), ("x" * 200, "x" * 120),
     assert not pages and expected in note, note
     if error.startswith("xxx"):
         assert "x" * 121 not in note, note
+long = "docs/s.md: " + "w" * 230 + " " + quoted   # a hold on a page that is up: its command is never cut
+for said, expected in ((long, long), ("y" * 300, "y" * 240)):
+    with patch.object(c.subprocess, "Popen") as popen, patch.object(c, "_memo_module", side_effect=ImportError("stub")):
+        proc = popen.return_value
+        popen.side_effect = lambda args, **kw: real_popen(args, **kw) if args[0] == "git" else proc
+        proc.returncode = 0
+        proc.communicate.return_value = (json.dumps({"doc": c.ROOT + "/docs/s.md", "url": "https://spacesheep.dev/@sam/n", "note": said}), "")
+        pages, note = c.sheep_pages("claude/fb", ["docs/s.md"])
+    assert pages and note.endswith("⚠ " + expected), note
 PY
 then error_rc=0; else error_rc=1; fi
 ok "  a quoted 153-character pull and backlog recovery stay whole; ordinary errors keep the 120-character bound" '[ "$error_rc" = 0 ]'
@@ -1744,7 +1754,26 @@ echo "  the page mirror (orchestration E3): a stub CLI, a pinned page, the line'
 SS="$T/ss"; mkdir -p "$SS/state"
 printf '#!/bin/sh\necho "$*" >> "%s/cli.log"\necho %s\n' "$SS" \
   "'{\"uuid\":\"sp-9\",\"url\":\"https://spacesheep.dev/@sam/sheep-memo\"}'" > "$SS/spacesheep"; chmod +x "$SS/spacesheep"
+cat > "$SS/room.py" <<'EOF'
+import json, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class Room(BaseHTTPRequestHandler):
+    """The page's room, empty: keel reads it before an update (deploy_guard), and never the real server's from here."""
+    def log_message(self, *a): pass
+    def do_POST(self):
+        m = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        events = (m.get("params") or {}).get("name") == "live_events"
+        text = json.dumps({"events": [], "next_after": 0} if events else {"comments": []})
+        self.send_response(200 if "id" in m else 202); self.send_header("Content-Type", "application/json"); self.end_headers()
+        if "id" in m:
+            self.wfile.write(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": {"content": [{"type": "text", "text": text}]}}).encode())
+s = HTTPServer(("127.0.0.1", 0), Room); open(sys.argv[1], "w").write(str(s.server_address[1])); s.serve_forever()
+EOF
+python3 "$SS/room.py" "$SS/port" & ROOMPID=$!; disown "$ROOMPID"
+for _ in $(seq 50); do [ -s "$SS/port" ] && break; sleep 0.1; done
 sfev() { (unset CLAUDE_HOOK_NO_SHEEP; export MEMO_SHEEP_BIN="$SS/spacesheep" MEMO_SHEEP_STATE="$SS/state" SPACESHEEP_KEY=ss_test
+          export MEMO_SHEEP_MCP="http://127.0.0.1:$(cat "$SS/port")/mcp" NO_PROXY=127.0.0.1 no_proxy=127.0.0.1
+          export HTTPS_PROXY=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9   # the site's own address stays; no call reaches it
           fev "$@"); }
 printf '# Sheep\n\n- **D1 — Mirror it?** Body.\n  ➤ Answer: yes.\n' > "$WD/docs/s.md"
 SBLOB=https://github.com/owner/repo/blob/claude/fb/docs/s.md; FS=https://spacesheep.dev/@sam/sheep-memo

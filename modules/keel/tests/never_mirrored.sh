@@ -15,7 +15,9 @@ B="$(cd "$(dirname "$0")/../bin" && pwd)"
 unset CLAUDE_UNATTENDED REGATTA_UNATTENDED CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_SESSION_ID CLAUDE_HOOK_NO_SHEEP
 unset CLAUDE_REPOS_JSON CLAUDE_PROJECT_DIR SHEEP_POLICY_HOME BASH_ENV CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
 for v in $(env | sed -n 's/^\(DISPATCH_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
-trap 'rm -rf "$T"' EXIT
+export NO_PROXY="${NO_PROXY:+$NO_PROXY,}127.0.0.1,localhost" no_proxy="${no_proxy:+$no_proxy,}127.0.0.1,localhost"
+MCP_PID=""
+trap '[ -n "$MCP_PID" ] && kill "$MCP_PID" 2>/dev/null; rm -rf "$T"' EXIT
 fails=0
 _SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 
@@ -35,7 +37,34 @@ for r in crew open; do
   git -C "$P/$r" add -A; git -C "$P/$r" commit -qm doc
 done
 mkdir -p "$T/ss/bin"; printf '#!/bin/sh\necho "$*" >> "%s"\necho 1.36.2\n' "$T/cli.log" > "$T/ss/bin/spacesheep"; chmod +x "$T/ss/bin/spacesheep"
-export MEMO_SHEEP_APP="http://127.0.0.1:9" MEMO_SHEEP_MCP="http://127.0.0.1:9/mcp"   # a redeploy reads the page's comments
+cat > "$T/ss/mcp.py" <<'PY'
+import json, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self): self.send_response(401); self.end_headers(); self.wfile.write(b"{}")
+    def do_POST(self):
+        if self.path.startswith("/api/"):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(404); self.end_headers(); self.wfile.write(b"{}"); return
+        m = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if "id" not in m: self.send_response(202); self.end_headers(); return
+        if m["method"] == "initialize":
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Mcp-Session-Id", "s-1"); self.end_headers()
+            self.wfile.write(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": {}}).encode()); return
+        n = m["params"]["name"]
+        with open(sys.argv[2], "a") as f:
+            f.write(n + "\n")
+        txt = '{"events": [], "next_after": 0}' if n == "live_events" else '{"comments": []}' if n == "list_comments" else '{"ok": true}'
+        res = {"jsonrpc": "2.0", "id": m["id"], "result": {"content": [{"type": "text", "text": txt}]}}
+        self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+        self.wfile.write(("event: message\ndata: %s\n\n" % json.dumps(res)).encode())
+s = HTTPServer(("127.0.0.1", 0), H); open(sys.argv[1], "w").write(str(s.server_address[1])); s.serve_forever()
+PY
+: > "$T/mcp.log"
+python3 "$T/ss/mcp.py" "$T/ss/port" "$T/mcp.log" & MCP_PID=$!; disown "$MCP_PID"
+for _ in $(seq 50); do [ -s "$T/ss/port" ] && break; sleep 0.1; done
+export MEMO_SHEEP_APP="http://127.0.0.1:$(cat "$T/ss/port")" MEMO_SHEEP_MCP="http://127.0.0.1:$(cat "$T/ss/port")/mcp"   # a redeploy reads the page's room and comments
 export MEMO_SHEEP_BIN="$T/ss/bin/spacesheep" MEMO_SHEEP_STATE="$T/sheep-state" SPACESHEEP_KEY=ss_t SPACESHEEP_CONFIG_DIR="$T/ss-config"
 export REGATTA_SHEEP_DIR="$T/budget" MEMO_STATE_DIR="$T/state" KEEL_CACHE_DIR="$T/keel-cache" KEEL_MERMAID_FETCH=0
 kk() { python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module(); print(eval(sys.argv[2], {"m": m}))' "$B/keel" "$1"; }
@@ -46,9 +75,9 @@ printf 'crew/docs/me/\n' > "$(cfg_own keel/never-mirrored)"
 check "$(kk "m.page_team('$P/crew/docs/me/m.md', 'crew', 'docs/me/m.md')")" "None" "a listed folder gets no Team page, the scope's block notwithstanding"
 check "$(kk "m.never_mirrored('crew', 'docs/me/m.md')")" "crew/docs/me/m.md is in keel/never-mirrored (crew/docs/me/) — it is never mirrored" "…and never_mirrored says why"
 check "$(kk "m.page_team('$P/crew/docs/d.md', 'crew', 'docs/d.md')")" "{'publish': 'pages', 'team': 't-crew'}" "…the rest of the repo still goes to its Team"
-: > "$T/cli.log"
+: > "$T/cli.log"; m0=$(wc -l < "$T/mcp.log" | tr -d ' ')
 "$B/keel" sheep "$P/crew/docs/me/m.md" > "$T/o1" 2>&1; rc=$?
-check "$rc:$(wc -c < "$T/cli.log" | tr -d ' ')" "1:0" "keel sheep refuses a listed doc before any CLI call"
+check "$rc:$(wc -c < "$T/cli.log" | tr -d ' '):$(wc -l < "$T/mcp.log" | tr -d ' ')" "1:0:$m0" "keel sheep refuses a listed doc before any CLI or MCP call"
 has "$T/o1" "is in keel/never-mirrored" "…naming the list"
 check "$(kk "m.line_plan('$P/crew/docs/me/m.md')['owed']['space']" | grep -c 'keel/never-mirrored')" "1" "keel line owes its space link for the same reason"
 cond() { kk "[(c[1], bool(c[0])) for c in (m.condition_fence('$P/open'), m._conditions().refusal(m, 'open'))]"; }

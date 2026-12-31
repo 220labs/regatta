@@ -261,6 +261,11 @@ transcripts are never mirrored: their form is keel serve's.
 
 - `keel sheep <doc>` deploys by hand (a memo with uncommitted changes is refused — the page names
   a commit); `keel sheep check <doc>` says `current` or `behind by N commits`.
+  A deploy that names a `keel sheep pull … --write` (or `regatta helm backlog publish` for the backlog) held the page,
+  since answers wait on it: run that, then deploy again. A Save another host took in, or a repeat of words the doc
+  already holds, raises no lookout event and can hold the page until pulled: preview with `keel sheep pull <doc>` and
+  check history first; where history shows an old Save was already taken or overruled, run
+  `keel settle <doc> save:<seq> --why "<reason>"` in an attended session, commit and retry instead of folding it back in.
 - On *answered on the page*: `keel sheep pull <doc>` previews what each open thread and each Save
   becomes, and which stay open and why (an older comment on the same D, or one older than a Save
   on it; an answer changed in git after the comment, or since the commit the Save's page showed —

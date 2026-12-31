@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The checkpoint's page note keeps keel's recovery command whole on a page that is up too, where a hold met while its
+  Approve button was renewed was cut at 240 characters (`_names_recovery`, keel-deploy-saves S16).
+
 - `tend --mirror --receivers` names every peer berth as `lane unavailable — not sent to` when the lane lookup
   times out or fails, alongside its failure reason and local-host verdict.
 

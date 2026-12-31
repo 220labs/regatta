@@ -5,7 +5,7 @@
 # owner's own space), a confidential scope's doc without a Team (refused) and with one (main's Team road,
 # sheep-teams S4, whose own cases are scope_pages.sh: here only that it is asked, and never under S1's
 # closures), a confidential entry the registry's repos lacks (refused), a guarded repo, a guarded list that
-# does not read, and a registry `guarded` list holding anything but names. A stand-in CLI and no network: the MCP address is a closed local port.
+# does not read, and a registry `guarded` list holding anything but names. A stand-in CLI and a local stub MCP server; no network.
 #                                                          bash modules/keel/tests/mirror_scope.sh
 set -u
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
@@ -15,7 +15,9 @@ T=$(cd "$T" && pwd -P) || exit 2
 # `keel line` on a doc that owes its page starts `keel serve` detached, registered in $MEMO_STATE_DIR/serve:
 # stop them all (keel.sh's reap), or each run leaves one per refused doc for 110 minutes
 reap() { for f in "$T"/state/serve/*.json; do [ -f "$f" ] && kill "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$f")" 2>/dev/null; done; }
-trap 'reap; rm -rf "$T"' EXIT
+export NO_PROXY="${NO_PROXY:+$NO_PROXY,}127.0.0.1,localhost" no_proxy="${no_proxy:+$no_proxy,}127.0.0.1,localhost"
+MCP_PID=""
+trap '[ -n "$MCP_PID" ] && kill "$MCP_PID" 2>/dev/null; reap; rm -rf "$T"' EXIT
 . "$(dirname "$0")/config.sh"; keel_config "$T/config"   # before HOME moves: the core through its `home` file
 keel_git_config "$T/git"
 fails=0
@@ -38,8 +40,35 @@ cat > "$CLAUDE_REPOS_JSON" <<'JSON'
             "g": {"file": "g", "repos": ["acme-*"], "confidential": true},
             "w": {"file": "w", "repos": ["*ink"], "confidential": true}}}
 JSON
+cat > "$S/mcp.py" <<'PY'
+import json, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self): self.send_response(401); self.end_headers(); self.wfile.write(b"{}")
+    def do_POST(self):
+        if self.path.startswith("/api/"):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(404); self.end_headers(); self.wfile.write(b"{}"); return
+        m = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if "id" not in m: self.send_response(202); self.end_headers(); return
+        if m["method"] == "initialize":
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Mcp-Session-Id", "s-1"); self.end_headers()
+            self.wfile.write(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": {}}).encode()); return
+        n = m["params"]["name"]
+        with open(sys.argv[2], "a") as f:
+            f.write(n + "\n")
+        txt = '{"events": [], "next_after": 0}' if n == "live_events" else '{"comments": []}' if n == "list_comments" else '{"ok": true}'
+        res = {"jsonrpc": "2.0", "id": m["id"], "result": {"content": [{"type": "text", "text": txt}]}}
+        self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+        self.wfile.write(("event: message\ndata: %s\n\n" % json.dumps(res)).encode())
+s = HTTPServer(("127.0.0.1", 0), H); open(sys.argv[1], "w").write(str(s.server_address[1])); s.serve_forever()
+PY
+: > "$S/mcp.log"
+python3 "$S/mcp.py" "$S/port" "$S/mcp.log" & MCP_PID=$!; disown "$MCP_PID"
+for _ in $(seq 50); do [ -s "$S/port" ] && break; sleep 0.1; done
 export SHEEP_T="$S" MEMO_SHEEP_BIN="$S/bin/spacesheep" MEMO_SHEEP_STATE="$S/state" SPACESHEEP_KEY=k1 \
-  MEMO_SHEEP_MCP="http://127.0.0.1:9/mcp" MEMO_SHEEP_APP="http://127.0.0.1:9" REGATTA_SHEEP_DIR="$S/budget" \
+  MEMO_SHEEP_MCP="http://127.0.0.1:$(cat "$S/port")/mcp" MEMO_SHEEP_APP="http://127.0.0.1:$(cat "$S/port")" REGATTA_SHEEP_DIR="$S/budget" \
   MEMO_STATE_DIR="$T/state" KEEL_CACHE_DIR="$T/keel-cache" KEEL_MERMAID_FETCH=0 SPACESHEEP_CONFIG_DIR="$T/ss-config"
 cat > "$S/bin/spacesheep" <<'CLI'
 #!/usr/bin/env bash
@@ -59,13 +88,13 @@ for r in open know sec vault unreg acme-one; do   # a checkout on a claude/* bra
 done
 k() { python3 "$B/keel" "$@"; }
 deploys() { grep -c '^deploy' "$S/cli.log"; }
-refused() {  # refused <repo> <why> <label>: keel sheep stops naming why, the hook says nothing, keel line prints no page, nothing deploys
-  local n; n=$(deploys)
+refused() {  # refused <repo> <why> <label>: keel sheep stops naming why, the hook says nothing, keel line prints no page, nothing deploys or reads MCP
+  local n m; n=$(deploys); m=$(wc -l < "$S/mcp.log" | tr -d ' ')
   k sheep "$P/$1/docs/d.md" > "$T/out" 2>&1; check "$?" "1" "$3: keel sheep refuses"
   has "$T/out" "$2" "…naming why"
   check "$(k sheep --hook "$P/$1/docs/d.md")" "" "…the Stop hook skips it without a word"
   k line "$P/$1/docs/d.md" > "$T/line" 2>/dev/null; check "$?" "0" "…keel line owes no space"
-  check "$(grep -c 'spacesheep.dev' "$T/line") $(deploys)" "0 $n" "…keel line prints no page, and nothing reaches the CLI"
+  check "$(grep -c 'spacesheep.dev' "$T/line") $(deploys) $(wc -l < "$S/mcp.log" | tr -d ' ')" "0 $n $m" "…keel line prints no page, and nothing reaches the CLI or MCP"
 }
 
 echo "an open scope's doc mirrors by default: the owner's own space"

@@ -2048,7 +2048,7 @@ class H(BaseHTTPRequestHandler):
             res = {"jsonrpc": "2.0", "id": msg["id"], "error": {"message": "boom"}}
         if name == "list_comments" and os.path.exists(T + "/fail-list"):  # R6: a page whose comments do not read
             res = {"jsonrpc": "2.0", "id": msg["id"], "error": {"message": "unwell"}}
-        if name == "get_space" and msg["params"]["arguments"].get("uuid") == "sp-gone":
+        if name in ("get_space", "live_events") and msg["params"]["arguments"].get("uuid") == "sp-gone":
             res["result"] = {"isError": True, "content": [{"type": "text", "text": "not_found: no space"}]}
         self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
         self.wfile.write(("event: message\ndata: %s\n\n" % json.dumps(res)).encode())
@@ -2619,25 +2619,26 @@ srun sheep "$SM" > /dev/null 2>&1
 check "$(grep -c -- '--space sp-1' "$S/cli.log")" "3" "a changed memo updates the pinned space (s.md's and plain.md's second calls carried the address)"
 # M19: confirmed loss holds pending words; once handled, replacement goes up once.
 echo "edit two" >> "$SM"; gitc "$G/sh" commit -qam "edit two"
-python3 -c 'import json,sys; f=sys.argv[1]; d=json.load(open(f)); [v.update(space="sp-weird", taken=["old"], events_after=7, saves=[{"seq": 99, "at": "2026-10-15T00:00:00Z", "data": {"items": {"D1": "keep me"}}}], refused_saves=[{"seq": 98}]) for k, v in d.items() if k.endswith("docs/s.md")]; json.dump(d, open(f, "w"))' "$S/state/sheep.json"
+python3 -c 'import json,sys; f=sys.argv[1]; d=json.load(open(f)); [v.update(space="sp-weird", taken=["old"], events_after=7, saves=[], refused_saves=[{"seq": 98}]) for k, v in d.items() if k.endswith("docs/s.md")]; json.dump(d, open(f, "w"))' "$S/state/sheep.json"
 n0=$(grep -c '^deploy' "$S/cli.log")
 srun sheep "$SM" > "$T/s4w.out" 2>&1; rc=$?
 check "$rc" "1" "S3: a 404 in the CLI's body that is not its own not-found line is a failed deploy, not a lost space"
 check "$(grep -c '^deploy' "$S/cli.log")" "$((n0 + 1))" "…with no second deploy"
-check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); p=[v for k, v in d.items() if k.endswith("docs/s.md")][0]; print(p["space"], len(p["saves"]))' "$S/state/sheep.json")" "sp-weird 1" "…and the pin untouched"
+check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); p=[v for k, v in d.items() if k.endswith("docs/s.md")][0]; print(p["space"], len(p["saves"]))' "$S/state/sheep.json")" "sp-weird 0" "…and the pin untouched"
 python3 -c 'import json,sys; f=sys.argv[1]; d=json.load(open(f)); [v.update(space="sp-gone") for k, v in d.items() if k.endswith("docs/s.md")]; json.dump(d, open(f, "w"))' "$S/state/sheep.json"
 n0=$(grep -c '^deploy' "$S/cli.log")
 srun sheep --hook "$SM" > "$T/s4h.out" 2>&1
 check "$(grep -c '^deploy' "$S/cli.log")" "$((n0 + 1))" "S3: the hook's budget (20 s) is under one deploy timeout: no retry there"
+python3 -c 'import json,sys; f=sys.argv[1]; d=json.load(open(f)); [v.update(saves=[{"seq": 99, "at": "2026-10-15T00:00:00Z", "data": {"items": {"D1": "keep me"}}}]) for k, v in d.items() if k.endswith("docs/s.md")]; json.dump(d, open(f, "w"))' "$S/state/sheep.json"
 srun sheep "$SM" > "$T/s4g.out" 2>&1; rc=$?
 check "$rc" "1" "M19: a confirmed lost page with waiting Saves gets no replacement"
-check "$(grep -c '^deploy' "$S/cli.log")" "$((n0 + 2))" "…only the refused update, after the hook's one"
+check "$(grep -c '^deploy' "$S/cli.log")" "$((n0 + 1))" "…deploy_guard holds before any CLI call (after the hook's empty-loss try)"
 check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); p=[v for k, v in d.items() if k.endswith("docs/s.md")][0]; print(p.get("space"), p["old_space"], p.get("taken"), len(p["saves"]), len(p["refused_saves"]), p.get("events_after"), p["saves"][0]["space"])' "$S/state/sheep.json")" "None sp-gone ['old'] 1 1 None sp-gone" "S14: owner state stays and legacy Saves bind to the lost room before its cursor goes"
 has "$T/s4g.out" "sheep pull" "…the hold names the batch recovery (run against the lost room in deploy_saves)"
 python3 -c 'import json,sys; f=sys.argv[1]; d=json.load(open(f)); [(v.pop("saves", None), v.pop("refused_saves", None), v.update(taken=[])) for k, v in d.items() if k.endswith("docs/s.md")]; json.dump(d, open(f, "w"))' "$S/state/sheep.json"
 srun sheep "$SM" > "$T/s4retry.out" 2>&1; rc=$?
 check "$rc" "0" "M19: retry after the pending words are handled makes the replacement"
-check "$(grep -c '^deploy' "$S/cli.log")" "$((n0 + 3))" "…one new page, with no second attempt at the lost space"
+check "$(grep -c '^deploy' "$S/cli.log")" "$((n0 + 2))" "…one new page, with no second attempt at the lost space"
 check "$(python3 -c 'import json,re,sys; h=open(sys.argv[1]).read(); d=json.loads(re.search(r"window.MEMO = (.*?);</script>", h).group(1)); print(bool(d.get("site")))' "$S/page.html")" "False" "M19: the new space's page carries no address yet — never the lost space's"
 check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); p=[v for k, v in d.items() if k.endswith("docs/s.md")][0]; print(p.get("link_shown"))' "$S/state/sheep.json")" "None" "…and the pin says the page shows none, so the next call adds it"
 gitc "$G/sh" reset -q --hard HEAD~1
@@ -3943,7 +3944,7 @@ gitc "$G/lm" checkout -q -b claude/lm14; doc Cursor "Changed on lm14.\n\n" > "$G
 deployspace "$G/lm/docs/g3.md" lm@claude/lm14:docs/g3.md sp-g14
 gitc "$G/lm" checkout -q main; gitc "$G/lm" merge -q --ff-only claude/lm14
 sdeploy "$G/lm/docs/g3.md"
-check "$(lastspace) $(kp pin lm@main:docs/g3.md events_after) $(kp pin lm@main:docs/g3.md receipt) $(kp pin lm@main:docs/g3.md opens_seen)" 'sp-g14 null {"at": "x"} null' "finding 10: main's page giving way drops main's cursors, and a receipt it had not shown goes along (keel-deploy-saves S15)"
+check "$(lastspace) $(kp pin lm@main:docs/g3.md events_after) $(kp pin lm@main:docs/g3.md receipt) $(kp pin lm@main:docs/g3.md opens_seen)" 'sp-g14 0 {"at": "x"} {}' "finding 10: main's page giving way drops main's cursors, and a receipt it had not shown goes along (0 and {}: the new page's own first read; keel-deploy-saves S15/S16)"
 python3 -c 'import json,sys; f=sys.argv[1]; d=json.load(open(f)); d[sys.argv[2]].pop("sha", None); d[sys.argv[2]].pop("branch", None); json.dump(d, open(f, "w"))' "$S/state/sheep.json" lm@main:docs/g3.md
 srun sheep check "$G/lm/docs/g3.md" > "$T/f8.out" 2>&1; rc=$?
 check "$rc" "0" "finding 8: sheep check on a pin with no sha (a deploy that failed after it took a page over) answers"
@@ -4263,7 +4264,7 @@ for c in calls:
         r = a["replacements"]
         print("create_version", a["space_id"], a["label"].split("@")[0], len(r) > 0, all(x["path"] == "index.html" for x in r),
               sorted(e["anchor"] for e in a.get("live_patch") or []), "files" in a)
-    else:
+    elif n != "live_events":   # deploy_guard's read before the send (tests/deploy_saves.py)
         print(n)
 PY
 cat > "$T/ar_edit.py" <<'PY'

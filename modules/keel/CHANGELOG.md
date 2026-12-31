@@ -29,6 +29,27 @@
 
 - A page's lone Mermaid diagram that does not parse is cached as its own failure. Its two themes failing alike read as a
   failed browser run, which held every diagram on the host off for ten minutes (`MERMAID_OWN`).
+- A page is no longer replaced while a Save waits on it: before every send (CLI folder deploy, refused-base and
+  live-parent retries, confirmed-loss replacement, and `answers_road`'s `create_version`), `sheep` runs `deploy_guard`,
+  draining the room, reloading the pin strictly (`pins_or_hold`, before `Routed:` seeding), and holding (`DeployHeld`)
+  when a Save waits, the room or pins do not read, `SPACESHEEP_KEY` or time (`GUARD_LEFT` / `DEPLOY_MIN`) is short, or
+  the page space, receipt or source moved meanwhile. A hold leaves the served page, cached HTML, pin (`sha`, `version`,
+  `receipt_shown`, `deployed`) and git untouched, records a first Save touch, forgets a refused base before retrying,
+  and names the full recovery command (`keel sheep pull …`, or `regatta helm backlog publish` for Helm's backlog; a
+  malformed Save holds without naming a pull; non-pull holds keep reason and retry within 120 characters). `keel line`
+  never falls back to a blank local form on a hold or a map that is torn when it starts; `sheep --hook` without a key skips unpinned docs and
+  reports pinned updates; optional anchor carry and adoption reserve `GUARD_LEFT`; `lookout_redeploy` retries an unshown
+  receipt on a local publishing pin even at unchanged SHA while keeping ancestry and ownership checks. A Save whose every
+  answer is to a Record's closed question stays on the pin and holds no page, as a pull leaves it. A hold met while an
+  Approve button is renewed reaches the hook's row as a note, its command whole. No-event limit:
+  a Save another host took in or a repeat raises no lookout event and holds until an authorized session previews with
+  `keel sheep pull <doc>` and pulls, or runs `keel settle <doc> save:<seq> --why "<reason>"` in an attended session and
+  commits for an old Save history already took or overruled. Remaining limits: a caught-up restarted room already past
+  the cursor is not seen (until S2); a take missing from a rewritten source is not detected (until S10); a fresh
+  `Routed:` pin or second host reads from zero and can hold or replay prior Saves without proof (until S3); and
+  per-call timeouts do not catch a room that trickles past them, ending at the checkpoint's 30 s kill (until S8)
+  (keel-deploy-saves S16).
+
 - suite-job-guard (2026-12-28): `tests/check.sh` runs under the shared launcher sentinel in `modules/regatta/tests/lib/suite.sh`.
 - Internal `reader_project` carries the raw form's comment ids and exact private placement records through the
   reader's retained own lines, including hidden repeats and split table rows (reader-page S13). Validation and

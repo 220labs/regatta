@@ -5176,8 +5176,8 @@ def outside_fences(rel):
 # The page mirror (docs/record/orchestration-proposal-2026-10-02.md, D4 and E3): every D-list doc
 # this hook just pushed is redeployed as its page — the form since 2026-10-14, answered with a Save
 # or comments, from the phone too — and a reply that asks owes it as the line's course part. bin/keel does the work and decides
-# whether it can: no mirror CLI or no key on this Mac is a silent skip, so the mirror
-# appears the day step 8's install does. One deploy per changed doc, about a second (a doc the
+# whether it can: no mirror CLI on this Mac is a silent skip, and so is no key for a doc with no page
+# (a stale page is reported), so the mirror appears the day step 8's install does. One deploy per changed doc, about a second (a doc the
 # page already shows is not redeployed); memo starts no deploy past its budget and the call is
 # capped, so a hung CLI never holds a turn long after the push — a failure is a note, never a
 # retry. The Stop entry has no `timeout` in settings.json, so the harness default applies.
@@ -5237,10 +5237,9 @@ def sheep_pages(branch, docs):
             pages[rel] = row["url"]
         elif row.get("error"):
             error = str(row["error"])
-            recovery = " sheep pull " in error or "`regatta helm backlog publish`" in error
-            failed.append(f"{rel}: {error if recovery else error[:120]}")
-        if row.get("note"):   # keel's own word on a page that deployed: the publish budget's warning
-            warned.append(str(row["note"])[:240])
+            failed.append(f"{rel}: {error if _names_recovery(error) else error[:120]}")
+        if row.get("note"):   # keel's own word on a page that is up: the publish budget's warning, or a hold on its renewal
+            warned.append(str(row["note"]) if _names_recovery(str(row["note"])) else str(row["note"])[:240])
     if r.returncode and not timed_out and not failed:
         failed.append((r.stderr.strip().splitlines() or ["keel sheep failed"])[-1][:160])
     shown = pages
@@ -5256,6 +5255,11 @@ def sheep_pages(branch, docs):
     if warned:
         note = (note + " · " if note else "") + "⚠ " + "; ".join(dict.fromkeys(warned))
     return pages, note
+
+
+def _names_recovery(words):
+    """Whether keel's words hold a full recovery command, which a cut would break."""
+    return " sheep pull " in words or "`regatta helm backlog publish`" in words
 
 
 def _memo_module():

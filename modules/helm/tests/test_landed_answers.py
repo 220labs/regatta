@@ -2556,11 +2556,14 @@ class LandedAnswersS1(unittest.TestCase):
         cli.write_text("#!/bin/sh\necho \"$*\" >> '%s'\ncase \"$*\" in *sp-gone*) echo '✗ space not found' >&2; exit 1;; esac\n"
                        "echo '{\"uuid\": \"sp-new\", \"url\": \"https://example.org/new\"}'\n" % log)
         cli.chmod(0o755)
+        class Room:
+            def __init__(self, *args, timeout=20, **kwargs): self.timeout = timeout
+            def call(self, name, args): return {"events": [], "next_after": 0}
         pin = {"repo_path": str(self.top), "repo": str(self.top), "space": "sp-gone", "url": "https://example.org/old", "sha": tip,
                "fmt": 27, "branch": self.branch}
         with mock.patch.dict(os.environ, {"MEMO_SHEEP_BIN": str(cli), "SPACESHEEP_KEY": "k"}), mock.patch.object(k, "SHEEP_STATE", room), \
                 mock.patch.object(k, "pins", side_effect=REAL_PINS), mock.patch.object(k, "repo_tops", return_value={"demo": self.top}), \
-                mock.patch.object(k, "pass_rows", return_value=[]), mock.patch.object(k, "Mcp", side_effect=k.Stop("no server")):
+                mock.patch.object(k, "pass_rows", return_value=[]), mock.patch.object(k, "Mcp", Room):
             k.update_pin(self.key, lambda _: pin)
             out = k.lookout_redeploy({}, REAL_PINS(), False)
             self.assertIn("not redeployed", out[0])
