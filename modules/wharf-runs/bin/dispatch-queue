@@ -302,6 +302,13 @@ holds the one home of (this host, the cap, the job's script, the label prefix); 
                                            alone, LIGHTHOUSE_DESK=1) writes drain.json at refs/regatta/hosts' root; `copy`
                                            (each sweep's, detached) copies it to the log dir's drain-copy.json, which
                                            account reads; exit 0, 2 refused, 4 the ref does not read, 6 not written
+    dispatch-queue judge get | offer | take | answer | retire | bootstrap | reset
+                                           the Mac judge's leased exchange (issue-loop S38/S43, lib/judge_store.py):
+                                           `refs/regatta/judge` under exact lease; `offer`, `retire` and `bootstrap`
+                                           desk-only (LIGHTHOUSE_DESK=1 on the desk host, no session), `take` and
+                                           `answer` reader-only (LIGHTHOUSE_JUDGE_READ=1, no LIGHTHOUSE_DESK, no
+                                           session), `reset` attended on the desk host, `get` read-only; no --host;
+                                           exit 0 ok/clean stop, 2 caller refused, 3 store/config/transport error
     dispatch-queue cycles list [--scope S] [--json] | show | put --due T --close T --deadline T [--replace-torn]
           | claim [--claim ID] [--hand] [--proof WORD] | mine | beat --claim ID | end --claim ID --receipt WORD
           | free --claim ID --why=TEXT [--wait S] | lapse --proof WORD [--reason HOST=WHY]... | reopen --why=TEXT
@@ -698,6 +705,7 @@ import shared_builders  # noqa: E402
 import common  # noqa: E402
 from finish_capability import capability  # noqa: E402
 import cycles  # noqa: E402
+import judge_store  # noqa: E402
 import laptop_report  # noqa: E402
 import siderefs  # noqa: E402
 
@@ -2037,7 +2045,7 @@ class Fleet:
                         rec_refs.append(parts[1])
             except OSError:
                 pass
-        refs = list(dict.fromkeys((self.ref, REF, HOSTS_REF, ANSWERS_REF, cycles.REF, *rec_refs)))   # every ref the one clone holds: a fetch of any meets the others
+        refs = list(dict.fromkeys((self.ref, REF, HOSTS_REF, ANSWERS_REF, cycles.REF, judge_store.REF, *rec_refs)))   # every ref the one clone holds: a fetch of any meets the others
         r = self.git("cat-file", "--batch-check=%(objectname)", input="".join(x + "\n" for x in refs), timeout=timeout)
         if r.returncode != 0:
             return []
@@ -2057,6 +2065,7 @@ class Fleet:
             self.note(ref, sha)   # first: a reader without the lock, or one after this process dies, reads it Torn (cached)
             self.git("update-ref", "--no-deref", "-d", ref, sha, timeout=timeout)
             store = ("hosts" if ref == HOSTS_REF else "answers" if ref == ANSWERS_REF else "cycles" if ref == cycles.REF
+                     else "judge" if ref == judge_store.REF
                      else "records" if ref.startswith("refs/regatta/records/") else "fleet")   # the store whose ref it is, whichever fetch met it
             if self.git("rev-parse", "-q", "--verify", ref, timeout=timeout).stdout.strip() == sha:
                 event("clone-ref-stuck", store=store, ref=ref, sha=sha, why="the clone lacks its object; the delete failed")
@@ -40296,6 +40305,9 @@ def main(argv=None):
     dr.add_argument("drain_verb", choices=("put", "get", "copy"))
     dr.add_argument("--cached", action="store_true")
     dr.add_argument("--no-wait", action="store_true")
+    jg = sub.add_parser("judge")
+    ctxargs(jg)
+    jg.add_argument("judge_verb", choices=("get", "offer", "take", "answer", "retire", "bootstrap", "reset"))
     sp = sub.add_parser("ship-priority", allow_abbrev=False)
     acts = sp.add_subparsers(dest="action", required=True)
     for act in ("set", "get"):
@@ -40440,6 +40452,8 @@ def main(argv=None):
             return cmd_switch(a, a)
         if a.verb == "drain":
             return cmd_drain(a, a)
+        if a.verb == "judge":
+            return judge_store.cmd(SimpleNamespace(**globals()), a)
         if a.verb == "ship-priority":
             return {"set": cmd_ship_priority, "get": ship_get, "live": cmd_ships_live}[a.action](a)
         if a.verb == "ship-order":

@@ -75,7 +75,7 @@ if not builder.is_file():
 with tempfile.TemporaryDirectory(dir=sys.argv[2]) as temp:
     root = Path(temp).resolve()
     target = root / "wharf-runs"
-    for rel in ("bin/dispatch-queue", "lib/core_path.py", "lib/cycles.py", "lib/finish_capability.py", "lib/laptop_report.py", "lib/records_ref.py", "lib/session_lineage.py", "lib/shared_builders.py", "lib/siderefs.py", "tests/primary_ff_test.py"):
+    for rel in ("bin/dispatch-queue", "lib/core_path.py", "lib/cycles.py", "lib/finish_capability.py", "lib/judge_store.py", "lib/laptop_report.py", "lib/records_ref.py", "lib/session_lineage.py", "lib/shared_builders.py", "lib/siderefs.py", "tests/primary_ff_test.py"):
         source = Path(sys.argv[1]).resolve().parent.parent / rel
         dest = target / rel
         dest.parent.mkdir(parents=True, exist_ok=True)

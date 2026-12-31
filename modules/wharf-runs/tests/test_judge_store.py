@@ -102,7 +102,7 @@ HEX = "ab" * 32
 
 try:
     print("one exchange, and what the ref holds of it")
-    ok(kind(js.get, store()) == "torn", "a ref that is not there is no idle: get refuses, nothing is made")
+    ok(kind(js.get, store()) == "absent", "a ref that is not there is no idle, nor a torn one: get refuses, nothing is made")
     a, base = ask(), idle()
     r = js.offer(store(), base, a)
     ok(r.ok and r.code == 0 and r.sha == tip() and js.get(store("b")).row == a, "the desk's offer stands, read back on another host")
@@ -297,6 +297,123 @@ try:
         if text is not None:
             cfg.write_bytes(text if isinstance(text, bytes) else text.encode())
         ok(kind(js.open_store, q) == "config", "%s opens no store" % why)
+
+    print("S43: bootstrap, reset, CLI verbs, caller guards and Fleet.heal")
+    cfg.write_text("%s\n" % BARE)
+    git("update-ref", "-d", js.REF)
+    r = js.bootstrap(store())
+    ok(r.ok and r.row == {"v": 1, "state": "idle", "last": None} and js.get(store()).row == r.row, "bootstrap creates idle under empty lease")
+    ok(js.bootstrap(store()).word == "lost", "bootstrap stops when refs/regatta/judge already exists")
+    plant(b"{torn")
+    ok(kind(js.get, store()) == "torn", "torn ref stops get")
+    rr = js.reset(store(), "a" * 32)
+    ok(rr.ok and js.get(store()).row == {"v": 1, "state": "idle", "last": "a" * 32}, "reset replaces a torn ref by exact lease")
+    s_bad = store()
+    s_bad.push = lambda c, b: ("lost", "stale info")
+    ok(kind(js.reset, s_bad, "b" * 32) == "contended", "reset reports contention when ref moves")
+
+    # Fleet.heal drops a dangling refs/regatta/judge so queue fetches recover
+    hstore = q.Fleet(str(BARE), q.REF)
+    hstore.clone = T / "judge-clone-heal" / "clone.git"
+    hstore.fetch()
+    (hstore.clone / "refs/regatta").mkdir(parents=True, exist_ok=True)
+    (hstore.clone / js.REF).write_text("f" * 40 + "\n")
+    dropped = hstore.heal()
+    ok(any(ref == js.REF for ref, _sha in dropped), "Fleet.heal drops a dangling refs/regatta/judge")
+    ev_log = q.logdir() / "queue.jsonl"
+    ok(ev_log.is_file() and '"store": "judge"' in ev_log.read_text(), "  …logged with store=judge")
+
+    # CLI verbs through real dispatch-queue subprocess
+    me = common.host_name()
+    ops_host_cfg = Path(os.environ["REGATTA_CONFIG"]) / "lighthouse/ops-host"
+    ops_host_cfg.parent.mkdir(parents=True, exist_ok=True)
+    ops_host_cfg.write_text("%s\n" % me)
+    base_env = {k: v for k, v in os.environ.items() if k not in (
+        *js.SESSION_ENV, *js.UNATTENDED_ENV, "LIGHTHOUSE_DESK", js.READER_ENV,
+        "AUTOFINISH_CALLER_UNATTENDED", "DISPATCH_WIP_UNATTENDED", "CLAUDE_CODE_SESSION_ATTENDED",
+        *getattr(common, "AGENT_MARKS", ()),
+        *(k for _, k in getattr(common, "SESSION_CALLER_IDS", ())))}
+    base_env["DISPATCH_HOST"] = "spoof-other"
+
+    def dq_run(args, payload=None, extra_env=None):
+        env = dict(base_env, **(extra_env or {}))
+        cp = subprocess.run([sys.executable, QB, "judge", *args],
+                            input=json.dumps(payload) if payload is not None else "",
+                            capture_output=True, text=True, env=env)
+        data = {}
+        for ln in reversed((cp.stdout or "").splitlines()):
+            if ln.strip().startswith("{"):
+                data = json.loads(ln)
+                break
+        return cp.returncode, data, cp.stderr
+
+    git("update-ref", "-d", js.REF)
+    # Caller refusals: --host, wrong markers, wrong host, agent sessions
+    ok(dq_run(["--host", me, "get"])[0] == 2, "CLI: --host override refused on get")
+    ok(dq_run(["bootstrap"])[0] == 2, "CLI: bootstrap refused without LIGHTHOUSE_DESK=1")
+    ok(dq_run(["bootstrap"], extra_env={"LIGHTHOUSE_DESK": "1", js.READER_ENV: "1"})[0] == 2, "CLI: bootstrap refused with both markers")
+    ok(dq_run(["bootstrap"], extra_env={"LIGHTHOUSE_DESK": "1", "CLAUDE_CODE_SESSION_ID": "s1"})[0] == 2, "CLI: desk write refused in session")
+    ok(dq_run(["take"], {"ask": ask()}, extra_env={"LIGHTHOUSE_DESK": "1"})[0] == 2, "CLI: take refused for desk marker")
+    ok(dq_run(["take"], {"ask": ask()}, extra_env={js.READER_ENV: "1", "CODEX_SESSION_ID": "c1"})[0] == 2, "CLI: reader write refused in session")
+    for k, v in (("AGY_CLI", "1"), ("GEMINI_CLI_HOME", str(T / "gem")), ("CLAUDE_CODE_SESSION_ATTENDED", "1")):
+        ok(dq_run(["bootstrap"], extra_env={"LIGHTHOUSE_DESK": "1", k: v})[0] == 2, "CLI: desk bootstrap refused under %s" % k)
+        ok(dq_run(["take"], {"ask": ask()}, extra_env={js.READER_ENV: "1", k: v})[0] == 2, "CLI: reader take refused under %s" % k)
+    ok(dq_run(["reset"], {"last": None}, extra_env={"CLAUDE_UNATTENDED": "1"})[0] == 2, "CLI: reset refused unattended")
+    for k, v in (("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1"), ("CODEX_CI", "1"), ("WEEKLY_RUN", "1"),
+                 ("SKIPPER_SCOPE", "s1"), ("DISPATCH_WIP_UNATTENDED", "1"), ("CLAUDE_CODE_SESSION_ATTENDED", "0")):
+        ok(dq_run(["reset"], {"last": None}, extra_env={k: v})[0] == 2, "CLI: reset refused under %s=%s" % (k, v))
+    ok(dq_run(["reset"], {"last": None}, extra_env={"LIGHTHOUSE_DESK": "1"})[0] == 2, "CLI: reset refused in desk job")
+    # Non-UTF-8 stdin on a JSON-reading verb must exit 3 with kind=invalid JSON (never exit 5)
+    bad_utf = subprocess.run([sys.executable, QB, "judge", "reset"], input=b"\xff\xfe",
+                             capture_output=True, env=dict(base_env, LC_ALL="en_US.UTF-8"))
+    bad_json = json.loads(bad_utf.stdout.decode("utf-8").strip().splitlines()[-1]) if bad_utf.stdout.strip() else {}
+    ok(bad_utf.returncode == 3 and bad_json.get("kind") == "invalid", "CLI: non-UTF-8 stdin exits 3 with kind=invalid JSON")
+    ops_host_cfg.write_text("other-desk\n")
+    ok(dq_run(["bootstrap"], extra_env={"LIGHTHOUSE_DESK": "1"})[0] == 2, "CLI: desk write refused off desk host (DISPATCH_HOST cannot spoof)")
+    ok(dq_run(["reset"], {"last": None})[0] == 2, "CLI: reset refused off desk host")
+    ops_host_cfg.write_text("%s\n" % me)
+
+    # Full CLI exchange lifecycle
+    rc, d, _ = dq_run(["bootstrap"], extra_env={"LIGHTHOUSE_DESK": "1"})
+    ok(rc == 0 and d["word"] == "ok" and d["row"] == {"v": 1, "state": "idle", "last": None}, "CLI: desk bootstrap creates idle")
+    base_sha = d["sha"]
+    rc, d, _ = dq_run(["get"])
+    ok(rc == 0 and d["word"] == "ok" and d["sha"] == base_sha, "CLI: get reads idle")
+    live_ask = js.new_ask(11, 4_000_000_011, "2026-09-21T10:00:00Z", int(q.now()))
+    rc, d, _ = dq_run(["offer"], {"base": base_sha, "ask": live_ask}, extra_env={"LIGHTHOUSE_DESK": "1"})
+    ok(rc == 0 and d["word"] == "ok" and d["row"] == live_ask, "CLI: desk offer publishes ask")
+    rc, d, _ = dq_run(["take"], {"ask": live_ask, "offset": 0}, extra_env={js.READER_ENV: "1"})
+    ok(rc == 0 and d["word"] == "ok" and d["row"]["state"] == "taken", "CLI: reader take leases ask")
+    taken_row = d["row"]
+    rc, d, _ = dq_run(["answer"], {"taken": taken_row, "outcome": "live", "provider": "codex", "offset": 0}, extra_env={js.READER_ENV: "1"})
+    ok(rc == 0 and d["word"] == "ok" and d["row"]["outcome"] == "live", "CLI: reader answer posts verdict")
+    ans_sha = d["sha"]
+    rc, d, _ = dq_run(["retire"], {"base": ans_sha, "ask_id": live_ask["id"]}, extra_env={"LIGHTHOUSE_DESK": "1"})
+    ok(rc == 0 and d["word"] == "ok" and d["row"] == {"v": 1, "state": "idle", "last": live_ask["id"]}, "CLI: desk retire returns to idle")
+    plant(b"{torn")
+    rc, d, _ = dq_run(["reset"], {"last": "c" * 32}, extra_env={"CLAUDECODE": "1"})
+    ok(rc == 0 and d["word"] == "ok" and d["row"] == {"v": 1, "state": "idle", "last": "c" * 32}, "CLI: attended reset replaces torn ref (interactive session allowed)")
+    # A reset needs the desk off and the id the ledger is paired with; the ref stays where either is missing
+    before = js.get(store()).sha
+    arm_cfg = ops_host_cfg.parent / "ops-arm.json"
+    for text in ('{"armed": true}', '{"armed": "no"}', "{torn"):
+        arm_cfg.write_text(text)
+        ok(dq_run(["reset"], {"last": "d" * 32})[0] == 2 and js.get(store()).sha == before, "CLI: reset refused with the switch reading %s" % text)
+    from types import SimpleNamespace
+    gone_cfg = T / "gone-cfg"
+    gone_cfg.mkdir()
+    (gone_cfg / "lighthouse").symlink_to(T / "no-such-folder")
+    ok("link whose target moved" in str(js._switch_refusal(SimpleNamespace(CONFIG=gone_cfg))), "a reset is refused where the switch's folder is a link whose target moved")
+    arm_cfg.write_text('{"armed": false}')
+    for bad in (None, {}, {"last": None}, {"last": "D" * 32}):
+        rc, d, _ = dq_run(["reset"], bad)
+        ok(rc == 3 and d.get("kind") == "invalid" and js.get(store()).sha == before, "CLI: reset refused without an id (%s)" % (bad,))
+    ok(dq_run(["reset"], {"last": "d" * 32})[0] == 0 and js.get(store()).row["last"] == "d" * 32, "CLI: reset allowed while the switch says off")
+    arm_cfg.unlink()
+    git("update-ref", "-d", js.REF)
+    rc, d, _ = dq_run(["bootstrap"], {"last": "e" * 32}, extra_env={"LIGHTHOUSE_DESK": "1"})
+    ok(rc == 0 and d["row"] == {"v": 1, "state": "idle", "last": "e" * 32}, "CLI: bootstrap names the desk's own id")
+    ops_host_cfg.unlink(missing_ok=True)
 finally:
     cfg.unlink(missing_ok=True)
     if had is not None:

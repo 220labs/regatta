@@ -133,6 +133,12 @@
   picks for the build's repo. The round of a promoted replacement keeps
   `third_reader` past round 1, and the trial is told of the look no round will record as the replacement settles, by `rebuild` or by
   the run's end: the dropped replacement's, or the one at the code it replaced (`tests/test_third_reader.py`, `tests/test_claude_road.py`).
+- `dispatch-queue judge` wired (issue-loop S43): exposes `get`, `offer`, `take`, `answer`, `retire`, `bootstrap` and
+  `reset` over `lib/judge_store.py` on `refs/regatta/judge`, enforcing desk-only `offer`/`retire`/`bootstrap`
+  (`LIGHTHOUSE_DESK=1` on the desk host), reader-only `take`/`answer` (`LIGHTHOUSE_JUDGE_READ=1`, no `LIGHTHOUSE_DESK`),
+  attended desk `reset` (only while `ops arm` is off, and with the ledger's id), read-only `get`, no `--host` override and no agent session writes. `Fleet.heal` also heals
+  dangling `refs/regatta/judge` entries with `store: "judge"`; a ref the
+  home does not hold is `absent`, apart from `torn` and `unread` (`tests/test_judge_store.py`).
 - node-incus-restart (2026-12-29): a yard node's host never restarts Incus by itself after a library update. needrestart did,
   and stopping `incus-startup.service` shut every guest down, builds and runners included. A host already installed takes the same
   one-line file by hand: `/etc/needrestart/conf.d/50-incus.conf` (`node/host-autoinstall.yaml`).

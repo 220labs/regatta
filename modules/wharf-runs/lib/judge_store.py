@@ -12,9 +12,10 @@ The ref, on the fleet queue's repo, holds one regular blob, judge.json, of one r
 full commit hash (`fixed`) or the SHA-256 of the cited path (`gone`). Nothing else fits: no word of the bug, a path, a
 symbol, a repo or an error, on the ref or in a commit message.
 
-The desk moves it with `offer` and `retire`, a reader with `take` and `answer`; S43 adds the callers and says who may
-call which. Each writes one orphan commit under an exact lease, on a row it judged from a fresh fetch, so a move lost to
-another writer is never laid over what that writer left.
+The desk moves it with `offer` and `retire` (and creates the ref once with `bootstrap`; attended recovery uses
+`reset`), a reader with `take` and `answer`, exposed through `dispatch-queue judge <verb>` (S43). Each writes one
+orphan commit under an exact lease, on a row it judged from a fresh fetch, so a move lost to another writer is never
+laid over what that writer left.
 
 A move returns a Result: `ok` is a transition the home confirmed, the one word that lets a caller go on. `lost`, `expired`
 and `waiting` are clean stops (code 0) that say what the ref holds now; the row with them may be a later writer's on top
@@ -25,10 +26,12 @@ from __future__ import annotations
 
 import datetime
 import json
+import os
 import random
 import re
 import secrets
 import subprocess
+import sys
 import time
 import uuid
 from typing import Any, Callable, NamedTuple, NoReturn, Optional, Union
@@ -53,7 +56,7 @@ Row = dict[str, Any]
 
 
 class JudgeError(Exception):
-    """A pass's exit 3. KIND: config | unread | torn | invalid | clock | refused | unsure | contended."""
+    """A pass's exit 3. KIND: config | unread | absent | torn | invalid | clock | refused | unsure | contended."""
     code = 3
 
     def __init__(self, kind: str, why: str) -> None:
@@ -193,12 +196,13 @@ class _Judge:
         return (self.url, self.ref)   # its own mark: a judge read that timed out never sends a queue write to the outbox
 
     def look(self) -> tuple[str, Row]:
-        """(sha, row) of the ref, freshly fetched."""
+        """(sha, row) of the ref, freshly fetched. `absent` only where the home answered that it holds no such ref: a
+        home that did not answer, or a tip that did not read, is `unread`."""
         sha = self.fetch()
         if not sha:   # fetch says "" too where its rev-parse gave no answer
             if self.git("rev-parse", "-q", "--verify", self.ref).returncode != 1:
                 raise JudgeError("unread", "the fetched ref did not read")
-            raise JudgeError("torn", "%s is not there" % REF)
+            raise JudgeError("absent", "%s is not there" % REF)
         r = self.gitb("ls-tree", "-z", "-l", sha, timeout=30)
         if r.returncode != 0:
             raise JudgeError("unread", "the ref's tree did not list")
@@ -375,3 +379,181 @@ def retire(store: Any, base: str, ask_id: str) -> Result:
         return new
 
     return _run(store, lambda: store.move(judge))
+
+
+READER_ENV = "LIGHTHOUSE_JUDGE_READ"
+UNATTENDED_ENV = ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "CODEX_CI", "WEEKLY_RUN", "SKIPPER_SCOPE")
+SESSION_ENV = ("CLAUDE_CODE_SESSION_ID", "CLAUDE_UNATTENDED", "CLAUDECODE",
+               "REGATTA_UNATTENDED", "CODEX_SESSION_ID", "CODEX_THREAD_ID",
+               "AGY_SESSION_ID", "AGY_CLI", "ANTIGRAVITY_CONVERSATION_ID",
+               "GEMINI_CLI", "GEMINI_SESSION_ID", "GEMINI_CLI_HOME", "CLAUDE_CODE_SESSION_ATTENDED")
+
+
+def bootstrap(store: Any, last: Optional[str] = None) -> Result:
+    """Create refs/regatta/judge as idle(LAST) under an empty create-only lease; `lost` if it already exists. LAST, an id the
+    desk saved first, lets it tell its own creation from another desk's once an answer was lost."""
+    row: Row = {"v": VERSION, "state": "idle", "last": last}
+    encode(row)
+
+    def do() -> Result:
+        sha = store.fetch()
+        if sha:
+            return Result("lost", sha, {})
+        if store.git("rev-parse", "-q", "--verify", store.ref).returncode != 1:
+            raise JudgeError("unread", "the fetched ref did not read")
+        commit = store.commit(row)
+        word, text = store.push(commit, "")
+        if word == "ok":
+            return Result("ok", commit, row)
+        if word == "lost" and store.q.PUSH_LOST.search(text.lower()):
+            return Result("lost", "", {})
+        raise JudgeError("refused" if word == "refused" else "unsure", "the push: %s" % text)
+
+    return _run(store, do)
+
+
+def reset(store: Any, last: Optional[str] = None) -> Result:
+    """Attended recovery: replace refs/regatta/judge (even if torn or absent) by exact lease with idle(LAST)."""
+    row: Row = {"v": VERSION, "state": "idle", "last": last}
+    encode(row)
+
+    def do() -> Result:
+        sha = store.fetch()
+        if not sha and store.git("rev-parse", "-q", "--verify", store.ref).returncode != 1:
+            raise JudgeError("unread", "the fetched ref did not read")
+        commit = store.commit(row)
+        word, text = store.push(commit, sha)
+        if word == "ok":
+            return Result("ok", commit, row)
+        if word == "lost" and store.q.PUSH_LOST.search(text.lower()):
+            raise JudgeError("contended", "the ref moved during reset: %s" % text)
+        raise JudgeError("refused" if word == "refused" else "unsure", "the push: %s" % text)
+
+    return _run(store, do)
+
+
+def _unattended_reason(common: Any) -> Optional[str]:
+    who = common.unattended_caller()
+    if who:
+        return str(who)
+    for k in UNATTENDED_ENV:
+        if os.environ.get(k):
+            return k
+    if os.environ.get("DISPATCH_WIP_UNATTENDED") == "1":
+        return "DISPATCH_WIP_UNATTENDED=1"
+    if os.environ.get("CLAUDE_CODE_SESSION_ATTENDED") == "0":
+        return "CLAUDE_CODE_SESSION_ATTENDED=0"
+    return None
+
+
+def _in_session(common: Any) -> bool:
+    marks = getattr(common, "AGENT_MARKS", ())
+    caller_ids = tuple(k for _, k in getattr(common, "SESSION_CALLER_IDS", ()))
+    return bool(_unattended_reason(common) or any(os.environ.get(k) for k in (*SESSION_ENV, *marks, *caller_ids)))
+
+
+def _switch_refusal(common: Any) -> Optional[str]:
+    """Why the desk's switch (lighthouse's `ops arm`) forbids a reset, or None: only no file, or one that says off, allows it."""
+    p = common.CONFIG / "lighthouse" / "ops-arm.json"
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        gone = any(x.is_symlink() and not x.exists() for x in (p, p.parent, p.parent.parent))   # ops_land.link_gone's
+        return "the desk's switch is behind a link whose target moved" if gone else None
+    except (OSError, ValueError, RecursionError) as e:
+        return "the desk's switch does not read (%s)" % type(e).__name__
+    if isinstance(d, dict) and d.get("armed") is False:
+        return None
+    return "the desk is armed, or its switch does not say; run `ops arm --off` first"
+
+
+def _caller_refusal(q: Any, verb: str, a: Any) -> Optional[str]:
+    if getattr(a, "host", None):
+        return "dispatch-queue judge %s: --host override is refused" % verb
+    if verb == "get":
+        return None
+    if verb in ("offer", "retire", "bootstrap"):
+        if _in_session(q.common):
+            return "dispatch-queue judge %s: refused in an agent session" % verb
+        if os.environ.get("LIGHTHOUSE_DESK") != "1" or os.environ.get(READER_ENV):
+            return "dispatch-queue judge %s: desk job only (LIGHTHOUSE_DESK=1, no %s)" % (verb, READER_ENV)
+        desk, by, why = q.common.role_home("desk", "lighthouse/ops-host")
+        if not desk or desk != q.common.host_name():
+            return "dispatch-queue judge %s: desk host only (this is %s; %s says %s)" % (
+                verb, q.common.host_name(), by, desk or why)
+        return None
+    if verb in ("take", "answer"):
+        if _in_session(q.common):
+            return "dispatch-queue judge %s: refused in an agent session" % verb
+        if os.environ.get(READER_ENV) != "1" or os.environ.get("LIGHTHOUSE_DESK"):
+            return "dispatch-queue judge %s: reader job only (%s=1, no LIGHTHOUSE_DESK)" % (verb, READER_ENV)
+        return None
+    if verb == "reset":
+        who = _unattended_reason(q.common)
+        if who:
+            return "dispatch-queue judge reset: attended caller only (unattended: %s)" % who
+        if os.environ.get("LIGHTHOUSE_DESK") or os.environ.get(READER_ENV):
+            return "dispatch-queue judge reset: refused in a scheduled desk or reader job"
+        desk, by, why = q.common.role_home("desk", "lighthouse/ops-host")
+        if not desk or desk != q.common.host_name():
+            return "dispatch-queue judge reset: desk host only (this is %s; %s says %s)" % (
+                q.common.host_name(), by, desk or why)
+        on = _switch_refusal(q.common)
+        return "dispatch-queue judge reset: %s" % on if on else None
+    return "dispatch-queue judge: unknown verb %s" % verb
+
+
+def _read_payload() -> dict[str, Any]:
+    try:
+        raw = sys.stdin.read()
+        data = json.loads(raw) if raw.strip() else {}
+    except (OSError, ValueError, RecursionError):
+        raise JudgeError("invalid", "stdin is not valid UTF-8 JSON") from None
+    if not isinstance(data, dict):
+        raise JudgeError("invalid", "stdin payload must be a JSON object")
+    return data
+
+
+def _clock_for(q: Any, data: dict[str, Any]) -> Callable[[], float]:
+    offset = data.get("offset", 0)
+    if type(offset) is not int or not -SKEW_S <= offset <= SKEW_S:
+        raise JudgeError("invalid", "offset must be an integer within [-%d, %d]" % (SKEW_S, SKEW_S))
+    return (lambda: q.now() + offset) if offset else q.now
+
+
+def cmd(q: Any, a: Any) -> int:
+    """`dispatch-queue judge <verb>`: CLI entry for refs/regatta/judge."""
+    verb = a.judge_verb
+    why = _caller_refusal(q, verb, a)
+    if why:
+        print(json.dumps({"kind": "refused", "why": why}, sort_keys=True))
+        print(why, file=sys.stderr)
+        return 2
+    try:
+        data = {} if verb == "get" else _read_payload()
+        if verb == "reset" and not (isinstance(data.get("last"), str) and re.fullmatch(r"[0-9a-f]{32}", data["last"])):
+            raise JudgeError("invalid", "reset needs `last`, the 32-hex id the ledger is paired with")
+        clock = _clock_for(q, data) if verb in ("take", "answer") else q.now
+        store = open_store(q, clock=clock)
+        if verb == "get":
+            res = get(store)
+        elif verb == "bootstrap":
+            res = bootstrap(store, data.get("last"))
+        elif verb == "reset":
+            res = reset(store, data.get("last"))
+        elif verb == "offer":
+            res = offer(store, data.get("base"), data.get("ask"))
+        elif verb == "take":
+            res = take(store, data.get("ask"))
+        elif verb == "answer":
+            res = answer(store, data.get("taken"), data.get("outcome"), data.get("provider"), data.get("evidence"))
+        elif verb == "retire":
+            res = retire(store, data.get("base"), data.get("ask_id"))
+        else:
+            raise JudgeError("invalid", "unknown verb %s" % verb)
+    except JudgeError as e:
+        print(json.dumps({"kind": e.kind, "why": str(e)}, sort_keys=True))
+        print("dispatch-queue judge %s: %s" % (verb, e), file=sys.stderr)
+        return 3
+    print(json.dumps({"word": res.word, "sha": res.sha, "row": res.row}, sort_keys=True))
+    return 0
