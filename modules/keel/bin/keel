@@ -7997,7 +7997,7 @@ TABLE_STACK = 260     # ... past which, with three columns or more, each row bec
 TABLE_PROSE = 120     # one cell this long is a paragraph: the table is records whatever its width
 
 
-def table_fit(head, body):
+def table_fit(head, body, plain=cell_text):
     """The class a table's wrapper takes: " stack", " wide" or ""."""
     if not head or not body:
         # records take their labels from the head and hide it, and a phone stacks a wide table: a table
@@ -8005,7 +8005,7 @@ def table_fit(head, body):
         return ""
     rows = [head] + body
     ncol = len(head)  # the head's count: a stray `|` in a body cell splits it, and must not make a third column
-    widths = [max((len(cell_text(r[k])) for r in rows if k < len(r)), default=0) for k in range(ncol)]
+    widths = [max((len(plain(r[k])) for r in rows if k < len(r)), default=0) for k in range(ncol)]
     if ncol >= 3 and (max(widths) > TABLE_PROSE or sum(widths) > TABLE_STACK):
         return " stack"
     # two columns stay in the column: a term beside its prose reads well there, and wider lines would not
@@ -8058,9 +8058,9 @@ def heading_parts(text):
     return (head, sub) if dash and whole(head) and whole(sub) else (text, "")
 
 
-def heading_id(ctx, text, at, level):
+def heading_id(ctx, text, at, level, plain=None):
     """A heading's `s-<slug>` id, unique on the page; recorded in ctx["toc"] for the contents (course_toc)."""
-    plain = cell_text(heading_parts(text)[0])
+    plain = cell_text(heading_parts(text)[0]) if plain is None else plain
     hid = first = "s-" + slugify(plain)
     k, seen = 1, ctx.setdefault("hids", set())
     while hid in seen:
@@ -8130,7 +8130,7 @@ def step_item(lines, i, lind):
     return {"text": text, "cont": cont, "last": last, "start": start, "end": end, "raw": raw}
 
 
-def render_md(lines, base=None, shift=0, ctx=None, pick=False, observe=None, reader=False, nesting=(), _offset=0):
+def render_md(lines, base=None, shift=0, ctx=None, pick=False, observe=None, reader=False, nesting=(), _offset=0, _rctx=None):
     """The Markdown subset as HTML. With `ctx` and `base` (the source line of lines[0]), every block
     the owner can note carries `data-at` — the source line a note goes after — and `data-q`, that
     line's text, so `merge` can tell whether the memo moved under the page. `ctx["anchors"]` maps
@@ -8139,8 +8139,8 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False, observe=None, rea
     `observe(event)` sees emitted blocks, in emission order: kind, zero-based start/end (exclusive), first/last own
     lines (inclusive; None for containers), nesting as (kind, start) ancestors (never a list or table: match those by extent), and heading level or physical source_row.
     These positions include `base` through recursion and are independent of note placement. A marked event carries
-    its emission key and, when numbered, the exact id and private record. `reader` uses plain options/requirements and
-    candidate list boundaries; observing the author form alone changes neither its HTML nor its numbering."""
+    its emission key and, when numbered, the exact id and private record. `reader` uses plain options/requirements,
+    raw inline tokenization and candidate list boundaries; observing the author form alone changes neither its HTML nor its numbering."""
     out = []
     i = 0
     n = len(lines)
@@ -8149,6 +8149,34 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False, observe=None, rea
     fmask = fenced(lines)
     origin = base if base is not None else _offset
     stamped = None
+    if reader and _rctx is None:
+        _rctx = (ctx.get("reader_errors") if ctx else None, ctx.get("reader_resolve") if ctx else None)
+
+    def r_tok(parts, first):
+        if isinstance(parts, str):
+            s, spans = parts, None
+        elif parts and isinstance(parts[0], tuple):
+            s, spans = " ".join(p for _, p in parts), parts
+        else:
+            s, spans = " ".join(parts), [(first + j, p) for j, p in enumerate(parts)]
+        tokens, errs = reader_inline_tokens(s)
+        if errs and _rctx and _rctx[0] is not None:
+            for off, why in errs:
+                if spans is None:
+                    at = origin + first
+                else:
+                    pos, at = 0, origin + first
+                    for j, (ln, part) in enumerate(spans):
+                        end = pos + len(part)
+                        if off <= end or j == len(spans) - 1:
+                            at = origin + ln
+                            break
+                        pos = end + 1
+                _rctx[0].append((at, why))
+        return tokens
+
+    def r_html(parts, first):
+        return reader_tokens_html(r_tok(parts, first), resolve=_rctx[1] if _rctx else None)
 
     def observed(event):
         nonlocal stamped
@@ -8325,6 +8353,7 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False, observe=None, rea
                 extent = max(extent, event["end"] - origin)
                 observe(event)
 
+            t_parts, w_parts, f_parts = _reader_req_parts(lines, fmask, first_line, end) if reader else ([], [], [])
             for c in chunks:
                 if c[0] == "flag":
                     if c[3] < len(r["flags"]):
@@ -8334,7 +8363,8 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False, observe=None, rea
                         f = {"mark": "✗" if fm.group("mark") == "✘" else fm.group("mark"), "text": fm.group("text").strip()}
                     warn = f["mark"] == "⚠"
                     attrs = mark(c[2], ind(lines[c[1]]) + 2, owner=c[1])
-                    body.append(('<ul><li%s>%s %s</li></ul>' % (attrs, f["mark"], inline(f["text"]))) if reader else
+                    f_src = f_parts[c[3]] if reader and c[3] < len(f_parts) and f_parts[c[3]] else f["text"]
+                    body.append(('<ul><li%s>%s %s</li></ul>' % (attrs, f["mark"], r_html(f_src, c[1]))) if reader else
                                 '<p class="kr-flag %s"%s><span class="kr-fm">%s</span><span>%s</span></p>'
                                 % ("kr-warn" if warn else "kr-cross", attrs,
                                    "⚠ unclear" if warn else "✗ contradicted", inline(f["text"])))
@@ -8346,13 +8376,11 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False, observe=None, rea
                     sub = [l[2:] if not l[:2].strip() else l.lstrip() for l in lines[c[1]:c[2] + 1]]
                     body.append(('<div>%s</div>' if reader else '<div class="kr-sub">%s</div>') % render_md(sub, base + c[1], 2, ctx, pick,
                                                                          observe_child if observe is not None else None,
-                                                                         reader, children("requirement", i)))
+                                                                         reader, children("requirement", i), _rctx=_rctx))
             first = r["id"] not in reqs["ids"]
             reqs["ids"].add(r["id"])
             attrs = mark(last, 2, req=r["id"] if first else None, owner=i)
-            label = " · ".join(html.escape(w, quote=False) for w in (r["id"], r["pri"]) if w)
-            o.append(('<li%s><strong>%s</strong> — %s%s%s</li>' % (attrs, label, inline(r["text"]),
-                       " Why: " + inline(r["why"]) if r["why"] else "", "".join(body))) if reader else
+            o.append(_reader_req_html(r, attrs, t_parts, w_parts, body, first_line, r_tok, r_html) if reader else
                      req_row_html(r, reqs, attrs, first, "".join(body)))
             report("requirement", first_line, req_own.get(origin + first_line, origin + first_line) - origin, end=extent)
             k = end
@@ -8402,9 +8430,17 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False, observe=None, rea
         m = HEADING_RE.match(s)
         if m:
             level = len(m.group(1))
-            hid = ' id="%s"' % heading_id(ctx, m.group(2), base + i, level) if ctx is not None and base is not None else ""
-            head, sub = heading_parts(m.group(2))
-            text = inline(head) + ('<span class="h2s"> — %s</span>' % inline(sub) if sub and level == 2 else (" — " + inline(sub) if sub else ""))
+            if reader:
+                htoks, stoks = reader_heading_split(r_tok(m.group(2), i))
+                plain = reader_tokens_plain(htoks).strip()
+                hid = ' id="%s"' % heading_id(ctx, m.group(2), base + i, level, plain=plain) if ctx is not None and base is not None else ""
+                res = _rctx[1] if _rctx else None
+                hhtml, shtml = reader_tokens_html(htoks, resolve=res), reader_tokens_html(stoks, resolve=res) if stoks else ""
+                text = hhtml + ('<span class="h2s"> — %s</span>' % shtml if stoks and level == 2 else (" — " + shtml if stoks else ""))
+            else:
+                hid = ' id="%s"' % heading_id(ctx, m.group(2), base + i, level) if ctx is not None and base is not None else ""
+                head, sub = heading_parts(m.group(2))
+                text = inline(head) + ('<span class="h2s"> — %s</span>' % inline(sub) if sub and level == 2 else (" — " + inline(sub) if sub else ""))
             out.append("<h%d%s%s>%s</h%d>" % (level, hid, mark(i, ind(line)), text, level))
             report("heading", i, level=level)
             if reqs and not reader and not reqs["head"] and base + i == reqs["range"][0]:
@@ -8432,7 +8468,8 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False, observe=None, rea
                     text.append(lines[i].strip())
                     last = i
                     i += 1
-                rows.append("<div%s><dt>%s</dt><dd>%s</dd></div>" % (mark(last, 0), html.escape(k, quote=False), row_tone(k, inline(" ".join(text)))))
+                rows.append("<div%s><dt>%s</dt><dd>%s</dd></div>" % (mark(last, 0), html.escape(k, quote=False),
+                            row_tone(k, r_html(text, first) if reader else inline(" ".join(text)))))
                 report("head_row", first, last)
             out.append('<dl class="rows">%s</dl>' % "".join(rows))
             continue
@@ -8457,8 +8494,9 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False, observe=None, rea
                     sub = lines[own_last + 1:last + 1]
                     depth = min((ind(l) for l in sub if l.strip()), default=0)
                     body = render_md([l[depth:] for l in sub], origin + own_last + 1, shift + depth, ctx,
-                                     observe=observe, reader=True, nesting=children("option", first)) if sub else ""
-                    o.append('<li%s>%s — %s%s</li>' % (mark(last, ind(lines[last]), owner=first), letter, inline(text), body))
+                                     observe=observe, reader=True, nesting=children("option", first), _rctx=_rctx) if sub else ""
+                    oparts = [OPTION_RE.match(lines[first]).group(2).strip()] + [l.strip() for l in lines[first + 1:own_last + 1]]
+                    o.append('<li%s>%s — %s%s</li>' % (mark(last, ind(lines[last]), owner=first), letter, r_html(oparts, first), body))
                 elif pick:
                     o.append('<button type="button" class="opt" data-letter="%s"><span class="L">%s</span><span class="t">%s</span></button>'
                              % (letter, letter, inline(text)))
@@ -8482,10 +8520,21 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False, observe=None, rea
                 head, body = None, rows
             if not body:
                 bare(last, ind(lines[first]))
-            t = ["<div class=\"tbl%s\"><table>" % table_fit(head, body)]
-            labels = [html.escape(cell_text(c), quote=True) for c in head or []]
+            if reader:
+                res = _rctx[1] if _rctx else None
+                head_toks = [r_tok(c.strip(), first) for c in head] if head else None
+                body_toks = [[r_tok(c.strip(), first + k + (1 if head else -1)) for c in r] for k, r in enumerate(body, 1)]
+                head_plain = [reader_tokens_plain(ts).strip() for ts in head_toks] if head_toks else None
+                body_plain = [[reader_tokens_plain(ts).strip() for ts in r] for r in body_toks]
+                fit = table_fit(head_plain, body_plain, plain=lambda x: x)
+                labels = [html.escape(p, quote=True) for p in head_plain or []]
+            else:
+                fit = table_fit(head, body)
+                labels = [html.escape(cell_text(c), quote=True) for c in head or []]
+            t = ["<div class=\"tbl%s\"><table>" % fit]
             if head:
-                t.append("<thead><tr>%s</tr></thead>" % "".join("<th>%s</th>" % inline(c.strip()) for c in head))
+                cells = [reader_tokens_html(ts, resolve=res) for ts in head_toks] if reader else [inline(c.strip()) for c in head]
+                t.append("<thead><tr>%s</tr></thead>" % "".join("<th>%s</th>" % c for c in cells))
                 report("table_row", first, source_row=origin + first, table_end=origin + last + 1, header=True)
             t.append("<tbody>")
             seen = {}
@@ -8497,11 +8546,11 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False, observe=None, rea
                 seen[label] = seen.get(label, 0) + 1
                 if seen[label] > 1:
                     label = "%s (%d)" % (label, seen[label])
+                cells = [reader_tokens_html(ts, resolve=res) for ts in body_toks[k - 1]] if reader else [inline(c.strip()) for c in r]
                 t.append("<tr%s>%s</tr>" % (mark(last, ind(lines[first]), label, owner=source_row),
                                             "".join("<td%s>%s</td>" % (' data-label="%s"' % labels[j]
-                                                                       if j < len(labels) and labels[j] else "",
-                                                                       inline(c.strip()))
-                                                    for j, c in enumerate(r))))
+                                                                       if j < len(labels) and labels[j] else "", c)
+                                                    for j, c in enumerate(cells))))
                 report("table_row", source_row, source_row=origin + source_row, table_end=origin + last + 1, header=False)
             t.append("</tbody></table></div>")
             out.append("".join(t))
@@ -8514,7 +8563,7 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False, observe=None, rea
                 buf.append(lines[i].strip()[1:].strip())
                 i += 1
             out.append("<blockquote%s>%s</blockquote>" % (mark(i - 1, ind(lines[first])),
-                       render_md(buf, origin + first, observe=observe, reader=reader, nesting=children("quote", first))))
+                       render_md(buf, origin + first, observe=observe, reader=reader, nesting=children("quote", first), _rctx=_rctx)))
             report("quote", first, i - 1)
             continue
         lm = re.match(r"^(\s*)([-*]|\d+\.)\s+(.*)$", line)
@@ -8590,10 +8639,10 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False, observe=None, rea
                     text.append(lines[i].strip())
                     last = i
                     i += 1
-                item = inline(" ".join(text))
+                item = r_html(text, first) if reader else inline(" ".join(text))
                 if sub:
                     item += render_md(sub, None if base is None else base + sub_at, shift + lind + 2, ctx, pick,
-                                      observe, reader, children("item", first), origin + sub_at)
+                                      observe, reader, children("item", first), origin + sub_at, _rctx=_rctx)
                 # a builder's `not met:` sub-bullet under a step's card (keel-requirements S6) is marked as one
                 nmc = ' class="kp-nm"' if plan and shift and base is not None and base + last in plan.get("nm_lines", ()) \
                     and NOT_MET_ITEM_RE.match(" ".join(text)) else ""
@@ -8617,7 +8666,18 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False, observe=None, rea
         im = IMAGE_LINE_RE.match(s)
         if im and "://" not in im.group(2):
             # a figure on its own line: its .svg inlined (figure_html; diagram-tools, 2026-10-23)
-            out.append(figure_html(im.group(1), im.group(2), ctx, mark(i, ind(line))))
+            if reader:
+                err0 = len(_rctx[0]) if _rctx and _rctx[0] is not None else 0
+                ftoks = r_tok(s, i)
+                failed = _rctx is not None and _rctx[0] is not None and len(_rctx[0]) > err0
+                if not failed and len(ftoks) == 1 and ftoks[0][0] == "link" and ftoks[0][3] is True and ftoks[0][2] == im.group(2):
+                    out.append(figure_html(reader_tokens_plain(ftoks[0][1]), ftoks[0][2], ctx, mark(i, ind(line)), reader=True))
+                else:
+                    if not failed and _rctx and _rctx[0] is not None:
+                        _rctx[0].append((origin + i, "ambiguous figure link framing is refused: " + _READER_LINK_TIP))
+                    out.append('<p class="fig-missing"%s>Figure: untitled</p>' % mark(i, ind(line)))
+            else:
+                out.append(figure_html(im.group(1), im.group(2), ctx, mark(i, ind(line))))
             report("figure", i)
             i += 1
             continue
@@ -8634,7 +8694,7 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False, observe=None, rea
         if not buf:
             buf.append(s)
             i += 1
-        out.append("<p%s>%s</p>" % (mark(i - 1, ind(lines[first])), inline(" ".join(buf))))
+        out.append("<p%s>%s</p>" % (mark(i - 1, ind(lines[first])), r_html(buf, first) if reader else inline(" ".join(buf))))
         report("paragraph", first, i - 1)
     return "\n".join(out)
 
@@ -9464,26 +9524,308 @@ def reader_bind(raw, copy, rows, idx, before, stand, after):
     return marks, list(dict.fromkeys(errors))
 
 
-def reader_project(raw, copy, page=False):
+_READER_TEXT_RE = re.compile(r'[^\\`\[\]!]+')
+_READER_HREF_ENC = (('"', "%22"), ("`", "%60"), ("[", "%5B"), ("]", "%5D"), ("(", "%28"), ("<", "%3C"), (">", "%3E"))
+_READER_LINK_TIP = "percent-encode the delimiter or write the label alone"
+
+
+def _reader_coalesce(tokens):
+    out, buf = [], []
+    for tok in tokens:
+        if tok[0] == "text":
+            buf.append(tok[1])
+        else:
+            if buf:
+                out.append(("text", "".join(buf)))
+                buf = []
+            out.append(tok)
+    return out + ([("text", "".join(buf))] if buf else [])
+
+
+def _reader_scan_target(s, k):
+    """(target, end, error) scanning after `](` at index K in S; refuses ambiguous framing without guessing."""
+    n = len(s)
+    if k < n and s[k] == "<":
+        return None, k, (k, "an angle-bracketed link destination is refused: percent-encode any spaces and drop `<` and `>`, or write the label alone")
+    p, depth = k, 1
+    while p < n:
+        c = s[p]
+        if c == "\\":
+            return None, p, (p, "a backslash in a link destination is refused: percent-encode it or write the label alone")
+        if c.isspace() or ord(c) < 32 or ord(c) == 127:
+            return None, p, (p, "whitespace or a title in a link destination is refused: percent-encode spaces, drop any title, or write the label alone")
+        if c == "]" and p + 1 < n and s[p + 1] == "(":
+            return None, p, (p, "another `](` inside a link destination is refused: " + _READER_LINK_TIP)
+        depth += (c == "(") - (c == ")")
+        if depth == 0:
+            return s[k:p], p + 1, None
+        p += 1
+    return None, n, (k - 1, "unmatched `(` in a link destination: percent-encode the parenthesis or write the label alone")
+
+
+def _reader_req_parts(lines, fmask, first_line, end):
+    """(text_parts, why_parts, flag_parts) of (line_idx, text) spans for a requirement row, matching req_parse."""
+    rm = REQ_RE.match(lines[first_line])
+    t_parts = [(first_line, rm.group("text").strip())] if rm.group("text").strip() else []
+    w_parts, f_parts, flg, rnote = [], [], None, False
+    for k in range(first_line + 1, end):
+        if fmask[k]:
+            continue
+        l = lines[k]
+        fm = REQ_FLAG_RE.match(l)
+        if fm:
+            flg, rnote = ([(k, fm.group("text").strip())] if fm.group("text").strip() else []), False
+            f_parts.append(flg)
+        elif NOTE_RE.match(l) or KN_RE.fullmatch(l) or l.lstrip().startswith(">"):
+            flg, rnote = None, True
+        elif l.strip() and l[:1] not in (" ", "\t"):
+            break
+        elif rnote:
+            continue
+        elif l.strip() and l[:1] in (" ", "\t"):
+            t = l.strip()
+            if flg is not None:
+                flg.append((k, t))
+            elif t.startswith("Why:") or w_parts:
+                w = re.sub(r"^Why:\s*", "", t)
+                if w:
+                    w_parts.append((k, w))
+            else:
+                t_parts.append((k, t))
+        elif not l.strip():
+            flg = None
+    return t_parts, w_parts, f_parts
+
+
+def _reader_req_html(r, attrs, t_parts, w_parts, body, first_line, r_tok, r_html):
+    pri = reader_tokens_plain(r_tok(r["pri"], first_line)).strip() if r["pri"] else ""
+    label = " · ".join(html.escape(w, quote=False) for w in (r["id"], pri) if w)
+    return '<li%s><strong>%s</strong> — %s%s%s</li>' % (attrs, label, r_html(t_parts or r["text"], first_line),
+           " Why: " + r_html(w_parts or r["why"], first_line) if r["why"] else "", "".join(body))
+
+
+def reader_inline_tokens(s):
+    """(tokens, [(offset, why)]) for a raw reader inline run S, before HTML escaping, styling or heading splitting.
+    Emits ("text", str), ("code", str) and ("link", label_tokens, target, is_image) in one linear pass."""
+    from bisect import bisect_left
+    runs, i, n = {}, 0, len(s)
+    while i < n:
+        if s[i] == "`":
+            j = i + 1
+            while j < n and s[j] == "`":
+                j += 1
+            runs.setdefault(j - i, []).append(i)
+            i = j
+        else:
+            i += 1
+    out, stack, i = [], [], 0
+    while i < n:
+        ch = s[i]
+        if ch == "\\":
+            j = i + 1
+            while j < n and s[j] == "\\":
+                j += 1
+            if (j - i) % 2 == 1 and j < n and s[j] in "[]()`!":
+                if s[j] == "]" and j + 1 < n and s[j + 1] == "(":
+                    return [], [(j, "a backslash-escaped `]` stands before a link destination: " + _READER_LINK_TIP)]
+                if s[j] in "[]()" and stack and not stack[-1][2]:
+                    stack[-1][2], stack[-1][3] = True, j
+                out.append(("text", s[i:j + 1]))
+                i = j + 1
+                continue
+            out.append(("text", s[i:j]))
+            i = j
+        elif ch == "`":
+            t = i + 1
+            while t < n and s[t] == "`":
+                t += 1
+            k = t - i
+            pos = runs.get(k, ())
+            at = bisect_left(pos, t)
+            if at < len(pos):
+                out.append(("code", s[t:pos[at]]))
+                i = pos[at] + k
+            else:
+                out.append(("text", s[i:t]))
+                i = t
+        elif ch == "[" or (ch == "!" and i + 1 < n and s[i + 1] == "["):
+            img = ch == "!"
+            out.append(("text", "![" if img else "["))
+            stack.append([len(out) - 1, img, False, None])
+            i += 2 if img else 1
+        elif ch == "]":
+            if i + 2 < n and s[i + 1] == "\\" and s[i + 2] == "(":
+                return [], [(i + 1, "a backslash-escaped `(` follows a link label: " + _READER_LINK_TIP)]
+            if i + 1 < n and s[i + 1] == "(":
+                if not stack:
+                    return [], [(i, "an unmatched `]` stands before a link destination: " + _READER_LINK_TIP)]
+                start, img, escaped, esc_pos = stack.pop()
+                if escaped:
+                    return [], [(esc_pos, "a backslash-escaped bracket or parenthesis in a link is refused: " + _READER_LINK_TIP)]
+                target, end, err = _reader_scan_target(s, i + 2)
+                if err is not None:
+                    return [], [err]
+                label = _reader_coalesce(out[start + 1:])
+                del out[start:]
+                out.append(("link", label, target, img))
+                i = end
+            else:
+                if stack:
+                    _, _, escaped, esc_pos = stack.pop()
+                    if stack and escaped and not stack[-1][2]:
+                        stack[-1][2], stack[-1][3] = True, esc_pos
+                out.append(("text", "]"))
+                i += 1
+        elif ch == "!":
+            out.append(("text", "!"))
+            i += 1
+        else:
+            m = _READER_TEXT_RE.match(s, i)
+            out.append(("text", m.group(0)))
+            i = m.end()
+    return _reader_coalesce(out), []
+
+
+def reader_heading_split(tokens):
+    """(head_tokens, sub_tokens) split at the first top-level ' — ' outside code and links where **, ~~, () and [] stay balanced."""
+    def even(ts):
+        t = "".join(x[1] for x in ts if x[0] == "text")
+        return (t.count("**") % 2 == 0 and t.count("~~") % 2 == 0
+                and t.count("(") == t.count(")") and t.count("[") == t.count("]"))
+
+    for idx, tok in enumerate(tokens):
+        if tok[0] == "text" and " — " in tok[1]:
+            left, _, right = tok[1].partition(" — ")
+            head = tokens[:idx] + ([("text", left)] if left else [])
+            sub = ([("text", right)] if right else []) + tokens[idx + 1:]
+            return (head, sub) if head and sub and even(head) and even(sub) else (tokens, [])
+    return tokens, []
+
+
+def _reader_web_url(target):
+    """TARGET if it is an http(s):// URL with a host and no whitespace/control chars, else None."""
+    from urllib.parse import urlsplit
+    if not re.match(r"^https?://", target, re.I) or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in target):
+        return None
+    try:
+        parsed = urlsplit(target)
+        host = parsed.hostname
+        _ = parsed.port
+    except ValueError:
+        return None
+    return target if parsed.scheme in ("http", "https") and host else None
+
+
+def reader_safe_href(u):
+    """Percent-encode unsafe URL characters, then HTML-escape once for an href attribute.
+    The square brackets of a web address's host stay: an IPv6 host with them encoded opens nowhere."""
+    m = re.match(r"https?://[^/?#]*", u, re.I)
+    host, rest = (m.group(0), u[m.end():]) if m else ("", u)
+    for ch, enc in _READER_HREF_ENC:
+        host, rest = host if ch in "[]" else host.replace(ch, enc), rest.replace(ch, enc)
+    return html.escape(host + rest, quote=True)
+
+
+def reader_href(target, resolve=None):
+    """Allowed href for TARGET in reader mode: http(s):// with a host, or RESOLVE(target) when supplied."""
+    if re.match(r"^https?://", target, re.I):
+        return _reader_web_url(target)
+    if resolve is None:
+        return None
+    u = resolve(target)
+    if not u or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in u):
+        return None
+    return _reader_web_url(u) if re.match(r"^https?://", u, re.I) else u
+
+
+def _reader_render(tokens, html_mode, resolve=None, in_link=False):
+    frames = [[tokens, 0, in_link, [], [], None]]
+    while True:
+        frame = frames[-1]
+        toks, idx, _, parts, slots, link_tok = frame
+        while idx < len(toks):
+            tok = toks[idx]
+            idx += 1
+            if tok[0] == "text":
+                parts.append(html.escape(tok[1], quote=False) if html_mode else tok[1])
+            elif tok[0] == "code":
+                parts.append(len(slots))
+                slots.append("<code>%s</code>" % html.escape(tok[1], quote=False) if html_mode else tok[1])
+            else:
+                frame[1] = idx
+                frames.append([tok[1], 0, True, [], [], tok])
+                break
+        else:
+            frames.pop()
+            joined_text = "".join(p for p in parts if isinstance(p, str))
+            mark = "\x00"
+            while mark in joined_text:
+                mark += "\x01"
+            buf = "".join(("%s%d%s" % (mark, p, mark)) if isinstance(p, int) else p for p in parts)
+            if "**" in buf:
+                buf = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>" if html_mode else r"\1", buf)
+            if "~~" in buf:
+                buf = re.sub(r"~~(.+?)~~", r"<s>\1</s>" if html_mode else r"\1", buf)
+            res = re.sub(re.escape(mark) + r"(\d+)" + re.escape(mark), lambda m: slots[int(m.group(1))], buf) if slots else buf
+            if not frames:
+                return res
+            parent = frames[-1]
+            href = reader_href(link_tok[2], resolve=resolve) if html_mode and not (link_tok[3] or parent[2]) else None
+            if href is not None:
+                rel = ' rel="noopener"' if re.match(r"^https?://", href, re.I) else ""
+                res = '<a href="%s"%s>%s</a>' % (reader_safe_href(href), rel, res)
+            parent[3].append(len(parent[4]))
+            parent[4].append(res)
+
+
+def reader_tokens_html(tokens, resolve=None, in_link=False):
+    """Render reader inline TOKENS to HTML, escaping text/code once and encoding hrefs at emission only."""
+    return _reader_render(tokens, True, resolve=resolve, in_link=in_link)
+
+
+def reader_tokens_plain(tokens):
+    """Render reader inline TOKENS to plain text (unescaped), keeping code literal and dropping link destinations."""
+    return _reader_render(tokens, False)
+
+
+def reader_inline(s, resolve=None):
+    """(html, [why]) for a raw reader inline run S."""
+    tokens, errors = reader_inline_tokens(s)
+    return ("", [why for _, why in errors]) if errors else (reader_tokens_html(tokens, resolve=resolve), [])
+
+
+def reader_plain(s):
+    """(plain, [why]) for a raw reader inline run S."""
+    tokens, errors = reader_inline_tokens(s)
+    return ("", [why for _, why in errors]) if errors else (reader_tokens_plain(tokens), [])
+
+
+def reader_project(raw, copy, page=False, resolve=None):
     """(body HTML, private context, errors), internal until S17. The sole numbering walk is the raw form's page_parts;
     validation (page=False) and both projected draws allocate no ids. Only emitted records enter the returned ss map.
-    Raw lines and S9's already-read result are required; no pins, figures, local targets or assets are read here."""
+    Raw lines and S9's already-read result are required; no pins, figures, local targets or assets are read during
+    validation, and RESOLVE (if given) runs only on the final retained draw."""
     rows, idx, errors = reader_body(raw, copy, copy["items"])
     if errors:
         return "", {}, errors
     raw = unreceipted("\n".join(raw)).split("\n")   # a receipt parts no note from its list
-    was, before, stand, after = dict(LINK_SURFACE), [], [], []
+    was, before, stand, after, link_errors = dict(LINK_SURFACE), [], [], [], []
     try:
         LINK_SURFACE["source_only"] = True
         page_parts("\n".join(raw), page=page, draw=False, bare=True, reader_result=copy, observe=before.append)
         render_md(raw, 0, ctx={"lines": raw, "anchors": {}, "req_at": {}, "reqs": req_context(raw, [])},
                   observe=stand.append, reader=True)
-        ctx = {"lines": rows, "anchors": {}, "req_at": {}, "reqs": req_context(rows, []), "reader_marks": {}}
+        ctx = {"lines": rows, "anchors": {}, "req_at": {}, "reqs": req_context(rows, []),
+               "reader_marks": {}, "reader_errors": link_errors}
         render_md(rows, 0, ctx=ctx, observe=after.append, reader=True)
         marks, errors = reader_bind(raw, copy, rows, idx, before, stand, after)
+        errors = list(dict.fromkeys(errors + ["reader copy: line %d: %s" % (idx[at] + 1, why) for at, why in link_errors]))
         if errors:
             return "", {}, errors
         ctx.update(reader_marks=marks, reqs=req_context(rows, []))
+        ctx.pop("reader_errors", None)
+        if resolve is not None:
+            ctx["reader_resolve"] = resolve
         ctx.pop("hids", None)
         ctx.pop("toc", None)
         if page:
@@ -10273,7 +10615,7 @@ def figs_in_git(gd, ref, rel_doc):
     return read
 
 
-def figure_html(alt, rel, ctx, attrs=""):
+def figure_html(alt, rel, ctx, attrs="", reader=False):
     """A `![alt](x.svg)` line as the page shows it: the SVG, through safe_svg, as an <img> whose
     src is a data: URI — no script runs, nothing is fetched and its <style> stays inside it (the
     landing review, 2026-10-25: inlined markup let an upper-case <SCRIPT>, an HTML breakout tag and a
@@ -10287,6 +10629,8 @@ def figure_html(alt, rel, ctx, attrs=""):
         return '<figure class="fig"%s><img src="%s" alt="%s"></figure>' % (attrs, src, html.escape(alt or ""))
     if read:
         print("keel: figure %s not inlined: %s" % (rel, why), file=sys.stderr)
+    if reader:
+        return '<p class="fig-missing"%s>Figure: %s</p>' % (attrs, html.escape(alt or "untitled", quote=False))
     return '<p class="fig-missing"%s>Figure: %s (<code>%s</code>)</p>' % (
         attrs, html.escape(alt or "untitled", quote=False), html.escape(rel, quote=False))
 

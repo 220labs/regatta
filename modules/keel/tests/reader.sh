@@ -1999,6 +1999,238 @@ for _ in range(1200):
     if any(v != form[s] for s, v in ctx["ss"].items()) or re.search(r'\bhw\b|\bzq\b|data-(?:at|q|row|req)=', drawn) or "Public lead." not in drawn:
         bad.append(src)
 ck((bad[:1], passed > 500), ([], True), "%d generated projections keep raw records and public words, no hidden canaries" % passed)
+
+print("raw inline tokens, plain labels and links:")
+toks, errs = k.reader_inline_tokens('See `x](y` and [the [draft] plan](https://example.com/a"b`c[d]x(e)&f=1) ok')
+ck((errs, [t[0] for t in toks], toks[3][2]), ([], ["text", "code", "text", "link", "text"], 'https://example.com/a"b`c[d]x(e)&f=1'),
+   "tokenizer emits raw text, code and link tokens before encoding or escaping")
+ck((k.reader_tokens_html(toks), k.reader_tokens_plain(toks)),
+   ('See <code>x](y</code> and <a href="https://example.com/a%22b%60c%5Bd%5Dx%28e)&amp;f=1" rel="noopener">the [draft] plan</a> ok',
+    "See x](y and the [draft] plan ok"),
+   "same tokens emit encoded/escaped HTML and unescaped plain labels")
+ck((k.cell_text("[a](/etc/secret) **b**"), k.inline("A & B [x](https://example.com)")),
+   ("a b", 'A &amp; B <a href="https://example.com" rel="noopener">x</a>'),
+   "shared cell_text and form inline rules stay unchanged")
+for raw_s, want_h, want_p in (
+    ("A & B < C > D", "A &amp; B &lt; C &gt; D", "A & B < C > D"),
+    ("[a & b](https://example.com/?x=1&y=2)", '<a href="https://example.com/?x=1&amp;y=2" rel="noopener">a &amp; b</a>', "a & b"),
+    ("[u](HTTPS://EXAMPLE.COM/v(1)&a=b(2))", '<a href="HTTPS://EXAMPLE.COM/v%281)&amp;a=b%282)" rel="noopener">u</a>', "u"),
+    ("[a](https://example.com/f(x),g(y))", '<a href="https://example.com/f%28x),g%28y)" rel="noopener">a</a>', "a"),
+    ("[a](https://example.com/a(b(c)))", '<a href="https://example.com/a%28b%28c))" rel="noopener">a</a>', "a"),
+    ("(see [plan](https://example.com/a(b)))", '(see <a href="https://example.com/a%28b)" rel="noopener">plan</a>)', "(see plan)"),
+    ("[unsafe](https://example.com/a'b<c>d)", '<a href="https://example.com/a&#x27;b%3Cc%3Ed" rel="noopener">unsafe</a>', "unsafe"),
+    ('[six](http://[::1]:80/a[b]"c)', '<a href="http://[::1]:80/a%5Bb%5D%22c" rel="noopener">six</a>', "six"),
+    ("[the [draft] plan](/etc/secret)", "the [draft] plan", "the [draft] plan"),
+    ("[a [b](https://example.com)]", '[a <a href="https://example.com" rel="noopener">b</a>]', "[a b]"),
+    ("[nested-bad [x](/etc/passwd)](https://example.com)", '<a href="https://example.com" rel="noopener">nested-bad x</a>', "nested-bad x"),
+    ("[outer [inner](https://b.example)](https://a.example)", '<a href="https://a.example" rel="noopener">outer inner</a>', "outer inner"),
+    ("[outer [inner](https://b.example)](/etc/secret)", "outer inner", "outer inner"),
+    ("![outer [inner](https://b.example)](/etc/secret.png)", "outer inner", "outer inner"),
+    ("[outer ![x](/etc/passwd)](https://example.com)", '<a href="https://example.com" rel="noopener">outer x</a>', "outer x"),
+    ("[![badge](../secret/b.svg)](https://example.com)", '<a href="https://example.com" rel="noopener">badge</a>', "badge"),
+    ("See ![pic](../secret/p.png)", "See pic", "See pic"),
+    ("![shot](../secret/shot.png)", "shot", "shot"),
+    ("![img](https://example.com/a.png)", "img", "img"),
+    ("Wow![link](/etc/passwd)", "Wowlink", "Wowlink"),
+    ("Wow![link](https://example.com)", "Wowlink", "Wowlink"),
+    ("Wow! [link](https://example.com)", 'Wow! <a href="https://example.com" rel="noopener">link</a>', "Wow! link"),
+    ("Wow![not-a-link]", "Wow![not-a-link]", "Wow![not-a-link]"),
+    (r"\![link](https://example.com)", r'\!<a href="https://example.com" rel="noopener">link</a>', r"\!link"),
+    ("[a](https://example.com/x(y)),[b](https://example.com/z)",
+     '<a href="https://example.com/x%28y)" rel="noopener">a</a>,<a href="https://example.com/z" rel="noopener">b</a>', "a,b"),
+    ("[a](https://example.com)[b](https://example.org)",
+     '<a href="https://example.com" rel="noopener">a</a><a href="https://example.org" rel="noopener">b</a>', "ab"),
+    ("[a](/etc/x(y)),[b](https://example.com/z)", 'a,<a href="https://example.com/z" rel="noopener">b</a>', "a,b"),
+    ("See [plan](https://example.com/p`q) with `code`.",
+     'See <a href="https://example.com/p%60q" rel="noopener">plan</a> with <code>code</code>.', "See plan with code."),
+    ("See [secret](/etc/a`b) and `code`.", "See secret and <code>code</code>.", "See secret and code."),
+    ("[a](https://example.com/foo`bar) and [b](https://example.com/baz`qux)",
+     '<a href="https://example.com/foo%60bar" rel="noopener">a</a> and <a href="https://example.com/baz%60qux" rel="noopener">b</a>', "a and b"),
+    ("[tilde](https://example.com/~~draft~~)", '<a href="https://example.com/~~draft~~" rel="noopener">tilde</a>', "tilde"),
+    ("[stars](https://example.com/**bold**)", '<a href="https://example.com/**bold**" rel="noopener">stars</a>', "stars"),
+    ("[two1](https://example.com/a~~1) and [two2](https://example.com/b~~2)",
+     '<a href="https://example.com/a~~1" rel="noopener">two1</a> and <a href="https://example.com/b~~2" rel="noopener">two2</a>', "two1 and two2"),
+    ("[secret](/path/a~~b) and ~~strike~~", "secret and <s>strike</s>", "secret and strike"),
+    ("See [`a**b`](/etc/passwd) and **bold**", "See <code>a**b</code> and <strong>bold</strong>", "See a**b and bold"),
+    ("**See [plan](https://example.com) and ~~old~~**", '<strong>See <a href="https://example.com" rel="noopener">plan</a> and <s>old</s></strong>', "See plan and old"),
+    ("[**bold** and ~~old~~](https://example.com)", '<a href="https://example.com" rel="noopener"><strong>bold</strong> and <s>old</s></a>', "bold and old"),
+    (r"[foo \` [bar \`](/etc/secret)", r"[foo \` bar \`", r"[foo \` bar \`"),
+    (r"[foo \` [ok \` ](https://example.com)", r'[foo \` <a href="https://example.com" rel="noopener">ok \` </a>', r"[foo \` ok \` "),
+    (r"\\`code` [x](/etc/secret)", r"\\<code>code</code> x", r"\\code x"),
+    (r"\\\`notcode` [x](/etc/secret)", r"\\\`notcode` x", r"\\\`notcode` x"),
+    (r"\``code`", r"\`<code>code</code>", r"\`code"),
+    (r"`a\` [x](/etc/secret)", r"<code>a\</code> x", r"a\ x"),
+    ("``a ` b`` [x](/etc/secret)", "<code>a ` b</code> x", "a ` b x"),
+    (r"[see `x](y` and `\[z`](https://example.com)", '<a href="https://example.com" rel="noopener">see <code>x](y</code> and <code>\\[z</code></a>', r"see x](y and \[z"),
+    (r"Use \[x\] and \(y\) in [draft \[1\]].", r"Use \[x\] and \(y\) in [draft \[1\]].", r"Use \[x\] and \(y\) in [draft \[1\]]."),
+):
+    ck((k.reader_inline(raw_s), k.reader_plain(raw_s)), ((want_h, []), (want_p, [])), "inline/plain: %s" % raw_s)
+for denied in ("https://", "http://", "https:///etc/passwd", "https://?q=1", "https://#f", "https://:80/a",
+               "https://example.com:bad/a", "https://example.com:99999/a",
+               "https://user@/a", "https://[bad/x", "javascript:alert(1)", "file:///etc/passwd", "mailto:reader" + "@example.com",
+               "data:text/html,hi", "//example.com/x", "/etc/passwd", "../secret/a", "~" + "/secret", "#sec", "sib.md", ""):
+    s = "[lbl](%s)" % denied
+    ck((k.reader_inline(s), k.reader_plain(s)), (("lbl", []), ("lbl", [])), "denied destination leaves label: %r" % denied)
+ck((k.reader_href("https://", resolve=lambda _: "#bad"),
+    k.reader_tokens_plain(k.reader_heading_split(k.reader_inline_tokens("Title — ")[0])[0])),
+   (None, "Title — "), "malformed http(s) skips resolver and trailing em-dash stays whole")
+for h, want in (("Costs (2026 — 2027)", ("Costs (2026 — 2027)", "")), ("Range [low — high] of costs", ("Range [low — high] of costs", "")),
+                ("Plan (S1) — tail [x]", ("Plan (S1)", "tail [x]"))):
+    ck(tuple(k.reader_tokens_plain(ts) for ts in k.reader_heading_split(k.reader_inline_tokens(h)[0])), want, "heading split keeps brackets whole: %s" % h)
+for bad_s, word in (
+    ("foo](/etc/secret)", "unmatched"),
+    ("a] b](https://example.com)", "unmatched"),
+    (r"\[a](/etc/secret)", "unmatched"),
+    ("`a`](/etc/secret)", "unmatched"),
+    ("[x](/etc/a(b)", "unmatched"),
+    ("[u](https://example.com/v(1)&a=b(2)", "unmatched"),
+    ("[sec](/etc/v(1)<x(2)", "unmatched"),
+    ("[a](/etc/x((y)/secret)", "unmatched"),
+    ("[a](https://example.com", "unmatched"),
+    ("[a](https://example.com/x(y),[b](/etc/secret))", "another `](`"),
+    ("[a](https://example.com/x(y),[b](https://example.com/z))", "another `](`"),
+    ("[a](/etc/x(y),[b](https://example.com/z)", "another `](`"),
+    ("[a](https://example.com/x](y))", "another `](`"),
+    ("[col](/etc/a(b )", "whitespace"),
+    ('[col](/etc/a(b "t")', "whitespace"),
+    ("[plan](https://example.com )", "whitespace"),
+    ('(see [plan](https://example.com/a(b "t"))', "whitespace"),
+    ('[docs](https://example.com "title")', "whitespace"),
+    ("[more](https://example.com/a (docs))", "whitespace"),
+    ("[a](/etc/x(y) /secret)", "whitespace"),
+    ("[a]( https://example.com)", "whitespace"),
+    (r'[a](/etc/secret\ "hi there")', "backslash"),
+    ('[a](/etc/secret\\\t"hi there")', "backslash"),
+    (r"[a](/etc/x\)secret)", "backslash"),
+    (r"[sec](/etc/v(1)\&a=b(2))", "backslash"),
+    (r"[a](https://example.com/a\b)", "backslash"),
+    (r"[x \] y](/etc/secret)", "backslash-escaped"),
+    (r"[x \[ y](https://example.com)", "backslash-escaped"),
+    (r"[x\](/etc/secret)", "backslash-escaped"),
+    (r"[x]\(/etc/secret)", "backslash-escaped"),
+    (r"[x \(y\)](/etc/secret)", "backslash-escaped"),
+    (r"[outer [draft \[1\]] end](https://example.com)", "backslash-escaped"),
+    (r"\[x\](/etc/secret)", "backslash-escaped"),
+    ("[a](</etc/secret>)", "angle-bracketed"),
+    ("[a](<https://example.com>)", "angle-bracketed"),
+):
+    rh, eh = k.reader_inline(bad_s)
+    rp, ep = k.reader_plain(bad_s)
+    ck((rh, rp, eh == ep and any(word in e for e in eh)), ("", "", True), "refused (%s): %s" % (word, bad_s))
+t0 = time.process_time()
+for big in ("[a" * 10000, "a]" * 10000, "[" * 10000 + "a" + "]" * 10000, "`" * 10000,
+            " ".join("`" * (i % 7 + 1) for i in range(1500)),
+            "[a](https://example.com/" + "(" * 10000, "[a" * 10000 + "](https://example.com)"):
+    k.reader_inline_tokens(big)
+ck(time.process_time() - t0 < 1.0, True, "long unmatched and nested bracket runs tokenize in linear time without quadratic copies")
+deep = "[" * 1200 + "x" + "](https://example.com)" * 1200
+deep_denied = "[" * 1200 + "**x**" + "](/etc/secret)" * 1200
+deep_doc = HEAD_ON + deep + "\n"
+deep_html, _, deep_errs = k.reader_project(deep_doc.split("\n"), k.reader_copy(deep_doc))
+ck((k.reader_inline(deep), k.reader_plain(deep), k.reader_inline(deep_denied), k.reader_plain(deep_denied),
+    deep_errs, '<a href="https://example.com" rel="noopener">x</a>' in deep_html),
+   (('<a href="https://example.com" rel="noopener">x</a>', []), ("x", []), ("<strong>x</strong>", []), ("x", []), [], True),
+   "deeply nested links render iteratively across reader_inline, reader_plain and reader_project without RecursionError")
+
+link_doc = (
+    "# Title ![logo](../secret/logo.png)\n\n"
+    "Reader copy: on\n\n"
+    "## Sec ![icon](/etc/passwd) — sub [ref](/etc/shadow)\n\n"
+    "## Keep [a — b](/etc/hosts) — `c — d` — tail\n\n"
+    "See `multi\n[bad](/etc/a(b)\nline` and [ok](https://example.com/a(b)) and ![pic](../secret/p.png).\n\n"
+    "![Flow](../secret/flow.svg)\n\n"
+    "> Quoted [web](https://example.com) and [loc](/etc/passwd).\n\n"
+    "| ![col](/etc/shadow) | [Name](/etc/passwd) |\n| --- | --- |\n| [![badge](../secret/b.svg)](https://example.com) | `v` |\n\n"
+    "A — First [loc](/etc/passwd)\nB — Second [web](https://example.com/b)\n  - Child [loc](/etc/hosts)\n\n"
+    "## Requirements\n\n"
+    "- **R1 · must** — Keep [web](https://example.com/r) not [loc](/etc/passwd).\n"
+    "  Why: see [loc](/etc/shadow).\n"
+    "  - ⚠ Check [loc](/etc/hosts).\n"
+    "- **R2 · must [see](/etc/secret)** — Strip priority link too.\n\n"
+    "## ![](/etc/icon.png) Overview\n\n"
+    "## Trim ![](/etc/icon.png)\n\n"
+    "## Spaced  — sub\n\n"
+    + (HIDE % "Hidden [bad](/etc/a(b)") + "\n"
+    "## Action plan\n\n- **S1 — Bad [x](/etc/a(b)** · after: — · status: not started\n"
+)
+r = k.reader_copy(link_doc)
+seen_res = []
+with patch.object(k, "local_href", side_effect=AssertionError("local link resolved")), \
+        patch.object(k, "pins", side_effect=AssertionError("pins read")):
+    v_html, _, v_err = k.reader_project(link_doc.split("\n"), r, page=False)
+    p_html, p_ctx, p_err = k.reader_project(link_doc.split("\n"), r, page=True, resolve=lambda t: seen_res.append(t) or ("#s-sec-icon" if t == "#sec" else None))
+ck((v_err, p_err), ([], []), "reader_project renders inline links across every block and ignores malformed hidden/omitted links")
+ck(([t["text"] for t in p_ctx["toc"]], [t["id"] for t in p_ctx["toc"]]),
+   (["Title logo", "Sec icon", "Keep a — b", "Requirements", "Overview", "Trim", "Spaced"],
+    ["s-title-logo", "s-sec-icon", "s-keep-a-b", "s-requirements", "s-overview", "s-trim", "s-spaced"]),
+   "headings tokenize once before splitting and emit stripped plain labels and safe slugs")
+ck(('data-label="col"' in p_html, 'data-label="Name"' in p_html, 'Figure: Flow</p>' in p_html,
+    '<code>multi [bad](/etc/a(b) line</code>' in p_html, '<a href="https://example.com" rel="noopener">badge</a>' in p_html,
+    'First loc' in p_html, '<a href="https://example.com/b" rel="noopener">web</a>' in p_html,
+    'Check loc.' in p_html, 'Why: see loc.' in p_html, '<strong>R2 · must see</strong>' in p_html),
+   (True,) * 10, "tables, figures, multi-line code, options, requirements, priorities and flags use the reader tokenizer")
+ck([w for w in ("../secret", "/etc/passwd", "/etc/shadow", "/etc/hosts", "/etc/secret", "/etc/icon.png", "flow.svg") if w in p_html or any(w in t["text"] or w in t["id"] for t in p_ctx["toc"])],
+   [], "no denied link or figure path leaks into HTML, TOC or slugs")
+ck(bool(seen_res), True, "optional resolve hook runs on the final retained draw")
+with patch.object(k, "pins", side_effect=AssertionError("pins read")):
+    bad_resolve = HEAD_ON + "See [x](#sec) and [bad](/etc/a(b).\n"
+    called = []
+    d_bad, c_bad, e_bad = k.reader_project(bad_resolve.split("\n"), k.reader_copy(bad_resolve), page=False, resolve=lambda t: called.append(t) or "#s-x")
+    ck((d_bad, c_bad, called, any("line 5:" in e for e in e_bad)), ("", {}, [], True), "validation calls no resolver and refuses malformed link by raw line")
+for bad_blk, line_no in (
+    ("First line\nsecond [bad](/etc/a(b) line.\n", 6),
+    ("> Quote [bad](/etc/a(b).\n", 5),
+    ("| [bad](/etc/a(b) | B |\n| - | - |\n| x | y |\n", 5),
+    ("A — one\n  wrapped [bad](/etc/a(b)\nB — two\n", 6),
+    ("## Requirements\n\n- **R1 · [bad](/etc/a(b)** — Ok.\n", 7),
+    ("## Requirements\n\n- **R1 · must [bad](/etc/a(b)** — Ok.\n", 7),
+    ("## Requirements\n\n- **R1 · must** — Ok.\n  Why: [bad](/etc/a(b).\n", 8),
+    ("## Requirements\n\n- **R1 · must** — First\n  wrapped [bad](/etc/a(b).\n", 8),
+    ("## Requirements\n\n- **R1 · must** — Ok.\n  Why: first\n  second [bad](/etc/a(b).\n", 9),
+    ("## Requirements\n\n- **R1 · must** — Ok.\n  ```text\n  Why: fenced\n  ```\n  Why: [bad](/etc/a(b).\n", 11),
+    ("## Requirements\n\n- **R1 · must** — Ok.\n  - ⚠ Flag [bad](/etc/a(b).\n", 8),
+    ("## Requirements\n\n- **R1 · must** — Ok.\n  - ⚠ First\n    wrapped [bad](/etc/a(b).\n", 9),
+    ("![Flow](<../secret/x.svg>)\n", 5),
+    ('![Flow](x.svg "title")\n', 5),
+    ("![a `b](<../secret/c`d.svg>)\n", 5),
+    ('![a `b](../secret/c`d.svg "title")\n', 5),
+    ("![a `b](c`d.svg)\n", 5),
+    ("![Flow [draft](doc/flow.svg)\n", 5),
+    ("![Flow](doc/flow.svg>)\n", 5),
+):
+    src = HEAD_ON + bad_blk
+    d_b, c_b, e_b = k.reader_project(src.split("\n"), k.reader_copy(src))
+    ck((d_b, c_b, any("line %d:" % line_no in e for e in e_b)), ("", {}, True), "refused on raw line %d: %r" % (line_no, bad_blk.splitlines()[0]))
+fig_reads = []
+for bad_fig in ("![Flow](<doc/flow.svg>)", "![Flow [draft](doc/flow.svg)", "![Flow](doc/flow.svg>)", "![a `b](c`d.svg)"):
+    rerrs = []
+    fhtml = k.render_md([bad_fig], 0, ctx={"lines": [bad_fig], "anchors": {}, "req_at": {}, "figs": lambda rel: (fig_reads.append(rel) or "<svg/>", None), "reader_errors": rerrs}, reader=True)
+    ck((bool(rerrs), fig_reads, "<figure" not in fhtml), (True, [], True), "refused figure never reads figs: %s" % bad_fig)
+
+rnd = random.Random(27)
+targets = ("/etc/secret", "../secret/a", "~" + "/secret", "/etc/x(y)/secret", "/etc/x(y)&a=b(2)/secret",
+           "/etc/x(y) /secret", r"/etc/x\)secret", "/etc/x((y)/secret")
+labels = ("[x]", "![x]", "[the [draft] plan]", r"[x \] y]")
+prefixes = ("", "[a](https://example.com/a(b),", "[a](https://example.com/a(b)),", r"[foo \` [bar \` ](https://example.com) ")
+endings = (")", ")", ")", ' "t")', ") view", "))")
+leaks, stats = [], {"refused": 0, "passed": 0}
+for _ in range(2000):
+    t, l, pre, end = rnd.choice(targets), rnd.choice(labels), rnd.choice(prefixes), rnd.choice(endings)
+    s = pre + l + "(" + t + end
+    h_out, h_err = k.reader_inline(s)
+    p_out, p_err = k.reader_plain(s)
+    if bool(h_err) != bool(p_err):
+        leaks.append(("mismatch", s))
+    elif h_err:
+        stats["refused"] += 1
+        if h_out or p_out:
+            leaks.append(("nonempty", s))
+    else:
+        stats["passed"] += 1
+        if any(bad in h_out or bad in p_out for bad in ("/etc/", "../secret", "/secret", "~" + "/secret")):
+            leaks.append(("leak", s, h_out, p_out))
+ck((leaks[:1], stats["refused"] > 500, stats["passed"] > 200), ([], True, True),
+   "2000 generated link cases leak zero path fragments in HTML or plain output: %s" % stats)
 sys.exit(1 if fails else 0)
 PY
 python3 "$T/cases.py" "$B/keel" > "$T/cases.out" 2>&1; rc=$?

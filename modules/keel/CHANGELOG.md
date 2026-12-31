@@ -6,6 +6,18 @@
   connection held a build's `keel status` for over four hours. keel's fetches end after 300 s under 1 byte/s
   (`FETCH_STALL_S`), with no bound on a slow fetch that still moves; an ssh origin is left to ssh.
 
+- Internal reader inline helpers (`reader_inline_tokens`, `reader_tokens_html`, `reader_tokens_plain`, `reader_inline`,
+  `reader_plain`, `reader_heading_split`) tokenize each raw reader inline run once after paragraph joining and before
+  HTML escaping, styling or heading splitting (reader-page S14). Code spans stay literal with backslash parity at
+  backticks; balanced `[label]` and `![alt]` frames emit plain labels for images, badges and denied destinations while
+  allowing only `http(s)://` URLs with a host (and an optional resolver hook for S15 on the final draw alone), percent-
+  encoding unsafe characters and HTML-escaping once at emission with no active links inside links. Ambiguous link
+  framing (unmatched `]` before `(`, unmatched `(`, another `](` inside a destination, whitespace or a title, a
+  backslash in the destination, backslash-escaped brackets or parentheses in a link, or an angle-bracketed destination)
+  is refused by raw source line in `reader_project`. Reader headings, table labels, quotes, options, requirements, flags
+  and missing standalone SVG figures share these tokens without leaking denied paths; shared `cell_text`, form
+  `inline()`, `reader_copy` and page entry points stay unchanged until S17.
+
 - An ordinary session pull on a `claude/*` branch repairs missing notes from retained Saves behind the pin, in separate
   commits preserving their viewers. The preview shows the same repair; answers, feedback, priority and approval remain
   outstanding, and a Save the doc settles, a waiting one and a recorded refusal are left alone. A room read that skips
