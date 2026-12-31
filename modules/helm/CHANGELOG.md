@@ -105,6 +105,7 @@
   A ship's diagram and prototype are left out, as both are drawn through folders any session reads. The document has a
   fourth file, `figures.json`. The shared page's rows are unchanged (`tests/reports_rows_cases.py`); its readers now give git
   a doc's path by stdin, where a process list showed it. Cases: `tests/test_scope_days.py`.
+- Include `meet-rig` in `tests/main_check_cases.py`'s nightly workflow suite-count checks (meeting-recordings S16).
 - Backlog Course reads (2026-12-28): failed Git reads stop publication and keep page Saves pending for retry,
   preserving holds, answer authors and Open feedback. Missing documents and root parents remain empty; pruned
   dropped commits hold no pass. Releases dated beyond the clock allowance cover no later hold, including stored

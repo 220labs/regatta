@@ -98,6 +98,10 @@
   3:1 on the slide. `commodore.invented-number` reads two neighbours in one row, step or card as it reads a tile's value
   and label, and its message now says `“250” next to “million rows”`; it never joins one row or card with the next.
   Tiles and every other slide build byte for byte as before.
+- meeting-recordings S16: add `lib/recsource.py`, a platform-neutral recording-source loader (`API = 1`) that resolves a
+  rig through the core by name, validates its API version and five interface calls (`listed`, `look`, `fetch`, `captions`,
+  `notes`), and refuses any other API or incomplete rig; `tests/recsource.py` also verifies that `navigate`, `sparks`, and
+  `recsource.py` name no conferencing platform.
 - pitch-visuals-redo S6: a slide of the sent deck may take a `visual` of kind `stats`: two to four tiles, a big
   `value` over its `label`, one stressed with `key`, an `arrow` between two, full width under the text and never on a
   cover. The builder draws them as inline SVG and measures each label before it writes: a value that may not fit its

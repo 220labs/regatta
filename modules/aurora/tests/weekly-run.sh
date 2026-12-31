@@ -16,7 +16,7 @@ put fleet-knowledge beta fleet 2026-03-04 $C both
 check "$(git -C "$P/fleet-knowledge" for-each-ref | grep -c scope-pass) $(git -C "$V" ls-tree -r origin/main --name-only | grep -c inbox)" "0 0" "  (this host's clones have not seen beta's pass)"
 out=$(proof fleet --cycle $C); check "$(said "$out")" "WAITING 5" "beta's branch, fetched: the week has its pass, waiting on its merge"
 case "$out" in *"origin/claude/beta/2026-03-04-scope-pass"*) got=named ;; *) got="$out" ;; esac; check "$got" named "  naming beta's branch"
-check "$(git -C "$V" log --format=%s main | head -1)" init "  the vault's local main still behind: its certificate was read from origin's"
+check "$(git -C "$V" log --format=%s main | sed -n '1p')" init "  the vault's local main still behind: its certificate was read from origin's"
 check "$("$S" receipt fleet --cycle $C | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["receipt"], d["verified"], d["day"], d["cycle"])')" "complete True 2026-03-04 $C" "  receipt --cycle: that receipt, verified"
 check "$(said "$(proof fleet --cycle 2026-W11)") $(said "$(proof fleet --cycle 2026-W09)")" "MISSING 1 MISSING 1" "  the weeks beside it have none"
 put fleet-knowledge gamma fleet 2026-03-06 $C both line=later
@@ -53,7 +53,7 @@ check "$(said "$(proof fleet --cycle $C)")" "MISSING 1" "a receipt whose bytes t
 put fleet-knowledge beta fleet 2026-03-05 $C dream line=again
 check "$(said "$(proof fleet --cycle $C)")" "WAITING 5" "  once it holds them it does"
 put fleet-knowledge gamma fleet 2026-03-11 2026-W11 dream
-out=$(proof fleet --cycle 2026-W11); check "$(said "$out") $(printf '%s' "$out" | head -1 | cut -d' ' -f2,3)" "HALF 6 2026-03-11 2026-W11" "a dream with no Evolve receipt: HALF, with that receipt's day and cycle"
+out=$(proof fleet --cycle 2026-W11); check "$(said "$out") $(printf '%s' "$out" | sed -n '1p' | cut -d' ' -f2,3)" "HALF 6 2026-03-11 2026-W11" "a dream with no Evolve receipt: HALF, with that receipt's day and cycle"
 put fleet-knowledge beta fleet 2026-03-11 2026-W11 evolve
 check "$(said "$(proof fleet --cycle 2026-W11)")" "HALF 6" "  Evolve's on another host's branch is another pass's: still HALF"
 put fleet-knowledge main fleet 2026-03-11 2026-W11 dream ref=claude/gamma/2026-03-11-scope-pass
@@ -218,7 +218,7 @@ sent() { printf '%s\n' "$1" > "$T/pr-says"; : > "$T/pr.log"; }
 H="claude/$host"; fresh; sent "ready https://example.invalid/pr/1"
 put fleet-knowledge "$host" fleet 2026-03-04 $C dream ref="$H/2026-03-04-scope-pass"
 put fleet-knowledge "$host" fleet 2026-03-06 $C dream ref="$H/2026-03-06-scope-pass"
-check "$(proof fleet --cycle $C | head -1 | cut -d' ' -f1,2)" "HALF 2026-03-06" "two halves of this host: the newer, whose drafts may be here"
+check "$(proof fleet --cycle $C | sed -n '1p' | cut -d' ' -f1,2)" "HALF 2026-03-06" "two halves of this host: the newer, whose drafts may be here"
 read -r sun last <<<"$(python3 -c 'import datetime as d; t = d.date.today(); s = t - d.timedelta(t.isoweekday()); print(s, "%d-W%02d" % s.isocalendar()[:2])')"
 fresh; put fleet-knowledge "$host" fleet "$sun" "$last" both; sent "none no pull request open"; n=$(sessions)
 check "$(run WEEKLY_CYCLE=$week | cut -d' ' -f2) $(grep -c 'cannot send it' "$lg")" "$((n + 1)) 0" "last Sunday's pass that nothing lands is no word on this week: its session runs"

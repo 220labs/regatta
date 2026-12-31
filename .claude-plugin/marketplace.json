@@ -101,6 +101,11 @@
       "description": "Who has a Google Drive file, sharing it with named people and taking it back, read back from Drive each time, with no browser; and the /drive skill."
     },
     {
+      "name": "meet-rig",
+      "source": "./modules/meet-rig",
+      "description": "Google Meet recording rig: the shared recording-source interface (API 1) and Meet's caption and Gemini notes readers."
+    },
+    {
       "name": "imessage-rig",
       "source": "./modules/imessage-rig",
       "description": "Your iMessage from a session: the chats you list, by scope, and their messages read as data from Messages on the Mac, and a message sent when you ask."

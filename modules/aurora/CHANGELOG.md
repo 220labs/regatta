@@ -97,6 +97,9 @@
 - vendor-github-parity-redo S4 (2026-12-26): `reconcilelib.RING0_PREFIXES` adds `modules/wharf/gate/`,
   `modules/wharf/hooks/gh_policy.py`, `gh_reference.tsv`, `run_gh.py`, `owner_mark.py`, and
   `modules/regatta/hooks/run_context.py`.
+- Recognize `meet-rig` in the judges' explicit list of the owner's tooling, updating the judge
+  revision used to validate receipts. Dry-run and receipt tests consume complete output so their
+  readers do not cause broken pipes in the tools under test.
 - names-open S19 (2026-12-27): switched `bin/scope-pass` open-main eligibility and `bin/evolve` meta-packet exclusion
   to `common.repo_action_guard`; deleted `Listing.label` display masking so `scope-pass listing` and `FileRule` hits
   name scope repo keys directly (including unlistable and guard-listed repos) while keeping guard-listed repos and

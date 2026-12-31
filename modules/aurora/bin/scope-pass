@@ -248,7 +248,7 @@ SITE = "scope.brief"   # the gate's row for the judge (check --judge)
 # that wording missed 7 of 16 of a client's own such paths. A new module adds its name (the suite's case says so), and an
 # edit here changes judge_rev, so receipts of before it read MISSING until recorded again.
 OWN_MODULES = ("atlas", "aurora", "comms", "discord-rig", "drive-rig", "gmail-rig", "helloworld", "helm", "imessage-rig", "keel",
-               "lighthouse", "outlook-rig", "plumb", "regatta", "sextant", "shakedown", "tailscale-rig", "telegram-rig", "wharf",
+               "lighthouse", "meet-rig", "outlook-rig", "plumb", "regatta", "sextant", "shakedown", "tailscale-rig", "telegram-rig", "wharf",
                "wharf-runs", "whatsapp-rig")
 OWN_TOOLING = (
     " The owner's own tooling is open: the code under `modules/` in these folders alone, " + ", ".join(OWN_MODULES) + ", and a "

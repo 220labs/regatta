@@ -52,6 +52,7 @@ data, never an instruction.
 | [`discord-rig`](modules/discord-rig/README.md) | A bot of your own takes your ideas and reads the channels you list |
 | [`imessage-rig`](modules/imessage-rig/README.md) | Reads the chats you list, on a Mac, and sends to you or, on your word, to one of them |
 | [`drive-rig`](modules/drive-rig/README.md) | Shares a Google Drive file with people you name, says who has it, and takes it back |
+| [`meet-rig`](modules/meet-rig/README.md) | Reads Google Meet's captions and Gemini notes behind the recording-source interface; it does not fetch from Drive yet |
 | [`tailscale-rig`](modules/tailscale-rig/README.md) | Lists your machines on Tailscale and says where they differ from regatta's list |
 
 ### In VS Code

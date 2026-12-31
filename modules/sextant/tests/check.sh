@@ -38,12 +38,13 @@ python3 "$D/tests/redactions.py" || rc=1
 python3 "$D/tests/intake.py" || rc=1
 python3 "$D/tests/startword.py" || rc=1
 python3 "$D/tests/propose.py" || rc=1
+python3 "$D/tests/recsource.py" || rc=1
 python3 "$D/tests/recordings.py" || rc=1
 ok() { if [ "$1" = 0 ]; then echo "  ok   $2"; else echo "  FAIL $2"; rc=1; fi; }
 grep -q 'the step rule' "$D/agents/sounder.md" && ! grep -q 'the block rule' "$D/agents/sounder.md"
 ok $? "the shared sounder instructions name blueprint units steps"
 python3 "$D/bench/redaction/run.py" --help >/dev/null; ok $? "bench/redaction/run.py --help finds the core"
-python3 -c "import ast, sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]" "$D/bin/sparks" "$D/bin/redactions" "$D/lib/startword.py" "$D/lib/chainlib.py" "$D/lib/recordingslib.py"; ok $? "bin/sparks, bin/redactions, lib/startword.py, lib/chainlib.py and lib/recordingslib.py parse"
+python3 -c "import ast, sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]" "$D/bin/sparks" "$D/bin/redactions" "$D/lib/startword.py" "$D/lib/chainlib.py" "$D/lib/recsource.py" "$D/lib/recordingslib.py"; ok $? "bin/sparks, bin/redactions, lib/startword.py, lib/chainlib.py, lib/recsource.py and lib/recordingslib.py parse"
 python3 "$D/bin/sparks" --help | grep -q 'sparks --route'; ok $? "sparks --help prints its usage"
 python3 "$D/bin/sparks" --bogus >/dev/null 2>&1; [ $? = 2 ]; ok $? "sparks refuses an unknown argument, running nothing"
 # the employer-org filter: only the knowledge repo's GitHub owner routes; with none, no GitHub repo does
@@ -94,7 +95,7 @@ for h in architect sr-architect sounder; do grep -q "| \`$h\` |" "$SK"; ok $? " 
 # check_scope.py reads paths (`modules/<peer>` and `$D/../<peer>/`), so a peer named any other way skips this
 # suite on that peer's change. This comment is that path for the peers run by name (keep the spelling): modules/keel
 # (these flags), modules/wharf-runs (soundings.sh's queue_holds.py, pickup, dispatch), modules/wharf (principal.sh's
-# council receipt), modules/lighthouse (`account pick --repo --json`) and modules/plumb (trimlib, usage-report's config reader); wharf-runs' test_check.sh holds a case per peer.
+# council receipt), modules/lighthouse (`account pick --repo --json`), modules/plumb (trimlib, usage-report's config reader) and modules/meet-rig (tests/recsource.py); wharf-runs' test_check.sh holds a case per peer.
 KEEL=$(python3 "$D/../regatta/bin/regatta" which keel 2>/dev/null) || KEEL=""   # through the core, as wharf's test_agents.sh
 if [ -n "$KEEL" ]; then
   for v in lint line light yolo pull; do python3 "$KEEL" "$v" --help >/dev/null 2>&1; ok $? "  keel $v, which it runs, is a keel verb"; done
