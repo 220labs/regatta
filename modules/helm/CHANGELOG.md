@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Reports (2026-12-30): the owner's time shows no assumed reading; its parts are typing, pages, recordings and VS Code.
+- park-wakes-redo S17 (2026-12-31, docs/park-wakes-redo-2026-12-22.md): `tug_score.action` classifies S17 peer landing
+  transfers (`op="redrive"`, `act="land"`, `state="queued"`) as `"land"` instead of `"resume"` (`tests/test_tug_score.py`).
 - VS Code extension (2026-12-30): focused time runs on until 5 minutes after the Mac's last key, press or scroll
   (`src/input.ts`). VS Code's own `active` ends after about a minute and hears neither a webview nor a scroll, so reading in a chat panel was not logged.
 - idea-start S25, the landing's review (2026-12-30): a waiting backlog answer the page sends again under a later time is a

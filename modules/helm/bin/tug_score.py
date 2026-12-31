@@ -80,8 +80,8 @@ def action(line):
                                     and line.get("word") not in ("evidence-unpark", "poison-park", "budget-park"))
     if move != "word" or own or was == "transferring":   # a local put that reached its store: no one's move
         return None
-    if op == "land":
-        return "land"   # the lander's put of built work, in place over its park (S5)
+    if op == "land" or (op == "redrive" and line.get("act") == "land" and state == "queued"):
+        return "land"   # the lander's put of built work (S5), or a peer transfer (park-wakes-redo S17)
     if state == "queued":
         return "resume" if was == "parked" else "requeue"
     return "park" if state == "parked" and (buried or was in ("queued", "landing", "relayed")) else None

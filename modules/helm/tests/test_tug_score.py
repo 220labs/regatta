@@ -213,6 +213,8 @@ class Ledger(unittest.TestCase):
                 (dict(move="put", op="put", kind="build"), "build"),
                 (dict(move="put", op="put", kind="finish"), "land"),
                 (dict(move="word", op="land", word="land", was="parked", state="queued"), "land"),
+                (dict(move="word", op="redrive", word="redrive", act="land", was="parked", state="queued"), "land"),
+                (dict(move="word", op="redrive", word="redrive", act="wake", was="parked", state="queued"), "resume"),
                 (dict(move="put", op="resume", kind="build"), "resume"),
                 (dict(move="word", op="resume", was="parked", state="queued"), "resume"),
                 (dict(move="word", op="settle", word="evidence-unpark", was="parked", state="queued"), "resume"),
@@ -300,6 +302,13 @@ class Ledger(unittest.TestCase):
         wake = line("a", T0 + 4 * H, "word", op="settle", word="evidence-unpark", was="parked", state="queued")
         got = score([said("a", T0 + H), said("a", T0 + 3 * H, move="resume")], [park, wake])
         self.assertEqual([d["result"] for d in got["decisions"]], ["other", "matched"])
+
+    def test_a_peer_landing_transfer_matches_land_prediction(self):
+        xfer = line("a", T0 + H + 9, "word", op="redrive", word="redrive", act="land", was="parked", state="queued")
+        got = score([said("a", T0 + H, move="land")], [xfer])
+        self.assertEqual((got["verdict"], got["matched"], [d["result"] for d in got["decisions"]]),
+                         ("pass", 1, ["matched"]))
+
 
 
 if __name__ == "__main__":
