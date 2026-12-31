@@ -1214,6 +1214,24 @@ check "$ok" 1 "  a write cut short is said as such"
 sadirect "$T/stalls-cut.jsonl" > /dev/null
 check "$(grep -o '"uid": "p[0-9]*"}$' "$T/stalls-cut.jsonl" | sort | uniq | wc -l | tr -d ' '):$(grep -c '"uid": "p[0-9]*"}$' "$T/stalls-cut.jsonl")" "40:40" "  the next run adds the missing rows, none twice"
 
+echo "flipped overlay: health fast-forwards both the new overlay and atlas/layer, and runs the new overlay's check (coding-scope S9)"
+FS="$T/flip"; mkdir -p "$FS/cfg/regatta" "$FS/cfg/atlas" "$FS/cfg/lighthouse"
+for name in lay ovl; do
+  git init -q --bare "$FS/$name.git"
+  git clone -q "$FS/$name.git" "$FS/$name" 2>/dev/null; git -C "$FS/$name" checkout -q -b main
+  printf '#!/bin/sh\necho "ran %s"\n' "$name" > "$FS/$name/bootstrap.sh"; chmod +x "$FS/$name/bootstrap.sh"
+  git -C "$FS/$name" add -A && git -C "$FS/$name" commit -qm "one-$name" && git -C "$FS/$name" push -q origin main 2>/dev/null
+  git clone -q "$FS/$name.git" "$FS/$name-up" 2>/dev/null
+  echo up > "$FS/$name-up/up"; git -C "$FS/$name-up" add up && git -C "$FS/$name-up" commit -qm "two-$name" && git -C "$FS/$name-up" push -q origin main 2>/dev/null
+done
+echo "$FS/ovl" > "$FS/cfg/regatta/overlay"
+printf 'lay\n%s\nLAY_ENV\n' "$FS/lay" > "$FS/cfg/atlas/layer"
+echo Owner > "$FS/cfg/regatta/owner"; : > "$FS/cfg/regatta/guarded"; : > "$FS/cfg/regatta/orca-deny"; echo "$T/usage" > "$FS/cfg/regatta/log-dir"; printf '%s/projects\n' "$HOME" > "$FS/cfg/regatta/projects"
+REGATTA_CONFIG="$FS/cfg" HEALTH_LOG_DIR="$FS/log" HEALTH_TEND=off HEALTH_TCC=off HEALTH_RCB=off HEALTH_CANARY=off HEALTH_ORCA=off HEALTH_DISK=off HEALTH_KALLOC=off HEALTH_PROCMEM=off HEALTH_OVERRIDES=off HEALTH_SESSIONS=off HEALTH_SCOPES=off HEALTH_QUIET=off HEALTH_JEV_DRIFT=off HEALTH_GATE_ERRORS=off HEALTH_STALLS_ARCHIVE=off HEALTH_LOGIN_ENDS=off HEALTH_LOGGED_OUT=off HEALTH_BARRIER=off "$HB"
+check "$?" 0 "flipped overlay: health exits 0"
+check "$(git -C "$FS/ovl" log -1 --format=%s):$(git -C "$FS/lay" log -1 --format=%s)" "two-ovl:two-lay" "  both the new overlay and atlas/layer fast-forward"
+check "$(grep -c '^ran ovl$' "$FS/log/health.log"):$(grep -c '^ran lay$' "$FS/log/health.log")" "1:0" "  and the new overlay's bootstrap.sh --check ran, not the layer's"
+
 echo "no core: one line, exit 2"
 cp "$HB" "$T/lonely-health"
 out=$(HEALTH_LOG_DIR="$T/logs2" "$T/lonely-health"; echo "rc=$?"); check "$out" "rc=2" "a copy with no lib/ and no core beside it exits 2"

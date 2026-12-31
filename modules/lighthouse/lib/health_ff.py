@@ -114,6 +114,9 @@ def candidates():
     overlay = common.overlay_root()
     if overlay:
         paths.append(overlay)
+    layer = common.config_lines("atlas/layer") or []
+    if len(layer) >= 2 and layer[1].strip():
+        paths.append(layer[1].strip())
     scopes = common.confidential_scopes(reg=reg)
     # scope_match enumerates confidential worktrees with git: this pass must not
     # open them at all. Judge registry names and lexical roots instead.

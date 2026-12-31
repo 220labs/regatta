@@ -17,6 +17,17 @@
 - Spend guard evidence scans malformed `gcp` containers for intact yard identities and resets relisted clocks and
   power after an empty saved binding, preserving requests, drains, holds and dead marks (spend-guard-s2-redo S16).
 - `secrets_guard`: close `regatta/jev.env` and its `regatta/.jev.env.*.tmp` temp files to agents across every CLI (file tools, globs, Grep and recursive copies; jev-gates-split S8).
+- coding-scope S9 (2026-12-30): `health_ff.py` now discovers both `common.overlay_root()` and `atlas/layer` beside
+  `lighthouse/ff`, registry repos, node clones and `regatta_root()`, so a flipped host fast-forwards both the new
+  overlay and the layer (`tests/health_ff_test.py`, `tests/health.sh`). `libexec/overlay --check --overlay` grades a
+  data-only overlay checkout on a scratch config dir (config tables, links, machine-file check on `$SELF`, settings,
+  registry including `regatta/guarded`, script modes and workflow opt-in) while demoting host, Drive/vault and layer
+  rows to `--`, failing a `links` row whose target the overlay lacks, and skipping the host's Claude settings,
+  accounts, secrets, clock, LaunchAgents and scheduled jobs, for the overlay repo's CI; plain `--check` and
+  `--check --own-repo` now check both `$SELF` and `$LT` (when split) for machine files and `.claude/workflow.json`,
+  and `settings/user.json` validation clears any copied `env-keys.json` link before using `$SELF`'s copy.
+  `tests/overlay.sh` runs on a data-only overlay without `bin/`, reading kept shims from `wharf-runs/launcher-bin`
+  when present or reaching the modules and `regatta shim` directly.
 - Spend guard evidence accepts fully yard-filtered empty caches, retains parser defaults in the decoded view while
   preserving raw inputs, excludes intact yard identities hidden in nested duplicate values, and resets skipped SSH
   unit clocks even on queue failure (spend-guard-s2-redo S16 review fixes).

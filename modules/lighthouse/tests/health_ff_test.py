@@ -1008,6 +1008,27 @@ class Discovery(unittest.TestCase):
                 patch.object(ff.common, "overlay_root", return_value=projects / "overlay"):
             self.assertEqual(ff.candidates(), [projects / x for x in ("core", "open", "payload", "overlay")])
 
+    def test_flipped_overlay_and_split_layer_both_discovered_and_deduped(self):
+        projects = Path("/projects")
+        reg = {"repos": {}, "scopes": {"closed": {"confidential": True, "repos": ["secret-layer"]}}}
+        def lines(k):
+            return {"lighthouse/ff": ["/projects/vault", "/projects/regatta-overlay"],
+                    "atlas/layer": ["_layer", "/projects/layer", "LAYER_ENV"]}.get(k, [])
+        with patch.object(ff.common, "read_registry", return_value=(reg, False)), \
+                patch.object(ff.common, "PROJECTS", projects), patch.object(ff.common, "config_lines", side_effect=lines), \
+                patch.object(ff.common, "regatta_root", return_value=projects / "core"), \
+                patch.object(ff.common, "overlay_root", return_value=projects / "regatta-overlay"):
+            self.assertEqual(ff.candidates(), [projects / x for x in ("core", "vault", "regatta-overlay", "layer")])
+        # A confidential layer path is still excluded before opening git; a relative one is left.
+        with patch.object(ff.common, "read_registry", return_value=(reg, False)), \
+                patch.object(ff.common, "PROJECTS", projects), \
+                patch.object(ff.common, "config_lines", side_effect=lambda k: {"atlas/layer": ["s", "/projects/secret-layer", "E"]}.get(k, [])), \
+                patch.object(ff.common, "regatta_root", return_value=projects / "core"), \
+                patch.object(ff.common, "overlay_root", return_value=projects / "regatta-overlay"), \
+                contextlib.redirect_stdout(io.StringIO()) as log:
+            self.assertEqual(ff.candidates(), [projects / x for x in ("core", "regatta-overlay")])
+            self.assertEqual(log.getvalue(), "")
+
     def test_scope_node_without_registry_leaves_its_manifest_unopened(self):
         projects = Path("/projects")
         def lines(k):
