@@ -142,6 +142,11 @@
   attended desk `reset` (only while `ops arm` is off, and with the ledger's id), read-only `get`, no `--host` override and no agent session writes. `Fleet.heal` also heals
   dangling `refs/regatta/judge` entries with `store: "judge"`; a ref the
   home does not hold is `absent`, apart from `torn` and `unread` (`tests/test_judge_store.py`).
+- ship-priority S4 (2026-12-29): `dispatch-queue raise` (`cmd_raise`, `raise_build`) now writes the person's typed-rank
+  mark (`ships.typed`) even when the entry already holds the requested rank, so an older page Save read later via `--at`
+  does not move it (R6; lowering raises and `--dry-run` still write nothing; a same-rank `force` raise spends the
+  session's single-use force mark once committed, R7, and CAS misses report `it moved meanwhile`). `ship-priority set
+  --by page` drops the pre-S4 switch warning line from `say_ship` (`tests/test_ship_priority.py`, `tests/test_priority.sh`).
 - node-incus-restart (2026-12-29): a yard node's host never restarts Incus by itself after a library update. needrestart did,
   and stopping `incus-startup.service` shut every guest down, builds and runners included. A host already installed takes the same
   one-line file by hand: `/etc/needrestart/conf.d/50-incus.conf` (`node/host-autoinstall.yaml`).

@@ -664,8 +664,9 @@ ok([r for r, _ in got] == [2, 2, 4, 4] + [2] * (len(got) - 4) and F.tip() == tip
 rc, out = ask("set", "low", at=NOW + 105)
 row = (F.read(), q.ship_doc(F.s)["ships"][SHIP])[1]
 line = [m for m in F.moves() if m["move"] == q.SHIP_RANK][-1]
-ok(rc == 0 and row == {"word": "low", "at": NOW + 105, "by": "page"} and (line["by"], line["said_at"]) == ("page", NOW + 105) and F.ranks()["s1"] == "low",
-   "a page Save's word stands at the Save's time, and says it was the page's (%d %s %s)" % (rc, row, out))
+ok(rc == 0 and row == {"word": "low", "at": NOW + 105, "by": "page"} and (line["by"], line["said_at"]) == ("page", NOW + 105) and F.ranks()["s1"] == "low"
+   and "page's switch" not in out,
+   "a page Save's word stands at the Save's time, says it was the page's, and drops Limit 17's line (%d %s %s)" % (rc, row, out))
 tip = F.tip()
 ok(ask("set", "low", at=NOW + 105, now=NOW + 200)[0] == 0 and ask("set", "high", at=NOW + 104, now=NOW + 200)[0] == 6 and F.tip() == tip,
    "  read again it writes nothing, and an older Save changes nothing")
@@ -882,5 +883,93 @@ M.do(put(dict(aged("s0", 0), id="again")))
 line = M.moves()[seen:]
 ok(all(e["ship_at"] == NOW - 60 for e in M.read().values()) and {m["key"][-4:] for m in line} == {"--s0"} and q.moved_fields({"ship_at": 1, "a": 1}, {"a": 2}) == ["a"],
    "the next write fills them all, and only the entry it moved has a line (%s)" % [(m["key"], m["move"]) for m in line])
+
+print("kept raise writes the typed mark (S4, R6)")
+K = Store("kept-raise", url=url)
+for ref in (q.REF, q.HOSTS_REF):
+    subprocess.run(["git", "--git-dir", url, "update-ref", "-d", ref])
+host("laptop", 5)
+K.do(put(entry("b1", "high", key=q.key_of(REPO, branch("b1")))),
+     put(finish("f1", "high", key=q.key_of(REPO, branch("f1")))),
+     put(entry("b2", "force", key=q.key_of(REPO, branch("b2")))))
+
+
+def do_raise(step, prio, at, builds=False, dry=False):
+    args = ["raise", "--repo", REPO, "--branch", branch(step), "--priority", prio] + (["--builds"] if builds else []) + (["--dry-run"] if dry else [])
+    keep = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "CODEX", "AGY", "ANTIGRAVITY", "GEMINI"))}
+    keep.update(CLAUDE_CODE_SESSION_ID="s-att", DISPATCH_QUEUE_NOW=str(at))
+    out = io.StringIO()
+    q._FRESH.clear()
+    with patch.dict(os.environ, keep, clear=True), patch.object(q, "ancestry", lambda: list(JOB)), \
+            contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        rc = q.main(args)
+    return rc, out.getvalue()
+
+
+rc1, out1 = do_raise("b1", "high", NOW + 300, builds=True, dry=True)
+ok(rc1 == 0 and "kept" in out1 and "topic-b1" not in K.typed(), "dry-run kept raise writes no typed mark (%d %s)" % (rc1, out1))
+rc2, out2 = do_raise("b2", "high", NOW + 300, builds=True)
+ok(rc2 == 0 and "kept" in out2 and "topic-b2" not in K.typed() and K.ranks()["topic-b2"] == "force", "lowering raise writes no typed mark (%d %s)" % (rc2, out2))
+rc3, out3 = do_raise("b1", "high", NOW + 310, builds=True)
+rc4, out4 = do_raise("f1", "high", NOW + 310)
+ok(rc3 == 0 and rc4 == 0 and "kept" in out3 and "kept" in out4 and K.typed() == {"topic-b1": "high", "topic-f1": "high"},
+   "raising a build or finish to the rank it already holds marks it typed (%s)" % K.typed())
+rc5, out5 = ask("set", "low", at=NOW + 305, now=NOW + 320)
+ok(rc5 == 0 and K.ranks() == {"topic-b1": "high", "topic-f1": "high", "topic-b2": "low"} and "page's switch" not in out5,
+   "  so an older page Save read later leaves both at high while moving the rest (%d %s %s)" % (rc5, K.ranks(), out5))
+
+# Kept force raise spends the session's single-use force mark; moved-meanwhile CAS failure reports it
+K.do(put(entry("b3", "force", how="none", key=q.key_of(REPO, branch("b3")))),
+     put(entry("b4", "normal", how="none", key=q.key_of(REPO, branch("b4")))))
+mark.touch()
+rc6, out6 = do_raise("b3", "force", NOW + 330, builds=True)
+ok(rc6 == 0 and "kept" in out6 and K.typed().get("topic-b3") == "force" and not mark.exists(),
+   "kept force raise writes typed mark and spends the single-use force mark (%d %s %s)" % (rc6, out6, mark.exists()))
+rc7, out7 = do_raise("b4", "force", NOW + 331, builds=True)
+ok(rc7 != 0 and K.ranks()["topic-b4"] != "force",
+   "  so the spent force mark cannot raise a second entry (%d %s)" % (rc7, out7))
+K.do(put(entry("b5", "high", how="none", key=q.key_of(REPO, branch("b5")))))
+real_do = q.Fleet.do
+def race_do(self, ops, *x, **kw):
+    if any(o.get("op") == "set" and o.get("key") == q.key_of(REPO, branch("b5")) for o in ops):
+        return ["moved"]
+    return real_do(self, ops, *x, **kw)
+with patch.object(q.Fleet, "do", race_do):
+    rc8, out8 = do_raise("b5", "high", NOW + 335, builds=True)
+ok(rc8 == 0 and "it moved meanwhile: moved" in out8 and "topic-b5" not in K.typed(),
+   "moved-meanwhile race on kept raise reports CAS failure instead of silent success (%d %s)" % (rc8, out8))
+
+# Racing priority raise (high -> force) or build -> finish kind change fails keep_said's CAS instead of overwriting force
+K.do(put(entry("b6", "high", key=q.key_of(REPO, branch("b6"))), said=NOW + 336, actor="person"),
+     put(finish("f2", "high", key=q.key_of(REPO, branch("f2"))), said=NOW + 336, actor="person"),
+     put(entry("b7", "high", how="none", key=q.key_of(REPO, branch("b7")))))
+raced = [False, False, False]
+def race_prio_or_kind(self, ops, *x, **kw):
+    k6, kf2, k7 = q.key_of(REPO, branch("b6")), q.key_of(REPO, branch("f2")), q.key_of(REPO, branch("b7"))
+    if not raced[0] and any(o.get("op") == "set" and o.get("key") == k6 and o.get("fields") == {} for o in ops):
+        raced[0] = True
+        mark.touch()
+        do_raise("b6", "force", NOW + 340, builds=True)
+    if not raced[1] and any(o.get("op") == "set" and o.get("key") == kf2 and o.get("fields") == {} for o in ops):
+        raced[1] = True
+        mark.touch()
+        do_raise("f2", "force", NOW + 340)
+    if not raced[2] and any(o.get("op") == "set" and o.get("key") == k7 and o.get("fields") == {} for o in ops):
+        raced[2] = True
+        real_do(self, [{"op": "set", "key": k7, "fields": {"kind": q.FINISH}}], "to finish", defer=False)
+    return real_do(self, ops, *x, **kw)
+with patch.object(q.Fleet, "do", race_prio_or_kind):
+    rc9, out9 = do_raise("b6", "high", NOW + 342, builds=True)
+    rc10, out10 = do_raise("f2", "high", NOW + 342)
+    rc11, out11 = do_raise("b7", "high", NOW + 342, builds=True)
+b6_ent = K.read()[q.key_of(REPO, branch("b6"))]
+ok(rc9 == 0 and "it moved meanwhile: moved" in out9 and K.ranks()["topic-b6"] == "force"
+   and K.typed().get("topic-b6") == "force" and "--priority" in b6_ent["args"] and b6_ent["args"][b6_ent["args"].index("--priority") + 1] == "force",
+   "keep_said fails CAS on racing high -> force build raise instead of lowering it (%d %s %s %s)" % (rc9, out9, K.ranks().get("topic-b6"), K.typed().get("topic-b6")))
+ok(rc10 == 0 and "it moved meanwhile: moved" in out10 and K.ranks()["topic-f2"] == "force" and K.typed().get("topic-f2") == "force",
+   "keep_said fails CAS on racing high -> force finish raise instead of lowering it (%d %s %s %s)" % (rc10, out10, K.ranks().get("topic-f2"), K.typed().get("topic-f2")))
+ok(rc11 == 0 and "it moved meanwhile: moved" in out11 and "topic-b7" not in K.typed(),
+   "keep_said fails CAS when build becomes finish with same id and state (%d %s %s)" % (rc11, out11, K.typed().get("topic-b7")))
+
 print("%d failed" % len(fails) if fails else "all passed")
 sys.exit(1 if fails else 0)

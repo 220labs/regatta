@@ -721,14 +721,18 @@ has "$T/out" "kept fleet:repo--rd at high" "  raise's line"
 has "$T/err" "--account" "  naming it"
 "$B/dispatch" "$BR-rd" --repo "$T/repo" --priority high --if-room > "$T/out" 2> "$T/err"; check "$?" "2" "  --if-room too"
 "$B/dispatch" "$BR-rd" --repo "$T/repo" --priority high --on auto > "$T/out" 2> "$T/err"; check "$?" "2" "  --on auto too (it clears \$on and sets on_auto alone)"
-# a "kept" outcome used no force: the session's mark stays (raise spends it only when it raises)
+# a same-rank force raise commits a durable typed mark (ship-priority S4, R6) and spends the session's force mark (R7);
+# a --dry-run (or a lower rank) writes nothing and keeps the mark
 mkdir -p "$FM"; : > "$FM/s-suite"
 CLAUDE_CODE_SESSION_ID=s-suite python3 "$QB" raise --repo "$T/repo" --branch "$BR-rd" --priority force "${QC[@]}" > /dev/null
 check "$(qget repo--rd priority) $([ -f "$FM/s-suite" ] && echo kept || echo spent)" "force spent" "the finish raised to force, its mark spent"
 : > "$FM/s-suite"
-CLAUDE_CODE_SESSION_ID=s-suite "$B/dispatch" "$BR-rd" --repo "$T/repo" --priority force > "$T/out" 2> "$T/err"; check "$?" "0" "dispatch --priority force on a finish at force: 0"
+CLAUDE_CODE_SESSION_ID=s-suite "$B/dispatch" "$BR-rd" --repo "$T/repo" --priority force --dry-run > "$T/out" 2> "$T/err"; check "$?" "0" "dispatch --priority force --dry-run on a finish at force: 0"
 has "$T/out" "kept fleet:repo--rd at force" "  kept, never raised"
-check "$([ -f "$FM/s-suite" ] && echo kept || echo spent)" "kept" "  and the mark kept: a kept rank used no force"
+check "$([ -f "$FM/s-suite" ] && echo kept || echo spent)" "kept" "  and the mark kept on --dry-run"
+CLAUDE_CODE_SESSION_ID=s-suite "$B/dispatch" "$BR-rd" --repo "$T/repo" --priority force > "$T/out" 2> "$T/err"; check "$?" "0" "dispatch --priority force on a finish at force: 0"
+has "$T/out" "kept fleet:repo--rd at force" "  kept, typed mark written"
+check "$([ -f "$FM/s-suite" ] && echo kept || echo spent)" "spent" "  and the mark spent: committing a durable typed force mark uses the owner's force"
 rm -f "$FM/s-suite"
 python3 "$QB" cancel --repo "$T/repo" --branch "$BR-rd" "${QC[@]}" > /dev/null
 "$B/dispatch" "$BR-rd" --repo "$T/repo" --priority high --dry-run > "$T/out" 2> "$T/err"

@@ -3897,7 +3897,7 @@ if [ -n "$raise_on" ]; then
                   echo "dispatch: $branch's queue entry moved while it was raised, so nothing was raised — dispatch --queue says where it is now; raise it again if it still waits — end with the WAITING line — the next step waits for a run to end" >&2; exit 2;;
          *) echo "dispatch: $branch's finish waits in the queue at its rank: no build queued (dispatch --queue)";;
        esac
-       # no spend_mark here: raise spends the mark when it raises, and a "kept" used none (the review)
+       # no spend_mark here: raise spends the mark itself, for a raise and for a `force` kept at its rank; any other "kept" uses none
        exit 0;;
     *) out="${err:-$out}"; [ -n "$out" ] || out="the queue could not say whether a finish or queued build of $branch waits (dispatch-queue raise exit $rc): nothing queued — a build put now could replace it"
        echo "dispatch: $out" >&2; exit 2;;

@@ -38365,7 +38365,28 @@ def say_ship(a: Any, st: Any, doc: str, seen: list[tuple[str, str, str, bool, st
         print("no live entry names this ship yet: its next put starts at %s" % a.word)
     if not a.branch:
         print("no --branch named: a landing of the doc's own branch, or an answer's build on it, keeps its rank")
-    print("the Course page's switch still writes the doc's own line, which this ship's queue entries no longer read")
+    if not a.by:
+        print("the Course page's switch still writes the doc's own line, which this ship's queue entries no longer read")
+
+
+def keep_said(a: Any, s: Any, k: str, cur: dict[str, Any], st: str, was: str) -> Optional[tuple[str, str]]:
+    """A person raising an entry to the rank it already holds still marks that rank as typed (R6), so an older page Save
+    read later does not move it. Returns (word, why) where the op failed CAS or a newer ship row overrode it, else None."""
+    if was != a.priority or a.dry_run:
+        return None
+    op = {"op": "set", "key": k, "cond": {"id": cur.get("id"), "state": st, "priority": was, "kind": cur.get("kind")}, "fields": {}}
+    rank_said(a, op, "now")
+    if RANK_SAID not in op:
+        return None
+    r = s.do([op], "%s %s kept at %s" % ("finish" if cur.get("kind") == FINISH else "build", k, was))[0]
+    if r != "set":
+        return was, "it moved meanwhile: %s" % r
+    over = ship_kept(s, k, a.priority)
+    if over:
+        return over, "its ship's word"
+    if a.priority == "force" and not caller_unattended():
+        spend_force()
+    return None
 
 
 def cmd_raise(a, ctx):
@@ -38447,7 +38468,8 @@ def cmd_raise(a, ctx):
         raise Refused("dispatch-queue raise: %s — the next step waits for a run to end" % why)
     was = cur.get("priority") or "normal"
     if RANKS.get(was, 2) <= RANKS[a.priority]:
-        print("kept %s at %s (asked %s: a finish is never lowered)" % (qid, was, a.priority))
+        kept = keep_said(a, s, k, cur, st, was)
+        print("kept %s at %s (%s)" % ((qid, kept[0], kept[1]) if kept else (qid, was, "asked %s: a finish is never lowered" % a.priority)))
         return 0
     tail = "" if st == "queued" else ": a running finish"   # raise-running: the live finish's run goes on untouched
     if a.dry_run:
@@ -38485,7 +38507,8 @@ def raise_build(a, s, k, cur, qid, repo):
         raise Refused("dispatch-queue raise: %s — the next step waits for a run to end" % why)
     was = cur.get("priority") or "normal"
     if RANKS.get(was, 2) <= RANKS[a.priority]:
-        print("kept %s at %s (asked %s: a %s build is never lowered by a raise)" % (qid, was, a.priority, "running" if live else "queued"))
+        kept = keep_said(a, s, k, cur, st, was)
+        print("kept %s at %s (%s)" % ((qid, kept[0], kept[1]) if kept else (qid, was, "asked %s: a %s build is never lowered by a raise" % (a.priority, "running" if live else "queued"))))
         return 0
     what = "a running build" if live else "a queued build"
     if a.dry_run:
