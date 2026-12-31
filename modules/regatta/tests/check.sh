@@ -2062,6 +2062,8 @@ check "$(REGATTA_DRIVE_ROOTS="$T/drive" REGATTA_CLAUDE_HOST=0 jk)" "loc" \
   "  a terminal outside claude-host with jev.env reads it before the Drive link"
 check "$(REGATTA_DRIVE_ROOTS="$T/drive" REGATTA_CLAUDE_HOST=1 jk)" "drv" \
   "  under claude-host the vault's .env comes first, so a rotation reaches it"
+check "$(CLAUDE_UNATTENDED=dispatch REGATTA_DRIVE_ROOTS="$T/drive" REGATTA_CLAUDE_HOST=1 jk)" "drv" \
+  "  an unattended caller under claude-host also reads the vault first"
 : > "$T/config/regatta/jev.env"
 check "$(CLAUDE_UNATTENDED=dispatch REGATTA_DRIVE_ROOTS="$T/drive" REGATTA_CLAUDE_HOST=0 jk)" "ERR JevError" \
   "  unattended skip applies once jev.env exists (empty copy never falls through to Drive)"
@@ -2085,11 +2087,11 @@ except j.JevError as e:
 PY
 j401() { JEV_LOG="$T/j401.jsonl" python3 -I "$T/j401.py" "$J" "$1" "$2"; }
 out=$(REGATTA_DRIVE_ROOTS="$T/drive" REGATTA_CLAUDE_HOST=0 j401 401 models)
-check "$out" "401 True False" "  models() 401 on the key jev.env gave names jev.env (no --sync hint before S9)"
+check "$out" "401 True True" "  models() 401 on the copy names jev.env and jev key --sync"
 out=$(REGATTA_DRIVE_ROOTS="$T/drive" REGATTA_CLAUDE_HOST=0 j401 401 ask)
-check "$out" "401 True False" "  ask() 401 on the key jev.env gave names jev.env too"
+check "$out" "401 True True" "  ask() 401 on the copy names jev.env and jev key --sync too"
 out=$(REGATTA_DRIVE_ROOTS="$T/drive" REGATTA_CLAUDE_HOST=0 j401 403 models)
-check "$out" "403 True False" "  403 on jev.env names jev.env as well"
+check "$out" "403 True True" "  403 on jev.env names jev.env and jev key --sync as well"
 out=$(REGATTA_DRIVE_ROOTS="$T/drive" REGATTA_CLAUDE_HOST=0 j401 422 models)
 check "$out" "422 False False" "  non-auth 4xx on jev.env adds no stale-copy note"
 out=$(REGATTA_DRIVE_ROOTS="$T/drive" REGATTA_CLAUDE_HOST=1 j401 401 models)
@@ -2098,7 +2100,11 @@ rm -f "$T/config/regatta/jev.env" "$T/config/regatta/.env"
 ln -s "$T/k.env" "$T/config/regatta/jev.env"
 check "$(jk)" "ERR JevError" "  symlinked jev.env is refused and never falls back to .env.fallback"
 rm -f "$T/config/regatta/jev.env" "$T/j401.py" "$T/j401.jsonl"
+: > "$T/config/regatta/jev.env"
+check "$(jk)" "ERR JevError" "  an empty copy without .env never reads the existing .env.fallback"
+rm -f "$T/config/regatta/jev.env"
 printf 'TYPESAFE_API_KEY=own\n' > "$T/config/regatta/.env"
+check "$(python3 -I "$M/tests/jev_key.py" 2>&1)" "ok" "  key check/sync: digests, modes, refusal, atomic writes and no value in logs"
 
 echo "the shim (P5: one shape for every Python file)"
 mkdir -p "$T/old/hooks" "$T/old/bin"

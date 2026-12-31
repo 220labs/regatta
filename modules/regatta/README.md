@@ -78,8 +78,9 @@ As a plugin (the session face): `claude plugin marketplace add <this repo>`, the
 - **Private config**: every file keeps its environment override (for a test suite or one shell,
   never exported), and its default is `${REGATTA_CONFIG}/<module>/<file>`. For the core:
   `regatta/models.json` (the gate's table; a site it lacks runs the module's row beside the gate),
-  `regatta/cost-ratio.json`, `regatta/.env` and `regatta/.env.fallback` (Jev's key; the second read
-  only where no first exists), `regatta/laptop` (this Mac's laptop: its own name on a laptop, the primary elsewhere),
+  `regatta/cost-ratio.json`, `regatta/.env`, `regatta/jev.env` and `regatta/.env.fallback` (Jev's key;
+  `jev.env` is read first only where `.env` is a Drive link outside `claude-host`; `.env.fallback` is read
+  only where neither exists), `regatta/laptop` (this Mac's laptop: its own name on a laptop, the primary elsewhere),
   `regatta/laptops` (every laptop, one per line, the primary first; absent, `regatta/laptop` alone),
   `regatta/secrets` (the shared `.env` folder), `wharf/repos.json` (the registry, read by
   `common.repos_json()`, `CLAUDE_REPOS_JSON` over it).
@@ -110,6 +111,19 @@ As a plugin (the session face): `claude plugin marketplace add <this repo>`, the
   comments); `regatta check` reports each one that is unreadable, or missing where an overlay is
   installed. The core's import never refuses on them: the module refuses when it uses one.
 - `gate set` writes the real file behind a config symlink, and refuses one on a `main` checkout.
+
+`jev key --sync [--from FILE]` copies only `TYPESAFE_API_KEY` from the config dir's `regatta/.env`
+(or `FILE`) into the local `regatta/jev.env`, atomically at mode 0600. Run it in a terminal on
+each host: an unattended caller is refused, one that has `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` set or
+neither says `CLAUDE_CODE_SESSION_ATTENDED=1` nor has a terminal included. A config folder
+inside a cloud drive is refused too. Repeating it with the same key and mode leaves the file
+unchanged. Status goes to `jev-key.jsonl` in the log dir (`JEV_KEY_LOG` overrides it), without values
+or digests. Agents cannot open the copy or its `.jev.env.*.tmp` files.
+`jev key [--check] [--from FILE]` is read-only: it checks the local file and compares key digests
+where the source reads, including in a terminal and with `--from`. An unattended check outside
+`claude-host` skips the default Drive source and says it was not checked; an unreadable or absent
+default source is also named. A stale or invalid copy exits 1; sync refuses an unattended caller
+with exit 2. A 401/403 from the copy names it and asks for `jev key --sync`.
 
 ## Limits: changed live, on one host or the fleet
 

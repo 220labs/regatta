@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `jev key --check | --sync [--from FILE]`: read-only digest comparison and an idempotent atomic 0600 local copy, refusing a sync from an unattended caller (a marker, or neither `CLAUDE_CODE_SESSION_ATTENDED=1` nor a terminal), into a cloud drive or over a non-regular target, with status-only logs. Copy authentication failures and Drive errors name `jev key --sync`; empty copies are named without reading the fallback. Every key path is read, compared and replaced where the kernel finds it, through a symlink followed by `..` as well; an explicit `JEV_ENV_FILE` that names no file falls through to the copy; and a personal copy always blocks the partner fallback (jev-gates-split S9).
 - `jev`: read the local non-Drive key copy (`regatta/jev.env`) ahead of a Drive-backed `regatta/.env` outside `claude-host`, keep `.env` first wherever it reads without Drive so rotated keys take effect, keep trying a Drive-backed `.env` while `jev.env` is absent, refuse symlinked or non-regular `jev.env`, and name `jev.env` on a 401/403 from the copy (jev-gates-split S8).
 - coding-scope S9 (2026-12-30): dropped the two temporary S5 `root` rows for `comms/hooks/contacts_scope.py` and
   `sextant/bin/navigate` from `tests/overlay_refs.txt` along with their overlay-marker fallbacks.

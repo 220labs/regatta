@@ -11,7 +11,8 @@ A PreToolUse hook on Read|Grep|Glob and Edit|Write|NotebookEdit|Bash, installed 
 overlay's `bootstrap.sh --hooks`, or this plugin's hooks.json). The folder holds every repo's
 `.env`, and a repo's `.env` is a symlink into it (the home repo's docs/secrets-2026-09-24.md).
 Apps read their values themselves through that link — `python3 scripts/ha.py …` never names the
-file, so it is never stopped here. Values go in by the owner's hand.
+file, so it is never stopped here. Values go in by the owner's hand. The local key copy
+`regatta/jev.env` and its `.jev.env.*.tmp` files in the config dir are closed too.
 
 Which folders: `_secrets` and `_contacts` in every Google Drive shared drive this Mac mounts (a
 shared drive is a vault when it holds one). Their names, for a path the hook cannot resolve (a
@@ -718,7 +719,8 @@ def cli_logins():
     native home, so both homes are guarded. telegram-rig's bot.json and api.json sit in the config dir and
     user.session in the state dir. The mail rigs and comms use the config/state dirs and confidential scopes'
     anchor checkouts. Discord's bot.json uses the config dir; the channel's .env uses its state-dir
-    override or a Claude home, including the native home under a moved HOME."""
+    override or a Claude home, including the native home under a moved HOME. The config dir's
+    regatta/jev.env and its .jev.env.*.tmp files are guarded even without Drive."""
     files = [os.path.join(h, ".oauth-token") for h in claude_homes()]
     files += [os.path.join(h, "channels", "discord", ".env") for h in claude_homes()]
     files += [os.path.join(h, ".claude", "channels", "discord", ".env") for h in own_homes()]

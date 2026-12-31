@@ -4,6 +4,7 @@
     jev ask --questions FILE [--state FILE|-] [--model M] [--source REPO] [--approved TEXT] [--dry-run]
     jev check --questions FILE [--state FILE|-]      offline: shape and token budget, no call
     jev models                                       the aliases the account can send
+    jev key [--check | --sync] [--from FILE]           check or refresh the local key copy
 
 From Python (the core's loader):
 
@@ -76,11 +77,14 @@ import argparse
 from collections import namedtuple
 import json
 import errno
+import hashlib
 import os
+import shlex
 import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -296,18 +300,22 @@ def local_key_path():
 
 
 def _norm_path(path):
+    """The path with its parent resolved as the kernel walks it; the final link stays, for the local-file and Drive
+    checks. A parent the kernel cannot walk names no file, so it stays as spelled: realpath would drop `missing/..`
+    and make the path pass for the local copy."""
+    parent = os.path.dirname(path) or "."
     try:
-        return os.path.normpath(path) if os.path.isabs(path) else os.path.abspath(path)
-    except OSError:
-        return os.path.normpath(path)
+        return os.path.join(os.path.realpath(parent), os.path.basename(path)) if os.path.isdir(parent) else path
+    except OSError:   # a relative path in a removed working directory
+        return path
 
 
 def _read_env_key(path, local_only=False):
     """(value_or_None, err_or_None) for TYPESAFE_API_KEY in PATH; never returns or logs another key."""
-    norm = os.path.normpath(path)
+    # Keep kernel traversal for sources and destinations: link/../key.env may be outside link's parent.
     if local_only:
         try:
-            st = os.lstat(norm)
+            st = os.lstat(path)
         except OSError as e:
             if e.errno == errno.ENOENT:
                 return None, None
@@ -318,7 +326,7 @@ def _read_env_key(path, local_only=False):
             return None, "%s unreadable: not a regular file" % path
     flags = os.O_RDONLY | (getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) if local_only else 0)
     try:
-        fd = os.open(norm, flags)
+        fd = os.open(path, flags)
         with os.fdopen(fd, "r", encoding="utf-8") as fh:
             if local_only and not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
                 return None, "%s unreadable: not a regular file" % path
@@ -327,7 +335,9 @@ def _read_env_key(path, local_only=False):
                 if line.startswith("export "):
                     line = line[7:].lstrip()
                 if line.startswith("TYPESAFE_API_KEY="):
-                    v = line.split("=", 1)[1].strip().strip('"').strip("'")
+                    v, last = line.split("=", 1)[1], None
+                    while v != last:   # to a fixed point, so the bare line key_sync writes reads back the same
+                        v, last = v.strip().strip('"').strip("'"), v
                     if v:
                         return v, None
     except OSError as e:
@@ -342,10 +352,7 @@ def _read_env_key(path, local_only=False):
 
 
 def _unattended():
-    if hasattr(common, "unattended_caller"):
-        return common.unattended_caller()
-    return next(("%s=%s" % (k, os.environ[k]) for k in ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED",
-                "AUTOFINISH_CALLER_UNATTENDED") if os.environ.get(k)), None)
+    return common.unattended_caller()
 
 
 def _key():
@@ -364,15 +371,14 @@ def _key_and_path():
     env_file = os.path.join(cfg, ".env")
     local_norm, env_norm = _norm_path(local), _norm_path(env_file)
     has_local = os.path.lexists(local_norm)
-    drive = getattr(common, "drive_backed", None)
-    chost = getattr(common, "claude_host", None)
-    in_chost = bool(chost and chost())
-    is_drive = bool(drive and drive(env_norm))
+    in_chost = common.claude_host()
+    is_drive = common.drive_backed(env_norm)
     # the vault's own .env first wherever it reads without Drive (a plain file, or under claude-host), so a key
     # rotated there reaches every caller; jev.env first only where the .env is a Drive link this process may not open
     env_first = not is_drive or in_chost
     own = []
-    for cand in (os.environ.get("JEV_ENV_FILE"), env_file if env_first else None,
+    # a trailing slash would make the kernel refuse a real file, and the fallback answer for it
+    for cand in ((os.environ.get("JEV_ENV_FILE") or "").rstrip("/"), env_file if env_first else None,
                  local if has_local else None, None if env_first else env_file):
         if cand and _norm_path(cand) not in {_norm_path(x) for x in own}:
             own.append(cand)
@@ -387,18 +393,141 @@ def _key_and_path():
         is_drive_env = norm == env_norm and is_drive
         # While jev.env is absent a Drive-backed .env is tried as on main; skip it unattended only once the copy exists.
         if is_drive_env and has_local and unattended and not in_chost:
-            unreadable.append("%s unreadable: Drive-backed and unreachable in an unattended job" % p)
+            unreadable.append("%s unreadable: Drive-backed and unreachable in an unattended job — "
+                              "run `jev key --sync` in a terminal to copy TYPESAFE_API_KEY locally" % p)
             continue
         v, err = _read_env_key(p, local_only=is_local)
         if v:
             return v, p
         if err:
+            if is_drive_env:
+                err += " — run `jev key --sync` in a terminal to copy TYPESAFE_API_KEY locally"
             unreadable.append(err)
+        elif is_local and has_local:
+            unreadable.append("%s holds no TYPESAFE_API_KEY — run `jev key --sync` in a terminal" % p)
     if unreadable:
         raise JevError("; ".join(unreadable))
     raise JevError("no TYPESAFE_API_KEY in the environment or the config dir's regatta/jev.env, regatta/.env / "
                    "regatta/.env.fallback — make one at https://console.typesafe.ai/keys and link "
-                   "it there (the overlay's bootstrap.sh --config)")
+                   "it there (the overlay's bootstrap.sh --config), or copy one with `jev key --sync --from FILE`")
+
+
+def _key_log(status, path, detail=None):
+    """Key-sync status only, never values or digests."""
+    rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "host": socket.gethostname().split(".")[0],
+           "action": "sync", "status": status, "path": path}
+    if detail:
+        rec["detail"] = str(detail)[:240]
+    path = os.environ.get("JEV_KEY_LOG") or os.path.join(log_dir(), "jev-key.jsonl")
+    try:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec) + "\n")  # ASCII: a path that is not UTF-8 still logs
+    except OSError:
+        pass
+
+
+def key_check(src=None):
+    """Read-only (ok, message): validate the local copy and compare digests wherever the source reads."""
+    dest = local_key_path()
+    try:
+        st = os.lstat(dest)
+    except FileNotFoundError:
+        return False, "jev key: missing (%s) — run `jev key --sync` in a terminal" % dest
+    except OSError as e:
+        return False, "jev key: %s unreadable: %s" % (dest, e.strerror)
+    if not stat.S_ISREG(st.st_mode):
+        return False, "jev key: %s must be a regular 0600 local file (no symlink)" % dest
+    if stat.S_IMODE(st.st_mode) != 0o600:
+        return False, "jev key: %s has mode %04o (must be 0600) — run `jev key --sync`" % (dest, stat.S_IMODE(st.st_mode))
+    val, err = _read_env_key(dest, local_only=True)
+    if err or not val:
+        return False, "jev key: %s" % (err or "%s holds no TYPESAFE_API_KEY — run `jev key --sync`" % dest)
+    source = src or os.path.join(_cfg_dir(), ".env")
+    if not src and common.drive_backed(_norm_path(source)) and _not_attended() and not common.claude_host():
+        return True, "jev key: ok (%s, mode 0600; source .env not checked in an unattended job)" % dest
+    sval, serr = _read_env_key(source)
+    if serr:
+        return True, "jev key: ok (%s, mode 0600; source %s unreadable here)" % (dest, source)
+    if not sval:
+        if os.path.exists(source):
+            return False, "jev key: source %s holds no TYPESAFE_API_KEY" % source
+        if src:
+            return False, "jev key: source %s does not exist" % source
+        return True, "jev key: ok (%s, mode 0600; source .env absent, not compared)" % dest
+    if hashlib.sha256(sval.encode()).digest() != hashlib.sha256(val.encode()).digest():
+        hint = "jev key --sync" + (" --from " + shlex.quote(src) if src else "")
+        return False, "jev key: stale (%s differs from %s) — run `%s`" % (dest, source, hint)
+    return True, "jev key: ok (%s, mode 0600)" % dest
+
+
+def _not_attended():
+    """What makes this caller unattended for the key verbs, or None. No marker is no proof of attendance: a `claude -p` says
+    ATTENDED=0, a bare job has no terminal; an attended session's Bash has none either, and says 1."""
+    said = os.environ.get("CLAUDE_CODE_SESSION_ATTENDED")
+    who = _unattended() or ("CLAUDE_CODE_SESSION_ATTENDED=0" if said == "0" else None)
+    if not who and os.environ.get("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"):
+        who = "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"
+    if who or said == "1":
+        return who
+    try:
+        return None if sys.stdin.isatty() else "no terminal"
+    except (AttributeError, OSError, ValueError):
+        return "no terminal"
+
+
+def _in_drive(folder):
+    """True where FOLDER, links resolved, lies under a cloud drive's mount."""
+    real = os.path.realpath(folder)
+    return any(real == r or real.startswith(r + os.sep) for r in common.drive_roots())
+
+
+def key_sync(src=None):
+    """Copy only TYPESAFE_API_KEY atomically at 0600; refuse unattended callers and non-regular targets."""
+    dest = local_key_path()
+    who = _not_attended()
+    if who:
+        msg = "jev key --sync: refused in an unattended session (%s) — run in a terminal" % who
+        _key_log("refused", dest, msg)
+        return 2, msg
+    tmp = None
+    try:
+        st = os.lstat(dest) if os.path.lexists(dest) else None
+        if st and not stat.S_ISREG(st.st_mode):
+            raise JevError("%s must be a regular local file (no symlink); remove it first" % dest)
+        if _in_drive(os.path.dirname(dest)):
+            raise JevError("%s lies in a cloud drive; the copy must be on this machine's own disk" % dest)
+        source = src or os.path.join(_cfg_dir(), ".env")
+        val, err = _read_env_key(source)
+        if err or not val:
+            raise JevError(err or ("no TYPESAFE_API_KEY in %s" if os.path.exists(source) else "source %s does not exist") % source)
+        cur, cerr = _read_env_key(dest, local_only=True)
+        if (st and stat.S_IMODE(st.st_mode) == 0o600 and not cerr and cur
+                and hashlib.sha256(cur.encode()).digest() == hashlib.sha256(val.encode()).digest()):
+            _key_log("unchanged", dest)
+            return 0, "jev key: unchanged (%s, already in sync)" % dest
+        parent = os.path.dirname(dest)
+        os.makedirs(parent, exist_ok=True)
+        # mkstemp applies abspath(dir): resolve links before it can fold a following '..'.
+        parent = os.path.realpath(parent)
+        fd, tmp = tempfile.mkstemp(prefix=".jev.env.", suffix=".tmp", dir=parent)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            os.fchmod(fh.fileno(), 0o600)
+            fh.write("TYPESAFE_API_KEY=%s\n" % val)
+        os.replace(tmp, dest)
+        tmp = None
+    except (OSError, JevError) as e:
+        msg = "jev key --sync: %s" % (e if isinstance(e, JevError) else "could not write %s: %s" % (dest, e.strerror))
+        _key_log("error", dest, msg)
+        return 1, msg
+    finally:
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    _key_log("synced", dest)
+    return 0, "jev key: synced (%s, mode 0600)" % dest
 
 
 def repo_of(path):
@@ -1557,7 +1686,7 @@ def _stale_hint(e, kpath):
     """E, naming the local copy where a refused key (401, 403) came from jev.env (jev-gates fix round 2)."""
     if e.status not in (401, 403) or not kpath or _norm_path(kpath) != _norm_path(local_key_path()):
         return e
-    err = JevError("%s — the key came from %s (local copy may be stale)" % (e, kpath), e.status)
+    err = JevError("%s — the key came from %s; run `jev key --sync` in a terminal" % (e, kpath), e.status)
     err.attempts = getattr(e, "attempts", 1)
     return err
 
@@ -1588,8 +1717,22 @@ def main(argv=None):
                            % (WHO, ", ".join(GUARDED) or "none configured")).replace("%", "%%"))
             p.add_argument("--dry-run", action="store_true", help="print the request body; no call")
     sub.add_parser("models")
+    kp = sub.add_parser("key", help="check or sync the local non-Drive key copy")
+    km = kp.add_mutually_exclusive_group()
+    km.add_argument("--check", action="store_true", help="check local key readiness (default; read-only)")
+    km.add_argument("--sync", action="store_true", help="copy TYPESAFE_API_KEY to local 0600 regatta/jev.env")
+    kp.add_argument("--from", dest="src", help="source .env file (default: <config>/regatta/.env)")
     a = ap.parse_args(argv)
     try:
+        if a.cmd == "key":
+            if a.sync:
+                rc, msg = key_sync(a.src)
+            else:
+                ok, msg = key_check(a.src)
+                rc = 0 if ok else 1
+            # a config path that is not UTF-8 must not turn a finished sync into a traceback
+            print(msg.encode("utf-8", "backslashreplace").decode(), file=sys.stdout if rc == 0 else sys.stderr)
+            return rc
         if a.cmd == "models":
             for m in models():
                 print("%-14s %s  %s" % (m.get("name"), (m.get("release_date") or "")[:10], m.get("description")))

@@ -5163,21 +5163,26 @@ def claude_host():
         return False
 
 
+def drive_roots():
+    """The cloud drives' mounts, each as spelled and as resolved: REGATTA_DRIVE_ROOTS (':'-separated; the suites'
+    stand-in drives), else macOS's own folder for File Provider drives."""
+    roots = os.environ.get("REGATTA_DRIVE_ROOTS") or os.path.expanduser("~/Library/CloudStorage")
+    return {x for r in filter(None, roots.split(":"))
+            for x in (os.path.normpath(os.path.abspath(os.path.expanduser(r))), os.path.realpath(os.path.expanduser(r)))}
+
+
 def drive_backed(p):
     """True when the config key p is a link whose own text points under a cloud drive's mount: the one
     kind of file an ungranted process blocks on opening (S4). Only such a key is read from its local copy
     outside claude-host; a plain file, or a link elsewhere, reads as it always did — nothing blocks on it,
     and a copy there would freeze tenancy on every host without claude-host (Linux, a public install;
     the S4 finish review, 2026-10-25). Judged from readlink's text, never a stat into the drive. The
-    mounts: REGATTA_DRIVE_ROOTS (':'-separated; the suites' stand-in drives), else macOS's own folder for
-    File Provider drives, below."""
+    mounts: drive_roots()."""
     try:
         p = os.fspath(p)
         if not os.path.islink(p):
             return False
-        roots = os.environ.get("REGATTA_DRIVE_ROOTS") or os.path.expanduser("~/Library/CloudStorage")
-        roots = {x for r in filter(None, roots.split(":"))
-                 for x in (os.path.normpath(os.path.abspath(os.path.expanduser(r))), os.path.realpath(os.path.expanduser(r)))}
+        roots = drive_roots()
         for _ in range(8):   # a link to a link (a worktree's .env → main's → the drive): each hop by its text
             parent = os.path.realpath(os.path.dirname(os.path.abspath(p)))
             p = os.path.normpath(os.path.join(parent, os.readlink(p)))

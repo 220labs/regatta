@@ -6,6 +6,7 @@
   generation, cleanup and checking share its normalized fields. The receiver suite aborts before cleanup on
   failed or empty temporary-directory creation or failed path resolution.
 
+- Document the existing credential wall for `regatta/jev.env` and its `.jev.env.*.tmp` files in the chart and guard docstrings (jev-gates-split S9).
 - ship-order S5 (2026-12-30, `docs/ship-order-2026-12-29.md`): `hosts`'s `ENTRY_KEYS` keeps `ship_at` on open queue
   entries while confidential entries still strip it (`tests/hosts.sh`).
 
