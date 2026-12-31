@@ -1597,7 +1597,10 @@ or restored briefs (git 2.38 or newer, checked before this restoration). Already
 need no restoration. Conflicting changes and divergent history never hold and are never dropped: the
 snapshot goes to `refs/wip/claude/recovery-<sha>` (locally and on origin), the run's record names it
 (`snapshot_recovery`), one line of the first prompt tells the builder, and the build starts from the
-branch tip. Different local edits still hold for inspection. An existing local snapshot newer than origin's
+branch tip. An `--after` start clears a dead vendor run's edits before its merge, where origin holds all of them
+(`vendorcheckpoint.py dead-dirt <worktree>`), and keeps them on the same kind of ref: `git show
+refs/wip/claude/recovery-<sha>` reads them, and `dead-note <worktree>` prints what each Claude run there is told.
+Different local edits still hold for inspection. An existing local snapshot newer than origin's
 copy is retained. `run-vendor --discard-wip` retires saved work through the same durable publication
 receipt as completion, replacing the side ref with the current branch head under its observed lease.
 An owed discard publication holds the build before its first turn; the sweep retries it, so finalization

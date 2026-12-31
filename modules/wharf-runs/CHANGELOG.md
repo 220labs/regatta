@@ -53,6 +53,14 @@
 
 - coding-scope S9 (2026-12-30): `tests/test_builder_host.sh` proves flipping the owner's overlay marker and links to a
   data-only overlay root leaves every builder `KEYS` row byte-for-byte unchanged and leaks no overlay key or link (R7).
+- dead-vendor-dirty-tree (2026-12-30, logbook #8160): an `--after` start clears a dead vendor run's edits before it
+  merges `origin/<main>`, through `vendorcheckpoint.py dead-dirt`. It clears only where the branch's last vendor run on
+  this host is gone and this worktree was its own, no merge is open and no other session holds the tree, and where the
+  whole tree is that run's snapshot, which origin holds, read then. The snapshot first goes to
+  `refs/wip/claude/recovery-<sha>`, which nothing overwrites. Anything not held, not read or changed meanwhile, or a commit
+  origin lacks, removes nothing, and the refusal names it. Ignored files stay. Each Claude run in that worktree is told of
+  the ref until a vendor run takes the edits back or `run-vendor --discard-wip` drops them, and once one was told, no
+  vendor run lays them over its work. The note lies in the worktree's git dir, so a run on another host is not told.
 - Vendor GitHub parity S15 (2026-12-30): `bin/ghrelay.py`, the core of a folder relay that carries a sandboxed turn's `gh`
   call to a broker outside: a client that judges and then writes one request (words, file bytes, stdin, `GH_REPO`), and a
   broker that judges it again by wharf's one policy, on a context only its launcher gives, and runs gh in an empty folder.

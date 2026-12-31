@@ -10241,6 +10241,14 @@ after_merge() {
          || echo "FAILED: --after could not read whether $branch is curated (${cur:-exit $crc}); the next step waits for a run to end"
        return 1;;
   esac
+  # a dead vendor run's uncommitted edits would refuse this merge at every start: cleared only where origin holds each of
+  # them (vendorcheckpoint's dead_vendor_dirt). Anything else stands as it is, and the refusal below names the files
+  local dd=""
+  if [ -n "$(git -C "$wt" --no-optional-locks status --porcelain -uall 2>&1)" ]; then
+    dd=$(python3 "$here/bin/vendorcheckpoint.py" dead-dirt "$wt" 2>&1) && { echo "== $dd"; dd=""; }
+    dd=${dd##*$'\n'}   # a crash's last line is its reason
+    [ -z "$dd" ] || echo "== $dd"
+  fi
   # the message counts the predecessors and names none: a branch's name holds its host (node-identity-redo R3, R7), and
   # one in another repo (REPO:BRANCH, landed on that repo's main) is not for this repo's history, which is pushed where
   # that repo's scope may not reach (the landing review)
@@ -10278,7 +10286,7 @@ after_merge() {
     [ -z "$fz" ] || rm -f "$fz"
     why=$(printf '%s\n' "$out" | grep -E '^(fatal|error): ' | tail -n 1)
     [ -n "$why" ] || why=$(printf '%s\n' "$out" | sed '/^[[:space:]]*$/d' | tail -n 1)
-    host_fail "merging origin/$m into $branch failed on $self_host with no conflict (--after; git: ${why:-exit $rc}); not running" after-merge
+    host_fail "merging origin/$m into $branch failed on $self_host with no conflict (--after; ${dd:+$dd; }git: ${why:-exit $rc}); not running" after-merge
     return 1
   fi
   echo "== --after: merged origin/$m into $branch (a merge, never a rebase)"
@@ -11435,6 +11443,10 @@ When the brief leaves a decision you cannot make from it, do not ask (AskUserQue
   [ -z "$stored_applied" ] || prompt="$prompt
 
 $stored_applied"
+  # what clearings here left on recovery refs (dead_vendor_dirt), until a vendor run takes it back
+  dd_note=$(python3 "$here/bin/vendorcheckpoint.py" dead-note "$wt" 2>/dev/null) && prompt="$prompt
+
+$dd_note"
   # keel-requirements S7 (D2-B, R13, R15): the same two sentences as run-vendor's BUILDER_CUT_RULE, beside `keel step … done`
   cut_rule="Where a doc has \`## Requirements\` (\`must\` over \`should\` over \`could\`), the lower priority gives way in a conflict and two of the same priority become a D-item as above; you may drop a \`could\`, and a \`should\` only where it breaks a \`must\` or the step's size window, never a \`must\`, which leaves the step open and parks it on a D-item. Write each cut with its reason as a \`- not met: R<n> — why\` sub-bullet under the step, never in its status note, which \`keel step\` rewrites whole."
   prompt="$prompt When the brief names steps of a Course doc (a \`Steps:\` line), mark each one done once its check is green (and, where the review loop below runs, once it ended clean or land-split, or cap with park's land road) — \`python3 ${p_keel:-$here/bin/keel} step <doc> <S> done --branch $branch --stamp\` — and commit it: /finish and autofinish refuse a branch whose brief names an open step. $cut_rule"
@@ -11550,6 +11562,8 @@ The owner's ask mode (mode ask, skipper-modes S1): nothing answers this run's qu
     exit 1
   fi
   start_floor_gate claude   # the live floor at the start, after the wait, under the start lock
+  # past the last refusal: from here this run was told, so no later vendor run lays those edits over its work
+  [ -z "${dd_note:-}" ] || python3 "$here/bin/vendorcheckpoint.py" dead-note "$wt" told > /dev/null 2>&1 || true
   if [ "$headless" = 1 ]; then run_headless; queue_ended; stored_end; attempt_close; yolo_launch "$rc"; queue_claim; exit 0; fi
   fit_screen_name "run-$rname-$topic" || { rc_screen_fail "$scr_err"; exit 1; }
   run_rc "$prompt" "$wt" "run-$rname-$topic"; rc=$?

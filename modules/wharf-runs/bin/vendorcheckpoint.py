@@ -48,6 +48,7 @@ SAVED_REFS = "refs/vendor-checkpoints/"
 FETCHED = "refs/remotes/vendor-wip/"
 COMPLETED = "refs/vendor-completions/"
 LOCAL_AT = "vendor-snapshot-at"   # the last local mid-turn snapshot (its mtime: the PUSH_EVERY spacing)
+DEAD_NOTE = "dead-vendor-recovery"   # dead_vendor_dirt's clearings no vendor run took back: {branch, held: {sha: told}}
 STOP = "launcher stopped by signal"   # run-vendor's signal handler raises it as a Refused: never swallowed here
 NOT_RESTORED = ("cut continuation",)   # a snapshot's Reason: a discarded continuation's work never comes back
 # What only a run from after vendor checkpoints records: a record with none of them predates the feature
@@ -312,6 +313,16 @@ def owed(state: dict) -> bool:
                 or (done and not done.get("consumed") and not done.get("superseded")))
 
 
+def _rgit(wt: Path | str, *args: str, data: bytes | None = None, env: dict | None = None) -> bytes:
+    """Run git against WT with hooks and fsmonitor off so turns cannot intercept launcher inspection."""
+    r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", str(wt), *args],
+                       input=data, stdin=None if data is not None else subprocess.DEVNULL,
+                       capture_output=True, env=dict(env or os.environ, GIT_TERMINAL_PROMPT="0"), timeout=60)
+    if r.returncode:
+        raise v.Refused("checkpoint git %s failed: %s" % (args[0], r.stderr.decode(errors="replace")[-400:]))
+    return r.stdout
+
+
 class Checkpoints:
     def __init__(self, wt: Path, cli: str, state: dict, save: Callable[[], None], *,
                  lock: threading.RLock | None = None, recorded: bool = False) -> None:
@@ -339,14 +350,7 @@ class Checkpoints:
             self.save()
 
     def command(self, *args: str, data: bytes | None = None, env: dict | None = None) -> bytes:
-        # No hook (update-ref's reference-transaction, an index hook) and no fsmonitor in any launcher plumbing: a
-        # turn that can write the git dir may have planted one since the last trust check
-        r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", str(self.wt), *args],
-                           input=data, stdin=None if data is not None else subprocess.DEVNULL,
-                           capture_output=True, env=dict(env or os.environ, GIT_TERMINAL_PROMPT="0"), timeout=60)
-        if r.returncode:
-            raise v.Refused("checkpoint git %s failed: %s" % (args[0], r.stderr.decode(errors="replace")[-400:]))
-        return r.stdout
+        return _rgit(self.wt, *args, data=data, env=env)
 
     def trusted(self) -> None:
         if self.tainted:
@@ -502,8 +506,10 @@ class Checkpoints:
         previous = None if fresh else self.reuse(base, tree, spaced=spaced, local=local)
         if previous:
             return previous
-        if tree == self.command("rev-parse", base + "^{tree}").decode().strip() and origin:
-            if self.command("rev-list", "--count", origin + ".." + base).strip() == b"0":
+        if tree == self.command("rev-parse", base + "^{tree}").decode().strip():
+            # origin holds a cleared snapshot too (dead_vendor_dirt), and with it the commits it was made on
+            held = [r for r in (origin, self.state.get("dirt_cleared")) if r]
+            if held and self.command("rev-list", "--count", base, "--not", *held).strip() == b"0":
                 self.put(checkpoint_error=None)   # the verified clean tree needs no new snapshot
                 return None if local else self.retry_pending(spaced=spaced)
         self.trusted()
@@ -614,6 +620,10 @@ class Checkpoints:
         remote = self.remote_snapshot()
         if remote == rec["sha"]:
             return 0, "pushed snapshot already present on origin: " + remote
+        if self.state.get("dirt_cleared"):
+            # the side ref holds the work dead_vendor_dirt cleared: what is here since goes beside it, never over it
+            rec["recovery_ref"], rec["recovery_pushed"], line = self.keep_recovery(rec["sha"])
+            return (0, "pushed beside the cleared work: " + line) if rec["recovery_pushed"] else (3, line)
         if remote != expected:
             return self.preserve_conflict(rec)
         code, line = self.cp.publish_wip(self.gd, self.branch, self.state.get("session"), 5,
@@ -909,6 +919,8 @@ class Checkpoints:
                 self.keep_discarded(observed, keep)
             self.put(snapshot_discarded=True, checkpoint_remote=observed)
             self.discard_saved(observed)
+            if not keep:   # typed: the cleared work goes with the rest
+                (self.gd / DEAD_NOTE).unlink(missing_ok=True)
             return None
         if not observed:
             return self.restore_local()
@@ -1020,6 +1032,9 @@ class Checkpoints:
         if reason in NOT_RESTORED:
             self.recover(sha, "a cut continuation's half-done work is never restored over the branch")
             return None
+        if _cleared(self.gd, self.branch).get(sha):
+            self.recover(sha, "a Claude run was told of it and has worked on the branch since")
+            return None
         base = self.command("rev-parse", sha + "^").decode().strip()
         head = self.command("rev-parse", "HEAD").decode().strip()
         if self.command("rev-parse", sha + "^{tree}") == self.command("rev-parse", head + "^{tree}"):
@@ -1057,8 +1072,13 @@ class Checkpoints:
             raise v.Held("vendor snapshot holds a protected path; nothing restored")
         # Keep existing local edits only if they already equal the snapshot. Never overwrite an ignored file.
         if self.command("status", "--porcelain", "-uall").strip():
-            if self.tree(head) != self.command("rev-parse", tree + "^{tree}").decode().strip():
-                raise v.Held("local work differs from the vendor snapshot; nothing overwritten")
+            cur = self.tree(head)
+            want = self.command("rev-parse", tree + "^{tree}").decode().strip()
+            if cur != want:
+                diff = sorted(os.fsdecode(p) for p in self.command(
+                    "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", want, cur).split(b"\0") if p)
+                raise v.Held("local work differs from the vendor snapshot (%s); nothing overwritten" % (
+                    ", ".join(diff[:10]) or "protected or staged change"))
         else:
             if self.restore_blocked(head, tree):
                 raise v.Held("a local file blocks vendor snapshot restore; nothing overwritten")
@@ -1070,6 +1090,9 @@ class Checkpoints:
     def adopt(self, snapshot: str) -> None:
         self.put(restored_snapshot=dict(ref=self.cp.wip_ref(self.branch), sha=snapshot, turn=self.state.get("turns", 0) + 1,
                                         session=self.state.get("session"), consumed=False))
+        held = _cleared(self.gd, self.branch)
+        if held.pop(snapshot, None) is not None:
+            v.save(self.gd / DEAD_NOTE, {"branch": self.branch, "held": held})
 
     def restore_blocked(self, head: str, sha: str) -> bool:
         added = self.command("diff", "--name-only", "--diff-filter=A", "-z", head, sha).split(b"\0")
@@ -1105,12 +1128,15 @@ class Checkpoints:
                     pending.append(child)
         return True
 
-    def fingerprint(self) -> str:
-        """What a confirmed rescue saw, without hashing a blob: HEAD, the index's stat and every listed leaf's."""
+    def fingerprint(self, *, index_content: bool = False) -> str:
+        """What a confirmed rescue saw, without hashing a blob: HEAD, the index's stat and every listed leaf's.
+        INDEX_CONTENT takes what the index holds in place of its stat, which a git read that rewrites it moves."""
         h = hashlib.sha256(self.command("rev-parse", "HEAD").strip())
         index = Path(self.command("rev-parse", "--path-format=absolute", "--git-path", "index").decode().strip())
         names = sorted(p for p in self.command("ls-files", "-z", "--cached", "--others", "--exclude-standard").split(b"\0") if p)
-        for path, name in [(index, b"\0index")] + [(self.wt / os.fsdecode(n), n) for n in names]:
+        if index_content:
+            h.update(self.command("ls-files", "-z", "--stage", "-v"))
+        for path, name in ([] if index_content else [(index, b"\0index")]) + [(self.wt / os.fsdecode(n), n) for n in names]:
             try:
                 st = path.lstat()
                 h.update(name + b"\0%o:%d:%d:%d\0" % (st.st_mode, st.st_size, st.st_mtime_ns, st.st_ino))
@@ -1317,6 +1343,118 @@ def rescue(folder: Path) -> Rescued:
     return confirmed
 
 
+def _status_rows(run: Callable[..., bytes]) -> tuple[list[tuple[bytes, str, str | None]], list[str]]:
+    raw = [r for r in run("--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all",
+                         "--ignore-submodules=none").split(b"\0") if r]
+    rows, left, i = [], [], 0
+    while i < len(raw):
+        r = raw[i]; xy, path, i = r[:2], os.fsdecode(r[3:]), i + 1
+        old = os.fsdecode(raw[i]) if (xy[:1] in (b"R", b"C") or xy[1:2] in (b"R", b"C")) and i < len(raw) else None
+        if old is not None:
+            i += 1
+        (left.append(path) if xy == b"??" and buildend.is_result_name(path) else rows.append((xy, path, old)))
+    return rows, left
+
+
+def _unignored_by_reset(cp: Checkpoints, wt: Path, head: str, head_rows: list[bytes],
+                        ignored: list[bytes], blocked: set[str]) -> set[str]:
+    """Return currently ignored paths in WT that resetting `.gitignore` changes to HEAD would un-ignore."""
+    with tempfile.TemporaryDirectory(prefix="vendor-index-") as tmp:
+        twt, tidx = Path(tmp) / "wt", Path(tmp) / "index"
+        twt.mkdir()
+        env = dict(os.environ, GIT_INDEX_FILE=str(tidx), GIT_LITERAL_PATHSPECS="1", GIT_TERMINAL_PROMPT="0")
+        cp.command("read-tree", head, env=env)
+        for row in head_rows:
+            meta, _, path = row.partition(b"\t")
+            parts = meta.split()
+            if len(parts) >= 3 and parts[0].startswith(b"100") and (path == b".gitignore" or path.endswith(b"/.gitignore")):
+                dest = twt / os.fsdecode(path)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(cp.command("cat-file", "blob", parts[2].decode(), env=env))
+        for raw in ignored:
+            rel = os.fsdecode(raw)
+            name = rel.rstrip("/")
+            if name in blocked:
+                continue
+            target = twt / name
+            try:
+                if raw.endswith(b"/"):
+                    if not os.path.lexists(target):
+                        gd = target / ".git"
+                        (gd / "objects").mkdir(parents=True, exist_ok=True)
+                        (gd / "refs").mkdir(parents=True, exist_ok=True)
+                        (gd / "HEAD").write_text("ref: refs/heads/main\n")
+                else:
+                    src_st = (wt / rel).lstat()
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    if not os.path.lexists(target):
+                        if stat.S_ISLNK(src_st.st_mode):
+                            os.symlink("target", target)
+                        elif target.name == ".gitignore" and stat.S_ISREG(src_st.st_mode):
+                            target.write_bytes((wt / rel).read_bytes())   # it stays through the reset, and its rules with it
+                        else:
+                            target.open("wb").close()
+            except OSError:
+                return {name}
+        gd_root = cp.command("rev-parse", "--absolute-git-dir").decode().strip()
+        r = subprocess.run(
+            ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+             "--git-dir", gd_root, "--work-tree", str(twt),
+             "ls-files", "--others", "--exclude-standard", "-z"],
+            stdin=subprocess.DEVNULL, capture_output=True, env=env, timeout=60,
+        )
+        if r.returncode:
+            raise v.Refused("checkpoint git ls-files failed: %s" % r.stderr.decode(errors="replace")[-400:])
+        return {os.fsdecode(x.rstrip(b"/")) or os.fsdecode(x) for x in r.stdout.split(b"\0") if x}
+
+
+def _check_dirt_reset(cp: Checkpoints, wt: Path, rows: list[tuple[bytes, str, str | None]],
+                      head: str, snap_tree: str) -> tuple[Callable[[], bool] | None, list[str]]:
+    """Verify every dirty/staged entry in WT matches SNAP_TREE on HEAD; return (reset_fn, []) or (None, unsaved_paths)."""
+    dirty = set(_dirty_names(rows, []))
+    if any(b"U" in xy or xy in (b"DD", b"AA") for xy, _, _ in rows):
+        return None, sorted(dirty)
+    unsafe = dirty - set(cp.safe_names(dirty))
+    try:
+        wt_f = cp.tree(head, filters=True)
+        wt_u = cp.tree(head, filters=False) if wt_f != snap_tree else None
+    except v.Refused:
+        return None, sorted(dirty)
+    cur_tree = snap_tree if snap_tree in (wt_f, wt_u) else wt_f
+    def names(*a: str) -> set[str]:
+        return {os.fsdecode(p) for p in cp.command(*a).split(b"\0") if p}
+    diff_snap = names("diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", snap_tree, cur_tree) if cur_tree != snap_tree else set()
+    head_tree, index = cp.command("rev-parse", head + "^{tree}").decode().strip(), cp.command("write-tree").decode().strip()
+    third = (names("diff-tree", "-r", "--no-ext-diff", "--no-renames", "--name-only", "-z", head_tree, index)
+             & names("diff-tree", "-r", "--no-ext-diff", "--no-renames", "--name-only", "-z", snap_tree, index)
+             ) if index not in (head_tree, snap_tree) else set()
+    not_in_snap = dirty - names("diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", head, snap_tree)
+    head_rows = [row for row in cp.command("ls-tree", "-r", "-z", head).split(b"\0") if row]
+    restored = {row.split(b"\t", 1)[1] for row in head_rows if row.startswith((b"100", b"120"))}
+    parents = {b"/".join(p.split(b"/")[:i]) for p in restored for i in range(1, len(p.split(b"/")))}
+    ignored = [n for n in cp.command("ls-files", "--others", "--ignored", "--exclude-standard", "-z").split(b"\0") if n]
+    blocked = {os.fsdecode(n.rstrip(b"/")) or os.fsdecode(n) for n in ignored
+               if (n.rstrip(b"/") or n) in parents or any(b"/".join(n.split(b"/")[:i]) in restored for i in range(1, len(n.split(b"/"))))}
+    unignored = (_unignored_by_reset(cp, wt, head, head_rows, ignored, blocked)
+                 if ignored and any(Path(p).name == ".gitignore" for p in dirty) else set())
+    bad = unsafe | diff_snap | third | not_in_snap | blocked | unignored
+    if bad or cur_tree != snap_tree:
+        return None, sorted(bad | (dirty if bad and not (bad & dirty) else set())) or sorted(dirty)
+
+    def do_reset() -> bool:
+        cp.command("reset", "-q", "--hard", "--no-recurse-submodules", "HEAD")   # a submodule's edits are in no snapshot
+        for p in sorted(p for xy, p, _ in rows if xy == b"??"):
+            with contextlib.suppress(FileNotFoundError, NotADirectoryError):
+                parents = [parent for parent in reversed(Path(p).parents) if parent != Path(".")]
+                if all(stat.S_ISDIR((wt / parent).lstat().st_mode) for parent in parents) and not stat.S_ISDIR((wt / p).lstat().st_mode):
+                    (wt / p).unlink()
+                    for parent in reversed(parents):
+                        with contextlib.suppress(OSError):
+                            (wt / parent).rmdir()
+        return not _status_rows(cp.command)[0]
+    return do_reset, []
+
+
 def spent_dirt(wt: Path | str, remote: str) -> str | None:
     """park-prevention S3 (round 2's review): a builder whose sandbox held keeps its work uncommitted in its worktree
     (a snapshot never changes the builder's index or HEAD), while the remedy run on another host committed that work
@@ -1324,75 +1462,283 @@ def spent_dirt(wt: Path | str, remote: str) -> str | None:
     dirt, and stalecopy refuses a dirty tree. The dirt is spent when the worktree, read as a snapshot reads it, is a
     snapshot commit of HEAD that origin's branch REMOTE holds, and every dirty path is one that snapshot changed:
     then the tracked files go back to HEAD and the snapshot's untracked files are removed (origin holds every byte),
-    and the line saying so is returned. Anything else (more dirt, a rename, another tree, a read that fails) returns
+    and the line saying so is returned. Anything else (more dirt, another tree, a read that fails) returns
     None with the tree untouched, and the fire's road goes on as before. A typed result a killed launcher left untracked
     is no work: where it is the only dirt it is removed, since stalecopy, which runs next, refuses a copy for it."""
     wt = Path(wt)
     try:
         cp = Checkpoints(wt, "codex", {}, lambda: None, recorded=True)
-        def status(left=None):
-            """The dirt's rows, less an untracked typed result a killed launcher left (named in LEFT, where given)."""
-            rows = [r for r in cp.command("status", "--porcelain=v1", "-z", "--untracked-files=all").split(b"\0") if r]
-            mine = [r for r in rows if r[:2] == b"??" and buildend.is_result_name(os.fsdecode(r[3:]))]
-            if left is not None:
-                left += [os.fsdecode(r[3:]) for r in mine]
-            return [r for r in rows if r not in mine]
-
-        left = []
-        rows = status(left)
+        rows, left = _status_rows(cp.command)
         if not rows:
             for name in left:
                 (wt / name).unlink()
-        if not rows or any(r[:1] in (b"R", b"C") or r[1:2] in (b"R", b"C") for r in rows):
-            return None   # nothing to spend, or a rename's second path would be misread
-        dirty = {os.fsdecode(r[3:]) for r in rows}
-        if not dirty <= set(cp.safe_names(dirty)):
-            return None   # a snapshot omits protected paths; their deletion from its tree proves none of their bytes
+            return None
         head = cp.command("rev-parse", "HEAD").decode().strip()
         trees = {cp.tree(head, filters=True), cp.tree(head, filters=False)}
-        found = None
         for line in cp.command("rev-list", "--format=%T %P", head + ".." + remote).decode().splitlines():
             if line.startswith("commit "):
-                sha = line.split()[1]
-                continue
+                sha = line.split()[1]; continue
             parts = line.split()
             if parts and parts[0] in trees and parts[1:2] == [head] \
                     and TAG in cp.command("cat-file", "commit", sha).decode(errors="replace"):
-                found = (sha, parts[0])
-                break
-        if not found:
-            return None
-        index = cp.command("write-tree").decode().strip()
-        if index not in (cp.command("rev-parse", head + "^{tree}").decode().strip(), found[1]):
-            return None   # reset also replaces the index: its independent version must be saved on origin too
-        # no rename detection: a move lists both its paths, as the dirt (a deletion and a new file) does
-        changed = {os.fsdecode(p) for p in cp.command("diff", "--no-ext-diff", "--no-renames", "--name-only", "-z",
-                                                       head, found[1]).split(b"\0") if p}
-        if not dirty <= changed:
-            return None   # dirt the snapshot does not hold is no one's to drop
-        ignored = cp.command("ls-files", "--others", "--ignored", "--exclude-standard", "-z").split(b"\0")
-        if any(ignored):
-            restored = {row.split(b"\t", 1)[1] for row in cp.command("ls-tree", "-r", "-z", head).split(b"\0")
-                        if row.startswith((b"100", b"120"))}
-            for name in ignored:
-                parts = name.split(b"/")
-                if any(b"/".join(parts[:i]) in restored for i in range(1, len(parts))):
-                    return None   # reset would remove this ignored descendant with the directory blocking HEAD
-        untracked = {os.fsdecode(r[3:]) for r in rows if r[:2] == b"??"}
-        cp.command("reset", "-q", "--hard", "HEAD")
-        for p in sorted(untracked):
-            with contextlib.suppress(FileNotFoundError, NotADirectoryError):
-                parents = [parent for parent in reversed(Path(p).parents) if parent != Path(".")]
-                if not all(stat.S_ISDIR((wt / parent).lstat().st_mode) for parent in parents):
-                    continue
-                if not stat.S_ISDIR((wt / p).lstat().st_mode):
-                    (wt / p).unlink()
-        if status():
-            return None
-        return "the worktree's uncommitted work is snapshot %s, which origin's %s holds: reset to HEAD" % (
-            found[0][:12], remote)
+                reset_fn, _ = _check_dirt_reset(cp, wt, rows, head, parts[0])
+                if reset_fn and reset_fn():
+                    return "the worktree's uncommitted work is snapshot %s, which origin's %s holds: reset to HEAD" % (sha[:12], remote)
+                return None
     except (v.Refused, v.Held, OSError, ValueError, IndexError, subprocess.SubprocessError):
         return None
+
+
+def _run_snapshot(rec: dict) -> dict | None:
+    """Return rec's own snapshot dict, falling back to an adopted restored_snapshot."""
+    for key in ("snapshot", "restored_snapshot"):
+        snap = rec.get(key)
+        if isinstance(snap, dict):
+            return snap
+    return None
+
+
+def _last_dead_vendor_run(wt: Path, branch: str) -> tuple[Path | None, dict, set[str], str]:
+    """The dead vendor run to inspect for (wt, branch): its record's path and content, and every dead session id in
+    that chain. With no path, the last word says why where the newest run is not itself the live one, or where a
+    record written since that run started does not read: it may be a newer run's."""
+    real_wt = os.path.realpath(str(wt))
+    repo_root = os.path.realpath(str(Path(_rgit(wt, "rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip()).parent))
+    runs = Path(os.environ.get("HOME") or Path.home()) / "Library/Logs/claude-weekly/run-seed-runs"
+    found: list[tuple[tuple[float | int, int, str], Path, dict]] = []
+    torn: list[tuple[float, str]] = []
+    for p in sorted(runs.glob("*.json")) if runs.is_dir() else []:
+        try:
+            st = json.loads(p.read_text())
+            if (isinstance(st, dict) and st.get("mode") == "vendor" and st.get("branch") == branch
+                    and (not st.get("repo") or os.path.realpath(str(st["repo"])) == repo_root)):
+                s = st.get("started")
+                key = (s if isinstance(s, (int, float)) and not isinstance(s, bool) else 0, p.stat().st_mtime_ns, p.name)
+                found.append((key, p, st))
+        except (OSError, ValueError, TypeError, RecursionError):
+            with contextlib.suppress(FileNotFoundError):   # pruned since the listing
+                torn.append((p.stat().st_mtime, p.name))
+    ordered = [(p, st) for _, p, st in reversed(sorted(found, key=lambda item: item[0]))]
+    if not ordered:
+        return None, {}, set(), ""
+
+    def is_dead(rec: dict) -> bool:
+        # an ended run's pid may be another login's process by now; a launcher still saving holds vendor.lock
+        return (not any(isinstance(rec.get(k), bool) for k in ("pid", "turn_pid"))
+                and (bool(rec.get("ended")) or process_gone(rec.get("pid"), rec.get("proc_start")))
+                and process_gone(rec.get("turn_pid"), rec.get("turn_proc_start")))
+
+    def same_wt(rec: dict) -> bool:
+        return bool(rec.get("wt")) and os.path.realpath(str(rec["wt"])) == real_wt
+
+    if not same_wt(ordered[0][1]):
+        return None, {}, set(), ""
+    live = next((i for i, (_, rec) in enumerate(ordered) if same_wt(rec) and not is_dead(rec)), None)
+    if live is not None:
+        return None, {}, set(), "older vendor run %s reads as still alive" % ordered[live][1].get("session") if live else ""
+    dead_sessions: set[str] = set()
+    chosen = ordered[0]
+    for path, rec in ordered:
+        if not same_wt(rec) or not is_dead(rec):
+            break
+        if isinstance(rec.get("session"), str) and rec["session"]:
+            dead_sessions.add(rec["session"])
+        if tainted_record(rec) or _run_snapshot(rec) is not None or (rec.get("turns") and not rec.get("remedy")):
+            chosen = path, rec
+            break
+    begun = next(key[0] for key, path, _ in found if path == chosen[0])
+    late = [name for at, name in torn if at >= begun]
+    if late:
+        return None, {}, set(), "vendor run record %s does not read" % late[0]
+    return (*chosen, dead_sessions, "")
+
+
+def _dead_owner_lock(gd_root: Path, dead_sessions: set[str]) -> tuple[bytes | None, bool, str]:
+    """Inspect gd_root's owner lock; return (expected_bytes, should_unlink, state_or_why)."""
+    owner_path = gd_root / "claude" / v.common.OWNER_FILE
+    if not os.path.lexists(owner_path):
+        return None, False, ""
+    try:
+        if os.path.islink(owner_path):
+            raise ValueError("owner lock is a symlink")
+        expected = owner_path.read_bytes()
+        owner = json.loads(expected)
+        seen = owner.get("seen") if isinstance(owner, dict) else None
+        if not isinstance(seen, (int, float)) or isinstance(seen, bool):
+            raise ValueError("owner lock malformed")
+    except (OSError, ValueError, TypeError, RecursionError):
+        return None, False, "worktree lock unreadable"
+    if not owner.get("handover") and time.time() - float(seen) < v.common.OWNER_TTL:
+        if not owner.get("session") or owner.get("session") not in dead_sessions:
+            return expected, False, "live"
+        return expected, True, ""
+    return expected, False, ""
+
+
+def _snapshot_tree_at_head(cp: Checkpoints, wt: Path, head: str, sha: str) -> tuple[str | None, str]:
+    """Verify snapshot commit metadata and resolve the tree representing those edits on HEAD."""
+    body = cp.command("show", "-s", "--format=%B", sha).decode(errors="replace").splitlines()
+    parents = cp.command("rev-list", "--parents", "-n", "1", sha).decode().split()[1:]
+    if TAG not in body or not cp._matches_branch(body) or len(parents) != 1:
+        return None, "snapshot metadata invalid" if len(parents) == 1 else "snapshot base differs from HEAD"
+    if parents[0] == head:
+        return cp.command("rev-parse", sha + "^{tree}").decode().strip(), ""
+    anc = subprocess.run(["git", "-C", str(wt), "merge-base", "--is-ancestor", parents[0], head],
+                         capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
+    ver = re.search(rb"git version (\d+)\.(\d+)", cp.command("version"))
+    if anc.returncode != 0 or not ver or tuple(int(p) for p in ver.groups()) < (2, 38):
+        return None, "snapshot base differs from HEAD"
+    try:
+        return cp.command("merge-tree", "--write-tree", head, sha).decode().splitlines()[0], ""  # cq: git-floor git 2.38 checked immediately above
+    except v.Refused:
+        return None, "snapshot conflicts with HEAD"
+
+
+def _dirty_names(rows: list[tuple[bytes, str, str | None]], left: list[str]) -> list[str]:
+    """Every path _status_rows' answer touches, a rename's old one included."""
+    return sorted({p for _, p, _ in rows} | {old for xy, _, old in rows if old and (xy[:1] == b"R" or xy[1:2] == b"R")} | set(left))
+
+
+def _origin_refs(cp: Checkpoints, *names: str) -> dict[str, str]:
+    """What origin, asked now, holds each of NAMES at; one it lacks is left out."""
+    rows = [ln.split() for ln in cp.command("ls-remote", "--refs", "origin", *names).decode().splitlines()]
+    return {row[1]: row[0] for row in rows if len(row) == 2 and row[1] in names}
+
+
+def _held_snapshot(cp: Checkpoints, snap: dict | None) -> tuple[str, list[str], str]:
+    """SNAP's commit and origin's tip of the branch, if any, both as origin holds them now; or why SNAP is no copy."""
+    snap = snap or {}
+    sha, tip = str(snap.get("sha")), "refs/heads/" + cp.branch
+    refs = [snap[k] for k in ("ref", "recovery_ref") if isinstance(snap.get(k), str) and snap[k].startswith("refs/")]
+    if snap.get("consumed") or not re.fullmatch(r"[0-9a-f]{40}", sha) or not refs:
+        return "", [], "no runnable vendor snapshot"
+    there = _origin_refs(cp, tip, *refs)
+    if sha not in [there.get(r) for r in refs]:
+        return "", [], "snapshot %s not held on origin" % sha[:12]
+    return sha, [there[tip]] if tip in there else [], ""
+
+
+def _cleared(gd: Path, branch: str) -> dict[str, bool]:
+    """BRANCH's snapshots that dead_vendor_dirt cleared from this worktree and no vendor run took back, each with
+    whether a Claude run was told of it. A note that does not read is none: its refs stay on origin and in the logs."""
+    try:
+        rec = json.loads((gd / DEAD_NOTE).read_text())
+        return {k: bool(t) for k, t in rec["held"].items() if rec["branch"] == branch and re.fullmatch(r"[0-9a-f]{40}", k)}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return {}
+
+
+def dead_vendor_dirt(wt: Path | str) -> tuple[int, str]:
+    """Clear uncommitted dead-vendor edits back to HEAD only if the branch's last vendor run here is dead, owns WT
+    with no merge or other session lock, left git's config and hooks as its last check recorded them, and origin holds
+    that snapshot commit on ref or recovery_ref and every commit of HEAD. Origin is asked before the tree is judged, and
+    the tree is compared once more right before the reset, so an edit made meanwhile is never taken for a held one."""
+    wt, all_dirty = Path(wt), []
+
+    def say(names: list[str], why: str) -> str:
+        listed = ", ".join(names[:20]) + (" (+%d more)" % (len(names) - 20) if len(names) > 20 else "")
+        return "unsaved edits (%s): %s, in %s" % (why, listed or "unreadable status", wt)
+
+    try:
+        rows, left = _status_rows(lambda *a: _rgit(wt, *a))
+        if not rows:
+            return (3 if left else 2), ""
+        all_dirty = _dirty_names(rows, left)
+        branch = _rgit(wt, "branch", "--show-current").decode().strip()
+        if not branch.startswith("claude/"):
+            return 3, ""
+        record, rec, dead_sessions, why = _last_dead_vendor_run(wt, branch)
+        if record is None:
+            return 3, say(all_dirty, why) if why else ""
+        gd_root = Path(_rgit(wt, "rev-parse", "--absolute-git-dir").decode().strip())
+        if os.path.lexists(gd_root / "MERGE_HEAD"):
+            return 3, ""
+        owner_path = gd_root / "claude" / v.common.OWNER_FILE
+        expected_owner, unlink_owner, lock_state = _dead_owner_lock(gd_root, dead_sessions)
+        if lock_state == "live":
+            return 3, ""
+        if lock_state:
+            return 3, say(all_dirty, lock_state)
+        cli = rec.get("agent") or {"codex": "codex", "agy": "antigravity"}.get(rec.get("cli")) or "codex"
+        cp = Checkpoints(wt, cli if cli in v.CLIS else "codex", rec, merged_save(record, rec), recorded=True)
+        with (cp.gd / "vendor.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return 3, ""
+            if tainted_record(rec):
+                return 3, say(all_dirty, "tainted vendor record")
+            # what the killed turn planted since its last check could answer for origin (url.insteadOf) below. A planted
+            # filter may have run by now: dispatch's own `git status` in this tree comes before this file
+            why = salvage_refusal(rec)
+            if why:
+                return 3, say(all_dirty, why)
+            sha, tip, why = _held_snapshot(cp, _run_snapshot(rec))
+            if why:
+                return 3, say(all_dirty, why)
+            seen = cp.fingerprint(index_content=True)
+            head = cp.command("rev-parse", "HEAD").decode().strip()
+            # the snapshot's history counts: it holds the start's own merge of main, which no turn lived to push
+            ahead = cp.command("rev-list", "--oneline", head, "--not", sha, *tip).decode(errors="replace").splitlines()
+            if ahead:
+                return 3, say(all_dirty, "commits origin does not hold: %s" % "; ".join(ahead[:5]))
+            snap_tree, err_why = _snapshot_tree_at_head(cp, wt, head, sha)
+            if not snap_tree:
+                return 3, say(all_dirty, err_why)
+            rows, left = _status_rows(cp.command)
+            if not rows:
+                return (3 if left else 2), ""
+            all_dirty = _dirty_names(rows, left)
+            reset_fn, bad = _check_dirt_reset(cp, wt, rows, head, snap_tree)
+            if not reset_fn:
+                return 3, say(bad, "differs from vendor snapshot")
+            guard = v.common.owner_locked(cp.gd) if getattr(v.common, "owner_locked", None) else contextlib.nullcontext()
+            with guard:
+                if os.path.lexists(owner_path) and (
+                        os.path.islink(owner_path) or expected_owner is None or owner_path.read_bytes() != expected_owner):
+                    return 3, ""
+                if cp.fingerprint(index_content=True) != seen:
+                    return 3, say(all_dirty, "changed while they were checked")
+                held_why = cp.cp.push_held(cp.gd, rec.get("session"), side_ref=True)
+                if held_why:
+                    return 3, say(all_dirty, held_why)
+                rec_ref, _, rec_line = cp.keep_recovery(sha)
+                if _origin_refs(cp, rec_ref) != {rec_ref: sha}:   # origin's own answer, never the push's word
+                    return 3, say(all_dirty, "recovery ref %s could not be pushed (%s)" % (rec_ref, rec_line))
+                if cp.fingerprint(index_content=True) != seen:
+                    return 3, say(all_dirty, "changed while they were checked")
+                # both before the reset: a sweep after a cut must not read the empty tree as the work, and a clearing cut
+                # short must still say where the work is
+                cp.put(dirt_cleared=sha)
+                v.save(cp.gd / DEAD_NOTE, {"branch": branch, "held": {sha: False, **_cleared(cp.gd, branch)}})
+                if not reset_fn():
+                    return 3, "dead vendor work in %s is held in %s (%s); the tree was reset and is still dirty: %s" % (
+                        branch, rec_ref, sha[:12], ", ".join(_dirty_names(*_status_rows(cp.command))[:20]))
+                for p in left:
+                    with contextlib.suppress(OSError):
+                        (wt / p).unlink()
+                if unlink_owner and os.path.lexists(owner_path):
+                    owner_path.unlink()
+            return 0, "dead vendor work in %s is held in %s (%s): reset to %s" % (branch, rec_ref, sha[:12], head[:12])
+    except (v.Refused, v.Held, OSError, ValueError, TypeError, subprocess.SubprocessError) as ex:
+        return 3, say(all_dirty, str(ex).replace("\n", " ")[:120] or "unreadable worktree")
+
+
+def dead_note(wt: Path | str, told: bool = False) -> str:
+    """What each Claude run of WT's branch is told of the edits dead_vendor_dirt cleared there, or "" for none. It says
+    the same to every one until a vendor run takes them back, since no exit code tells a run that read it from one a
+    limit stopped. TOLD records that a run starts with it: restore() then leaves those snapshots on their refs."""
+    try:
+        gd = Path(_rgit(wt, "rev-parse", "--absolute-git-dir").decode().strip()) / "claude"
+        branch = _rgit(wt, "branch", "--show-current").decode().strip()
+        held = _cleared(gd, branch)
+        if held and told:
+            v.save(gd / DEAD_NOTE, {"branch": branch, "held": dict.fromkeys(held, True)})
+    except (v.Refused, OSError, subprocess.SubprocessError):
+        return ""
+    return held and ("An earlier vendor run's unfinished edits were cleared from this worktree and are kept on origin. Read them "
+                     "with %s: take what is still missing, and ignore what the branch already has." % ", ".join(
+                         "`git show refs/wip/claude/recovery-%s`" % sha for sha in held)) or ""
 
 
 if __name__ == "__main__":
@@ -1402,6 +1748,15 @@ if __name__ == "__main__":
         if said:
             print(said)
         sys.exit(0 if said else 1)
+    if sys.argv[1:2] == ["dead-dirt"] and len(sys.argv) == 3:
+        rc, said = dead_vendor_dirt(sys.argv[2])
+        if said:
+            print(said)
+        sys.exit(rc)
+    if sys.argv[1:2] == ["dead-note"] and (len(sys.argv) == 3 or sys.argv[3:] == ["told"]):
+        said = dead_note(sys.argv[2], told=len(sys.argv) == 4)
+        print(said, end="")
+        sys.exit(0 if said else 1)
     if sys.argv[1:2] == ["salvage"] and len(sys.argv) == 3:   # a run record on stdin: `clear` and 0, or the refusal and 3
         import signal
         signal.signal(signal.SIGALRM, signal.SIG_DFL)   # its own end: dispatch-rc's salvage_run may die while it waits
@@ -1409,5 +1764,5 @@ if __name__ == "__main__":
         said = salvage_refusal(json.load(sys.stdin))
         print(said or "clear")
         sys.exit(3 if said else 0)
-    print("usage: vendorcheckpoint.py spent <worktree> <remote ref> | salvage <seconds> < <run record>", file=sys.stderr)
+    print("usage: vendorcheckpoint.py spent <worktree> <remote ref> | dead-dirt <worktree> | dead-note <worktree> [told] | salvage <seconds> < <run record>", file=sys.stderr)
     sys.exit(2)

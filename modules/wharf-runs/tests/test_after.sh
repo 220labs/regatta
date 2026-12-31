@@ -3243,6 +3243,264 @@ check "$(grep -c '"--start", prompt, str(wt), "merge · " + topic,' "$B/run-vend
 rm -f "$T/repo-link"
 qreset
 
+echo "dead-vendor-dirty-tree: an --after start clears dead vendor edits held in an origin snapshot before merging main"
+eval "$(sed -n '/^after_merge() {/,/^}/p; /^base_merge() {/,/^}/p; /^merge_run_left() {/,/^}/p; /^merge_id() {/,/^}/p; /^lock_live() {/,/^}/p; /^unmerged_z() {/,/^}/p; /^unmerged_said() {/p; /^sm_left=/p; /^lend_traps() {/,/^}/p; /^unlend_traps() /p; /^merge_conflict() {/,/^}/p; /^plan_work() {/,/^}/p; /^read_mode() {/,/^}/p; /^fit_screen_name() {/,/^}/p; /^screen_guard() {/,/^}/p; /^screen_live() {/,/^}/p; /^base_unmerge() {/,/^}/p; /^base_took() /p; /^base_back() /p' "$B/dispatch")"
+(
+  core="${core:-$(cd "$B/../../regatta/hooks" && pwd)}"; here="$(dirname "$B")"; p_merge=""
+  export HOME="$T/dv-home"; HL="$T/dv-home/Library"; mkdir -p "$HL/Logs/claude-weekly/run-seed-runs" "$T/dv-bin"
+  cat > "$T/dv-bin/git" <<'SH'
+#!/bin/sh
+case " $* " in *" ls-remote "*) echo "LS_REMOTE:$*" >> "${DV_TRACE:-/dev/null}" ;; esac
+exec "$DV_REAL_GIT" "$@"
+SH
+  chmod +x "$T/dv-bin/git"
+  export DV_REAL_GIT; DV_REAL_GIT="$(command -v git)"; export PATH="$T/dv-bin:$PATH"
+  git init -q --bare "$T/dv-orig.git"
+  git init -q -b main "$T/dv-repo"
+  git -C "$T/dv-repo" config user.name t; git -C "$T/dv-repo" config user.email t@t
+  printf 'ignored.log\n' > "$T/dv-repo/.gitignore"
+  printf 'f0\n' > "$T/dv-repo/f.txt"; printf 'g0\n' > "$T/dv-repo/g.txt"
+  git -C "$T/dv-repo" add .; git -C "$T/dv-repo" commit -qm init
+  git -C "$T/dv-repo" remote add origin "$T/dv-orig.git"; git -C "$T/dv-repo" push -q origin main
+  br="claude/laptop/2026-12-30-dv"
+  git -C "$T/dv-repo" worktree add -q -b "$br" "$T/dv-wt" origin/main
+  git -C "$T/dv-wt" push -q origin "$br"
+  base_head=$(git -C "$T/dv-wt" rev-parse HEAD)
+  git -C "$T/dv-repo" checkout -q main
+  printf 'main-f\n' > "$T/dv-repo/f.txt"; git -C "$T/dv-repo" commit -qam "main touches f"
+  git -C "$T/dv-repo" push -q origin main; git -C "$T/dv-repo" checkout -q --detach
+
+  make_snap() {
+    python3 - "$T/dv-wt" "$br" "$base_head" "$B" "${1:-push}" <<'PY'
+import os, pathlib, sys
+wt, br, head, b, mode = sys.argv[1:]
+sys.path.insert(0, b)
+import vendorcheckpoint as c
+cp = c.Checkpoints(pathlib.Path(wt), "codex", {}, lambda: None, recorded=True)
+tree = cp.tree(head)
+body = f"wip\n\n{c.TAG}\nBranch-Key: {c.siderefs.branch_key(br)}\nSnapshot-Time: 1\nReason: cap\n"
+env = dict(os.environ, GIT_AUTHOR_NAME="Codex", GIT_AUTHOR_EMAIL="t@t",
+           GIT_COMMITTER_NAME="Codex", GIT_COMMITTER_EMAIL="t@t")
+sha = cp.command("commit-tree", "--no-gpg-sign", tree, "-p", head, data=body.encode(), env=env).decode().strip()
+ref = cp.cp.wip_ref(br)
+if mode == "push":
+    cp.command("push", "-qf", "origin", f"{sha}:{ref}")
+print(ref, sha)
+PY
+  }
+  write_rec() {
+    printf '{"mode":"vendor","branch":"%s","repo":"%s","wt":"%s","pid":%s,"session":"s-dv","started":100,"agent":"codex","snapshot":{"ref":"%s","sha":"%s","pushed":true},"checkpoint_trust":"%s"}\n' \
+      "$br" "$T/dv-repo" "$T/dv-wt" "$1" "$2" "$3" "$(cd "$B" && python3 -c 'import sys, vendorcheckpoint as c; print(c.code_trust(sys.argv[1]))' "$T/dv-wt")" > "$HL/Logs/claude-weekly/run-seed-runs/dv.json"
+  }
+  run_after() {
+    ( repo="$T/dv-repo"; wt="$T/dv-wt"; branch="$br"; afters=("$BR-epsilon"); fromq="fleet:x"; self_host=laptop; dry=0; start=0; probe=0; mode=ask
+      qctx=(--host laptop); Q="$T/dv-q.py"; dforge=""; python3() { case "${2:-}" in judge) echo landed;; main) echo main;; curated) return 3;; *) command python3 "$@";; esac; }
+      q_done() { :; }; host_fail() { echo "HOST_FAIL:$1"; qback=1; return 1; }; set_fail_class() { :; }
+      after_merge; echo "rc=$?" ) > "$1" 2>&1
+  }
+  # 6. Clean worktree: zero ls-remote calls
+  : > "$T/dv-trace"
+  DV_TRACE="$T/dv-trace" run_after "$T/dv-out-clean"
+  git -C "$T/dv-wt" reset -q --hard "$base_head"
+  # 1. Held snapshot in after_merge: cleared even on colliding file, ignored kept, merged, and restored when disjoint
+  printf 'ign\n' > "$T/dv-wt/ignored.log"; printf 'edit-f\n' > "$T/dv-wt/f.txt"; printf 'u1\n' > "$T/dv-wt/u.txt"
+  read -r ref sha <<< "$(make_snap push)"; write_rec 999999 "$ref" "$sha"; printf '%s %s\n' "refs/wip/claude/recovery-$sha" "$sha" > "$T/dv-ref1"
+  run_after "$T/dv-out-1"
+  printf '%s:%s:%s' "$(cat "$T/dv-wt/ignored.log")" "$(git -C "$T/dv-wt" status --porcelain -uall)" "" > "$T/dv-state-1"
+  git -C "$T/dv-wt" reset -q --hard "$base_head"
+  printf 'g-edit\n' > "$T/dv-wt/g.txt"; printf 'u1\n' > "$T/dv-wt/u.txt"
+  read -r ref sha <<< "$(make_snap push)"; write_rec 999999 "$ref" "$sha"
+  run_after "$T/dv-out-1b"
+  python3 - "$T/dv-wt" "$B" <<'PY'
+import pathlib, sys
+sys.path.insert(0, sys.argv[2])
+import vendorcheckpoint as c
+c.Checkpoints(pathlib.Path(sys.argv[1]), "codex", {"session": "next"}, lambda: None).restore()
+PY
+  printf '%s:%s' "$(cat "$T/dv-wt/u.txt")" "$(cat "$T/dv-wt/g.txt")" > "$T/dv-state-1b"
+  git -C "$T/dv-wt" reset -q --hard "$base_head"; rm -f "$T/dv-wt/u.txt"
+  # 2. One file modified after snapshot: nothing removed, refusal names file
+  printf 'edit-f\n' > "$T/dv-wt/f.txt"; printf 'edit-g\n' > "$T/dv-wt/g.txt"
+  read -r ref sha <<< "$(make_snap push)"; write_rec 999999 "$ref" "$sha"
+  printf 'changed-after\n' > "$T/dv-wt/g.txt"
+  run_after "$T/dv-out-2"
+  cat "$T/dv-wt/g.txt" > "$T/dv-g-2"
+  git -C "$T/dv-wt" checkout -- f.txt g.txt
+  # 3. Local-only snapshot: nothing removed
+  printf 'edit-f\n' > "$T/dv-wt/f.txt"
+  git -C "$T/dv-orig.git" update-ref -d "$ref" 2>/dev/null || true
+  read -r ref sha <<< "$(make_snap local)"; write_rec 999999 "$ref" "$sha"
+  run_after "$T/dv-out-3"
+  cat "$T/dv-wt/f.txt" > "$T/dv-f-3"
+  # 4. Untracked file lacking from snapshot + live pid: nothing touched
+  read -r ref sha <<< "$(make_snap push)"
+  printf 'u-lacking\n' > "$T/dv-wt/extra.txt"
+  run_after "$T/dv-out-4"
+  cat "$T/dv-wt/extra.txt" > "$T/dv-extra-4"
+  rm -f "$T/dv-wt/extra.txt"
+  sleep 30 & sp=$!
+  write_rec "$sp" "$ref" "$sha"
+  : > "$T/dv-trace2"
+  DV_TRACE="$T/dv-trace2" run_after "$T/dv-out-5a"
+  cat "$T/dv-wt/f.txt" > "$T/dv-f-5a"
+  kill "$sp" 2>/dev/null || true; wait "$sp" 2>/dev/null || true
+  git -C "$T/dv-wt" checkout -- f.txt
+  # 5. a start with no --after goes on over the same held edits, on its own base, as it always did
+  git -C "$T/dv-wt" reset -q --hard "$base_head"
+  printf 'edit-f\n' > "$T/dv-wt/f.txt"
+  read -r ref sha <<< "$(make_snap push)"; write_rec 999999 "$ref" "$sha"
+  ( repo="$T/dv-repo"; wt="$T/dv-wt"; branch="$br"; dforge=""; topic="dv"; self_host=laptop; fromq=""; start=1
+    python3() { case "${2:-}" in main) echo main;; curated) return 3;; *) command python3 "$@";; esac; }
+    here="$T/dv-h"; mkdir -p "$here/bin"
+    printf '#!/bin/sh\necho on\n' > "$here/bin/dispatch"; chmod +x "$here/bin/dispatch"
+    ln -sf "$B/vendorcheckpoint.py" "$here/bin/vendorcheckpoint.py"
+    merge_run_left() { :; }; screen_live() { return 1; }; merge_conflict() { :; }
+    base_merge; echo "rc=$?" ) > "$T/dv-bm-out" 2>&1
+  cat "$T/dv-wt/f.txt" > "$T/dv-f-bm"
+)
+read -r dv_ref1 dv_sha1 < "$T/dv-ref1"
+dv_br="claude/laptop/2026-12-30-dv"
+has "$T/dv-out-clean" "== --after: merged origin/main into $dv_br" "dead-vendor clean after_merge succeeds"
+check "$(wc -l < "$T/dv-trace" | tr -d ' ')" "0" "  with zero ls-remote network calls on a clean tree"
+has "$T/dv-out-1" "== dead vendor work in $dv_br is held in $dv_ref1 (${dv_sha1:0:12})" "after_merge: cleared dead vendor dirt naming recovery ref"
+check "$(git --git-dir="$T/dv-orig.git" rev-parse "$dv_ref1" 2>/dev/null)" "$dv_sha1" "  origin holds immutable recovery ref after after_merge"
+has "$T/dv-out-1" "== --after: merged origin/main into $dv_br" "  and merged origin/main"
+has "$T/dv-out-1" "rc=0" "  so the build starts"
+check "$(cat "$T/dv-state-1")" "ign::" "  ignored file kept and worktree clean"
+check "$(cat "$T/dv-state-1b")" "u1:g-edit" "  next run's Checkpoints.restore brings back snapshot work over merged main"
+has "$T/dv-out-2" "HOST_FAIL:" "after_merge modified after snapshot: refuses"
+has "$T/dv-out-2" "g.txt" "  refusal names file changed after snapshot"
+has "$T/dv-out-2" "f.txt" "  and colliding overwritten file"
+check "$(cat "$T/dv-g-2")" "changed-after" "  nothing removed"
+has "$T/dv-out-3" "HOST_FAIL:" "after_merge local-only snapshot: refuses"
+has "$T/dv-out-3" "f.txt" "  names unsaved file"
+check "$(cat "$T/dv-f-3")" "edit-f" "  nothing removed"
+has "$T/dv-out-4" "extra.txt" "after_merge extra untracked: refusal names it"
+check "$(cat "$T/dv-extra-4")" "u-lacking" "  nothing removed"
+check "$(cat "$T/dv-f-5a")" "edit-f" "after_merge live run: edits untouched"
+check "$(wc -l < "$T/dv-trace2" | tr -d ' ')" "0" "  and no ls-remote call"
+has "$T/dv-bm-out" "== base merge: uncommitted work in $T/dv-wt; the run starts on its own base" "base_merge over held edits: skips the merge"
+check "$(cat "$T/dv-f-bm")" "edit-f" "  and leaves them in the tree"
+
+# End-to-end dispatch: a clearing's recovery ref reaches each later Claude run's prompt, past a refused start, a run that
+# ended badly, a real checkpoint push and a vendor run's fallback
+(
+  export HOME="$T/dve-home"; mkdir -p "$T/dve-home/Library/Logs/claude-weekly/run-seed-runs"
+  mv "$(cfg_own wharf-runs/queue-repo)" "$T/queue-repo.dve"
+  mv "$(cfg_own wharf-runs/base-merge)" "$T/base-merge.dve" 2>/dev/null || true
+  git init -q --bare "$T/dve-orig.git"
+  git init -q -b main "$T/dve-repo"
+  git -C "$T/dve-repo" config user.name t; git -C "$T/dve-repo" config user.email t@t
+  printf 'ignored.log\n' > "$T/dve-repo/.gitignore"
+  printf '# Test repo\n' > "$T/dve-repo/AGENTS.md"
+  printf 'f0\n' > "$T/dve-repo/f.txt"
+  git -C "$T/dve-repo" add .; git -C "$T/dve-repo" commit -qm init
+  git -C "$T/dve-repo" remote add origin "$T/dve-orig.git"; git -C "$T/dve-repo" push -q origin main
+  dbr="claude/laptop/2026-12-30-dve"
+  dwt="$T/dve-repo/.claude/worktrees/dve"
+  git -C "$T/dve-repo" worktree add -q -b "$dbr" "$dwt" origin/main
+  mkdir -p "$dwt/docs/handoff" "$dwt/.claude"
+  printf '# dve\nTask: dead vendor recovery prompt test\nTier: worker\n' > "$dwt/docs/handoff/2026-12-30-dve.md"
+  printf '{"checkpoint": true}\n' > "$dwt/.claude/workflow.json"
+  git -C "$dwt" add docs .claude; git -C "$dwt" commit -qm "Seed: dve"; git -C "$dwt" push -q origin "$dbr"
+  DVE_HEAD=$(git -C "$dwt" rev-parse HEAD)
+  git -C "$T/dve-repo" checkout -q main
+  printf 'main1\n' > "$T/dve-repo/m1.txt"; git -C "$T/dve-repo" add m1.txt; git -C "$T/dve-repo" commit -qm "main m1"
+  git -C "$T/dve-repo" push -q origin main; git -C "$T/dve-repo" checkout -q --detach
+  dve_snap() {
+    python3 - "$dwt" "$dbr" "$1" "$B" "$T/dve-home/Library/Logs/claude-weekly/run-seed-runs/$2" "$3" <<'PY'
+import json, os, pathlib, sys
+wt, br, head, b, rec_path, started = sys.argv[1:]
+sys.path.insert(0, b)
+import vendorcheckpoint as c
+cp = c.Checkpoints(pathlib.Path(wt), "codex", {}, lambda: None, recorded=True)
+tree = cp.tree(head)
+body = f"wip\n\n{c.TAG}\nBranch-Key: {c.siderefs.branch_key(br)}\nSnapshot-Time: {started}\nReason: cap\n"
+env = dict(os.environ, GIT_AUTHOR_NAME="Codex", GIT_AUTHOR_EMAIL="t@t",
+           GIT_COMMITTER_NAME="Codex", GIT_COMMITTER_EMAIL="t@t")
+sha = cp.command("commit-tree", "--no-gpg-sign", tree, "-p", head, data=body.encode(), env=env).decode().strip()
+ref = cp.cp.wip_ref(br)
+cp.command("push", "-qf", "origin", f"{sha}:{ref}")
+rec = {"mode": "vendor", "branch": br, "repo": str(pathlib.Path(wt).parents[2]), "wt": wt,
+       "pid": 999999, "session": "s-dve-" + started, "started": int(started), "agent": "codex",
+       "snapshot": {"ref": ref, "sha": sha, "pushed": True}, "checkpoint_trust": c.code_trust(wt)}
+pathlib.Path(rec_path).write_text(json.dumps(rec) + "\n")
+print(ref, sha)
+PY
+  }
+  cat > "$T/dve-claude" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" > "\$DVE_SEEN"
+if [ "\${DVE_DO_CLAUDE_PUSH:-0}" = 1 ]; then
+  printf 'claude-work\n' > cl-work.txt
+  git add cl-work.txt
+  git commit -qm "claude work"
+  gd=\$(git rev-parse --absolute-git-dir)/claude
+  rm -f "\$gd/wip-pushed"
+  python3 "$B/../../wharf/hooks/checkpoint.py" push "\$PWD" --spaced >/dev/null 2>&1 || exit 9
+fi
+printf 'done\n'
+exit "\${DVE_EXIT:-0}"
+EOF
+  chmod +x "$T/dve-claude"
+  # 1. a start the run cap refuses tells no one; each Claude run after it is told, whatever the last one's exit
+  printf 'keep-e1\n' > "$dwt/ignored.log"; printf 'edit-e1\n' > "$dwt/f.txt"
+  read -r ref1 sha1 <<< "$(dve_snap "$DVE_HEAD" dve1.json 100)"
+  echo "refs/wip/claude/recovery-$sha1" > "$T/dve-r1"; echo "$sha1" > "$T/dve-s1"
+  python3 "$B/vendorcheckpoint.py" dead-dirt "$dwt" > "$T/dve-clear1" 2>&1
+  gd_dve="$(git -C "$dwt" rev-parse --absolute-git-dir)/claude"
+  DISPATCH_MAX_RUNS=0 DISPATCH_CLAUDE="$T/dve-claude" DISPATCH_LOG="$T/dve-e1a.log" \
+    DISPATCH_LABEL=org.example.claude.dispatch.dve.dve \
+    "$B/dispatch" "$dbr" --repo "$T/dve-repo" --headless > "$T/dve-e1a.out" 2>&1; echo "rc=$?" > "$T/dve-e1a.rc"
+  cat "$gd_dve/dead-vendor-recovery" > "$T/dve-e1a.note"
+  # an answer reaches the branch between the starts
+  git -C "$T/dve-repo" checkout -q -b dve-ans "$DVE_HEAD"
+  git -C "$T/dve-repo" commit -q --allow-empty -m "Docs: an answer"
+  git -C "$T/dve-repo" push -q origin "dve-ans:refs/heads/$dbr"
+  git -C "$T/dve-repo" checkout -q --detach; git -C "$T/dve-repo" branch -q -D dve-ans
+  DVE_SEEN="$T/dve-e1x.prompt" DVE_EXIT=1 DISPATCH_CLAUDE="$T/dve-claude" DISPATCH_LOG="$T/dve-e1x.log" \
+    DISPATCH_LABEL=org.example.claude.dispatch.dve.dve \
+    "$B/dispatch" "$dbr" --repo "$T/dve-repo" --headless > "$T/dve-e1x.out" 2>&1
+  cat "$gd_dve/dead-vendor-recovery" > "$T/dve-e1x.note"
+  DVE_SEEN="$T/dve-e1b.prompt" DVE_DO_CLAUDE_PUSH=1 CLAUDE_HOOK_NO_GITHUB=1 \
+    DISPATCH_CLAUDE="$T/dve-claude" DISPATCH_LOG="$T/dve-e1b.log" \
+    DISPATCH_LABEL=org.example.claude.dispatch.dve.dve \
+    "$B/dispatch" "$dbr" --repo "$T/dve-repo" --headless > "$T/dve-e1b.out" 2>&1; echo "rc=$?" > "$T/dve-e1b.rc"
+  git -C "$dwt" rev-parse HEAD > "$T/dve-clhead"
+  git --git-dir="$T/dve-orig.git" rev-parse "$ref1" > "$T/dve-orig-wip" 2>/dev/null || true
+  git --git-dir="$T/dve-orig.git" rev-parse "refs/wip/claude/recovery-$sha1" > "$T/dve-orig-rec1" 2>/dev/null || true
+  # 2. a vendor run (--harness codex) that falls back to Claude
+  git -C "$dwt" push -q origin "$dbr"
+  e2_base=$(git -C "$dwt" rev-parse HEAD)
+  printf 'edit-e2\n' > "$dwt/f.txt"
+  read -r ref2 sha2 <<< "$(dve_snap "$e2_base" dve2.json 200)"
+  echo "refs/wip/claude/recovery-$sha2" > "$T/dve-r2"
+  python3 "$B/vendorcheckpoint.py" dead-dirt "$dwt" > "$T/dve-clear2" 2>&1
+  printf 'claude\n' > "$(cfg_own wharf-runs/draw-override)"
+  printf '{"repos": {}, "scopes": {"open": {"repos": ["*"]}}}\n' > "$T/dve-open.json"
+  CLAUDE_REPOS_JSON="$T/dve-open.json" DVE_SEEN="$T/dve-e2.prompt" DVE_DO_CLAUDE_PUSH=0 \
+    DISPATCH_CLAUDE="$T/dve-claude" DISPATCH_LOG="$T/dve-e2.log" \
+    DISPATCH_LABEL=org.example.claude.dispatch.dve.dve \
+    "$B/dispatch" "$dbr" --repo "$T/dve-repo" --harness codex --headless > "$T/dve-e2.out" 2>&1; echo "rc=$?" > "$T/dve-e2.rc"
+  rm -f "$(cfg_own wharf-runs/draw-override)"
+  mv "$T/queue-repo.dve" "$(cfg_own wharf-runs/queue-repo)"
+  [ ! -f "$T/base-merge.dve" ] || mv "$T/base-merge.dve" "$(cfg_own wharf-runs/base-merge)"
+)
+dve_r1=$(cat "$T/dve-r1"); dve_s1=$(cat "$T/dve-s1"); dve_r2=$(cat "$T/dve-r2")
+has "$T/dve-clear1" "is held in $dve_r1" "the dead vendor run's edits are cleared"
+check "$(cat "$T/dve-e1a.rc")" "rc=1" "  a start the run cap refuses"
+has "$T/dve-e1a.note" "\"$dve_s1\": false" "  tells no run of them"
+has "$T/dve-e1x.prompt" "\`git show $dve_r1\`" "a Claude run is told where they are, past a commit that reached the branch meanwhile"
+has "$T/dve-e1x.note" "\"$dve_s1\": true" "  and the note says so"
+check "$(cat "$T/dve-e1b.rc")" "rc=0" "the next Claude run starts, the last one having ended badly"
+has "$T/dve-e1b.prompt" "\`git show $dve_r1\`: take what is still missing, and ignore what the branch already has" "  told the same"
+check "$(cat "$T/dve-orig-wip")" "$(cat "$T/dve-clhead")" "  its checkpoint push replaces refs/wip/<branch>"
+check "$(cat "$T/dve-orig-rec1")" "$dve_s1" "  while origin still holds the recovery ref"
+check "$(cat "$T/dve-e2.rc")" "rc=0" "a vendor run that falls back to Claude after a second clearing"
+has "$T/dve-e2.log" "fallback to Opus before any vendor turn" "  (it did fall back)"
+has "$T/dve-e2.prompt" "\`git show $dve_r1\`" "  tells it of the first"
+has "$T/dve-e2.prompt" "\`git show $dve_r2\`" "  and of the second"
+
 # 7. R11 grep: list the known main mergers across modules/; one more fails it
 cat > "$T/check_mergers.py" <<'PY'
 import pathlib, re, sys

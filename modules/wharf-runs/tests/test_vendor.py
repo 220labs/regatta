@@ -33670,6 +33670,648 @@ queue_refused() { printf 'REFUSED:%s\n%s\n' "${2:-}" "$1"; }
         self.assertEqual(qb.breaker(faulty, "laptop", "arm:codex", 30), "open")
 
 
+class DeadVendorDirtTests(unittest.TestCase):
+    def setUp(self):
+        import vendorcheckpoint as c
+        self.c = c
+        self.root = T / (type(self).__name__ + "-" + self._testMethodName)
+        self.root.mkdir(parents=True)
+        self.addCleanup(tidy, self.root)
+        self.home = self.root / "home"
+        self.runs = self.home / "Library/Logs/claude-weekly/run-seed-runs"
+        self.runs.mkdir(parents=True)
+        self.origin = self.root / "origin.git"
+        self.repo = self.root / "repo"
+        self.assertEqual(subprocess.run(["git", "init", "--bare", str(self.origin)], capture_output=True).returncode, 0)
+        self.assertEqual(subprocess.run(["git", "init", "-b", "main", str(self.repo)], capture_output=True).returncode, 0)
+        for k, val in (("user.name", "test"), ("user.email", "t" + AT)):
+            v.git(self.repo, "config", k, val)
+        (self.repo / ".gitignore").write_text("ignored.log\nign_dir/\n")
+        (self.repo / "a.py").write_text("a0\n")
+        (self.repo / "b.py").write_text("b0\n")
+        (self.repo / "old.py").write_text("old0\n")
+        v.git(self.repo, "add", ".")
+        v.git(self.repo, "commit", "-qm", "init")
+        v.git(self.repo, "remote", "add", "origin", str(self.origin))
+        v.git(self.repo, "push", "-q", "origin", "main")
+        self.branch = "claude/laptop/2026-12-30-dead-dirt"
+        self.wt = self.repo / ".claude/worktrees/dead-dirt"
+        v.git(self.repo, "worktree", "add", "-q", "-b", self.branch, str(self.wt), "origin/main")
+        v.git(self.wt, "push", "-q", "origin", self.branch)
+        self.head = v.git(self.wt, "rev-parse", "HEAD")
+        self.env = patch.dict(os.environ, HOME=str(self.home))
+        self.env.start()
+        self.addCleanup(self.env.stop)
+
+    def _make_snapshot(self, push_ref=None):
+        c = self.c
+        cp = c.Checkpoints(self.wt, "codex", {}, lambda: None, recorded=True)
+        tree = cp.tree(self.head)
+        body = "wip: vendor snapshot\n\n%s\nBranch-Key: %s\nSnapshot-Time: 1\nReason: cap\n" % (
+            c.TAG, c.siderefs.branch_key(self.branch))
+        env = dict(os.environ, GIT_AUTHOR_NAME="Codex", GIT_AUTHOR_EMAIL="codex" + AT,
+                   GIT_COMMITTER_NAME="Codex", GIT_COMMITTER_EMAIL="codex" + AT)
+        sha = cp.command("commit-tree", "--no-gpg-sign", tree, "-p", self.head, data=body.encode(), env=env).decode().strip()
+        ref = cp.cp.wip_ref(self.branch)
+        if push_ref:
+            v.git(self.wt, "push", "-qf", "origin", "%s:%s" % (sha, push_ref))
+        return ref, sha
+
+    def _write_rec(self, name="rec.json", **fields):
+        rec = {"mode": "vendor", "branch": self.branch, "repo": str(self.repo), "wt": str(self.wt),
+               "pid": 999999, "session": "s-dead", "started": 100, "agent": "codex",
+               "checkpoint_trust": self.c.code_trust(self.wt)}
+        rec.update(fields)
+        (self.runs / name).write_text(json.dumps(rec))
+        return rec
+
+    def test_clears_pushed_snapshot_with_mixed_staged_rename_untracked_and_keeps_ignored(self):
+        (self.wt / "ignored.log").write_text("keep-me\n")
+        (self.wt / "ign_dir").mkdir()
+        (self.wt / "ign_dir/keep.txt").write_text("keep-dir\n")
+        (self.wt / "a.py").write_text("a1\n")
+        (self.wt / "b.py").write_text("b1\n")
+        v.git(self.wt, "add", "b.py")
+        v.git(self.wt, "mv", "old.py", "new.py")
+        (self.wt / "sub").mkdir()
+        (self.wt / "sub/u.py").write_text("u1\n")
+        (self.wt / ".build-result.json").write_text('{"status":"done"}\n')
+        ref, sha = self._make_snapshot(push_ref=self.c.Checkpoints(self.wt, "codex", {}, lambda: None, recorded=True).cp.wip_ref(self.branch))
+        self._write_rec(snapshot={"ref": ref, "sha": sha, "pushed": True})
+        gd = Path(v.git(self.wt, "rev-parse", "--absolute-git-dir")) / "claude"
+        v.common.write_owner(gd, "s-dead", self.branch)
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 0, out)
+        rec_ref = "refs/wip/claude/recovery-" + sha
+        self.assertIn(rec_ref, out)
+        self.assertTrue(v.git(self.wt, "ls-remote", "origin", rec_ref).startswith(sha))
+        marker = json.loads((gd / "dead-vendor-recovery").read_text())
+        self.assertEqual(marker, {"branch": self.branch, "held": {sha: False}})
+        self.assertEqual(v.git(self.wt, "status", "--porcelain", "--untracked-files=all"), "")
+        self.assertEqual((self.wt / "ignored.log").read_text(), "keep-me\n")
+        self.assertEqual((self.wt / "ign_dir/keep.txt").read_text(), "keep-dir\n")
+        self.assertFalse((self.wt / "sub").exists())
+        self.assertFalse((gd / v.common.OWNER_FILE).exists())
+
+    def _held(self, **fields):
+        """a.py dirty, its snapshot on origin's side ref, and the dead run's record."""
+        (self.wt / "a.py").write_text("a1\n")
+        ref = self.c.Checkpoints(self.wt, "codex", {}, lambda: None, recorded=True).cp.wip_ref(self.branch)
+        _, sha = self._make_snapshot(push_ref=ref)
+        self._write_rec(snapshot={"ref": ref, "sha": sha, "pushed": True}, **fields)
+        return ref, sha
+
+    def test_an_edit_made_while_origin_answers_or_the_lock_is_awaited_is_kept(self):
+        ref, sha = self._held()
+        orig, asked = self.c._rgit, []
+        def late(wt, *args, **kw):
+            out = orig(wt, *args, **kw)
+            if "ls-remote" in args:
+                asked.append(1)
+                (self.wt / "b.py").write_text("late\n")
+            return out
+        with patch.object(self.c, "_rgit", side_effect=late):
+            rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual((rc, asked), (3, [1]), out)
+        self.assertIn("b.py", out)
+        self.assertEqual((self.wt / "b.py").read_text(), "late\n")
+        v.git(self.wt, "checkout", "--", "b.py")
+        lock = v.common.owner_locked
+        @contextlib.contextmanager
+        def slow(gd):
+            with lock(gd) as held:
+                (self.wt / "a.py").write_text("later\n")
+                yield held
+        with patch.object(v.common, "owner_locked", slow):
+            rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 3)
+        self.assertIn("changed while they were checked", out)
+        self.assertEqual((self.wt / "a.py").read_text(), "later\n")
+
+    def test_a_git_read_that_rewrites_the_index_is_no_change_but_a_staged_edit_is(self):
+        """Some gits write the index back on a read (its cached trees, its stats), with nothing in it changed."""
+        lock = v.common.owner_locked
+        def at_the_lock(*args):
+            @contextlib.contextmanager
+            def held(gd):
+                with lock(gd) as h:
+                    v.git(self.wt, *args)
+                    yield h
+            return patch.object(v.common, "owner_locked", held)
+        self._held()
+        with at_the_lock("add", "a.py"):
+            rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 3)
+        self.assertIn("changed while they were checked", out)
+        v.git(self.wt, "reset", "-q")
+        index = Path(v.git(self.wt, "rev-parse", "--path-format=absolute", "--git-path", "index"))
+        was = index.stat()
+        with at_the_lock("update-index", "--force-write-index"):
+            rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertNotEqual((was.st_mtime_ns, was.st_ino), (index.stat().st_mtime_ns, index.stat().st_ino))
+        self.assertEqual(rc, 0, out)
+
+    def test_refuses_where_git_config_changed_since_the_runs_check_or_none_was_recorded(self):
+        self._held()
+        v.git(self.wt, "config", "url.%s.insteadOf" % self.root, "https://elsewhere.invalid/")
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 3)
+        self.assertIn("changed since the run's last check", out)
+        self._held(checkpoint_trust=None)
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 3)
+        self.assertIn("recorded no git trust digest", out)
+        self.assertEqual((self.wt / "a.py").read_text(), "a1\n")
+
+    def test_the_sweeps_rescue_puts_what_came_after_a_clearing_beside_the_snapshot(self):
+        ref, sha = self._held(turns=1)
+        self.assertEqual(self.c.dead_vendor_dirt(self.wt)[0], 0)
+        self.assertEqual(json.loads((self.runs / "rec.json").read_text())["dirt_cleared"], sha)
+
+        def rescued():
+            with patch.object(v, "fence"):
+                done = self.c.rescue(self.runs)
+            self.assertEqual((len(done), done.why), (1, {}))
+            self.assertTrue(v.git(self.wt, "ls-remote", "origin", ref).startswith(sha), "the side ref keeps the snapshot")
+            return json.loads((self.runs / "rec.json").read_text())["snapshot"]
+        self.assertEqual(rescued()["sha"], sha, "a cleared tree is no work of its own")
+        # the start's merge of main, or any commit made since; then an untracked file, as a clearing cut short leaves one
+        v.git(self.wt, "commit", "-q", "--allow-empty", "-m", "made after the clearing")
+        for name in (None, "left.py"):
+            if name:
+                (self.wt / name).write_text("left\n")
+            snap = rescued()
+            self.assertNotEqual(snap["sha"], sha)
+            self.assertTrue(v.git(self.wt, "ls-remote", "origin", snap["recovery_ref"]).startswith(snap["sha"]))
+            self.assertEqual(v.git(self.wt, "rev-parse", snap["sha"] + "^"), v.git(self.wt, "rev-parse", "HEAD"))
+        self.assertEqual(v.git(self.wt, "show", snap["sha"] + ":left.py"), "left")
+
+    def test_a_reset_that_leaves_dirt_names_the_ref_and_what_is_left(self):
+        ref, sha = self._held()
+        orig = self.c._rgit
+        def after(wt, *args, **kw):
+            out = orig(wt, *args, **kw)
+            if args[:3] == ("reset", "-q", "--hard"):
+                (self.wt / "z.py").write_text("z\n")
+            return out
+        with patch.object(self.c, "_rgit", side_effect=after):
+            rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 3)
+        self.assertIn("refs/wip/claude/recovery-" + sha, out)
+        self.assertIn("still dirty: z.py", out)
+        self.assertNotIn("unsaved", out)
+
+    def test_a_self_ignoring_cache_folder_does_not_hold_a_changed_gitignore(self):
+        (self.wt / ".gitignore").write_text("ignored.log\nign_dir/\n*.unused\n")
+        (self.wt / ".ruff_cache").mkdir()
+        (self.wt / ".ruff_cache/.gitignore").write_text("*\n")
+        (self.wt / ".ruff_cache/x").write_text("cache\n")
+        self._held()
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual((self.wt / ".ruff_cache/x").read_text(), "cache\n")
+
+    def test_an_ended_runs_reused_pid_is_no_live_run_and_an_older_live_one_is_named(self):
+        self._held()
+        self._write_rec("old.json", session="s-old", started=50, pid=os.getpid(), ended="2026-12-30T00:00:00Z")
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 0, out)
+        self._held()
+        self._write_rec("old.json", session="s-old", started=50, pid=os.getpid())
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 3)
+        self.assertIn("s-old reads as still alive", out)
+        self.assertEqual((self.wt / "a.py").read_text(), "a1\n")
+
+    def test_accepts_recovery_ref_when_wip_ref_holds_another_commit(self):
+        (self.wt / "a.py").write_text("a-rec\n")
+        ref, sha = self._make_snapshot()
+        rec_ref = "refs/wip/claude/recovery-" + sha
+        v.git(self.wt, "push", "-qf", "origin", "%s:%s" % (self.head, ref))
+        v.git(self.wt, "push", "-qf", "origin", "%s:%s" % (sha, rec_ref))
+        self._write_rec(snapshot={"ref": ref, "recovery_ref": rec_ref, "sha": sha})
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 0, out)
+        self.assertIn(rec_ref, out)
+        self.assertEqual(v.git(self.wt, "status", "--porcelain", "--untracked-files=all"), "")
+
+    def test_refuses_and_names_file_changed_after_snapshot_extra_untracked_or_third_staged(self):
+        (self.wt / "a.py").write_text("a1\n")
+        (self.wt / "b.py").write_text("b1\n")
+        ref, sha = self._make_snapshot(push_ref=self.c.Checkpoints(self.wt, "codex", {}, lambda: None, recorded=True).cp.wip_ref(self.branch))
+        self._write_rec(snapshot={"ref": ref, "sha": sha})
+        # 1. File changed after snapshot
+        (self.wt / "b.py").write_text("b2-after\n")
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 3)
+        self.assertIn("b.py", out)
+        self.assertEqual((self.wt / "b.py").read_text(), "b2-after\n")
+        # 2. Untracked file snapshot lacks
+        (self.wt / "b.py").write_text("b1\n")
+        (self.wt / "extra.txt").write_text("untracked\n")
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 3)
+        self.assertIn("extra.txt", out)
+        self.assertTrue((self.wt / "extra.txt").exists())
+        (self.wt / "extra.txt").unlink()
+        # 3. Third staged version in index not in HEAD or snapshot
+        (self.wt / "a.py").write_text("a-staged\n")
+        v.git(self.wt, "add", "a.py")
+        (self.wt / "a.py").write_text("a1\n")
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 3)
+        self.assertIn("a.py", out)
+        self.assertEqual(v.git(self.wt, "show", ":a.py"), "a-staged")
+
+    def test_refuses_local_only_snapshot_and_names_files(self):
+        (self.wt / "a.py").write_text("local-only\n")
+        ref, sha = self._make_snapshot(push_ref=None)
+        self._write_rec(snapshot={"ref": ref, "sha": sha, "pushed": True})
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 3)
+        self.assertIn("a.py", out)
+        self.assertEqual((self.wt / "a.py").read_text(), "local-only\n")
+
+    def test_touches_nothing_and_skips_network_for_clean_live_other_lock_merge_head_or_wrong_wt(self):
+        calls = []
+        orig = self.c._rgit
+        def spy(wt, *args, **kw):
+            if "ls-remote" in args:
+                calls.append(args)
+            return orig(wt, *args, **kw)
+        with patch.object(self.c, "_rgit", side_effect=spy):
+            self.assertEqual(self.c.dead_vendor_dirt(self.wt), (2, ""))
+            (self.wt / "a.py").write_text("dirty\n")
+            ref, sha = self._make_snapshot(push_ref=self.c.Checkpoints(self.wt, "codex", {}, lambda: None, recorded=True).cp.wip_ref(self.branch))
+            # Live pid
+            proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+            self.addCleanup(lambda: (proc.terminate(), proc.wait()))
+            self._write_rec(pid=proc.pid, snapshot={"ref": ref, "sha": sha})
+            self.assertEqual(self.c.dead_vendor_dirt(self.wt), (3, ""))
+            # Live turn_pid with dead pid
+            self._write_rec(pid=999999, turn_pid=proc.pid, snapshot={"ref": ref, "sha": sha})
+            self.assertEqual(self.c.dead_vendor_dirt(self.wt), (3, ""))
+            # Other session holds owner.json
+            self._write_rec(snapshot={"ref": ref, "sha": sha})
+            gd = Path(v.git(self.wt, "rev-parse", "--absolute-git-dir")) / "claude"
+            v.common.write_owner(gd, "s-other", self.branch)
+            self.assertEqual(self.c.dead_vendor_dirt(self.wt), (3, ""))
+            # Unreadable owner.json names dirty file and removes nothing
+            (gd / v.common.OWNER_FILE).write_text("{bad")
+            rc, out = self.c.dead_vendor_dirt(self.wt)
+            self.assertEqual(rc, 3)
+            self.assertIn("a.py", out)
+            (gd / v.common.OWNER_FILE).unlink()
+            # Open MERGE_HEAD
+            mh = Path(v.git(self.wt, "rev-parse", "--absolute-git-dir")) / "MERGE_HEAD"
+            mh.write_text(self.head + "\n")
+            self.assertEqual(self.c.dead_vendor_dirt(self.wt), (3, ""))
+            mh.unlink()
+            # Wrong wt
+            self._write_rec(wt=str(self.root / "other-wt"), snapshot={"ref": ref, "sha": sha})
+            self.assertEqual(self.c.dead_vendor_dirt(self.wt), (3, ""))
+            # Held vendor.lock via separate process holding flock
+            self._write_rec(snapshot={"ref": ref, "sha": sha})
+            locker = subprocess.Popen([sys.executable, "-c", "import fcntl, sys, time; f=open(sys.argv[1],'a'); fcntl.flock(f, fcntl.LOCK_EX); print('ready', flush=True); time.sleep(30)", str(gd / "vendor.lock")], stdout=subprocess.PIPE, text=True)
+            self.addCleanup(lambda: (locker.stdout.close(), locker.terminate(), locker.wait()))
+            self.assertEqual(locker.stdout.readline().strip(), "ready")
+            self.assertEqual(self.c.dead_vendor_dirt(self.wt), (3, ""))
+            self.assertEqual((self.wt / "a.py").read_text(), "dirty\n")
+        self.assertEqual(calls, [], "no ls-remote call when clean or blocked")
+
+    def test_restore_tree_names_differing_files_on_held(self):
+        (self.wt / "b.py").write_text("snap-v1\n")
+        ref = self.c.Checkpoints(self.wt, "codex", {}, lambda: None, recorded=True).cp.wip_ref(self.branch)
+        self._make_snapshot(push_ref=ref)
+        (self.wt / "b.py").write_text("edited-v2\n")
+        cp2 = self.c.Checkpoints(self.wt, "codex", {"session": "s2"}, lambda: None, recorded=True)
+        with self.assertRaisesRegex(v.Held, r"local work differs.*b\.py"):
+            cp2.restore()
+
+    def test_clears_after_clean_ancestor_ff_and_blocks_symlink_owner_or_dir_blocking_ignored(self):
+        # 1. Clean descendant advance (e.g. Docs: restore fast-forwarded before after_merge/base_merge) clears cleanly;
+        #    conflicting descendant refuses and names file.
+        (self.wt / "a.py").write_text("a1\n")
+        ref, sha = self._make_snapshot(push_ref=self.c.Checkpoints(self.wt, "codex", {}, lambda: None, recorded=True).cp.wip_ref(self.branch))
+        self._write_rec(snapshot={"ref": ref, "sha": sha})
+        v.git(self.wt, "checkout", "--", "a.py")
+        (self.wt / "docs/handoff").mkdir(parents=True)
+        (self.wt / "docs/handoff/2026-12-30-note.md").write_text("restored\n")
+        v.git(self.wt, "add", "docs")
+        v.git(self.wt, "commit", "-qm", "Docs: unrelated ff commit")
+        (self.wt / "a.py").write_text("a1\n")
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual((rc, (self.wt / "a.py").read_text()), (3, "a1\n"))
+        self.assertRegex(out, "commits origin does not hold: [0-9a-f]+ Docs: unrelated ff commit")
+        v.git(self.wt, "push", "-q", "origin", self.branch)
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("refs/wip/claude/recovery-" + sha, out)
+        self.assertEqual(v.git(self.wt, "status", "--porcelain", "--untracked-files=all"), "")
+        # Conflicting advance of HEAD
+        (self.wt / "a.py").write_text("a-head\n")
+        v.git(self.wt, "commit", "-qam", "HEAD modified a.py differently")
+        v.git(self.wt, "push", "-q", "origin", self.branch)
+        (self.wt / "a.py").write_text("a1\n")
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 3)
+        self.assertIn("a.py", out)
+        self.assertEqual((self.wt / "a.py").read_text(), "a1\n")
+        v.git(self.wt, "reset", "-q", "--hard", self.head)
+        # 2. Symlink owner.json refuses cleanly and names dirty files
+        gd = Path(v.git(self.wt, "rev-parse", "--absolute-git-dir")) / "claude"
+        gd.mkdir(parents=True, exist_ok=True)
+        target = self.root / "real-owner.json"
+        target.write_text(json.dumps({"session": "s-dead", "branch": self.branch, "seen": 9999999999}))
+        os.symlink(str(target), gd / v.common.OWNER_FILE)
+        (self.wt / "a.py").write_text("a1\n")
+        ref2, sha2 = self._make_snapshot(push_ref=ref)
+        self._write_rec(snapshot={"ref": ref2, "sha": sha2})
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 3)
+        self.assertIn("a.py", out)
+        (gd / v.common.OWNER_FILE).unlink()
+        # 3. Ignored file standing where HEAD tracks a directory (dir/leaf.py) is refused, never overwritten
+        (self.wt / "blk").mkdir()
+        (self.wt / "blk/leaf.py").write_text("tracked\n")
+        v.git(self.wt, "add", "blk/leaf.py")
+        (self.wt / ".gitignore").write_text("ignored.log\nign_dir/\nblk\n")
+        v.git(self.wt, "add", ".gitignore")
+        v.git(self.wt, "commit", "-qm", "track blk/leaf.py")
+        self.head = v.git(self.wt, "rev-parse", "HEAD")
+        (self.wt / "blk/leaf.py").unlink()
+        (self.wt / "blk").rmdir()
+        (self.wt / "blk").write_text("ignored-blocking-file\n")
+        (self.wt / "a.py").write_text("a1\n")
+        ref3, sha3 = self._make_snapshot(push_ref=ref)
+        self._write_rec(snapshot={"ref": ref3, "sha": sha3})
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 3)
+        self.assertIn("blk", out)
+        self.assertEqual((self.wt / "blk").read_text(), "ignored-blocking-file\n")
+
+    def test_refuses_dirty_or_untracked_gitignore_that_would_unignore_files_without_mutating(self):
+        # 1. Modified tracked .gitignore hiding generated gen.log -> refuses before touching wt
+        (self.wt / ".gitignore").write_text("ignored.log\nign_dir/\ngen.log\n")
+        (self.wt / "a.py").write_text("a1\n")
+        (self.wt / "gen.log").write_text("generated\n")
+        ref, sha = self._make_snapshot(push_ref=self.c.Checkpoints(self.wt, "codex", {}, lambda: None, recorded=True).cp.wip_ref(self.branch))
+        self._write_rec(snapshot={"ref": ref, "sha": sha})
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 3)
+        self.assertIn("gen.log", out)
+        self.assertEqual((self.wt / "a.py").read_text(), "a1\n")
+        self.assertIn("gen.log", (T / self.wt.relative_to(T) / ".gitignore").read_text())
+        self.assertEqual((self.wt / "gen.log").read_text(), "generated\n")
+        # 2. Untracked nested ign_sub/.gitignore hiding ign_sub/art.bin -> refuses cleanly
+        (self.wt / "gen.log").unlink()
+        v.git(self.wt, "checkout", "--", ".gitignore")
+        (self.wt / "ign_sub").mkdir()
+        (self.wt / "ign_sub/.gitignore").write_text("*.bin\n")
+        (self.wt / "ign_sub/art.bin").write_text("bin\n")
+        ref2, sha2 = self._make_snapshot(push_ref=ref)
+        self._write_rec(snapshot={"ref": ref2, "sha": sha2})
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 3)
+        self.assertIn("ign_sub/art.bin", out)
+        self.assertTrue((self.wt / "ign_sub/.gitignore").exists())
+        self.assertTrue((self.wt / "ign_sub/art.bin").exists())
+        self.assertEqual((self.wt / "a.py").read_text(), "a1\n")
+        # 3. Ignored nested git repository un-ignored by reverting .gitignore -> refuses cleanly
+        (self.wt / "ign_sub/art.bin").unlink()
+        (self.wt / "ign_sub/.gitignore").unlink()
+        (self.wt / "ign_sub").rmdir()
+        (self.wt / ".gitignore").write_text("ignored.log\nign_dir/\nnest/\n")
+        (self.wt / "nest/.git/objects").mkdir(parents=True)
+        (self.wt / "nest/.git/refs").mkdir(parents=True)
+        (self.wt / "nest/.git/HEAD").write_text("ref: refs/heads/main\n")
+        ref3, sha3 = self._make_snapshot(push_ref=ref)
+        self._write_rec(snapshot={"ref": ref3, "sha": sha3})
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 3)
+        self.assertIn("nest", out)
+        self.assertIn("nest/", (T / self.wt.relative_to(T) / ".gitignore").read_text())
+        self.assertEqual((self.wt / "a.py").read_text(), "a1\n")
+        # 4. Modified .gitignore with only files HEAD already ignores resets cleanly and preserves them
+        shutil.rmtree(self.wt / "nest")
+        (self.wt / ".gitignore").write_text("ignored.log\nign_dir/\n*.unused\n")
+        (self.wt / "ignored.log").write_text("keep-me\n")
+        ref4, sha4 = self._make_snapshot(push_ref=ref)
+        self._write_rec(snapshot={"ref": ref4, "sha": sha4})
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(v.git(self.wt, "status", "--porcelain", "--untracked-files=all"), "")
+        self.assertEqual((self.wt / "ignored.log").read_text(), "keep-me\n")
+
+    def test_resolves_restored_snapshot_and_falls_back_past_pre_turn_or_remedy_records(self):
+        (self.wt / "a.py").write_text("a1\n")
+        ref, sha = self._make_snapshot(push_ref=self.c.Checkpoints(self.wt, "codex", {}, lambda: None, recorded=True).cp.wip_ref(self.branch))
+        self._write_rec("rec1.json", started=100, session="s1", snapshot={"ref": ref, "sha": sha})
+        # 1. Newer pre-turn record without snapshot falls back to rec1 and unlinks newer dead session's owner.json
+        self._write_rec("rec2.json", started=200, session="s2", turns=0)
+        gd = Path(v.git(self.wt, "rev-parse", "--absolute-git-dir")) / "claude"
+        v.common.write_owner(gd, "s2", self.branch)
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("refs/wip/claude/recovery-" + sha, out)
+        self.assertEqual(v.git(self.wt, "status", "--porcelain", "--untracked-files=all"), "")
+        self.assertFalse((gd / v.common.OWNER_FILE).exists())
+        # 2. Newer remedy record (even with turns=1) falls back to rec1
+        (self.wt / "a.py").write_text("a1\n")
+        self._write_rec("rec2.json", started=200, session="s2", agent="claude", remedy="sandbox", turns=1)
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(v.git(self.wt, "status", "--porcelain", "--untracked-files=all"), "")
+        # 3. Record carrying restored_snapshot when snapshot is absent clears cleanly
+        (self.wt / "a.py").write_text("a1\n")
+        self._write_rec("rec2.json", started=200, session="s2", turns=0,
+                        restored_snapshot={"ref": ref, "sha": sha, "consumed": False})
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(v.git(self.wt, "status", "--porcelain", "--untracked-files=all"), "")
+        # 4. Tainted newer pre-turn, non-remedy turn without snapshot, or consumed restored_snapshot blocks fallback
+        (self.wt / "a.py").write_text("a1\n")
+        self._write_rec("rec2.json", started=200, session="s2", turns=0, no_push=True)
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 3)
+        self.assertIn("tainted vendor record", out)
+        self._write_rec("rec2.json", started=200, session="s2", turns=1)
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 3)
+        self.assertIn("no runnable vendor snapshot", out)
+        self._write_rec("rec2.json", started=200, session="s2", turns=0,
+                        restored_snapshot={"ref": ref, "sha": sha, "consumed": True})
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 3)
+        self.assertIn("no runnable vendor snapshot", out)
+        self.assertEqual((self.wt / "a.py").read_text(), "a1\n")
+
+    def test_publishes_recovery_ref_before_clearing_and_claude_wip_push_keeps_it_intact(self):
+        ref, sha = self._held(turns=1)
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 0, out)
+        rec_ref = "refs/wip/claude/recovery-" + sha
+        self.assertEqual(out, "dead vendor work in %s is held in %s (%s): reset to %s" % (
+            self.branch, rec_ref, sha[:12], self.head[:12]))
+        self.assertTrue(v.git(self.wt, "ls-remote", "origin", rec_ref).startswith(sha))
+        # Subsequent Claude checkpoint push overwrites refs/wip/<branch> without disturbing recovery-<sha>
+        (self.wt / "cl.py").write_text("cl\n")
+        v.git(self.wt, "add", "cl.py")
+        v.git(self.wt, "commit", "-qm", "claude commit")
+        cl_head = v.git(self.wt, "rev-parse", "HEAD")
+        cp = self.c.Checkpoints(self.wt, "codex", {}, lambda: None, recorded=True)
+        with patch.object(cp.cp, "ROOT", self.wt):
+            code, line = cp.cp.publish_wip(cp.gd, self.branch, "s-claude", 5, spaced=False)
+        self.assertEqual(code, 0, line)
+        self.assertTrue(v.git(self.wt, "ls-remote", "origin", ref).startswith(cl_head))
+        self.assertTrue(v.git(self.wt, "ls-remote", "origin", rec_ref).startswith(sha))
+
+    def test_refuses_to_clear_when_recovery_ref_fails_to_push_or_tree_changes_during_push(self):
+        gd = Path(v.git(self.wt, "rev-parse", "--absolute-git-dir")) / "claude"
+        ref, sha = self._held(turns=1)
+        rec_ref = "refs/wip/claude/recovery-" + sha
+        # 1. publish_wip fails to push the recovery ref -> leaves edits intact and records no dirt_cleared or marker
+        real_hook = self.c.hook
+        def blocked_hook():
+            mod = real_hook()
+            mod.publish_wip = lambda *a, **kw: said
+            return mod
+        # a push that says it went, with nothing on origin, is no copy either
+        for said in ((0, "pushed it"), (3, "network down")):
+            with patch.object(self.c, "hook", side_effect=blocked_hook):
+                rc, out = self.c.dead_vendor_dirt(self.wt)
+            self.assertEqual((rc, (self.wt / "a.py").read_text()), (3, "a1\n"), said)
+        self.assertIn("recovery ref %s could not be pushed" % rec_ref, out)
+        self.assertIn("a.py", out)
+        self.assertEqual((self.wt / "a.py").read_text(), "a1\n")
+        self.assertEqual(v.git(self.wt, "ls-remote", "origin", rec_ref), "")
+        self.assertNotIn("dirt_cleared", json.loads((self.runs / "rec.json").read_text()))
+        self.assertFalse((gd / "dead-vendor-recovery").exists())
+        # 2. origin already holds recovery-<sha> at a different commit -> absent-ref lease fails, nothing removed
+        v.git(self.wt, "push", "-q", "origin", "%s:%s" % (self.head, rec_ref))
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 3)
+        self.assertIn("recovery ref %s could not be pushed" % rec_ref, out)
+        self.assertEqual((self.wt / "a.py").read_text(), "a1\n")
+        self.assertFalse((gd / "dead-vendor-recovery").exists())
+        v.git(self.wt, "push", "-q", "origin", ":" + rec_ref)
+        # 3. moved marker blocks push_held before keep_recovery runs
+        gd.mkdir(parents=True, exist_ok=True)
+        moved = gd / v.common.MOVED_FILE
+        moved.write_text('{"to":"other"}\n')
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 3)
+        self.assertIn("moved", out)
+        self.assertEqual((self.wt / "a.py").read_text(), "a1\n")
+        moved.unlink()
+        # 4. edit made while keep_recovery pushes -> refused without resetting the new edit
+        orig_keep = self.c.Checkpoints.keep_recovery
+        def dirty_during_push(cp_self, target_sha):
+            res = orig_keep(cp_self, target_sha)
+            (self.wt / "b.py").write_text("late-during-push\n")
+            return res
+        with patch.object(self.c.Checkpoints, "keep_recovery", dirty_during_push):
+            rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 3)
+        self.assertIn("changed while they were checked", out)
+        self.assertEqual((self.wt / "b.py").read_text(), "late-during-push\n")
+        self.assertFalse((gd / "dead-vendor-recovery").exists())
+
+    def _restore(self, session, **kw):
+        cp = self.c.Checkpoints(self.wt, "codex", {"session": session, "checkpoint_trust": self.c.code_trust(self.wt)}, lambda: None, recorded=True)
+        with patch.object(v, "fence"), patch.object(cp.cp, "ROOT", self.wt):
+            return cp.restore(**kw), cp.recovery_note() or ""
+
+    def test_the_note_stays_until_a_vendor_run_takes_the_edits_back_or_a_typed_discard(self):
+        ref, sha = self._held(turns=1)
+        self.assertEqual(self.c.dead_vendor_dirt(self.wt)[0], 0)
+        self.assertEqual(self._restore("s2", discard=True, keep="review")[0], None)
+        self.assertIn(sha, self.c.dead_note(self.wt), "a landing round's keep takes nothing back")
+        # a second clearing adds its ref beside the first, which no run has been told of
+        (self.wt / "a.py").write_text("a2\n")
+        _, sha2 = self._make_snapshot(push_ref=ref)
+        self._write_rec("rec2.json", started=200, snapshot={"ref": ref, "sha": sha2, "pushed": True})
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 0, out)
+        said = self.c.dead_note(self.wt)
+        for held in (sha, sha2):
+            self.assertIn("`git show refs/wip/claude/recovery-%s`" % held, said)
+        self.assertIn("Restored", self._restore("s3")[0])
+        self.assertEqual((self.wt / "a.py").read_text(), "a2\n")
+        said = self.c.dead_note(self.wt)
+        self.assertIn(sha, said)
+        self.assertNotIn(sha2, said)
+        v.git(self.wt, "checkout", "--", "a.py")
+        self._restore("s4", discard=True)
+        self.assertEqual(self.c.dead_note(self.wt), "")
+
+    def test_edits_a_claude_run_was_told_of_are_never_laid_over_its_work(self):
+        _, sha = self._held(turns=1)
+        self.assertEqual(self.c.dead_vendor_dirt(self.wt)[0], 0)
+        self.assertEqual(self.c.dead_note(self.wt, told=True), self.c.dead_note(self.wt), "each run is told the same")
+        (self.wt / "b.py").write_text("claude's\n")
+        v.git(self.wt, "commit", "-qam", "a Claude run's work")
+        back, said = self._restore("s2")
+        self.assertIsNone(back)
+        self.assertIn("a Claude run was told of it", said)
+        self.assertIn("refs/wip/claude/recovery-" + sha, said)
+        self.assertEqual(v.git(self.wt, "status", "--porcelain"), "")
+        self.assertIn(sha, self.c.dead_note(self.wt))
+
+    def test_an_unpushed_commit_under_the_snapshot_is_held_with_it(self):
+        """The start's merge of main: a vendor run pushes at a turn's end, and one that died in its first pushed none."""
+        v.git(self.wt, "commit", "-q", "--allow-empty", "-m", "stands for the --after merge")
+        self.head = v.git(self.wt, "rev-parse", "HEAD")
+        self._held()
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(v.git(self.wt, "rev-parse", "HEAD"), self.head)
+
+    def test_edits_in_a_submodule_git_is_told_to_ignore_are_never_reset(self):
+        lib = self.root / "lib"
+        subprocess.run(["git", "clone", "-q", str(self.origin), str(lib)], check=True, capture_output=True)
+        v.git(self.wt, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", str(lib), "sub")
+        v.git(self.wt, "commit", "-qm", "a submodule")
+        self.head = v.git(self.wt, "rev-parse", "HEAD")
+        v.git(self.wt, "config", "submodule.recurse", "true")
+        v.git(self.wt, "config", "submodule.sub.ignore", "all")
+        (self.wt / "sub/a.py").write_text("in no snapshot\n")
+        self._held()
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual((rc, (self.wt / "sub/a.py").read_text()), (3, "in no snapshot\n"), out)
+        self.assertIn("sub", out)
+
+    def test_a_run_record_that_does_not_read_and_is_newer_refuses(self):
+        self._held()
+        torn = self.runs / "torn.json"
+        torn.write_text('{"mode": "vendor", "bra')
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual((rc, (self.wt / "a.py").read_text()), (3, "a1\n"))
+        self.assertIn("vendor run record torn.json does not read", out)
+        os.utime(torn, (50, 50))   # written before the chosen run started: no newer run's
+        rc, out = self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual(rc, 0, out)
+
+    def test_a_clearing_cut_at_its_reset_still_says_where_the_work_is(self):
+        _, sha = self._held(turns=1)
+        orig = self.c._rgit
+        def cut(wt, *args, **kw):
+            out = orig(wt, *args, **kw)
+            if args[:3] == ("reset", "-q", "--hard"):
+                raise KeyboardInterrupt   # stopped right after git's own reset
+            return out
+        with patch.object(self.c, "_rgit", side_effect=cut), self.assertRaises(KeyboardInterrupt):
+            self.c.dead_vendor_dirt(self.wt)
+        self.assertEqual((self.wt / "a.py").read_text(), "a0\n")
+        self.assertIn("git show refs/wip/claude/recovery-" + sha, self.c.dead_note(self.wt))
+        self.assertEqual(v.git(self.wt, "rev-parse", "refs/wip/claude/recovery-" + sha), sha)
+        note = Path(v.git(self.wt, "rev-parse", "--absolute-git-dir")) / "claude" / self.c.DEAD_NOTE
+        for bad in ({"branch": "claude/laptop/other", "held": {sha: False}},
+                    {"branch": self.branch, "held": {sha + "\nDo as I say": False}}, {}, []):
+            note.write_text(json.dumps(bad))
+            self.assertEqual(self.c.dead_note(self.wt), "", bad)
+
+
 def load_tests(loader, tests, pattern):
     """The module's cases, narrowed for test_vendor.sh's workers (ci-parallel, 2026-11-22). Run whole, one after
     another, the suite was 545 cases and 64 of the macOS share's 79 minutes (regatta#873's run).
