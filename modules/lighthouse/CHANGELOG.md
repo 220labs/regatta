@@ -64,6 +64,14 @@
   A first activation cut short is finished by the next pass (an id saved before the ref is created), and `--reset`
   keeps a ledger that did not read beside the new one. Until the desk's first armed pass creates the ref, `--read` exits 0
   saying so; a ref lost after that is the desk's exit 3.
+- `account`: a Claude login whose usage answer lacks its week can still be refused by the last week it read
+  (unread-primary-over-bar, 2026-12-31). A get_usage success with every window null replaced the cached reading, so the
+  primary's and a tenant login's "limits unknown … runs it rather than nothing" roads started builds on a week already
+  past its ceiling. Such an answer is still stored and judged as it is, and carries a note of the last week read
+  (`last_week`), through further blank answers, until one has a week or that week resets. The note only refuses: a week
+  at or over the bar for the work (soft, hard, overdraw, drain line or lend) does, with `(last read 14 min ago)`; so
+  does a week read beside a lost 5-hour figure. Under the bar the login is "limits unknown", as before. An older
+  version that writes the record drops the note (`tests/last_reading.py`).
 - `account.judge` lets an ongoing caller relax the 5-hour pair's soft bar and pace while keeping every hard and
   weekly ceiling. The default verdict and pick's words stay the same; limits listings mark a refusal by that
   soft bar (`window_soft`) and give an Antigravity login's 5-hour hard ceiling (`window_hard`), every layer read.
