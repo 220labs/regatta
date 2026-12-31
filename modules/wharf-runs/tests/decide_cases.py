@@ -258,6 +258,7 @@ for words in ("claim alphaalpha breaks (raised by 2 readers)", "claim bravobravo
               "ASSUMPTION: every caller sorts", "- C1: the list is sorted", "Sort by name", "Do not perform\nthe redesign", "as a stranger would",
               "adds more than 10 lines to\ntest files", "or more than 30 to every other file", "evidence: traced: f(6) raises", BRIEF.strip(), "git diff %s...%s" % (g(c.wt, "merge-base", "main", "HEAD"), c.head)):
     ck("the prompt holds %r" % words[:40], words in prompt, True)
+ck("  a first review's bar", (r.FIRST in prompt, r.AGAIN in prompt), (True, False))
 ck("  no vendor's or reader's name, nothing refuted", [x for x in ("zcli", "code-review", "zulu", "What earlier rounds") if x in prompt], [])
 st = c.state
 ck("the state", (st["action"], st["branch"], st["session"], st["reviewed"], st["builder"], st["ruled"], st["reservation"]["tip"], open(st["report"]).read() == c.text,
@@ -269,7 +270,7 @@ ck("its reply: a replacement", (c.reply(reply("REDESIGN_IN_PLACE", n)), "each ca
 ck("  its row is the replacement's to write", (c.rows(), c.state["action"], c.state["ruled"]["verdict"]), ([], "rebuild", "REDESIGN_IN_PLACE"))
 ck("  the session's loop is open for it", (m.load(m.where(c.wt)[0])["session"], m.load(m.where(c.wt)[0])["rounds"]), (c.s, []))
 ck("a second reply", c.reply(reply("PATCH")), (2, None))
-ck("the replacement never finished: its row, and no second judge", (c.ask(), "spent (1 of 1" in c.got["why"], c.ends()),
+ck("the replacement never finished: its row, and no second judge on that code", (c.ask(), "this very code" in c.got["why"], c.ends()),
    ((0, "patch"), True, [("discarded", "REDESIGN_IN_PLACE", True)]))
 ck("  the row holds the pilot's size and count", {k: c.rows()[0]["pilot"][k] for k in ("code", "at_bar")}, {"code": 30, "at_bar": 7})
 ck("  and is written once", (c.ask(), len(c.rows())), ((0, "patch"), 1))
@@ -280,6 +281,44 @@ for name, text, want in (("patch", reply("PATCH"), [("patched", "PATCH", True)])
     ck("a reply that is %s: patch, one row" % name, (c.reply(text), c.ends()), ((0, "patch"), want))
     ck("  the row says who was asked, and guesses no model", [c.rows()[0][k] for k in ("provider", "judge_agent", "model", "effort")], ["claude", "reviewer-high", None, None])
     ck("  no other reply is taken", (c.reply(reply("SPLIT_AND_REDO", n)), len(c.rows())), ((2, None), 1))
+# a second look, for a patch that did not hold: on the fixed code alone, at the next round, and never past a redesign
+
+
+def patched_once(topic):
+    c = Case(topic); c.ask(); c.reply(reply("PATCH")); was = c.there
+    ck("%s: the same code asks no second judge" % topic, (c.ask(), "this very code" in c.got["why"], c.there == was), ((0, "patch"), True, True))
+    ck("  its round 1", c.br("round", c.wt, "--verdicts", c.file(c.text), "--fixed", "7", "--check", "green")[0], 0)
+    with open(c.wt + "/code.py", "a") as fh:
+        fh.write("y = 2\n" * 3)
+    g(c.wt, "commit", "-q", "-am", "the fixes"); c.read([], later=5)
+    return c
+
+
+c = patched_once("look")
+ck("round 2 found more in the fixed code: a second judge", (c.ask(), c.t()["kind"], c.t().get("signal"), c.t().get("after_cap"), len(c.rows())), ((0, "judge"), "approach", "E", "yes" if m.rounds_cap(c.wt, {}, "build") == 1 else None, 1))
+prompt = open(c.got["prompt"]).read()
+ck("  with what round 1 confirmed before it, and the bar of a fix that did not hold", ("What earlier rounds" in prompt, r.AGAIN in prompt, r.FIRST in prompt),
+   (True, True, False))
+ck("  in the arm of the first", len({t["arm"] for t in m.trailers(c.wt, c.there) if t["kind"] == "approach"}), 1)
+ck("  its ruling is the step's last", (c.reply(reply("PATCH")), c.ends(), c.ask(), "spent (2 of 2" in c.got["why"]),
+   ((0, "patch"), [("patched", "PATCH", True)] * 2, (0, "patch"), True))
+# another session's record holds no earlier round: the findings are the parked brief's, and with none there is nothing to compare
+PARKED = m.park_section({"rounds": [1]}, {"found": 7, "fixed": 7, "left": 0, "check": "green", "findings": SEVEN}, 0, "", "dec-x")
+ck("a parked section's findings read back whole", (m.parked_findings(BRIEF + "\n" + PARKED), m.parked_findings(BRIEF), m.parked_findings(PARKED + "\n" + m.park_section({}, {}, 1, "", "x"))),
+   (m.fixed_findings({"findings": SEVEN}), "", ""))
+for topic, more, want in (("look-parked", "\n" + PARKED, (True, False, True)), ("look-lost", "", (False, True, False))):
+    c = patched_once(topic); c.s = "dec-next-" + topic
+    ck(topic + ": another session's second look", c.ask("--brief", c.file(BRIEF + more)), (0, "judge"))
+    prompt = open(c.got["prompt"]).read().partition(r.vendorreview.INTENT_HEAD)[0]
+    ck("  its bar, and round 1's findings where the brief quotes them", (r.AGAIN in prompt, r.FIRST in prompt, "as its brief quotes it" in prompt), want)
+c = patched_once("look-one"); LIMITS["early-redesign-max"] = 1
+ck("the budget at 1: one look, as before", (c.ask(), "spent (1 of 1" in c.got["why"]), ((0, "patch"), True)); del LIMITS["early-redesign-max"]
+c = patched_once("look-calm"); c.text = report(1)
+ck("round 2 calmed: no judge, no chance spent", (c.ask(), len([t for t in m.trailers(c.wt, c.there) if t["kind"] == "approach"])), ((0, "patch"), 1))
+APPR = {"kind": "approach", "step": "p:d.md#S1", "reviewed": "a" * 40}
+ck("a step replaced once is not replaced again", ("replaced once" in m.approach_again([APPR, {"kind": m.REDESIGN}], {"d.md#S1"}, "b" * 40),
+   m.approach_again([APPR, {"kind": "round"}], {"d.md#S1"}, "b" * 40), "this very code" in m.approach_again([APPR], {"d.md#S1"}, "a" * 40)), (True, "", True))
+
 c = Case("r-none"); c.ask()
 ck("a reply that was never written", (c.said("--reply", T + "/none"), c.ends()), ((0, "patch"), [("lost", None, None)]))
 c = Case("dead"); c.ask(); c.s = "dec-next"
@@ -566,7 +605,7 @@ g(c.wt, "commit", "-q", "-am", "fix")
 c.read([], later=2)   # a review of round 2 is logged after round 1's second, which a fast host has not left yet
 ck("round 2 asks", (c.ask(), c.got["why"]), ((0, "judge"), m.APPROACH_READER)); prompt = open(c.got.get("prompt", os.devnull)).read()
 ck("  the earlier round, its counts, nothing it refuted", ("Round 1, fixed 4, left 2:\ncode.py:1 — [S2] claim zerozero" in prompt, "zulu" in prompt), (True, False))
-ck("  one recorded elsewhere is said so", ("recorded elsewhere" in m.earlier_rounds({}, 1), m.earlier_rounds({"rounds": [{}]}, 0)), (True, ""))
+ck("  one recorded elsewhere is said so", ("recorded elsewhere" in m.earlier_rounds({}, 1)[0], m.earlier_rounds({"rounds": [{}]}, 0)), (True, ("", False)))
 
 # --- a vendor's judge: the real judge() on a stand-in turn, no name in what it reads
 sent = []

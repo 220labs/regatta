@@ -9505,9 +9505,9 @@ git -C "$T/repo" remote remove origin
 if [ -n "$SGL" ]; then export REVIEW_GATE_LOG="$SGL"; else unset REVIEW_GATE_LOG; fi
 
 echo "== early-redesign S7: an accepted redesign is counted once, and the code after it is sized"
-check "$(for k in max bloat-ratio bloat-lines; do br limit "early-redesign-$k"; done | tr '\n' ' ')" "1 1.25 100 " "the limits' defaults"
+check "$(for k in max bloat-ratio bloat-lines; do br limit "early-redesign-$k"; done | tr '\n' ' ')" "2 1.25 100 " "the limits' defaults"
 ERM="$(cfg_own wharf-runs/early-redesign-max)"; printf '3\n' > "$ERM"
-has "$(br limit early-redesign-max)" "is no whole number from 0 to 2 — the default, 1" "  a budget above two is the default, said on stderr"; rm -f "$ERM"
+has "$(br limit early-redesign-max)" "is no whole number from 0 to 2 — the default, 2" "  a budget above two is the default, said on stderr"; rm -f "$ERM"
 cat > "$T/redo.py" <<'PYREDO'
 import contextlib, importlib.machinery, importlib.util, io, json, os, subprocess, sys
 def load(p):
@@ -9638,11 +9638,10 @@ ck("  saying so", "spent (1 of 1" in c.err, True)
 g(R, "update-ref", c.ref, commit(R, was, "continue session=s")); c.sync(); was = c.here
 ck("  and past a continue", (c.pub(expect=was), c.grants), (2, 1))
 with budget(2):
-    ck("a budget of two takes a second", (c.pub(expect=was), c.grants, len(m.redesigns(c.sync()))), (0, 2, 2))
-    ck("  and no third", (c.pub(expect=c.here), c.grants), (2, 2))
-    ck("  the first call again grants nothing more", (c.pub(), c.pub(expect=was), c.grants), (0, 0, 2))
+    ck("a budget of two is a second look, never a second redesign", (c.pub(expect=was), c.grants, len(m.redesigns(c.sync()))), (2, 1, 1))
+    ck("  the first call again grants nothing more", (c.pub(), c.grants), (0, 1))
 g(R, "update-ref", c.ref, commit(R, c.here, "clean session=s")); c.sync()
-ck("after a clean end the next step has its own", (c.pub(expect=c.here), c.grants), (0, 3))
+ck("after a clean end the next step has its own", (c.pub(expect=c.here), c.grants), (0, 2))
 c = Case("granted"); rc = c.pub(); c.far("clean session=y")
 ck("a granted call again once another host ended the step: done already", (rc, c.pub(), "recorded already" in c.err, c.grants), (0, 0, True, 1))
 c = Case("detached"); g(c.wt, "checkout", "-q", "--detach", "main"); ck("HEAD off the branch, which holds the pilot: published", (c.pub(), c.grants), (0, 1))
@@ -9866,7 +9865,7 @@ for i, line in enumerate((ROUND % 1, "cap session=y source=build found=1", "park
 kinds, sizes, err, _ = diverge("excess", NOTE, AUTO % ("s", 8), AUTO % ("s", 9))
 ck("so is one past the budget", (kinds, sizes, "spent (1 of 1)" in err), (["redesign-auto", "replayed"], [8], True))
 with budget(2):
-    ck("  a budget of two takes both, and no third", diverge("third", NOTE, AUTO % ("s", 8), AUTO % ("s", 9), AUTO % ("s", 10))[:2], (["redesign-auto"] * 2 + ["replayed"], [8, 9]))
+    ck("  a budget of two takes no second either", diverge("third", NOTE, AUTO % ("s", 8), AUTO % ("s", 9))[:2], (["redesign-auto", "replayed"], [8]))
 ck("a step ended here has its own budget", diverge("ended2", NOTE, AUTO % ("s", 8), "clean session=s", AUTO % ("s", 9))[:2], (["redesign-auto", "clean", "redesign-auto"], [9]))
 ck("a round here behind origin's redesign reviewed the code given up", diverge("given", AUTO % ("y", 7), ROUND % 9, HIT)[0], ["replayed", "round"])
 for end in ("clean session=s", "land session=s"):

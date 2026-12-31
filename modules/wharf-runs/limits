@@ -158,14 +158,16 @@ wharf-runs/diverge-r2-delta       plain  100     bin/build-review limit wharf-ru
 # builders: same
 wharf-runs/diverge-r2-delta-floor plain  3       bin/build-review limit wharf-runs/diverge-r2-delta-floor
 # an accepted early redesign (docs/early-redesign-2026-12-16.md S7): the count restarts once the build's approach is
-# replaced. early-redesign-max is how many one step takes since its last clean, land or split, on every host; 0 none. A
+# replaced. early-redesign-max is how many looks a judge may take at one step, on every host; 0 none. A
 # judge's reservation (S16) spends one too, whatever it rules, and past the step's ends; its own redesign is the same one.
+# The second is a second look: a step not replaced at round 1 is judged again at round 2 where the signal still stands on
+# the fixed code. A step's approach is replaced once at most, whatever is left.
 # The bloat keys size a signal logged as diverge-early's are (rules BLOAT; diverge-early-mode off silences both), never
 # acted on: findings remain and the added code lines pass ratio x the replaced code's and lines more than it. A bloat key
 # at 0 leaves the other to judge, both at 0 none.
 # bounds: 0-2
 # builders: same
-wharf-runs/early-redesign-max         plain  1     bin/build-review limit wharf-runs/early-redesign-max
+wharf-runs/early-redesign-max         plain  2     bin/build-review limit wharf-runs/early-redesign-max
 # bounds: 0-1000
 # builders: same
 wharf-runs/early-redesign-bloat-ratio plain  1.25  bin/build-review limit wharf-runs/early-redesign-bloat-ratio

@@ -188,15 +188,14 @@ ck("  the trailer", {k: t.get(k) for k in ("kind", "step", "reviewed", "arm", "g
    {"kind": "approach", "step": ID, "reviewed": c.head, "arm": m.approach_arm(ID, 0.5), "gated": "no", "session": "s"})
 ck("  it counts no round and restarts nothing", m.count_rounds(c.wt, {}, c.b, c.here, None)[::3], ([], 1))
 ck("  nor grants a cap, nor makes a record", m.load(m.where(c.wt)[0]), None)
-c.refused("the same session again: spent, its judge's answer lost", "spent (1 of 1")
-c.refused("another session", "spent (1 of 1", session="s2")
+c.refused("the same session again, its judge's answer lost", "on this very code")
+c.refused("another session", "on this very code", session="s2")
 g(R, "update-ref", c.ref, commit(R, c.here, "continue session=s")); g(R, "push", "-q", "origin", c.ref)
-c.refused("past a continue", "spent (1 of 1")
+c.refused("past a continue", "on this very code")
 g(C, "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")
 g(R, "push", "-q", "origin", c.b); g(C, "fetch", "-q", "origin", c.b); g(C, "checkout", "-q", "-B", c.b, "FETCH_HEAD")
-far = c.ask(wt=C); ck("another host", (far["code"], "spent (1 of 1" in far["why"]), (2, True)); g(C, "checkout", "-q", "--detach")
-LIMITS["early-redesign-max"] = 2
-ck("a budget of two: no longer spent, the continue refuses", "continued" in c.ask()["why"], True)
+far = c.ask(wt=C); ck("another host", (far["code"], "on this very code" in far["why"]), (2, True)); g(C, "checkout", "-q", "--detach")
+LIMITS["early-redesign-max"] = 1; c.refused("a budget of 1", "spent (1 of 1")
 LIMITS["early-redesign-max"] = 0; c = Case("none"); c.refused("a budget of 0", "spent (0 of 0"); LIMITS.pop("early-redesign-max")
 
 c = Case("round2", ROUND % 5); got = c.ask(report=report(*["S2"] * 4))
@@ -222,8 +221,17 @@ m.save(m.where(c.wt)[0], {"branch": c.b, "session": "s", "rounds": [{"found": 5}
 with contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()):
     rc = m.publish_redesign(c.wt, c.b, "s", c.head, got.get("tip"))
 ck("a reservation, then its redesign: published", (rc, c.kinds()), (0, ["round", "approach", "redesign-auto"]))
-c.refused("  and the two were one chance: no second judge", "spent (1 of 1")
-c = Case("after", ROUND % 5, "redesign-auto session=s pre=x pre_added=3"); c.refused("a redesign, then a reservation", "spent (1 of 1")
+c.refused("  and an approach is replaced once: no second judge", "replaced once")
+c = Case("after", ROUND % 5, "redesign-auto session=s pre=x pre_added=3"); c.refused("a redesign, then a reservation", "replaced once")
+# --- the second look: a patch that did not hold, on code a fix has changed, and never past a redesign or a split
+for name, ts, rest, want in (
+        ("the first look", [tr("round")], None, ""), ("patched, on new code", [tr("approach", step=A, reviewed="old"), tr("round")], None, ""),
+        ("a run cut before its round", [tr("approach", step=A, reviewed="old")], None, "no round is recorded since"),
+        ("on the same code", [tr("approach", step=A, reviewed="new")], None, "on this very code"),
+        ("a redesign none led to", [redo], None, "replaced once"), ("a redesign in the pass before", [ap, redo, tr("clean")], None, "replaced once"),
+        ("another step's redesign", [redo, tr("clean")], None, ""), ("an earlier split of it", [split], None, "replaced once"),
+        ("its reservation's split", [ap, split], None, "replaced once"), ("what a split left over", [], "S4", "split into S4")):
+    said = m.approach_again(ts, m.approach_units(A), "new", rest); ck("second look: " + name, want in said and bool(said) == bool(want), True)
 
 # --- one winner, and no judge on an uncertain write
 c = Case("race"); PUSH = m.push_commit
@@ -236,7 +244,7 @@ def beaten(wt, b, sha, expect):   # another host reserves between the read and t
 with patched(push_commit=beaten):
     got = c.ask()
 ck("two hosts at once: the loser asks no judge", (got["code"], c.there), (2, c.other))
-c.refused("  and the winner's stands for it", "spent (1 of 1")
+c.refused("  and the winner's stands for it", "on this very code")
 c = Case("same"); shas = []
 
 
@@ -253,7 +261,7 @@ c = Case("lost")
 with patched(origin_holds=lambda *a: None):
     got = c.ask()
 ck("origin took it and did not answer: no judge", (got["code"], c.here, bool(c.there)), (4, "", True))
-again = c.ask(session="s3"); ck("  and the chance is spent", (again["code"], "spent (1 of 1" in again["why"]), (2, True))
+again = c.ask(session="s3"); ck("  and the chance is spent", (again["code"], "on this very code" in again["why"]), (2, True))
 c = Case("over"); FAR = m.origin_holds
 
 
@@ -269,8 +277,8 @@ ck("another's word over it before the read back: spent, no judge", (got["code"],
 c, HOLD = Case("early"), m.approach_ineligible
 
 
-def moved_first(*a):   # another run of this host writes a round while this one is judged
-    out = HOLD(*a); g(R, "update-ref", c.ref, commit(R, "", ROUND % 1)); return out
+def moved_first(*a, **k):   # another run of this host writes a round while this one is judged
+    out = HOLD(*a, **k); g(R, "update-ref", c.ref, commit(R, "", ROUND % 1)); return out
 
 
 with patched(approach_ineligible=moved_first):
@@ -297,7 +305,7 @@ g(O, "update-ref", "-d", c.ref); c.far(ROUND % 1); m._SYNCED.clear()
 with contextlib.redirect_stderr(io.StringIO()):
     m.sync_ref(c.wt, c.b)
 ck("replayed onto another host's round, it stays a reservation", (c.kinds().count("approach"), mine != c.here), (1, True))
-c.refused("  and spent", "spent (1 of 1")
+c.refused("  and spent", "on this very code")
 
 # --- S35: a confirmed S1 is the judge's to rule on, and D11's own readers still take the same report to the owner
 SEVERE, BARE = report("S1", *["S2"] * 6), "b.py:1 — [S1] it leaks\nverdict: WRONG\nclass: A\nevidence: none\n\n"
@@ -390,18 +398,22 @@ with patched(loop_cap=lambda *a, **k: 1, rounds_cap=lambda *a, **k: 2):
 with patched(landing_session=lambda *a: True):
     c.refused("a landing's session", "no build session")
 
-# S26 never admits a landing, a narrow round, a standing stop or a second judge, even across a continue.
+# S26 never admits a landing, a narrow round, or a standing stop, even across a continue.
 for topic, first, tail, words in (
         ("narrow", ROUND % 5 + " narrow=yes", "continue session=owner", "continued"),   # no whole round came first
         ("finish", (ROUND % 5).replace("source=build", "source=finish"), "continue session=owner", "landing"),
         ("landing", ROUND % 5 + " review=landing", "continue session=owner", "landing"),
-        ("stop", ROUND % 5, "stop session=prior source=attended", "stop or a cap"),
-        ("spent", ROUND % 5, "approach step=approach-repo:docs/plan.md#S1 session=prior", "spent before")):
+        ("stop", ROUND % 5, "stop session=prior source=attended", "stop or a cap")):
     c = Case("s26-" + topic, first, "continue session=owner", tail)
     with patched(rounds_cap=lambda *a, **k: 1):
-        LIMITS["early-redesign-max"] = 2
         c.refused("after cap: " + topic, words)
-        LIMITS.pop("early-redesign-max")
+LOOKED = "approach step=approach-repo:docs/plan.md#S1 reviewed=%s session=prior" % ("e" * 40)
+c = Case("again-calm", LOOKED, ROUND % 4)
+c.refused("a proposal alone buys no second look", "a proposal alone buys no second look", report=report(*["S2"] * 3), proposed=True)
+c = Case("s26-again", LOOKED, ROUND % 5, "continue session=owner")
+with patched(rounds_cap=lambda *a, **k: 1):
+    LIMITS["early-redesign-max"] = 1; c.refused("after cap: a budget of 1", "spent (1 of 1"); LIMITS.pop("early-redesign-max")
+    got = c.ask(); ck("after cap: a patch that did not hold is judged once more", (got["code"], got.get("after_cap")), (0, True))
 c = Case("s26-live", ROUND % 5, "continue session=owner")
 with patched(rounds_cap=lambda *a, **k: 1):
     c.refused("a live system after a cap", "Live:", brief=BRIEF + "Live: the node\n")
@@ -543,9 +555,9 @@ for name, brief, want in (
         ("a doc whose name is quoted", "Steps: S1 of docs/a+b.md\n", "approach-repo:docs/a%2Bb.md#S1"),
         ("a seed of no step", "Do the thing.\n", "approach-repo:@" + c.b)):
     ck("identity: " + name, m.step_identity(c.wt, brief)[0], want)
-ck("  a seed reserves too", c.ask(brief="Do the thing.\n")["code"], 0); c.refused("  once", "spent (1 of 1", brief="Do the thing.\n")
+ck("  a seed reserves too", c.ask(brief="Do the thing.\n")["code"], 0); c.refused("  once", "on this very code", brief="Do the thing.\n")
 c = Case("group", brief="Steps: S1, S2 of docs/plan.md\n"); c.ask(); g(R, "update-ref", c.ref, commit(R, c.here, "clean session=s"))
-g(R, "push", "-q", "origin", c.ref); c.refused("a step of the group, later alone", "spent (1 of 1")
+g(R, "push", "-q", "origin", c.ref); c.refused("a step of the group, later alone", "on this very code")
 ck("  and one it did not hold", c.ask(brief="Steps: S5 of docs/plan.md\n")["code"], 0)
 c = Case("gated")
 with patched(landing_floor=lambda *a, **k: "a gated path"):

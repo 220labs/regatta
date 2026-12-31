@@ -100,6 +100,11 @@
   relay has its own time limit (600 s); one failed heartbeat no longer ends the broker; a body file may be a link inside
   the roots; a killed caller leaves no file behind.
   Dormant: nothing imports or starts it until S7 (`tests/test_ghrelay.py` runs it on a stand-in gh).
+- early-redesign second look (2026-12-31, `docs/early-redesign-2026-12-16/second-look-2026-12-31.md`): a step the early judge
+  did not replace is judged once more at its second whole review, past a cap too, where the signal still stands on the fixed
+  code (`wharf-runs/early-redesign-max` 1 to 2; `approach_again` refuses the same code, a step with no round recorded since and
+  one already redesigned or split; a proposal alone buys none). With earlier findings to read, the run's own or those a parked
+  brief quotes, the judge answers `AGAIN`, whether the fixes brought back the same kind of defect; without them, `FIRST` (`tests/decide_cases.py`, `approach_cases.py`).
 - handed-landing-asks-login (2026-12-30): a vendor build's handed landing that the yard left to `/finish`, and that then found no
   login with room, asks for login room before its next claim at that tip. It waits in the queue with the hold's words, where each
   claim skipped the ask and was handed back `account-limits` (15 to 18 tries on four landings in one night). The first claim

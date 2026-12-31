@@ -233,7 +233,7 @@ class ClaudeRoadTests(unittest.TestCase):
         self.assertEqual((d.get("grants", 0), self.br.loop_cap(d, str(self.wt)), self.rows()[0]["after_cap"]), (0, 1, True))
         self.recorded("--found", "0", "--fixed", "0", "--left", "0")
         self.assertEqual(len(self.br.load(self.state / "build-review.json")["rounds"]), 1)
-        self.assertIn("spent", self.ask("--check", "green")["why"])
+        self.assertIn("replaced once", self.ask("--check", "green")["why"])
 
     def test_after_cap_no_entitlement_withholds_a_rebuild_and_grants_nothing(self):
         self.after_cap_prior(local=True)
@@ -265,7 +265,7 @@ class ClaudeRoadTests(unittest.TestCase):
         prompt = Path(got["prompt"]).read_text()
         self.assertEqual([x in prompt for x in ("Round 1, fixed 0", "Round 2, fixed 0", "recorded elsewhere")], [True, True, False])
         narrow = {"round": 2, "narrow": {"cap": 1}}
-        self.assertEqual(["recorded elsewhere" in self.br.earlier_rounds({"rounds": x}, 1, True) for x in ([], [narrow], [{"round": 1}, narrow])],
+        self.assertEqual(["recorded elsewhere" in self.br.earlier_rounds({"rounds": x}, 1, True)[0] for x in ([], [narrow], [{"round": 1}, narrow])],
                          [True, True, False], "a record with no whole round says so")
 
     def test_after_cap_promotion_rechecks_the_review_entitlement(self):

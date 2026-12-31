@@ -627,7 +627,7 @@ history does not (origin holds rounds this host lacks, or the two diverged: `rou
 not). Origin out of reach is `count_unread`, as in `round`. (git may still fetch objects into a blobless clone.)
 An accepted early redesign (S7) is a `Build-review: redesign-auto session=S pre=<sha> pre_added=N` commit on the round
 ref, written once the replaced code (pre, the pilot, N its added code lines) is given up for a new approach: the next
-round is the rules' round 1 (rule F alone still reads every round since the trip's rule continue). A step takes `wharf-runs/early-redesign-max` (1; 0 none, never above 2) of them, counted
+round is the rules' round 1 (rule F alone still reads every round since the trip's rule continue). A step takes one of them at most, none where `wharf-runs/early-redesign-max` (2, how many looks a judge may take at a step; 0 to 2) is 0, counted
 since its last clean, land or split on every host and across continues. It answers no hit, leaves D11-B's trips and
 park's fix rounds counted as they were, and `publish_redesign` alone writes it, for a replacement a judge asked for and a
 review passed: no verb writes one at a builder's word, so none gives itself a cap. After one, each round that still found
@@ -643,7 +643,8 @@ read, and reads it back: one writer wins, and an origin that does not answer mea
 from then on, on every host, past continues, step ends and a replay, whatever became of the judge (the ref is one branch's: a step built again on
 another may be judged again, in the same arm). It shares
 early-redesign-max with the redesigns: one it led to is the same chance, any other is one of its own, and the design pass
-of a split is the remainder's. It takes a whole build review, round 1 or 2 of the step (no fix round after its end), its check green, its head HEAD in a
+of a split is the remainder's. The second is for a patch that did not hold (a dropped replacement or a lost judge leaves one too): it takes the early signal, never
+a proposal alone, on another commit with a round recorded since the first, and no step is redesigned twice, nor one a split already served (`approach_again`). It takes a whole build review, round 1 or 2 of the step (no fix round after its end), its check green, its head HEAD in a
 clean worktree, three or more confirmed findings tagged S1 or S2 that its own readers raised (EARLY_FINDINGS), the early signal on them (round 1's
 count is the ref's, its tags unknown) or the
 fixer's own proposal, and none of the owner's exceptions (owners_trip), bar one: an S1 this round confirmed with evidence is the
@@ -652,7 +653,7 @@ unsettled S1s are not known here; one not settled, here or in an earlier round, 
 (`wharf-runs/diverge-early-ab-share`, 0.5, the treatment's share); gated is landing_floor's word or an in_place repo,
 the A/B's own stratum. `approach_row` makes its one log line (`kind: early-redesign`), with `confirmed_s1: true` where the
 round confirmed an S1. S26 also admits the step's second whole build review after a cap or continue where its cap is one
-and its chance is unspent. These reservations and log rows alone carry `after_cap`; a replacement uses an existing
+and a chance is left. These reservations and log rows alone carry `after_cap`; a replacement uses an existing
 whole-round entitlement, checked again at promotion, and grants no new cap. Without one the ruling can only split or patch.
 `approach` alone runs them, and under `diverge-early-mode` `off` or `shadow` nothing is reserved.
 `approach WT --verdicts FILE --check green|red|none [--proposal FILE] [--brief FILE] [--reply FILE] [--session ID]` (S21)
@@ -934,8 +935,8 @@ DIVERGE = {"wharf-runs/diverge-floor": (5, "count"), "wharf-runs/diverge-ratio":
            "wharf-runs/diverge-r2-pair-a": (5, "count"), "wharf-runs/diverge-r2-pair-b": (4, "count"),
            "wharf-runs/diverge-r2-sum": (10, "count"), "wharf-runs/diverge-r2-delta": (100, "count"),
            "wharf-runs/diverge-r2-delta-floor": (3, "count"),
-           # an accepted early redesign's: how many a step takes, and the size its replacement is said to bloat at (S7)
-           "wharf-runs/early-redesign-max": (1, "budget"), "wharf-runs/early-redesign-bloat-ratio": (1.25, "ratio"),
+           # how many early looks a judge may take at a step (one accepted redesign at most), and the size its replacement is said to bloat at (S7)
+           "wharf-runs/early-redesign-max": (2, "budget"), "wharf-runs/early-redesign-bloat-ratio": (1.25, "ratio"),
            "wharf-runs/early-redesign-bloat-lines": (100, "count"),
            # the share of steps whose judge's verdict acts, by approach_arm's hash (S16)
            "wharf-runs/diverge-early-ab-share": (0.5, "share"),
@@ -980,7 +981,7 @@ TRAILER = "Build-review:"
 # a redesign-auto (early-redesign S7) is an accepted early redesign: the count restarts, the step does not end, and no
 # armed hit is answered (publish_redesign writes none over one)
 REDESIGN = "redesign-auto"
-# an approach (early-redesign S16) reserves the step's one early redesign decision before a judge starts: it counts no
+# an approach (early-redesign S16) reserves one of the step's early redesign decisions before a judge starts: it counts no
 # round, restarts, ends and answers nothing, grants no cap, and stays spent whatever became of the judge (reserve_approach)
 APPROACH = "approach"
 # how a reservation ends, on its log line (approach_row): the judge said patch; its redesign or split was advice alone (a
@@ -3132,7 +3133,7 @@ def replay(wt, onto, local):
     # and a round of this host's behind origin's redesign reviewed the code given up: no round of the new count. An armed
     # one stays, for only its own answer lifts a stop
     given_up = any(t["kind"] == REDESIGN and t["sha"] in new for t in ts)
-    used, budget = len(redesigns(ts)), diverge_limit("wharf-runs/early-redesign-max")
+    used, budget = len(redesigns(ts)), redesign_budget()
     # nothing written here answers or ends an attended stop of origin's this host had not seen (S12), nor does an attended
     # loop's word a build's cap: its ends and answers are copied, for they are this host's own rounds', and name the stops
     # they leave standing (Unseen-Stop, which open_stops reads). A go-on that answers no hit of this host's is held
@@ -3844,6 +3845,11 @@ def redesigns(ts):
     """The early redesigns the step has taken, oldest first: since its last clean, land or split, across its continues and
     on every host whose ref reached this one. A copy replayed as evidence is none."""
     return [t for t in step_trailers(ts) if t["kind"] == REDESIGN]
+
+
+def redesign_budget() -> int:
+    """How many redesigns a step takes: one, or none at a budget of 0. The budget's second is a second look (approach_again)."""
+    return min(1, diverge_limit("wharf-runs/early-redesign-max"))
 
 
 def rule_continue(step):
@@ -13089,9 +13095,10 @@ def publish_redesign(wt: str, branch: str, session: str, pre: str, expect: str) 
             return stop(4 if may_land(wt, branch, expect, tip) else 2, "the round ref moved since it was judged (%s, now %s)" % (expect[:9] or "none", tip[:9] or "none"))
         if armed_round(ts):
             return stop(2, "an armed hit stands at %s, and only its own answer lifts it" % armed_round_sha(ts)[:9])
-        used, budget = len(redesigns(ts)), diverge_limit("wharf-runs/early-redesign-max")
+        used, budget = len(redesigns(ts)), redesign_budget()
         if used >= budget:
-            return stop(2, "the step's early redesigns are spent (%d of %d, wharf-runs/early-redesign-max)" % (used, budget))
+            return stop(2, "the step's early redesigns are spent (%d of %d%s)" % (
+                used, budget, ": a step takes one at most" if budget else ", wharf-runs/early-redesign-max"))
         size = code_added(wt, base, pilot) if base else None
         sha, why = trailer_commit(wt, expect, "Review loop: early redesign, %s given up" % pilot[:9],
                                   "%s session=%s pre=%s pre_added=%s" % (REDESIGN, session, pilot, "-" if size is None else size))
@@ -13135,7 +13142,7 @@ def publish_redesign(wt: str, branch: str, session: str, pre: str, expect: str) 
     return 0
 
 
-# ---------------------------------------------------------------------------- the step's one decision (early-redesign S16)
+# ---------------------------------------------------------------------------- the step's early decisions (early-redesign S16)
 
 def step_identity(wt: str, brief: str) -> "tuple[str, set[str]]":
     """(identity, units) of what BRIEF, the text the run was started on, builds: the project with each Course doc and the
@@ -13216,6 +13223,29 @@ def approaches_spent(ts: "list[dict]", units: "set[str]") -> int:
     return used
 
 
+def approach_again(ts: "list[dict]", units: "set[str]", reviewed: str, rest: "str | None" = None) -> str:
+    """Why a step whose budget is not spent may still ask no second judge, "" where it may. A second look is for a patch
+    that did not hold: it reads another commit, past a round recorded since the judge before, and an approach is replaced
+    once, by a redesign or by a split (REST, split_remainder's: the step is what one left over)."""
+    step, seen, waiting, replaced, unread = len(ts) - len(step_trailers(ts)), set(), False, bool(rest), False
+    for i, t in enumerate(ts):
+        if t["kind"] == APPROACH and (i >= step or units & approach_units(str(t.get("step") or ""))):
+            seen.add(t.get("reviewed"))
+            waiting = unread = True
+        elif t["kind"] == "round":
+            unread = False
+        elif t["kind"] == REDESIGN and (waiting or i >= step):
+            replaced = True
+        elif t["kind"] in STEP_ENDS:
+            replaced |= t["kind"] == "split" and (waiting or bool(units & {"%s#%s" % (t.get("doc"), x) for x in str(t.get("from")).split(",")}))
+            waiting = False
+    if replaced:
+        return "the step's approach was replaced once%s: no second redesign" % (", by the split into " + rest if rest else "")
+    if reviewed in seen:
+        return "a judge was asked on this very code: the next look is the next round's"
+    return "a judge was asked and no round is recorded since: the next look is the next round's" if unread else ""
+
+
 def split_remainder(wt: str, units: "set[str]") -> "str | None":
     """The first of UNITS that is the rest of a split, else None: the split's design pass was that step's chance."""
     for doc, _, sid in (x.partition("#") for x in sorted(units)):
@@ -13233,11 +13263,11 @@ def approach_arm(identity: str, share: float) -> str:
 def approach_ineligible(wt: str, branch: str, d: dict, ts: "list[dict]", tip: str, units: "set[str]", brief: str, report: str, check: str,
                         reviewed: str, proposed: bool, mode: str, unfit: str = "",
                         road: "Callable[[], tuple[int, str] | None]" = lambda: None,
-                        paired: tuple = (None, (), ())) -> "tuple[str | tuple[int, str], dict]":
+                        paired: tuple = (None, (), ()), second: bool = False) -> "tuple[str | tuple[int, str], dict]":
     """(why, {signal, count_round}) of a round reviewed and verified, not yet fixed or recorded: why no judge may rule on it,
     "" where one may. It is an ordinary build review, round 1 or 2 of the step, of the code at HEAD with its check green;
     REPORT, the verifier's, holds EARLY_FINDINGS confirmed findings tagged S1 or S2, those an extra reader alone raised left
-    out by PAIRED, pair_round's gate line, blocks and tops; the early signal fires on them, or the fixer PROPOSED; nothing is the owner's or a stop's; and UNFIT, what the caller found amiss with the step's evidence, is "".
+    out by PAIRED, pair_round's gate line, blocks and tops; the early signal fires on them, or the fixer PROPOSED (never for a SECOND look); nothing is the owner's or a stop's; and UNFIT, what the caller found amiss with the step's evidence, is "".
     ROAD, asked once all that stands, says why a replacement could not be checked here, with its own code (unchecked).
     `signal` is named from where it was read on, in a refusal after it too."""
     fresh, since, short, _, _ = count_rounds(wt, d, branch, tip, None)
@@ -13260,7 +13290,6 @@ def approach_ineligible(wt: str, branch: str, d: dict, ts: "list[dict]", tip: st
             (split or unread, "a split is owed first (%s)" % (unread or "the run makes no round")),
             (stopped, (4, stopped) if stopped == APPROACH_UNREAD else stopped),
             (step_ended(ts[:len(ts) - len(step_trailers(ts))], units), "a loop of this step ended before: a fix round is no first or second review"),
-            (after_cap and approaches_spent(ts, units), "the step's early decision was spent before: no second judge after a cap"),
             (n > 2, "round %d of the count: only the first two are early" % n),
             (after_cap and at_cap and narrow_grant(wt, d, where(wt)[2], "build")[0],
              "only a narrow review is granted after the cap"),
@@ -13293,6 +13322,8 @@ def approach_ineligible(wt: str, branch: str, d: dict, ts: "list[dict]", tip: st
     if not owner and LIVE_LINE_RE.search(brief):   # the run's own brief: HEAD's may be the next step's
         owner = "a live system (the brief's Live: line)"
     owner = "the owner's: %s" % owner if owner else ""
+    if second and not early:   # other words than APPROACH_NO_SIGNAL, on which run-vendor pays its fixer a proposal turn
+        return "no early signal stands on the fixed code, and a proposal alone buys no second look", signal
     if not (early or proposed):   # told apart, so no fixer is offered a proposal that would be refused in its turn
         return APPROACH_NO_SIGNAL + (APPROACH_NO_OFFER if owner or unfit or road() else ""), signal
     # last: a colour is asked for (`none`) only of a round a judge would be asked about
@@ -13305,7 +13336,7 @@ def reserve_approach(wt: str, branch: str, session: str, brief: str, report: str
                      proposed: bool = False, ready: "Callable[[], str]" = lambda: "", pend: "Callable[[dict], None]" = lambda got: None,
                      unfit: str = "", road: "Callable[[], tuple[int, str] | None]" = lambda: None,
                      paired: tuple = (None, (), ())) -> dict:
-    """The step's one early redesign decision, reserved on the round ref before a judge starts (the header): {code, why} and,
+    """One of the step's early redesign decisions, reserved on the round ref before a judge starts (the header): {code, why} and,
     on code 0 alone, what approach_row logs, with `tip`, the round ref's tip publish_redesign takes as its `expect`. BRIEF is
     the text of the brief the run was started on, REPORT the verifier's, CHECK and REVIEWED the reviewed head's colour and
     sha, PROPOSED whether a proposal of the fixer's stands, UNFIT why the step cannot be judged whatever its round holds. READY says why the judge cannot start now, "" where it can: asked
@@ -13346,10 +13377,14 @@ def reserve_approach(wt: str, branch: str, session: str, brief: str, report: str
         identity, units, rest, unfit = "", set(), None, unfit or "the step does not read (%s)" % err
     used, budget = approaches_spent(ts, units) + bool(rest), diverge_limit("wharf-runs/early-redesign-max")
     if used >= budget:
-        return no(2, "the step's early redesigns are spent (%d of %d, wharf-runs/early-redesign-max)%s" % (
+        return no(2, "the step's early looks are spent (%d of %d, wharf-runs/early-redesign-max)%s" % (
             used, budget, ": the design pass of the split into %s was its chance" % rest if rest else ""))
+    again = approach_again(ts, units, reviewed, rest)
+    if again:
+        return no(2, again)
     # a step that does not read is unfit, so this refuses it, once the signal is known
-    why, signal = approach_ineligible(wt, branch, d, ts, tip, units, brief or "", report, check, reviewed, proposed, mode, unfit, road, paired)
+    why, signal = approach_ineligible(wt, branch, d, ts, tip, units, brief or "", report, check, reviewed, proposed, mode, unfit, road, paired,
+                                      second=used > 0)
     asked = {"mode": mode, "branch": branch, "session": session, **{k: d[k] for k in ("project", "repo", "agent") if d.get(k)},
              "step": identity, "reviewed": reviewed, **signal}
     if why:
@@ -13522,16 +13557,29 @@ def approach_brief(wt, branch, path):
     return text or ""
 
 
-def earlier_rounds(d: dict, before: int, after_cap: bool = False) -> str:
+def parked_findings(brief: str) -> str:
+    """The findings BRIEF's newest `## Build fix round` section quotes (park_section, fenced_text): the last round's of the
+    loop before this run's, "" where it holds none."""
+    heads = list(re.finditer(r"(?m)^#{2,3} Build fix round\b.*$", brief))
+    got = re.compile(r"((?:(?!#).*\n)*?)(`{3,}) text\n((?:    \|.*\n)+)\2(?:\n|\Z)").match(brief, heads[-1].end() + 1) if heads else None
+    return re.sub(r"(?m)^    \| ?", "", got.group(3)).strip() if got else ""
+
+
+def earlier_rounds(d: dict, before: int, after_cap: bool = False, brief: str = "") -> "tuple[str, bool]":
     """The confirmed findings of the BEFORE rounds of the count ahead of this one, as their verifier wrote them, each round
     with its counts of fixed and left: what D, this session's record, holds of them. AFTER_CAP (S26): every round D holds,
-    the narrow ones too, since the count is then the step's whole rounds alone; one with no whole round is said."""
+    the narrow ones too, since the count is then the step's whole rounds alone; one with no whole round is said, or answered with what BRIEF,
+    the run's own, quotes of it. And whether a finding is among them: without one there is nothing to compare with."""
     held = d.get("rounds") or []
     rounds = held if after_cap else held[-before:] if before else []
     lacks = all(r.get("narrow") for r in rounds) if after_cap else len(rounds) < before
     out = ["Round %s, fixed %s, left %s:\n%s" % (r.get("round"), r.get("fixed"), r.get("left"), fixed_findings(r) or "none tagged above S3")
            for r in rounds]
-    return "\n\n".join((["An earlier round was recorded elsewhere: its findings are not here."] if lacks else []) + out)
+    parked = parked_findings(brief) if lacks else ""
+    if lacks:
+        out.insert(0, "The last round of the loop before this run's, as its brief quotes it:\n" + parked if parked else
+                   "An earlier round was recorded elsewhere: its findings are not here.")
+    return "\n\n".join(out), bool(parked) or any(fixed_findings(r) for r in rounds)
 
 
 def approach_idle(got):
@@ -13719,9 +13767,11 @@ def approach_turn(path, st, d, text, proposed, seat, raised, say):
     try:
         st["action"] = "judging"
         save(path, st)
-        more = {"raised": raised, "earlier": earlier_rounds(d, st["reservation"]["count_round"] - 1, bool(st["reservation"].get("after_cap"))),
+        brief = Path(st["brief"]).read_text(encoding="utf-8")
+        earlier, again = earlier_rounds(d, st["reservation"]["count_round"] - 1, bool(st["reservation"].get("after_cap")), brief)
+        more = {"raised": raised, "earlier": earlier, "again": again,
                 "no_split": approach_no_split(wt, st["branch"], st["reservation"]["step"], st["severe"])}
-        asked = (st["base"], st["reviewed"], text, st["held"], Path(st["brief"]).read_text(encoding="utf-8"), proposed)
+        asked = (st["base"], st["reviewed"], text, st["held"], brief, proposed)
         if seat.get("provider") in vendorlib.CLIS:
             ruled = vendorredesign.judge(wt, st["builder"], *asked, row=seat,
                                          intent_at={"path": st["brief"]}, timeout=APPROACH_TURN_S, **more)
@@ -13826,7 +13876,7 @@ def approach_locked(a, session, at, mode, notes, say):
             seat.update(vendorredesign.seat(wt, builder, brief))
             if seat.get("provider") in vendorlib.CLIS:   # its prompt at its longest: one that passes the cap costs no chance
                 vendorredesign.judge_prompt(seat, wt, base, reviewed, text, held, brief, proposed, raised=[0] * (text.count("\n") + 1),
-                                            earlier=earlier_rounds(d, len(d.get("rounds") or []) + 1), no_split="-" * 300)
+                                            earlier=earlier_rounds(d, len(d.get("rounds") or []) + 1, brief=brief)[0], again=True, no_split="-" * 300)
         except (vendorlib.Refused, OSError, ValueError, subprocess.SubprocessError) as err:
             seat.clear()
             return "" if builder == "claude" else _err_words(err)   # no vendor free: a fresh Claude reader takes it

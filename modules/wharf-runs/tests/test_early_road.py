@@ -541,7 +541,7 @@ class EarlyRoadCases(SplitResumeCases):
     def test_early_a_patch_leaves_the_rules_their_later_trips(self):
         s = self.early(counts=(9, 8, 7, 7, 6, 6), verdict="PATCH")
         self.assertEqual((s["outcome"], self.did("split")), ("clean", ["split"]), s["end_reason"] + self.said)
-        self.assertEqual(len(self.judged()), 1)
+        self.assertEqual(len(self.judged()), 2, "round 2 is crowded on the fixed code: the second look, and no third")
 
     def test_early_a_judge_that_wrote_holds_with_no_more_git(self):
         (self.root / "writes").write_text("")
