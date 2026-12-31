@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import tempfile
 import time
 
@@ -32,19 +33,33 @@ def digest(value):
 def files(run):
     names = {"summary", ".check-run.json", ".check-commands.tsv"}
     names.update(Path(log).name for _, log in run.verdicts.values() if log)
-    for line in (Path(run.out) / ".check-commands.tsv").read_text().splitlines():
-        name = line.split("\t", 2)[1]
+    tsv_path = Path(run.out) / ".check-commands.tsv"
+    try:
+        if not stat.S_ISREG(os.lstat(tsv_path).st_mode):
+            raise ValueError("a check input is missing or linked")
+    except OSError:
+        raise ValueError("a check input is missing or linked") from None
+    raw_tsv = tsv_path.read_text(encoding="utf-8", errors="strict")
+    tsv_lines = raw_tsv[:-1].split("\n") if raw_tsv.endswith("\n") else (raw_tsv.split("\n") if raw_tsv else [])
+    for line in tsv_lines:
+        parts = line.rstrip("\r").split("\t", 2)
+        if len(parts) < 2:
+            raise ValueError("a check commands row is malformed")
+        name = parts[1]
         if Path(name).name != name:
             raise ValueError("a check log escapes its folder")
         names.add(name)
     names.update(name for name in os.listdir(run.out) if re.fullmatch(r"ci-\d+\.(?:log|failures)", name))
-    if (Path(run.out) / ".check-ci.json").exists():
+    if os.path.lexists(Path(run.out) / ".check-ci.json"):
         names.add(".check-ci.json")
     result = {}
     for name in names:
         path = Path(run.out) / name
-        if path.is_symlink() or not path.is_file():
-            raise ValueError("a check input is missing or linked")
+        try:
+            if not stat.S_ISREG(os.lstat(path).st_mode):
+                raise ValueError("a check input is missing or linked")
+        except OSError:
+            raise ValueError("a check input is missing or linked") from None
         result[name] = path.read_bytes()
     return result
 
@@ -144,19 +159,29 @@ def read(mr, ident):
     if not isinstance(ident, str) or not re.fullmatch(r"[0-9a-f]{64}", ident):
         raise ValueError("no capture identity")
     home = mr.root() / "captures" / ident
-    rec = json.loads((home / "capture.json").read_text())
-    if rec.get("id") != ident or digest({k: v for k, v in rec.items() if k != "id"}) != ident:
+    cap_path, run_dir, loc_path = home / "capture.json", home / "run", home / "local.json"
+    if (not stat.S_ISDIR(os.lstat(home).st_mode)
+            or not stat.S_ISREG(os.lstat(cap_path).st_mode)
+            or not stat.S_ISDIR(os.lstat(run_dir).st_mode)):
+        raise ValueError("capture path is missing or linked")
+    for entry in os.listdir(run_dir):
+        if not stat.S_ISREG(os.lstat(run_dir / entry).st_mode):
+            raise ValueError("capture path is missing or linked")
+    rec = json.loads(cap_path.read_text())
+    if not isinstance(rec, dict) or rec.get("id") != ident or digest({k: v for k, v in rec.items() if k != "id"}) != ident:
         raise ValueError("the capture changed")
-    run = mr.cc.Run.read(home / "run")
+    run = mr.cc.Run.read(run_dir)
     if manifest(files(run)) != rec["manifest"]:
         raise ValueError("the frozen check changed")
     identity = dict(id=rec["pointer"]["id"], head=rec["tested"], host=rec["check_host"],
                     **{k: rec[k] for k in ("session", "queue", "job_id", "lease_n", "branch", "worktree", "login", "mode")})
     if any(run.meta.get(k) != v for k, v in identity.items()):
         raise ValueError("the frozen run does not belong to this capture")
-    if (home / "local.json").exists():
-        found = json.loads((home / "local.json").read_text())
-        if found.get("capture") != ident or digest({k: v for k, v in found.items() if k != "id"}) != found.get("id"):
+    if os.path.lexists(loc_path):
+        if not stat.S_ISREG(os.lstat(loc_path).st_mode):
+            raise ValueError("the comparison path is linked")
+        found = json.loads(loc_path.read_text())
+        if not isinstance(found, dict) or found.get("capture") != ident or digest({k: v for k, v in found.items() if k != "id"}) != found.get("id"):
             raise ValueError("the comparison changed")
         rec.update(local=found["local"], matched_at=found["matched_at"])
     return rec, run

@@ -6,12 +6,16 @@ T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/seat" "$T/config/regatta"
 printf '%s\n' "$T/logs" > "$T/config/regatta/log-dir"
+# PyYAML is installed per user on macOS (ci_build.py parses check.yml with it): preserve its site when HOME moves.
+export PYTHONUSERBASE="${PYTHONUSERBASE:-$(python3 -m site --user-base)}"
 echo "bounded answers and whole listings from GitHub Actions (park-wakes-redo S41, S42): tests/test_ci_actions.py"
 TMPDIR="$T" HOME="$T/seat" REGATTA_CONFIG="$T/config" python3 -B "$M/tests/test_ci_actions.py"
 echo "which run of main counts (park-wakes-redo S51): tests/test_ci_main.py"
 TMPDIR="$T" HOME="$T/seat" REGATTA_CONFIG="$T/config" python3 -B "$M/tests/test_ci_main.py"
 echo "a build's frozen red and committed wait (park-wakes-redo S19): tests/test_build_red.py"
 TMPDIR="$T" HOME="$T/seat" REGATTA_CONFIG="$T/config" python3 -B "$M/tests/test_build_red.py"
+echo "validate the build's frozen CI summary (park-wakes-redo S48): tests/test_ci_build.py"
+TMPDIR="$T" HOME="$T/seat" REGATTA_CONFIG="$T/config" python3 -B "$M/tests/test_ci_build.py"
 env -i PATH="$PATH" TMPDIR="$T" HOME="$T/seat" REGATTA_CONFIG="$T/config" PYTHONDONTWRITEBYTECODE=1 \
   python3 -B - "$M" "$T" <<'PY'
 import contextlib

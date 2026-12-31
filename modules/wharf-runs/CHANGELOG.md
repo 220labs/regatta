@@ -131,6 +131,18 @@
   preserve Packer failure output, and allow bounded signal cleanup before escalation, naming the builder VM.
   Continuation verification and remaining CI access limits: `docs/vm-pipeline-2026-12-28/verification-S9.md`.
 
+- park-wakes-redo S48 (2026-12-29): `bin/ci_build.py` (`read_summary`, `validate_summary`) validates S19's frozen CI
+  check capture at A through `check_compare.Run.read`, requiring clean A, full capture and supervisor identity, the CI
+  road, a final `FAILED` verdict consistent with local and CI counts, `ci_known` true, and nonempty commands reconciled
+  against the committed check lines and CI coverage declarations at both A and O. Every required local input must have a
+  recorded passing exit, exact `.check-commands.tsv` row and regular frozen log file; partial (`--only`, `--builder`),
+  skipped (including landing-only builder skips), cached (`PASSED`), `ABSENT`, `UNRUN`, stale, missing or contradictory
+  evidence raises `Unknown`, while a complete run with a failing local input raises `LocalFailure(Unknown)` (`Unknown`
+  still dominates when incomplete). A contract command neither CI nor a local input judges is named in `unrun`, never
+  counted as passed. A CI observation from outside the run's own time is refused, and a target keeps its link only where
+  the frozen rows hold it. Parsed summaries return `BuildSummary` with `SummaryTarget` entries only, leaving
+  `check_compare.whole_line`, `check_compare.judge` and `main_red.stands` refusals intact (`tests/test_ci_build.py`,
+  run by `tests/test_main_red.sh`).
 - early-redesign S35 (2026-12-29): the early judge may rule on a severity 1 finding its verifier confirmed with evidence.
   `build-review approach` alone reads it so, and only in a round that trips no stop of its own: one not settled, here or in an earlier round, one beside an earlier round of another session's, one with no evidence and a severity
   that does not read still go to the owner, as does every other exception, and D11's later trips, the split road and a landing
