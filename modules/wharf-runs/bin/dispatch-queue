@@ -450,13 +450,17 @@ hands the claim back (`refused --start-held`, its claim_back) rather than leave 
 the cache clone, and the ref it moves after a push, holds the clone's lock: two fetches at once raced
 on the ref and read as the home being down (items 3 and 8).
 
-A waiting start goes before background writes (queue-start-first, 2026-12-26): a start that lost an ask pushes its
-host's own `refs/regatta/waiting/<host>` (WAITING_REF: a time and no job) and takes it back as it ends. The sweep's
-deferred write and a background outbox replay read every host's in the fetch that reads the queue ref, and while one
-is within WAITING_TTL they leave their ops in the outbox (`write-held` in queue.jsonl), for no more than GIVE_WAY_MAX in
-a row. A claim, a run's or a person's word, a write that parks an entry and a probe's verdict never wait; a signal that
-does not write or read changes nothing. Both bounds are judged at each attempt: where no minute poll runs (a full host,
-a scope's store), a held op waits for the next pass.
+A waiting start goes before background writes (queue-start-first, 2026-12-26) and takes turns with other waiting
+starts, longest wait first (queue-starts-take-turns, 2026-12-30): a lost start pushes its host's own
+`refs/regatta/waiting/<host>` (WAITING_REF: a time, the first lost ask's `since`, and no job; shared by starts on
+one host) and clears it as it ends. Background writes read every host's in the queue fetch and leave ops in the outbox
+(`write-held`) within WAITING_TTL, up to GIVE_WAY_MAX in a row. Lost starts read them too and hold up to WAITING_HOLD
+(within START_CONTEND_S, spending no START_LOST_MAX, one `start-held` event) while another host's active signal started
+earlier (`since`, else its own time; ties by host name; own host and past WAITING_TTL hold nobody), then say their
+own signal again. A claim, a run's
+or a person's word, a write that parks an entry and a probe's verdict never wait; a signal that does not write or read
+changes nothing. Both bounds are judged at each attempt: where no minute poll runs (a full host, a scope's store), a
+held op waits for the next pass.
 
 Every entry leaving by removal, replacement or a finish's end is audited at the store's write boundary,
 including outbox replays: `removal-prepared` in queue.jsonl before the write, then `removed`, `replaced` or
@@ -766,9 +770,14 @@ START_PAUSE_MAX = 8      # the pause doubles per lost ask from START_RETRY_PAUSE
 # host's in the fetch that reads the queue ref, and give way: their ops stay in the outbox
 WAITING_REF = "refs/regatta/waiting"
 WAITING_LINE = re.compile(re.escape(WAITING_REF) + r"/(\S+) waiting ([0-9]{1,12})")
+WAITING_SINCE = re.compile(r"(?m)^since ([0-9]{1,12})$")
 WAITING_TTL = 90         # s: an older signal counts for nothing, so a dead start's ages out
+# s: each hold's bound when another host's start has waited longer. It spends START_CONTEND_S, so it leaves room for the
+# later asks' pauses, and it can run under dispatch's start lock, whose waiters give up at 150 s
+WAITING_HOLD = 20
+WAITING_POLL = 3         # s: how often a held start re-reads signals while waiting on an older one
 GIVE_WAY_MAX = 5 * 60    # s: a host holds its background writes to a store no longer than this in a row
-SIGNAL_PUSH_S = 15       # s: the bound on a signal's push and on its clearing
+SIGNAL_PUSH_S = 15       # s: the bound on a signal's push, on its clearing and on a start's whole read of the signals
 _SAID = {}               # url -> (store, ref, shas): the signals this process's start pushed, cleared as main() ends
 HELD_OWN = "held-since-undeferred"   # beside a clone: the first hold in a row of writes that never wait in the outbox
 HELD_OWN_MAX = 2 * 3600   # s: an older one is an earlier row's, left by a host whose next pass had nothing to write
@@ -1754,7 +1763,8 @@ class Fleet:
         self.push_out = ""          # the last failed push's whole text (push_text)
         self.contended = False      # the last do() lost the lease TRIES times while the home answered
         self.pushed = None          # queue-root-cause S44: how far the last do()'s last round came (do() says)
-        self.waiting = {}           # queue-start-first: {host: at}, the signals the last fetch(signals=True) read
+        self.waiting = {}           # queue-start-first: {host: at}, the signals the last fetch/read saw
+        self.waiting_since = {}     # queue-starts-take-turns: {host: first_at}, defaulting to at when absent
         self.retirements = {}       # retired.json on the queue ref, in the same lease as every claim
         self.removals = []          # S14: removals.jsonl on the queue ref, the departures any host reads
         self.leases = {}            # S1: leases.json, each key's high-water lease number {key: {n, at}}
@@ -1835,6 +1845,7 @@ class Fleet:
         # SIGNALS: every host's waiting signal too, into self.waiting (queue-start-first)
         # LOCAL bounds the steps that ask no network and once had no bound of the caller's; a strict read lowers it.
         self.waiting = {}
+        self.waiting_since = {}
         _UNFETCHED.add(self.down_key())
         # 30 s, not a minute: a fetch of one small ref answers in a second or two, and a hanging home cost an
         # enqueue its whole timeout (once: _DOWN; the first review's item 10)
@@ -1899,26 +1910,56 @@ class Fleet:
             else:
                 self.empty_stamp().unlink(missing_ok=True)
 
-    def signals_fetch(self, timeout):
-        """The queue ref and every host's waiting signal in one fetch, under the caller's lock; self.waiting is filled
-        from the refs that read, and their local copies go again."""
-        r = self.git("fetch", "--no-tags", "-q", self.url, "+%s:%s" % (self.ref, self.ref),
-                     "+%s/*:%s/*" % (WAITING_REF, WAITING_REF), timeout=timeout)
-        if r.returncode == 0:
-            refs = self.gitb("for-each-ref", "--format=%(refname) %(contents:subject)", WAITING_REF, timeout=timeout)
-            listed = refs.stdout.decode("utf-8", "replace") if refs.returncode == 0 else ""   # no UTF-8 reads as no signal
-            said = (WAITING_LINE.fullmatch(x) for x in listed.splitlines())
-            self.waiting = {m[1]: int(m[2]) for m in said if m}
-        shutil.rmtree(self.clone / WAITING_REF, ignore_errors=True)
-        return r
+    def _parse_waiting(self, timeout: float) -> bool:
+        """Parse fetched WAITING_REF refs into self.waiting and self.waiting_since; False if for-each-ref failed."""
+        self.waiting, self.waiting_since = {}, {}
+        refs = self.gitb("for-each-ref", "--format=%(refname) %(contents:subject)%0a%(contents:body)%00",
+                         WAITING_REF, timeout=timeout)
+        if refs.returncode != 0:
+            return False
+        for rec in refs.stdout.decode("utf-8", "replace").split("\x00"):
+            line, _, body = rec.lstrip("\r\n").partition("\n")
+            m = WAITING_LINE.fullmatch(line.rstrip("\r"))
+            if m:
+                at = int(m[2])
+                sm = WAITING_SINCE.search(body)
+                self.waiting[m[1]], self.waiting_since[m[1]] = at, (min(at, int(sm[1])) if sm else at)
+        return True
 
-    def say_waiting(self):
-        """A start that lost an ask tells this store's background writes: this host's own ref, forced. Never raises:
-        unsaid, everything is as it was."""
+    def signals_fetch(self, timeout: float, queue_ref: bool = True) -> Any:
+        """Fetch waiting signals (and queue ref when QUEUE_REF) under the caller's lock."""
+        specs = (["+%s:%s" % (self.ref, self.ref)] if queue_ref else []) + ["+%s/*:%s/*" % (WAITING_REF, WAITING_REF)]
+        t0 = time.monotonic()
+        r = self.git("fetch", "--no-tags", "-q", self.url, *specs, timeout=timeout)
+        left = timeout if queue_ref else max(0.1, timeout - (time.monotonic() - t0))
+        ok = r.returncode == 0 and self._parse_waiting(left)
+        shutil.rmtree(self.clone / WAITING_REF, ignore_errors=True)
+        return r if queue_ref else ok
+
+    def signals_read(self, timeout: float = SIGNAL_PUSH_S) -> bool:
+        """Read every host's waiting signal into self.waiting and self.waiting_since; False on failure.
+        TIMEOUT covers the wait for the clone's lock and both git calls together."""
+        end = time.monotonic() + timeout
+        self.waiting, self.waiting_since = {}, {}
+        try:
+            self.ensure(timeout=timeout)
+            with self.locked(max(0.0, end - time.monotonic())):
+                try:
+                    shutil.rmtree(self.clone / WAITING_REF, ignore_errors=True)
+                    return self.signals_fetch(max(0.1, end - time.monotonic()), queue_ref=False)
+                finally:
+                    shutil.rmtree(self.clone / WAITING_REF, ignore_errors=True)
+        except (Unreachable, Torn, OSError, ValueError):
+            return False
+
+    def say_waiting(self, since: Optional[int] = None) -> None:
+        """A start that lost an ask tells this store's background writes (and newer starts, via SINCE): this host's
+        own ref, forced. Never raises: unsaid, everything is as it was."""
         ref = "%s/%s" % (WAITING_REF, row_name(host_name()))
         try:
             tree = _sha(self.git("mktree", input=""), "the signal's tree")
-            sha = _sha(self.git("commit-tree", tree, "-m", "waiting %d\n\nwrite %s" % (now(), uuid.uuid4().hex)),
+            body = "write %s%s" % (uuid.uuid4().hex, "\nsince %d" % since if since is not None else "")
+            sha = _sha(self.git("commit-tree", tree, "-m", "waiting %d\n\n%s" % (now(), body)),
                        "the waiting signal")
             shas = _SAID[self.url][2] if self.url in _SAID else []
             shas.append(sha)   # first: a push that timed out may have landed
@@ -27184,14 +27225,15 @@ def cmd_resume_record(a, ctx):
 # The tally of this process's start word (one verb, one question): when its first ask began, when the current one
 # began, and how many asks went unanswered as lost leases and as a home that did not answer. start_ask opens each ask
 # and start_retry reads it; the suites' in-process runs reset it through start_ask(first=True).
-_START_TALLY = {"t0": None, "ask_at": None, "ask_s": 0.0, "lost": 0, "down": 0, "asks": 0}
+_START_TALLY = {"t0": None, "ask_at": None, "ask_s": 0.0, "lost": 0, "down": 0, "asks": 0,
+                "lost_at": None, "held": False, "expired": set()}
 
 
 def start_ask(first=False):
     """Mark the start of one ask of a start word (mine, started): FIRST resets the tally, as a verb's first ask."""
     t = time.monotonic()
     if first or _START_TALLY["t0"] is None:
-        _START_TALLY.update(t0=t, ask_s=0.0, lost=0, down=0, asks=0)
+        _START_TALLY.update(t0=t, ask_s=0.0, lost=0, down=0, asks=0, lost_at=None, held=False, expired=set())
     _START_TALLY["ask_at"] = t
     _START_TALLY["asks"] += 1
 
@@ -27204,8 +27246,53 @@ def start_contend_s():
         return float(START_CONTEND_S)
 
 
+def _older_waiter(s: Any, my_since: int, expired: "set[str]") -> Optional[str]:
+    """Host name of the live waiting start on another host waiting longest ahead of (my_since, me),
+    skipping hosts whose hold bound already expired in this start; None if none."""
+    t, me = now(), row_name(host_name())
+    older = [(s.waiting_since.get(h, at), h) for h, at in s.waiting.items()
+             if h != me and abs(t - at) <= WAITING_TTL and h not in expired
+             and (s.waiting_since.get(h, at), h) < (my_since, me)]
+    return min(older)[1] if older else None
+
+
+def _hold_for_waiters(s: Any, qid: str, what: str, tl: "dict[str, Any]", contend: float, pause: float) -> float:
+    """Hold while an active signal on another host started earlier, within WAITING_HOLD and CONTEND. Returns what is
+    still owed of PAUSE: none once the older signal went, else what the hold did not already wait out."""
+    cur = _older_waiter(s, tl["lost_at"], tl["expired"])
+    t0 = tl["t0"] if tl["t0"] is not None else time.monotonic()
+    bound = min(WAITING_HOLD, max(0.0, contend - max(0.0, time.monotonic() - t0 - tl["ask_s"])))
+    if not cur or bound <= 0:
+        return pause
+    tl["held"], first_host, hold_t0, slept = True, cur, time.monotonic(), 0.0
+    deadline = hold_t0 + bound
+    while cur:
+        step = min(WAITING_POLL, max(0.05, bound / 4), deadline - time.monotonic())
+        if step <= 0 or slept + 1e-9 >= bound:
+            tl["expired"].add(cur)
+            break
+        time.sleep(step)
+        slept += step
+        left = deadline - time.monotonic()
+        if left <= 0 or slept + 1e-9 >= bound:
+            tl["expired"].add(cur)
+            break
+        if not s.signals_read(timeout=min(SIGNAL_PUSH_S, left)):
+            if time.monotonic() >= deadline:   # the bound cut the read short: this host has had its hold
+                tl["expired"].add(cur)
+            break
+        cur = _older_waiter(s, tl["lost_at"], tl["expired"])
+    t1 = time.monotonic()
+    held = max(0.0, t1 - hold_t0)
+    event("start-held", key=qid, host=host_name(), what=what, seconds=round(held, 1), **{"for": first_host})
+    s.say_waiting(since=tl["lost_at"])   # again: the hold and a slow ask after it outlast one signal's WAITING_TTL
+    tl["ask_s"] += max(0.0, time.monotonic() - t1)   # a signal's time, outside the budget as start_retry's is
+    return max(0.0, pause - held) if cur else 0.0
+
+
 def start_retry(s, x, what, qid, down=True):
-    """True, after a jittered pause, when a start word's write that raised X (Unreachable) is worth another try: the
+    """True, after a jittered pause, or a hold for a start that has waited longer on another host (_hold_for_waiters),
+    when a start word's write that raised X (Unreachable) is worth another try: the
     home answered with a lost lease, or did not answer, never its own refusal of this host (write_refused). The caller
     re-reads the ref and asks the whole question again (queue-claim-dead, 2026-11-25: nine starts on one host in two
     days ended with their entry `claimed` and no run, each on one lost swap: `stale info`, `cannot lock ref … but
@@ -27250,16 +27337,23 @@ def start_retry(s, x, what, qid, down=True):
         base = START_RETRY_PAUSE
     pause = min(START_PAUSE_MAX, base * (2 ** max(0, tl["lost"] - 1))) * random.uniform(0.5, 1.5) if lost else \
         base * random.uniform(0.5, 1.5)
-    if lost and (tl["lost"] >= START_LOST_MAX or max(0.0, t - t0 - tl["ask_s"]) + pause > start_contend_s()):
+    contend = start_contend_s()
+    spent = max(0.0, t - t0 - tl["ask_s"])
+    if lost and (tl["lost"] >= START_LOST_MAX or spent + pause > contend or (tl["held"] and spent >= contend)):
         return False
     event("start-retry", key=qid, host=host_name(), what=what, why=push_text(str(x))[:300],
           lost=tl["lost"], spent=round(t - t0, 1))
     if lost and isinstance(s, Fleet):   # queue-start-first: the background writes give this start way
+        if tl["lost_at"] is None:
+            tl["lost_at"] = now()
         t1 = time.monotonic()
-        s.say_waiting()
+        s.say_waiting(since=tl["lost_at"])
+        read_ok = s.signals_read(timeout=min(SIGNAL_PUSH_S, max(1, int(contend or SIGNAL_PUSH_S))))
         said = time.monotonic() - t1
         tl["ask_s"] += max(0.0, said - pause)   # past the pause, the signal's time is no wait of the contention budget's
         pause = max(0.0, pause - said)
+        if read_ok:
+            pause = _hold_for_waiters(s, qid, what, tl, contend, pause)
     time.sleep(pause)
     return True
 

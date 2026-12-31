@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Queue starts in `dispatch-queue` read hosts' waiting signals after a lost ask and hold up to `WAITING_HOLD` (20 s) for an earlier waiter (breaking ties by host name) without spending `START_LOST_MAX`, logging `start-held` in `queue.jsonl`.
+
 - park-wakes-redo S14 landing review (2026-12-30): a relaunched stop keeps its own rule, so a landing its mode launched is
   held once that mode is lowered. A person's unpark closes an older refunded retry, which refused every later claim. A
   workflow refusal no longer holds a build, nor a later tip read to change no workflow file; the refused tip stays held.

@@ -76,7 +76,7 @@ def reset():
     q._SAID.clear(); q._PAST_BOUND.clear()
     subprocess.run(QGIT + ["update-ref", "-d", q.REF], capture_output=True)
     subprocess.run(QGIT + ["update-ref", "-d", q.HOSTS_REF], capture_output=True)
-    for p in (q.qdir(), QL, q.logdir() / "run-seed-runs"):
+    for p in (q.qdir(), QL, q.logdir() / "run-seed-runs", T / "laptop-home"):
         p = own(p)
         if p.is_dir():
             shutil.rmtree(p)
@@ -91,10 +91,12 @@ def reset():
     q._FRESH.clear(); q._DOWN.clear()
 
 
-def cli(*args, host="laptop", at=None):
+def cli(*args, host="laptop", at=None, home=None):
     env = dict(ENV, DISPATCH_HOST=host)
     if at is not None:
         env["DISPATCH_QUEUE_NOW"] = str(at)
+    if home is not None:
+        env["HOME"] = str(home)
     r = subprocess.run([sys.executable, QB] + list(args), capture_output=True, text=True, env=dict(os.environ, **env))
     return r.returncode, r.stdout, r.stderr
 
@@ -370,8 +372,9 @@ for losses, fetch_s, push_s, lock_s, pending, down_first in (
         return real_locked(self, wait=wait)
 
     def queued_slow_git(self, *args, **kw):
-        if calls and calls[-1][0][0] == "mine" and args and args[0] == "push" and not queue_push(args):
-            clock.sleep(10)   # the waiting signal and its clearing, within their own bound
+        if (calls and calls[-1][0][0] == "mine" and args and args[0] in ("fetch", "push")
+                and any(q.WAITING_REF in str(a) for a in args) and not any(q.REF in str(a) for a in args)):
+            clock.sleep(10)   # the waiting signal, its reading and its clearing, within their own bound
             return git(self, *args, **kw)
         if calls and calls[-1][0][0] == "mine" and args and args[0] in ("fetch", "push"):
             cost = fetch_s if args[0] == "fetch" else push_s
@@ -653,12 +656,12 @@ def background(at=None, host="buildbox", key="repo--bg", actor="sweep", store=No
         return len(st.ob_files()) > had, st
 
 
-def waiting(at, host="laptop", store=None):
+def waiting(at, host="laptop", store=None, since=None):
     """HOST's start says it waits at AT, and dies: nothing clears the signal."""
     with patch.dict(os.environ, {"DISPATCH_HOST": host, "DISPATCH_QUEUE_NOW": str(at)}):
         st = store or q.Fleet(URL)
         st.fetch()
-        st.say_waiting()
+        st.say_waiting(since=since)
     q._SAID.clear()
 
 
@@ -970,6 +973,355 @@ with patch.object(q.Fleet, "git", garbled):
     st.say_waiting()
     q.waiting_clear()
 ok(len(events("waiting-unsaid")) == 2, "neither the signal nor its clearing raises (%s)" % events("waiting-unsaid"))
+
+reset()
+print("queue-starts-take-turns: waiting starts hold for longer-waiting hosts, longest wait first")
+
+
+class TurnClock(Clock):
+    """Clock whose wall time advances with sleep() so q.now() and time.monotonic() stay in lockstep."""
+    def __init__(self, start):
+        super().__init__()
+        self.value = float(start)
+
+    def time(self):
+        return self.value
+
+
+for word in ("mine", "started"):
+    reset()
+    t0 = int(time.time())
+    qid_a, label_a = claimed_here("turn-a", at=t0)
+    rc, out_b, err_b = cli("enqueue", "--repo", REPO, "--branch", "claude/buildbox/2026-11-25-turn-b", "--claim", *CTX,
+                           host="buildbox", at=t0)
+    e_b = entry("turn-b") or {}
+    assert rc == 0 and e_b.get("state") == "claimed", (rc, out_b, err_b, e_b)
+    qid_b, label_b = "fleet:repo--turn-b", e_b["job"]
+
+    # First, the earlier starter (laptop at t0) sees buildbox's newer signal (t0+10) and does not hold: it writes first.
+    waiting(t0 + 10, host="buildbox", since=t0 + 10)
+    clock_a = TurnClock(t0)
+    git_a, seen_a = home_answers(prc, out, err, q.TRIES)
+    with patch.object(q, "WAITING_HOLD", 10), patch.object(q, "WAITING_POLL", 2), \
+            patch.object(q.Fleet, "git", git_a), patch.object(q, "time", clock_a), \
+            patch.object(q.random, "uniform", return_value=0.0):
+        argv_a = [word, qid_a, "--label", label_a] + (["--session", "sess-ta"] if word == "started" else []) + CTX
+        rc_a, said_a = run(argv_a)
+    want_a = "claimed" if word == "mine" else "running"
+    ok(rc_a == 0 and (entry("turn-a") or {}).get("state") == want_a and not events("start-held"),
+       "%s: earlier waiter does not hold for later host (%s; %s)" % (word, rc_a, said_a.strip()))
+
+    # Now buildbox loses at t0+10 while laptop (since=t0) has refreshed its waiting stamp to t0+30 (newer than t0+10!):
+    # buildbox holds for laptop by first-lost time, lets laptop write and clear first, then wins its next ask.
+    reset()
+    t0 = int(time.time())
+    qid_a, label_a = claimed_here("turn-a", at=t0)
+    rc, out_b, err_b = cli("enqueue", "--repo", REPO, "--branch", "claude/buildbox/2026-11-25-turn-b", "--claim", *CTX,
+                           host="buildbox", at=t0)
+    e_b = entry("turn-b") or {}
+    assert rc == 0 and e_b.get("state") == "claimed", (rc, out_b, err_b, e_b)
+    qid_b, label_b = "fleet:repo--turn-b", e_b["job"]
+    waiting(t0 + 30, host="laptop", since=t0)
+    clock_b = TurnClock(t0 + 10)
+    git_b, seen_b = home_answers(prc, out, err, q.TRIES)
+    order, sig_reads = [], [0]
+
+    def two_host_git(self, *args, **kw):
+        if args and args[0] == "fetch" and any(q.WAITING_REF in str(x) for x in args):
+            sig_reads[0] += 1
+            if sig_reads[0] == 2:
+                # While buildbox holds, laptop wins its ask first (from its own HOME/clone) and clears its signal.
+                lrc, lout, lerr = cli(word, qid_a, "--label", label_a,
+                                      *(["--session", "sess-la"] if word == "started" else []), *CTX,
+                                      host="laptop", at=int(clock_b.value), home=T / "laptop-home")
+                assert lrc == 0, (lrc, lout, lerr)
+                order.append(("laptop", (entry("turn-a") or {}).get("state"), (entry("turn-b") or {}).get("state")))
+                subprocess.run(QGIT + ["update-ref", "-d", q.WAITING_REF + "/laptop"], check=True)
+        return git_b(self, *args, **kw)
+
+    with patch.object(q, "WAITING_HOLD", 10), patch.object(q, "WAITING_POLL", 2), \
+            patch.object(q.Fleet, "git", two_host_git), patch.object(q, "time", clock_b), \
+            patch.object(q.random, "uniform", return_value=0.0):
+        argv_b = [word, qid_b, "--label", label_b] + (["--session", "sess-tb"] if word == "started" else []) + CTX
+        rc_b, said_b = run(argv_b, env={"DISPATCH_HOST": "buildbox"})
+    order.append(("buildbox", (entry("turn-a") or {}).get("state"), (entry("turn-b") or {}).get("state")))
+    want_b = "claimed" if word == "mine" else "running"
+    held_ev = events("start-held")
+    ok(rc_b == 0 and len(seen_b) == q.TRIES + 1 and len(events("start-retry")) == 1
+       and len(held_ev) == 1 and held_ev[0].get("for") == "laptop" and held_ev[0].get("seconds") == 2.0
+       and order == [("laptop", want_b, "claimed"), ("buildbox", want_b, want_b)],
+       "%s: newer waiter holds for refreshed earlier waiter, writes second and wins (%s; order=%s; ev=%s)"
+       % (word, rc_b, order, held_ev))
+
+print("  the older signal goes away during the hold: the hold ends at once, not at its bound")
+reset()
+t0 = int(time.time())
+qid, label = claimed_here("gone-early", at=t0)
+waiting(t0, host="buildbox", since=t0)
+clock = TurnClock(t0 + 5)
+git, seen = home_answers(prc, out, err, q.TRIES)
+polls = [0]
+
+
+def gone_early_git(self, *args, **kw):
+    if args and args[0] == "fetch" and any(q.WAITING_REF in str(x) for x in args):
+        polls[0] += 1
+        if polls[0] == 2:
+            subprocess.run(QGIT + ["update-ref", "-d", q.WAITING_REF + "/buildbox"], check=True)
+    return git(self, *args, **kw)
+
+
+with patch.object(q, "WAITING_HOLD", 20), patch.object(q, "WAITING_POLL", 2), \
+        patch.object(q.Fleet, "git", gone_early_git), patch.object(q, "time", clock), \
+        patch.object(q.random, "uniform", side_effect=lambda a, _b: 0.0 if a < 0.5 else 1.0):
+    rc, said = run(["mine", qid, "--label", label] + CTX, env={"DISPATCH_QUEUE_START_PAUSE": "2"})
+held_ev = events("start-held")
+ok(rc == 0 and clock.value - (t0 + 5) == 2.0 and len(held_ev) == 1
+   and held_ev[0].get("for") == "buildbox" and held_ev[0].get("seconds") == 2.0,
+   "hold ended at once when older signal disappeared with no extra retry pause (%s; elapsed=%.1f; ev=%s)"
+   % (rc, clock.value - (t0 + 5), held_ev))
+
+print("  a dead host's signal holds no longer than the bound, and expired signals hold nobody")
+reset()
+t0 = int(time.time())
+qid, label = claimed_here("dead-sig", at=t0)
+waiting(t0, host="buildbox", since=t0)
+clock = TurnClock(t0 + 5)
+git, seen = home_answers(prc, out, err, 99)
+with patch.object(q, "WAITING_HOLD", 5), patch.object(q, "WAITING_POLL", 1), \
+        patch.object(q.Fleet, "git", git), patch.object(q, "time", clock), \
+        patch.object(q.random, "uniform", return_value=0.0):
+    rc, said = run(["mine", qid, "--label", label] + CTX)
+held_ev = events("start-held")
+ok(rc == 4 and len(seen) == q.START_LOST_MAX * q.TRIES and len(events("start-retry")) == q.START_LOST_MAX - 1
+   and len(held_ev) == 1 and held_ev[0].get("for") == "buildbox" and held_ev[0].get("seconds") == 5.0
+   and clock.value - (t0 + 5) == 5.0,
+   "dead signal held once up to bound (5s), spent no START_LOST_MAX (%s; pushes=%d; ev=%s)" % (rc, len(seen), held_ev))
+reset()
+t0 = int(time.time())
+qid, label = claimed_here("ttl-sig", at=t0 + q.WAITING_TTL + 1)
+waiting(t0, host="buildbox", since=t0)
+clock = TurnClock(t0 + q.WAITING_TTL + 1)
+git, seen = home_answers(prc, out, err, q.TRIES)
+with patch.object(q, "WAITING_HOLD", 5), patch.object(q, "WAITING_POLL", 1), \
+        patch.object(q.Fleet, "git", git), patch.object(q, "time", clock), \
+        patch.object(q.random, "uniform", return_value=0.0):
+    rc, said = run(["mine", qid, "--label", label] + CTX)
+ok(rc == 0 and not events("start-held") and clock.value == t0 + q.WAITING_TTL + 1,
+   "signal past WAITING_TTL holds nobody (%s; held=%s)" % (rc, events("start-held")))
+
+print("  a signal in today's form is read, and today's reader still reads the new form")
+reset()
+t0 = int(time.time())
+qid, label = claimed_here("legacy-sig", at=t0 + 5)
+waiting(t0, host="buildbox")   # today's form: no `since` line in body
+clock = TurnClock(t0 + 5)
+git, seen = home_answers(prc, out, err, q.TRIES)
+with patch.object(q, "WAITING_HOLD", 3), patch.object(q, "WAITING_POLL", 1), \
+        patch.object(q.Fleet, "git", git), patch.object(q, "time", clock), \
+        patch.object(q.random, "uniform", return_value=0.0):
+    rc, said = run(["mine", qid, "--label", label] + CTX)
+held_ev = events("start-held")
+ok(rc == 0 and len(held_ev) == 1 and held_ev[0].get("for") == "buildbox" and held_ev[0].get("seconds") == 3.0,
+   "today's form without since is read by its waiting time (%s; ev=%s)" % (rc, held_ev))
+reset()
+queued("bg")
+waiting(t0, host="laptop", since=t0 - 20)
+subj_out = subprocess.run(QGIT + ["for-each-ref", "--format=%(refname) %(contents:subject)", q.WAITING_REF],
+                          capture_output=True, text=True).stdout.splitlines()
+ok(len(subj_out) == 1 and q.WAITING_LINE.fullmatch(subj_out[0]) and background(at=t0, host="buildbox")[0],
+   "today's WAITING_LINE matches the new signal's subject whole and background writes still give way (%s)" % subj_out)
+
+print("  equal times: exactly one of the two holds")
+held_by = {}
+for me_h, other_h in (("alpha", "beta"), ("beta", "alpha")):
+    reset()
+    t0 = int(time.time())
+    rc, out_e, err_e = cli("enqueue", "--repo", REPO, "--branch", "claude/%s/2026-11-25-tie" % me_h, "--claim", *CTX,
+                           host=me_h, at=t0)
+    e_t = entry("tie") or {}
+    assert rc == 0 and e_t.get("state") == "claimed", (rc, out_e, err_e, e_t)
+    waiting(t0, host=other_h, since=t0)
+    clock = TurnClock(t0)
+    git, seen = home_answers(prc, out, err, q.TRIES)
+    with patch.object(q, "WAITING_HOLD", 3), patch.object(q, "WAITING_POLL", 1), \
+            patch.object(q.Fleet, "git", git), patch.object(q, "time", clock), \
+            patch.object(q.random, "uniform", return_value=0.0):
+        rc_t, _ = run(["mine", "fleet:repo--tie", "--label", e_t["job"]] + CTX, env={"DISPATCH_HOST": me_h})
+    assert rc_t == 0
+    held_by[me_h] = len(events("start-held"))
+ok(held_by == {"alpha": 0, "beta": 1}, "exactly one of two tied hosts holds (%s)" % held_by)
+
+print("  the signals do not read: the start asks as today")
+reset()
+t0 = int(time.time())
+qid, label = claimed_here("unread-init", at=t0 + 5)
+waiting(t0, host="buildbox", since=t0)
+clock = TurnClock(t0 + 5)
+git, seen = home_answers(prc, out, err, q.TRIES)
+
+
+def sig_fetch_fail(self, *args, **kw):
+    if args and args[0] == "fetch" and any(q.WAITING_REF in str(x) for x in args):
+        return subprocess.CompletedProcess(args, 128, "", "fatal: bad object refs/regatta/waiting/x")
+    return git(self, *args, **kw)
+
+
+with patch.object(q, "WAITING_HOLD", 10), patch.object(q, "WAITING_POLL", 2), \
+        patch.object(q.Fleet, "git", sig_fetch_fail), patch.object(q, "time", clock), \
+        patch.object(q.random, "uniform", return_value=0.0):
+    rc, _ = run(["mine", qid, "--label", label] + CTX)
+    st_clr = q.Fleet(URL)
+    st_clr.waiting, st_clr.waiting_since = {"buildbox": t0}, {"buildbox": t0}
+    ok(not st_clr.signals_read() and not st_clr.waiting and not st_clr.waiting_since,
+       "  failed signals_read clears stale waiting state")
+ok(rc == 0 and len(seen) == q.TRIES + 1 and not events("start-held") and clock.value == t0 + 5,
+   "failed signal fetch holds nobody and asks as today (%s; ev=%s)" % (rc, events("start-held")))
+
+reset()
+t0 = int(time.time())
+qid, label = claimed_here("unread-refs", at=t0 + 5)
+waiting(t0, host="buildbox", since=t0)
+clock = TurnClock(t0 + 5)
+git, seen = home_answers(prc, out, err, q.TRIES)
+real_gitb = q.Fleet.gitb
+
+
+def sig_refs_fail(self, *args, **kw):
+    if args and args[0] == "for-each-ref" and q.WAITING_REF in args:
+        return subprocess.CompletedProcess(args, 1, b"", b"fatal: corrupt waiting ref")
+    return real_gitb(self, *args, **kw)
+
+
+with patch.object(q, "WAITING_HOLD", 10), patch.object(q, "WAITING_POLL", 2), \
+        patch.object(q.Fleet, "git", git), patch.object(q.Fleet, "gitb", sig_refs_fail), \
+        patch.object(q, "time", clock), patch.object(q.random, "uniform", return_value=0.0):
+    rc, _ = run(["mine", qid, "--label", label] + CTX)
+ok(rc == 0 and len(seen) == q.TRIES + 1 and not events("start-held") and clock.value == t0 + 5,
+   "failed for-each-ref holds nobody and asks as today (%s; ev=%s)" % (rc, events("start-held")))
+
+reset()
+t0 = int(time.time())
+qid, label = claimed_here("unread-poll", at=t0 + 5)
+waiting(t0, host="buildbox", since=t0)
+clock = TurnClock(t0 + 5)
+git, seen = home_answers(prc, out, err, q.TRIES)
+polls = [0]
+
+
+def sig_poll_fail(self, *args, **kw):
+    if args and args[0] == "fetch" and any(q.WAITING_REF in str(x) for x in args):
+        polls[0] += 1
+        if polls[0] == 2:
+            return subprocess.CompletedProcess(args, 128, "", "fatal: bad object refs/regatta/waiting/x")
+    return git(self, *args, **kw)
+
+
+with patch.object(q, "WAITING_HOLD", 10), patch.object(q, "WAITING_POLL", 2), \
+        patch.object(q.Fleet, "git", sig_poll_fail), patch.object(q, "time", clock), \
+        patch.object(q.random, "uniform", return_value=0.0):
+    rc, _ = run(["mine", qid, "--label", label] + CTX)
+held_ev = events("start-held")
+ok(rc == 0 and len(held_ev) == 1 and held_ev[0].get("seconds") == 2.0 and clock.value - (t0 + 5) == 2.0,
+   "failed poll during hold stops holding at once (%s; ev=%s)" % (rc, held_ev))
+
+print("  a failed poll still waits out the pause the lost ask drew")
+reset()
+t0 = int(time.time())
+qid, label = claimed_here("poll-pause", at=t0 + 5)
+waiting(t0, host="buildbox", since=t0)
+clock = TurnClock(t0 + 5)
+git, seen = home_answers(prc, out, err, q.TRIES)
+polls = [0]
+with patch.object(q, "WAITING_HOLD", 10), patch.object(q, "WAITING_POLL", 2), \
+        patch.object(q.Fleet, "git", sig_poll_fail), patch.object(q, "time", clock), \
+        patch.object(q.random, "uniform", side_effect=lambda a, _b: 0.0 if a < 0.5 else 1.0):
+    rc, _ = run(["mine", qid, "--label", label] + CTX, env={"DISPATCH_QUEUE_START_PAUSE": "6"})
+ok(rc == 0 and [e.get("seconds") for e in events("start-held")] == [2.0] and clock.value - (t0 + 5) == 6.0,
+   "a 2 s hold whose poll failed sleeps the other 4 s of its 6 s pause (%s; elapsed=%.1f)" % (rc, clock.value - (t0 + 5)))
+
+print("  a busy clone lock does not carry a hold past its bound, and a held start says its signal again")
+reset()
+t0 = int(time.time())
+waiting(t0, host="buildbox", since=t0)
+clock = TurnClock(t0 + 5)
+st = q.Fleet(URL)
+with patch.dict(os.environ, ENV), patch.object(q, "WAITING_HOLD", 4), patch.object(q, "WAITING_POLL", 1), \
+        patch.object(q, "time", clock):
+    q.start_ask(first=True)
+    q._START_TALLY["lost_at"] = t0 + 5
+    assert st.signals_read() and st.waiting == {"buildbox": t0}, st.waiting
+    with st.locked(1):
+        owed = q._hold_for_waiters(st, "fleet:repo--busy", "mine", q._START_TALLY, 60.0, 0.0)
+    held_ev, said_again = events("start-held"), signals().get(q.WAITING_REF + "/laptop", "")
+    q.waiting_clear()
+ok(owed == 0.0 and len(held_ev) == 1 and 4.0 <= held_ev[0].get("seconds") <= 4.5,
+   "a poll waits for the lock only what is left of the hold (%s)" % held_ev)
+ok(said_again.startswith("waiting %d\n" % int(t0 + 5 + held_ev[0]["seconds"])) and "\nsince %d" % (t0 + 5) in said_again,
+   "the signal is said again as the hold ends, its first time kept (%r)" % said_again)
+
+print("  a dead host's signal costs a start with real pauses no more than one of its asks")
+reset()
+t0 = int(time.time())
+qid, label = claimed_here("dead-pauses", at=t0)
+waiting(t0, host="buildbox", since=t0)
+clock = TurnClock(t0 + 5)
+git, seen = home_answers(prc, out, err, 99)
+with patch.object(q.Fleet, "git", git), patch.object(q, "time", clock), \
+        patch.object(q.random, "uniform", side_effect=lambda a, _b: 0.0 if a < 0.5 else 1.0):
+    rc, said = run(["mine", qid, "--label", label] + CTX, env={"DISPATCH_QUEUE_START_PAUSE": str(q.START_RETRY_PAUSE)})
+held_ev = events("start-held")
+ok(rc == 4 and len(seen) >= (q.START_LOST_MAX - 1) * q.TRIES and len(held_ev) == 1
+   and held_ev[0].get("seconds") == float(q.WAITING_HOLD) and clock.value - (t0 + 5) <= q.START_CONTEND_S,
+   "the real bounds leave a start that held its asks (%s; pushes=%d; ev=%s)" % (rc, len(seen), held_ev))
+
+print("  a last poll the bound cuts short still uses up the dead host's hold: one hold, not one per lost ask")
+reset()
+t0 = int(time.time())
+qid, label = claimed_here("dead-slow-read", at=t0)
+waiting(t0, host="buildbox", since=t0)
+clock = TurnClock(t0 + 5)
+git, seen = home_answers(prc, out, err, 99)
+cut = []
+
+
+def slow_read(self, *args, **kw):
+    """A signal read that takes 1.1 s of the clock, and is killed at its timeout when that is shorter."""
+    if args and args[0] == "fetch" and any(q.WAITING_REF in str(x) for x in args) and q.REF not in str(args):
+        clock.sleep(min(1.1, kw["timeout"]))
+        if kw["timeout"] < 1.1:
+            cut.append(kw["timeout"])
+            return subprocess.CompletedProcess(args, 124, "", "timed out")
+    return git(self, *args, **kw)
+
+
+with patch.object(q.Fleet, "git", slow_read), patch.object(q, "time", clock), \
+        patch.object(q.random, "uniform", side_effect=lambda a, _b: 0.0 if a < 0.5 else 1.0):
+    rc, said = run(["mine", qid, "--label", label] + CTX, env={"DISPATCH_QUEUE_START_PAUSE": str(q.START_RETRY_PAUSE)})
+held_ev = events("start-held")
+ok(rc == 4 and len(cut) == 1 and len(seen) == q.START_LOST_MAX * q.TRIES
+   and [e.get("seconds") for e in held_ev] == [float(q.WAITING_HOLD)],
+   "a read cut at the bound: held once, and asked START_LOST_MAX times (%s; pushes=%d; cut=%s; ev=%s)"
+   % (rc, len(seen), cut, held_ev))
+
+print("  two starts on one host: neither holds for the other")
+reset()
+t0 = int(time.time())
+qid, label = claimed_here("same-host", at=t0 + 10)
+waiting(t0, host="laptop", since=t0)
+clock = TurnClock(t0 + 10)
+git, seen = home_answers(prc, out, err, q.TRIES)
+with patch.object(q, "WAITING_HOLD", 5), patch.object(q, "WAITING_POLL", 1), \
+        patch.object(q.Fleet, "git", git), patch.object(q, "time", clock), \
+        patch.object(q.random, "uniform", return_value=0.0):
+    rc, _ = run(["mine", qid, "--label", label] + CTX)
+st_own = q.Fleet(URL)
+st_own.waiting = {"laptop": t0 + 20}
+st_own.waiting_since = {"laptop": t0}
+with patch.object(q, "time", clock):
+    own_older = q._older_waiter(st_own, t0 + 10, set())
+ok(rc == 0 and not events("start-held") and clock.value == t0 + 10 and not signals() and own_older is None,
+   "two starts on one host share one signal and neither holds for its own host (%s; own=%s)" % (rc, own_older))
 
 reset()
 print("%d failed" % len(fails) if fails else "all passed")
