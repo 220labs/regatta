@@ -14,7 +14,7 @@ echo "which run of main counts (park-wakes-redo S51): tests/test_ci_main.py"
 TMPDIR="$T" HOME="$T/seat" REGATTA_CONFIG="$T/config" python3 -B "$M/tests/test_ci_main.py"
 echo "a build's frozen red and committed wait (park-wakes-redo S19): tests/test_build_red.py"
 TMPDIR="$T" HOME="$T/seat" REGATTA_CONFIG="$T/config" python3 -B "$M/tests/test_build_red.py"
-echo "validate the build's frozen CI summary (park-wakes-redo S48): tests/test_ci_build.py"
+echo "validate the build's frozen CI summary and resolve red context (park-wakes-redo S48, S49): tests/test_ci_build.py"
 TMPDIR="$T" HOME="$T/seat" REGATTA_CONFIG="$T/config" python3 -B "$M/tests/test_ci_build.py"
 env -i PATH="$PATH" TMPDIR="$T" HOME="$T/seat" REGATTA_CONFIG="$T/config" PYTHONDONTWRITEBYTECODE=1 \
   python3 -B - "$M" "$T" <<'PY'
