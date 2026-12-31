@@ -292,9 +292,16 @@ class CaptureProvenance(unittest.TestCase):
             with patch.object(self.sp, "vm_rows", side_effect=fault):
                 self.assertIn("does not read here", self.read()["capture"]["why"])
         real = signal.alarm
-        with patch.object(self.sp, "vm_rows", side_effect=lambda: time.sleep(30)), \
-                patch.object(self.sp.capturelib.signal, "alarm", side_effect=lambda s: real(min(s, 1))):
-            self.assertIn("does not read here", self.read()["capture"]["why"])
+        came = signal.pthread_sigmask(signal.SIG_BLOCK, [])   # named on a failure: a CI job once never got its alarm
+        self.addCleanup(signal.signal, signal.SIGALRM, signal.getsignal(signal.SIGALRM))
+        self.addCleanup(signal.pthread_sigmask, signal.SIG_SETMASK, came)
+        self.addCleanup(signal.signal, signal.SIGALRM, signal.SIG_IGN)   # first: drops an alarm left pending by a failure
+        for held in (came, came | {signal.SIGALRM}):   # as started, then as under a parent that blocks the alarm
+            signal.pthread_sigmask(signal.SIG_SETMASK, held)
+            with patch.object(self.sp, "vm_rows", side_effect=lambda: time.sleep(30)), \
+                    patch.object(self.sp.capturelib.signal, "alarm", side_effect=lambda s: real(min(s, 1))):
+                self.assertIn("does not read here", self.read()["capture"]["why"], f"blocked at the start: {came}, for this read: {held}")
+            self.assertEqual(signal.pthread_sigmask(signal.SIG_BLOCK, []), held)
 
     def test_an_inbox_copy_changed_after_import_says_so(self):
         self.file(substitute=True)

@@ -142,10 +142,12 @@ class Slow(BaseException):
 
 def in_library(sp, rec):
     """True where the library still holds REC's recording with the same audio. Bounded as Sparks' own import bounds it:
-    helm's backlog asks this from a job that may lack the grant, and another app's container can raise a dialog."""
+    helm's backlog asks this from a job that may lack the grant, and another app's container can raise a dialog.
+    SIGALRM is let through for the read: a process inherits its parent's blocked signals, and a blocked alarm bounds nothing."""
     def late(signum, frame):
         raise Slow
     before = signal.signal(signal.SIGALRM, late)
+    mask = signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGALRM])
     signal.alarm(20)
     try:
         rows = [r for r in sp.vm_rows() if r[0] == rec["recording"]]
@@ -155,6 +157,7 @@ def in_library(sp, rec):
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGALRM, before)
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
 
 
 def inspect(sp, path, cfg, raw=None):
