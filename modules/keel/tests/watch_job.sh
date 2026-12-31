@@ -328,4 +328,21 @@ check "$(cat "$T/realrec.calls")" "" "…the real systemctl's word never run"
 sh "$K/install.sh" --remove > /dev/null 2>&1
 check "$([ -f "$PL" ] && echo plist)$([ -f "$SV" ] && echo unit)" "" "--remove: the plist and the unit gone"
 
+echo "ship-priority S4: the standing job carries no agent or unattended marker past dispatch-queue's page door"
+plist_clean=$(python3 - "$K/lib/watchjob.py" "$K/../wharf-runs/bin/dispatch-queue" <<'PY'
+import os, plistlib, subprocess, sys
+wj, dq = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.dirname(os.path.dirname(wj)) + "/../regatta/hooks")
+import common
+q = common.load_source("dq_watch_job", dq)
+bad = tuple(q.SESSION_VARS) + tuple(q.PAGE_AGENT_VARS) + ("CLAUDE_UNATTENDED", "REGATTA_UNATTENDED", "WEEKLY_RUN", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS")
+env = dict(os.environ, **{k: "1" for k in bad})
+out = subprocess.check_output([sys.executable, wj, "plist"], env=env)
+ev = plistlib.loads(out).get("EnvironmentVariables") or {}
+leaked = sorted(k for k in bad if k in ev)
+print("clean" if not leaked else "leaked:" + ",".join(leaked))
+PY
+)
+check "$plist_clean" clean "the standing job's plist drops every agent and unattended variable (passes --by page's door)"
+
 [ "$fails" = 0 ] && echo "all ok" || { echo "$fails FAILED"; exit 1; }

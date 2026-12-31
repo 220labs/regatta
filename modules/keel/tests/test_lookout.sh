@@ -154,6 +154,10 @@ if [ "\$1" = hosts ]; then
   cat "$T/host-rows" 2>/dev/null || echo '{"rows": {}}'
   exit 0
 fi
+if [ "\$1" = ship-priority ] && [ "\$2" = live ]; then
+  echo '{"ships": {}, "unread": []}'
+  exit 0
+fi
 # has: --branch B, or --each with the branches on stdin (a JSON line each, from one read); never both nor neither,
 # as the real one refuses; queue-hang: a read that never answers (the lookout's timeout ends it, lookout-unknown-sub)
 each=; one=
@@ -8575,6 +8579,637 @@ has <("$B/keel" lint "$T/c.md") "crew mark that does not read" "lint refuses a c
 check "$("$B/keel" checkin "$T/c.md" --date 22-10-2026 2>&1 | grep -c 'yyyy-mm-dd')" "1" "checkin refuses a date it would write unreadable"
 printf '# x\n\nNo status here.\n' > "$T/n.md"
 check "$("$B/keel" checkin "$T/n.md" 2>&1 | grep -c 'no Keel `Status:` line')" "1" "checkin needs a Status line"
+
+echo "ship-priority S4 — the watch reads live ships' pages and hands an owner's priority Save to ship-priority set"
+SP_S4="$T/ship-prio-s4"; mkdir -p "$SP_S4"
+cat > "$SP_S4/run.py" <<'PY'
+import json, os, subprocess, sys, time
+from pathlib import Path
+from unittest.mock import patch
+
+keel_path, work = sys.argv[1], Path(sys.argv[2]).resolve()
+sys.path.insert(0, str(Path(keel_path).resolve().parents[2] / "regatta/hooks"))
+import common
+m = common.load_source("keel_sp4", keel_path)
+
+repo = work / "repo"
+repo.mkdir()
+subprocess.run(["git", "-C", str(repo), "init", "-q", "-b", "main"], check=True)
+(repo / "docs").mkdir()
+doc_rel = "docs/ship-2026-12-29.md"
+br_doc_rel = "docs/branch-2026-12-29.md"
+other_rel = "docs/other-2026-12-29.md"
+stand_rel = "docs/stand-2026-12-29.md"
+for rel in (doc_rel, br_doc_rel, other_rel, stand_rel):
+    (repo / rel).write_text("# Doc\n\nStatus: proposed — 0 of 1 decisions answered\n\n- **D1** — pick?\n  ➤ Recommended: A\n  ➤ Answer:\n")
+subprocess.run(["git", "-C", str(repo), "add", "docs"], check=True)
+subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"], check=True)
+br = "claude/laptop/2026-12-29-design"
+subprocess.run(["git", "-C", str(repo), "checkout", "-q", "-b", br], check=True)
+subprocess.run(["git", "-C", str(repo), "checkout", "-q", "main"], check=True)
+
+cfg, state, sheep_st = work / "cfg", work / "state", work / "sheep"
+for d in (cfg / "keel", state, sheep_st):
+    d.mkdir(parents=True, exist_ok=True)
+(cfg / "keel" / "owner-viewers").write_text("Alice\n")
+
+rk = common.repo_key(str(repo))
+doc_sid = m._ship_id(rk, doc=doc_rel)
+br_sid = m._ship_id(rk, branch=br)
+stand_sid = m._ship_id(rk, doc=stand_rel)
+
+stub_dq = work / "dq-stub.py"
+dq_state = work / "dq-state.json"
+dq_calls = work / "dq-calls.jsonl"
+stub_dq.write_text("""#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+st = json.loads(Path(%r).read_text())
+args = sys.argv[1:]
+with open(%r, "a") as f:
+    f.write(json.dumps(args) + "\\n")
+if args[:3] == ["ship-priority", "live", "--json"]:
+    print(json.dumps({"ships": st["live"], "unread": st.get("unread", [])}))
+    sys.exit(st.get("live_rc", 0))
+if args[:2] == ["ship-priority", "set"]:
+    rc = st.get("set_rc", 0)
+    print(st.get("set_out", "ranked"))
+    sys.exit(rc)
+sys.exit(0)
+""" % (str(dq_state), str(dq_calls)))
+stub_dq.chmod(0o755)
+
+
+def set_dq(live, live_rc=0, unread=(), set_rc=0, set_out="ok moved 1"):
+    dq_state.write_text(json.dumps({"live": live, "live_rc": live_rc, "unread": list(unread), "set_rc": set_rc, "set_out": set_out}))
+
+
+def read_calls():
+    if not dq_calls.exists():
+        return []
+    out = [json.loads(l) for l in dq_calls.read_text().splitlines() if l.strip()]
+    dq_calls.write_text("")
+    return out
+
+
+class Wk:
+    busy, bound, abandoned, live, space, reading = None, 0.0, False, True, None, None
+    fails, backoffs, fail_spaces, mcp, gen, init_after, last_init = 0, 0, set(), None, -1, 0.0, 0.0
+    def nap(self, s): pass
+
+
+NOW = m.SHIP_PRIO_SINCE + 500
+ISO = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+pins_file = sheep_st / "sheep.json"
+env = {"REGATTA_CONFIG": str(cfg), "MEMO_STATE_DIR": str(state), "MEMO_SHEEP_STATE": str(sheep_st),
+       "LOOKOUT_DISPATCH_QUEUE": str(stub_dq), "LOOKOUT_HOST": "laptop"}
+fails = []
+
+
+def ok(cond, msg):
+    print(("  ok   " if cond else "  FAIL ") + msg)
+    if not cond:
+        fails.append(msg)
+
+
+with patch.dict(os.environ, env), patch.object(m, "SHEEP_STATE", sheep_st), \
+        patch.object(m, "open_asks", lambda: {}), patch.object(m, "routed_docs", lambda *a, **k: {}), \
+        patch.object(m, "team_checkout", lambda *a: False), patch.object(m, "team_pin_foreign", lambda *a, **k: False), \
+        patch.object(m, "team_read", lambda *a, **k: False), patch.object(m, "page_saves_note", lambda *a, **k: None):
+    m._PIN_OF.clear()
+    # 1. Landed doc (no open item), branch doc, unrelated non-live doc, and drained-pin Save doc
+    pins_file.write_text(json.dumps({
+        "repo@main:" + doc_rel: {"space": "sp-main", "repo_path": str(repo), "events_after": 50},
+        "repo@%s:%s" % (br, br_doc_rel): {"space": "sp-br", "repo_path": str(repo), "events_after": 10},
+        "repo@main:" + other_rel: {"space": "sp-other", "repo_path": str(repo)},
+        "repo@main:" + stand_rel: {"space": "sp-pin", "repo_path": str(repo), "saves": [
+            {"seq": 3, "at": ISO(NOW + 5), "from": "Alice", "data": {"priority": "high", "items": {}, "comments": [], "feedback": ""}}]},
+    }))
+    set_dq({doc_sid: {"repo": rk, "doc": doc_rel}, br_sid: {"repo": rk, "branch": br}, stand_sid: {"repo": rk, "doc": stand_rel}})
+    w = m.Watch("ss_test")
+    wk = Wk()
+    w.refresh(wk)
+    calls = read_calls()
+    live_calls = [c for c in calls if c[:2] == ["ship-priority", "live"]]
+    set_calls = [c for c in calls if c[:2] == ["ship-priority", "set"]]
+    ok(len(live_calls) == 1, "one live --json per refresh")
+    ok("sp-main" in w.pages and "sp-br" in w.pages and "sp-pin" in w.pages and "sp-other" not in w.pages,
+       "live ship pages (main and claude/*) join swept set; non-live page stays unread (%s)" % sorted(w.pages))
+    ok(set_calls == [], "refresh defers unprimed pin['saves'] until room priming completes (%s)" % set_calls)
+    # Limit 19: Save aged out of the 500-event room, only in pin['saves'] -> sent once room priming returns empty
+    w.events("sp-pin", 0, {"events": [], "next_after": 3}, "swept", wk=wk)
+    set_calls = read_calls()
+    ok(len(set_calls) == 1 and set_calls[0] == ["ship-priority", "set", "--repo", str(repo), "--doc", stand_rel, "--at", str(NOW + 5), "--by", "page", "high"]
+       and not w.dirty, "a priority Save only in pin['saves'] reaches ship-priority set on empty room prime with no lookout hand-off (%s)" % set_calls)
+
+    # 2. First sweep reads from seq 0 until empty (pull drained past Save while watch was down), for priorities alone; second sweep from cursor 50
+    asked = []
+    def fake_sheep(wk_, kind, name, args, wait=0):
+        asked.append((args["uuid"], args["after"]))
+        if args["uuid"] == "sp-main" and args["after"] == 0:
+            return {"events": [
+                {"seq": 42, "at": ISO(NOW + 10), "name": m.SAVE_EVENT, "from": {"name": "Alice"}, "data": {"priority": "high"}},
+                {"seq": 50, "at": ISO(NOW + 11), "name": m.READ_EVENT, "from": {"name": "Alice"}, "data": {}},
+            ], "next_after": 50}
+        return {"events": [], "next_after": 50}
+    with patch.object(w, "sheep", fake_sheep):
+        w._sweep_one(wk, "sp-main", False)
+        w._sweep_one(wk, "sp-main", False)
+    calls = read_calls()
+    ok(asked == [("sp-main", 0), ("sp-main", 50), ("sp-main", 50)] and w.cursor["sp-main"] == 50 and not w.dirty,
+       "first sweep of ship page drains from 0 to empty for priorities alone, keeps cursor 50, then reads from 50 (%s)" % asked)
+    ok(calls == [["ship-priority", "set", "--repo", str(repo), "--doc", doc_rel, "--at", str(NOW + 10), "--by", "page", "high"]],
+       "landed doc page calls set with no --branch (%s)" % calls)
+
+    # 3. No comment polls on ship-only page even when present
+    w.present["sp-main"] = time.time()
+    what, arg = w.poll_choose(time.time())
+    ok(what != "comments", "ship-only page gets no comment poll (%s %s)" % (what, arg))
+
+    # 4. Branch doc calls set WITH --branch; two Saves in same whole second -> last one sent
+    w.events("sp-br", 0, {"events": [
+        {"seq": 11, "at": ISO(NOW + 20).replace("Z", ".100Z"), "name": m.SAVE_EVENT, "from": {"name": "Alice"}, "data": {"priority": "low"}},
+        {"seq": 12, "at": ISO(NOW + 20).replace("Z", ".850Z"), "name": m.SAVE_EVENT, "from": {"name": "Alice"}, "data": {"priority": "force"}},
+    ], "next_after": 12}, "swept", wk=wk)
+    w.events("sp-br", 12, {"events": [], "next_after": 12}, "swept", wk=wk)
+    calls = read_calls()
+    ok(calls == [["ship-priority", "set", "--repo", str(repo), "--doc", br_doc_rel, "--branch", br, "--at", str(NOW + 20), "--by", "page", "force"]],
+       "claude/* doc passes --branch, and hands over the last Save of one whole second (%s)" % calls)
+
+    # 5. Unlisted viewer & unset keel/owner-viewers refused (R16)
+    w.events("sp-main", 50, {"events": [{"seq": 51, "at": ISO(NOW + 30), "name": m.SAVE_EVENT, "from": {"name": "Mallory"}, "data": {"priority": "force"}}], "next_after": 51}, "swept")
+    ok(read_calls() == [], "unlisted viewer sets nothing")
+    (cfg / "keel" / "owner-viewers").unlink()
+    w.events("sp-main", 51, {"events": [{"seq": 52, "at": ISO(NOW + 31), "name": m.SAVE_EVENT, "from": {"name": "Alice"}, "data": {"priority": "force"}}], "next_after": 52}, "swept")
+    ok(read_calls() == [], "unset keel/owner-viewers sets nothing")
+    (cfg / "keel" / "owner-viewers").write_text("Alice\n")
+
+    # 6. Old Save on a ship with no row ignored (before SHIP_PRIO_SINCE)
+    w2 = m.Watch("ss_test")
+    set_dq({doc_sid: {"repo": rk, "doc": doc_rel}})
+    w2.refresh(wk)
+    read_calls()
+    w2.events("sp-main", 0, {"events": [{"seq": 1, "at": ISO(m.SHIP_PRIO_SINCE - 60), "name": m.SAVE_EVENT, "from": {"name": "Alice"}, "data": {"priority": "high"}}], "next_after": 1}, "swept")
+    w2.events("sp-main", 1, {"events": [], "next_after": 1}, "swept")
+    ok(read_calls() == [], "Save older than SHIP_PRIO_SINCE on ship with no row is ignored")
+
+    # 7. Same Save after a restart: skipped when live --json shows row at >= T; done on exit 6 when stale
+    w3 = m.Watch("ss_test")
+    set_dq({doc_sid: {"repo": rk, "doc": doc_rel, "word": "high", "at": NOW + 10}})
+    w3.refresh(wk)
+    read_calls()
+    w3.events("sp-main", 0, {"events": [{"seq": 42, "at": ISO(NOW + 10), "name": m.SAVE_EVENT, "from": {"name": "Alice"}, "data": {"priority": "high"}}], "next_after": 50}, "swept")
+    w3.events("sp-main", 50, {"events": [], "next_after": 50}, "swept")
+    ok(read_calls() == [], "after restart, Save at or before live row's time makes no set call")
+    w4 = m.Watch("ss_test")
+    set_dq({doc_sid: {"repo": rk, "doc": doc_rel}}, set_rc=6)
+    w4.refresh(wk)
+    read_calls()
+    w4.events("sp-main", 0, {"events": [{"seq": 42, "at": ISO(NOW + 10), "name": m.SAVE_EVENT, "from": {"name": "Alice"}, "data": {"priority": "high"}}], "next_after": 50}, "swept")
+    w4.events("sp-main", 50, {"events": [], "next_after": 50}, "swept")
+    ok(len(read_calls()) == 1 and not w4.ship_retry, "exit 6 (later word stands) is done, never retried")
+
+    # 8. With words on an open-item page: both lookout hand-off and ship-priority set fire; priority alone hands nothing
+    with patch.object(m, "open_asks", lambda: {"repo@main:" + doc_rel: ["D1"]}):
+        w5 = m.Watch("ss_test")
+        set_dq({doc_sid: {"repo": rk, "doc": doc_rel}})
+        w5.refresh(wk)
+        read_calls()
+        w5.events("sp-main", 0, {"events": [], "next_after": 50}, "swept")
+        w5.events("sp-main", 50, {"events": [{"seq": 51, "at": ISO(NOW + 40), "name": m.SAVE_EVENT, "from": {"name": "Alice"}, "data": {"priority": "low"}}], "next_after": 51}, "swept")
+        c_only = read_calls()
+        ok(len(c_only) == 1 and not w5.dirty, "priority alone on open-item page: sets ship, hands nothing to lookout (%s %s)" % (c_only, w5.dirty))
+        w5.events("sp-main", 51, {"events": [{"seq": 52, "at": ISO(NOW + 41), "name": m.SAVE_EVENT, "from": {"name": "Alice"}, "data": {"priority": "high", "items": {"D1": "A"}}}], "next_after": 52}, "swept")
+        c_words = read_calls()
+        ok(len(c_words) == 1 and "repo@main:" + doc_rel in w5.dirty, "Save with words + priority: both sets ship and hands to lookout (%s %s)" % (c_words, w5.dirty))
+
+    # 9. Verb down (exit 4, exit 2) retried on next refresh, then settled; live --json exit 4 keeps last answer
+    w6 = m.Watch("ss_test")
+    set_dq({doc_sid: {"repo": rk, "doc": doc_rel}, br_sid: {"repo": rk, "branch": br}}, set_rc=4)
+    w6.refresh(wk)
+    read_calls()
+    w6.events("sp-main", 0, {"events": [], "next_after": 50}, "swept")
+    w6.events("sp-main", 50, {"events": [{"seq": 51, "at": ISO(NOW + 50), "name": m.SAVE_EVENT, "from": {"name": "Alice"}, "data": {"priority": "high"}}], "next_after": 51}, "swept")
+    ok(len(read_calls()) == 1 and len(w6.ship_retry) == 1, "verb down (exit 4): queued in ship_retry")
+    set_dq({doc_sid: {"repo": rk, "doc": doc_rel}}, live_rc=4, unread=["scope=x: unread"], set_rc=2)
+    w6.refresh(wk)
+    c_retry = [c for c in read_calls() if c[:2] == ["ship-priority", "set"]]
+    ok(len(c_retry) == 1 and len(w6.ship_retry) == 1 and br_sid in w6.live_ships and "sp-br" in w6.pages,
+       "live exit 4 keeps last answer for unread store; exit 2 retried too (%s)" % (c_retry,))
+    set_dq({doc_sid: {"repo": rk, "doc": doc_rel}}, set_rc=0)
+    w6.refresh(wk)
+    c_ok = [c for c in read_calls() if c[:2] == ["ship-priority", "set"]]
+    w6.refresh(wk)
+    c_after = [c for c in read_calls() if c[:2] == ["ship-priority", "set"]]
+    ok(len(c_ok) == 1 and not w6.ship_retry and c_after == [], "verb back: retried once, cleared, not called again")
+
+    # 10. Priority-only Save writes no `save` touch (sheep_drain) and does not wake sheep_wait (due())
+    touches_f = state / "touches.jsonl"
+    touches_f.unlink(missing_ok=True)
+    pins_file.write_text(json.dumps({"repo@main:" + stand_rel: {
+        "space": "sp-stand", "url": "https://example.invalid/stand", "repo_path": str(repo),
+        "deployed": ISO(int(time.time())), "events_after": 0, "saves": []}}))
+    m._PIN_OF.clear()
+    class DrainRoom:
+        def __init__(self, evs): self.evs = evs
+        def call(self, name, args):
+            evs = [e for e in self.evs if e["seq"] > args["after"]]
+            return {"events": evs, "next_after": max([args["after"]] + [e["seq"] for e in evs])}
+    p_ev = [{"seq": 1, "at": ISO(NOW + 60), "name": m.SAVE_EVENT, "from": {"name": "Alice"}, "data": {"priority": "high", "items": {}, "comments": [], "feedback": ""}}]
+    with patch.object(m, "sheep_key", lambda: "k"), patch.object(m, "Mcp", lambda *a, **k: DrainRoom(p_ev)):
+        m.sheep_drain(if_due=False)
+    ok(len(m.pin_of("repo@main:" + stand_rel).get("saves") or []) == 1 and not touches_f.exists(),
+       "sheep_drain of priority-only Save drains it and writes no save touch (doc still stands)")
+    # With a listening sheep_wait: priority-only Save already in pin does NOT wake due()
+    polls = [0]
+    class Done(BaseException): pass
+    def stop_comments(*a):
+        polls[0] += 1
+        if polls[0] >= 2:
+            raise Done
+        return []
+    with patch.object(m, "sheep_where", lambda memo: (repo / stand_rel, repo, "main", stand_rel, "s", "repo@main:" + stand_rel, None)), \
+            patch.object(m, "team_fence", lambda *a: None), patch.object(m, "watch_reads", lambda p: None), \
+            patch.object(m, "sheep_key", lambda: "k"), patch.object(m, "Mcp", lambda *a, **k: DrainRoom([])), \
+            patch.object(m, "sheep_comments", stop_comments):
+        woke_early = False
+        try:
+            m.sheep_wait(str(repo / stand_rel), idle=600, poll=0)
+            woke_early = True
+        except Done:
+            pass
+    ok(not woke_early and polls[0] == 2, "sheep_wait ignores priority-only Save in pin (due() is False)")
+    # Contrast: a Save with words DOES write a save touch in sheep_drain
+    w_ev = [{"seq": 2, "at": ISO(NOW + 61), "name": m.SAVE_EVENT, "from": {"name": "Alice"}, "data": {"priority": "high", "items": {"D1": "A"}}}]
+    with patch.object(m, "sheep_key", lambda: "k"), patch.object(m, "Mcp", lambda *a, **k: DrainRoom(w_ev)):
+        m.sheep_drain(if_due=False)
+    ok(touches_f.exists() and '"event": "save"' in touches_f.read_text(), "Save with words still writes a save touch")
+
+    # 11. Limit 13: a page staying watched (open item) while nothing is live re-primes when a step is put later
+    pins_file.write_text(json.dumps({"repo@main:" + doc_rel: {"space": "sp-l13", "repo_path": str(repo), "events_after": 10}}))
+    m._PIN_OF.clear()
+    with patch.object(m, "open_asks", lambda: {"repo@main:" + doc_rel: ["D1"]}):
+        w7 = m.Watch("ss_test")
+        set_dq({doc_sid: {"repo": rk, "doc": doc_rel}})
+        w7.refresh(wk)
+        read_calls()
+        w7.events("sp-l13", 0, {"events": [], "next_after": 10}, "swept", wk=wk)
+        set_dq({})   # ship ends; page stays in w7.pages because D1 is still open
+        w7.refresh(wk)
+        read_calls()
+        # Click while nothing is live advances cursor past seq 11 without calling set
+        w7.events("sp-l13", 10, {"events": [{"seq": 11, "at": (NOW + 70) * 1000 + 850, "name": m.SAVE_EVENT, "from": {"name": "Alice"}, "data": {"priority": "high"}}], "next_after": 11}, "swept", wk=wk)
+        c_idle = read_calls()
+        # Next step is put: ship becomes live again, so page re-primes from 0 and sends the click (ms timestamp divided)
+        set_dq({doc_sid: {"repo": rk, "doc": doc_rel}})
+        w7.refresh(wk)
+        read_calls()
+        asked7 = []
+        def fake_l13(wk_, kind, name, args, wait=0):
+            asked7.append(args["after"])
+            if args["after"] == 0:
+                return {"events": [{"seq": 11, "at": (NOW + 70) * 1000 + 850, "name": m.SAVE_EVENT, "from": {"name": "Alice"}, "data": {"priority": "high"}}], "next_after": 11}
+            return {"events": [], "next_after": 11}
+        with patch.object(w7, "sheep", fake_l13):
+            w7._sweep_one(wk, "sp-l13", False)
+        c_put = read_calls()
+        ok(c_idle == [] and asked7 == [0, 11] and c_put == [["ship-priority", "set", "--repo", str(repo), "--doc", doc_rel, "--at", str(NOW + 70), "--by", "page", "high"]],
+           "Limit 13: click while nothing live on open-item page is read when next step is put (%s %s %s)" % (c_idle, asked7, c_put))
+
+    # 12. Paginated seq-0 priming (cur=None, cur below tip, concurrent after!=scan_at) buffers until empty page
+    for label, ev_after in (("cur=None", None), ("cur=50", 50)):
+        pin_d = {"space": "sp-page", "repo_path": str(repo)}
+        if ev_after is not None:
+            pin_d["events_after"] = ev_after
+        pins_file.write_text(json.dumps({"repo@main:" + doc_rel: pin_d}))
+        m._PIN_OF.clear()
+        w8 = m.Watch("ss_test")
+        set_dq({doc_sid: {"repo": rk, "doc": doc_rel}})
+        w8.refresh(wk)
+        read_calls()
+        w8.events("sp-page", 0, {"events": [
+            {"seq": 200, "at": (NOW + 80) * 1000 + 100, "name": m.SAVE_EVENT, "from": {"name": "Alice"}, "data": {"priority": "low"}},
+        ], "next_after": 200}, "swept", wk=wk)
+        # Concurrent overlapping read with after=0 != scan_at=200 must NOT leak unbuffered page-1 Save
+        w8.events("sp-page", 0, {"events": [
+            {"seq": 200, "at": (NOW + 80) * 1000 + 100, "name": m.SAVE_EVENT, "from": {"name": "Alice"}, "data": {"priority": "low"}},
+        ], "next_after": 200}, "held", wk=wk)
+        c_mid = read_calls()
+        w8.events("sp-page", 200, {"events": [
+            {"seq": 250, "at": (NOW + 80) * 1000 + 900, "name": m.SAVE_EVENT, "from": {"name": "Alice"}, "data": {"priority": "force"}},
+        ], "next_after": 250}, "swept", wk=wk)
+        c_mid2 = read_calls()
+        w8.events("sp-page", 250, {"events": [], "next_after": 250}, "swept", wk=wk)
+        c_end = read_calls()
+        ok(c_mid == [] and c_mid2 == [] and c_end == [["ship-priority", "set", "--repo", str(repo), "--doc", doc_rel, "--at", str(NOW + 80), "--by", "page", "force"]],
+           "paginated priming (%s + concurrent overlap) waits for empty page and picks last of second (%s %s %s)" % (label, c_mid, c_mid2, c_end))
+
+    # 13. Pin Save vs newer same-second room Save, and ship_retry ordering on recovery
+    pins_file.write_text(json.dumps({"repo@main:" + doc_rel: {
+        "space": "sp-race", "repo_path": str(repo), "events_after": 10,
+        "saves": [{"seq": 10, "at": ISO(NOW + 90).replace("Z", ".100Z"), "from": "Alice", "data": {"priority": "low"}}]}}))
+    m._PIN_OF.clear()
+    w9 = m.Watch("ss_test")
+    set_dq({doc_sid: {"repo": rk, "doc": doc_rel}})
+    w9.refresh(wk)
+    c_ref = [c for c in read_calls() if c[:2] == ["ship-priority", "set"]]
+    w9.events("sp-race", 0, {"events": [
+        {"seq": 11, "at": ISO(NOW + 90).replace("Z", ".850Z"), "name": m.SAVE_EVENT, "from": {"name": "Alice"}, "data": {"priority": "force"}},
+    ], "next_after": 11}, "swept", wk=wk)
+    w9.events("sp-race", 11, {"events": [], "next_after": 11}, "swept", wk=wk)
+    c_room = read_calls()
+    ok(c_ref == [] and c_room == [["ship-priority", "set", "--repo", str(repo), "--doc", doc_rel, "--at", str(NOW + 90), "--by", "page", "force"]],
+       "unprimed pin Save merges with room priming so newer same-second room Save wins (%s %s)" % (c_ref, c_room))
+    # Retry ordering: queued newer same-second Save in ship_retry is not preempted by older pin Save on recovery
+    w10 = m.Watch("ss_test")
+    set_dq({doc_sid: {"repo": rk, "doc": doc_rel}}, set_rc=4)
+    w10.refresh(wk)
+    read_calls()
+    w10.events("sp-race", 0, {"events": [
+        {"seq": 11, "at": ISO(NOW + 90).replace("Z", ".850Z"), "name": m.SAVE_EVENT, "from": {"name": "Alice"}, "data": {"priority": "force"}},
+    ], "next_after": 11}, "swept", wk=wk)
+    w10.events("sp-race", 11, {"events": [], "next_after": 11}, "swept", wk=wk)
+    read_calls()
+    set_dq({doc_sid: {"repo": rk, "doc": doc_rel}}, set_rc=0)
+    w10.refresh(wk)
+    c_rec = [c for c in read_calls() if c[:2] == ["ship-priority", "set"]]
+    ok(c_rec == [["ship-priority", "set", "--repo", str(repo), "--doc", doc_rel, "--at", str(NOW + 90), "--by", "page", "force"]]
+       and not w10.ship_retry, "recovery sends queued newer same-second retry before older pin Save (%s)" % c_rec)
+
+    # 14. waiting_saves keeps a priority alone (a deploy waits for it); sheep_pull(separate_saves=True) writes no save touch for priority-only Save
+    doc_txt = (repo / stand_rel).read_text()
+    prio_sv = {"seq": 1, "at": ISO(NOW + 95), "from": "Alice", "data": {"priority": "high", "items": {}, "comments": [], "feedback": ""}}
+    word_sv = {"seq": 2, "at": ISO(NOW + 96), "from": "Alice", "data": {"priority": "high", "items": {"D1": "A"}}}
+    ok(len(m.waiting_saves({"saves": [prio_sv, word_sv]}, doc_txt)) == 2, "waiting_saves counts a priority alone, as main's deploy guard needs")
+    touches_f.unlink(missing_ok=True)
+    pins_file.write_text(json.dumps({"repo@%s:%s" % (br, stand_rel): {
+        "space": "sp-sep", "url": "https://example.invalid/sep", "repo_path": str(repo),
+        "deployed": ISO(int(time.time())), "events_after": 1, "saves": [prio_sv]}}))
+    m._PIN_OF.clear()
+    head_sha = subprocess.check_output(["git", "-C", str(repo), "rev-parse", br], text=True).strip()
+    loc = {"top": repo, "branch": br, "rel": stand_rel, "slug": "stand", "key": "repo@%s:%s" % (br, stand_rel),
+           "base": head_sha, "tip": head_sha, "text": doc_txt}
+    with patch.object(m, "plumb_where", lambda *a, **k: dict(loc)), \
+            patch.object(m, "sheep_key", lambda: "k"), patch.object(m, "Mcp", lambda *a, **k: DrainRoom([])), \
+            patch.object(m, "sheep_comments", lambda *a, **k: []), \
+            patch.object(m, "plumb_commit", lambda *a, **k: (head_sha, "pushed", True)), \
+            patch.object(m, "stranded", lambda *a, **k: None), \
+            patch.object(m, "save_progress", lambda *a, **k: None), \
+            patch.object(m, "drain_saves", lambda *a, **k: []):
+        m.sheep_pull(str(repo / stand_rel), write=True, plumb=True, separate_saves=True)
+    ok(not touches_f.exists(), "sheep_pull(separate_saves=True) writes no save touch for a priority-only Save with no comments")
+
+    # 15. Abandoned _ship_send does not leak ship_inflight or drop failed Saves (finding 2)
+    import threading
+    pins_file.write_text(json.dumps({"repo@main:" + doc_rel: {"space": "sp-ab", "repo_path": str(repo), "events_after": 10}}))
+    m._PIN_OF.clear()
+    w11 = m.Watch("ss_test")
+    set_dq({doc_sid: {"repo": rk, "doc": doc_rel}}, set_rc=4)
+    w11.refresh(wk)
+    read_calls()
+    w11.events("sp-ab", 0, {"events": [], "next_after": 10}, "swept", wk=wk)
+    wk_ab = Wk()
+    wk_ab.abandoned = True
+    w11._ship_send(wk_ab, {"repo": str(repo), "doc": doc_rel, "branch": None, "sids": (doc_sid,)}, NOW + 110, "high", (NOW + 110, NOW + 110.0, 11, 0))
+    ok(bool(w11.ship_retry) and not w11.ship_inflight, "abandoned failed _ship_send still queues ship_retry and clears inflight (%s %s)" % (w11.ship_retry, w11.ship_inflight))
+    entered, release = threading.Event(), threading.Event()
+    real_run = m.subprocess.run
+    def slow_run(cmd, *a, **kw):
+        if len(cmd) > 2 and cmd[1:3] == ["ship-priority", "set"] and "low" in cmd:
+            entered.set()
+            release.wait(5)
+            return subprocess.CompletedProcess(cmd, 4, "", "down")
+        return real_run(cmd, *a, **kw)
+    w12 = m.Watch("ss_test")
+    set_dq({doc_sid: {"repo": rk, "doc": doc_rel}}, set_rc=0)
+    w12.refresh(wk)
+    read_calls()
+    w12.events("sp-ab", 0, {"events": [], "next_after": 10}, "swept", wk=wk)
+    wk_hang = Wk()
+    tgt = {"repo": str(repo), "doc": doc_rel, "branch": None, "sids": (doc_sid,)}
+    with patch.object(m.subprocess, "run", slow_run):
+        th = threading.Thread(target=w12._ship_send, args=(wk_hang, tgt, NOW + 111, "low", (NOW + 111, NOW + 111.1, 12, 0)))
+        th.start()
+        entered.wait(5)
+        wk_hang.abandoned = True
+        w12._ship_send(Wk(), tgt, NOW + 112, "force", (NOW + 112, NOW + 112.0, 13, 0))
+        release.set()
+        th.join(5)
+    c_take = [c for c in read_calls() if c[:2] == ["ship-priority", "set"]]
+    ok(c_take == [["ship-priority", "set", "--repo", str(repo), "--doc", doc_rel, "--at", str(NOW + 112), "--by", "page", "force"]]
+       and w12.ship_done.get((str(repo), doc_rel, "")) == NOW + 112 and not w12.ship_inflight and not w12.ship_retry,
+       "abandoned in-flight worker does not block newer Save or retry (%s %s)" % (c_take, w12.ship_done))
+    # supervise() abandoning a stalled worker clears its ship_inflight and queues ship_retry
+    w12s = m.Watch("ss_test")
+    w12s.running = False
+    w12s.say = lambda msg: None
+    wk_st = m.WatchWorker.__new__(m.WatchWorker)
+    wk_st.stop, wk_st.space, wk_st.name, wk_st.reading = False, None, "poll", None
+    wk_st.abandoned, wk_st.busy, wk_st.bound = False, time.time() - 200, 90
+    w12s.poller = wk_st
+    tkey_s = (str(repo), doc_rel, "")
+    w12s.ship_inflight[tkey_s] = ((wk_st, object()), tgt, NOW + 113, "high", (NOW + 113, NOW + 113.0, 14, 0))
+    w12s.supervise(time.time())
+    if w12s.poller is not None:
+        w12s.poller.stop = True
+    ok(wk_st.abandoned and tkey_s not in w12s.ship_inflight and w12s.ship_retry.get(tkey_s, (None, None))[1] == NOW + 113,
+       "supervise clears abandoned worker's ship_inflight and queues ship_retry (%s %s)" % (w12s.ship_inflight, w12s.ship_retry))
+
+    # 16. New live br_sid on claude/* pin triggers re-prime and _ship_retry_due keeps retry when br_sid leaves (finding 3)
+    br_doc_sid = m._ship_id(rk, doc=br_doc_rel)
+    pins_file.write_text(json.dumps({"repo@%s:%s" % (br, br_doc_rel): {"space": "sp-br2", "repo_path": str(repo), "events_after": 10}}))
+    m._PIN_OF.clear()
+    w13 = m.Watch("ss_test")
+    set_dq({br_doc_sid: {"repo": rk, "doc": br_doc_rel, "word": "high", "at": NOW + 200}}, set_rc=0)
+    w13.refresh(wk)
+    read_calls()
+    w13.events("sp-br2", 0, {"events": [
+        {"seq": 5, "at": ISO(NOW + 150), "name": m.SAVE_EVENT, "from": {"name": "Alice"}, "data": {"priority": "low"}},
+    ], "next_after": 10}, "swept", wk=wk)
+    w13.events("sp-br2", 10, {"events": [], "next_after": 10}, "swept", wk=wk)
+    c_before = read_calls()
+    # Now br_sid joins live_ships with no row -> must re-prime from 0 and send T1=NOW+150
+    set_dq({br_doc_sid: {"repo": rk, "doc": br_doc_rel, "word": "high", "at": NOW + 200}, br_sid: {"repo": rk, "branch": br}}, set_rc=0)
+    w13.refresh(wk)
+    read_calls()
+    asked13 = []
+    def fake_br2(wk_, kind, name, args, wait=0):
+        asked13.append(args["after"])
+        if args["after"] == 0:
+            return {"events": [{"seq": 5, "at": ISO(NOW + 150), "name": m.SAVE_EVENT, "from": {"name": "Alice"}, "data": {"priority": "low"}}], "next_after": 10}
+        return {"events": [], "next_after": 10}
+    with patch.object(w13, "sheep", fake_br2):
+        w13._sweep_one(wk, "sp-br2", False)
+    c_after_br = read_calls()
+    ok(c_before == [] and asked13 == [0, 10]
+       and c_after_br == [["ship-priority", "set", "--repo", str(repo), "--doc", br_doc_rel, "--branch", br, "--at", str(NOW + 150), "--by", "page", "low"]],
+       "newly live br_sid on claude/* pin re-primes and sends older Save (%s %s %s)" % (c_before, asked13, c_after_br))
+    # _ship_retry_due keeps retry when br_sid leaves while doc_sid (at T2) stays live, letting set judge
+    w14 = m.Watch("ss_test")
+    set_dq({br_doc_sid: {"repo": rk, "doc": br_doc_rel, "word": "high", "at": NOW + 200}, br_sid: {"repo": rk, "branch": br}}, set_rc=4)
+    w14.refresh(wk)
+    read_calls()
+    w14.events("sp-br2", 0, {"events": [{"seq": 5, "at": ISO(NOW + 150), "name": m.SAVE_EVENT, "from": {"name": "Alice"}, "data": {"priority": "low"}}], "next_after": 10}, "swept", wk=wk)
+    w14.events("sp-br2", 10, {"events": [], "next_after": 10}, "swept", wk=wk)
+    read_calls()
+    set_dq({br_doc_sid: {"repo": rk, "doc": br_doc_rel, "word": "high", "at": NOW + 200}}, set_rc=0)
+    w14.refresh(wk)
+    c_ret = [c for c in read_calls() if c[:2] == ["ship-priority", "set"]]
+    ok(c_ret == [["ship-priority", "set", "--repo", str(repo), "--doc", br_doc_rel, "--branch", br, "--at", str(NOW + 150), "--by", "page", "low"]],
+       "_ship_retry_due lets ship-priority set judge when only one ship id remains live (%s)" % c_ret)
+
+    # 17. Watch.reconcile & beat exclude ship-only pages (keys=set()) from comment-poll present count (finding 4)
+    w15 = m.Watch("ss_test")
+    w15.key = None   # no worker threads spawned during reconcile
+    w15.budget = 50000
+    now15 = time.time()
+    w15.pages = {"sub-1": {"keys": {"k1"}}, "sub-2": {"keys": {"k2"}}}
+    w15.subs = ["sub-1", "sub-2"]
+    for i in range(20):
+        sp = "ship-%d" % i
+        w15.pages[sp] = {"keys": set(), "ships": [{"repo": str(repo), "doc": doc_rel, "branch": None, "sids": (doc_sid,)}]}
+        if i < 6:
+            w15.present[sp] = now15
+    w15.reconcile(now15)
+    pace15, _ = w15.poll_gaps(w15.plan, 0, len(w15.pages) - len(w15.plan["holds"]))
+    w15.beat()
+    hb15 = json.loads((state / m.WATCH_HB).read_text())
+    ok(w15.plan["present"] == 0 and hb15["present"] == 0 and "sub-1" in w15.plan["holds"] and "sub-2" in w15.plan["holds"]
+       and len(w15.plan["holds"]) == 8 and w15.plan["sweep"] <= 10 and pace15 <= 10,
+       "open ship-only pages do not consume comment-poll budget or evict holds (%s pace=%s hb=%s)" % (w15.plan, pace15, hb15["present"]))
+
+    # 18. _ship_send adopts a newer Save from abandoned ship_inflight or ship_retry instead of sending an older same-second Save
+    t_b = {"repo": str(repo), "doc": other_rel, "branch": None, "sids": (m._ship_id(rk, doc=other_rel),)}
+    tk_b = (str(repo), other_rel, "")
+    T18 = NOW + 210
+    set_dq({doc_sid: {"repo": rk, "doc": doc_rel}}, set_rc=0)
+    w16 = m.Watch("ss_test")
+    wk_dead = Wk()
+    wk_dead.abandoned = True
+    w16.ship_inflight[tk_b] = ((wk_dead, object()), t_b, T18, "force", (T18, T18 + 0.85, 11, 0))
+    read_calls()
+    w16._ship_send(Wk(), t_b, T18, "low", (T18, T18 + 0.10, 10, 0))
+    c16a = [c for c in read_calls() if c[:2] == ["ship-priority", "set"]]
+    ok(c16a == [["ship-priority", "set", "--repo", str(repo), "--doc", other_rel, "--at", str(T18), "--by", "page", "force"]]
+       and w16.ship_done.get(tk_b) == T18 and tk_b not in w16.ship_retry,
+       "_ship_send adopts newer abandoned ship_inflight Save over older same-second Save (%s %s)" % (c16a, w16.ship_retry))
+    w16b = m.Watch("ss_test")
+    w16b.ship_retry[tk_b] = (t_b, T18, "force", (T18, T18 + 0.85, 11, 0))
+    read_calls()
+    w16b._ship_send(Wk(), t_b, T18, "low", (T18, T18 + 0.10, 10, 0))
+    c16b = [c for c in read_calls() if c[:2] == ["ship-priority", "set"]]
+    ok(c16b == [["ship-priority", "set", "--repo", str(repo), "--doc", other_rel, "--at", str(T18), "--by", "page", "force"]]
+       and w16b.ship_done.get(tk_b) == T18 and tk_b not in w16b.ship_retry,
+       "_ship_send adopts newer queued ship_retry Save over older same-second Save (%s %s)" % (c16b, w16b.ship_retry))
+
+    # 19. _ship_retry_due re-reads ship_retry under self.lock per target (Mode A: newer-second retry kept; Mode B: newer same-second sent)
+    t_a = {"repo": str(repo), "doc": doc_rel, "branch": None, "sids": (doc_sid,)}
+    tk_a = (str(repo), doc_rel, "")
+    T19 = NOW + 220
+    w17a = m.Watch("ss_test")
+    w17a.ship_retry[tk_a] = (t_a, T19, "normal", (T19, T19 + 0.10, 1, 0))
+    w17a.ship_retry[tk_b] = (t_b, T19, "low", (T19, T19 + 0.10, 2, 0))
+    orig_send_a = w17a._ship_send
+    sent17a = []
+    def spy_send_a(wk_, target_, at_, word_, ok_):
+        sent17a.append((target_["doc"], at_, word_))
+        if target_["doc"] == doc_rel:
+            with w17a.lock:
+                w17a.ship_done[tk_b] = T19
+                w17a.ship_retry[tk_b] = (t_b, T19 + 5, "force", (T19 + 5, T19 + 5.10, 3, 0))
+        return orig_send_a(wk_, target_, at_, word_, ok_)
+    read_calls()
+    with patch.object(w17a, "_ship_send", spy_send_a):
+        w17a._ship_retry_due(Wk())
+    ok(sent17a == [(doc_rel, T19, "normal"), (other_rel, T19 + 5, "force")]
+       and w17a.ship_done.get(tk_b) == T19 + 5 and tk_b not in w17a.ship_retry,
+       "_ship_retry_due re-reads ship_retry and sends newer-second retry instead of popping it (%s %s)" % (sent17a, w17a.ship_retry))
+    w17b = m.Watch("ss_test")
+    w17b.ship_retry[tk_a] = (t_a, T19, "normal", (T19, T19 + 0.10, 1, 0))
+    w17b.ship_retry[tk_b] = (t_b, T19, "low", (T19, T19 + 0.10, 10, 0))
+    orig_send_b = w17b._ship_send
+    sent17b = []
+    def spy_send_b(wk_, target_, at_, word_, ok_):
+        sent17b.append((target_["doc"], at_, word_))
+        if target_["doc"] == doc_rel:
+            with w17b.lock:
+                w17b.ship_retry[tk_b] = (t_b, T19, "force", (T19, T19 + 0.85, 11, 0))
+        return orig_send_b(wk_, target_, at_, word_, ok_)
+    read_calls()
+    with patch.object(w17b, "_ship_send", spy_send_b):
+        w17b._ship_retry_due(Wk())
+    ok(sent17b == [(doc_rel, T19, "normal"), (other_rel, T19, "force")]
+       and w17b.ship_done.get(tk_b) == T19 and tk_b not in w17b.ship_retry,
+       "_ship_retry_due re-reads ship_retry and sends newer same-second Save instead of stale snapshot (%s %s)" % (sent17b, w17b.ship_retry))
+
+    # 20. Two clicks inside one second, each in its own read: both go out, the last one a second on; a re-read sends nothing
+    pins_file.write_text(json.dumps({"repo@main:" + doc_rel: {"space": "sp-two", "repo_path": str(repo), "events_after": 10}}))
+    m._PIN_OF.clear()
+    T20 = NOW + 230
+    click = lambda seq, ms, word: {"seq": seq, "at": ISO(T20).replace("Z", ".%03dZ" % ms), "name": m.SAVE_EVENT, "from": {"name": "Alice"}, "data": {"priority": word}}
+    sent = lambda: [(c[c.index("--at") + 1], c[-1]) for c in read_calls() if c[:2] == ["ship-priority", "set"]]
+    w18 = m.Watch("ss_test")
+    set_dq({doc_sid: {"repo": rk, "doc": doc_rel}})
+    w18.refresh(wk)
+    w18.events("sp-two", 0, {"events": [], "next_after": 10}, "swept", wk=wk)
+    sent()
+    w18.events("sp-two", 10, {"events": [click(11, 100, "force")], "next_after": 11}, "held", wk=wk)
+    w18.events("sp-two", 11, {"events": [click(12, 900, "low")], "next_after": 12}, "held", wk=wk)
+    c20 = sent()
+    w18.events("sp-two", 10, {"events": [click(11, 100, "force"), click(12, 900, "low")], "next_after": 12}, "swept", wk=wk)
+    ok(c20 == [(str(T20), "force"), (str(T20 + 1), "low")] and sent() == [], "two clicks of one second in two reads: the last one stands (%s)" % c20)
+    # the later click queued behind a call in flight outlives that call's success
+    w18b = m.Watch("ss_test")
+    w18b.ship_retry[tk_a] = (t_a, T20, "low", (T20, T20 + 0.9, 12, 0))
+    w18b._ship_settle(tk_a, T20, (T20, T20 + 0.1, 11, 0))
+    w18b._ship_retry_due(Wk())
+    ok(sent() == [(str(T20 + 1), "low")] and not w18b.ship_retry, "a newer click of the same second, queued, is sent after the first settles")
+
+    # 21. Priming backs off on an answer of an odd shape
+    class HoldWk(Wk):
+        space, reads, naps = "sp-two", 0, 0
+        @property
+        def live(self): return self.reads < 5
+        def nap(self, s): self.naps += 1
+    w19, hwk = m.Watch("ss_test"), HoldWk()
+    w19.pages = {"sp-two": {"keys": set(), "ships": [t_a]}}
+    def odd(wk_, *a, **k):
+        wk_.reads += 1
+        return ""
+    with patch.object(w19, "sheep", odd):
+        w19.hold_run(hwk)
+    ok(hwk.reads == 5 and hwk.naps == 5, "an odd answer while priming backs off (%d reads, %d naps)" % (hwk.reads, hwk.naps))
+
+    # 22. A dispatch-queue that does not load is no "no queue home": the last answer stays, and it is said
+    w20 = m.Watch("ss_test")
+    said20 = []
+    w20.say = said20.append
+    done = lambda rc, out, err: patch.object(m.subprocess, "run", lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, rc, out, err))
+    w20.live_ships = {doc_sid: {"repo": rk, "doc": doc_rel}}
+    with done(1, "", "Traceback (most recent call last):\nImportError: no module"):
+        w20._refresh_live(wk)
+    ok(doc_sid in w20.live_ships and len(said20) == 1, "exit 1 on a load error keeps the last answer and says so (%s)" % said20)
+    with done(1, "", "dispatch-queue ship-priority live: no queue home here (wharf-runs/queue-repo)"):
+        w20._refresh_live(wk)
+    ok(w20.live_ships == {}, "exit 1 with no queue home: no live ships")
+
+    # 23. Under a lasting exit 4 an ended ship goes once it has been unlisted for SHIP_KEEP
+    ans = lambda ids: json.dumps({"ships": {i: {"repo": rk, "doc": i} for i in ids}, "unread": ["scope=x: unread"]})
+    with done(4, ans(["doc-ended", "doc-new"]), ""):
+        w20._refresh_live(wk)
+    with done(4, ans(["doc-new"]), ""):
+        w20._refresh_live(wk)
+        early = set(w20.live_ships)
+        w20.live_seen["doc-ended"] -= m.SHIP_KEEP + 1
+        w20._refresh_live(wk)
+    ok(early == {"doc-ended", "doc-new"} and set(w20.live_ships) == {"doc-new"}, "an ended ship leaves a partial answer after SHIP_KEEP (%s)" % early)
+
+print("ship-priority S4: all ok" if not fails else "ship-priority S4: %d failed" % len(fails))
+sys.exit(1 if fails else 0)
+PY
+python3 "$SP_S4/run.py" "$B/keel" "$SP_S4" > "$T/sp4.out" 2>&1
+check "$?" "0" "ship-priority S4 cases"
+cat "$T/sp4.out"
 
 echo
 [ "$fails" = 0 ] && echo "test_lookout: all passed" || echo "test_lookout: $fails FAILED"

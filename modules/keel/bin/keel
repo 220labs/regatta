@@ -18384,7 +18384,7 @@ def pull_command(key, p, src=None):
         wt = next((w for w, b in worktrees(top) if b == branch), None)
         p = Path(wt) / rel if wt else None
     if _main_branch_refusal(top, branch):
-        bare = any(not approve_alone(sv) and not sent_stamp(sv) for sv in (pins().get(key) or {}).get("saves") or [])
+        bare = any(not wordless(sv) and not sent_stamp(sv) for sv in (pins().get(key) or {}).get("saves") or [])
         doc = shlex.quote(str(p or rel))
         return "`%s sheep pull %s`%s to read them (it writes nothing), land their words through a PR with a `%s<savedAt>: [event <E>] <why>` line for each (E is printed with its retained words)%s" % (
             cmd, doc, "" if p else " in a checkout of %s" % branch, SETTLED_SAVE,
@@ -18500,7 +18500,8 @@ def deploy_guard(key, space, shown, p, rel, text, sha, src=None, team=None, dead
                 theirs.timeout = min(own, each)
             client = theirs or Mcp(k, timeout=each)
             row = doc_row(p) if p else pin_row(key, cur)
-            if drain_saves(client, key, space, path=p, row=None if p else row, seam=deadline is None):
+            got = drain_saves(client, key, space, path=p, row=None if p else row, seam=deadline is None)
+            if any(not priority_alone(sv) for sv in got or ()):
                 touch_row(row, "save")   # as sheep_drain: the owner answered, so no stand takes the doc as untouched (F9)
         except Exception as e:  # cq: broad-except whatever the read met, it proved nothing: the page stays
             why = str(e) if isinstance(e, Stop) else "%s: %s" % (type(e).__name__, e)
@@ -20656,6 +20657,33 @@ def approve_alone(sv):
         any(d["items"].values()) if isinstance(d.get("items"), dict) else d.get("items"))
 
 
+def priority_alone(sv: object) -> bool:
+    """Whether Save `sv` carries only a priority: no answer, note, feedback or Approve."""
+    d = sv.get("data") if isinstance(sv, dict) else None
+    if not isinstance(d, dict) or not priority_word(d.get("priority")) or bool(d.get("approve")):
+        return False
+    items = d.get("items")
+    if isinstance(items, dict):
+        if any(isinstance(v, str) and v.strip() or (v and not isinstance(v, str)) for v in items.values()):
+            return False
+    elif items:
+        return False
+    notes = d.get("comments")
+    if isinstance(notes, list):
+        if any((isinstance(c, dict) and (c.get("text").strip() if isinstance(c.get("text"), str) else bool(c.get("text"))))
+               or (c and not isinstance(c, dict)) for c in notes):
+            return False
+    elif notes:
+        return False
+    fb = d.get("feedback")
+    return not (fb.strip() if isinstance(fb, str) else fb)
+
+
+def wordless(sv: object) -> bool:
+    """Whether Save `sv` holds nothing a doc must take in: an Approve alone, or a priority alone."""
+    return approve_alone(sv) or priority_alone(sv)
+
+
 def approval_of(text):
     """The date the doc was approved, its Status line's `approved <date>`, or None: the one reader of an approval."""
     st = keel_parse(text.split("\n"))["status"]
@@ -20931,7 +20959,7 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
             why = landed_answer_refusal(top, branch, rel, unpublished_ok=True, record_ok=True) or _main_branch_refusal(top, branch, rel)
             if why:
                 answer_refusal, historical = why
-                if any(not approve_alone(sv) for sv in (pins().get(key) or {}).get("saves") or []):
+                if any(not wordless(sv) for sv in (pins().get(key) or {}).get("saves") or []):
                     raise AnswerGuardStop(answer_refusal, historical=historical)
     # the pin, else the doc's `Routed:` line (doc_page): a host that never deployed the page reads it too
     pin = doc_page(key, p.read_text() if p else loc["text"], top=top, rel=rel)
@@ -21010,7 +21038,7 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
     # An Approve has its own main/deleted/unread verdict and can leave a receipt without writing the doc.
     # Drain it first, retaining any pending words; consumed threads do not block its receipt.
     # An unread/temporary landing proof grants no Approve exception either.
-    if answer_refusal and (any(not approve_alone(sv) for sv in pin.get("saves") or [])
+    if answer_refusal and (any(not wordless(sv) for sv in pin.get("saves") or [])
                            or sheep_answers(threads, pin, take=take)[1]
                            or (_is_temp_answer_why(answer_refusal) and any(map(is_approve, pin.get("saves") or [])))):
         raise AnswerGuardStop(answer_refusal, historical=historical)
@@ -21055,6 +21083,8 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
     for sv in [sv for sv in saves if getattr(sv, "proof_unread", False)]:
         print("  [save %s] waits in the pin: the doc may settle it, and git did not answer — pull again" % sv.get("seq"))
     saves = [sv for sv in saves if not getattr(sv, "proof_unread", False)]
+    if answer_refusal:   # the doc takes no words, a `Priority:` line included: the watch hands that Save to the queue
+        saves = [sv for sv in saves if not priority_alone(sv)]
     if p and ground and ground["main"] is None and not ground["dropped"] and any(map(is_approve, saves)):
         road = serve_commit_road(p, text, unattended_ok=True)
         unjudged = None if road[0] else "nothing could be committed here: %s" % road[2]
@@ -21299,7 +21329,7 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
         raise AnswerGuardStop(answer_refusal, historical=historical)
     committed = repair_commit
     if versions is not None:
-        previous, base = text, loc["base"]
+        previous, base, touched = text, loc["base"], False
         for version, sv, explicit in versions:
             if version == previous and sv is None:
                 continue
@@ -21316,8 +21346,10 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
                 loc["tip"] = base
             if sv is not None:
                 save_progress(key, pin["space"], sv, version, explicit, now_ts(), loc["top"], base)
+            if sv is None or not priority_alone(sv):
+                touched = True
             print("  committed %s on %s (%s)" % (base[:7], branch, committed[1]))
-        if committed:
+        if touched:
             touch_row(pin_row(key, pin), "save")
     batch = versions is None and new_text != text   # the one-commit take-in; `versions` committed each Save above
     if batch:
@@ -21333,7 +21365,8 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
             unsure = ("no owner address is known (%s, or a reply of ours on the page), or a comment names no address of its own, "
                       "so a comment's account cannot be told from the owner's" % OWNER_EMAIL_KEY)
         committed, out["held"] = session_takein(p, text, new_text, what, saved_by, carried, unsure)
-        record_touch(p, "save")  # the owner's act from the page, as a form Save was: the doc no longer stands (F9)
+        if taken or any(not priority_alone(sv) for sv in took):
+            record_touch(p, "save")  # the owner's act from the page, as a form Save was: the doc no longer stands (F9)
         out["owners"] = bool(committed and committed[2])
         if committed and committed[2]:
             print("  committed %s on %s as the owner's (%s)" % (committed[0][:7], branch, committed[1]))
@@ -21357,7 +21390,8 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
         out["carried"] = carried
         stranded(loc, committed)
         print("  committed %s on %s (%s)" % (committed[0][:7], branch, committed[1]))
-        touch_row(pin_row(key, pin), "save")
+        if taken or any(not priority_alone(sv) for sv in took):
+            touch_row(pin_row(key, pin), "save")
     out["committed"] = committed[0] if committed else None
     approve_said(out, verdicts, write)
     # session_takein's commit is on GitHub already, so the checkpoint's push never names the doc and never redeploys it:
@@ -21738,11 +21772,12 @@ def sheep_wait(memo, quiet=WAIT_QUIET, idle=110 * 60, poll=WAIT_POLL):
     kept = set()
 
     def left():
-        """The pin's Saves the doc does not settle, less those whose answers a Record keeps off, which no pull takes: each is
-        named once, and the wait listens on."""
+        """The pin's Saves the doc does not settle, less priority-only Saves (no answer) and those whose answers a Record
+        keeps off, which no pull takes: each is named once, and the wait listens on."""
         pin = pin_of(key)
         space = pin.get("space") or pin.get("old_space")
-        saves = [sv for sv in settlement_saves(pin.get("saves") or [], last, space, top, rel) if not settled_exactly(sv, last, space)]
+        saves = [sv for sv in settlement_saves(pin.get("saves") or [], last, space, top, rel)
+                 if not priority_alone(sv) and not settled_exactly(sv, last, space)]
         if not record_banner(last):
             return saves
         old = [sv for sv in saves if save_items(sv, last)]
@@ -21759,7 +21794,7 @@ def sheep_wait(memo, quiet=WAIT_QUIET, idle=110 * 60, poll=WAIT_POLL):
         try:
             last = p.read_text()
         except (OSError, UnicodeDecodeError):
-            return None if pin_of(key).get("saves") else []
+            return None if any(not priority_alone(sv) for sv in pin_of(key).get("saves") or []) else []
         return left()
 
     def left_line(away):
@@ -24131,7 +24166,7 @@ def sheep_drain(if_due=False):
             row = pin_row(key, pin)
             held = drain_saves(mcp, key, pin["space"], row=row, counts=c)
             saves += len(held)
-            if held:
+            if any(not priority_alone(sv) for sv in held):
                 touch_row(row, "save")  # the owner's act from the page, held for the pull: the doc no longer stands (F9)
             fails = 0
         except Exception as e:  # Stop, a refused call, a truncated answer: this page waits for the next drain
@@ -24528,7 +24563,7 @@ def _branch_wt(top: object, branch: str) -> object:
 def _plumb_refused_loc(key, top, name, branch, rel, pin, refusal, approves, deadline,
                        origin_tip=False, base=None, net=None, slug=None):
     """Under a landing refusal, allow Approve-only inspection without mutating refs or worktrees; otherwise stop."""
-    if not approves or any(not approve_alone(sv) for sv in pin.get("saves") or []):
+    if not approves or any(not wordless(sv) for sv in pin.get("saves") or []):
         raise AnswerGuardStop(refusal[0], historical=refusal[1])
     if net is None:
         net = _answer_git_env(top, deadline=deadline)
@@ -35009,6 +35044,34 @@ class WatchWorker:
             time.sleep(max(0.01, min(self.watch.k["tick"], end - time.time())))
 
 
+SHIP_PRIO_SINCE = 1798740000   # 2026-12-31 18:00 UTC (ship-priority S4's landing): older Saves are ignored on a ship with no row
+SHIP_KEEP = 3600   # seconds an id missing from a partial `live` answer stays: its store may be the unread one
+SHIP_BRANCH_RE = re.compile(r"claude/[A-Za-z0-9._/-]{1,200}")   # dispatch-queue's BRANCH_OK
+
+
+def _ship_id(repo_key: str, branch: "str | None" = None, doc: "str | None" = None) -> str:
+    """shipid.ship_id: one id per (repo_key, doc), else per (repo_key, branch)."""
+    import hashlib
+    if doc:
+        return "doc-" + hashlib.sha256(("%s\0%s" % (repo_key, doc)).encode()).hexdigest()[:16]
+    return "job-" + hashlib.sha256(("%s\0%s" % (repo_key, branch)).encode()).hexdigest()[:16]
+
+
+def _save_ts(sv: dict) -> "tuple[int, float] | None":
+    """(whole-second epoch, exact float seconds) of Save SV's room time (`at`), dividing ms; None when unread."""
+    import math
+    raw = sv.get("at") if isinstance(sv, dict) else None
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        if not math.isfinite(raw):
+            return None
+        if isinstance(raw, int) and raw >= 10**12:
+            return (raw // 1000, raw / 1000.0)
+        exact = raw / 1000.0 if raw >= 1e12 else float(raw)
+    else:
+        exact = epoch(str(raw or ""))
+    return (int(exact), exact) if exact is not None and math.isfinite(exact) and exact >= 1 else None
+
+
 class Watch:
     def __init__(self, key, until=None):
         import collections
@@ -35028,6 +35091,9 @@ class Watch:
         self.next_unheld = self.next_live = 0.0
         self.next_said, self.subs_sig, self.seen_pin_saves, self.noted_seqs = {}, None, set(), set()
         self.pending_saves = {}
+        self.live_ships, self.live_seen, self._live_loaded = {}, {}, False
+        self.ship_primed, self.ship_scan, self.ship_scan_evs, self.ship_pin_evs = {}, {}, {}, {}
+        self.ship_done, self.ship_key, self.ship_retry, self.ship_inflight = {}, {}, {}, {}
         self.reads = collections.deque()
         self.fails = self.backoffs = self.gen = self.abandons = self.passes = self.handed = 0
         self.backoff_until, self.last_fail, self.last_pass = 0.0, None, None
@@ -35324,7 +35390,7 @@ class Watch:
         for space, keys, stamps, stamp in to_retry:
             self._record_and_push_mark(space, keys, stamps, state="retry", only_if_not_newer_than=stamp)
 
-    def events(self, space, after, res, how):
+    def events(self, space, after, res, how, wk=None):
         """A live_events answer: heartbeats mark the page present, a Save past the cursor hands the page's docs to
         the pass, and the cursor moves. A first read (`after` None, a pin not yet drained) still reports any Save
         already in the room (a hold or sweep taken after the Save's seq)."""
@@ -35336,10 +35402,11 @@ class Watch:
         nxt = res.get("next_after")
         nxt = nxt if isinstance(nxt, int) and not isinstance(nxt, bool) else None
         seqs = [e["seq"] for e in evs if isinstance(e.get("seq"), int)]
-        now, saves, said, reopened = time.time(), [], [], False
+        now, saves, said, reopened, prio_evs, ships = time.time(), [], [], False, [], []
         with self.lock:
             pg = (self.pages or {}).get(space) or {}
             keys = set(pg.get("keys") or ()) if pg.get("saves", True) else set()
+            ships = list(pg.get("ships") or ())
             cur = self.cursor.get(space)
             if how == "held":
                 self.held_ok[space] = now   # the hold's own stream answered: what the backstop ranks by
@@ -35367,20 +35434,37 @@ class Watch:
                     self.present[space] = max(self.present.get(space, 0), min(at, now))
                     if e.get("name") == OPEN_EVENT and isinstance(e.get("seq"), int) and e["seq"] > floor:
                         reopened = True
-                elif e.get("name") == SAVE_EVENT and isinstance(e.get("seq"), int) and e["seq"] > floor:
-                    if keys:
-                        saves.append(e["seq"])
-                        said.append(e)
-                        self.noted_seqs.add((space, e["seq"]))
-                    else:
-                        pend = self.pending_saves.setdefault(space, [])
-                        if all(x.get("seq") != e["seq"] for x in pend):
-                            pend.append(e)
-                            del pend[:-50]
+                elif e.get("name") == SAVE_EVENT and isinstance(e.get("seq"), int):
+                    if ships:
+                        prio_evs.append(e)
+                    if e["seq"] > floor and not priority_alone(e):
+                        if keys:
+                            saves.append(e["seq"])
+                            said.append(e)
+                            self.noted_seqs.add((space, e["seq"]))
+                        else:
+                            pend = self.pending_saves.setdefault(space, [])
+                            if all(x.get("seq") != e["seq"] for x in pend):
+                                pend.append(e)
+                                del pend[:-50]
             # a stale read's next_after belongs to its old `after`: it never moves the cursor past a fresh-room seq
             # the watch has not read
             self.cursor[space] = max([0] + seqs) if restarted else max([floor] + seqs) if stale \
                 else max([floor] + ([nxt] if nxt is not None else []) + seqs)
+            if ships and space not in self.ship_primed:
+                scan_at = self.ship_scan.get(space, 0)
+                top_seq = max(seqs + ([nxt] if nxt is not None else []), default=0)
+                if after == scan_at:
+                    if not evs or top_seq <= scan_at:
+                        self.ship_primed[space] = self._ship_sig(ships)
+                        self.ship_scan.pop(space, None)
+                        prio_evs = self.ship_pin_evs.pop(space, []) + self.ship_scan_evs.pop(space, []) + prio_evs
+                    else:
+                        self.ship_scan[space] = top_seq
+                        self.ship_scan_evs.setdefault(space, []).extend(prio_evs)
+                        prio_evs = []
+                else:
+                    prio_evs = []
         pushed_mark = False
         if said and keys:   # record mark before hand() so pass_tick always snapshots it in proc_marks
             stamps = [sent_stamp(e) for e in said if sent_stamp(e)]
@@ -35393,6 +35477,8 @@ class Watch:
             page_saves_note(space, keys, said, now)
         if reopened and not pushed_mark:
             self._repush_mark(space, now)
+        if prio_evs and ships:
+            self._ship_saves(ships, prio_evs, wk)
 
     # --- the workers --------------------------------------------------------------------------------------------
     def hold_run(self, wk):
@@ -35401,16 +35487,19 @@ class Watch:
         fast_empty = 0
         while wk.live:
             with self.lock:
-                after = self.cursor.get(wk.space)
-            wait = 0 if after is None else self.k["hold"]
+                priming = bool(((self.pages or {}).get(wk.space) or {}).get("ships")) and wk.space not in self.ship_primed
+                after = self.ship_scan.get(wk.space, 0) if priming else self.cursor.get(wk.space)
+            wait = 0 if (after is None or priming) else self.k["hold"]
             t0 = time.time()
             res = self.sheep(wk, "hold", "live_events", {"uuid": wk.space, "after": after or 0, "wait_seconds": wait}, wait)
             if res is None:
                 quick = wk.fails < 3   # whatever the sweep's pace: room() bounds the reads
                 wk.nap(max(0.05, min(1.0, self.k["sweep"] * 0.5) if quick else self.k["hold"]))
                 continue
-            self.events(wk.space, after, res, "held")
-            if wait and not (res.get("events") if isinstance(res, dict) else None) and time.time() - t0 < 1:
+            self.events(wk.space, after, res, "held", wk=wk)
+            with self.lock:   # an answer that moved no priming scan (an odd shape) backs off too: priming waits for nothing
+                stuck = priming and wk.space not in self.ship_primed and self.ship_scan.get(wk.space, 0) == after
+            if stuck or wait and not (res.get("events") if isinstance(res, dict) else None) and time.time() - t0 < 1:
                 fast_empty += 1
                 quick = fast_empty < 3
                 wk.nap(max(0.05, min(1.0, self.k["sweep"] * 0.5) if quick else self.k["hold"]))
@@ -35450,30 +35539,37 @@ class Watch:
 
     def _sweep_one(self, wk: WatchWorker, space: str, held_live: bool) -> None:
         import time
-        with self.lock:
-            after = self.cursor.get(space)
-            self.last_probe[space] = time.time()
-        wk.reading = space   # supervise() charges a stall to this page, never to the whole watch
-        try:
-            res = self.sheep(wk, "sweep", "live_events", {"uuid": space, "after": after or 0, "wait_seconds": 0})
-        finally:
-            wk.reading = None
-        with self.lock:
-            if res is None:
-                if space in self.hold_down:
-                    self.sweep_failed.add(space)
+        for _ in range(6):
+            with self.lock:
+                priming = bool(((self.pages or {}).get(space) or {}).get("ships")) and space not in self.ship_primed
+                after = self.ship_scan.get(space, 0) if priming else self.cursor.get(space)
+                self.last_probe[space] = time.time()
+            wk.reading = space   # supervise() charges a stall to this page, never to the whole watch
+            try:
+                res = self.sheep(wk, "sweep", "live_events", {"uuid": space, "after": after or 0, "wait_seconds": 0})
+            finally:
+                wk.reading = None
+            with self.lock:
+                if res is None:
+                    if space in self.hold_down:
+                        self.sweep_failed.add(space)
+                    return
+                woke = space in self.sweep_failed
+                self.sweep_failed.discard(space)
+            hold = self.holds.get(space)
+            if woke and hold is not None:
+                # the page answers again where its reads all failed: its hold tries at once, keeping its back-off count
+                hold.init_after = 0.0
+            if held_live and isinstance(res, dict) and any(
+                    isinstance(e, dict) and e.get("name") == SAVE_EVENT for e in (res.get("events") or [])):
+                # Let a healthy long-poll on this page report `(held)` first before falling back to `(swept)`.
+                wk.nap(min(0.2, max(0.05, self.k["sweep"] * 0.4)))
+            self.events(space, after, res, "swept", wk=wk)
+            if not priming or wk.abandoned or not wk.live:
                 return
-            woke = space in self.sweep_failed
-            self.sweep_failed.discard(space)
-        hold = self.holds.get(space)
-        if woke and hold is not None:
-            # the page answers again where its reads all failed: its hold tries at once, keeping its back-off count
-            hold.init_after = 0.0
-        if held_live and isinstance(res, dict) and any(
-                isinstance(e, dict) and e.get("name") == SAVE_EVENT for e in (res.get("events") or [])):
-            # Let a healthy long-poll on this page report `(held)` first before falling back to `(swept)`.
-            wk.nap(min(0.2, max(0.05, self.k["sweep"] * 0.4)))
-        self.events(space, after, res, "swept")
+            with self.lock:
+                if space in self.ship_primed:
+                    return
 
     def poll_choose(self, now: float) -> tuple:
         """poll_run's next read: ("comments" | "down" | "unheld" | "live", space), or ("wait", seconds). Two clocks
@@ -35489,7 +35585,7 @@ class Watch:
             holds = [s for s in plan["holds"] if s in pages and s not in stalled]
             swept = sorted(s for s in pages if s not in plan["holds"] and s not in stalled)
             present = sorted(s for s, at in self.present.items()
-                             if s in pages and s not in stalled and now - at < self.k["presence"])
+                             if s in pages and pages[s].get("keys") and s not in stalled and now - at < self.k["presence"])
             due_c = [s for s in present if self.next_said.get(s, 0) <= now]
             if due_c:
                 s = min(due_c, key=lambda x: self.next_said.get(x, 0))
@@ -35664,7 +35760,7 @@ class Watch:
                 continue
             fresh, fresh_stamps = [], []
             for sv in (pin.get("saves") or []):
-                if not isinstance(sv, dict):
+                if not isinstance(sv, dict) or priority_alone(sv):
                     continue
                 seq, at = sv.get("seq"), sv.get("at")
                 tok = (key, seq, at)
@@ -35696,8 +35792,284 @@ class Watch:
                     self._record_and_push_mark(space, {key}, fresh_stamps, "received")
                 self.hand({key}, "a Save, seq %s, on page %s (pin)" % (", ".join(map(str, fresh)), str(space)[:8]))
 
+    def _refresh_live(self, wk: WatchWorker) -> "dict | None":
+        """One `dispatch-queue ship-priority live --json` per refresh; keeps last answer for unread stores (exit 4)."""
+        import time
+        q = lookout_tool("dispatch-queue")
+        if not q:
+            with self.lock:
+                self.live_ships = {}
+            return {}
+        wk.busy, wk.bound = time.time(), 60 + self.k["stall"]
+        try:
+            r = subprocess.run([q, "ship-priority", "live", "--json"], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            r, why = None, start_err(e)
+        finally:
+            wk.busy = None
+        if wk.abandoned:
+            return None
+        # the words too: Python exits 1 on a load error, which is no word about the queue's home
+        if r is not None and r.returncode == 1 and "no queue home here" in (r.stderr or ""):
+            with self.lock:
+                self.live_ships = {}
+            return {}
+        parsed = None
+        if r is not None and r.returncode in (0, 4):
+            for ln in reversed(r.stdout.splitlines()):
+                if ln.strip().startswith("{"):
+                    try:
+                        d = json.loads(ln)
+                        if isinstance(d, dict) and isinstance(d.get("ships"), dict):
+                            parsed = d
+                            break
+                    except (ValueError, RecursionError):
+                        parsed = None
+        if parsed is None:
+            self.say("ship-priority live failed (%s); keeping last answer" % (why if r is None else "exit %d: %s" % (r.returncode, last_line(r)[:120])))
+            with self.lock:
+                return dict(self.live_ships)
+        ships, unread = parsed["ships"], parsed.get("unread") or []
+        now = time.time()
+        with self.lock:
+            # a partial answer does not say which store an id is from: one it lacks stays SHIP_KEEP past its last listing
+            kept = {} if r.returncode == 0 and not unread else {
+                i: row for i, row in self.live_ships.items() if now - self.live_seen.get(i, 0) < SHIP_KEEP}
+            self.live_ships = {**kept, **ships}
+            self.live_seen = {i: now if i in ships else self.live_seen[i] for i in self.live_ships}
+            return dict(self.live_ships)
+
+    def _ship_sig(self, ships: list) -> frozenset:
+        """Under self.lock: live (repo, doc, branch, sid) tuples covered by SHIPS, so a newly live ship id re-primes."""
+        return frozenset((t["repo"], t["doc"], t.get("branch") or "", sid)
+                         for t in ships for sid in t["sids"] if sid in self.live_ships)
+
+    def _ship_at(self, tkey: tuple, at: int, order_key: tuple) -> "int | None":
+        """Under self.lock: the second to hand a Save over at, or None where it or a newer one was handed over. The queue
+        keeps the first word of a second, so a later click of a second already sent goes one second on."""
+        done = self.ship_done.get(tkey, -1)
+        if done < at:
+            return at
+        last = self.ship_key.get(tkey)
+        return done + 1 if last is not None and order_key[:3] > last[:3] else None
+
+    def _ship_settle(self, tkey: tuple, at: int, order_key: tuple) -> None:
+        """Under self.lock: TKEY's Save of ORDER_KEY needs no more calls; a queued one no newer goes with it."""
+        self.ship_done[tkey] = max(self.ship_done.get(tkey, -1), at)
+        self.ship_key[tkey] = max(self.ship_key.get(tkey, order_key), order_key)
+        old = self.ship_retry.get(tkey)
+        if old is not None and old[3][:3] <= order_key[:3]:
+            self.ship_retry.pop(tkey, None)
+
+    def _ship_queue_retry(self, tkey: tuple, target: dict, at: int, word: str, order_key: tuple) -> None:
+        """Under self.lock: keep the newest unsent Save for TKEY in ship_retry."""
+        old = self.ship_retry.get(tkey)
+        if self._ship_at(tkey, at, order_key) is not None and (old is None or order_key[:3] > old[3][:3]):
+            self.ship_retry[tkey] = (target, at, word, order_key)
+
+    def _ship_threshold(self, sids: tuple) -> int:
+        """Under self.lock: least Save second that may still move a live ship in SIDS."""
+        cuts = [row["at"] + 1 if isinstance(row.get("at"), int) and not isinstance(row.get("at"), bool) else SHIP_PRIO_SINCE
+                for sid in sids for row in (self.live_ships.get(sid),) if isinstance(row, dict)]
+        return min(cuts) if cuts else SHIP_PRIO_SINCE
+
+    def _ship_send(self, wk: "WatchWorker | None", target: dict, at: int, word: str, order_key: tuple) -> None:
+        """Call `dispatch-queue ship-priority set --at --by page` outside self.lock, bounded; 0/6 done, else retried."""
+        import time
+        q = lookout_tool("dispatch-queue")
+        if not q:
+            return
+        repo, doc, branch, sids = target["repo"], target["doc"], target.get("branch"), target["sids"]
+        tkey, owner = (repo, doc, branch or ""), (wk, object())
+        with self.lock:
+            if self._ship_at(tkey, at, order_key) is None:
+                return
+            cur = self.ship_inflight.get(tkey)
+            if cur is not None and not (cur[0][0] is not None and cur[0][0].abandoned):
+                self._ship_queue_retry(tkey, target, at, word, order_key)
+                return
+            if cur is not None:
+                self._ship_queue_retry(tkey, cur[1], cur[2], cur[3], cur[4])
+            old = self.ship_retry.get(tkey)
+            if old is not None and old[3][:3] > order_key[:3]:
+                target, at, word, order_key = old
+                sids = target["sids"]
+            due = self._ship_at(tkey, at, order_key)
+            if due is None:
+                self.ship_retry.pop(tkey, None)
+                return
+            at = due
+            self.ship_inflight[tkey] = (owner, target, at, word, order_key)
+        cmd = [q, "ship-priority", "set", "--repo", repo, "--doc", doc] + (["--branch", branch] if branch else []) + ["--at", str(at), "--by", "page", word]
+        if wk is not None:
+            wk.busy, wk.bound = time.time(), 60 + self.k["stall"]
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+            rc, out = r.returncode, ((r.stdout or "") + (r.stderr or "")).strip()
+        except (OSError, subprocess.TimeoutExpired) as e:
+            rc, out = 127, start_err(e)
+        finally:
+            if wk is not None:
+                wk.busy = None
+            with self.lock:
+                cur = self.ship_inflight.get(tkey)
+                if cur is not None and cur[0] is owner:
+                    self.ship_inflight.pop(tkey, None)
+        if rc in (0, 6):
+            with self.lock:
+                self._ship_settle(tkey, at, order_key)
+                if rc == 0:
+                    for sid in sids:
+                        if isinstance(self.live_ships.get(sid), dict) and at > (self.live_ships[sid].get("at") or -1):
+                            self.live_ships[sid] = dict(self.live_ships[sid], word=word, at=at)
+            for ln in (out.splitlines()[:10] if rc == 0 and out else ()):
+                self.say("ship-priority: %s" % ln[:200])
+            return
+        with self.lock:
+            self._ship_queue_retry(tkey, target, at, word, order_key)
+        self.say("ship-priority %s%s -> %s (at %d) failed (exit %d: %s); retrying next refresh" % (
+            doc, " [%s]" % branch if branch else "", word, at, rc, (out.splitlines() or [""])[-1][:120]))
+
+    def _ship_saves(self, ships: list, evs: list, wk: "WatchWorker | None" = None) -> None:
+        """Hand the newest owner priority Save in EVS (last of its second) to `ship-priority set` for each target in SHIPS."""
+        if not (ships and evs):
+            return
+        best = None
+        for idx, sv in enumerate(evs):
+            d = sv.get("data") if isinstance(sv, dict) else None
+            w, ts = (priority_word(d.get("priority")), _save_ts(sv)) if isinstance(d, dict) else (None, None)
+            if not (w and ts) or not team_owner_viewer(save_viewer(sv)):
+                continue
+            seq = sv.get("seq") if isinstance(sv.get("seq"), int) and not isinstance(sv.get("seq"), bool) else -1
+            key = (ts[0], ts[1], seq, idx)
+            if best is None or key > best[0]:
+                best = (key, ts[0], w)
+        if best is None:
+            return
+        order_key, at, word = best
+        for target in ships:
+            tkey = (target["repo"], target["doc"], target.get("branch") or "")
+            with self.lock:
+                old, due = self.ship_retry.get(tkey), self._ship_at(tkey, at, order_key)
+                if due is None or due < self._ship_threshold(target["sids"]) \
+                        or (old is not None and (old[3][:3] > order_key[:3]
+                                                 or (old[3][:3] == order_key[:3] and old[2] == word))):
+                    continue
+                if wk is not None and wk.abandoned:
+                    self._ship_queue_retry(tkey, target, at, word, order_key)
+                    continue
+            self._ship_send(wk, target, at, word, order_key)
+
+    def _ship_retry_due(self, wk: WatchWorker) -> None:
+        """Retry failed `ship-priority set` calls once per refresh."""
+        with self.lock:
+            keys = list(self.ship_retry)
+        for tkey in keys:
+            if wk.abandoned or not wk.live:
+                return
+            with self.lock:
+                cur = self.ship_retry.get(tkey)
+                if cur is None:
+                    continue
+                target, at, word, order_key = cur
+                due = self._ship_at(tkey, at, order_key)
+                if due is None or (
+                        target["sids"] and all(sid in self.live_ships for sid in target["sids"])
+                        and due < self._ship_threshold(target["sids"])):
+                    self._ship_settle(tkey, at, order_key)
+                    continue
+            self._ship_send(wk, target, at, word, order_key)
+
+    def _live_ship_pins(self, pinned: dict, routed: dict, tops: dict, live: dict, pages: dict, here_of: dict) -> list:
+        """Add this host's pins matching LIVE ships to PAGES; return [(targets, pin_saves)] for drained pin Saves."""
+        rk_cache, by_space, pin_svs, ship_pins = {}, {}, {}, []
+        for key, pin in sorted(pinned.items()):
+            if not isinstance(pin, dict) or pin.get("moved_to"):
+                continue
+            try:
+                name, branch, rel = key_parts(key)
+            except Stop:
+                continue
+            space = (routed.get(key) or {}).get("space") or pin.get("space")
+            p_repo = Path(pin["repo_path"]) if pin.get("repo_path") else None
+            top = p_repo if (p_repo and p_repo.exists()) else (tops.get(name) or p_repo)
+            doc = os.path.normpath(rel)
+            if not (space and top) or os.path.isabs(doc) or doc in (".", "..") or doc.startswith(("../", "~")) or not doc.endswith(".md"):
+                continue
+            s_top = str(top)
+            if s_top not in rk_cache:
+                try:
+                    rk_cache[s_top] = _common().repo_key(s_top)
+                except (ImportError, OSError, ValueError, RuntimeError):
+                    rk_cache[s_top] = Path(s_top).name
+            rk, br = rk_cache[s_top], branch if SHIP_BRANCH_RE.fullmatch(branch) else None
+            sids = tuple(x for x in (_ship_id(rk, doc=doc), _ship_id(rk, branch=br) if br else None) if x)
+            if not any(x in live for x in sids):
+                continue
+            try:
+                if top not in here_of:
+                    here_of[top] = team_checkout(top)
+                if team_pin_foreign(pin, top, space, every=pinned, here=here_of[top]):
+                    continue
+            except Exception:  # cq: broad-except fail closed, as in refresh
+                continue
+            pg = pages.setdefault(space, {"keys": set(), "pin": pin, "cursor": None, "top": top, "saves": False})
+            if pin.get("space") in (None, "", space) and isinstance(pin.get("events_after"), int):
+                pg["cursor"] = max(pg["cursor"] or 0, pin["events_after"])
+            by_space.setdefault(space, {}).setdefault((rk, doc), {})[br] = {"repo": s_top, "doc": doc, "branch": br, "sids": sids}
+            if pin.get("saves"):
+                pin_svs.setdefault((space, rk, doc), []).extend(pin["saves"])
+        for space, docs in by_space.items():
+            targets = []
+            for (rk, doc), br_map in sorted(docs.items()):
+                live_br = [t for b, t in sorted(br_map.items(), key=lambda kv: kv[0] or "") if b and _ship_id(rk, branch=b) in live]
+                chosen = live_br or ([br_map[None]] if None in br_map else [t for b, t in sorted(br_map.items(), key=lambda kv: kv[0] or "") if b])
+                targets.extend(chosen)
+                if (space, rk, doc) in pin_svs:
+                    ship_pins.append((space, chosen, pin_svs[(space, rk, doc)]))
+            pages[space]["ships"] = targets
+        return ship_pins
+
+    def _finish_ship_refresh(self, wk: WatchWorker, pages: dict, ship_pins: list, walk: bool) -> None:
+        """Drop ship-prime state for spaces no longer live ships, retry failed calls, and fold or hand drained pin Saves."""
+        ready_pins, unprimed_pins = [], {}
+        with self.lock:
+            active = {s: self._ship_sig(pg["ships"]) for s, pg in pages.items() if pg.get("ships")}
+            for s in list(self.ship_primed):
+                if s not in active or not (active[s] <= self.ship_primed[s]):
+                    self.ship_primed.pop(s, None)
+                    self.ship_scan.pop(s, None)
+                    self.ship_scan_evs.pop(s, None)
+                    self.ship_pin_evs.pop(s, None)
+                else:
+                    self.ship_primed[s] = self.ship_primed[s] & active[s]
+            for s in [s for s in self.ship_scan if s not in active]:
+                self.ship_scan.pop(s, None)
+                self.ship_scan_evs.pop(s, None)
+            self.ship_pin_evs = {s: v for s, v in self.ship_pin_evs.items() if s in active and s not in self.ship_primed}
+            for space, targets, svs in ship_pins:
+                if space in self.ship_primed:
+                    ready_pins.append((targets, svs))
+                elif space in active:
+                    unprimed_pins.setdefault(space, []).extend(svs)
+            for space, svs in unprimed_pins.items():
+                self.ship_pin_evs[space] = svs
+        if walk:
+            self._ship_retry_due(wk)
+        for targets, svs in ready_pins:
+            self._ship_saves(targets, svs, wk)
+
+    def _get_live_ships(self, wk: WatchWorker, walk: bool) -> "dict | None":
+        if walk or not self._live_loaded:
+            live = self._refresh_live(wk)
+            if live is not None:
+                self._live_loaded = True
+            return live
+        with self.lock:
+            return dict(self.live_ships)
+
     def refresh(self, wk, walk: bool = True) -> None:
-        """The pages the pass reads (open items, talking threads, routed docs) and the branches whose tips it reads."""
+        """The pages the pass reads (open items, talking threads, routed docs, live ships) and the branches whose tips it reads."""
         import time
         wk.busy, wk.bound = time.time(), self.k["pass"]   # the state and config reads sit under the stall bound too
         try:
@@ -35708,16 +36080,16 @@ class Watch:
             wk.busy = None
         if wk.abandoned:
             return
-        if walk or getattr(self, "routed_last", None) is None:
-            routed = self._refresh_routed(wk, tops)
-            if routed is None:
-                return
-        else:
-            routed = dict(self.routed_last)
+        routed = self._refresh_routed(wk, tops) if (walk or getattr(self, "routed_last", None) is None) else dict(self.routed_last)
+        if routed is None:
+            return
+        live = self._get_live_ships(wk, walk)
+        if live is None:
+            return
         talked = {k for k, p in pinned.items() if talks_on(k, p)}
         opened = {k for k, r in (st.get("open") or {}).items() if isinstance(r, dict) and r.get("items")}
         teamed = (set(st.get("team") or []) & opened) - set(asks)
-        pages, here_of, subbed, save_keys = {}, {}, {}, set(asks) | teamed
+        pages, here_of, subbed, save_keys, ship_pins = {}, {}, {}, set(asks) | teamed, []
         wk.busy, wk.bound = time.time(), self.k["pass"]   # every git read below (sub_asks included) sits under the stall bound
         try:
             judged = set()   # no team_asks here: a Team page is held until the pass reads it
@@ -35744,10 +36116,11 @@ class Watch:
                 # Routed: line's space in memory only): that cursor is the page's too
                 if pin.get("space") in (None, "", space) and isinstance(pin.get("events_after"), int):
                     pg["cursor"] = max(pg["cursor"] or 0, pin["events_after"])
+            ship_pins = self._live_ship_pins(pinned, routed, tops, live, pages, here_of) if live else []
             for pg in pages.values():
                 # the comment polls' Team verdict, once a refresh: with the checkout and a key, as the pass judges it
                 try:
-                    pg["team"] = any(team_read(pinned.get(k) or pg["pin"], pg["top"], k) for k in sorted(pg["keys"]))
+                    pg["team"] = any(team_read(pinned.get(k) or pg["pin"], pg["top"], k) for k in sorted(pg["keys"])) if pg["keys"] else False
                 except Exception:  # cq: broad-except fail closed: the Team rules only hold words back
                     pg["team"] = True
         finally:
@@ -35778,13 +36151,12 @@ class Watch:
                 takers.setdefault(str(top), {}).setdefault(branch, set()).add(str(r["doc"]))
         with self.lock:
             first = self.pages is None
-            self.pages, self.branches, self.subs, self.takers = pages, branches, subs, takers
-            self.subs_sig = sig
+            self.pages, self.branches, self.subs, self.takers, self.subs_sig = pages, branches, subs, takers, sig
             for s, pg in pages.items():
-                if s not in self.cursor:
-                    self.cursor[s] = pg["cursor"]   # the pin's own cursor, else a first read
+                self.cursor.setdefault(s, pg["cursor"])   # the pin's own cursor, else a first read
         self._flush_pending_saves(pages)
         self._note_pin_saves(save_keys, pinned, {k: s for s, pg in pages.items() for k in pg["keys"]})
+        self._finish_ship_refresh(wk, pages, ship_pins, walk)
         if first:
             self.say("%d page%s, %d subscribed; %d branch%s in %d repo%s" % (
                 len(pages), "" if len(pages) == 1 else "s", len(subs), sum(len(b) for b in branches.values()),
@@ -35920,6 +36292,11 @@ class Watch:
                 stalled = True
                 wk.abandoned = True
                 self.abandons += 1
+                with self.lock:
+                    for tk, ent in list(self.ship_inflight.items()):
+                        if ent[0][0] is wk:
+                            self.ship_inflight.pop(tk, None)
+                            self._ship_queue_retry(tk, ent[1], ent[2], ent[3], ent[4])
                 # the page whose read stalled: a hold's own, or the one the poller was reading (its sweep or comments),
                 # which waits out a back-off of its own before the poller reads it again
                 hit = space or (getattr(wk, "reading", None) if kind == "poll" else None)
@@ -35959,7 +36336,7 @@ class Watch:
             here = sorted((s for s, at in self.present.items() if s in self.pages and now - at < self.k["presence"]),
                           key=lambda s: -self.present[s])
             subs = [s for s in self.subs if s in self.pages] + [s for s in here if s not in self.subs]
-            present = len(here)
+            present = sum(1 for s in here if self.pages[s].get("keys"))
             plan = watch_plan(self.budget, subs, len(self.pages) - len(subs), present, self.k)
             plan["subs"] = len(subs)
             plan["present"] = present
@@ -36058,7 +36435,8 @@ class Watch:
                   "plan": dict(self.plan, holds=len(self.plan.get("holds") or [])),
                   "held": sorted(k for s in self.plan.get("holds") or [] for k in ((self.pages or {}).get(s) or {}).get("keys") or ()),
                   "swept": len(self.pages or {}) - len(self.plan.get("holds") or []),
-                  "present": sum(1 for s, at in self.present.items() if time.time() - at < self.k["presence"]),
+                  "present": sum(1 for s, at in self.present.items()
+                                 if time.time() - at < self.k["presence"] and ((self.pages or {}).get(s) or {}).get("keys")),
                   "sheep": bool(self.key),   # S4: a watch with no key reads no page, and `sheep wait` keeps listening
                   "fails": self.fails, "backoff_until": self.backoff_until, "last_fail": self.last_fail,
                   "abandoned": self.abandons, "passes": self.passes, "handed": self.handed, "last_pass": self.last_pass}

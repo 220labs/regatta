@@ -3394,6 +3394,17 @@ class DeploySaves(unittest.TestCase):
         rows = [json.loads(x) for x in (T / "state" / "touches.jsonl").read_text().splitlines()]
         self.assertEqual([r["event"] for r in rows if r["repo"].endswith(self.name) or self.name in r["path"]], ["save"])
 
+    def test_a_drained_priority_alone_is_no_touch(self):
+        """ship-priority S4: a Save that holds only a priority is no answer: it holds the deploy, as any waiting Save, and the doc still stands."""
+        self.save()
+        Room.events[-1]["data"]["priority"] = "high"
+        self.commit("typo", "Typo here.", "Fixed here.")
+        self.keel("sheep", self.doc, rc=1)
+        f = T / "state" / "touches.jsonl"
+        rows = [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
+        self.assertEqual([r["event"] for r in rows if r["repo"].endswith(self.name) or self.name in r["path"]], [])
+        self.assertEqual([sv["data"]["priority"] for sv in self.pin()["saves"]], ["high"])
+
     def test_a_team_guest_overrules_no_answer(self):
         """Team guest orderings and absent owner-viewers hold deploy; pull keeps owner answers and refuses guests."""
         with patch.object(self.k, "team_read", return_value=True):

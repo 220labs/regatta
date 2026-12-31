@@ -50,6 +50,16 @@
   per-call timeouts do not catch a room that trickles past them, ending at the checkpoint's 30 s kill (until S8)
   (keel-deploy-saves S16).
 
+- ship-priority S4 (2026-12-29): the lookout watch reads the pages of live ships (`dispatch-queue ship-priority live
+  --json` once per refresh, `main` included; keeping the last answer on exit 4) and hands an owner's priority Save
+  (from a viewer `keel/owner-viewers` lists, R16; the last click stands, one sent later in the same second going out a second on) to `ship-priority set --at --by page`,
+  with `--branch` for a `claude/*` pin (R15), outside its lock and bounded. A ship page's first read in a process scans
+  from seq 0 for priorities alone, and `refresh` also takes drained Saves in `pin["saves"]` (Limit 19); with no row,
+  Saves older than S4's landing (`SHIP_PRIO_SINCE`) are ignored. Failed calls retry in memory on the next refresh (0 and
+  6 are done). A priority-only Save (`priority_alone`) is no answer: it writes no `save` touch, does not count in
+  `sheep_wait`'s `due()`, stops no Approve's receipt on a landed doc, and triggers no lookout pass
+  (`tests/test_lookout.sh`, `tests/watch_job.sh`, `tests/deploy_saves.py`).
+
 - suite-job-guard (2026-12-28): `tests/check.sh` runs under the shared launcher sentinel in `modules/regatta/tests/lib/suite.sh`.
 - Internal `reader_project` carries the raw form's comment ids and exact private placement records through the
   reader's retained own lines, including hidden repeats and split table rows (reader-page S13). Validation and

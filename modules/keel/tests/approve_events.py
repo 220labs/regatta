@@ -970,5 +970,13 @@ ROOMS.clear()
 k.update_pin(key, lambda p: dict(p, saves=[]))
 check(([a for _, _, a in look()], pending()), (["skipped"], []), "and once its Save left the branch's pin")
 
+print("== ship-priority S4")
+key = scene(main=CLOSED)   # ship-priority S4: a priority alone wakes no pass, so it can wait in the pin when the Approve comes
+save(key, priority="high")
+ap(key)
+refs, got = git("ls-remote", "origin"), look()
+check((sorted(set(got)), [sv["data"].get("priority") for sv in k.pins()[key]["saves"]], "receipt" in k.pins()[key], git("ls-remote", "origin") == refs),
+      ([(AP, key, "refused")], ["high"], True, True), "landed, a priority alone waiting: the Approve still gets its receipt, and nothing is written")
+
 print("approve_events: %s" % ("%d FAILED" % fails if fails else "all ok"))
 sys.exit(1 if fails else 0)
