@@ -1,7 +1,7 @@
 """One clock for the owner's time: every sign of the owner is an interval on it, with an owner of its own.
 
-    timeline(acts, replies, spans, settings) -> [(start, end, kind, owner)]     one line, nothing on it twice
-    day(segments, start, end, sessions)      -> the numbers of one window of it
+    timeline(acts, spans, settings, scope_of) -> [(start, end, kind, owner)]    one line, nothing on it twice
+    day(segments, start, end, scope_of)       -> the numbers of one window of it
 
 Pure: no file, no clock, no config but settings(). The model and the owner's words for it: docs/owner-time-2026-12-29.md.
 An OWNER is ("session", id) or ("overhead", scope name or None). Times are epoch seconds.
@@ -10,22 +10,17 @@ An OWNER is ("session", id) or ("overhead", scope name or None). Times are epoch
                                       active whole, the time between two split in half between their sessions; a run's
                                       last act (a lone one is one) gets `block` more, its session's.
   spans     [(start, end, kind, owner)] measured time (recordings, pages, vscode), where it really stood.
-  replies   [(at, session, words)]    the last response of a turn, read once at `wpm`. It comes on top: laid whole into free
-                                      clock time, never over a typed run, a page or a recording, so it adds in full and
-                                      no hour counts twice. Inside VS Code's own focused time it may lie, since that says
-                                      somebody was there and not what they did.
 
-Where a reply is laid: with the owner about when it came (a sign within `gap` before it), in the first free time after
-it that holds it, so before the next run where it fits and after it where not. Else it waited for the owner: just before
-the run they came back with, back to its own time at the earliest, or after that run's start where it does not fit. Laid
-at its own hour it would put an agent's night into the owner's. With no sign of them after it yet it is not laid at all: it waits.
+VS Code's focused time is the owner's at work, whatever they did in it, reading included; no reply's length is ever added. They leave it
+to look something up and come back, so a break of `gap` or less between two spells of it, or between a spell and an act, is
+theirs too. A stretch no session claims goes to the session whose act is nearest in it (worked()).
 """
-import bisect
 
-ORDER = ("recordings", "pages", "typing", "reading", "vscode")   # who holds a second two signs share: the measured first
-DEFAULTS = {"block": 5.0, "wpm": 240.0, "gap": 10.0}             # minutes, words a minute, minutes
-BOUNDS = {"block": (0, 10), "wpm": (60, 1000), "gap": (1, 60)}
-KEY = "plumb/owner-time"                                         # one line: block=5,wpm=240,gap=10, any of them
+ORDER = ("recordings", "pages", "typing", "vscode")   # who holds a second two signs share: the measured first
+DEFAULTS = {"block": 5.0, "gap": 10.0}                # minutes
+BOUNDS = {"block": (0, 10), "gap": (1, 60)}
+KEY = "plumb/owner-time"                              # one line: block=5,gap=10, either of them
+RETIRED = ("wpm",)                                    # a reading speed, until 2026-12-30: passed over, the rest of the line stands
 
 
 def settings(common):
@@ -37,6 +32,8 @@ def settings(common):
     try:
         for part in ",".join(lines or ()).split(","):
             name, eq, value = part.strip().partition("=")
+            if name.strip() in RETIRED:
+                continue
             low, high = BOUNDS[name.strip()]
             if not eq or not low <= float(value) <= high:
                 raise ValueError(part)
@@ -73,70 +70,51 @@ def typed(acts, gap, block):
     return [s for s in out if s[1] > s[0]]
 
 
-class Free:
-    """The clock's taken time, to lay a block into what is left."""
-
-    def __init__(self, taken):
-        self.taken = union(taken)
-
-    def _take(self, a, b):
-        i = bisect.bisect_left(self.taken, [a, a])
-        self.taken.insert(i, [a, b])
-        if i + 1 < len(self.taken) and self.taken[i + 1][0] <= b:
-            self.taken[i][1] = max(b, self.taken.pop(i + 1)[1])
-        if i and self.taken[i - 1][1] >= a:
-            self.taken[i - 1][1] = max(self.taken[i - 1][1], self.taken.pop(i)[1])
-        return a, b
-
-    def _from(self, at):
-        """The index of the first taken interval that ends after AT."""
-        i = bisect.bisect_left(self.taken, [at, at])
-        return i - 1 if i and self.taken[i - 1][1] > at else i
-
-    def after(self, at, need):
-        """NEED seconds in the first free time from AT on that holds them whole."""
-        for a, b in self.taken[self._from(at):]:
-            if a - at >= need:
-                break
-            at = max(at, b)
-        return self._take(at, at + need)
-
-    def before(self, floor, until, need):
-        """NEED seconds in the last free time between FLOOR and UNTIL that holds them whole, or None."""
-        i = bisect.bisect_left(self.taken, [until, until]) - 1
-        while until - need >= floor:
-            if i < 0 or self.taken[i][1] <= until - need:
-                return self._take(until - need, until)
-            until, i = min(until, self.taken[i][0]), i - 1
-        return None
-
-
-def read(replies, held, signs, gap, wpm):
-    """REPLIES as [(start, end, "reading", owner)], laid around HELD. SIGNS: the disjoint times the owner was about."""
-    free, out = Free(held), []
-    starts, ends = [a for a, _b in signs], [b for _a, b in signs]
-    for at, session, words in sorted(replies):
-        need = words * 60.0 / wpm
-        if need <= 0:
-            continue
-        i = bisect.bisect_right(starts, at)
-        about = i > 0 and at - ends[i - 1] <= gap
-        if not about and i == len(starts):
-            continue
-        back = None if about else starts[i]
-        laid = free.before(at, back, need) if back is not None else None
-        out.append((laid or free.after(at if back is None else back, need)) + ("reading", ("session", session)))
+def apart(spans):
+    """SPANS as disjoint [(start, end, owner)]: where two lie on one second it is a session's before a scope's before nobody's, then
+    the later opened one's, and the outer one goes on after the inner."""
+    edges, out = sorted({t for s in spans for t in s[:2]}), []
+    for a, b in zip(edges, edges[1:]):
+        live = [s for s in spans if s[0] <= a and s[1] >= b]
+        if live:
+            out.append((a, b, max(live, key=lambda s: (s[3][0] == "session", s[3][1] is not None, s[0]))[3]))
     return out
 
 
-def timeline(acts, replies, spans, conf):
+def worked(acts, spans, gap, scope_of):
+    """VS Code's SPANS with the breaks of GAP or less among them and the ACTS filled, as [(start, end, "vscode", owner)]. A break is
+    the spell's before it. What no session claims goes to the nearest act of its run: of its scope's sessions where it has a scope."""
+    signs = sorted(apart(spans) + [(at, at, None) for at, _s in acts], key=lambda s: s[:2])
+    runs, out = [], []
+    for a, b, owner in signs:
+        if not runs or a - runs[-1]["end"] > gap:
+            runs.append({"from": a, "end": a, "pieces": []})
+        run = runs[-1]
+        if owner is not None:
+            run["pieces"].append([a, owner])
+        run["end"] = max(run["end"], b)
+    acts = sorted(set(acts))
+    for run in runs:
+        if not run["pieces"]:
+            continue   # acts alone: typed() has them
+        run["pieces"][0][0] = run["from"]
+        near = [x for x in acts if run["from"] <= x[0] <= run["end"]]
+        for (a, owner), b in zip(run["pieces"], [p[0] for p in run["pieces"][1:]] + [run["end"]]):
+            theirs = [] if owner[0] == "session" else [x for x in near if owner[1] is None or scope_of(x[1]) == owner[1]]
+            for i, (at, session) in enumerate(theirs):
+                x = a if not i else max(a, (theirs[i - 1][0] + at) / 2.0)
+                y = b if i + 1 == len(theirs) else min(b, (at + theirs[i + 1][0]) / 2.0)
+                out.append((x, y, "vscode", ("session", session)))
+            if not theirs:
+                out.append((a, b, "vscode", owner))
+    return [s for s in out if s[1] > s[0]]
+
+
+def timeline(acts, spans, conf, scope_of=lambda _session: None):
     """Every sign on one line: [(start, end, kind, owner)], disjoint, oldest first, each second its first kind's in ORDER."""
     gap, block = conf["gap"] * 60, conf["block"] * 60
     spans = [s for s in spans if s[1] > s[0]]
-    typing = typed(acts, gap, block)
-    held = [s[:2] for s in typing] + [s[:2] for s in spans if s[2] != "vscode"]
-    signs = union(held + [s[:2] for s in spans])
-    every = typing + spans + read(replies, held, signs, gap, conf["wpm"])
+    every = typed(acts, gap, block) + [s for s in spans if s[2] != "vscode"] + worked(acts, [s for s in spans if s[2] == "vscode"], gap, scope_of)
     edges = sorted({t for s in every for t in s[:2]})
     opens, closes = {}, {}
     for n, s in enumerate(every):

@@ -1,10 +1,10 @@
-"""What Claude Code's transcripts say of the owner's time: when they acted in a session, and how long its replies were.
+"""What Claude Code's transcripts say of the owner's time: when they acted in a session.
 
     owner_transcripts.py open SINCE END ALARM            every transcript on this Mac that no confidential scope holds
     owner_transcripts.py scope NAME SINCE END ALARM      that scope's alone, from its own folder (day_attention starts it there)
 
-Each prints one JSON answer of numbers: {"acts": [[at, kind, session]], "replies": [[at, session, words]], …}. A prompt or a
-reply is read to be judged and counted, and never leaves this process. The open answer also carries, for the page, a
+Each prints one JSON answer of numbers: {"acts": [[at, kind, session]], …}. A prompt is
+read to be judged and counted, and never leaves this process. The open answer also carries, for the page, a
 session's title, folders and branches, and which sessions name an idea note; a scope's carries a digest for each session and nothing else.
 
 A file is judged by its first folder before the rest of it is read, and by every folder it names as they come: one that enters
@@ -21,13 +21,9 @@ An act is one of
   other      an interrupt, or a command the app ran itself (/model): somebody pressed it, and it is no message
 Claude Code's `forkedFrom` marks a record a fork copied; the copy and its source share one uuid, counted once.
 
-A reply is a turn's last whole response (`end_turn`): one per turn, whoever opened the next, and however often a Stop hook sent it round again. Its
-words are md_words', a word in a code block or a table counting half.
-
 A launcher's session (a dispatch run record, an `sdk-cli` entrypoint, or a first prompt that is dispatch's, autofinish's,
-clock's, evolve's or the council's, by the core's transcript.machine_start) starts as nobody's: its replies are not read and a
-prompt in a launcher's words is no act. From the owner's own first act in it on it is a session like any other, the reply they
-answered included; until then nothing of it counts. An `sdk-cli` one has nobody at it and stays out. A session a launcher only
+clock's, evolve's or the council's, by the core's transcript.machine_start) starts as nobody's: a prompt in a
+launcher's words is no act. From the owner's own first act in it on it is a session like any other; until then nothing of it counts. An `sdk-cli` one has nobody at it and stays out. A session a launcher only
 opened for the owner (a pickup tab, a skipper) is the owner's, less the launcher's own prompt.
 """
 import hashlib
@@ -39,8 +35,6 @@ import re
 import signal
 import sys
 from pathlib import Path
-
-from md_words import md_words
 
 HERE = Path(__file__).resolve().parent
 STALE_PEER = 86400   # a mirrored host copied longer ago than this has not been read for the day
@@ -120,10 +114,10 @@ class Reader:
     """The transcripts read so far. SHUT: whether a session's cwd is not this reader's to count. PERMITS: {the first 8
     characters of a session: [[when, tool, what it asked for]]}, the dialogs raised in it."""
 
-    def __init__(self, intr, words, shut, permits=None):
-        self.intr, self.words, self.shut, self.permits = intr, words, shut, permits or {}
+    def __init__(self, intr, shut, permits=None):
+        self.intr, self.shut, self.permits = intr, shut, permits or {}
         self.launched, self.silent = set(), set()   # by a launcher; and with nobody at it (sdk-cli)
-        self.acts, self.replies = {}, {}            # {key: (copied, at, kind, session)}, {key: (copied, at, session, words)}
+        self.acts = {}                              # {key: (copied, at, kind, session)}
         self.about = {}                             # {session: {"title", "branches": {name: last act}, "cwds": {folder: its acts}, "notes": {name: when}, "noted_in": folder}}
         self.folders = {}                           # {session: every folder a row of it names}
         self.left, self.moved = set(), {}           # sessions of a file left out; those whose file began outside the scope it entered: {session: (its first row, its last write)}
@@ -143,23 +137,8 @@ class Reader:
         return True
 
     def answer(self, since, end):
-        """What counts of [SINCE, END): (acts, replies) as [at, kind, session] and [at, session, words]."""
-        acts, first = [], {}
-        for _copied, at, kind, session in self.acts.values():
-            if session in self.silent:
-                continue
-            first[session] = min(at, first.get(session, at))
-            if since <= at < end:
-                acts.append([at, kind, session])
-        replies, before = [], {}
-        for _copied, at, session, words in sorted(self.replies.values(), key=lambda r: r[1]):
-            if session not in first:
-                continue
-            if session in self.launched and at < first[session]:   # the one the owner turned to is the last before the act
-                before[session] = [at, session, words]
-            elif since <= at < end:
-                replies.append([at, session, words])
-        return sorted(acts), sorted(replies + [r for r in before.values() if since <= r[0] < end])
+        """The acts that count of [SINCE, END), as [at, kind, session]."""
+        return sorted([at, kind, session] for _copied, at, kind, session in self.acts.values() if session not in self.silent and since <= at < end)
 
 
 class _File:
@@ -168,10 +147,9 @@ class _File:
     def __init__(self, reader, dialogs):
         self.r, self.first, self.dialogs = reader, True, dialogs   # DIALOGS: one was raised in this file's session
         self.folders, self.sessions = {}, set()                    # {a folder as the file spells it: the folder}
-        self.launched, self.silent, self.acts, self.replies = set(), set(), {}, {}
+        self.launched, self.silent, self.acts = set(), set(), {}
         self.asked, self.tools, self.about = {}, {}, {}
         self.began = None     # when the first row in a folder of this reader's was written
-        self.last = None      # the turn's last whole response: [message id, key, copied, at, session, its texts]
         self.permits = {}
 
     def line(self, line, own):
@@ -180,9 +158,8 @@ class _File:
             return False
         # the cheap filter: most of a transcript's bytes are tool results and the calls between them
         if '"assistant"' in line:
-            if '"end_turn"' in line or '"stop_sequence"' in line or '"AskUserQuestion"' in line or '"ExitPlanMode"' in line \
-                    or self.dialogs and '"tool_use"' in line:
-                self._reply(self._load(line))
+            if '"AskUserQuestion"' in line or '"ExitPlanMode"' in line or self.dialogs and '"tool_use"' in line:
+                self._calls(self._load(line))
             return True
         if '-title"' in line and '"sessionId"' in line:
             self._title(self._load(line))
@@ -190,8 +167,6 @@ class _File:
         if '"user"' not in line and '"queued_command"' not in line:
             return True
         if '"task-notification"' in line:
-            if '"isSidechain":true' not in line:
-                self._turn()
             return True
         if '"tool_result"' in line:
             if self.asked or self.tools:
@@ -230,13 +205,6 @@ class _File:
             return None
         return record if isinstance(record, dict) else None
 
-    def _turn(self):
-        """A turn ended: its last response is the one read."""
-        if self.last:
-            _message, key, copied, at, session, texts = self.last
-            self.replies[key] = (copied, at, session, self.r.words("\n".join(texts)))
-        self.last = None
-
     def _act(self, record, at, kind, key=None):
         session, copied = record["sessionId"], "forkedFrom" in record
         key = key or (record["uuid"] if isinstance(record.get("uuid"), str) else (session, at))
@@ -251,9 +219,6 @@ class _File:
         session = record["sessionId"]
         if record.get("entrypoint") == "sdk-cli":
             self.silent.add(session)
-        # what an agent, a schedule or the app says opens a turn too, on a meta row; a Stop hook's feedback carries no origin
-        if record.get("type") == "user" and not record.get("isSidechain") and (record.get("turnOrigin") or record.get("origin")):
-            self._turn()
         got = prompt(record, self.r.intr.stamp)
         if got is None:
             return
@@ -264,8 +229,6 @@ class _File:
             self.first = False
             if start in getattr(self.r.intr.transcript, "LAUNCHED", ()):   # an older core has none
                 self.launched.add(session)
-        if record.get("type") == "user":
-            self._turn()
         for note in NOTE.findall(text):   # an idea's recording is this session's time, whoever started it
             about = self.about.setdefault(session, {})
             about.setdefault("notes", {})[note] = at
@@ -273,7 +236,8 @@ class _File:
         if human and (not start or start == "weekly"):
             self._act(record, at, "typed" if message else "other")
 
-    def _reply(self, record):
+    def _calls(self, record):
+        """The calls a later result may answer: a question, and where a dialog was raised any other."""
         message = record.get("message") if record else None
         if not isinstance(message, dict) or record.get("isSidechain") or not isinstance(record.get("sessionId"), str):
             return
@@ -284,15 +248,6 @@ class _File:
                 self.asked[b.get("id")] = b["name"]
             elif b.get("type") == "tool_use" and at is not None and record["sessionId"][:8] in self.r.permits:
                 self.tools[b.get("id")] = b.get("name"), at, self.r.intr.attention.detail(b.get("input"))[:300]
-        texts = [b["text"] for b in content if b.get("type") == "text" and isinstance(b.get("text"), str)]
-        if at is None or not texts or message.get("stop_reason") not in ("end_turn", "stop_sequence") or message.get("model") == "<synthetic>":
-            return
-        if self.last and self.last[0] == message.get("id"):   # one message is written as a row per block
-            self.last[3] = at
-            self.last[5] += texts
-        else:
-            key = message.get("id") or record.get("uuid") or (record["sessionId"], at)
-            self.last = [message.get("id"), key, "forkedFrom" in record, at, record["sessionId"], texts]
 
     def _result(self, record):
         message = record.get("message") if record else None
@@ -325,13 +280,11 @@ class _File:
                     about.update(title=record[key], rank=rank)
 
     def done(self):
-        self._turn()
         self.r.launched |= self.launched
         self.r.silent |= self.silent
-        for mine, theirs in ((self.acts, self.r.acts), (self.replies, self.r.replies)):
-            for key, event in mine.items():
-                if key not in theirs or theirs[key][0] and not event[0]:
-                    theirs[key] = event
+        for key, event in self.acts.items():
+            if key not in self.r.acts or self.r.acts[key][0] and not event[0]:
+                self.r.acts[key] = event
         for session, about in self.about.items():
             kept = self.r.about.setdefault(session, {})
             kept.update({k: v for k, v in about.items() if k in ("title", "rank")})
@@ -479,11 +432,11 @@ def read_open(since, end):
     except OSError:
         permits = {}
         failed.append(1)
-    reader = Reader(intr, md_words, lambda cwd: cwd_shut(cwd) or bool(folders.scopes(cwd)), permits)
+    reader = Reader(intr, lambda cwd: cwd_shut(cwd) or bool(folders.scopes(cwd)), permits)
     reader.launched |= intr.dispatched_sessions()
     _scan_all(reader, paths + [str(p) for p in mirror.files], failed)
-    acts, replies = reader.answer(since, end)
-    seen = {a[2] for a in acts} | {r[1] for r in replies}
+    acts = reader.answer(since, end)
+    seen = {a[2] for a in acts}
     sessions = {}
     for s, about in reader.about.items():
         cwds = about.get("cwds") or {}   # a session moves between folders: its own is where most was done
@@ -493,7 +446,7 @@ def read_open(since, end):
                        "cwd": max(sorted(cwds), key=lambda c: len(cwds[c])) if cwds else None}
     noted = [[about["notes"], s if s in seen else None, sessions[s]["cwd"] or about["noted_in"]] for s, about in reader.about.items() if about["notes"]]
     return {"sources": sum(s.is_dir() for s in intr.SOURCES), "failed": len(failed), "moved": {digest(s): at for s, at in reader.moved.items()}, "torn": bool(registry[1]),
-            "launchers": hasattr(intr.transcript, "LAUNCHED"), "acts": acts, "replies": replies,
+            "launchers": hasattr(intr.transcript, "LAUNCHED"), "acts": acts,
             "sessions": {s: sessions.get(s, {}) for s in seen}, "noted": noted,
             "peers": [h for h, p in mirror.peers.items() if p.get("stamp_age_s") is not None and p["stamp_age_s"] <= STALE_PEER]}
 
@@ -508,13 +461,11 @@ def read_scope(name, since, end, cwd):
     if judges is None:
         return {"refused": True}
     folder, mine, others = judges
-    reader = Reader(intr, md_words, others)
+    reader = Reader(intr, others)
     reader.launched |= intr.dispatched_sessions()
     paths, _closed = _walk(intr, folder, since, failed)
     _scan_all(reader, paths, failed, mine)
-    acts, replies = reader.answer(since, end)
-    return {"failed": len(failed), "acts": [[at, kind, digest(s)] for at, kind, s in acts],
-            "replies": [[at, digest(s), words] for at, s, words in replies]}
+    return {"failed": len(failed), "acts": [[at, kind, digest(s)] for at, kind, s in reader.answer(since, end)]}
 
 
 def main(argv):

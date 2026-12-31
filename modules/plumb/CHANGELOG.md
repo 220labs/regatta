@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The owner's time counts no reading (2026-12-30, `docs/owner-time-2026-12-29.md`): minutes assumed from each reply's length put days above
+  the hours a display was on. They are gone, with `wpm` in `plumb/owner-time`
+  (a line that still names it keeps the rest). VS Code's focused time is a full part instead: a
+  break of 10 minutes or less in it counts, and what no session claims goes to the one acted in nearest
+  (`owner_clock.worked`). `day-resources` reads a day counted the old way again, whatever its age, and takes no floor from it.
 - `usage-report` (2026-12-30): report fences read the session taint a push retained (`.pushed-sessions`), and refuse where a
   record, run folder or calls folder that may prove a session confidential stands but does not open. They reuse the
   export's saved text verdicts. An export's holds are found by any spelling of its folder or of one host's in it, and a

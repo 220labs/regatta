@@ -410,7 +410,7 @@ class Brief(unittest.TestCase):
         link = "vscode://anthropic.claude-code/open?session="
         return dict({"state": "partial", "why": "scope sealed did not read", "active_min": 300, "messages": 9, "sessions": 4, "switches": 3, "longest_focus_min": 7,
                      "interruptions": {"total": 5, "paste": 5}, "predictable": 1, "misses": "no log of sealed", "left_out": ["sealed"],
-                     "parts": {"typing": {"min": 100, "state": "ok", "why": "", "misses": ""}, "reading": {"min": 200, "state": "partial", "why": "sealed", "misses": ""},
+                     "parts": {"typing": {"min": 100, "state": "ok", "why": "", "misses": ""}, "vscode": {"min": 200, "state": "partial", "why": "sealed", "misses": ""},
                                "pages": {"min": None, "state": "unread", "why": "x", "misses": ""}, "overhead": {"min": 20, "state": "ok", "why": "", "misses": ""}},
                      "by_scope": [{"scope": "red", "min": 200, "overhead": 5}, {"scope": "sealed", "min": 60, "overhead": 0}, {"scope": None, "min": 40, "overhead": 15}],
                      "by_session_top": [{"title": "Read the tides", "url": link + "a-1", "scope": "red", "min": 90}, {"title": "The sealed door", "url": link + "a-2", "scope": "red", "min": 50},
@@ -433,10 +433,16 @@ class Brief(unittest.TestCase):
         self.assertEqual((got["confidential_min"], got["other_min"]), (60, 140))
         self.assertNotIn("a-2", json.dumps(got))
         self.assertNotIn("a-3", json.dumps(got))
-        self.assertEqual((got["why"], got["misses"], got["parts"]["reading"]["why"]), ("scope <scope> did not read", "no log of <scope>", "<scope>"))
-        self.assertEqual({k: v["min"] for k, v in got["parts"].items()}, {"typing": 100, "reading": 200, "pages": None, "overhead": 20})
+        self.assertEqual((got["why"], got["misses"], got["parts"]["vscode"]["why"]), ("scope <scope> did not read", "no log of <scope>", "<scope>"))
+        self.assertEqual({k: v["min"] for k, v in got["parts"].items()}, {"typing": 100, "vscode": 200, "pages": None, "overhead": 20})
         # a scope no registry flags is no confidential line, and no name either: the day's other minutes
         self.assertEqual(self.spent(self.attention(by_scope=[{"scope": "red", "min": 300, "overhead": 0}]), fence)["confidential_min"], 0)
+
+    def test_a_day_with_assumed_reading_shows_its_total_alone(self):
+        fence = mock.Mock(torn=False, blind=False, conf={}, scrub=str)
+        got = self.spent(self.attention(parts={"typing": {"min": 100, "state": "ok"}, "reading": {"min": 200, "state": "ok"}}), fence)
+        self.assertEqual((got["active_min"], "parts" in got, "top" in got), (300, False, False))
+        self.assertEqual(B.sources({"resources": {"attention": got}})[1]["minutes of attention"], {True})   # no usual for a day counted now
 
     def test_a_day_read_under_another_fence_names_no_session(self):
         import backlog

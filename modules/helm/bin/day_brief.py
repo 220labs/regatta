@@ -179,7 +179,8 @@ def sources(day):
     infra, tok = ((day.get("resources") or {}).get(k) or {} for k in ("infra", "tokens"))
     rows = infra.get("rows") or ()
     held, unread = {"infra dollars": {r.get("name") for r in rows if r.get("usd")}}, {"infra dollars": {r.get("name") for r in rows if r.get("usd") is None}}
-    # the owner's time was typed messages alone until 2026-12-29: several times less, so neither count is the other's usual
+    # the owner's time was typed messages alone until 2026-12-29, several times less, and held assumed reading for a day after it, about
+    # twice as much (owner_time leaves both without parts): neither is the usual of a count with them
     whole = bool(((day.get("resources") or {}).get("attention") or {}).get("parts"))
     held["minutes of attention"], unread["minutes of attention"] = {whole}, {not whole}
     for v in tok.get("vendors") or ():
@@ -237,7 +238,7 @@ def counted(days, i):
 # ── what the board's pass reads ──
 
 COUNTS = ("active_min", "messages", "sessions", "switches", "longest_focus_min", "predictable")   # of the owner's day: numbers alone
-SOURCES = ("typing", "reading", "pages", "recordings", "vscode", "overhead")   # one clock's minutes; overhead is of the others'
+SOURCES = ("typing", "pages", "recordings", "vscode", "overhead")   # one clock's minutes; overhead is of the others'
 SPLIT = ("overhead_min", "before")   # of a confidential scope's own part (scope_days.by_scope); plumb's has neither
 SHOWN = 6   # a day's sessions by name
 OPENS = re.compile(r"vscode://anthropic\.claude-code/open\?session=[\w-]{1,80}")
@@ -252,14 +253,15 @@ def owner_time(att, clean=None, fence=None):
     names confidential scopes. A session keeps its title and link only where the fence lets the whole title through;
     any other's minutes are under `other_min`. Confidential scopes are one number together. No FENCE (it does not read, or the day
     was read under another, whose titles nothing here can judge): no session, no such number.
-    No CLEAN: no words at all, what the job's packet is built from. A day counted before 2026-12-29 has no `parts`."""
+    No CLEAN: no words at all, what the job's packet is built from. A day counted before 2026-12-29 has no `parts`, and one with
+    minutes assumed for reading (until 2026-12-30) shows its total alone too: what is left of its parts does not sum to it."""
     say = clean or (lambda _t: "")
     n = {k: _number(att.get(k)) for k in COUNTS}
     cuts = att.get("interruptions") if isinstance(att.get("interruptions"), dict) else {}
     out = dict(n, state=att.get("state"), why=say(str(att.get("why") or "")), interruptions={k: v for k, v in cuts.items() if _number(v) is not None})
     out.update({k: att[k] is True or _number(att[k]) for k in SPLIT if k in att})
     parts = att.get("parts")
-    if not isinstance(parts, dict):
+    if not isinstance(parts, dict) or "reading" in parts:
         return out
     out.update(misses=say(str(att.get("misses") or "")), parts={
         k: {"min": _number(p.get("min")), "state": p.get("state"), "why": say(str(p.get("why") or ""))} for k, p in parts.items() if k in SOURCES and isinstance(p, dict)})

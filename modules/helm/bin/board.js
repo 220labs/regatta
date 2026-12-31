@@ -2165,7 +2165,7 @@
       (b ? b.more : p && why ? '<div class="sm">' + esc(why) + '</div>' : '') + '</div>';
   }
   var DISTRACT = { paste: 'paste', handback: 'hand-back', permission: 'permission prompt', ask: 'ask', login: 'login', repeat: 'repeat' };
-  var TIME = [['typing', 'typing'], ['reading', 'reading'], ['pages', 'pages'], ['recordings', 'recordings'], ['vscode', 'VS Code']];
+  var TIME = [['typing', 'typing'], ['pages', 'pages'], ['recordings', 'recordings'], ['vscode', 'VS Code']];
   /* where the owner's minutes came from: one bar whose parts sum to the day, then the overhead, which is no part of its own
      but some of the same minutes. A day counted before 2026-12-29 has no parts and shows none */
   function timeParts(a) {
@@ -2177,7 +2177,7 @@
       return { name: t[1], sh: i, n: read ? n : null, tip: p ? str(p.why) : '', words: read ? (p.state === 'partial' ? '≥ ' : '') + mins(n) : '<span class="notyet">unread</span>' };
     }).filter(Boolean);
     if (O) rows.push({ name: 'of which overhead', sh: '', n: null, note: 'shared', tip: 'what no one session took, spread evenly over them', words: mins(O) });
-    return '<div class="tparts" data-k="tparts">' + splitHTML(rows) + '<div class="sm">Reading time is assumed from each reply’s length, not measured.</div>' +
+    return '<div class="tparts" data-k="tparts">' + splitHTML(rows) +
       (str(a.misses) ? '<div class="sm" data-k="tmiss">Not seen: ' + esc(a.misses) + '.</div>' : '') + '</div>';
   }
   /* the day's longest sessions. The link opens one in VS Code on the Mac that ran it, so on paper it is a plain name */

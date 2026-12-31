@@ -301,17 +301,6 @@ def logged(common, scopes):
 
 
 def log_signs(got):
-    """GOT's rows as (acts, replies), each session as "scope:digest". A turn sent round again by a Stop hook wrote a row each time:
-    its last is the reply. A session is read from the reply the owner turned to on, the last before their first act in it."""
-    acts, replies, last, theirs = [], [], {}, set()
-    for r in sorted(got, key=lambda r: r["at"]):
-        session = "%s:%s" % (r["scope"], r["session"])
-        if r.get("event") == "reply":
-            last[session] = [r["at"], session, number(r.get("words")) or 0.0]
-            continue
-        if r.get("typed"):
-            theirs.add(session)
-            acts.append([r["at"], "typed" if r.get("event") == "prompt" else "answered", session])
-        if session in last and session in theirs:
-            replies.append(last.pop(session))
-    return acts, replies + [r for s, r in last.items() if s in theirs]
+    """The acts in GOT's rows, each session as "scope:digest". A `reply` row, which says how long one was, is no time of the owner's."""
+    return [[r["at"], "typed" if r.get("event") == "prompt" else "answered", "%s:%s" % (r["scope"], r["session"])]
+            for r in sorted(got, key=lambda r: r["at"]) if r.get("typed") and r.get("event") != "reply"]
