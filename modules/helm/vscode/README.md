@@ -65,6 +65,9 @@ hosts publish no sample, and an install without the regatta config dir publishes
 For the daily report's count of the owner's time, the extension also keeps when its local window was
 focused and in use: one line `{"start", "end", "top", "worktree"}` per spell, `top` a digest of the
 checkout (16 hex digits of its path's sha256) and `worktree` the worktree's folder name where there is
-one, appended to `state/helm/vscode-time/<yyyy-mm>.jsonl` under the regatta config dir (mode 0600). No
+one, appended to `state/helm/vscode-time/<yyyy-mm>.jsonl` under the regatta config dir (mode 0600). In use
+means that VS Code calls the window active or, on a Mac, that keyboard, mouse or trackpad was touched in
+the last 5 minutes: VS Code does not hear a webview (a chat panel) nor a scroll, so the extension asks
+macOS how long input was still (`ioreg`'s `HIDIdleTime`, every 15 seconds while the window is focused). No
 path, no file name and no text is written, nothing leaves the machine, and a remote host or an install
 without the config dir writes nothing.

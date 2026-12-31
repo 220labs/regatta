@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-
+- Reports (2026-12-30): the owner's time shows no assumed reading; its parts are typing, pages, recordings and VS Code.
+- VS Code extension (2026-12-30): focused time runs on until 5 minutes after the Mac's last key, press or scroll
+  (`src/input.ts`). VS Code's own `active` ends after about a minute and hears neither a webview nor a scroll, so reading in a chat panel was not logged.
 - idea-start S25, the landing's review (2026-12-30): a waiting backlog answer the page sends again under a later time is a
   replay, no conflict (`board_inbox.digest` leaves its `at` out). The owner's signed yes to words a room answer had written
   already counts as the owner's when another choice comes. A local commit of a choice refused as conflicting, or of an answer

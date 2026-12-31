@@ -5,6 +5,7 @@
 !out/util.js
 !out/cli.js
 !out/idea.js
+!out/input.js
 !out/presence.js
 !out/spells.js
 !package.json
