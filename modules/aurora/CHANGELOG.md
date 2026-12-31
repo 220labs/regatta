@@ -143,6 +143,14 @@
   destination, an approval of only some of the parts trims those and keeps the rest. An answer is read by
   its item's own options, a note that names only what to keep retires the others, and what would be a guess
   deletes nothing. `memory-diff <memory> /dev/null` lists the parts of a memory no rule replaces.
+- evolve-any-node-build S8 (2026-12-29): fourteen shared sources of `lenses.json` are `{pool}` records, read off every host (its own
+  log, and the copies `usage-report pull` fetches) by `lib/evolve_pool.py`. The newest row grades one, never a file's time; a host whose
+  copy is late, short of the class or holds rows back makes it `stale` or `inaccessible`, by name, as does an empty copy of a class one
+  role's host writes. The desk's verdicts and the calls of repos not
+  cloned here wake a scope by a mark a host, what each project had there a day, so a row published or stamped late still does. The desk's own host counts its verdicts off its published copy too,
+  as the others read them (at most 6 hours behind), except for a scope with a fenced repo or one registered by its path, whose verdicts no copy holds. `evolve open`
+  and `coverage --open` fetch the copies first, and a baseline older than a copy reaches back is never quiet. A host `wharf/transcript-senders` names with no whole copy of its transcripts here makes
+  `week-digest` `source_missing`. A host with no queue home reads its own logs as before, but an undated or empty log is no reading.
 - `evolve coverage` judges a host that pushes its transcripts here (no `wharf/transcript-mirror` line names it) by its last
   whole push while its mirror folder holds a copy of the last 8 days, stale past 24 h; `week-digest` says `pushed` for it, and names it beside
   the pulled hosts at 0 sessions too. The JSON keys are as they were (mirror-push-split S6).

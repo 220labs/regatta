@@ -181,28 +181,44 @@ def mirror_stamp(host):
 
 
 MIRROR_KEY = "wharf/transcript-mirror"
+SENDERS_KEY = "wharf/transcript-senders"
 DEST_RE = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9._-]*@)?([A-Za-z0-9][A-Za-z0-9._-]*)$")
 
 
 def mirror_hosts() -> tuple[list[str], list[str], str | None]:
-    """(labels, problems, unreadable_why) from wharf/transcript-mirror, read by tend's rule: one ssh destination per
+    """named_hosts of wharf/transcript-mirror, the hosts tend pulls from."""
+    return named_hosts(MIRROR_KEY, "pulled")
+
+
+def sender_hosts() -> tuple[list[str], list[str], str | None]:
+    """named_hosts of wharf/transcript-senders, the Macs the owner types on, whose transcripts a digest here needs. A
+    dangling link is no empty list: it would wait for nobody."""
+    out, problems, why = named_hosts(SENDERS_KEY, "judged")
+    if not why and (common.CONFIG / SENDERS_KEY).is_symlink() and not (common.CONFIG / SENDERS_KEY).exists():
+        why = "is a dangling link"
+        problems = [f"{common.CONFIG / SENDERS_KEY} {why}"]
+    return out, problems, why
+
+
+def named_hosts(key: str, did: str) -> tuple[list[str], list[str], str | None]:
+    """(labels, problems, unreadable_why) from KEY, read by tend's rule: one ssh destination per
     line, its host part normalized to tend's folder label, this host's own name skipped, and a `#` or `(` token
-    ending the list (the overlay's bootstrap.sh splits one word per line)."""
-    lines, why = common.config_read(MIRROR_KEY)
+    ending the list (the overlay's bootstrap.sh splits one word per line). DID: what a named host is, for the words."""
+    lines, why = common.config_read(key)
     if why:
-        return [], [f"{common.CONFIG / MIRROR_KEY} {why}"], why
+        return [], [f"{common.CONFIG / key} {why}"], why
     me, out, problems, seen = common.host_name(), [], [], set()
     for n, line in enumerate(lines or []):
         if line.split() and line.split()[0].startswith(("#", "(")):
             if not out and not problems and not any(x.split("#", 1)[0].strip() for x in lines[:n]):
-                problems.append(f"{common.CONFIG / MIRROR_KEY} opens with a note — no host read, nothing pulled")
+                problems.append(f"{common.CONFIG / key} opens with a note — no host read, nothing {did}")
             break
         word = line.split("#", 1)[0].strip()
         if not word:
             continue
         m = DEST_RE.match(word)
         if not m or len(word.split()) > 1:
-            problems.append(f"{common.CONFIG / MIRROR_KEY}: {word!r} is no ssh destination — not pulled")
+            problems.append(f"{common.CONFIG / key}: {word!r} is no ssh destination — not {did}")
             continue
         host = m.group(1).lower()
         host = host if re.fullmatch(r"[0-9.]+", host) else host.split(".")[0]
@@ -210,7 +226,7 @@ def mirror_hosts() -> tuple[list[str], list[str], str | None]:
         if not label or label == me:
             continue
         if label in seen:
-            problems.append(f"{common.CONFIG / MIRROR_KEY}: {label} named twice — pulled once")
+            problems.append(f"{common.CONFIG / key}: {label} named twice — {did} once")
             continue
         seen.add(label)
         out.append(label)

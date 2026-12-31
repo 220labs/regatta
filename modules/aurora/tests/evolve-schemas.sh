@@ -71,7 +71,7 @@ MARK="confidential:$(printf vault | python3 -c 'import hashlib,sys; print(hashli
 # what every scope's required collectors read, fresh
 printf '{"goals": []}\n' > "$C/sextant/north-star.json"
 printf '{"time": "%s"}\n' "$(now)" > "$L/ops.jsonl"; printf '{"time": "%s", "repo": "soft-app"}\n' "$(now)" > "$L/ops-verdicts.jsonl"
-printf 'a denial\n' > "$L/fence.log"; printf 'people\n' > "$C/helm/people"
+printf '%s\tsoft\tBash\n' "$(now)" > "$L/fence.log"; printf 'people\n' > "$C/helm/people"
 mkdir -p "$L/render-farm"; printf 'frame 1\n' > "$L/render-farm/queue.log"     # the planted area nothing reads
 # the film scope declares its own sources; commercial does not apply; meetings excluded until a date ahead
 mkdir -p "$P/film-notes/production" "$P/film-notes/cuts" "$L/film-pipeline"
@@ -283,9 +283,9 @@ printf '{"time": "%s", "repo": "soft-app"}\n' "$(now)" >> "$L/ops-verdicts.jsonl
 "$E" coverage > /dev/null; "$E" coverage --scope soft > /dev/null   # other runs, recorded, while the pass runs
 "$E" coverage --scope soft --promote > /dev/null; land
 check "$(q --no-record)" "(False, [], ['ops-verdicts'])" "--promote takes the opening run's manifest, whatever runs came between: the verdict is still a change"
-settle; sleep 1
-printf '{"time": "%s", "repo": "soft-app"}\n' "$(now -0.01)" >> "$L/ops-verdicts.jsonl"
-check "$(q --no-record)" "(False, [], ['ops-verdicts'])" "a record stamped before the cutoff and written after it: still a change (its write)"
+sleep 1; before=$(now); sleep 1; settle
+printf '{"time": "%s", "repo": "soft-app"}\n' "$before" >> "$L/ops-verdicts.jsonl"
+check "$(q --no-record)" "(False, [], ['ops-verdicts'])" "a record stamped before the cutoff and written after it: still a change (past the newest row read)"
 settle
 settle; sleep 1
 mkdir -p "$CP/$(python3 -c 'import re, sys; print(re.sub(r"[^A-Za-z0-9]", "-", sys.argv[1]))' "$P/soft-app")"
@@ -305,7 +305,7 @@ python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d.pop("refs", No
 check "$(q --no-record | cut -c1-6)" "(False" "a baseline with no heads: not quiet (git is a change, never unjudged)"
 settle
 # a log written only when something happens: old is not stale, so a quiet week stays quiet
-touch -t 202610010000 "$L/fence.log"
+printf '2026-10-01T00:00:00+00:00\tsoft\tBash\n' > "$L/fence.log"
 check "$(q --no-record) $("$E" coverage --json --scope soft --no-record | j 'cell("soft", "fence-log")["state"]')" "(True, [], []) observed" "  the fence log a month old: still observed, still quiet (it is written only on a denial)"
 "$E" coverage --promote > /dev/null 2>&1; check "$?" 2 "--promote without --scope: exit 2"
 "$E" coverage --scope soft --session s1 --no-record > /dev/null 2>&1; check "$?" 2 "  --session without --open or --promote (it would be lost): exit 2"
@@ -534,7 +534,7 @@ rm -f "$(cfg_own beacon/config.json)"
 # ops-intake: each member's reconcile age in intake-state.json, not the shared intake log's write time
 printf '{"time": "%s"}\n' "$(now)" > "$L/intake.jsonl"
 cp "$T/bad-deep" "$L/intake.jsonl"
-check "$(st ops-intake)" "('source_missing', 'no intake-state.json beside the intake log')" "an intake log nested past the parser: its cell, never the run's end"
+check "$(st ops-intake)" "('inaccessible', 'no dated row in it')" "an intake log nested past the parser: its cell, never the run's end"
 printf '{"time": "%s"}\n' "$(now)" > "$L/intake.jsonl"
 check "$(st ops-intake)" "('source_missing', 'no intake-state.json beside the intake log')" "ops-intake with a fresh log and no state file: source_missing, as ops' own check fails closed"
 for bad in torn bad-byte bad-deep; do
@@ -595,7 +595,9 @@ at hostb 26
 check "$(st week-digest)" "('stale', 'transcript mirror: hostb pulled 26 h ago; hostp pushed 25 h ago, fresh within 24 h')" "  beside a pulled host as old: each said its own way"
 mv "$(cfg_own wharf/transcript-mirror)" "$T/mirror-key"
 check "$(st week-digest)" "('stale', 'transcript mirror: hostp pushed 25 h ago, fresh within 24 h')" "  with no mirror list at all: the pushed host still judged"
-mkdir "$(cfg_own wharf/transcript-mirror)"
+ln -s "$T/no-such-mirror" "$(cfg_own wharf/transcript-mirror)"
+check "$(st week-digest)" "('stale', 'transcript mirror: hostp pushed 25 h ago, fresh within 24 h')" "  a list that is a dangling link: read as none, the pushed host still judged"
+mv "$(cfg_own wharf/transcript-mirror)" "$T/dangling-mirror"; mkdir "$(cfg_own wharf/transcript-mirror)"
 check "$(st week-digest)" "('observed', None)" "  a list that does not read: none judged, as a pulled host cannot be told from a pushed one"
 rmdir "$(cfg_own wharf/transcript-mirror)"
 mv "$(cfg_own wharf/transcripts/hostp)" "$T/hostp-real"; ln -s "$T/hostp-real" "$(cfg_own wharf/transcripts/hostp)"
@@ -605,9 +607,433 @@ mv "$T/hostp-real/.claude/projects" "$(cfg_own wharf/transcripts/hostp)/projects
 check "$(st week-digest)" "('stale', 'transcript mirror: hostp pushed 25 h ago, fresh within 24 h')" "  a copy in its archive alone counts as held"
 rm -rf "$(cfg_own wharf/transcripts/hostp)" "$(cfg_own wharf/transcripts/hostp.at)" "$T/hostp-real"
 mv "$T/mirror-key" "$(cfg_own wharf/transcript-mirror)"
+# wharf/transcript-senders: the Macs the owner types on, waited for whether or not a folder of theirs stands here
+at hostb 1; printf 'maca\n' > "$(cfg_own wharf/transcript-senders)"
+check "$(st week-digest)" "('source_missing', 'no whole copy here of the transcripts of maca')" "a named sender with no whole copy here: source_missing, named"
+check "$("$E" coverage --json --scope soft --no-record | j 'scope("soft")["manifest"]["quiet_ok"], [w for w in scope("soft")["manifest"]["why"] if "digest" in w]')" \
+  "(False, ['collector digest: week-digest source_missing'])" "  so no berth is quiet without it"
+at maca 1; check "$(st week-digest)" "('observed', None)" "  pushed whole an hour ago: observed"
+at maca 30; check "$(st week-digest)" "('stale', 'transcript mirror: maca pushed 30 h ago, fresh within 24 h')" "  30 hours ago: stale, no folder of its own needed"
+rm -f "$(cfg_own wharf/transcripts/maca.at)"; mkdir -p "$(cfg_own wharf-runs)"; printf 'maca\n' > "$(cfg_own wharf-runs/host)"
+check "$(st week-digest)" "('observed', None)" "  its own name is skipped: a sender reads its own transcripts"
+rm -f "$(cfg_own wharf-runs/host)"; printf 'not a host\n' > "$(cfg_own wharf/transcript-senders)"
+check "$(st week-digest | cut -c1-16)" "('inaccessible'," "  a line that names no host: no silent pass"
+rm -f "$(cfg_own wharf/transcript-senders)"; ln -s "$T/no-such-senders" "$(cfg_own wharf/transcript-senders)"
+check "$(st week-digest | cut -c1-16) $("$E" coverage --json --scope soft --no-record | j 'scope("soft")["manifest"]["quiet_ok"], "is a dangling link" in (cell("soft", "week-digest")["why"] or "")')" \
+  "('inaccessible', (False, True)" "  a dangling symlink at transcript-senders: fails closed, never quiet"
+rm -f "$(cfg_own wharf/transcript-senders)"
+check "$(st week-digest)" "('observed', None)" "  no key: only the mirrored and pushed hosts are judged"
 mv "$(cfg_own wharf/transcripts)" "$T/mirror-real"; ln -s "$T/mirror-real" "$(cfg_own wharf/transcripts)"
 check "$(st week-digest)" "('observed', None)" "  a linked mirror folder (week-digest never reads through one): not judged"
 rm -rf "$(cfg_own wharf)" "$T/mirror-real"
+
+DQ=$(ls "$D"/../*/bin/dispatch-queue 2>/dev/null); UR=$(ls "$D"/../*/bin/usage-report 2>/dev/null)
+if [ -n "$DQ" ] && [ -n "$UR" ]; then
+echo "coverage — the hosts' records: each host's published copy, off a real queue home (evolve-any-node S8)"
+unset USAGE_HOST   # each case is the host wharf-runs/host names
+git init -q --bare "$T/queue.git"; mkdir -p "$(cfg_own lighthouse)" "$(cfg_own wharf-runs)"; printf 'deskhost\n' > "$(cfg_own lighthouse/ops-host)"; printf 'berthhost\n' > "$(cfg_own wharf-runs/host)"; printf '%s\n' "$T/queue.git" > "$(cfg_own wharf-runs/queue-repo)"
+row() { printf '{"time": "%s", "repo": "%s"}\n' "$(now "$1")" "${2:-elsewhere}"; }
+pub() { DISPATCH_HOST="$1" python3 "$DQ" records put --dir "$T/pub/$1" > /dev/null; }   # as `usage-report publish` hands it over
+pull() { python3 "$UR" pull --refs > /dev/null; }
+sources() { q --no-record | sed 's/.*\(\[[^]]*\]\))$/\1/'; }                              # the sources that wake, whatever else holds quiet
+DH="$T/pub/deskhost"; YH="$T/pub/yardhost"; BH="$T/pub/berthhost"; mkdir -p "$DH/aurora/evolve" "$DH/calls" "$YH/aurora/evolve" "$YH/calls" "$BH"; today=$(date +%Y-%m-%d); YM=$(python3 -c 'import hashlib; print("x" + hashlib.sha256(b"host:yardhost").hexdigest()[:8])'); DM=$(python3 -c 'import hashlib; print("x" + hashlib.sha256(b"host:deskhost").hexdigest()[:8])')
+check "$(st ops-log)" "('inaccessible', \"the hosts' records were never fetched here\")" "a queue home and no copy fetched: inaccessible, though this host's own log is fresh"
+{ row -3; row -0.1; } > "$DH/ops.jsonl"; row -2 soft-app > "$DH/ops-verdicts.jsonl"; row -1 > "$DH/aurora/evolve/probes.jsonl"
+whole='{"left_out": [], "held": false}'; echo "$whole" | tee "$DH/copy.json" "$YH/copy.json" > "$BH/copy.json"
+row -0.2 > "$YH/fence.log"; row -5 > "$YH/aurora/evolve/probes.jsonl"
+printf 'project,session,calls,last\nelsewhere,s1,1,%s\n' "$(now -0.1)" | tee "$DH/calls/$today.csv" > "$YH/calls/$today.csv"
+pub deskhost; pub yardhost; pub berthhost; settle
+grades() { "$E" coverage --json --scope soft --no-record | j '[cell("soft", x)["state"] for x in ("ops-log", "ops-verdicts", "probes", "fence-log")]'; }
+check "$(grades)" "['observed', 'observed', 'observed', 'observed']" "a pass fetches them first: each class graded by the newest row of the hosts that write it"
+check "$(sources)" "[]" "  and nothing wakes"
+row -0.1 > "$DH/intake.jsonl"; pub deskhost; pull
+check "$("$E" coverage --json --scope vault --no-record | j '(lambda c: (c["state"], c["why"]))(next(c for c in d["scopes"][0]["cells"] if c["source"] == "ops-intake"))')" "('inaccessible', \"the intake of a fenced repo never leaves the desk's host\")" "a confidential scope's intake off the desk's host: inaccessible, never the shared log's freshness"
+printf '{"repos": {"soft-knowledge": {"since": "x", "reconciled": %s}, "soft-app": {"since": "x", "reconciled": %s}}}\n' "$(ep 1)" "$(ep 1)" > "$DH/intake-state.json"
+printf '{"created": "%s", "seen": %s, "updated": %s, "repo": "elsewhere"}\n' "$(now -30)" "$(ep 0.1)" "$(ep 0.1)" > "$DH/intake.jsonl"; pub deskhost; pull
+check "$("$E" coverage --json --scope house --no-record | j '(lambda c: (c["state"], c["why"]))(cell("house", "ops-intake"))')" "('observed', None)" "  an intake row whose created is 30 days old while seen/updated are fresh grades observed"
+cp "$C/repos.json" "$T/repos.intake"
+python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d["repos"]["soft-app"]["github"] = "o/soft-app"; json.dump(d, open(sys.argv[1], "w"))' "$C/repos.json"
+printf '{"repos": {}}\n' > "$DH/intake-state.json"; pub deskhost; pull
+check "$(st ops-intake)" "('stale', 'intake: soft-app no intake in the last 14 days')" "  a repo the desk's copy has no row of: no intake in the days a copy holds, never said to be unread"
+printf '{"repos": {"soft-knowledge": {"since": "x", "reconciled": %s}, "soft-app": {"since": "x", "reconciled": %s}}}\n' "$(ep 1)" "$(ep 1)" > "$DH/intake-state.json"; pub deskhost; pull
+cp "$T/repos.intake" "$C/repos.json"
+python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d["repos"]["open-vault-tool"] = {"github": "o/open-vault-tool"}; d["scopes"]["house"]["repos"].append("open-vault-tool"); json.dump(d, open(sys.argv[1], "w"))' "$C/repos.json"
+check "$("$E" coverage --json --scope house --no-record | j '(lambda c: (c["state"], c["why"]))(cell("house", "ops-intake"))')" "('inaccessible', \"the intake of a fenced repo never leaves the desk's host\")" "  an open scope member matching a confidential fence word grades ops-intake inaccessible off desk"
+mv "$T/repos.intake" "$C/repos.json"
+mv "$(cfg_own lighthouse/ops-host)" "$T/ops-host.bak"
+check "$(st ops-intake)" "('observed', None)" "  with no desk host configured, Pool.intake reads another host's intake-state.json"
+printf '{"left_out": ["intake-state.json"], "held": false}\n' > "$DH/copy.json"; pub deskhost; pull
+check "$(st ops-intake)" "('inaccessible', \"$DM's copy goes without intake-state.json: it did not read there\")" "    and fails closed when any copy left intake-state.json out"
+mv "$T/ops-host.bak" "$(cfg_own lighthouse/ops-host)"
+check "$(st ops-intake)" "('inaccessible', \"deskhost's copy goes without intake-state.json: it did not read there\")" "  a stood-in intake state listed in left_out: inaccessible naming the desk host, never observed"
+rm -f "$DH/intake-state.json"; pub deskhost; pull
+check "$(st ops-intake)" "('inaccessible', \"deskhost's copy goes without intake-state.json: it did not read there\")" "  and one left out and absent: inaccessible, never source_missing"
+echo "$whole" > "$DH/copy.json"
+mv "$(cfg_own lighthouse/ops-host)" "$T/ops-host.bak"; pub deskhost; pull
+check "$(st ops-intake)" "('source_missing', 'no intake-state.json beside the intake log')" "    with no desk host and no intake-state.json anywhere: source_missing"
+mv "$T/ops-host.bak" "$(cfg_own lighthouse/ops-host)"
+{ row -2 soft-app; row -0.5 soft-app; } > "$DH/ops-verdicts.jsonl"; pub deskhost; pull
+check "$(sources)" "['ops-verdicts']" "a verdict stamped before that pass and published after it wakes the scope"
+settle; row -0.3 > "$DH/ops-verdicts.jsonl"; pub deskhost; pull
+check "$(sources)" "[]" "  one that left the window does not, nor does another scope's"
+printf '{"left_out": [], "held": true}\n' > "$DH/copy.json"; pub deskhost; pull
+check "$(sources)" "['ops-verdicts']" "a copy that holds rows back is unread for a wake"
+printf '{"left_out": ["ops.jsonl"], "held": false}\n' > "$DH/copy.json"; pub deskhost; pull
+check "$(st ops-log)" "('inaccessible', \"deskhost's copy goes without it: it did not read there\")" "  a class its host could not read is no silence"
+rm "$DH/copy.json"; pub deskhost; pull
+check "$(sources)" "['ops-verdicts']" "  a copy from before copy.json cannot say what it lacks: unread for a wake too"
+echo "$whole" > "$DH/copy.json"; pub deskhost; rm "$YH/copy.json"; pub yardhost; pull
+check "$(sources)" "[]" "  the copy of a host that writes no verdict is none of the verdicts' business"
+printf '{"left_out": [], "held": true}\n' > "$YH/copy.json"; pub yardhost; pull
+check "$(st fence-log)" "('inaccessible', \"$YM's copy holds rows back: a source did not read there\")" "a copy that holds rows of new sessions back is no whole fence log"
+echo "$whole" > "$YH/copy.json"; pub yardhost
+printf '{"left_out": [], "held": false, "torn": ["ops-verdicts.jsonl"]}\n' > "$DH/copy.json"; pub deskhost; pull
+check "$(sources)" "['ops-verdicts']" "a torn line of the desk's verdicts wakes a scope on every host"
+settle; check "$(sources)" "[]" "    once"
+check "$("$E" coverage --json --scope group --no-record | j 'cell("group", "ops-verdicts")["state"]')" observed "a glob that also takes a confidential scope's repo is judged by its own members"
+row 48 >> "$DH/ops-verdicts.jsonl"; { row -90; row 48; row -80; } > "$DH/ops.jsonl"; pub deskhost; pull
+check "$(st ops-log)" "('stale', '80 days old, fresh within 2')" "a row stamped ahead of the clock keeps no dead log fresh"
+{ row -90; printf '{"date": "%s"}\n' "$(python3 -c 'import datetime as d; print(d.date.today() + d.timedelta(days=1))')"; } > "$DH/ops.jsonl"; pub deskhost; pull
+check "$(st ops-log)" "('observed', None)" "  but a date alone may be tomorrow's here: its writer's day has begun"
+cat > "$T/held.py" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import find_core
+sys.path.insert(0, find_core.hooks())
+import evolve_pool as p
+pool = p.Pool.__new__(p.Pool)
+pool.now, pool.copies = 1, {"m": {"at": 1, "left_out": [], "unread": [], "held": True, "name": "h"}}
+print(p.a_mark([1, {}, ["h"]]), p.a_mark([1, {}, [{}]]), [bool(pool.late("m", n, 2)) for n in ("branch-sessions.jsonl", "limit-changes.jsonl", "ops.jsonl")])
+PY
+check "$(python3 "$T/held.py" "$D/lib")" "True False [True, True, False]" "a mark with an odd row is none; a held copy is short of the dial and branch rows too, not of the ops log"
+echo "$whole" > "$DH/copy.json"; row -0.3 > "$DH/ops-verdicts.jsonl"; : > "$DH/ops.jsonl"; pub deskhost; pull
+check "$(st ops-log)" "('inaccessible', \"no dated row in deskhost's copy\")" "a copy with no row, its file new: inaccessible"
+{ row -3; row -0.1; } > "$DH/ops.jsonl"; pub deskhost; pull
+cat > "$T/age.py" <<'PY'
+import datetime, json, sys   # age.py <stamp> <host or "fetch"> <hours>: that copy's push, or the fetch itself, so long ago
+p, who, h = sys.argv[1], sys.argv[2], float(sys.argv[3]); d = json.load(open(p)); t = datetime.datetime.now().astimezone() - datetime.timedelta(hours=h)
+if who == "fetch":
+    d["at"] = t.isoformat()
+else:
+    import hashlib
+    d["hosts"]["x" + hashlib.sha256(("host:" + who).encode()).hexdigest()[:8]]["at"] = int(t.timestamp())
+json.dump(d, open(p, "w"))
+PY
+cat > "$T/thishost.py" <<'PY'
+import importlib.machinery, importlib.util, sys   # the kernel's name for this host, which names its data folder
+sys.dont_write_bytecode = True
+ld = importlib.machinery.SourceFileLoader("ur", sys.argv[1]); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("ur", ld)); ld.exec_module(m)
+print(m.this_host())
+PY
+python3 "$T/age.py" "$L/refs/.fetched" deskhost 80
+check "$(st ops-log) $(st probes)" "('stale', \"deskhost's copy is 3 days old, fresh within 2\") ('stale', \"deskhost's copy is 3 days old, fresh within 2\")" "one host late: stale, and it is named"
+pull; python3 "$T/age.py" "$L/refs/.fetched" fetch 30
+check "$(st fence-log)" "('inaccessible', \"the hosts' records were last fetched 30 h ago, fresh within 24\")" "no whole fetch in a day: inaccessible"
+settle
+check "$(python3 -c 'import json, sys; print(sum(k.startswith("off-yard-calls:") for k in json.load(open(sys.argv[1]))["source_hashes"]))' "$EVOLVE_STATE/manifests/soft.complete.json")" 3 \
+  "a berth that holds every member still records each host's calls"
+cp "$C/repos.json" "$T/repos.before"; mv "$P/soft-app" "$T/soft-app.away"
+python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d["repos"]["soft-app"] = {"hosts": ["yardhost"]}; json.dump(d, open(sys.argv[1], "w"))' "$C/repos.json"
+check "$(sources)" "[]" "  so one that does not is judged by it: no call since, no wake"
+printf 'soft-app,s2,1,%s\n' "$(now -0.05)" >> "$YH/calls/$today.csv"; pub yardhost; pull
+check "$(sources)" "['off-yard-calls']" "  a call of the member it lacks, published by the host that made it, wakes it"
+settle; check "$(sources)" "[]" "    once"
+printf 'soft-app,s3,1,%s\n' "$(now -0.06)" >> "$YH/calls/$today.csv"; pub yardhost; pull
+check "$(sources)" "['off-yard-calls']" "  one that reaches the day file late, its time older than a call already read, wakes it too"
+settle
+printf '{"left_out": [], "held": true}\n' > "$DH/copy.json"; pub deskhost; pull
+check "$(sources)" "['ops-verdicts']" "  a held copy of a host that clones no such member is none of the calls' business"
+echo "$whole" > "$DH/copy.json"; pub deskhost; pull
+mv "$L/refs/$YM" "$T/ym.away"
+check "$("$E" coverage --json --scope soft --no-record | j '[w for w in scope("soft")["manifest"]["why"] if "unseen" in w]')" "['off-yard calls unseen: no day file here from yardhost']" "  a stamped copy whose folder is gone is no host that made no call"
+mv "$T/ym.away" "$L/refs/$YM"
+unseen_now() { "$E" coverage --json --scope soft --no-record | j '[w for w in scope("soft")["manifest"]["why"] if "unseen" in w]'; }
+cat > "$T/swapped.py" <<'PY'
+import datetime as dt, importlib.machinery, importlib.util, sys   # swapped.py <aurora lib> <usage-report> <marks...>: each swapped as it is read
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import find_core
+sys.path.insert(0, find_core.hooks())
+import evolve_pool as p
+ld = importlib.machinery.SourceFileLoader("ur", sys.argv[2]); ur = importlib.util.module_from_spec(importlib.util.spec_from_loader("ur", ld)); ld.exec_module(ur)
+read = p.day_files
+def swapping(folder):
+    got = read(folder)
+    for mark in sys.argv[3:]:
+        (folder.parent.parent / mark / ".tip").write_text("0" * 40 + "\n")
+    return got
+p.day_files = swapping
+when = lambda row: dt.datetime.fromisoformat(row["time"]) if row.get("time") else None
+pool = p.Pool(frozenset(), ur, when, lambda path: False)
+print(sys.argv[3] in pool.calls, pool.calls[pool.me], pool.unseen({"soft-app": {"yardhost"}}))
+PY
+BM=$(python3 -c 'import hashlib; print("x" + hashlib.sha256(b"host:berthhost").hexdigest()[:8])')
+check "$(python3 "$T/swapped.py" "$D/lib" "$UR" "$YM" "$BM")" "False None no day file here from yardhost; this host's own copy is not here" \
+  "  nor is one another fetch swaps while it is read, this host's own among them"
+pull; check "$(unseen_now)" "[]" "    the next fetch brings them back"
+cat > "$T/bounds.py" <<'PY'
+import importlib.machinery, importlib.util, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import find_core
+sys.path.insert(0, find_core.hooks())
+import evolve_pool as p
+ld = importlib.machinery.SourceFileLoader("ur", sys.argv[2]); ur = importlib.util.module_from_spec(importlib.util.spec_from_loader("ur", ld)); ld.exec_module(ur)
+print(p.FETCH_BOUND - 10 >= ur.REFS_LOCK_WAIT + ur.REFS_FETCH_WAIT + 10)
+PY
+check "$(python3 "$T/bounds.py" "$D/lib" "$UR")" True "a pass waits longer for the records than usage-report's own bounds"
+cat > "$T/stalled.py" <<'PY'
+import importlib.machinery, importlib.util, sys, types   # stalled.py <evolve>: two pools of other names over a share that hangs
+sys.dont_write_bytecode = True
+ld = importlib.machinery.SourceFileLoader("ev", sys.argv[1]); ev = importlib.util.module_from_spec(importlib.util.spec_from_loader("ev", ld)); ld.exec_module(ev)
+asked = []
+def hung(*_a, **_k):
+    asked.append(1)
+    raise TimeoutError("no answer")
+ev.wakes.bounded = hung
+doc = lambda *names: {"lenses": [{"sources": [{"at": "{pool}/" + n} for n in names]}]}
+scope = types.SimpleNamespace(reg=None, profile={})
+got = [ev.the_pool(scope, doc(*n)) for n in (("ops.jsonl",), ("ops.jsonl", "gate.jsonl"))]
+print(len(asked), got[0].why == got[1].why and "no answer" in got[1].why, got[1].calls)
+PY
+check "$(python3 "$T/stalled.py" "$E")" "1 True {}" "a data share that hung once in a run is not waited for again, whatever records the next scope reads"
+cat > "$T/shrunk.py" <<'PY'
+import sys   # a day the copy still holds weighs what it holds now; one gone from it keeps its weight
+sys.path.insert(0, sys.argv[1])
+import find_core
+sys.path.insert(0, find_core.hooks())
+import evolve_pool as p
+def look(old, days, **by):
+    woke, marks = p.judge({"m": {"by": {"P": [5, by]} if by else {}, "odd": {}, "days": days}}, old, lambda o: True, lambda o: True)
+    return woke, marks, marks["m"][1].get(p.owner_hash("P"))
+_, m, a = look({}, ["d1", "d2"], d1=50, d2=3)
+w1, m, b = look(m, ["d2"], d2=3)
+w2, m, c = look(m, ["d1", "d2"], d1=20, d2=3)
+w3, m, d = look(m, ["d1", "d2"], d1=45, d2=3)
+w4, m, e = look(m, ["d1", "d2"], d2=3)
+print(a == b, w1, c["d1"], w2, w3, d["d1"], w4, e)
+def rows(old, *calls):
+    got = p.Tally(1000)
+    for sid, n in calls:
+        got.add(["P"], 5, sid.encode(), n, "d1")
+    woke, marks = p.judge({"m": dict(got.out(), days=["d1"])}, old, lambda o: True, lambda o: True)
+    return woke, marks
+_, m = rows({}, ("s1", 50), ("s2", 1))
+import tempfile
+from pathlib import Path
+def day(*rows):
+    with tempfile.TemporaryDirectory() as td:
+        f = Path(td) / "2026-12-30.csv"
+        f.write_text("project,session,calls,last\n" + "".join("P,s1,%d,%d\n" % r for r in rows))
+        return p.calls([f], lambda r: float(r["time"]), 1000)
+wake = lambda new, old: p.judge({"m": new}, old, lambda o: True, lambda o: True)
+_, k = wake(day((50, 9)), {})
+print(wake(day((30, 7), (20, 9)), k)[0], wake(day((30, 7), (21, 9)), k)[0])
+print(rows(m, ("s2", 1), ("s1", 50))[0], rows(m, ("s3", 30))[0], rows(m, ("s1", 50), ("s3", 1))[0], rows(m)[0], rows(rows(m)[1], ("s3", 1))[0])
+PY
+check "$(python3 "$T/shrunk.py" "$D/lib" | head -1)" "True False [20, None] True True [45, None] False {'d2': [3, None]}" "a day whose rows a later copy lost weighs what is left, so later calls of that day wake"
+check "$(python3 "$T/shrunk.py" "$D/lib" | sed -n 2p)" "False True" "  a session's calls split into more rows are the same calls, and one more is not"
+check "$(python3 "$T/shrunk.py" "$D/lib" | tail -1)" "False True True False True" "  the same rows in another order do not; others in a lost one's place do, of less weight or the same, and so does the first after none was left"
+aged() { "$E" coverage --json --scope soft --no-record --since "$(python3 -c 'import datetime, sys; print((datetime.datetime.now().astimezone() - datetime.timedelta(days=float(sys.argv[1]))).isoformat())' "$1")" | j '[w for w in scope("soft")["manifest"]["why"] if "copy of the records" in w]'; }
+check "$(aged 10.5) $(aged 11.5)" "[] [\"the last complete pass is older than the first day a host's copy of the records holds\"]" "a baseline older than a copy reaches back is never quiet, and says why"
+printf '{"left_out": [], "held": false, "window": 7}\n' > "$YH/copy.json"; pub yardhost; pull
+check "$(aged 3.5) $(aged 4.5)" "[] [\"the last complete pass is older than the first day a host's copy of the records holds\"]" "  a copy that says it holds 7 days reaches back less"
+echo "$whole" > "$YH/copy.json"; pub yardhost
+settle
+python3 "$T/age.py" "$L/refs/.fetched" yardhost 80
+check "$("$E" coverage --json --scope soft --no-record | j '[w for w in scope("soft")["manifest"]["why"] if "unseen" in w]')" "[\"off-yard calls unseen: yardhost's copy is 3 days old, fresh within 2\"]" "  and where that host is late they are unseen, by its name"
+pull; python3 "$T/age.py" "$L/refs/.fetched" yardhost -240
+check "$(unseen_now) $(st fence-log)" "[\"off-yard calls unseen: yardhost's copy is stamped 10 days ahead of this clock\"] ('inaccessible', \"$YM's copy is stamped 10 days ahead of this clock\")" "  and one stamped days ahead of this clock has no age to trust"
+pull; cp "$YH/calls/$today.csv" "$T/yard.csv"; one() { printf 'project,session,calls,last\nsoft-app,%s,%s,%s\n' "$1" "$2" "$(now -0.05)" > "$YH/calls/$today.csv"; pub yardhost; }
+one s1 50; settle; rm "$YH/calls/$today.csv"; pub yardhost; settle; one s2 30; pull
+check "$(sources)" "['off-yard-calls']" "  a day file gone from a whole copy is a day of no call, so later ones of that day wake"
+cp "$T/yard.csv" "$YH/calls/$today.csv"; pub yardhost; settle
+d2=$(python3 -c 'import datetime as d; print((d.datetime.now(d.timezone.utc) - d.timedelta(days=2)).date())'); d0=$(date -u +%Y-%m-%d)
+night() { printf 'project,session,calls,last\n'; printf 'soft-app,s8,%s,%s\n' "$@"; }
+night 50 "${d2}T23:50:00+00:00" > "$YH/calls/$d2.csv"; pub yardhost; settle
+night 60 "${d0}T00:00:01+00:00" > "$YH/calls/$d2.csv"; pub yardhost; settle
+night 60 "${d0}T00:00:01+00:00" 30 "${d2}T23:00:00+00:00" > "$YH/calls/$d2.csv"; pub yardhost; pull
+check "$(sources)" "['off-yard-calls']" "a late session of a day whose other one went on past midnight still wakes: a call's day is its file's"
+printf 'myhost\n' > "$(cfg_own wharf-runs/host)"; RAW="$L/$(python3 "$T/thishost.py" "$UR")/calls"; MH="$T/pub/myhost"; mkdir -p "$RAW" "$MH/calls"; echo "$whole" > "$MH/copy.json"
+mine() { printf 'project,session,calls,last\n'; printf "%s,s1,%s,$(now -0.1)\n" "$@"; }
+mine soft-app 10 soft-app/web 5 > "$RAW/$today.csv"; mine soft-app 15 > "$MH/calls/$today.csv"; pub myhost; settle
+printf 'berthhost\n' > "$(cfg_own wharf-runs/host)"; mv "$RAW" "$T/raw.away"; pull
+check "$(sources)" "[]" "a pass's marks of its own host are what another host reads there: work in a subfolder wakes it no second time"
+printf 'myhost\n' > "$(cfg_own wharf-runs/host)"; mv "$T/raw.away" "$RAW"; mine soft-app 30 soft-app/web 5 > "$RAW/$today.csv"; settle
+printf 'berthhost\n' > "$(cfg_own wharf-runs/host)"; mv "$RAW" "$T/raw.away"; mine soft-app 25 > "$MH/calls/$today.csv"; pub myhost; pull
+check "$(sources)" "['off-yard-calls']" "  and calls its fence held back hide no later one"
+unseen() { "$E" coverage --json --scope soft --no-record | j '[w for w in scope("soft")["manifest"]["why"] if "unseen" in w]'; }
+MM=$(python3 -c 'import hashlib; print("x" + hashlib.sha256(b"host:myhost").hexdigest()[:8])')
+settle; printf 'myhost\n' > "$(cfg_own wharf-runs/host)"; mv "$T/raw.away" "$RAW"; mine soft-app 40 > "$RAW/$today.csv"; pull
+base_mm=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["source_hashes"].get(sys.argv[2]))' "$EVOLVE_STATE/manifests/soft.complete.json" "off-yard-calls:$MM")
+python3 "$T/age.py" "$L/refs/.fetched" myhost 80
+check "$(unseen)" "[\"off-yard calls unseen: this host's own copy is 3 days old, fresh within 2\"]" "  this host's own copy, late with a newer raw day file: its calls are unseen, though it clones no such member"
+after_mm=$("$E" coverage --json --scope soft | j 'scope("soft")["manifest"]["quiet_ok"]')
+check "$after_mm $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["source_hashes"].get(sys.argv[2]))' "$EVOLVE_STATE/manifests/soft.json" "off-yard-calls:$MM")" "False $base_mm" "    and its mark stays untouched"
+printf '{"left_out": [], "held": true}\n' > "$MH/copy.json"; pub myhost; pull
+check "$(unseen)" "[\"off-yard calls unseen: this host's own copy goes short of its calls\"]" "  and one that holds rows back"
+printf '{"left_out": ["calls"], "held": false}\n' > "$MH/copy.json"; pub myhost; pull
+check "$(unseen)" "[\"off-yard calls unseen: this host's own copy goes short of its calls\"]" "  or goes without calls"
+echo "$whole" > "$MH/copy.json"; pub myhost; pull; printf '0000000000000000000000000000000000000000\n' > "$L/refs/$MM/.tip"
+check "$(unseen)" "[\"off-yard calls unseen: this host's own copy is not here\"]" "  or was swapped since the stamp"
+printf 'unpubhost\n' > "$(cfg_own wharf-runs/host)"; mine soft-app 30 > "$RAW/$today.csv"
+mkdir -p "$L/hostz/calls"; mine soft-app 30 > "$L/hostz/calls/$today.csv"
+UM=$(python3 -c 'import hashlib; print("x" + hashlib.sha256(b"host:unpubhost").hexdigest()[:8])')
+ZM=$(python3 -c 'import hashlib; print("x" + hashlib.sha256(b"host:hostz").hexdigest()[:8])')
+check "$(unseen)" "[\"off-yard calls unseen: this host's own copy is not here\"]" "  an unpublished host: its own copy is unseen, never raw day files"
+check "$(USAGE_HOST=berthhost; export USAGE_HOST; unseen)" "[]" "  unless USAGE_HOST names the one its copy goes out under"
+cp "$T/repos.before" "$C/repos.json"; mv "$T/soft-app.away" "$P/soft-app"
+settle
+check "$(python3 -c 'import json, sys; h = json.load(open(sys.argv[1]))["source_hashes"]; print(sys.argv[2] in h, sys.argv[3] in h)' "$EVOLVE_STATE/manifests/soft.complete.json" "off-yard-calls:$UM" "off-yard-calls:$ZM")" \
+  "False False" "  under refs, raw local and ssh day files of unpublished hosts write no baseline marks"
+mv "$P/soft-app" "$T/soft-app.away"
+python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d["repos"]["soft-app"] = {"hosts": ["yardhost", "hostz"]}; json.dump(d, open(sys.argv[1], "w"))' "$C/repos.json"
+printf 'berthhost\n' > "$(cfg_own wharf-runs/host)"; rm -rf "${RAW%/calls}"
+check "$("$E" coverage --json --scope soft --no-record | j '[w for w in scope("soft")["manifest"]["why"] if "unseen" in w]')" "[\"off-yard calls unseen: no copy of hostz's records here\"]" "a clone host that published nothing is unseen, whatever old ssh folder of it stands here"
+UH="$T/pub/unpubhost"; ZH="$T/pub/hostz"; mkdir -p "$UH/calls" "$ZH/calls"; echo "$whole" | tee "$UH/copy.json" > "$ZH/copy.json"
+mine soft-app 25 | tee "$UH/calls/$today.csv" > "$ZH/calls/$today.csv"; pub unpubhost; pub hostz; pull
+check "$(sources)" "['off-yard-calls']" "  once unpublished hosts publish fenced copies (fewer calls than raw), an off-yard berth still wakes"
+rm -rf "$L/hostz"
+cp "$T/repos.before" "$C/repos.json"; mv "$T/soft-app.away" "$P/soft-app"
+printf '%s\n' "$T/no-such.git" > "$(cfg_own wharf-runs/queue-repo)"
+"$E" coverage --json --scope soft --open > "$T/down.json"
+check "$(j '(lambda m: (m["quiet_ok"], sum("records not fetched" in w for w in m["why"])))(scope("soft")["manifest"])' < "$T/down.json")" "(False, 1)" "a pass whose fetch fails is never quiet, and says so"
+cat > "$T/unopened.py" <<'PY'
+import importlib.machinery, importlib.util, sys; from pathlib import Path   # unopened.py <evolve> <day>: what `record` with no opening manifest fetches first
+sys.dont_write_bytecode = True
+ld = importlib.machinery.SourceFileLoader("ev", sys.argv[1]); ev = importlib.util.module_from_spec(importlib.util.spec_from_loader("ev", ld)); ld.exec_module(ev)
+class Stop(BaseException):
+    pass
+def read(sc, *_a):
+    print("usage-report" in str(sc.unfetched) or "records" in str(sc.unfetched))
+    raise Stop
+ev.read_baseline, label = read, ev.label_file
+ev.label_file = lambda sc, kind, *a: Path("/nonexistent/opening") if kind.startswith(".opening") else label(sc, kind, *a)
+sys.argv = ["evolve", "record", "soft", "--day", sys.argv[2], "--quiet"]
+try:
+    ev.main()
+except Stop:
+    pass
+PY
+check "$(python3 "$T/unopened.py" "$E" "$today" 2>&1 | tail -1)" True "  and record with no opening manifest fetches them too"
+printf '%s\n' "$T/queue.git" > "$(cfg_own wharf-runs/queue-repo)"
+# Unicode line separator (\u2028) inside a fresh JSONL row: _newest splits on LF alone, never str.splitlines
+python3 -c 'import json, sys; open(sys.argv[1], "w", encoding="utf-8").write(json.dumps({"time": sys.argv[2], "branch": "claude/h/a\u2028b"}, ensure_ascii=False) + "\n")' "$YH/review-gate.jsonl" "$(now -0.1)"
+pub yardhost; pull
+check "$(st review-gate)" "('observed', None)" "a fresh JSONL row holding U+2028 still grades observed"
+# Tally.add two-pass future-stamped row: wakes once on pass 1 (t > now), never a second time on pass 2 (now >= t)
+cat > "$T/future_tally.py" <<'PY'
+import json, sys, tempfile
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import find_core
+sys.path.insert(0, find_core.hooks())
+import evolve_pool as p
+t0 = 1798650000
+when = lambda r: r.get("ts") if isinstance(r, dict) and isinstance(r.get("ts"), (int, float)) else (
+    t0 + 10 if isinstance(r, dict) and r.get("time") == "future" else None)
+with tempfile.TemporaryDirectory() as td:
+    vf = Path(td) / "ops-verdicts.jsonl"
+    vf.write_text(json.dumps({"repo": "soft-app", "ts": t0 + 10}) + "\n", encoding="utf-8")
+    w1, m1 = p.judge({"m": p.verdicts(vf, when, t0)}, {"m": [t0 - 60, {}, []]}, {"soft-app"}.__contains__, {"soft-app"}.__contains__)
+    w2, _ = p.judge({"m": p.verdicts(vf, when, t0 + 20)}, m1, {"soft-app"}.__contains__, {"soft-app"}.__contains__)
+    cf = Path(td) / "2026-12-30.csv"
+    cf.write_text("project,session,calls,last\nsoft-app,s1,5,future\n", encoding="utf-8")
+    c1, cm1 = p.judge({"m": p.calls([cf], when, t0)}, {"m": [t0 - 60, {}, []]}, {"soft-app"}.__contains__, {"soft-app"}.__contains__)
+    c2, _ = p.judge({"m": p.calls([cf], when, t0 + 20)}, cm1, {"soft-app"}.__contains__, {"soft-app"}.__contains__)
+    print(w1, w2, c1, c2)
+PY
+check "$(python3 "$T/future_tally.py" "$D/lib")" "True False True False" "a future-stamped row wakes once in both verdicts and calls, never a second time once the clock passes it"
+# the desk's own host counts its verdicts off its published copy, as every other host does (D1)
+vt=$(now -0.01); vrow() { for _ in $(seq "$1"); do printf '{"time": "%s", "repo": "%s"}\n' "$vt" "${2:-soft-app}"; done; }
+as() { printf '%s\n' "$1" > "$(cfg_own wharf-runs/host)"; }; woke() { sources | grep -c ops-verdicts; }
+vmark() { python3 -c 'import json, sys; print([sum(v[0] if isinstance(v, list) else v for v in d.values()) for d in json.load(open(sys.argv[1]))["source_hashes"]["ops-verdicts:" + sys.argv[2]][1].values()])' "$EVOLVE_STATE/manifests/$1.json" "$DM"; }
+echo "$whole" > "$DH/copy.json"; cp "$L/ops-verdicts.jsonl" "$T/verdicts.live"; as deskhost
+vrow 2 > "$L/ops-verdicts.jsonl"; vrow 1 > "$DH/ops-verdicts.jsonl"; pub deskhost; settle
+check "$(vmark soft.complete) $(woke)" "[1] 0" "the desk's host marks its verdicts off its own copy, never its live log, where a row the fence holds back stands too"
+as berthhost; vrow 2 > "$DH/ops-verdicts.jsonl"; pub deskhost; pull
+check "$(woke)" 1 "  so a second verdict of that day wakes another host"
+settle; as deskhost; vrow 5 > "$L/ops-verdicts.jsonl"; pull
+check "$(woke)" 0 "  a verdict its copy does not hold yet wakes no pass of the desk's own"
+vrow 3 > "$DH/ops-verdicts.jsonl"; pub deskhost; pull
+check "$(woke)" 1 "    and wakes it once it is published"
+settle; vrow 1 > "$DH/ops-verdicts.jsonl"; pub deskhost; settle
+check "$(vmark soft.complete) $(woke)" "[1] 0" "  a day whose rows a later copy lost weighs what is left"
+vrow 2 > "$DH/ops-verdicts.jsonl"; pub deskhost; as berthhost; pull
+check "$(woke)" 1 "    so a later verdict of that day wakes, on any host"
+as deskhost; settle; python3 "$T/age.py" "$L/refs/.fetched" deskhost 80
+"$E" coverage --scope soft > /dev/null
+check "$(woke) $(vmark soft)" "1 [2]" "  its own copy late: unread for a wake, its mark left as it was"
+check "$("$E" coverage --json --scope soft --no-record | j '[w for w in scope("soft")["manifest"]["why"] if "verdicts" in w]')" "[\"the desk's verdicts unread: this host's own copy is 3 days old, fresh within 2\"]" "    and the reason is said, never new records"
+printf '{"left_out": ["ops-verdicts.jsonl"], "held": false}\n' > "$DH/copy.json"; pub deskhost; pull
+check "$(woke)" 1 "  or without the class"
+echo "$whole" > "$DH/copy.json"; pub deskhost; pull; printf '0000000000000000000000000000000000000000\n' > "$L/refs/$DM/.tip"
+check "$(woke)" 1 "  or not here"
+rm "$DH/ops-verdicts.jsonl"; pub deskhost; pull
+check "$(woke)" 0 "  a whole copy with no verdict at all is none, as another host reads it"
+settle; vrow 1 > "$DH/ops-verdicts.jsonl"; pub deskhost; pull
+check "$(woke)" 1 "    so the next one wakes, though that day held as many before"
+settle; sed -i.bak 's/"repo"/"n": 2, "repo"/' "$DH/ops-verdicts.jsonl" && rm -f "$DH/ops-verdicts.jsonl.bak"; pub deskhost; pull
+check "$(woke)" 1 "  one verdict in the place of another the same day wakes"
+vrow 2 > "$DH/ops-verdicts.jsonl"; pub deskhost; cp "$C/repos.json" "$T/repos.hidden"
+python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d["repos"]["open-vault-tool"] = {"github": "o/open-vault-tool"}; d["scopes"]["soft"]["repos"].append("open-vault-tool"); json.dump(d, open(sys.argv[1], "w"))' "$C/repos.json"
+settle; check "$(woke)" 0 "a scope with a fenced repo, whose verdicts no copy holds, is judged on the desk's host by its own log"
+vrow 1 open-vault-tool >> "$L/ops-verdicts.jsonl"
+check "$(woke)" 1 "  so a verdict on that repo still wakes it there"
+settle; kept=$(vmark soft.complete); as berthhost; settle; as deskhost
+check "$(vmark soft.complete) $(woke)" "$kept 0" "  and a pass on another host, which cannot see it, leaves the desk's mark of it"
+mkrepo ../by-path; mkrepo orphan/nested   # the second inside a repo registered by its key: published rows name its owner
+for at in "$T/by-path" "$P/orphan/nested"; do
+  as deskhost; cp "$T/repos.hidden" "$C/repos.json"
+  python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d["repos"][sys.argv[2]] = {}; d["scopes"]["soft"]["repos"].append(sys.argv[2]); json.dump(d, open(sys.argv[1], "w"))' "$C/repos.json" "$at"
+  settle; vrow 1 "$at" >> "$L/ops-verdicts.jsonl"
+  check "$(woke)" 1 "a repo registered by its path (${at##*/}), which no published row names: its verdicts too are the desk's own log's"
+  as berthhost; check "$(st ops-verdicts)" "('inaccessible', \"the verdicts on a repo registered by its path never leave the desk's host\")" "  and elsewhere cannot be told"
+  mv "$at" "$T/off-yard.${at##*/}"   # cloned on another host alone: its calls are as unnamed
+  python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d["scopes"]["soft"]["berths"] = ["yardhost"]; json.dump(d, open(sys.argv[1], "w"))' "$C/repos.json"
+  check "$(unseen | grep -c "no copy holds the calls of a repo registered by its path")" 1 "    nor its calls, where it is not cloned"
+done
+as deskhost; cp "$T/repos.hidden" "$C/repos.json"; printf '{"left_out": ["ops-verdicts.jsonl"], "held": false}\n' > "$DH/copy.json"; pub deskhost; pull
+own_said() { "$E" coverage --json --scope "$1" --no-record | j '[w for w in scope("'"$1"'")["manifest"]["why"] if "own copy" in w]'; }
+check "$(own_said soft)" "[\"the desk's verdicts unread: this host's own copy goes short of its verdicts\"]" "a short copy on the desk's host is said for a scope that reads the verdicts"
+cp "$C/aurora/scopes/soft.json" "$T/soft.profile" 2>/dev/null
+printf '{"exclude": {"ops-verdicts": {"reason": "n", "review": "2099-01-01"}}}\n' > "$(cfg_own aurora/scopes/soft.json)"
+check "$(own_said soft)" "[]" "  and is no matter of one that excludes them"
+if [ -f "$T/soft.profile" ]; then mv "$T/soft.profile" "$(cfg_own aurora/scopes/soft.json)"; else rm -f "$(cfg_own aurora/scopes/soft.json)"; fi
+echo "$whole" > "$DH/copy.json"; pub deskhost; pull
+mv "$T/repos.hidden" "$C/repos.json"; mv "$T/verdicts.live" "$L/ops-verdicts.jsonl"; as berthhost
+# Pool.home fails closed when a role is closed or its fallback config key is malformed/unreadable/dangling
+printf 'deskhost\n' > "$(cfg_own lighthouse/ops-host)"; pub deskhost; settle
+base_dm=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["source_hashes"].get(sys.argv[2]))' "$EVOLVE_STATE/manifests/soft.complete.json" "ops-verdicts:$DM")
+printf 'deskhost\nextra\n' > "$(cfg_own lighthouse/ops-host)"
+check "$("$E" coverage --json --scope soft | j '(cell("soft", "ops-log")["state"], cell("soft", "ops-verdicts")["state"], cell("soft", "ops-intake")["state"], "2 lines" in (cell("soft", "ops-log")["why"] or ""), scope("soft")["manifest"]["quiet_ok"], "ops-verdicts" in scope("soft")["manifest"]["changed_sources"])')" \
+  "('inaccessible', 'inaccessible', 'inaccessible', True, False, True)" "a multi-line ops-host fails closed on ops-log, ops-verdicts and ops-intake, never pooling all hosts"
+check "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["source_hashes"].get(sys.argv[2]))' "$EVOLVE_STATE/manifests/soft.json" "ops-verdicts:$DM")" "$base_dm" "  and leaves existing verdict marks untouched"
+rm -f "$(cfg_own lighthouse/ops-host)"; ln -s "$T/no-such-ops-host" "$(cfg_own lighthouse/ops-host)"
+check "$("$E" coverage --json --scope soft --no-record | j '(cell("soft", "ops-log")["state"], cell("soft", "ops-verdicts")["state"], cell("soft", "ops-intake")["state"], "dangling link" in (cell("soft", "ops-log")["why"] or ""), scope("soft")["manifest"]["quiet_ok"])')" \
+  "('inaccessible', 'inaccessible', 'inaccessible', True, False)" "a dangling symlink at ops-host fails closed on desk sources"
+rm -f "$(cfg_own lighthouse/ops-host)"; printf 'deskhost\n' > "$(cfg_own lighthouse/ops-host)"
+if [ "$(id -u)" != 0 ]; then
+  chmod 000 "$(cfg_own lighthouse/ops-host)"
+  check "$("$E" coverage --json --scope soft --no-record | j '(cell("soft", "ops-log")["state"], cell("soft", "ops-verdicts")["state"], cell("soft", "ops-intake")["state"], "cannot be read" in (cell("soft", "ops-log")["why"] or ""), scope("soft")["manifest"]["quiet_ok"])')" \
+    "('inaccessible', 'inaccessible', 'inaccessible', True, False)" "an unreadable ops-host fails closed on desk sources"
+  chmod 644 "$(cfg_own lighthouse/ops-host)"
+fi
+# closed role: tracked repos.json whose origin/main moved roles.desk before this checkout fast-forwarded
+mkdir -p "$T/role-origin.git" "$T/role-cfg"; git init -q --bare "$T/role-origin.git"
+git -C "$T/role-cfg" init -q -b main; git -C "$T/role-cfg" remote add origin "$T/role-origin.git"
+python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d["roles"] = {"desk": ["deskhost"]}; json.dump(d, open(sys.argv[2], "w"))' "$C/repos.json" "$T/role-cfg/repos.json"
+git -C "$T/role-cfg" add repos.json && git -C "$T/role-cfg" commit -qm "deskhost" && git -C "$T/role-cfg" push -q origin main
+git -C "$T/role-cfg" clone -q "$T/role-origin.git" "$T/role-other"
+python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d["roles"] = {"desk": ["newdesk"]}; json.dump(d, open(sys.argv[1], "w"))' "$T/role-other/repos.json"
+git -C "$T/role-other" commit -qam "move desk" && git -C "$T/role-other" push -q origin main
+git -C "$T/role-cfg" fetch -q origin
+mv "$C/repos.json" "$T/repos.untracked"; ln -s "$T/role-cfg/repos.json" "$(cfg_own repos.json)"
+check "$("$E" coverage --json --scope soft --no-record | j '(cell("soft", "ops-log")["state"], cell("soft", "ops-verdicts")["state"], cell("soft", "ops-intake")["state"], "closed" in (cell("soft", "ops-log")["why"] or ""), scope("soft")["manifest"]["quiet_ok"], "ops-verdicts" in scope("soft")["manifest"]["changed_sources"])')" \
+  "('inaccessible', 'inaccessible', 'inaccessible', True, False, True)" "a closed desk role (origin/main moved it) fails closed on ops sources instead of pooling old hosts"
+rm -f "$(cfg_own repos.json)"; mv "$T/repos.untracked" "$C/repos.json"; rm -rf "$T/role-origin.git" "$T/role-cfg" "$T/role-other"
+rm -rf "$(cfg_own wharf-runs)" "$(cfg_own lighthouse)" "$L/refs" "$T/pub"; settle
+else echo "  SKIP the hosts' records (dispatch-queue or usage-report is not in this tree)"; fi
 
 echo "coverage — refusals"
 cp "$C/repos.json" "$T/repos.good"; head -c 30 "$T/repos.good" > "$C/repos.json"
@@ -620,7 +1046,7 @@ printf '{"lenses": [{"id": "a", "sources": [{"id": "x", "kind": "verb", "name": 
 check "$(EVOLVE_LENSES="$T/bad-lenses.json" "$E" coverage 2>&1; echo " rc=$?")" "evolve coverage: lenses.json cannot be read (collector 'c' names no declared source ['y'])
  rc=2" "  a collector naming no declared source: exit 2, named"
 printf '{"lenses": [{"id": "a", "sources": [{"id": "x", "kind": "path"}, {"kind": "verb"}]}]}\n' > "$T/bad-lenses.json"
-check "$(EVOLVE_LENSES="$T/bad-lenses.json" "$E" coverage 2>&1; echo " rc=$?")" "evolve coverage: lenses.json cannot be read (lens a: source x: its \`at\` starts with none of {log}, {config}, {anchor}, {repo})
+check "$(EVOLVE_LENSES="$T/bad-lenses.json" "$E" coverage 2>&1; echo " rc=$?")" "evolve coverage: lenses.json cannot be read (lens a: source x: its \`at\` starts with none of {pool}, {log}, {config}, {anchor}, {repo})
  rc=2" "  a path source with no root (it would be judged against the cwd): exit 2"
 printf '{"lenses": [{"id": "a", "sources": [{"kind": "verb", "name": "x"}]}]}\n' > "$T/bad-lenses.json"
 check "$(EVOLVE_LENSES="$T/bad-lenses.json" "$E" coverage 2>&1; echo " rc=$?")" "evolve coverage: lenses.json cannot be read (lens a: a source with no id)

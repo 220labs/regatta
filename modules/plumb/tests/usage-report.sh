@@ -6051,6 +6051,7 @@ assert run_ur(senv, "export").returncode == 0 and run_ur(senv, "publish", "--exp
 back = unreadable(scalls, "bytes")
 spub = run_ur(senv, "publish", "--export")
 assert spub.returncode == 0 and "left out" not in spub.stdout and qshow(fleet_ref("stoodin"), f"calls/{DAY_NOW}.csv"), (spub.stdout, spub.stderr)
+assert json.loads(qshow(fleet_ref("stoodin"), "copy.json"))["left_out"] == ["calls"], "the last export's day file stands in, and the copy says it did not read"
 back()
 
 # A refused publish on the export road keeps the session taint it found, its evidence gone by the next one.
@@ -6099,10 +6100,15 @@ for road, fhost in ((("--export",), "turnedx"), ((), "turned")):
     for project, held in (("harbor", False), ("qz-sealed", True)):
         write_csv(fday, [dict(exp_csv[0], host=fhost, session="s-turned", project=project)])
         back = unreadable(flog / "gate.jsonl", "folder") if held else None
+        if held:
+            with (flog / "ops-verdicts.jsonl").open("a") as fh:
+                fh.write('{"ts": "2026-\n')
         fpub = run_ur(fenv, "publish", *road)
         assert fpub.returncode == 0 and ("gate.jsonl" in fpub.stdout) is held, (road, project, fpub.stdout, fpub.stderr)
         assert (qshow(fleet_ref(fhost), f"calls/{DAY_NOW}.csv") is None) is held, (road, project)
         assert qshow(fleet_ref(fhost), "ops-verdicts.jsonl"), (road, project)
+        assert json.loads(qshow(fleet_ref(fhost), "copy.json"))["left_out"] == (["gate.jsonl"] if held else []), "day files that read, each row fenced, are not left out"
+        assert json.loads(qshow(fleet_ref(fhost), "copy.json"))["torn"] == (["ops-verdicts.jsonl"] if held else []), "a torn verdict, which no copy carries, is said"
     back()
     # one session fenced by a record beside one by its CSV row: still no day file is sent, so an unread one holds nothing
     with (flog / "ops-verdicts.jsonl").open("a") as fh:
@@ -6161,11 +6167,168 @@ with mock.patch.dict(os.environ, fenv, clear=True):
     with mock.patch.object(ur.common, "own_mark", None):
         assert ur.cmd_publish(c, dry_run=True) is False
 
+# --- S8, the reading side: every host's records under <data>/refs, off the queue's home, by hand and by any host's tick ---
+_, rcfg, _, rdata, _, renv = make_host_env("reader", NOW_ISO)
+refs = rdata / "refs"
+hosta, nodeb = (fleet_ref(h).rsplit("/", 1)[-1] for h in ("hosta", "nodeb"))
+
+
+def fetched():
+    return json.loads((refs / ".fetched").read_text())
+
+
+r = run_ur(renv, "tick")                       # no usage.json, so `pull` lists nothing
+assert r.returncode == 0 and "pull refs: " in r.stdout and "FAILED" not in r.stdout, (r.returncode, r.stdout, r.stderr)
+st = fetched()
+assert st["ok"] is True and st["at"] == st["tried"] and {hosta, nodeb} <= set(st["hosts"]), st
+assert st["hosts"][hosta]["commit"] == qrev(fleet_ref("hosta")) and abs(st["hosts"][hosta]["at"] - dt.datetime.now().timestamp()) < 86400, st["hosts"][hosta]
+for mark, host in ((hosta, "hosta"), (nodeb, "nodeb")):
+    names = subprocess.run(["git", "--git-dir=" + str(QUEUE_REPO), "ls-tree", "-r", "--name-only", fleet_ref(host)],
+                           capture_output=True, text=True, check=True).stdout.split()
+    assert "copy.json" in names and sorted(str(p.relative_to(refs / mark)) for p in (refs / mark).rglob("*") if p.is_file()) == sorted([".tip", *names]), names
+    for rel in names:
+        assert (refs / mark / rel).read_text() == qshow(fleet_ref(host), rel), (host, rel)
+assert json.loads((refs / nodeb / "copy.json").read_text()) == {"held": False, "left_out": [], "torn": [], "window": 14}
+r = run_ur(dict(renv, USAGE_NOW="2026-12-27T10:59:00+00:00"), "tick")
+assert "pull refs: " not in r.stdout and fetched() == st, "inside the hour nothing is asked"
+r = run_ur(dict(renv, USAGE_NOW="2026-12-27T11:01:00+00:00"), "tick")
+assert "pull refs: " in r.stdout and fetched()["tried"] > st["tried"], (r.stdout, fetched())
+
+# the ssh road's folder of a host is apart: its pull and a push into it, both with --delete, leave the refs whole
+before = sorted(str(p.relative_to(refs)) for p in refs.rglob("*") if p.name != ".fetched")
+src, two_roads = WORK / "ssh-src" / "hosta", WORK / "two-roads.json"
+write_csv(src / "calls" / f"{DAY_NOW}.csv", [{"day": DAY_NOW, "host": "hosta", "source": "cc", "session": "s-ssh", "project": "harbor", "calls": "1"}])
+two_roads.write_text(json.dumps({"hosts": {"reader": {"pull": [str(src) + "/"]}, "hosta": {"push": [str(rdata / "hosta") + "/"]}}}))
+if shutil.which("rsync"):
+    r = run_ur(dict(renv, USAGE_CONFIG=str(two_roads)), "pull")
+    assert r.returncode == 0 and "pull refs: " in r.stdout and (rdata / "hosta/calls" / f"{DAY_NOW}.csv").is_file(), (r.returncode, r.stdout, r.stderr)
+    write_csv(data / "hosta/calls" / f"{DAY_NOW}.csv", [dict(exp_csv[0], host="hosta", session="s-ssh", project="harbor")])
+    r = run_ur(dict(env_a, USAGE_CONFIG=str(two_roads)), "push")
+    assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
+    assert sorted(str(p.relative_to(refs)) for p in refs.rglob("*") if p.name != ".fetched") == before, "an ssh push after a pull undid the refs"
+    if os.geteuid() != 0:   # <data>/refs cannot be written: said, and the ssh source still comes
+        shutil.rmtree(rdata / "hosta")
+        os.chmod(refs, 0o500)
+        r = run_ur(dict(renv, USAGE_CONFIG=str(two_roads)), "pull")
+        os.chmod(refs, 0o755)
+        assert r.returncode == 1 and "pull refs: FAILED" in r.stdout and (rdata / "hosta/calls" / f"{DAY_NOW}.csv").is_file(), (r.returncode, r.stdout, r.stderr)
+two_roads.write_text(json.dumps({"hosts": {"reader": {"pull": [str(WORK / "ssh-src/refs") + "/"]}}}))
+r = run_ur(dict(renv, USAGE_CONFIG=str(two_roads)), "pull")
+assert r.returncode == 1 and "REFUSED" in r.stdout, "no ssh source may be a host called refs"
+
+# a home that does not answer: said, the last whole fetch's time and copies kept
+whole = fetched()
+(rcfg / "wharf-runs/queue-repo").write_text(str(WORK / "no-such-queue.git") + "\n")
+r = run_ur(dict(renv, USAGE_NOW="2026-12-27T15:00:00+00:00"), "pull", "--refs")
+now_st = fetched()
+assert r.returncode == 1 and "FAILED" in r.stdout and (now_st["ok"], now_st["at"], now_st["hosts"]) == (False, whole["at"], whole["hosts"]), (r.stdout, now_st)
+assert now_st["tried"] > whole["tried"] and now_st["why"] and (refs / hosta / "copy.json").is_file(), now_st
+
+# concurrent pull_refs are serialized under .pull.lock so a failing pull never reverts .fetched behind .tip
+import datetime as dt, fcntl, threading, time  # noqa: E402
+from unittest.mock import patch  # noqa: E402
+(rcfg / "wharf-runs/queue-repo").write_text(str(QUEUE_REPO) + "\n")
+conc_data = WORK / "conc-data"
+conc_refs = conc_data / "refs"
+(conc_refs / hosta).mkdir(parents=True)
+(conc_refs / hosta / ".tip").write_text("1111111111111111111111111111111111111111\n")
+(conc_refs / ".fetched").write_text(json.dumps({
+    "at": "2026-12-27T10:00:00+00:00", "tried": "2026-12-27T10:00:00+00:00", "ok": True, "why": None,
+    "hosts": {hosta: {"commit": "1111111111111111111111111111111111111111", "at": 1798365600, "name": "hosta"}},
+}) + "\n")
+stub_b = WORK / "dq-conc-b.py"
+stub_a = WORK / "dq-conc-a.py"
+started_b = WORK / "conc-b-started"
+release_b = WORK / "conc-b-release"
+stub_b.write_text(
+    "import json, pathlib, sys, time\n"
+    f"into = pathlib.Path(sys.argv[sys.argv.index('--into') + 1])\n"
+    f"pathlib.Path({str(started_b)!r}).write_text('1')\n"
+    f"end = time.monotonic() + 15\n"
+    f"while not pathlib.Path({str(release_b)!r}).exists() and time.monotonic() < end: time.sleep(0.02)\n"
+    f"(into / {hosta!r}).mkdir(parents=True, exist_ok=True)\n"
+    f"(into / {hosta!r} / '.tip').write_text('2222222222222222222222222222222222222222\\n')\n"
+    f"print(json.dumps({{'result': 'fetched', 'hosts': {{{hosta!r}: {{'commit': '2222222222222222222222222222222222222222', 'at': 1798369200, 'name': 'hosta'}}}}, 'torn': [], 'retired': 0, 'why': None}}))\n"
+)
+stub_a.write_text("import json, sys\nprint(json.dumps({'result': 'down', 'hosts': {}, 'torn': [], 'retired': 0, 'why': 'offline'}))\nsys.exit(6)\n")
+import importlib.machinery, importlib.util  # noqa: E402
+_ur_ld = importlib.machinery.SourceFileLoader("ur_conc", UR_BIN)
+ur_mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("ur_conc", _ur_ld))
+_old_cfg = os.environ.get("REGATTA_CONFIG")
+os.environ["REGATTA_CONFIG"] = str(rcfg)
+try:
+    _ur_ld.exec_module(ur_mod)
+finally:
+    if _old_cfg is None:
+        os.environ.pop("REGATTA_CONFIG", None)
+    else:
+        os.environ["REGATTA_CONFIG"] = _old_cfg
+ur_mod.common.CONFIG = rcfg
+res_b, res_a = [], []
+def run_b():
+    c = {"data": conc_data, "tz_now": dt.datetime(2026, 12, 27, 11, 0, tzinfo=dt.timezone.utc)}
+    res_b.append(ur_mod.pull_refs(c))
+def run_a():
+    c = {"data": conc_data, "tz_now": dt.datetime(2026, 12, 27, 11, 1, tzinfo=dt.timezone.utc)}
+    res_a.append(ur_mod.pull_refs(c))
+with patch.object(ur_mod, "_dispatch_queue_tool", side_effect=[str(stub_b), str(stub_a)]):
+    tb = threading.Thread(target=run_b)
+    tb.start()
+    end_w = time.monotonic() + 10
+    while not started_b.exists() and time.monotonic() < end_w:
+        time.sleep(0.02)
+    assert started_b.exists(), "caller B did not start"
+    ta = threading.Thread(target=run_a)
+    ta.start()
+    time.sleep(0.15)
+    assert ta.is_alive(), "caller A did not wait on .pull.lock"
+    release_b.write_text("1")
+    tb.join(timeout=15)
+    ta.join(timeout=15)
+assert res_b == [True] and res_a == [False], (res_b, res_a)
+conc_st = json.loads((conc_refs / ".fetched").read_text())
+assert conc_st["hosts"][hosta]["commit"] == "2222222222222222222222222222222222222222" == (conc_refs / hosta / ".tip").read_text().strip(), conc_st
+# a pull that times out waiting on .pull.lock leaves .fetched untouched
+with open(conc_refs / ".pull.lock", "a") as held_lk:
+    fcntl.flock(held_lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    c_to = {"data": conc_data, "tz_now": dt.datetime(2026, 12, 27, 12, 0, tzinfo=dt.timezone.utc)}
+    with patch.object(ur_mod, "REFS_LOCK_WAIT", 0.1):
+        ok_to = ur_mod.pull_refs(c_to)
+    # and a tick that gets no lock waits its hour all the same
+    asked, c_t = [], dict(c_to, host="reader")
+    with patch.object(ur_mod, "pull_refs", side_effect=lambda c: asked.append(c["tz_now"])):
+        for mins in (5, 20, 66):
+            ur_mod.tick_refs(dict(c_t, tz_now=c_to["tz_now"] + dt.timedelta(minutes=mins)))
+    assert [a.minute for a in asked] == [5, 6], asked
+assert ok_to is False and json.loads((conc_refs / ".fetched").read_text()) == conc_st, "timed-out pull_refs modified .fetched"
+# one fetch whose hosts ref did not read keeps the name a host had
+stub_n = WORK / "dq-noname.py"
+stub_n.write_text(f"import json\nprint(json.dumps({{'result': 'fetched', 'hosts': {{{hosta!r}: {{'commit': '2' * 40, 'at': 1798369200, 'name': None}}}}, 'torn': [], 'retired': 0, 'why': None}}))\n")
+with patch.object(ur_mod, "_dispatch_queue_tool", return_value=str(stub_n)):
+    assert ur_mod.pull_refs(c_to) is True
+assert json.loads((conc_refs / ".fetched").read_text())["hosts"][hosta]["name"] == "hosta", "a host lost its name to one unread hosts ref"
+# one that stopped between two folders lays the rows of those that came over the last stamp's, which keeps its time
+was_n = json.loads((conc_refs / ".fetched").read_text())
+stub_n.write_text(f"import json\nprint(json.dumps({{'result': 'failed', 'hosts': {{{hosta!r}: {{'commit': '3' * 40, 'at': 1798372800, 'name': None}}}}, 'torn': [], 'retired': 0, 'why': 'full'}}))\n")
+with patch.object(ur_mod, "_dispatch_queue_tool", return_value=str(stub_n)):
+    assert ur_mod.pull_refs(dict(c_to, tz_now=c_to["tz_now"] + dt.timedelta(hours=2))) is False
+now_n = json.loads((conc_refs / ".fetched").read_text())
+assert (now_n["ok"], now_n["at"], now_n["hosts"][hosta]) == (False, was_n["at"], {"commit": "3" * 40, "at": 1798372800, "name": "hosta"}), now_n
+# a data folder on a share without flock is pulled into unlocked, never refused
+with patch.object(ur_mod.fcntl, "flock", side_effect=OSError(45, "Operation not supported")), \
+        patch.object(ur_mod, "_dispatch_queue_tool", return_value=str(stub_b)):
+    assert ur_mod.pull_refs(c_to) is True, "a share without flock stopped the pull"
+
+(rcfg / "wharf-runs/queue-repo").write_text("off\n")
+assert run_ur(renv, "pull").returncode == 0 and fetched() == now_st, "no queue home: pull is the ssh road alone"
+r = run_ur(renv, "pull", "--refs")
+assert r.returncode == 1 and "no queue home here" in r.stdout, (r.returncode, r.stdout)
+
 print("s7_publish_ok")
 PYS7
 [ -f "$B/../lib/judge.py" ] || echo "SKIP S7 exported dial rows: the private trim judge is not in this tree"
 check "$(python3 "$T/s7_publish.py" "$B/usage-report" "$DQ" "$T" 2>&1 | tail -1)" "s7_publish_ok" \
-  "S7: publish, closed key lists, place-less fence, node export, taint, two hosts at once, 6h tick cadence"
+  "S7, S8: publish, closed key lists, place-less fence, node export, taint, two hosts at once, 6h tick cadence; every host's records pulled, hourly, apart from ssh's"
 else
   echo "  skip: dispatch-queue not in this copy (S7 publish integration)"
 fi

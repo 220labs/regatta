@@ -24,7 +24,7 @@ import secrets
 import tempfile
 import zlib
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 DEFAULT_WINDOW_DAYS = 14
 REVIEW_WINDOW_DAYS = 8
@@ -76,6 +76,12 @@ JSON_OBJECT_RECORDS = frozenset({
     "ci-usage.json",
     "plumb/asks/themes.json",
 })
+
+# What a copy says of itself, for its reader (S8): {"left_out": classes that did not read here, "calls" for the day files,
+# "window": the days it holds, "held": rows of new sessions wait for a source that did not read, "torn": classes with a line that does not parse, which
+# no copy carries}. Names of this file's own lists alone, never a count.
+COPY_FILE = "copy.json"
+VERDICTS = "ops-verdicts.jsonl"   # the one record a torn line of which wakes its reader
 
 PUBLISHED_CSV_FIELDS = (
     "day", "host", "source", "session", "project", "model", "effort", "skill", "agent",
@@ -1088,6 +1094,14 @@ def _record_rows(name: str, src: Path) -> list[Any]:
     return rows
 
 
+def torn_records(sources: dict[str, Path]) -> list[str]:
+    """[VERDICTS] where this host's own log, before any fence drops the line, holds one whose repo cannot be read."""
+    def named(d: Any) -> bool:
+        return isinstance(d, dict) and all(d.get(k) is None or isinstance(d[k], str) for k in ("repo", "target"))
+    src = sources.get(VERDICTS)
+    return [VERDICTS] if src and not all(map(named, _record_rows(VERDICTS, src))) else []
+
+
 def run_mark(session: str) -> str:
     """The `run` review-gate writes for SESSION (its run_mark's copy), the one trace of it in such a row."""
     return hashlib.sha256(session.encode("utf-8", "replace")).hexdigest()[:12]
@@ -1150,6 +1164,15 @@ def publish_calls_csvs(
     return files_written, rows_written
 
 
+def _say_copy(out_dir: Path, left_out: Iterable[str], torn: Iterable[str], held: bool, window_days: int) -> None:
+    """COPY_FILE. Day files that read and hold fenced rows alone are not left out: a flag on them would say the host does
+    confidential work."""
+    classes = {n if n in PUBLISH_RECORDS else "calls" for n in left_out}
+    (out_dir / COPY_FILE).write_text(json.dumps({"left_out": sorted(classes), "held": held, "torn": sorted(torn), "window": window_days},
+                                                sort_keys=True) + "\n",
+                                     encoding="utf-8")
+
+
 def build_published_tree(
     fenced_dir: Path,
     out_dir: Path,
@@ -1167,11 +1190,14 @@ def build_published_tree(
     review_days: int = REVIEW_WINDOW_DAYS,
     host_aliases: dict[str, str] | None = None,
     only: set[str] | None = None,
+    left_out: Iterable[str] = (),
+    torn: Iterable[str] = (),
 ) -> dict[str, Any]:
     """Build the closed-key, windowed publish tree under OUT_DIR from a fenced copy FENCED_DIR. ONLY, where a source
     did not read: the hashed sessions the last copy held, and no other's row leaves, as that source may be the one that
     says a session is confidential (nor themes.json, nor a dial change that names none). A review-gate row names its
-    session by `run`, judged as one. The sessions sent come back."""
+    session by `run`, judged as one. The sessions sent come back. LEFT_OUT: the files the caller goes without, said in
+    the copy's COPY_FILE with ONLY and TORN (torn_records)."""
     sent: set[str] = set()
     out_dir.mkdir(parents=True, exist_ok=True)
     cutoff_day = first_day(today_iso, window_days)
@@ -1238,6 +1264,7 @@ def build_published_tree(
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_text("\n".join(kept_lines) + "\n", encoding="utf-8")
 
+    _say_copy(out_dir, left_out, torn, only is not None, max(1, window_days))
     stats = measure_tree(out_dir)
     stats["csv_files"] = csv_files
     stats["csv_rows"] = csv_rows

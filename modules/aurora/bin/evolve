@@ -89,11 +89,15 @@ confidential checkout in its folder), its usage never leaves its host: still `in
 reads it into a lens: its reader is null or not installed, or it is `pass` and the pass's section —
 evolve-scope.md once S5 writes it, dream-scope.md until then — names neither its id, its verb nor its file),
 `stale` (older than the source's `fresh_days` by its newest record's own time — the value, not the
-timestamp: the freshest member for `need: any`, the oldest for `all`), else `observed`. Five sources are graded
+timestamp: the freshest member for `need: any`, the oldest for `all`), else `observed`. A `{pool}` source is read off every
+host (evolve_pool.py): this one's own log and the others' published copies, `<data>/refs/<host mark>/`; its newest row grades it,
+but with no fetch in the last day, a writer's copy late, short of rows or without the class, or no dated row, it is `stale` or `inaccessible` and
+names the host (its `role`'s home writes it, else every host). Five sources are graded
 by their own output over their presence (sense()): carried findings with none in evolve/ nor on a records branch
 `source_missing`; trim by its last night verdict (7 days); a verb with a `config` this host lacks `source_missing`;
-ops-intake by each member's own reconcile time; week-digest `stale` while a mirrored host was pulled over 24 h ago, or
-last pushed its copies here that long ago (judged while one of the last 8 days is held). A member repo or a path of another
+ops-intake by each member's own reconcile time, off the desk's host; week-digest `stale` while a mirrored host was pulled over 24 h ago, or
+last pushed its copies here that long ago (judged while one of the last 8 days is held), and `source_missing` without a whole copy of a host `wharf/transcript-senders`
+names, the Macs the owner types on. A member repo or a path of another
 confidential scope (an open scope's glob may list one) is skipped, never judged. The surface diff lists every
 registry repo in no scope and each entry of the log dir and the config dir no source reads (never through
 a link: the config dir links synced cloud folders). The **collector manifest** (`<state>/manifests/<scope>.json`)
@@ -110,16 +114,17 @@ its run receipt, `<state>/receipts/<scope>/<cell's source id>.json` {"time"} (a 
 scope's profile source by its neutral id), which the pass writes when it ran it —
 no change in lenses.json, the profile, the North Star or the scope's registry entry since the baseline or this host's own
 last pass (what only it can read, no pass has read under the new one: each host runs one), no commit in its repos
-(a committed file is judged by it, never by its write time) outside the pass's output (origin's branches, fetched first by `open` and `--open`, those of a member not cloned
+(a committed file is judged by it, never by its write time) outside the pass's output (origin's branches, fetched first by `open` and `--open` as the hosts' records are, those of a member not cloned
 here asked at the registry's address, and this host's own local heads; an origin that does not answer is a change), no session of the scope that holds an
 owner's prompt (a launcher's alone is none) newer than the baseline and this host's own last pass, the older of the two, as
 for a record in its own log dir or config dir (the North Star only while the baseline holds no hash of it), since no other host's pass has read those; no record (judged by when it was
 written; a record stamped ahead of the clock is read as now) newer than
 the baseline's cutoff (`--since` overrides) in a source that wakes the scope (its own repos' always, a
-shared log's only where lenses.json marks it `wakes`; the ops desk's verdicts by the content of the rows naming a
-member, by their time under `--since`), no call by an off-yard member in usage-report's day files (against the
-baseline, whatever `--since` says; a host that clones one and has no day file here is a change), no exclusion
-past its review; else `quiet_ok` false with why. A
+shared log's only where lenses.json marks it `wakes`; the ops desk's verdicts by a day with other rows naming a member than
+the baseline read off that host's published copy, by their time under `--since`; off the desk's own log on its host for a scope
+with a repo no copy may name), no other calls by an off-yard member a day than the same mark of
+its host holds in the day files the hosts publish or send (against the baseline, whatever `--since` says; a host that clones one and has no
+day file here, or a late copy, is a change), no failed fetch of the hosts' records, no baseline older than their copies reach back (11 days: the 14 a copy holds, less its first and the 2 it may be late), no exclusion past its review; else `quiet_ok` false with why. A
 confidential scope is judged only under its own --scope (its pass, inside): a global run counts it
 (`skipped_confidential`) and opens nothing of it, since what leaves one is its checked lines and its receipt
 word. Its outputs and the coverage and conformance logs name it, its receipts, manifests, findings and action ids keep the
@@ -177,6 +182,7 @@ try:
 except ImportError:   # a core from before it: the verbs that name no cycle still run
     pass_slot = None
 import evolve_baseline as baseline  # noqa: E402  the baseline on the records home, and the heads it holds
+import evolve_pool as pooled  # noqa: E402  the fleet's records: this host's log beside the other hosts' published copies
 import evolve_wakes as wakes  # noqa: E402  scope-owned wake sensors
 import evolve_meta as meta  # noqa: E402  the weekly review of the loop's own slices (S13)
 import evolve_people as people  # noqa: E402  who the scope's committed text waits on (lens 7)
@@ -609,7 +615,7 @@ RANK = {"observed": 0, "stale": 1, "source_missing": 2, "inaccessible": 3}
 NOT_SEEN = ("stale", "source_missing", "unread", "inaccessible")
 TIME_KEYS = ("time", "ts", "at", "as_of", "created", "timestamp", "date", "ended", "started")   # as_of: ops' rows; created: its intake;
 # ended, started: build-review's (the finish review)
-ROOTS = ("{log}", "{config}", "{anchor}", "{repo}")
+ROOTS = ("{pool}", "{log}", "{config}", "{anchor}", "{repo}")
 OWN_ROOTS = ("{anchor}", "{repo}")   # the scope's own: a record there wakes it; a shared log's only when marked
 # what a confidential scope's profile source says in place of its own words (finding 1, S3's first review)
 NEUTRAL = {"source_missing": "nothing there", "inaccessible": "not readable on this host", "unread": "nothing reads it yet",
@@ -654,6 +660,13 @@ def source_problem(s, where):
         return "%s: source %s: its `at` starts with none of %s" % (where, s["id"], ", ".join(ROOTS))
     if k == "verb" and not (isinstance(s.get("name"), str) and s["name"] and "/" not in s["name"]):
         return "%s: source %s: a verb needs a tool's name" % (where, s["id"])
+    in_pool = k == "path" and s["at"].startswith("{pool}")
+    if in_pool and not re.fullmatch(r"\{pool\}(/[a-z0-9][a-z0-9.-]*)+", s["at"]):
+        return "%s: source %s: a pooled source is one record's file, {pool}/<name>" % (where, s["id"])
+    if in_pool and s.get("wakes") and s["at"] != pooled.ROOT + pooled.VERDICTS:
+        return "%s: source %s: no mark is kept for a pooled record but the desk's verdicts, so it cannot wake" % (where, s["id"])
+    if s.get("role") is not None and not (in_pool and s["role"] in pooled.HOMES):
+        return "%s: source %s: role is %s, on a pooled source alone" % (where, s["id"], " or ".join(pooled.HOMES))
     if s.get("need") is not None and s.get("need") not in ("any", "all"):
         return "%s: source %s: need is any or all, not %r" % (where, s["id"], s.get("need"))
     fd = s.get("fresh_days")
@@ -988,6 +1001,8 @@ class Scope:
             self.off_yard = {m for m in self.off_yard if not hidden(common.repo_key(m))}
         self.own_since = None   # the cutoff for what only this host can read (scope_state)
         self.wake_hashes, self.unseen = {}, None   # why its off-yard calls cannot be seen
+        self.uncounted = None   # why the desk's own copy cannot say its verdicts
+        self.pool, self.fenced, self.verdicts_cell = None, None, None   # scope_cells': the fleet's records, its fence
         ms = sc.get("repos")
         first = ms[0] if isinstance(ms, list) and ms else None
         self.anchor = (Path(first) if first.startswith("/") else Path(common.PROJECTS) / first) \
@@ -1002,6 +1017,7 @@ class Scope:
         self.reg_sha = hashlib.sha256(json.dumps({"scope": sc, "members": keys}, sort_keys=True).encode()).hexdigest()
         self.refs, self.git_changed, self.sessions_at = {}, False, None
         self.berth, self.heard, self.unfetched, self.uncommitted = None, None, [], False   # evolve_baseline's
+        self.aged = False   # pool_wakes: the baseline is older than a host's copy reaches
         self.since, self.opened_on = None, None   # coverage's --since; the records branches the pass's opening run heard of
         self.texts, self.apart = {}, []   # texts(), and those this host's own last pass did not run under (scope_state)
         self.own_cutoff = None   # of this host's own last pass under them, or of its last of all
@@ -1111,7 +1127,7 @@ def expand(at, scope):
                 (not scope.anchor or not (scope.anchor / "meetings").exists()) and (scope.records_home / "meetings").exists():
             return [(Path(str(scope.records_home) + tail), scope.records_home.is_dir())]
         return [(Path(str(scope.anchor) + tail), scope.anchor not in scope.off_yard and scope.anchor.is_dir())] if scope.anchor else []
-    return [(Path(at.replace("{log}", log, 1).replace("{config}", cfg, 1)), True)]
+    return [(Path(re.sub(r"^\{(log|pool)\}", lambda _: log, at).replace("{config}", cfg, 1)), True)]   # a pooled record's own copy
 
 
 def committed_as_is(path, members):
@@ -1138,6 +1154,8 @@ def judge_source(src, scope, fenced_by):
     oldest (all), and its change time on the newest member whatever its rank (finding 2: a commit in any
     member wakes the scope, not only in the first)."""
     kind = src["kind"]
+    if kind == "path" and src["at"].startswith(pooled.ROOT):
+        return judge_pooled(src, scope)
     if kind == "verb":
         ok = peer(src["name"])
         return {"state": "observed" if ok else "source_missing", "stale": None, "change": None,
@@ -1184,6 +1202,126 @@ def judge_source(src, scope, fenced_by):
     # the pass's own dream once it merges (round 4)
     return {"state": pick[0], "why": pick[2], "change": max(writes) if writes and kind != "git" else None,
             "stale": (max(times) if need == "any" else min(times)) if times else None}
+
+
+_POOLS = {}
+
+
+def row_time(row):
+    """A record row's time by the first of its keys that holds one, None for none."""
+    for k in TIME_KEYS:
+        t = parse_time(row.get(k)) if row.get(k) not in (None, "") else None
+        if t:
+            return t
+    return None
+
+
+def the_pool(scope, lens_doc):
+    """The records every host holds of the pooled sources SCOPE has (evolve_pool.Pool), read once a run for each set of them."""
+    if not hasattr(common, "own_mark"):
+        raise Refused(OLD_CORE % "common.own_mark")
+    srcs = [s for ln in lens_doc["lenses"] for s in ln.get("sources") or []] + list(scope.profile.get("sources") or [])
+    names = frozenset(s["at"][len(pooled.ROOT):] for s in srcs if str(s.get("at") or "").startswith(pooled.ROOT))
+    if names not in _POOLS:
+        ms = matchers(scope.reg) if scope.reg else {}
+        got = _POOLS[names] = pooled.Pool(names, usage_peer(), row_time, fence_for(ms), _USAGE.get("stalled"))
+        if got.stalled:   # a share that did not answer once in this run is not waited for again
+            _USAGE["stalled"] = got.calls_why
+    return _POOLS[names]
+
+
+def by_path(scope, members):
+    """Whether one of MEMBERS is registered by its path: no published row can name such a repo, so every copy lacks its rows,
+    or holds them as those of the registered repo it lies in."""
+    resolve = getattr(usage_peer(), "publish_repo_key", None)
+    key_of = resolve((scope.reg, False)) if resolve and scope.reg else None
+    return bool(key_of) and any(key_of(k) != k for k in map(common.repo_key, members))
+
+
+def verdicts_hidden(scope):
+    """The repo of SCOPE, in words, whose verdicts stay on the desk's host, or None: the publisher drops them from every copy."""
+    if scope.confidential:
+        return "a fenced repo"
+    kept = [m for m in scope.members if not scope.fenced(m)]
+    if scope.reg and any(map(usage_fence(scope.reg), map(common.repo_key, kept))):
+        return "a fenced repo"
+    return "a repo registered by its path" if by_path(scope, kept) else None
+
+
+def judge_pooled(src, scope):
+    """judge_source for a `{pool}` record. The desk's verdicts on a repo the fence hides never leave the desk's host, so on
+    any other a scope that has one cannot tell a quiet week from one it may not see."""
+    state, t, why = scope.pool.grade(src)
+    if src["at"] == pooled.ROOT + pooled.VERDICTS and state == "observed" and scope.pool.refs and \
+            scope.pool.home("desk") != scope.pool.me and verdicts_hidden(scope):
+        state, why = "inaccessible", "the verdicts on %s never leave the desk's host" % verdicts_hidden(scope)
+    return {"state": state, "stale": t, "change": None, "why": why}
+
+
+def pool_wakes(scope, old, st, by_since):
+    """(the pooled wake classes with a row the baseline has not seen, the source hashes of this run) for SCOPE against OLD,
+    the baseline's. Every host read leaves its marks, calls of repos cloned here too: the berth that holds every member
+    records what one that does not is judged by. ST the cutoff; BY_SINCE judges the verdicts by it (--since)."""
+    pl, hashes, woke = scope.pool, {k: v for k, v in scope.wake_hashes.items()}, set()
+    kept = [m for m in scope.members if not scope.fenced(m)]
+    keys, known = {common.repo_key(m) for m in kept}, set((scope.reg or {}).get("repos") or {})
+    away = {common.repo_key(m) for m in kept if m in scope.off_yard}
+    named = keys | {str(m) for m in kept}
+
+    @functools.lru_cache(maxsize=None)
+    def takes(project, members):
+        return wakes.member_of(pl.keys.get(project), members, known | keys)
+    everyone, gone = frozenset(keys), frozenset(away)
+    desk = pl.home("desk") == pl.me
+    hidden = pl.refs and scope.verdicts_cell is not None and verdicts_hidden(scope)
+    verdicts = pl.verdict_rows(live=desk and hidden)
+    if scope.verdicts_cell is not None and pl.refs and not (desk and hidden) and verdicts.get(pl.me, True) is None and pl.mine_why:
+        scope.uncounted = pl.mine_why
+    for cls, tallies, ours, watched, on in (
+            (scope.verdicts_cell, verdicts, named.__contains__, named.__contains__, True),
+            ("off-yard-calls", pl.call_rows(), lambda p: takes(p, everyone), lambda p: takes(p, gone), bool(away))):
+        if cls is None:
+            continue
+        since = st.timestamp() if st and by_since and cls != "off-yard-calls" else None
+        # an unread host's calls matter where it clones a member, which scope.unseen says
+        new, marks = pooled.judge(tallies, pooled.class_marks(old, cls), ours, watched, since, unread_wakes=cls != "off-yard-calls")
+        if cls == scope.verdicts_cell and hidden and not desk:   # no copy holds its fenced repo's: the desk's marks stand
+            marks = pooled.class_marks(old, cls)
+        hashes.update({"%s:%s" % (cls, k): v for k, v in marks.items()})
+        if on and (new or cls == "off-yard-calls" and scope.unseen):
+            woke.add(cls)
+        # a copy's first day is pl.span - 1 back, and the baseline's pass may have read one COPY_FRESH_DAYS old: a row of
+        # a day before both may have come and gone since
+        reach = pl.span - 1 - pooled.COPY_FRESH_DAYS
+        scope.aged |= bool(on and pl.refs and st and pl.now - st.timestamp() > reach * 86400)
+    return woke, hashes
+
+
+def _pull_refs(tool):
+    """{"why": None, or why the hosts' records did not come}: the bounded child's part of fetch()."""
+    try:
+        r = subprocess.run([sys.executable, str(tool), "pull", "--refs"], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, timeout=pooled.FETCH_BOUND - 10)
+    except (OSError, subprocess.SubprocessError) as e:
+        return {"why": "usage-report pull --refs: %s" % type(e).__name__}
+    return {"why": None if r.returncode == 0 else ((r.stdout + r.stderr).strip().splitlines() or ["exit %d" % r.returncode])[-1][:200]}
+
+
+def fetch(scope, fenced_by):
+    """What a pass reads that others hold, as they hold it now: its repos' origins (evolve_baseline.fetch), then every
+    host's records (`usage-report pull --refs`). One that did not come is in scope.unfetched, so no quiet rests on it."""
+    baseline.fetch(scope, fenced_by, git)
+    if not pooled.has_home():
+        return
+    tool, why = peer("usage-report"), "usage-report is not installed"
+    if tool:
+        try:
+            got = wakes.bounded(lambda: _pull_refs(tool), pooled.FETCH_BOUND)   # subprocess's own timeout waits on a child a dead mount holds
+            why = got["why"] if got else "usage-report pull --refs ended with no answer"
+        except (OSError, TimeoutError) as e:
+            why = "usage-report pull --refs: %s" % (e if isinstance(e, TimeoutError) else type(e).__name__)
+    if why:
+        scope.unfetched.append("the hosts' records not fetched: " + why)
 
 
 def _json_bytes(raw):
@@ -1362,23 +1500,23 @@ def _sense_trim(scope, fenced_by, now):
 
 
 def _sense_intake(scope, fenced_by, now, fresh_days):
-    """ops' per-repo cursor (`{log}/intake-state.json`), by ops_intake's intake_check rule: a member ops reads (its
+    """ops' per-repo cursor (`intake-state.json`, the desk host's in the pool), by ops_intake's intake_check rule: a member ops reads (its
     registry entry has a GitHub slug) with no row, or `since: None` and no empty read, is unread; one never
     reconciled, or reconciled past the lens's window, is stale. A shared intake log a busy repo touches daily
     otherwise reads every scope fresh (Evolve 2026-12-19: 51 days). No state file, or one that does not read, is no
     fresh intake either: `ops intake --check` fails closed on both."""
-    try:
-        raw = (Path(common.LOG_DIR) / "intake-state.json").read_bytes()
-    except FileNotFoundError:
-        return {"state": "source_missing", "why": "no intake-state.json beside the intake log"}
-    except OSError:
-        raw = b""
-    st = _json_bytes(raw)
-    if not isinstance(st, dict):
-        return {"state": "inaccessible", "why": "intake-state.json does not read"}
-    rows = st.get("repos") if isinstance(st.get("repos"), dict) else {}
     reg_repos = (scope.reg or {}).get("repos") if isinstance(scope.reg, dict) else None
     reg_repos = reg_repos if isinstance(reg_repos, dict) else {}
+    if scope.pool.refs and scope.pool.home("desk") != scope.pool.me:
+        hidden = usage_fence(scope.reg) if scope.reg and not scope.confidential else None
+        if scope.confidential or hidden and any(
+                isinstance(reg_repos.get(k), dict) and isinstance(reg_repos[k].get("github"), str) and "/" in reg_repos[k]["github"] and hidden(k)
+                for m in scope.members if not fenced_by(m) for k in (common.repo_key(m),)):
+            return {"state": "inaccessible", "why": "the intake of a fenced repo never leaves the desk's host"}
+    st, bad, why = scope.pool.intake()
+    if bad:
+        return {"state": bad, "why": why}
+    rows = st.get("repos") if isinstance(st.get("repos"), dict) else {}
     bad, oldest = [], None
     for m in scope.members:
         k = common.repo_key(m) if not fenced_by(m) else None
@@ -1389,6 +1527,9 @@ def _sense_intake(scope, fenced_by, now, fresh_days):
         rs = rows.get(k) if k else None
         if not isinstance(rs, dict):
             if not source:
+                continue
+            if scope.pool.refs and scope.pool.home("desk") != scope.pool.me:   # a copy drops a row that old
+                bad.append("%s no intake in the last %d days" % (k, pooled.WINDOW_DAYS))
                 continue
             rs = {}
         since = rs.get("since") if isinstance(rs.get("since"), str) and rs.get("since") else None
@@ -1422,29 +1563,37 @@ def _digest_peer():
 def _sense_mirror(scope, fenced_by, now):
     """Each host `wharf/transcript-mirror` names (week-digest's mirror_hosts, tend's own rule): its last whole pull
     (`<MIRROR_DIR>/<host>.at`) past a day leaves week-digest short of that host's sessions; so does the last whole push
-    of a host the list does not name while its folder holds one of the last 8 days (week-digest's pushed_hosts). Not judged: a
-    confidential scope (the mirror never copies one), a linked mirror folder (week-digest never reads through one), a
-    list that does not read (a pulled host cannot be told from a pushed one), or a host off the list with no such copy left."""
+    of a host the list does not name while its folder holds one of the last 8 days (week-digest's pushed_hosts). And each
+    host `wharf/transcript-senders` names, the Macs the owner types on: with no whole copy of one here the digest lacks
+    the owner's own words, so it is `source_missing`. Not judged: a confidential scope (the mirror never copies one), and
+    with no sender named a linked mirror folder (week-digest never reads through one), a mirror list that does not read
+    (a pulled host cannot be told from a pushed one), or a host off the lists with no such copy left."""
     top = getattr(common, "MIRROR_DIR", None)
     dg = _digest_peer() if not scope.confidential else None
-    try:
-        if dg is None or top is None or top.is_symlink() or not hasattr(dg, "mirror_hosts"):
-            return None
-    except OSError:
+    if dg is None or not hasattr(dg, "mirror_hosts"):
         return None
     try:
+        senders, odd, torn = dg.sender_hosts() if hasattr(dg, "sender_hosts") else ([], [], None)
+        odd = [x for x in odd if "named twice" not in x]
+        linked = top is None or top.is_symlink()
         hosts, _, why = dg.mirror_hosts()
-        came = {} if why else {**dict.fromkeys(hosts, "pulled"), **dict.fromkeys(dg.pushed_hosts(hosts), "pushed")}
+        came = {} if why or linked else {**dict.fromkeys(hosts, "pulled"), **dict.fromkeys(dg.pushed_hosts(hosts), "pushed")}
     except (Exception, SystemExit):   # cq: broad-except a peer's reader; the mirror unjudged, never this run's end
         return None
-    old = []
-    for h, how in came.items():
+    if torn or odd:   # a list that says less than it holds would leave a Mac's silence unsaid
+        return {"state": "inaccessible", "why": "transcript senders: " + (odd or [torn])[0]}
+    old, gone = [], []
+    for h, how in {**dict.fromkeys(senders, "pushed"), **came}.items():
         try:
-            t = _stamp(int((top / ("%s.at" % h)).read_text().strip()))
+            t = None if linked else _stamp(int((top / ("%s.at" % h)).read_text().strip()))
         except (OSError, ValueError):
             t = None
-        if t is None or (now - t).total_seconds() / 3600 > MIRROR_FRESH_H:
+        if t is None and h in senders:
+            gone.append(h)
+        elif t is None or (now - t).total_seconds() / 3600 > MIRROR_FRESH_H:
             old.append("%s %s" % (h, "never %s whole" % how if t is None else "%s %.0f h ago" % (how, (now - t).total_seconds() / 3600)))
+    if gone:
+        return {"state": "source_missing", "why": "no whole copy here of the transcripts of " + ", ".join(gone)}
     return {"state": "stale", "why": "transcript mirror: %s, fresh within %d h" % ("; ".join(old), MIRROR_FRESH_H)} if old else None
 
 
@@ -1499,6 +1648,7 @@ def cited_counts(scope, fenced_by):
 
 def scope_cells(scope, lens_doc, fenced_by, now):
     prof = scope.profile
+    scope.pool, scope.fenced = the_pool(scope, lens_doc), fenced_by
     na = set(prof.get("not_applicable") or [])
     excl = prof.get("exclude") or {}
     cited = cited_counts(scope, fenced_by)
@@ -1554,13 +1704,8 @@ def scope_cells(scope, lens_doc, fenced_by, now):
                     cell["age_days"] = round(max(0.0, (now - j["stale"]).total_seconds() / 86400), 1)
                 cell.update(state=state, why=NEUTRAL.get(state) if hide and why else why)
             if cell["state"] not in ("excluded", "not_applicable", "fenced"):
-                if src["id"] == "ops-verdicts":
-                    paths = expand(src["at"], scope)
-                    if paths and not fenced_by(paths[0][0]):
-                        h, latest, unread = wakes.verdicts(paths[0][0],
-                            [m for m in scope.members if not fenced_by(m)], parse_time)
-                        scope.wake_hashes[sid] = None if unread else h
-                        j.update(change=latest, unread=unread, hashed=True)
+                if src.get("at") == pooled.ROOT + pooled.VERDICTS:
+                    scope.verdicts_cell = sid
                 elif src["id"] == "people":
                     paths = expand(src["at"], scope)
                     if paths and not fenced_by(paths[0][0]):
@@ -1569,7 +1714,7 @@ def scope_cells(scope, lens_doc, fenced_by, now):
                         j.update(change=None, unread=h is None, hashed=True)
             cells.append(cell)
             # the scope's own: its repos, and whatever its profile declares for it alone (round 2: a misfire log)
-            own = src["kind"] == "git" or bool(src.get("_profile")) or str(src.get("at") or "").startswith(OWN_ROOTS)
+            own = src["kind"] == "git" or bool(src.get("_profile")) and not str(src.get("at") or "").startswith(pooled.ROOT) or str(src.get("at") or "").startswith(OWN_ROOTS)
             extra.append({"id": src["id"], "cell": sid, "kind": src["kind"], "collector": src.get("collector"),
                           "change": j["change"], "wakes": bool(src.get("wakes", own)),
                           "hashed": j.get("hashed", False), "unread": j.get("unread", False),
@@ -1583,20 +1728,11 @@ def scope_state(scope, fenced_by, base, current=None, since=None):
     baseline.scope_refs(scope, fenced_by, base, git)
     members = [m for m in scope.off_yard if not fenced_by(m)]
     if members:
-        usage, seen, why = usage_peer(), None, _USAGE.get("stalled")
-        if usage is None:
-            why = "usage-report is not installed or does not load"
-        elif why is None:   # a share that stalled once in this run is not waited for again
-            try:   # a failed child (a malformed usage.json, an older usage-report) answers None
-                seen, why = wakes.bounded(lambda: wakes.calls(usage.data_dir(), members, fenced_by, scope.reg, usage._candidate_keys),
-                                          wakes.CALLS_BOUND) or (None, "usage-report's data could not be read")
-            except TimeoutError as e:
-                why = _USAGE["stalled"] = "usage-report's data folder: %s" % e
-            except OSError as e:
-                why = "no child to read usage-report's data (%s)" % (e.strerror or type(e).__name__)
-        if why:
-            print("%s: %s: the work of %s's off-yard repos is unseen, so it is not quiet" % (PROG, why, scope.name), file=sys.stderr)
-        scope.wake_hashes["off-yard-calls"], scope.unseen = seen, why
+        scope.unseen = scope.pool.unseen({common.repo_key(m): wakes.clone_hosts(m, scope.reg) for m in members})
+        if scope.pool.refs and by_path(scope, members):
+            scope.unseen = "; ".join(filter(None, (scope.unseen, "no copy holds the calls of a repo registered by its path")))
+        if scope.unseen:
+            print("%s: %s: the work of %s's off-yard repos is unseen, so it is not quiet" % (PROG, scope.unseen, scope.name), file=sys.stderr)
     mine = _json_file(label_file(scope, ".complete"))
     mine = mine if isinstance(mine, dict) else {}
     kept = _json_file(label_file(scope, ".cutoffs"))
@@ -1760,13 +1896,9 @@ def manifest(scope, lens_doc, cells, extra, now, since, base):
          e["change"] > (scope.own_since or st)))}   # a file is this host's own to read: no other's pass settles it
     if st and scope.sessions_at:   # scope_state's cutoff for this host's own
         changed_sources.add("sessions")
-    calls = "off-yard-calls:%s" % scope.berth   # read from this host's own usage folders: a mark a berth, the others' ride on
-    marks = {k: v for k, v in old_hashes.items() if k.startswith("off-yard-calls:") and k != calls}
-    marks.update({calls if k == "off-yard-calls" else k: v for k, v in scope.wake_hashes.items()})
-    if calls in marks:
-        h = marks[calls]
-        if h is None or (base and h != old_hashes.get(calls, wakes.digest([]))):
-            changed_sources.add("off-yard-calls")
+    woke, marks = pool_wakes(scope, old_hashes, st, explicit_since)
+    if st or scope.unseen:
+        changed_sources |= woke
     changed_sources = sorted(changed_sources)
     overdue = [c["source"] for c in cells if c.get("overdue")]
     if scope.profile_error:
@@ -1782,9 +1914,13 @@ def manifest(scope, lens_doc, cells, extra, now, since, base):
     why += scope.unfetched
     if scope.unseen:
         why.append("off-yard calls unseen: " + scope.unseen)
-    fresh = [s for s in changed_sources if not (scope.unseen and s == "off-yard-calls")]
+    if scope.uncounted:
+        why.append("the desk's verdicts unread: this host's own copy " + scope.uncounted)
+    fresh = [s for s in changed_sources if not (scope.unseen and s == "off-yard-calls" or scope.uncounted and s == scope.verdicts_cell)]
     if fresh:
         why.append("new records since the last complete pass: " + ", ".join(fresh))
+    if scope.aged:
+        why.append("the last complete pass is older than the first day a host's copy of the records holds")
     if overdue:
         why.append("an exclusion past its review: " + ", ".join(overdue))
     cap, cap_src = scope.findings_cap()
@@ -1911,7 +2047,7 @@ def surface(reg, scopes, lens_doc, fenced_by, now):
     torn = any(sc.confidential and sc.profile_error for sc in scopes)   # its folders unknown: name no entry
     cfg = Path(common.CONFIG)
     read |= forms((cfg / "aurora" / "scopes", cfg / "aurora" / "surface.json", cfg / "aurora" / "conformance.json",
-                   cfg / "aurora" / "trim-repos", Path(common.LOG_DIR) / "intake-state.json",   # sense()'s own reads
+                   cfg / "aurora" / "trim-repos", Path(common.LOG_DIR) / "intake-state.json", Path(common.LOG_DIR) / "refs",   # sense()'s own reads
                    cfg / "atlas", cfg / "sextant" / "north-star.json", state_dir()) + ((common.repos_json(),) if common.repos_json() else ()))
     ignore = list((lens_doc.get("surface") or {}).get("ignore") or [])
     try:
@@ -2052,7 +2188,7 @@ def cmd_coverage(a):
             continue
         own_fence = fence_for(ms, own=sc.name)
         if a.open:   # the pass's opening run reads what origin holds now
-            baseline.fetch(sc, own_fence, git)
+            fetch(sc, own_fence)
             now = dt.datetime.now().astimezone()   # the cutoff comes after it, as `evolve open`'s does
         base, sc.since = read_baseline(sc, lens_doc, own_fence, now), a.since
         cells, extra = scope_cells(sc, lens_doc, own_fence, now)
@@ -2930,7 +3066,7 @@ def cmd_open(a):
     reg, sc, own_fence, vpath, vname, lens_doc = resolve_scope_one(a.scope)
     if sc.profile_error:
         raise Refused("scope %s: %s" % (sc.name, sc.profile_error))
-    baseline.fetch(sc, own_fence, git)   # before the cutoff: what lands meanwhile is the next pass's
+    fetch(sc, own_fence)   # before the cutoff: what lands meanwhile is the next pass's
     now = dt.datetime.now().astimezone()
     ran, col_errors = run_collectors(sc, lens_doc, now, record_receipts=True)
     if col_errors:
@@ -3382,7 +3518,8 @@ def cmd_record(a):
     note = _json_file(label_file(sc, ".opening.why"))
     if not open_m_file.is_file() or isinstance(note, dict) and note.get("opened") is False:
         unopened = "the pass opened none (evolve open)"
-        baseline.fetch(sc, own_fence, git)
+        fetch(sc, own_fence)
+        now = dt.datetime.now().astimezone()   # the cutoff comes after it, as `evolve open`'s does
         base = read_baseline(sc, lens_doc, own_fence, now)
         cells, extra = scope_cells(sc, lens_doc, own_fence, now)
         scope_state(sc, own_fence, base, a.session)

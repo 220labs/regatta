@@ -95,7 +95,7 @@ J
 printf '{"goals": [{"id": "g1"}]}\n' > "$(cfg_own sextant/north-star.json)"
 printf '{"time": "%s"}\n' "$(now)" > "$L/ops.jsonl"
 printf '{"time": "%s"}\n' "$(now)" > "$L/ops-verdicts.jsonl"
-printf 'denial\n' > "$L/fence.log"
+printf '%s\tregatta\tBash\n' "$(now)" > "$L/fence.log"
 
 # Simple git-commit stand-in for SCOPE_PASS_COMMIT (validates vault name and commits requested paths on main)
 cat > "$T/vcommit.sh" <<'SH'

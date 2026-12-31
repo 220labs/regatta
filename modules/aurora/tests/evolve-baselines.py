@@ -470,7 +470,7 @@ r = subprocess.run([sys.executable, "-c", RUN.replace(str(FORGE), "").replace("[
                    capture_output=True, text=True, timeout=90, env=b.env)
 check("no `github` address in the registry for a repo not cloned here: duo-app" in r.stdout, True, "  a registry with no address for it: the reason says so")
 (b.log / a.name / "calls").mkdir(parents=True)
-(b.log / a.name / "calls/2026-11-07.csv").write_text("project,calls\n")   # its usage share, no work in it
+(b.log / a.name / "calls" / (dt.date.today() - dt.timedelta(days=1)).isoformat()).with_suffix(".csv").write_text("project,calls\n")   # its usage share, no work in it
 a.settle()
 check(b.open()[0], False, "  until that berth's own pass")
 b.settle()
@@ -482,12 +482,12 @@ check((a.open()[0], b.open()[0]), (False, False), "work landed there wakes the b
 b.settle()
 check((a.open()[0], b.open()[0]), (True, True), "  and that berth's pass settles it for the one that holds it")
 
-(b.log / a.name / "calls/2026-11-08.csv").write_text("project,calls\n%s,3\n" % APP)
+(b.log / a.name / "calls" / dt.date.today().isoformat()).with_suffix(".csv").write_text("project,calls\n%s,3\n" % APP)
 quiet, why = b.open()
 check((a.open()[0], quiet, "off-yard-calls" in why), (True, False, True), "the calls of an unheld member wake the berth whose usage share has them")
 b.settle()
 a.settle()
-check((a.open()[0], b.open()[0]), (True, True), "  once: its digest rides on through the other berth's pass")
+check((a.open()[0], b.open()[0]), (True, True), "  once: its marks ride on through the other berth's pass")
 
 print("baselines: what cannot be read is a change, and the heads known ride on")
 known = b.refs()[key(APP) + ":origin"]

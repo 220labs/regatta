@@ -567,6 +567,9 @@
   is no cycle, and work already queued is never cancelled. A brief's `After:` line is rewritten for every step its `Ship:`
   line names, and dispatch reads it with the same fence rules (`landed.py brief-afters REPO --brief`), so an example in a
   fenced block is never a wait (`test_brief_afters.py`, `test_ship_build_waits.py`, both run by `test_ship.sh`).
+- evolve-any-node-build S8 (2026-12-29): `dispatch-queue records fetch --into DIR` copies every host's records ref into a folder of its
+  mark, whole or not at all, and leaves out a retired host. `records put` pushes a root on each new UTC day even where nothing changed,
+  so a quiet host's ref does not look late.
 - S7 privacy follow-up: `dispatch-queue records put` names each host's ref and commit message by
   `common.own_mark(row_name(host))`, the same neutral identifier usage-report publishes in typed host fields;
   confidential words in a hostname never become part of the records ref (`tests/test_records_ref.py`).

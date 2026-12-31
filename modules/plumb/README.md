@@ -645,7 +645,10 @@ kept under the fence print, so an hourly push judges only new lines. A day CSV r
 the outside-projects rule is for record lines only.
 
 Every host's tick also publishes a fenced, closed-key copy of the last 14 days onto its own ref on the queue's home,
-at most every 6 hours (`usage-report publish`). A node's `tick --export` writes its fenced copy under `<data>/export/<host>/`, including `build-review.jsonl`
+at most every 6 hours (`usage-report publish`), with a `copy.json` naming each class that did not read there (`left_out`), the days it holds (`window`), whether rows wait for one (`held`), and a verdict log with a torn line (`torn`). The tick also
+fetches every host's copy into `<data>/refs/<host mark>/`, at most hourly and whatever `pull` lists (`usage-report pull --refs`),
+and stamps `<data>/refs/.fetched`: the last fetch the home answered, and each copy's commit, time and host. `<data>/<host>/` stays the ssh
+road's, whose `--delete` never reaches `refs`. A node's `tick --export` writes its fenced copy under `<data>/export/<host>/`, including `build-review.jsonl`
 beside the gate and rotation logs. Loop rows retain their rounds and findings only when their repo, text and
 session pass the export fence; a confidential loop also fences that session's calls and other records. The night
 pull reads this export alone, with deletion, so a loop log removed by a newer fence leaves its night copy too.

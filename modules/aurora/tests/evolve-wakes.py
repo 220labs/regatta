@@ -1,9 +1,11 @@
 """Wake regressions, run by evolve-pass.sh inside its complete-pass fixture."""
+import datetime as dt
 import json
 import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
@@ -83,11 +85,16 @@ def append(row):
         fh.write(json.dumps(row) + "\n")
 
 
+def quiet_desk():
+    """The desk's verdicts, one of another scope alone: a file with no row is no reading (S8)."""
+    verdict.write_text(json.dumps({"repo": "film-prod", "ts": time.time()}) + "\n")
+
+
 try:
-    verdict.write_text("")
+    quiet_desk()
     people.write_text("collaborators\n")
     settle()
-    opened("a zero-row verdict file permits quiet")
+    opened("a verdict file with no row of the scope permits quiet")
     append({"repo": "film-prod", "ts": 4102444800})
     opened("another scope's verdict row leaves changed_sources empty")
     prior = json.loads(current.read_text())["source_hashes"]["people"]
@@ -229,27 +236,43 @@ try:
     transcript.write_text('{"type":')
     opened("a torn transcript line fails safe", 0, ("sessions",))
     transcript.unlink()
-    append({"repo": "regatta-repo", "ts": 1})
-    opened("a new member verdict wakes even with an old record timestamp", 0, ("ops-verdicts",))
-    m = judged("regatta", "--since", "2026-11-01T00:00:00+00:00")[0]
+    append({"repo": "regatta-repo", "ts": time.time()})
+    opened("a new member verdict wakes", 0, ("ops-verdicts",))
+    since_now = dt.datetime.now(dt.timezone.utc).isoformat()
+    m = judged("regatta", "--since", since_now)[0]
     assert "ops-verdicts" not in (m.get("manifest") or m)["changed_sources"], m
     print("  ok  --since judges a member verdict by its own time")
+    prior_since = verdict.read_text()
+    append({"repo": "film-prod", "ts": time.time() + 60})
+    append({"repo": "film-prod"})
+    m = judged("regatta", "--since", since_now)[0]
+    assert "ops-verdicts" not in (m.get("manifest") or m)["changed_sources"], m
+    verdict.write_text(prior_since)
+    append({"repo": "regatta-repo", "ts": time.time() + 60})
+    m = judged("regatta", "--since", since_now)[0]
+    assert "ops-verdicts" in (m.get("manifest") or m)["changed_sources"], m
+    verdict.write_text(prior_since)
+    append({"repo": "regatta-repo"})
+    m = judged("regatta", "--since", since_now)[0]
+    assert "ops-verdicts" in (m.get("manifest") or m)["changed_sources"], m
+    verdict.write_text(prior_since)
+    print("  ok  --since wakes on future-stamped and undated member verdicts, not another scope's")
     settle()
     opened("a complete pass consumes its own verdict rows")
-    append({"repo": "example/logbook", "target": "film-prod", "ts": 1})
+    append({"repo": "example/logbook", "target": "film-prod", "ts": time.time()})
     opened("a logbook verdict targeting another scope preserves quiet")
-    append({"repo": "example/logbook", "target": "regatta-repo", "ts": 1})
+    append({"repo": "example/logbook", "target": "regatta-repo", "ts": time.time()})
     opened("a logbook verdict targeting a member wakes the scope", 0, ("ops-verdicts",))
     settle()
     opened("a complete pass consumes the affected member's verdict")
-    append({"repo": "regatta-repo", "target": "film-prod", "ts": 1})
+    append({"repo": "regatta-repo", "target": "film-prod", "ts": time.time()})
     opened("a matching verdict repo still wakes when its target is elsewhere", 0, ("ops-verdicts",))
     settle()
     prior_verdicts = verdict.read_text()
-    append({"repo": "example/logbook", "target": ["regatta-repo"], "ts": 1})
+    append({"repo": "example/logbook", "target": ["regatta-repo"], "ts": time.time()})
     opened("a malformed verdict target fails safe", 0, ("ops-verdicts",))
     verdict.write_text(prior_verdicts)
-    append({"repo": str(repo), "ts": 1})
+    append({"repo": str(repo), "ts": time.time()})
     opened("a member verdict named by its absolute path wakes the scope", 0, ("ops-verdicts",))
     settle()
     with verdict.open("a") as fh:
@@ -257,7 +280,7 @@ try:
     opened("a malformed shared JSONL line fails safe", 0, ("ops-verdicts",))
     settle()
     opened("a complete pass consumes a malformed shared line")
-    verdict.write_text("")
+    quiet_desk()
     settle()
 
     # The fixture origin alone receives the vendor commit. The yard's local heads never move.
@@ -319,7 +342,8 @@ try:
     print("  ok  the reason names the host unseen, never new records")
     calls = L / "other-yard/calls"
     calls.mkdir(parents=True)
-    dayfile = calls / "2026-11-07.csv"
+    opened("  nor with a folder of its that holds no day file", 0, ("off-yard-calls",))
+    dayfile = calls / (dt.date.today().isoformat() + ".csv")
     dayfile.write_text("project,calls\nfilm-prod,1\n")
     settle()
     r = command(E, "coverage", "--scope", "regatta", "--json", "--no-record", codes=(0, 1))
@@ -330,7 +354,12 @@ try:
     cells = json.loads(r.stdout)["scopes"][0]["cells"]
     assert all(c["state"] == "not_applicable" for c in cells if c["source"] in ("repo-git", "agents-md", "todo"))
     print("  ok  an entirely off-yard source is not_applicable")
-    stalled = dayfile.with_name("2026-11-05.csv")   # a FIFO no one writes: a read that never returns
+    old_day = dt.date.today() - dt.timedelta(days=20)
+    late = dayfile.with_name(old_day.isoformat() + ".csv")
+    late.write_text("project,session,calls,last\noff-yard-app,s9,1,%sT12:00:00+00:00\n" % old_day.isoformat())
+    m = opened("a day file sent here 20 days late still wakes the member's scope", 0, ("off-yard-calls",))
+    late.unlink()
+    stalled = dayfile.with_name((dt.date.today() - dt.timedelta(days=2)).isoformat() + ".csv")   # a FIFO no one writes: a read that never returns
     os.mkfifo(stalled)
     r = inside("import os; sys.path.insert(0, %r); import evolve_wakes; evolve_wakes.CALLS_BOUND = 1" % str(Path(E).parent.parent / "lib"),
                "coverage", "--scope", "regatta", "--json", "--no-record", codes=(0, 1))
@@ -537,7 +566,7 @@ finally:
             path.write_bytes(content)
     if (repo / ".git/config").is_file():
         command("git", "-C", repo, "remote", "remove", "origin", codes=(0, 2))
-    dayfile = L / "other-yard/calls/2026-11-07.csv"
+    dayfile = L / "other-yard/calls" / (dt.date.today().isoformat() + ".csv")
     if dayfile.exists():
         dayfile.unlink()
         dayfile.parent.rmdir()

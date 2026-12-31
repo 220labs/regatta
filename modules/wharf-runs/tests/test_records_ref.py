@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""evolve-any-node-build S7: `dispatch-queue records put` and `lib/records_ref.py`.
+"""evolve-any-node-build S7 and S8: `dispatch-queue records put`, `records fetch` and `lib/records_ref.py`.
 
 Each host writes only its own ref (`refs/regatta/records/<host>`) on the queue home; --host is refused;
 the UTC day's first push is a root commit and later pushes the same day sit on it; symlinks, dot-files and
@@ -34,7 +34,7 @@ def ok(truth, why):
 
 def cli(*args, host="hosta", **env):
     r = subprocess.run(
-        [sys.executable, QB, *args],
+        [sys.executable, str(Path(QB).resolve()), *args],
         capture_output=True,
         text=True,
         stdin=subprocess.DEVNULL,
@@ -230,7 +230,204 @@ ok("refs/regatta/records/stale-loose" in dropped_refs and "refs/regatta/records/
 rc, out, err = cli("records", "put", "--dir", str(d_ha), "--day", "2026-12-29", host="hosta")
 ok(rc == 0, "records put succeeds cleanly after Fleet.heal drops dangling records refs (%d)" % rc)
 
-# 10. Clean up our refs so later test_queue.sh sections see a clean store
+# 10. The reading side (S8): every host's copy into a folder of the caller's
+INTO = WORK / "fetched"
+MA, MB = (fleet_ref(h).rsplit("/", 1)[-1] for h in ("hosta", "hostb"))
+
+
+def fetched():
+    rc, out, err = cli("records", "fetch", "--into", str(INTO), host="hostc")
+    return rc, last_json(out), err
+
+
+def held(mark, rel="ops.jsonl"):
+    p = INTO / mark / rel
+    return p.read_text() if p.is_file() else None
+
+
+rc, j, err = fetched()
+ok(rc == 0 and j["result"] == "fetched" and sorted(j["hosts"]) == sorted((MA, MB)) and j["hosts"][MA]["commit"] == ref_sha(fleet_ref("hosta"))
+   and held(MA) == show_blob(fleet_ref("hosta"), "ops.jsonl") and held(MB) == show_blob(fleet_ref("hostb"), "ops.jsonl"),
+   "records fetch: every host's copy in a folder of its mark (%d %s %s)" % (rc, j, err[-200:]))
+stood = (INTO / MB).stat().st_ino
+rc, _, _ = cli("records", "put", "--dir", str(d_ha), "--day", "2026-12-30", host="hosta")
+ok(rc == 0 and parent_shas(ref_sha(fleet_ref("hosta"))) == [] and ref_sha(fleet_ref("hosta")) != j["hosts"][MA]["commit"],
+   "the same copy on a new UTC day is a new root: a quiet host's ref stays young")
+rc, _, _ = cli("records", "put", "--dir", str(d1b), "--day", "2026-12-30", host="hosta")
+(INTO / MA / "left.jsonl").write_text("{}\n")
+rc, j, _ = fetched()
+ok(rc == 0 and held(MA) == show_blob(fleet_ref("hosta"), "ops.jsonl") and held(MA, "calls/2026-12-27.csv") and held(MA, "left.jsonl") is None
+   and (INTO / MB).stat().st_ino == stood, "a moved ref's folder is swapped whole, an unmoved one's is left as it stands")
+with patch.object(records_ref, "_copy_tip", side_effect=ValueError("torn")):
+    cli("records", "put", "--dir", str(d_ha), "--day", "2026-12-30", host="hosta")
+    was = held(MA)
+    j, rc = records_ref.fetch(qmod, INTO)
+ok(rc == 6 and j["result"] == "torn" and j["torn"] == [MA] and MB in j["hosts"] and held(MA) == was,
+   "a tip that does not read keeps that host's old copy, and is said (%d %s)" % (rc, j))
+class _ShortStore:
+    def gitb(self, *args, **kw):
+        if args[0] == "ls-tree":
+            return subprocess.CompletedProcess(args, 0, b"100644 blob " + b"a" * 40 + b" 10\tops.jsonl\0", b"")
+        return subprocess.CompletedProcess(args, 0, b"a" * 40 + b" blob 10\nshort", b"")
+try:
+    records_ref._copy_tip(_ShortStore(), "b" * 40, WORK / "short-dest")
+    short_ok = False
+except ValueError:
+    short_ok = True
+ok(short_ok, "_copy_tip refuses truncated cat-file --batch output")
+# Real end-to-end retire + hosts put on an isolated queue home (no mock, no prior `dispatch-queue list`):
+# both a cold host and a warm host whose cached queue ref predates the retirement exclude the retired host and resolve names.
+rq = WORK / "retire-queue.git"
+subprocess.run(["git", "init", "-q", "--bare", str(rq)], check=True)
+rcfg = WORK / "retire-cfg"
+(rcfg / "wharf-runs").mkdir(parents=True)
+(rcfg / "wharf-runs/queue-repo").write_text(str(rq) + "\n")
+(rcfg / "wharf-runs/hosts-sample").write_text("off\n")
+(rcfg / "regatta").mkdir(parents=True)
+(rcfg / "regatta/projects").write_text(str(WORK) + "\n")
+
+
+def rcli(*args, host="hosta", home=None):
+    hdir = home or (WORK / ("rhome-" + host))
+    hdir.mkdir(parents=True, exist_ok=True)
+    r = subprocess.run(
+        [sys.executable, str(Path(QB).resolve()), *args],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        cwd=str(WORK),
+        env=dict(ENV, HOME=str(hdir), REGATTA_CONFIG=str(rcfg), DISPATCH_HOST=host, DISPATCH_QUEUE_PUT_PAUSE="0"),
+    )
+    return r.returncode, r.stdout, r.stderr
+
+
+import time
+now_ts = int(time.time())
+for hname, hat in (("hosta", now_ts), ("hostb", now_ts - 8 * 3600)):
+    hrow = WORK / ("%s-row.json" % hname)
+    hrow.write_text(json.dumps({"host": hname, "at": hat, "load": {}, "mem": {}, "limits": {},
+                                "headroom": {"room": True}, "slots": {"busy": 0, "cap": 3}, "runs": []}) + "\n")
+    rc, _, err = rcli("hosts", "put", "--file", str(hrow), "--refresh", host=hname)
+    ok(rc == 0, "retire fixture: %s hosts put succeeds (%d %s)" % (hname, rc, err[-160:]))
+rc, _, err = rcli("records", "put", "--dir", str(d_ha), "--day", "2026-12-30", host="hosta")
+ok(rc == 0, "retire fixture: hosta records put succeeds (%d %s)" % (rc, err[-160:]))
+rc, _, err = rcli("records", "put", "--dir", str(d_hb), "--day", "2026-12-30", host="hostb")
+ok(rc == 0, "retire fixture: hostb records put succeeds (%d %s)" % (rc, err[-160:]))
+warm_into, cold_into = WORK / "warm-fetched", WORK / "cold-fetched"
+# Warm host fetches BEFORE retirement (caches pre-retirement queue/hosts state and materializes both hosts)
+rc, out, err = rcli("records", "fetch", "--into", str(warm_into), host="hostw")
+jw = last_json(out)
+ok(rc == 0 and sorted(jw["hosts"]) == sorted((MA, MB)) and jw["hosts"][MA]["name"] == "hosta" and (warm_into / MB).is_dir(),
+   "warm host before retire gets both copies and hosta's name (%d %s %s)" % (rc, jw, err[-160:]))
+# Real retirement of hostb from hosta (no `dispatch-queue list` on hostw or hostd afterwards)
+rc, out, err = rcli("retire", "hostb", "--why", "decommissioned", host="hosta")
+ok(rc == 0, "real dispatch-queue retire hostb succeeds (%d %s %s)" % (rc, out[-120:], err[-160:]))
+# Cold second host (never ran list or hosts get): sees retirement and hosta's name at once
+rc, out, err = rcli("records", "fetch", "--into", str(cold_into), host="hostd")
+jc = last_json(out)
+ok(rc == 0 and list(jc["hosts"]) == [MA] and jc["hosts"][MA]["name"] == "hosta" and jc["retired"] == 1 and not (cold_into / MB).exists(),
+   "cold host fetches fresh retirements and host names without prior list (%d %s %s)" % (rc, jc, err[-160:]))
+# Warm host with pre-retirement cache: refreshes queue ref, removes hostb's copy, keeps hosta with name
+rc, out, err = rcli("records", "fetch", "--into", str(warm_into), host="hostw")
+jw2 = last_json(out)
+ok(rc == 0 and list(jw2["hosts"]) == [MA] and jw2["hosts"][MA]["name"] == "hosta" and jw2["retired"] == 1 and not (warm_into / MB).exists(),
+   "warm host refreshes retirements on records fetch and removes retired copy (%d %s %s)" % (rc, jw2, err[-160:]))
+fetched()
+subprocess.run(QGIT + ["update-ref", "-d", fleet_ref("hostb")], capture_output=True)
+rc, j, _ = fetched()
+ok(rc == 0 and list(j["hosts"]) == [MA] and not (INTO / MB).exists(), "and so is one whose ref is gone")
+cli("records", "put", "--dir", str(d1b), "--day", "2026-12-31", host="hosta")
+lock = clone_dir / (fleet_ref("hosta") + ".lock")   # beside a local ref behind the home's, so the fetch must move it
+subprocess.run(["git", "--git-dir=" + str(clone_dir), "update-ref", fleet_ref("hosta"), j["hosts"][MA]["commit"]], check=True)
+lock.write_text("")
+rc, j, _ = fetched()
+ok(rc == 0 and j["hosts"][MA]["commit"] == ref_sha(fleet_ref("hosta")) and not lock.exists(), "a ref lock a killed fetch left behind is cleared (%d %s)" % (rc, j))
+cli("records", "put", "--dir", str(d_ha), "--day", "2026-12-31", host="hosta")
+was, rename = held(MA), os.rename
+with patch.object(records_ref.os, "rename", side_effect=lambda a, b: rename(a, b) if Path(b).name != MA or str(a).endswith(".old") else (_ for _ in ()).throw(OSError(28, "full"))):
+    j, rc = records_ref.fetch(qmod, INTO)
+ok(rc == 6 and j["result"] == "failed" and held(MA) == was and MA not in j["hosts"],
+   "a copy that cannot be moved in leaves the old one standing, and is not named as come (%d %s)" % (rc, j))
+rc, j, _ = fetched()
+ok(rc == 0 and held(MA) == show_blob(fleet_ref("hosta"), "ops.jsonl"), "and the next fetch brings it")
+with patch.object(qmod, "home", return_value=str(T / "no-such-queue.git")):
+    j, rc = records_ref.fetch(qmod, INTO)
+ok(rc == 6 and j["result"] == "down" and j["why"] and held(MA) is not None, "a home that does not answer: exit 6, the copies left (%d %s)" % (rc, j))
+cli("records", "put", "--dir", str(d1b), "--day", "2027-01-01", host="hosta")
+cli("records", "put", "--dir", str(d_ha), "--day", "2027-01-01", host="hostb")
+was, copytree, copied = (held(MA), held(MB)), records_ref.shutil.copytree, []
+
+
+def full_disk(src, dst, *a, **k):
+    copied.append(dst)
+    if len(copied) == 2:
+        raise records_ref.shutil.Error([(str(src), str(dst), "No space left on device")])
+    return copytree(src, dst, *a, **k)
+
+
+with patch.object(records_ref.shutil, "copytree", side_effect=full_disk):
+    j, rc = records_ref.fetch(qmod, INTO)
+ok(rc == 6 and j["result"] == "failed" and len(copied) == 2 and (held(MA), held(MB)) == was and "None" not in j["why"],
+   "a disk that fills on the second copy leaves every old one standing, and is said (%d %s)" % (rc, j))
+unlocked = False
+with patch.object(records_ref.fcntl, "flock", side_effect=OSError(45, "Operation not supported")):
+    with records_ref._into_lock(qmod, INTO):
+        unlocked = True
+ok(unlocked, "a share without flock is fetched into unlocked")
+# a clone that lost one blob a same-day child still names: a plain fetch skips it as here, so the ref is refetched once
+same = WORK / "same-blob"
+seed_dir(same, {"keep.jsonl": '{"keep":1}\n', "ops.jsonl": '{"n":1}\n'})
+cli("records", "put", "--dir", str(same), "--day", "2027-01-02", host="hosta")
+rc, j, _ = fetched()
+LOCAL = ["git", "--git-dir=" + str(clone_dir)]
+kept_blob = subprocess.run(LOCAL + ["rev-parse", fleet_ref("hosta") + ":keep.jsonl"], capture_output=True, text=True, check=True).stdout.strip()
+for i, pack in enumerate(sorted((clone_dir / "objects/pack").glob("*.pack"))):
+    away = WORK / ("lost-%d.pack" % i)
+    os.rename(pack, away)
+    for x in (clone_dir / "objects/pack").glob(pack.stem + ".*"):
+        x.unlink()
+    with open(away, "rb") as fh:
+        subprocess.run(LOCAL + ["unpack-objects", "-q"], stdin=fh, check=True)
+loose = clone_dir / "objects" / kept_blob[:2] / kept_blob[2:]
+was_loose = loose.is_file()
+loose.unlink()
+seed_dir(same, {"ops.jsonl": '{"n":2}\n'})
+# pushed from a clone of its own, as another host's put is
+cli("records", "put", "--dir", str(same), "--day", "2027-01-02", host="hosta", HOME=str(WORK / "other-home"))
+rc, j, err = fetched()
+ok(was_loose and rc == 0 and not j["torn"] and held(MA) == '{"n":2}\n' and held(MA, "keep.jsonl") == '{"keep":1}\n',
+   "a clone that lost a file of a tip fetches it again, no torn copy (%d %s %s)" % (rc, j, err[-160:]))
+# stopped between two folders: the one already in is named with the commit it holds, so its reader does not take it for swapped
+for n, h in ((3, "hosta"), (4, "hostb")):
+    seed_dir(same, {"ops.jsonl": '{"n":%d}\n' % n})
+    cli("records", "put", "--dir", str(same), "--day", "2027-01-03", host=h)
+moved = []
+
+
+def second_stuck(a, b):
+    if Path(b).name in (MA, MB) and not str(a).endswith(".old"):
+        moved.append(Path(b).name)
+        if len(moved) > 1:
+            raise OSError(13, "denied")
+    return rename(a, b)
+
+
+with patch.object(records_ref.os, "rename", side_effect=second_stuck):
+    j, rc = records_ref.fetch(qmod, INTO)
+ok(rc == 6 and j["result"] == "failed" and len(moved) == 2 and list(j["hosts"]) == moved[:1]
+   and j["hosts"][moved[0]]["commit"] == held(moved[0], ".tip").strip(), "a fetch stopped between two folders names the one that came (%d %s)" % (rc, j))
+fetched()
+stood = sorted(p.name for p in INTO.iterdir())
+for flags in (["--dry-run"], ["--root"], ["--day", "2026-12-30"], ["--dir", "x"], ["--host", "hosta"]):
+    rc, _, err = cli("records", "fetch", "--into", str(INTO), *flags)
+    ok(rc == 2 and "records fetch: no %s" % flags[0] in err, "records fetch refuses %s by name (%d %s)" % (flags[0], rc, err[-120:]))
+rc, _, err = cli("records", "put", "--dir", str(d_ha), "--into", str(INTO))
+ok(rc == 2 and "records put: no --into" in err and sorted(p.name for p in INTO.iterdir()) == stood, "and records put --into (%d %s)" % (rc, err[-120:]))
+rc, _, err = cli("records", "fetch")
+ok(rc == 2 and "--into" in err, "records fetch wants its folder named (%d %s)" % (rc, err[-120:]))
+ok(not [p.name for p in INTO.iterdir() if p.name.startswith(".new-")], "no working folder is left behind")
+
+# 11. Clean up our refs so later test_queue.sh sections see a clean store
 for h in ("hosta", "hostb"):
     subprocess.run(QGIT + ["update-ref", "-d", fleet_ref(h)], capture_output=True)
 

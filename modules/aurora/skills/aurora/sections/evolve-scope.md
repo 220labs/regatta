@@ -67,7 +67,10 @@ Gather the scoped readers not already in `open`'s packet:
 Walk every lens in `<module>/lenses.json` not listed in `<profile>`'s `not_applicable`, reading its
 declared sources and `<profile>`'s `sources`, `bars` and `observation_windows`. `open` fetched each repo and counts what
 origin holds as read by this pass: where a checkout is behind, read the file from origin's primary branch
-(`git show origin/<primary>:<file>`, `main` in most repos):
+(`git show origin/<primary>:<file>`, `main` in most repos). `open` fetched every host's records too: a source whose `at`
+in `lenses.json` starts `{pool}/` is this host's own file in its log dir (the review logs: in `<data>`, usage-report's data folder) and each other host's copy
+of the last 14 days (8 for the review logs), `<data>/refs/<host mark>/<name>`; `<data>/refs/.fetched` names each mark's host.
+Read them all, and cite a finding's row by the file it is in:
 - **1–6** (`strategy`, `commercial`, `product`, `engineering`, `tools`, `process`): `north-star`
   (`north-star.json`), `principles` (`PRINCIPLES.md`), `ops` intake and `beacon`, `probes`, `todo`
   (`TODO.md`), `board` (`keel`), `review-gate` (`review-gate.jsonl`), `build-review`

@@ -2136,7 +2136,7 @@ git -C "$P/open" init -q -b main && git -C "$P/open" commit -q --allow-empty -m 
 ql="$T/u/.local/state/regatta"; qnow=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 mkdir -p "$(cfg_own sextant)" "$ql"
 printf '{"goals": [{"id": "g1"}]}\n' > "$(cfg_own sextant/north-star.json)"
-printf 'ok\n' > "$ql/fence.log"
+printf '%s\tpub\tBash\n' "$qnow" > "$ql/fence.log"
 printf '{"time": "%s"}\n' "$qnow" > "$ql/ops.jsonl"
 printf '{"time": "%s"}\n' "$qnow" > "$ql/ops-verdicts.jsonl"
 "$D/bin/evolve" open pub --day "$day" > /dev/null 2>&1

@@ -1,14 +1,8 @@
 """Scope-owned wake sensors for Evolve; stdlib, Python 3.9.
 
-Digests are kept in the host's manifest, never in the global coverage record. A shared
-file's mtime cannot identify which scope changed, so verdicts and usage compare only
-their member rows. Unreadable inputs stay changes until a reader can judge them.
+Whose session, whose clone and whose project a thing is, and the bounded child that reads what may lie on a share.
+The rows of the shared logs are evolve_pool's.
 """
-import csv
-import datetime as dt
-import functools
-import hashlib
-import io
 import json
 import os
 import re
@@ -23,47 +17,6 @@ import common
 
 CALLS_BOUND = 120   # seconds for the day files, which may lie on a network share
 IDE_BLOCK = re.compile(r"<(ide_\w+)>.*?</\1>", re.S)
-
-
-def digest(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
-def verdicts(path, members, parse_time):
-    """(digest, latest record time, unread). Blank and out-of-scope rows are no wake.
-    A line that does not read has unknown ownership: its text is part of the digest and the file's write time its
-    record time, so it wakes every scope once and a complete pass consumes it. Unread: the file cannot be opened.
-    """
-    keys = {key for m in members for key in (str(m), common.repo_key(m))}
-    rows, times = [], []
-    try:
-        with open(path, encoding="utf-8", errors="surrogateescape") as fh:
-            written = dt.datetime.fromtimestamp(os.fstat(fh.fileno()).st_mtime).astimezone()
-            for line in fh:
-                if not line.strip():
-                    continue
-                try:
-                    row = json.loads(line)
-                    if not isinstance(row, dict):
-                        raise ValueError("no object")
-                    owners = [row.get(key) for key in ("repo", "target")]
-                    if any(owner is not None and not isinstance(owner, str) for owner in owners):
-                        raise ValueError("an owner that is no name")
-                except (ValueError, RecursionError):
-                    rows.append(line)
-                    times.append(written)
-                    continue
-                if not any(owner in keys for owner in owners):
-                    continue
-                rows.append(row)
-                for key in ("ts", "time", "at"):
-                    t = parse_time(row.get(key))
-                    if t:
-                        times.append(t)
-                        break
-    except OSError:
-        return digest(rows), None, True
-    return digest(rows), max(times) if times else None, False
 
 
 def reaches(entry, path):
@@ -166,33 +119,27 @@ def clone_hosts(member, reg):
     return {common.split_builder_row(h.lower())[0] for h in hosts if isinstance(h, str)}
 
 
-def member_of(project, members, known, keys_of):
-    """Whether usage-report's PROJECT label is a member's: its repo, or a folder in it. KNOWN holds every registry
-    key, so a nested repo keeps its own rows. Labels follow usage-report's project_path rule, and KEYS_OF is its
-    _candidate_keys: a path under another login's home names the same repo."""
-    p = Path(project).expanduser()
-    for key in keys_of(str(p if p.is_absolute() else Path(common.PROJECTS) / p)):
+def label_keys(project, keys_of):
+    """The repo keys usage-report's PROJECT label may stand for, by its project_path rule and KEYS_OF, its _candidate_keys
+    (a path under another login's home names the same repo), or None for a `~user` label with no such user. Looks paths up."""
+    try:
+        p = Path(project).expanduser()
+        return keys_of(str(p if p.is_absolute() else Path(common.PROJECTS) / p))
+    except RuntimeError:
+        return None
+
+
+def member_of(keys, members, known):
+    """Whether a label of KEYS (label_keys) is a member's: its repo, or a folder in it. KNOWN holds every registry key, so a
+    nested repo keeps its own rows. Whose a label of None is cannot be told, so it is everyone's."""
+    if keys is None:
+        return True
+    for key in keys:
         while key and key not in known and "/" in key:
             key = key.rpartition("/")[0]
         if key in members:
             return True
     return False
-
-
-def day_calls(raw, mine):
-    """{(session, project): calls} of one day file's bytes, the rows whose project MINE takes; raises where a row
-    does not read."""
-    reader = csv.DictReader(io.StringIO(raw.decode("utf-8"), newline=""), strict=True)
-    if not {"project", "calls"} <= set(reader.fieldnames or []):
-        raise ValueError("no usage columns")
-    sums = {}
-    for row in reader:
-        if None in row or any(v is None for v in row.values()):
-            raise ValueError("a torn row")
-        if mine(row["project"]):
-            at = (row.get("session") or "", row["project"])
-            sums[at] = sums.get(at, 0) + int(row["calls"] or 0)
-    return sums
 
 
 def bounded(work, seconds):
@@ -235,46 +182,3 @@ def bounded(work, seconds):
         return json.loads(answer)
     except ValueError:
         return None
-
-
-def calls(root, members, fenced_by, reg, keys_of):
-    """(digest, None) of off-yard members' work in usage-report's host/day CSVs, or (None, why) when it cannot be seen:
-    a member no host clones, a host that clones one and has no day file here, a file that cannot be opened.
-    Read all day files, so a late copy of an older day still wakes; compare calls per session, so a retitled or
-    repriced row does not. A day file that does not read is compared by its bytes: it wakes once. Never follow
-    fenced paths.
-    Not seen: a host whose copies stopped reads as idle (usage-report writes no file for an idle day), and an open
-    row dropped at its host because its session also touched a confidential project. The files hold Claude's calls:
-    a vendor CLI's work in a member is not in them, and a launcher's session there counts as work.
-    """
-    keys = {common.repo_key(m) for m in members}
-    known = keys | set(reg.get("repos") or {})
-    hosts = {common.repo_key(m): clone_hosts(m, reg) for m in members}
-    homeless = sorted(k for k, on in hosts.items() if not on)
-    if homeless:
-        return None, "no host clones " + ", ".join(homeless)
-    missing, rows = set().union(*hosts.values()), []
-    mine = functools.lru_cache(maxsize=None)(lambda project: member_of(project, keys, known, keys_of))
-    try:
-        for host in sorted(Path(root).iterdir()):
-            cd = host / "calls"
-            if fenced_by(host) or not host.is_dir() or not cd.exists() or fenced_by(cd):
-                continue
-            for path in sorted(cd.iterdir()):
-                if path.suffix != ".csv" or fenced_by(path):
-                    continue
-                try:
-                    dt.date.fromisoformat(path.stem)
-                except ValueError:
-                    continue
-                raw = path.read_bytes()
-                try:
-                    rows += [[host.name, path.stem, *at, n] for at, n in sorted(day_calls(raw, mine).items())]
-                except (ValueError, RuntimeError, csv.Error):   # RuntimeError: a `~user` label with no such user
-                    rows.append([host.name, path.stem, hashlib.sha256(raw).hexdigest()])
-                missing.discard(host.name.lower())
-    except OSError as e:
-        return None, "the data folder does not read (%s)" % (e.strerror or type(e).__name__)
-    if missing:
-        return None, "no day file here from " + ", ".join(sorted(missing))
-    return digest(rows), None

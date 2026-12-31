@@ -270,6 +270,8 @@ holds the one home of (this host, the cap, the job's script, the label prefix); 
     dispatch-queue records put --dir DIR [--dry-run] [--root] [--day D]
                                            this host's records copy (plumb's `usage-report publish`) onto its own ref,
                                            refs/regatta/records/<host mark>; the UTC day's first push is a root commit
+    dispatch-queue records fetch --into DIR
+                                           every host's copy as DIR/<host mark>/, a retired host's left out; reads only
     dispatch-queue hosts put [--file F] [--refresh] | get [--cached]
                                            the Engine room's rows (S2 of docs/fleet-page-2026-11-01.md): `put` writes
                                            this host's row (lighthouse's `hosts sample`, stdin) to hosts/<host>.json on
@@ -4780,11 +4782,27 @@ def cmd_hosts(a, ctx):
 def cmd_records(a: Any, ctx: Any) -> int:
     """`records put --dir DIR [--dry-run] [--root] [--day YYYY-MM-DD]`: publish this host's fenced, key-filtered
     records copy onto refs/regatta/records/<host> on the queue home (evolve-any-node-build S7). Refuses --host:
-    each host writes only its own ref (DISPATCH_HOST stands in for tests)."""
+    each host writes only its own ref (DISPATCH_HOST stands in for tests).
+    `records fetch --into DIR`: every host's copy as DIR/<host mark>/ (S8), one JSON line; it writes nothing to the home."""
     if a.host:
-        raise Refused("dispatch-queue records put: no --host; a host puts its own records (DISPATCH_HOST stands in for the tests)")
+        raise Refused("dispatch-queue records fetch: no --host; it fetches every host's records" if a.records_verb == "fetch" else
+                      "dispatch-queue records put: no --host; a host puts its own records (DISPATCH_HOST stands in for the tests)")
+    other = [f for f, v in ((("--dir", a.dir), ("--dry-run", a.dry_run), ("--root", a.root), ("--day", a.day))
+                            if a.records_verb == "fetch" else (("--into", a.into),)) if v]
+    if other:
+        raise Refused("dispatch-queue records %s: no %s" % (a.records_verb, ", ".join(other)))
     import records_ref
     h = host_name()
+    if a.records_verb == "fetch":
+        if not a.into:
+            raise Refused("dispatch-queue records fetch: --into DIR names the folder the copies go to")
+        out, rc = records_ref.fetch(sys.modules[__name__], Path(a.into))
+        print(json.dumps(out, sort_keys=True))
+        if rc != 0:
+            event("records-fetch-failed", host=h, result=out.get("result"), why=(out.get("why") or "")[:200])
+        return rc
+    if not a.dir:
+        raise Refused("dispatch-queue records put: --dir DIR names the copy to publish")
     out, rc = records_ref.put(
         sys.modules[__name__],
         h,
@@ -40404,8 +40422,9 @@ def main(argv=None):
     hs.add_argument("--refresh", action="store_true")
     rcp = sub.add_parser("records")
     ctxargs(rcp)
-    rcp.add_argument("records_verb", choices=("put",))
-    rcp.add_argument("--dir", required=True)
+    rcp.add_argument("records_verb", choices=("put", "fetch"))
+    rcp.add_argument("--dir", default="")
+    rcp.add_argument("--into", default="")
     rcp.add_argument("--dry-run", action="store_true")
     rcp.add_argument("--root", action="store_true")
     rcp.add_argument("--day", default="")

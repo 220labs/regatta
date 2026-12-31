@@ -182,6 +182,8 @@
   calls `mirror_send.text_fence` and S4 wires `judge()`.
 - `runner-daemon` and `ci-provider --runner check` look for `gh` on a Mac runner's jobs' PATH, and name it when it is missing
   or does not run: a runner without it fails every automerge job that calls it.
+- `wharf/transcript-senders` (evolve-any-node-build S8, 2026-12-29): the hosts the owner types on, whose transcripts aurora's `evolve`
+  waits for.
 - `ci-provider --runner install` takes the tag off a machine image's baked cache (`localhost/yard-ci-cache`) once the runner's
   image is built over it, so the next prune frees what the two do not share (vm-pipeline S8, 2026-12-28).
 - A build round's Linux check runs the scripts whose own tools the patch touches, plus the core's (ci-fewer-tests,

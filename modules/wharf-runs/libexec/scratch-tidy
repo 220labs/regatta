@@ -220,7 +220,7 @@ AGENTS = re.compile(r"(?:%s)" % "|".join((
     r"(?:harness-research|vendor-links|vendor-index|sync-wt|sync-idx|pr-round|pr-restack|stalecopy|codex-worker|"
     r"tidy-apply|tidy-sort|boardsign|held-base|held-main|held-park|redesign-index)-" + RAND,
     r"(?:backlog-index|ci-seed|crew-report|crew-report-drain|decisions-bench|evolve-(?:meta|meta-dry|probes|rec)|fence-probe|"
-    r"gate-claude|keel-(?:conflict|merge|mermaid|projection|render)|pr-carry|pr-scope|pr-settle|regatta-limit|reply-lint|"
+    r"gate-claude|keel-(?:conflict|merge|mermaid|projection|render)|pr-carry|pr-scope|pr-settle|records-fetch|regatta-limit|reply-lint|"
     r"scope-pass|sd-qread|sessions-bench|todo-sort|usage-(?:export|pull|push)|whatsapp-rig)-" + RAND,
     r"vscode-claude\." + RAND, r"(?:backlog-brief|helm-send|pr-fix)-" + RAND + r"\.md", r"board-land-" + RAND + r"\.json",
     r"codex-run-[A-Za-z0-9]+-" + RAND,

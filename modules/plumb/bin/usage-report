@@ -7,6 +7,8 @@
     usage-report branches [--days N]  # re-split this host's CSVs by branch from the transcripts still
                                       # here (default: every day file); a pruned session's rows stay
     usage-report pull                 # copy other hosts' data and loop, gate and dial records here (config "pull"), until they write the NAS
+    usage-report pull --refs          # every host's published records alone, off the queue's home into <data>/refs/<host mark>/ (no ssh;
+                                      # `pull` does it too, and `tick` on every host at most hourly)
     usage-report push                 # copy this host's day CSVs and records, fenced, to the hosts that cannot pull it (config "push")
     usage-report branch-sessions backfill [--since D] [--dry-run]
                                       # this host's branch-sessions.jsonl rows from before the checkpoint hook
@@ -149,6 +151,7 @@ import subprocess
 import sys
 import shutil
 import tempfile
+import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -1613,6 +1616,10 @@ def cmd_sample(c):
 # ----------------------------------------------------------------------------- pull
 
 EXPORT_DIR = "export"
+REFS_DIR, REFS_STAMP = "refs", ".fetched"   # pull_refs
+REFS_TRIED = ".refs-tried"   # beside `.pulled`: when a tick last asked for them
+REFS_LOCK = ".pull.lock"   # serializes pull_refs (separate from records_ref's .lock)
+REFS_LOCK_WAIT, REFS_FETCH_WAIT = 90, 300   # seconds; evolve_pool's FETCH_BOUND outlasts both
 
 
 # The loop and gate records a push and a pull carry beside the day CSVs (overhead-roi S2, R18: every host's
@@ -1726,7 +1733,7 @@ def cmd_pull(c):
             print(f"pull {src}: FAILED the source names no host folder")
             ok = False
             continue
-        if host.casefold() in (EXPORT_DIR, c["host"].casefold()):
+        if host.casefold() in (EXPORT_DIR, REFS_DIR, c["host"].casefold()):
             print(f"pull {src}: REFUSED — a source must end in another host's folder name")
             ok = False
             continue
@@ -2031,6 +2038,109 @@ def pull_due(c, marker):
         return c["tz_now"] - at >= PUSH_EVERY
     except (OSError, ValueError, KeyError, TypeError):
         return True        # a marker that does not read, a naive time among them (a hand edit): due
+
+
+def refs_stamp(c):
+    """What the last fetches of the records refs left: {"tried", "ok", "why", "at": the last one the home answered, "hosts": {mark:
+    {commit, at, name}}}, {} where none ran or the stamp does not read."""
+    try:
+        v = json.loads((c["data"] / REFS_DIR / REFS_STAMP).read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return v if isinstance(v, dict) else {}
+
+
+@contextlib.contextmanager
+def _refs_pull_lock(top, wait=None):
+    """One pull_refs read/fetch/write transaction at a time under TOP/.pull.lock (separate from records_ref's .lock)."""
+    wait = REFS_LOCK_WAIT if wait is None else wait
+    top.mkdir(parents=True, exist_ok=True)
+    with open(top / REFS_LOCK, "a") as fh:
+        end = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    raise TimeoutError(f"another records pull held {top.name} for {wait} s")
+                time.sleep(0.2)
+            except OSError as e:   # a share without flock, as calls_lock
+                print(f"usage-report: {top} cannot be locked ({e}); pulling unlocked", file=sys.stderr)
+                break
+        yield
+
+
+def _pull_refs_locked(c, top):
+    now, was, dq = c["tz_now"].isoformat(), refs_stamp(c), _dispatch_queue_tool()
+    old = was.get("hosts") if isinstance(was.get("hosts"), dict) else {}
+    ans, why = {}, "dispatch-queue is not installed"
+
+    def named(hosts):
+        for m, h in hosts.items():   # where the hosts ref did not read this once: the name it had
+            h["name"] = h.get("name") or (old.get(m) or {}).get("name")
+        return hosts
+    if dq:
+        try:
+            r = subprocess.run([sys.executable, dq, "records", "fetch", "--into", str(top)], capture_output=True, text=True,
+                               stdin=subprocess.DEVNULL, env=dict(os.environ, DISPATCH_HOST=publish_host()), timeout=REFS_FETCH_WAIT)
+            ans = _last_json_line(r.stdout) or {}
+            why = ans.get("why") or ((r.stderr or "").strip().splitlines() or ["no answer"])[-1][:200]
+        except (OSError, subprocess.TimeoutExpired) as ex:
+            why = f"dispatch-queue records fetch failed ({type(ex).__name__})"
+    whole = ans.get("result") == "fetched"
+    if whole or ans.get("result") == "torn":
+        # a copy that did not read keeps the row of the one still there, which ages; one never read has no time at all
+        hosts = {**{m: old.get(m) or {"commit": None, "at": None, "name": None} for m in ans.get("torn") or []}, **ans.get("hosts", {})}
+        named(hosts)
+        stamp = {"at": now, "hosts": hosts}
+    else:
+        stamp = {k: was[k] for k in ("at", "hosts") if k in was}
+        if ans.get("result") == "failed":   # stopped between two folders: the rows of those that stand as fetched
+            stamp["hosts"] = {**old, **named(ans.get("hosts", {}))}
+    tmp = top / f"{REFS_STAMP}.{os.getpid()}"
+    tmp.write_text(json.dumps({**stamp, "tried": now, "ok": whole, "why": None if whole else why}, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, top / REFS_STAMP)
+    print(f"pull refs: {len(ans.get('hosts') or {})} host(s)' records" + ("" if whole else f"; FAILED — {why}"))
+    return whole
+
+
+def pull_refs(c):
+    """Every host's published records (`dispatch-queue records fetch`) into <data>/refs/<host mark>/, and the stamp
+    beside them, <data>/refs/.fetched, which a reader judges them by (evolve-any-node-build S8). A folder of their own:
+    <data>/<host>/ is the ssh road's, whose --delete would undo them, and no reader of usage's day files takes `refs`
+    for a host, as it holds no calls/. True when every host's copy came, None with no queue home here."""
+    if not _has_queue_home():
+        return None
+    top = c["data"] / REFS_DIR
+    try:
+        with _refs_pull_lock(top):
+            return _pull_refs_locked(c, top)
+    except TimeoutError as ex:
+        print(f"pull refs: FAILED {ex}")
+        return False
+
+
+def tick_refs(c):
+    """The tick's fetch, whatever `pull` lists and whether this host renders."""
+    if _has_queue_home() and refs_due(c):
+        try:
+            tried = c["data"] / c["host"] / REFS_TRIED   # first, and out of refs/: a pull that gets no lock there writes no stamp
+            tried.parent.mkdir(parents=True, exist_ok=True)
+            tried.write_text(json.dumps({"at": c["tz_now"].isoformat()}) + "\n")
+            pull_refs(c)
+        except Exception as ex:  # cq: broad-except as the tick's ssh pull: a failure is its line, never the tick's
+            print(f"pull refs: FAILED {ex}")
+
+
+def refs_due(c):
+    """At most hourly, tried or not, as pull_due; the stamp's own `tried` counts too, so a pass's fetch does."""
+    if not pull_due(c, c["data"] / c["host"] / REFS_TRIED):
+        return False
+    try:
+        return c["tz_now"] - dt.datetime.fromisoformat(refs_stamp(c)["tried"]) >= PUSH_EVERY
+    except (ValueError, KeyError, TypeError):
+        return True
 
 
 def push_due(c, marker):
@@ -7035,6 +7145,7 @@ def _cmd_tick_locked(c, export=False):
     # a host whose records no other may read raw (a yard node, its job's `tick --export`) writes its one folder out,
     # and every host with a queue home publishes its closed-key records copy at most every 6 hours (S7)
     _tick_outward(c, now, export)
+    tick_refs(c)
     # the other hosts' folders, at most hourly, on any tick (trim-node-usage): before it the pull ran on the render
     # path alone, once a morning, so trim's 00:30 night read the nodes' and the laptop's day a day late. A failure is
     # the line it prints; the marker is written either way, so a failing pull waits its hour
@@ -7199,6 +7310,9 @@ def _publish_export_fenced(c, fenced_dir, parsed, dest, persist, state, since=No
             _save_export_hot(hfile, n.get("hot"), held)
         state.update(taint=taint_print({_sid_key(s) for s in n["hot"]}), all_fenced=bool(n.get("fenced")),
                      days_stood=bool(n.get("old")))   # a calls/ that does not list: its exported days were judged again
+        # what did not read here while the last export's copy of it goes out: copy.json says so
+        state["stood"] = [x for x in n["stood"] if x in records_publish.PUBLISH_RECORDS or in_published_window(x, state)]
+        state["stood"] += ["calls/"] if calls_unlisted(c["data"] / c["host"]) else []
         gone = [*n["lost"], *n["unsent"], *("calls/" + x for x in n.get("unread") or () if "calls/" + x not in n["stood"])]
         if NAMELESS_COPY in n["stood"]:
             (fenced_dir / NAMELESS_COPY).unlink(missing_ok=True)
@@ -7389,6 +7503,8 @@ def cmd_publish(c, dry_run=False, export=False, root=False, window=None, review_
                 include_calls=not bool(taint_state.get("records_only")), window_days=win, review_days=rwin,
                 host_aliases=_publish_host_aliases(c),
                 only=set(sent.get("sessions") or ()) if taint_state.get("unproven") else None,
+                left_out=[*(taint_state.get("left_out") or ()), *(taint_state.get("stood") or ())],
+                torn=records_publish.torn_records(record_sources(c)),
             )
             # a root where a file is left out: later publishes may be refused until it is mended, and a child's parent
             # would keep the rows confidential by now within reach all that time
@@ -7436,7 +7552,8 @@ def main(argv=None):
     p.add_argument("--days", type=int, default=3)
     p = sub.add_parser("branches")
     p.add_argument("--days", type=int, help="the last N days (default: from this host's oldest day file)")
-    sub.add_parser("pull")
+    p = sub.add_parser("pull")
+    p.add_argument("--refs", action="store_true", help="the hosts' published records alone (<data>/refs), no ssh")
     sub.add_parser("push")
     p = sub.add_parser("publish")
     p.add_argument("--dry-run", action="store_true", help="build and measure the published copy without pushing")
@@ -7475,7 +7592,16 @@ def main(argv=None):
     elif a.cmd == "branches":
         cmd_branches(c, a.days)
     elif a.cmd == "pull":
-        return 0 if cmd_pull(c) else 1
+        try:
+            refs = pull_refs(c)
+        except OSError as ex:   # <data>/refs cannot be written: the ssh sources still come
+            print(f"pull refs: FAILED {ex}")
+            refs = False
+        if a.refs:
+            if refs is None:
+                print("pull refs: no queue home here (wharf-runs/queue-repo), so no host's published records")
+            return 0 if refs else 1
+        return 0 if cmd_pull(c) and refs is not False else 1
     elif a.cmd == "push":
         return 0 if cmd_push(c, force=True) else 1
     elif a.cmd == "publish":

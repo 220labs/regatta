@@ -150,6 +150,10 @@
   request whose landing is redacted and all that names it (number, branch, commits), and a seal (a digest) keeps an old copy
   from bringing them back. A checkout elsewhere that only shares the repo's name gives none, and a source read in part claims
   no coverage (`tests/trim_family_store.py`).
+- evolve-any-node-build S8 (2026-12-29): `usage-report pull --refs`, bare `pull`, and every host's `tick` at most hourly, whatever `pull`
+  lists, fetch every host's published records into `<data>/refs/<host mark>/`, with a stamp of the last fetch the home answered and each copy's
+  commit, time and host. No ssh source may be named `refs`. A published copy holds `copy.json`: the classes that did not read on its
+  host (an exported copy that stands in for one too), whether rows were held back, and whether the ops verdicts hold a line that does not parse.
 - `lib/families.py` (work-sizing S12): pure observation readers, canonical set-union evidence merge and start projections
   (`evidence`, `merge_evidence`, `merge_intervals`, `run_obs`, `rotation_obs`, `usage_obs`, `loop_row`, `fix_link_obs`,
   `finish_row`, `pr_obs`, `proof_obs`, `read_run_files`, `read_usage_files`, `project_start`, `start`, `minutes`, `spend`,
