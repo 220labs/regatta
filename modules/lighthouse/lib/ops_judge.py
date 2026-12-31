@@ -28,6 +28,12 @@ a host twelve unattended research runs a day, which the councils share, so Codex
 the rest. A read counts once a vendor started. The desk's own hourly job runs it (install.sh --schedule), only once
 `ops arm` armed the desk, asked again before each read and each act; where this host has no wall for a vendor's arm (council's seatbelt is macOS's) it says so and
 reads nothing. A pass that could not read or write what it needed exits 3. `--dry-run` lists the bugs due from anywhere, asks no vendor and writes nothing; `--limit` prints the cap.
+
+With a queue home (`wharf-runs/queue-repo`) the desk calls no vendor: the same hourly job offers one bug a pass on
+refs/regatta/judge and settles the answer (`exchange`), and a Mac's own job, `--read`, reads it (`run_read`) after asking
+the desk's switch over ssh, `--check-read` (`check_read`). `--reset`, attended and only while off, pairs the ref and the
+ledger again. Callers, exits and recovery: the README's "The judge exchange". All above is the standalone pass's too.
+
 State: ops-judge.json (the reads' times; each bug's last one, as [when, the time of main's tip it saw]; and `owed`, a
 verdict not acted on yet); a row an act in ops-judge.jsonl, never the bug's words.
 """
@@ -69,6 +75,7 @@ MAIN = "refs/remotes/origin/%s"   # of each target's own primary branch (Judge.t
 MARK = "<!-- regatta-judge: gone -->"   # `regatta-`: plumb's day_fixed, which reads the close comment's words, strips it
 MISSES = 2               # bugs in a row whose words did not read, or no vendor answered, that end a pass
 HEX32, HEX40, HEX64 = (re.compile("[0-9a-f]{%d}" % n) for n in (32, 40, 64))
+ISSUE_KEY = re.compile(r"[1-9]\d*")
 GITHUB_ID_MAX = 2 ** 53 - 1
 DIFF_PIN = (
     "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false",
@@ -536,6 +543,59 @@ def share(parts: list, room: int) -> list:
     return out
 
 
+def _save_state(path: Path, st: dict) -> None:
+    """Atomically write and fsync ops-judge.json and its parent folder."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    with tmp.open("w", encoding="utf-8") as f:
+        f.write(json.dumps(st, sort_keys=True))
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+    folder = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(folder)   # the exchange moves its ref on the strength of a save, which a power loss must not take back
+    finally:
+        os.close(folder)
+
+
+def _check_key_files(o: Any, key: str) -> None:
+    """Fail closed (o.Refused) if KEY, or its live override where the core reads one for KEY, is a dangling link or unreadable."""
+    try:
+        live = o.common.CONFIG / o.common.LIVE
+        for top in (o.common.CONFIG, live):
+            if top == live and key not in o.common.live_keys() and not ops_land.link_gone(live):
+                continue   # config_read ignores such a file too
+            if ops_land.link_gone(top / key):
+                raise o.Refused("%s is behind a link whose target moved" % key)
+            with contextlib.suppress(FileNotFoundError):
+                (top / key).read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as e:
+        raise o.Refused("%s cannot be read (%s)" % (key, type(e).__name__))
+
+
+def _read_cap_strict(o: Any) -> int:
+    _check_key_files(o, CAP_KEY)
+    return ops_sweep.read_cap(o, CAP_KEY, CAP_DEFAULT)
+
+
+def queue_home_state(o: Any) -> "tuple[str, str]":
+    """('configured'|'none'|'off'|'unreadable', detail) for wharf-runs/queue-repo."""
+    try:
+        _check_key_files(o, "wharf-runs/queue-repo")
+    except o.Refused as e:
+        return "unreadable", str(e)
+    lines, why = o.common.config_read("wharf-runs/queue-repo")
+    if why:
+        return "unreadable", "wharf-runs/queue-repo does not read (%s)" % why
+    if lines is None:
+        return "none", ""
+    val = lines[0].strip() if lines else ""
+    if not val or val.lower() == "off":
+        return "off", ""
+    return "configured", val
+
+
 def state_file(o: Any) -> Path:
     return o.common.LOG_DIR / "ops-judge.json"
 
@@ -624,36 +684,23 @@ class Judge:
                     self.targets[key] = (slug, clone, MAIN % o.common.primary_branch(clone))
                 elif fenced.startswith(UNREAD_WHY):
                     self.torn[key] = fenced
-        if self.targets and (why or words and not self.owner):   # their words would be a stranger's: left out, unsaid
-            raise o.Refused("helm/mention gives no login (%s)" % (why or "it names none"))
-        st: dict = {}
-        if load_local:
-            try:
-                loaded = json.loads(self.path.read_text(encoding="utf-8"))
-                st = loaded if isinstance(loaded, dict) else {}
-            except FileNotFoundError:
-                st = {}
-            except (OSError, ValueError) as e:   # never read as empty: the week's count would start again
-                raise o.Refused("%s does not read (%s)" % (self.path, type(e).__name__))
+        self.no_login = "helm/mention gives no login (%s)" % (why or "it names none") if why or words and not self.owner else ""
+        if self.targets:   # their words would be a stranger's: left out, unsaid
+            self.need_login()
+        st = ops_land.read_whole(o, self.path) if load_local else {}
         same = st if st.get("log") == self.log else {}   # another logbook's bugs are not this one's; the week's reads are the vendors'
         self.loaded_state = st
         self.st = {"log": self.log, "calls": st.get("calls") or [], "bugs": same.get("bugs") or {}, "owed": same.get("owed") or {}}
 
+    def need_login(self) -> None:
+        """The exchange asks this with no target cloned here too; the standalone pass and `--dry-run` have nothing to judge then."""
+        if self.no_login:
+            raise self.o.Refused(self.no_login)
+
     def save(self) -> None:
         if not self.load_local:
             raise self.o.Refused("stateless judge may not write ops-judge.json")
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_name(self.path.name + ".tmp")
-        with tmp.open("w", encoding="utf-8") as f:
-            f.write(json.dumps(self.st, sort_keys=True))
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, self.path)
-        folder = os.open(self.path.parent, os.O_RDONLY)
-        try:
-            os.fsync(folder)   # the exchange moves its ref on the strength of a save, which a power loss must not take back
-        finally:
-            os.close(folder)
+        _save_state(self.path, self.st)
 
     def say(self, n: object, event: str, **kw: object) -> None:
         self.rows.append(dict({"ts": int(self.now), "number": int(str(n)), "event": event}, **kw))
@@ -1042,10 +1089,10 @@ class Judge:
         return self.drop(n, "closed", "its code is gone")
 
 
-# ---- the desk's exchange ledger (S40; no live caller until S43) -------------------------------------------------------
+# ---- the desk's exchange ledger (S40) -------------------------------------------------------
 
 def desk_ledger(last: Optional[str] = None) -> dict:
-    """S43 pairs this with an idle ref under a create-only lease; existing calls are never reset."""
+    """Paired with an idle ref under a create-only lease (_bootstrap_ledger); existing calls are never reset."""
     return {"v": 1, "last": last, "pending": None, "retiring": None, "seen": {}, "proofs": {}, "cursor": [None, {}]}
 
 
@@ -1064,7 +1111,10 @@ class Desk(Judge):
     Use exchange(), which holds judge.lock, never reads() beside this ledger. `desk_authority` is that reader."""
 
     def __init__(self, o: Any, now: float, js: Any, store: Any, authority: Any) -> None:
+        _check_key_files(o, "helm/logbook-repo")
+        _check_key_files(o, "helm/mention")
         super().__init__(o, now)
+        self.need_login()
         self.js, self.store, self.authority, self.offered = js, store, authority, False
         raw = self.loaded_state
         self.d = whole_ledger(o, raw)
@@ -1083,6 +1133,9 @@ class Desk(Judge):
         if any(not isinstance(c, list) or len(c) != 2 or type(c[0]) is not int or c[0] <= 0
                or c[1] not in self.js.PROVIDERS for c in self.st["calls"]):
             raise self.o.Refused("desk calls are malformed")
+        if any(not isinstance(k, str) or not ISSUE_KEY.fullmatch(k)
+               for m in (self.st["bugs"], self.st["owed"], d["seen"], d["proofs"]) for k in m):
+            raise self.o.Refused("desk issue keys are malformed")
         if any(not isinstance(s, list) or len(s) != 2 or type(s[0]) is not int or not isinstance(s[1], str)
                for s in d["seen"].values()) or any(not isinstance(r, list) or len(r) != 2
                or any(type(t) is not int or t < 0 for t in r) for r in self.st["bugs"].values()):
@@ -1220,7 +1273,7 @@ class Desk(Judge):
 
     def reconcile(self, r: Any, publish: bool = True) -> bool:
         """True only once idle is paired again. Uncertain offers reconcile without accepting or republishing."""
-        if self.authority() is None or ops_sweep.read_cap(self.o, CAP_KEY, CAP_DEFAULT) == 0:
+        if self.authority() is None or _read_cap_strict(self.o) == 0:
             return False
         if self.d["retiring"]:
             return self.acknowledge(r)
@@ -1267,7 +1320,7 @@ class Desk(Judge):
                     and self.now < p["deadlines"][2] and generation == p["generation"] \
                     and row.get("provider", p["call"][1]) in (p["call"][1], "antigravity") else None
                 self.now, current = time.time(), self.authority()
-                if current is None or ops_sweep.read_cap(self.o, CAP_KEY, CAP_DEFAULT) == 0:
+                if current is None or _read_cap_strict(self.o) == 0:
                     return False
                 if self.now >= p["deadlines"][2] or current != p["generation"]:
                     chk = chk if chk and chk.clear_delay else None
@@ -1285,13 +1338,13 @@ class Desk(Judge):
         if not self.idle(self.fresh()) or self.d["pending"] or self.d["retiring"]:
             raise self.o.Refused("judge exchange is not acknowledged before settlement")
         generation = self.settle_generation = self.authority()
-        if generation is None or ops_sweep.read_cap(self.o, CAP_KEY, CAP_DEFAULT) == 0:
+        if generation is None or _read_cap_strict(self.o) == 0:
             return False
         proof = self.d["proofs"].get(n)
         if proof is None or self.st["owed"][n].get("tried") and issue["state"] == "closed" and issue.get("state_reason") == "not_planned":
             return True
         chk = self.verify_answer(proof["binding"], proof["row"]) if generation == proof["generation"] else None
-        if self.authority() != generation or ops_sweep.read_cap(self.o, CAP_KEY, CAP_DEFAULT) == 0:
+        if self.authority() != generation or _read_cap_strict(self.o) == 0:
             return False
         if chk and chk.owed:
             return True
@@ -1305,7 +1358,7 @@ class Desk(Judge):
 
     def before_write(self, n: str, closed: bool = False) -> bool:
         proof = self.d["proofs"].get(n)
-        return self.authority() == self.settle_generation and ops_sweep.read_cap(self.o, CAP_KEY, CAP_DEFAULT) > 0 \
+        return self.authority() == self.settle_generation and _read_cap_strict(self.o) > 0 \
             and (closed or proof is None or proof["generation"] == self.settle_generation)
 
     def pass_once(self, generation: str) -> str:
@@ -1316,7 +1369,7 @@ class Desk(Judge):
         self.d["proofs"] = {n: p for n, p in self.d["proofs"].items() if n in self.st["owed"]}
         due = self.due()   # complete open-list pruning, even when all room is spent
         self.save()
-        cap = ops_sweep.read_cap(self.o, CAP_KEY, CAP_DEFAULT)
+        cap = _read_cap_strict(self.o)
         if self.calls(WEEK) >= cap or self.calls(DAY) >= math.ceil(cap / 7):
             return "day or week full"
         end, misses = time.monotonic() + PASS_S, 0
@@ -1360,13 +1413,73 @@ class Desk(Judge):
         return "%d bugs in a row did not read" % misses if misses >= MISSES else "no question due"
 
 
-def exchange(o: Any, js: Any, store: Any, authority: Any) -> int:
-    """Library entry, not wired to a CLI or job. Same judge.lock as S28; all errors stop the pass with exit 3."""
+def _bootstrapped(js: Any, store: Any, last: str) -> bool:
+    """Whether the ref that stands is the idle one this desk made as LAST. A torn or absent ref is not; one that did not
+    read raises."""
+    try:
+        return bool(js.get(store).row == {"v": 1, "state": "idle", "last": last})
+    except js.JudgeError as e:
+        if e.kind not in ("torn", "absent"):
+            raise
+        return False
+
+
+def _bootstrap_ledger(o: Any, now: float, js: Any, store: Any) -> bool:
+    """Pair refs/regatta/judge (create-only empty lease) with ops-judge.json on first activation. A random id is saved first,
+    as `bootstrap`, and the ref is created naming it, so a pass that lost the push's answer or died before it paired is
+    finished by the next one; an idle ref that names another id, or none, is another desk's and refused.
+    Returns False when no logbook is configured (caller exits 0 without writing anything)."""
+    raw = ops_land.read_whole(o, state_file(o))
+    if "desk" in raw:
+        return True
+    _check_key_files(o, "helm/logbook-repo")
+    words, why = o.common.config_read("helm/logbook-repo")
+    log_cfg = " ".join(words).strip() if words else ""
+    if why or words and not re.fullmatch(r"[\w.-]+/[\w.-]+", log_cfg):
+        raise o.Refused("helm/logbook-repo does not read%s" % (" (%s)" % why if why else ""))
+    if not log_cfg:
+        return False
+    if raw:
+        if "log" in raw and raw["log"] is not None and not isinstance(raw["log"], str):
+            raise o.Refused("pre-bootstrap ops-judge.json log does not read")
+        if "calls" in raw and not isinstance(raw["calls"], list):
+            raise o.Refused("pre-bootstrap ops-judge.json calls does not read")
+        if raw.get("log") == log_cfg and any(k in raw and not isinstance(raw[k], dict) for k in ("bugs", "owed")):
+            raise o.Refused("pre-bootstrap ops-judge.json history does not read")
+    mark = raw.get("bootstrap")
+    if "bootstrap" in raw and not (isinstance(mark, str) and HEX32.fullmatch(mark)):
+        raise o.Refused("pre-bootstrap ops-judge.json names no bootstrap id")
+    j = Judge(o, now)
+    j.need_login()
+    last = mark or secrets.token_hex(16)
+    j.st["desk"] = desk_ledger(last)
+    chk = object.__new__(Desk)
+    chk.o, chk.js, chk.st, chk.d = o, js, j.st, j.st["desk"]
+    chk.validate()
+    if mark is None:   # the file as it was, and the id: a lost ledger stays seen as lost by --reset
+        _save_state(j.path, dict(raw, bootstrap=last))
+    if not js.bootstrap(store, last).ok and not _bootstrapped(js, store, last):
+        before = {k: v for k, v in raw.items() if k != "bootstrap"}
+        if before:   # the file goes back as it was: a lost ledger must not come back as an empty one that reads
+            _save_state(j.path, before)
+        else:
+            j.path.unlink(missing_ok=True)
+        raise o.Refused("desk ledger missing while refs/regatta/judge already exists; transfer the ledger from the old desk or run `ops judge --reset`")
+    j.save()
+    return True
+
+
+def exchange(o: Any, js: Any, store: Any, authority: Any, *, bootstrap: bool = False) -> int:
+    """Desk-side exchange pass under judge.lock; all errors stop the pass with exit 3."""
     def pass_fn(o: Any, now: float) -> "tuple[str, int]":
         try:
             generation = authority()
-            if generation is None or ops_sweep.read_cap(o, CAP_KEY, CAP_DEFAULT) == 0:
+            if generation is None or _read_cap_strict(o) == 0:
                 return "off or paused", 0
+            _check_key_files(o, "helm/logbook-repo")
+            _check_key_files(o, "helm/mention")
+            if bootstrap and not _bootstrap_ledger(o, now, js, store):
+                return "off: no logbook is configured", 0
             j = Desk(o, now, js, store, authority)
             if j.log is None:   # saves nothing: the key may come back, and each bug's delay with it
                 return "off: no logbook is configured", 0
@@ -1376,7 +1489,7 @@ def exchange(o: Any, js: Any, store: Any, authority: Any) -> int:
                 return why, 3 if j.unread or j.missed or torn else 0
             finally:
                 ops_land.write_rows(o.common.LOG_DIR / "ops-judge.jsonl", j.rows)
-        except (o.Refused, js.JudgeError, OSError, ValueError, TypeError, KeyError) as e:
+        except (o.Refused, js.JudgeError, OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError) as e:
             return "unread: %s" % e, 3
     try:
         return run(o, pass_fn=pass_fn)
@@ -1385,7 +1498,7 @@ def exchange(o: Any, js: Any, store: Any, authority: Any) -> int:
         return 3
 
 
-# ---- the live check of the desk's switch (S41; no caller until S43) ---------------------------------------------------
+# ---- the live check of the desk's switch (S41) ---------------------------------------------------
 #
 # A reader asks the desk itself, over ssh or here where it is the desk, before it looks at the issue (`preflight`) and again
 # at each start of a vendor (`admission`). The desk reads its own files alone, never the ref nor GitHub, and answers one line.
@@ -1395,8 +1508,19 @@ FRAME_MAX = 1024         # bytes of one line either way
 CHECK_CMD = ('c="${REGATTA_CONFIG:-$HOME/.config/regatta}"; r="$(head -n 1 "$c/home" 2>/dev/null)"; [ -n "$r" ] || exit 3; '
              'exec "$r/modules/lighthouse/bin/ops" judge --check-read')
 STOPS = ("off", "paused", "full", "expired", "changed")   # clean stops, exit 0; every other word but `ok` is an error, exit 3
-FAULTS = ("role", "cap", "logbook", "ledger", "arm", "unknown", "ask", "clock", "provider", "digest", "busy")
+FAULTS = ("role", "cap", "logbook", "ledger", "arm", "unknown", "ask", "clock", "provider", "digest", "busy", "queue", "mention")
 SESSION = ("CLAUDE_CODE_SESSION_ID", "CLAUDE_UNATTENDED", "CLAUDECODE")   # bin/ops desk_refusal's
+
+
+def _agent_session(o: Any) -> bool:
+    """True inside any interactive or unattended agent session (keeps REGATTA_UNATTENDED=ops-judge allowed for turn_env())."""
+    marks = getattr(o.common, "AGENT_MARKS", ())
+    caller_ids = tuple(k for _, k in getattr(o.common, "SESSION_CALLER_IDS", ()))
+    env_keys = (*SESSION, *(k for k in SESSION_ENV if k != "REGATTA_UNATTENDED"), *UNATTENDED_ENV, *marks, *caller_ids)
+    return bool(any(os.environ.get(k) for k in env_keys)
+                or os.environ.get("REGATTA_UNATTENDED") not in (None, "", "ops-judge")
+                or os.environ.get("DISPATCH_WIP_UNATTENDED") == "1"
+                or os.environ.get("AUTOFINISH_CALLER_UNATTENDED"))
 
 
 def desk_authority(o: Any) -> Optional[str]:
@@ -1446,17 +1570,21 @@ def desk_word(o: Any, js: Any, r: dict) -> "tuple[str, Optional[str], list]":
     """(word, pinned main, providers) for request R from the desk's own files, the switch read last. Nothing is written."""
     at = "cap"   # named before each read, so the one that fails is said
     try:
-        for at, key in (("cap", CAP_KEY), ("logbook", "helm/logbook-repo")):
-            if any(ops_land.link_gone(top / key) for top in (o.common.CONFIG, o.common.CONFIG / o.common.LIVE)):
-                return at, None, []
+        for at, key in (("cap", CAP_KEY), ("logbook", "helm/logbook-repo"), ("mention", "helm/mention"), ("queue", "wharf-runs/queue-repo")):
+            _check_key_files(o, key)
+        at = "queue"
+        if queue_home_state(o)[0] != "configured":
+            return at, None, []
         at = "cap"
-        with contextlib.suppress(FileNotFoundError):   # config_read takes a layer that does not read as none, so a pause as the base cap
-            (o.common.CONFIG / o.common.LIVE / CAP_KEY).read_text(encoding="utf-8-sig")
         cap = ops_sweep.read_cap(o, CAP_KEY, CAP_DEFAULT)
         at = "logbook"
         words, why = o.common.config_read("helm/logbook-repo")
         log = " ".join(words).strip() if words else ""
         if why or words and not re.fullmatch(r"[\w.-]+/[\w.-]+", log):
+            return at, None, []
+        at = "mention"
+        mwords, mwhy = o.common.config_read("helm/mention")
+        if mwhy or mwords and not o.common.owner_login(mwords[0]):
             return at, None, []
         at = "ledger"
         j = object.__new__(Desk)   # Desk's own checks of its rows, without the pass its __init__ sets up
@@ -1497,7 +1625,7 @@ def check_read(o: Any, js: Any, rfd: int, wfd: int) -> int:
     returned none is allowed, though the one allowed before it may still be on its way to its vendor."""
     end = time.monotonic() + ops_land.ADMIT_S
     r = _frame(rfd, end)
-    if any(os.environ.get(k) for k in SESSION) or r is None or not _request_ok(js, r):
+    if _agent_session(o) or r is None or not _request_ok(js, r):
         print("ops judge: refused: no reader's request", file=sys.stderr)
         return 3
     start, away = "digest" in r, o.ops_host()[0]   # its git reads may be slow, so never under the lock
@@ -1569,8 +1697,8 @@ class Look:
 def admission(o: Any, js: Any, ask: dict, provider: Optional[str] = None, digest: Optional[str] = None) -> Iterator[Look]:
     """Ask the desk whether ASK may still be read and, with PROVIDER and the question's DIGEST, whether that vendor may start
     now. o.Refused for every error (exit 3); `off` and its like are the Look's word."""
-    if any(os.environ.get(k) for k in SESSION):
-        raise o.Refused("a Claude Code session asks the desk for no read")
+    if _agent_session(o):
+        raise o.Refused("an agent session asks the desk for no read")
     home, argv = desk_road(o)
     r = {"v": 1, "challenge": secrets.token_hex(16), "id": ask["id"], "issue": ask["issue"], "github_id": ask["github_id"], "ask": ask_digest(js, ask)}
     r.update({"provider": provider, "digest": digest} if provider else {})
@@ -1838,19 +1966,44 @@ def run(o: Any, pass_fn: Any = judge) -> int:
     return code
 
 
-# ---- the Mac reader pass (S42; no CLI route or job until S43) --------------------------------------------------------
+# ---- the Mac reader pass (S42) --------------------------------------------------------
 
 READER_ENV = "LIGHTHOUSE_JUDGE_READ"
 REF_TIMEOUT = 120        # s one dispatch-queue judge call may take
-SESSION_ENV = ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID",
+UNATTENDED_ENV = ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "CODEX_CI", "WEEKLY_RUN", "SKIPPER_SCOPE")
+SESSION_ENV = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID",
                "CLAUDE_UNATTENDED", "REGATTA_UNATTENDED", "CODEX_SESSION_ID", "CODEX_THREAD_ID",
-               "CODEX_CI", "AGY_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "GEMINI_CLI", "GEMINI_SESSION_ID")
+               "AGY_SESSION_ID", "AGY_CLI", "ANTIGRAVITY_CONVERSATION_ID",
+               "GEMINI_CLI", "GEMINI_SESSION_ID", "GEMINI_CLI_HOME", "CLAUDE_CODE_SESSION_ATTENDED")
+
+
+def _unattended_refusal(o: Any) -> Optional[str]:
+    """Why this caller is unattended/non-interactive (refused for attended-only verbs), or None."""
+    who = o.common.unattended_caller()
+    if who:
+        return str(who)
+    for k in UNATTENDED_ENV:
+        if os.environ.get(k):
+            return k
+    if os.environ.get("DISPATCH_WIP_UNATTENDED") == "1":
+        return "DISPATCH_WIP_UNATTENDED=1"
+    if os.environ.get("CLAUDE_CODE_SESSION_ATTENDED") == "0":
+        return "CLAUDE_CODE_SESSION_ATTENDED=0"
+    return None
 
 
 def _session_refusal(o: Any) -> bool:
     """True inside any interactive or unattended agent session."""
-    caller_ids = tuple(k for _, k in getattr(o.common, "SESSION_CALLER_IDS", ()))
-    return bool(o.common.unattended_caller() or any(os.environ.get(k) for k in (*SESSION, *SESSION_ENV, *caller_ids)))
+    return bool(_unattended_refusal(o) or _agent_session(o) or os.environ.get("REGATTA_UNATTENDED"))
+
+
+def _desk_caller_refusal(o: Any) -> Optional[str]:
+    """Why this caller may not run the desk's `ops judge` pass (exit 2), or None."""
+    if _session_refusal(o):
+        return "refused in an interactive or unattended agent session (use --dry-run)"
+    if os.environ.get(READER_ENV):
+        return "refused with %s set: the desk's job runs outside the reader's job" % READER_ENV
+    return o.desk_refusal()
 
 
 def reader_refusal(o: Any) -> Optional[str]:
@@ -1878,7 +2031,7 @@ def ref_call(o: Any, verb: str, payload: Optional[dict] = None, *extra: str, as_
     dq = ref_tool(o)
     if not dq:
         return 7, {"no_home": True}, "dispatch-queue is not installed"
-    env = {k: v for k, v in os.environ.items() if k != READER_ENV} if as_desk else o.child_env()
+    env = dict(os.environ) if as_desk else o.child_env()
     try:
         pr = subprocess.Popen([sys.executable, str(dq), "judge", verb, *extra],
                               stdin=subprocess.PIPE if payload is not None else subprocess.DEVNULL,
@@ -1963,7 +2116,13 @@ def read_pass(o: Any, js: Any, store: Any) -> "tuple[str, int]":
     """One Mac reader pass over refs/regatta/judge: fetch fresh, ask S41, reconstruct S39, lease, turn, answer."""
     try:
         c = council(o)
-        r = js.get(store)
+        try:
+            r = js.get(store)
+        except js.JudgeError as e:   # this first look alone: a ref gone once a question was read is an error below
+            if e.kind != "absent":
+                raise
+            # a desk not armed yet has made no ref. One lost after that is the desk's own exit 3 (S43's D1)
+            return "no question offered (the desk has not started the exchange: %s is not there)" % js.REF, 0
         row = r.row
         if row["state"] != "ask":
             return "no question offered (%s)" % row["state"], 0
@@ -1981,9 +2140,9 @@ def read_pass(o: Any, js: Any, store: Any) -> "tuple[str, int]":
             if store.age(ask) >= js.START_S:
                 return "expired", 0
             for key in ("helm/logbook-repo", "helm/mention"):
-                if any(ops_land.link_gone(top / key) for top in (o.common.CONFIG, o.common.CONFIG / o.common.LIVE)):
-                    raise o.Refused("%s is behind a link whose target moved" % key)
+                _check_key_files(o, key)
             j = Judge(o, desk_clock(), load_local=False)
+            j.need_login()
             if None in j.torn:
                 raise o.Refused("the logbook: %s" % j.torn[None])
             if not j.log:
@@ -2022,12 +2181,12 @@ def read_pass(o: Any, js: Any, store: Any) -> "tuple[str, int]":
             return _read_taken(o, js, store, c, j, ask, taken, q, look.providers, offset)
         finally:
             store.clock = base_clock
-    except (o.Refused, js.JudgeError, OSError, ValueError, TypeError, KeyError) as e:
+    except (o.Refused, js.JudgeError, OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError) as e:
         return "unread: %s" % e, 3
 
 
 def run_read(o: Any, js: Any, store: Any) -> int:
-    """Library entry for the Mac reader pass (no CLI route until S43). Requires Darwin, the reader job and judge-read.lock."""
+    """The Mac reader pass behind `ops judge --read`. Requires Darwin, the reader job and judge-read.lock."""
     why = reader_refusal(o)
     if why:
         print("ops judge --read: %s" % why, file=sys.stderr)
@@ -2052,11 +2211,215 @@ def run_read(o: Any, js: Any, store: Any) -> int:
     return code
 
 
+_JS_CACHE: dict = {}
+
+
+def load_judge_store(o: Any) -> Any:
+    """Load wharf-runs' lib/judge_store.py once per path so JudgeError identity stays stable."""
+    dq = ref_tool(o)
+    if not dq:
+        raise o.Refused("wharf-runs' dispatch-queue is not installed")
+    js_path = dq.resolve().parent.parent / "lib" / "judge_store.py"
+    if not js_path.is_file():
+        raise o.Refused("wharf-runs' lib/judge_store.py is not installed (update wharf-runs)")
+    key = str(js_path)
+    if key not in _JS_CACHE:
+        _JS_CACHE[key] = o.common.load_source("ops_judge_store", key)
+    return _JS_CACHE[key]
+
+
+class _VerbStore:
+    """Store handle for _CliJS: holds clock offset for reader age checks and carries desk/reader mode."""
+
+    def __init__(self, js: Any, as_desk: bool) -> None:
+        self._js, self.as_desk, self.clock = js, as_desk, time.time
+
+    def age(self, row: dict) -> float:
+        age = self.clock() - row["at"]
+        if age < -self._js.SKEW_S:
+            raise self._js.JudgeError("clock", "the ask was issued %d s ahead of this clock" % -age)
+        return age
+
+
+class _CliJS:
+    """judge_store facade routing ref transitions through bounded `dispatch-queue judge` calls."""
+
+    def __init__(self, o: Any, js: Any) -> None:
+        self._o, self._js = o, js
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._js, name)
+
+    def _call(self, store: Any, verb: str, payload: Optional[dict] = None) -> Any:
+        rc, data, err = ref_call(self._o, verb, payload, as_desk=store.as_desk)
+        word, sha, row = data.get("word"), data.get("sha"), data.get("row")
+        if rc == 0 and word in ("ok", "lost", "expired", "waiting") and isinstance(sha, str) and isinstance(row, dict):
+            if verb == "get" and word == "ok" and self._js.row_refusal(row) is not None:
+                raise self._js.JudgeError("torn", "judge ref returned a malformed row")
+            return self._js.Result(word, sha, row)
+        kind = data.get("kind") if isinstance(data.get("kind"), str) else ("refused" if rc == 2 else "unread")
+        why = err[len(kind) + 2:] if err.startswith(kind + ": ") else err   # JudgeError puts its kind in front again
+        raise self._js.JudgeError(kind, why or "dispatch-queue judge %s exited %d" % (verb, rc))
+
+    def _offset(self, store: Any) -> int:
+        diff = int(round(store.clock() - time.time()))
+        return diff if abs(diff) <= self._js.SKEW_S else 0
+
+    def get(self, store: Any) -> Any: return self._call(store, "get")
+    def bootstrap(self, store: Any, last: Optional[str] = None) -> Any: return self._call(store, "bootstrap", {"last": last})
+    def reset(self, store: Any, last: Optional[str] = None) -> Any: return self._call(store, "reset", {"last": last})
+    def offer(self, store: Any, base: str, ask: dict) -> Any: return self._call(store, "offer", {"base": base, "ask": ask})
+    def take(self, store: Any, ask: dict) -> Any: return self._call(store, "take", {"ask": ask, "offset": self._offset(store)})
+    def retire(self, store: Any, base: str, ask_id: str) -> Any: return self._call(store, "retire", {"base": base, "ask_id": ask_id})
+
+    def answer(self, store: Any, taken: dict, outcome: str, provider: Optional[str] = None,
+               evidence: Optional[str] = None) -> Any:
+        return self._call(store, "answer", {"taken": taken, "outcome": outcome, "provider": provider,
+                                            "evidence": evidence, "offset": self._offset(store)})
+
+
+def cli_store(o: Any, as_desk: bool) -> "tuple[Any, Any]":
+    """(_CliJS, _VerbStore) wired to bounded `dispatch-queue judge` calls."""
+    js = load_judge_store(o)
+    return _CliJS(o, js), _VerbStore(js, as_desk=as_desk)
+
+
+def _valid_ledger_state(o: Any, js: Any, raw: dict) -> Optional[dict]:
+    """Normalized copy of a surviving desk ledger (pending/retiring cleared), or None if lost/torn. A whole ledger from
+    before the pairing, with no `desk` yet, survives too: its reads, history and owed verdicts are real."""
+    if not isinstance(raw, dict):
+        return None
+    log = raw.get("log")
+    if log is not None and (not isinstance(log, str) or not re.fullmatch(r"[\w.-]+/[\w.-]+", log)):
+        return None
+    d = raw.get("desk", desk_ledger())
+    if not isinstance(d, dict) or d.keys() != desk_ledger().keys() or type(d.get("v")) is not int or d["v"] != 1:
+        return None
+    if any(not isinstance(raw.get(k), t) for k, t in (("calls", list), ("bugs", dict), ("owed", dict))):
+        return None
+    orig = {"log": log, "calls": list(raw["calls"]), "bugs": dict(raw["bugs"]),
+            "owed": dict(raw["owed"]), "desk": dict(d)}
+    try:
+        chk = object.__new__(Desk)
+        chk.o, chk.js, chk.st, chk.d = o, js, orig, orig["desk"]
+        chk.validate()
+    except (o.Refused, js.JudgeError, ValueError, TypeError, KeyError, RecursionError):
+        return None
+    return {"log": log, "calls": list(raw["calls"]), "bugs": dict(raw["bugs"]),
+            "owed": dict(raw["owed"]), "desk": dict(d, pending=None, retiring=None)}
+
+
+def _do_reset(o: Any, js: Any, store: Any) -> int:
+    if ops_land.arm_generation(o) is not None:
+        print("ops judge --reset: refused: the desk was armed meanwhile; run `ops arm --off` first", file=sys.stderr)
+        return 2
+    cap = _read_cap_strict(o)
+    _check_key_files(o, "helm/logbook-repo")
+    words, lwhy = o.common.config_read("helm/logbook-repo")
+    log_cfg = " ".join(words).strip() if words else ""
+    if lwhy or words and not re.fullmatch(r"[\w.-]+/[\w.-]+", log_cfg):
+        raise o.Refused("helm/logbook-repo does not read%s" % (" (%s)" % lwhy if lwhy else ""))
+    if js is None or store is None:
+        js, store = cli_store(o, as_desk=False)
+    try:
+        raw = json.loads(state_file(o).read_text(encoding="utf-8"))
+    except (FileNotFoundError, OSError, ValueError, RecursionError):
+        raw = None
+    st = _valid_ledger_state(o, js, raw) if isinstance(raw, dict) else None
+    new_last = secrets.token_hex(16)
+    res = js.reset(store, new_last)
+    if not res.ok:
+        raise o.Refused("reset did not update refs/regatta/judge (%s)" % res.word)
+    now_i, lost = int(time.time()), st is None
+    if lost:
+        charge = cap if cap > 0 else CAP_DEFAULT
+        st = {"log": log_cfg or None, "calls": [[now_i, "codex"]] * charge,
+              "bugs": {}, "owed": {}, "desk": desk_ledger(new_last)}
+        note = "lost ledger charged %d reads for the week" % len(st["calls"])
+        if os.path.lexists(state_file(o)):   # what did not read is evidence, and may read later: never the only copy lost
+            aside = state_file(o).with_name("%s.lost-%d-%s" % (state_file(o).name, now_i, secrets.token_hex(4)))
+            os.replace(state_file(o), aside)
+            note += "; the old file is kept at %s" % aside
+    elif log_cfg and st.get("log") != log_cfg:
+        st = {"log": log_cfg, "calls": st["calls"], "bugs": {}, "owed": {}, "desk": desk_ledger(new_last)}
+        note = "logbook changed: logbook state cleared, %d call(s) preserved" % len(st["calls"])
+    else:
+        st["desk"]["last"] = new_last
+        note = "existing ledger preserved"
+    _save_state(state_file(o), st)
+    print("ops judge --reset: reset refs/regatta/judge to idle (%s); %s" % (new_last, note))
+    return 0
+
+
+def cmd_reset(o: Any, js: Any = None, store: Any = None) -> int:
+    """Attended `ops judge --reset`: on the desk host while off, replace refs/regatta/judge by exact lease with a new
+    idle paired to the ledger; a lost or torn ledger is charged a full week's cap."""
+    why = ops_land.owner_only(o, "ops judge --reset", "resetting the judge exchange replaces refs/regatta/judge")
+    if not why:
+        u = _unattended_refusal(o)
+        if u:
+            why = "resetting the judge exchange is attended only (%s)" % u
+    if not why and os.environ.get(READER_ENV):
+        why = "the reader's job never runs `ops judge --reset` (%s is set)" % READER_ENV
+    if why:
+        print("ops judge --reset: refused: %s" % why, file=sys.stderr)
+        return 2
+    try:
+        if ops_land.arm_generation(o) is not None:
+            print("ops judge --reset: refused: the desk is armed; run `ops arm --off` first", file=sys.stderr)
+            return 2
+    except o.Refused as e:
+        print("ops judge --reset: unread: %s" % e, file=sys.stderr)
+        return 3
+    qstate, qwhy = queue_home_state(o)
+    if qstate != "configured":
+        print("ops judge --reset: %s: %s" % (("unread", qwhy) if qstate == "unreadable" else ("refused", "no queue home configured (wharf-runs/queue-repo)")), file=sys.stderr)
+        return 3 if qstate == "unreadable" else 2
+    path = o.common.LOG_DIR / "judge.lock"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lock = open(path, "a", encoding="utf-8")
+    except OSError as e:
+        print("ops judge --reset: unread: %s" % e, file=sys.stderr)
+        return 3
+    with lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print("ops judge --reset: refused: another judge pass holds %s" % path, file=sys.stderr)
+            return 3
+        try:
+            if js is None or store is None:
+                js, store = cli_store(o, as_desk=False)
+            return _do_reset(o, js, store)
+        except (o.Refused, OSError, ValueError, TypeError, RecursionError, *((js.JudgeError,) if js is not None else ())) as e:
+            print("ops judge --reset: unread: %s" % e, file=sys.stderr)
+            return 3
+
+
 def cmd(o: Any, a: Any) -> int:
     try:
         if a.limit:
-            print(ops_sweep.read_cap(o, CAP_KEY, CAP_DEFAULT))
+            print(_read_cap_strict(o))
             return 0
+        if getattr(a, "check_read", False):
+            js = load_judge_store(o)
+            return check_read(o, js, 0, 1)
+        if getattr(a, "reset", False):
+            return cmd_reset(o)
+        if getattr(a, "read", False):
+            why = reader_refusal(o)
+            if why:
+                print("ops judge --read: %s" % why, file=sys.stderr)
+                return 2
+            if sys.platform != "darwin":
+                print("ops judge --read: requires macOS for vendor seatbelts (this is %s)" % sys.platform, file=sys.stderr)
+                return 3
+            qstate, qwhy = queue_home_state(o)
+            if qstate != "configured":
+                raise o.Refused(qwhy or "no queue home configured (wharf-runs/queue-repo)")
+            js, store = cli_store(o, as_desk=False)
+            return run_read(o, js, store)
         if a.dry_run:
             j = Judge(o, time.time())
             due = j.due() if j.targets else []
@@ -2066,14 +2429,46 @@ def cmd(o: Any, a: Any) -> int:
                 print("ops judge: unread: %s" % why, file=sys.stderr)
             print("ops judge: %d due; nothing asked, nothing written" % len(due))
             return 3 if j.missed else 0
-        off = o.stands_off("judge")
-        return run(o) if off is None else off
+        why = _desk_caller_refusal(o)
+        if why:
+            print("ops judge: %s" % why, file=sys.stderr)
+            return 2
+        verdict, _home, line = o.common.role_host("desk")
+        if verdict in ("standby", "skip"):
+            print("ops judge: %s" % line)
+            return 0
+        qstate, qwhy = queue_home_state(o)
+        if qstate == "unreadable":
+            raise o.Refused(qwhy)
+        if qstate == "configured":
+            if verdict == "closed":
+                raise o.Refused(line or "role desk is closed")
+            if verdict is None:
+                _check_key_files(o, "lighthouse/ops-host")
+            gen = desk_authority(o)
+            cap = _read_cap_strict(o)
+            if gen is None or cap == 0:
+                print("ops judge: off or paused")
+                return 0
+            js, store = cli_store(o, as_desk=True)
+            return exchange(o, js, store, lambda: desk_authority(o), bootstrap=True)
+        off = o.stands_off("judge")   # from here S28's own pass, its exits as they were
+        if off is not None:
+            return off
+        if o.armed()[0] and not {"desk", "bootstrap"}.isdisjoint(ops_land.read_whole(o, state_file(o))):
+            raise o.Refused("judge exchange ledger is paired or being paired, but wharf-runs/queue-repo is missing or off")
+        return run(o)
     except o.Refused as e:
-        print("ops judge: unread: %s" % e, file=sys.stderr)
+        tag = " --read" if getattr(a, "read", False) else ""
+        print("ops judge%s: unread: %s" % (tag, e), file=sys.stderr)
         return 2 if a.limit else 3
 
 
 def add_parser(sub: Any) -> None:
     p = sub.add_parser("judge")
-    p.add_argument("--dry-run", action="store_true", help="list the bugs due and ask no vendor; runs anywhere")
-    p.add_argument("--limit", action="store_true", help="print lighthouse/judge-max and read nothing else")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--dry-run", action="store_true", help="list the bugs due and ask no vendor; runs anywhere")
+    g.add_argument("--limit", action="store_true", help="print lighthouse/judge-max and read nothing else")
+    g.add_argument("--read", action="store_true", help="Mac reader: read the desk's standing ask behind macOS's seatbelt")
+    g.add_argument("--check-read", action="store_true", help="desk admission check over stdin/stdout (used over SSH)")
+    g.add_argument("--reset", action="store_true", help="attended reset on the desk host while off: pair ref and ledger")

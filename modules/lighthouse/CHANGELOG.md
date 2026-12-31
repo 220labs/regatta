@@ -49,6 +49,19 @@
 
 - `overlay` wires plumb's `attention.py` on UserPromptSubmit, Stop and a question's PostToolUse too, for the owner's time in
   confidential scopes (`docs/owner-time-2026-12-29.md`), and `--check` names a login without it.
+- `ops judge` exchange wired end to end (issue-loop S43): plain `ops judge` uses only the leased `refs/regatta/judge`
+  exchange via `dispatch-queue judge` when `wharf-runs/queue-repo` is configured (bootstrapping `idle` once under a
+  create-only empty lease paired with `ops-judge.json`, preserving existing `calls`; standalone S28 where never
+  configured; failing closed if configuration is lost after activation). Added `ops judge --read` (Mac reader job,
+  scheduled every 10 minutes from main by `install.sh --schedule-judge-read` with `LIGHTHOUSE_JUDGE_READ=1`,
+  `ProcessType: Standard`, no `LIGHTHOUSE_DESK`, log `ops-judge-read.log`; `--remove-judge-read` unloads and removes it),
+  read-only `ops judge --check-read` over SSH, and attended `ops judge --reset` on the desk host while off (exact-lease
+  replace paired to the ledger, charging a full week's cap on a lost ledger). `ops arm` now passes `ops_land.switch` a
+  fresh generation and `ops-arm.lock`; `--off` stops every later admission without needing the ref, while one turn
+  admitted before `--off` may still finish preparation and run, counted (`tests/ops_judge.py`, `tests/ops.sh`).
+  A first activation cut short is finished by the next pass (an id saved before the ref is created), and `--reset`
+  keeps a ledger that did not read beside the new one. Until the desk's first armed pass creates the ref, `--read` exits 0
+  saying so; a ref lost after that is the desk's exit 3.
 - `account.judge` lets an ongoing caller relax the 5-hour pair's soft bar and pace while keeping every hard and
   weekly ceiling. The default verdict and pick's words stay the same; limits listings mark a refusal by that
   soft bar (`window_soft`) and give an Antigravity login's 5-hour hard ceiling (`window_hard`), every layer read.

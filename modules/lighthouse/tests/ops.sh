@@ -9,7 +9,8 @@ _SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_S
 for v in $(env | sed -n 's/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(DISPATCH[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 unset REGATTA_UNATTENDED   # the other unattended marker, which the loop above never names (AGENTS.md's trap: a suite that tests attended behaviour)
 unset AUTOFINISH_CALLER_UNATTENDED   # unattended_caller() reads it too: `ops arm`'s attended case would refuse under it
-unset LIGHTHOUSE_DESK REGATTA_HOME
+unset LIGHTHOUSE_DESK LIGHTHOUSE_JUDGE_READ REGATTA_HOME
+unset CODEX_SESSION_ID CODEX_THREAD_ID CODEX_CI AGY_SESSION_ID AGY_CLI ANTIGRAVITY_CONVERSATION_ID GEMINI_CLI GEMINI_SESSION_ID GEMINI_CLI_HOME WEEKLY_RUN SKIPPER_SCOPE
 C="$(cd "$(dirname "$0")/.." && pwd)"; OPS="$C/bin/ops"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
@@ -3064,6 +3065,38 @@ cp "$T/sl.keep" "$T/modules/wharf-runs/bin/systemd-launchctl"
 echo other-host > "$(cfg_own lighthouse/ops-host)"; : > "$T/sl.calls"
 lsched --schedule > "$T/out" 2>&1; check "$? $(ls "$LA" | wc -l | tr -d ' ') $(wc -c < "$T/sl.calls" | tr -d ' ')" "1 0 0" "…and the host rule holds there: refused, nothing written or loaded"
 echo "$HOSTNAME_" > "$(cfg_own lighthouse/ops-host)"
+
+echo "install.sh --schedule-judge-read (issue-loop S43): Mac reader job every 10 min with LIGHTHOUSE_JUDGE_READ=1 and Standard"
+: > "$T/lc.calls"
+LIGHTHOUSE_UNAME=Linux sched --schedule-judge-read > "$T/out" 2>&1; check "$? $(test -e "$LA/test.ops.judge-read.plist" && echo there || echo absent)" "1 absent" "Linux: --schedule-judge-read refused"
+# old binary lacking --read flag: refused before writing plist
+cp "$T/modules/lighthouse/bin/ops" "$T/ops.keep"
+printf '#!/usr/bin/env python3\nimport sys\nprint("usage: ops judge [--dry-run] [--limit]")\n' > "$T/modules/lighthouse/bin/ops"
+LIGHTHOUSE_UNAME=Darwin sched --schedule-judge-read > "$T/out" 2>&1; check "$? $(test -e "$LA/test.ops.judge-read.plist" && echo there || echo absent)" "1 absent" "old bin/ops without --read: refused"
+mv "$T/ops.keep" "$T/modules/lighthouse/bin/ops"
+# print error before any plist exists: refused without creating a plist on disk
+cp "$T/launchctl" "$T/lc.keep"
+printf '#!/bin/sh\necho "$*" >> "%s"\nif [ "$1" = print ]; then echo "launchctl: domain error" >&2; exit 1; fi\nexit 0\n' "$T/lc.calls" > "$T/launchctl"
+LIGHTHOUSE_UNAME=Darwin sched --schedule-judge-read > "$T/out" 2>&1; check "$? $(test -e "$LA/test.ops.judge-read.plist" && echo there || echo absent)" "1 absent" "…print error leaves no unloaded plist on disk"
+mv "$T/lc.keep" "$T/launchctl"
+LIGHTHOUSE_UNAME=Darwin sched --schedule-judge-read > "$T/out" 2>&1; check "$?" "0" "Mac: --schedule-judge-read scheduled"
+check "$(python3 -c 'import plistlib,sys; p=plistlib.load(open(sys.argv[1],"rb")); a=p["ProgramArguments"]; e=p["EnvironmentVariables"]; print(a[-3].endswith("modules/lighthouse/bin/ops"), a[-2:], p["StartInterval"], "LIGHTHOUSE_DESK" in e, e.get("LIGHTHOUSE_JUDGE_READ"), p.get("ProcessType"), p["StandardOutPath"].endswith("ops-judge-read.log"))' "$LA/test.ops.judge-read.plist") $(grep -c "bootstrap gui/$(id -u) $LA/test.ops.judge-read.plist" "$T/lc.calls")" \
+  "True ['judge', '--read'] 600 False 1 Standard True 1" "…plist runs ops judge --read every 10 min with LIGHTHOUSE_JUDGE_READ=1, ProcessType=Standard, no LIGHTHOUSE_DESK, logged to ops-judge-read.log"
+LIGHTHOUSE_UNAME=Darwin sched --check > "$T/out" 2>&1; grep -q "judge-read: loaded (test.ops.judge-read, every 10 min)" "$T/out"; check "$?" "0" "…--check on Darwin reports judge-read loaded every 10 min"
+# launchctl refuses the new job: said by name, exit 1
+cp "$T/launchctl" "$T/lc.keep"
+printf '#!/bin/sh\necho "$*" >> "%s"\n[ "$1" != bootstrap ] || exit 5\nexit 0\n' "$T/lc.calls" > "$T/launchctl"
+LIGHTHOUSE_UNAME=Darwin sched --schedule-judge-read > "$T/out" 2>&1; check "$? $(grep -c 'did not load test.ops.judge-read' "$T/out") $(grep -c 'scheduled test.ops.judge-read' "$T/out")" "1 1 0" "…a job launchctl refuses is named as not loaded"
+mv "$T/lc.keep" "$T/launchctl"
+# running job: left as loaded and existing plist not overwritten
+cp "$T/launchctl" "$T/lc.keep"
+printf 'SENTINEL-PLIST\n' > "$LA/test.ops.judge-read.plist"
+printf '#!/bin/sh\necho "$*" >> "%s"\n[ "$1" != print ] || printf "\\tstate = running\\n"\nexit 0\n' "$T/lc.calls" > "$T/launchctl"
+: > "$T/lc.calls"
+LIGHTHOUSE_UNAME=Darwin sched --schedule-judge-read > "$T/out" 2>&1; check "$? $(grep -c '^boot' "$T/lc.calls") $(grep -c 'is running now' "$T/out") $(cat "$LA/test.ops.judge-read.plist")" "0 0 1 SENTINEL-PLIST" "…a running judge-read is neither unloaded nor reloaded, nor its plist overwritten"
+mv "$T/lc.keep" "$T/launchctl"
+: > "$T/lc.calls"
+LIGHTHOUSE_UNAME=Darwin sched --remove-judge-read > "$T/out" 2>&1; check "$? $(test -e "$LA/test.ops.judge-read.plist" && echo there || echo absent) $(grep -c "bootout gui/$(id -u)/test.ops.judge-read" "$T/lc.calls")" "0 absent 1" "…--remove-judge-read unloads and removes the plist"
 
 echo "ops land (S23, S27): a fix's riders and a merged pull request's Covers lines close on proof: tests/ops_land_riders.py"
 python3 "$C/tests/ops_land_riders.py" > "$T/riders.out" 2>&1; rc=$?

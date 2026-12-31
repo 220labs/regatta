@@ -1289,7 +1289,15 @@ class Reads(Case):
 
     def test_the_plain_pass_refuses_a_caller_that_is_not_the_desks_job(self):
         self.bug()
-        with patch.object(ops, "stands_off", lambda verb: 2):
+        drop = {*J.SESSION, *J.SESSION_ENV, *J.UNATTENDED_ENV, "LIGHTHOUSE_DESK", J.READER_ENV,
+                "AUTOFINISH_CALLER_UNATTENDED", "DISPATCH_WIP_UNATTENDED", "CLAUDE_CODE_SESSION_ATTENDED",
+                *getattr(ops.common, "AGENT_MARKS", ()),
+                *(k for _, k in getattr(ops.common, "SESSION_CALLER_IDS", ()))}
+        env = {k: v for k, v in os.environ.items() if k not in drop}
+        with patch.dict(os.environ, env, clear=True), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(J.cmd(ops.OPS, SimpleNamespace(limit=False, dry_run=False)), 2)
+        with patch.dict(os.environ, dict(env, LIGHTHOUSE_DESK="1", CLAUDECODE="1"), clear=True), \
+                contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(J.cmd(ops.OPS, SimpleNamespace(limit=False, dry_run=False)), 2)
         self.assertEqual(self.asked, [])
 
@@ -3198,7 +3206,8 @@ class Remote(Case):
         self.switch.parent.mkdir(parents=True, exist_ok=True)
         self.switch.write_text('{"armed": true, "at": "2026-12-01T00:00:00Z", "by": "ops arm"}\n')
         self.role, self.peers, self.cut, self.sent = (0, None), ["desk:desk-alias"], None, []
-        env = {k: v for k, v in os.environ.items() if k not in J.SESSION}
+        env = self.clean_env()
+        env.pop(J.READER_ENV, None)
 
         def channel(argv, **kw):
             if argv[-1] not in (J.CHECK_CMD, "--check-read"):
@@ -3514,7 +3523,9 @@ class Remote(Case):
         return c, calls, seen_env, dropped
 
     def clean_env(self, **extra):
-        drop = {*J.SESSION, *J.SESSION_ENV, "LIGHTHOUSE_DESK", "AUTOFINISH_CALLER_UNATTENDED",
+        drop = {*J.SESSION, *J.SESSION_ENV, *J.UNATTENDED_ENV, "LIGHTHOUSE_DESK",
+                "AUTOFINISH_CALLER_UNATTENDED", "DISPATCH_WIP_UNATTENDED", "CLAUDE_CODE_SESSION_ATTENDED",
+                *getattr(ops.common, "AGENT_MARKS", ()),
                 *(k for _, k in getattr(ops.common, "SESSION_CALLER_IDS", ()))}
         env = {k: v for k, v in os.environ.items() if k not in drop}
         env[J.READER_ENV] = "1"
@@ -4054,6 +4065,976 @@ class Remote(Case):
                 rc, data, err = J.ref_call(ops.OPS, "hang")
                 self.assertEqual(rc, 6, err)
                 self.assertLess(time.monotonic() - began, 5)
+
+
+    # ---- S43: full CLI wiring, ops arm lock/generation, bootstrap, --reset, mixed versions, Mac desk and S37's five cases
+
+    @contextlib.contextmanager
+    def s43_env(self):
+        cfg = self.root / "s43-cfg"
+        cfg.mkdir(parents=True, exist_ok=True)
+        qcfg = cfg / "wharf-runs/queue-repo"
+        qcfg.parent.mkdir(parents=True, exist_ok=True)
+        qcfg.write_text("%s\n" % self.bare, encoding="utf-8")
+        (cfg / "wharf-runs/host").write_text("%s\n" % ops.common.host_name(), encoding="utf-8")
+        switch = cfg / "lighthouse/ops-arm.json"
+        switch.parent.mkdir(parents=True, exist_ok=True)
+        (cfg / "lighthouse/ops-host").write_text("%s\n" % ops.common.host_name(), encoding="utf-8")
+        state = {"queue_on": True, "desk_role": (0, None)}
+        base_config = self.config
+        self.now = int(time.time())
+
+        def cfg_fn(key):
+            if key == "wharf-runs/queue-repo":
+                return ([str(self.bare)], None) if state["queue_on"] else (None, None)
+            return base_config(key)
+
+        def arm_desk(off=False):
+            out = io.StringIO()
+            env = self.clean_env()
+            env.pop(J.READER_ENV, None)
+            with patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                return L.cmd_arm(ops.OPS, SimpleNamespace(off=off, check=False)), out.getvalue()
+
+        def run_cmd(flag_ns, env_extra=None):
+            out = io.StringIO()
+            env = self.clean_env(**(env_extra or {}))
+            env["REGATTA_CONFIG"] = str(cfg)
+            with patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                code = J.cmd(ops.OPS, flag_ns)
+            return code, out.getvalue()
+
+        def desk_cmd(env_extra=None):
+            ns = SimpleNamespace(limit=False, dry_run=False, read=False, check_read=False, reset=False)
+            extra = {"LIGHTHOUSE_DESK": "1", J.READER_ENV: ""}
+            extra.update(env_extra or {})
+            return run_cmd(ns, extra)
+
+        def mac_cmd(c, name="mac-a", platform="darwin", admit_fn=None):
+            mac_o, mac_logs = self.mac_ops(name)
+            mcfg = self.root / ("s43-cfg-" + name)
+            (mcfg / "wharf-runs").mkdir(parents=True, exist_ok=True)
+            (mcfg / "lighthouse").mkdir(parents=True, exist_ok=True)
+            (mcfg / "wharf-runs/queue-repo").write_text("%s\n" % self.bare, encoding="utf-8")
+            (mcfg / "wharf-runs/host").write_text("%s\n" % name, encoding="utf-8")
+            (mcfg / "lighthouse/ops-host").write_text("%s\n" % ops.common.host_name(), encoding="utf-8")
+            ns = SimpleNamespace(limit=False, dry_run=False, read=True, check_read=False, reset=False)
+            out = io.StringIO()
+            gate_mod = SimpleNamespace(resolve=lambda site: {"provider": site.rsplit(".", 1)[1], "model": "m"})
+            env = self.clean_env(REGATTA_CONFIG=str(mcfg))
+            with patch.dict(os.environ, env, clear=True), \
+                    patch.object(sys, "platform", platform), \
+                    patch.object(J, "turn", REAL_TURN), \
+                    patch.object(J, "council", lambda o: c), \
+                    patch.object(J, "admission", admit_fn or J.admission), \
+                    patch.object(ops, "gate_module", lambda: gate_mod), \
+                    patch.object(ops, "gh_write", side_effect=AssertionError("Mac logbook write")), \
+                    patch.object(L, "follow", side_effect=AssertionError("Mac follow")), \
+                    patch.object(J, "settle", side_effect=AssertionError("Mac settle")), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                code = J.cmd(mac_o, ns)
+            self.assertFalse((mac_logs / "ops-judge.json").exists(), "Mac must never write ops-judge.json")
+            self.assertFalse((mac_logs / "ops-judge.jsonl").exists(), "Mac must never write ops-judge.jsonl")
+            return code, out.getvalue()
+
+        def inproc_admit(o, js, ask, provider=None, digest=None):
+            r_in, w_in = os.pipe()
+            r_out, w_out = os.pipe()
+            req = {"v": 1, "challenge": J.secrets.token_hex(16), "id": ask["id"], "issue": ask["issue"],
+                   "github_id": ask["github_id"], "ask": J.ask_digest(js, ask)}
+            if provider:
+                req.update(provider=provider, digest=digest)
+            t = threading.Thread(target=J.check_read, args=(ops.OPS, js, r_in, w_out), daemon=True)
+            t.start()
+            os.write(w_in, J._line(req))
+            a = J._frame(r_out, time.monotonic() + L.ADMIT_S)
+            if a is None or a["word"] in J.FAULTS:
+                os.close(w_in)
+                t.join(2)
+                os.close(r_in); os.close(r_out); os.close(w_out)
+                raise o.Refused("desk refused: %s" % (a["word"] if a else "no answer"))
+            p_stub = SimpleNamespace(stdin=SimpleNamespace(fileno=lambda: w_in), stdout=r_out)
+            look = J.Look(o, p_stub, req, (time.monotonic(), J.time.time()))
+            look.word, look.main_sha, look.providers, look.offset = a["word"], a["main_sha"], a["providers"], 0
+
+            @contextlib.contextmanager
+            def cm():
+                try:
+                    yield look
+                finally:
+                    look.used = True
+                    look.let_go()
+                    os.close(w_in)
+                    t.join(2)
+                    os.close(r_in); os.close(r_out); os.close(w_out)
+            return cm()
+
+        def inproc_ref_call(o, verb, payload=None, *extra, as_desk=False):
+            env = dict(os.environ)
+            if not as_desk:
+                env.pop("LIGHTHOUSE_DESK", None)
+            sin = io.StringIO(json.dumps(payload) if payload is not None else "")
+            sout, serr = io.StringIO(), io.StringIO()
+            with patch.dict(os.environ, env, clear=True), \
+                    patch.object(sys, "stdin", sin), \
+                    patch.object(self.dq.common, "CONFIG", Path(env["REGATTA_CONFIG"])), \
+                    patch.object(self.dq.common, "config_read", lambda k: (
+                        ([str(self.bare)], None) if k == "wharf-runs/queue-repo" and state["queue_on"] else
+                        ([ops.common.host_name()], None) if k == "lighthouse/ops-host" else (None, None))), \
+                    patch.object(self.dq.common, "role_home", lambda *_: (ops.common.host_name(), "roles.desk", None)), \
+                    patch.object(self.dq, "now", lambda: self.now), \
+                    contextlib.redirect_stdout(sout), contextlib.redirect_stderr(serr):
+                rc = self.js.cmd(self.dq, SimpleNamespace(judge_verb=verb, host=None))
+            data = {}
+            for ln in reversed(sout.getvalue().splitlines()):
+                if ln.strip().startswith("{"):
+                    data = json.loads(ln)
+                    break
+            return rc, data, str(data.get("why") or serr.getvalue().strip())
+
+        ctx = SimpleNamespace(cfg=cfg, qcfg=qcfg, switch=switch, state=state,
+                              arm_desk=arm_desk, run_cmd=run_cmd, desk_cmd=desk_cmd,
+                              mac_cmd=mac_cmd, admit=inproc_admit, fast_ref=inproc_ref_call)
+        with patch.object(ops.common, "CONFIG", cfg), \
+                patch.object(ops.common, "config_read", cfg_fn), \
+                patch.object(ops, "ops_host", lambda: state["desk_role"]), \
+                patch.object(ops, "armed", lambda: L.armed(ops.OPS)):
+            arm_desk(off=False)
+            yield ctx
+
+    def test_s43_ops_arm_generation_and_off_second_write_undoes_racing_arm(self):
+        with self.s43_env() as e:
+            self.assertEqual(e.arm_desk(off=True)[0], 0)
+            self.assertEqual(e.arm_desk(off=False)[0], 0)
+            gen = L.arm_generation(ops.OPS)
+            self.assertIsNotNone(gen)
+            self.assertTrue(J.HEX32.fullmatch(gen), gen)
+            with L.arm_lock(ops.OPS, 1) as held:
+                self.assertTrue(held)
+                done = []
+                t = threading.Thread(target=lambda: done.append(e.arm_desk(off=True)[0]))
+                t.start()
+                deadline = time.monotonic() + 3
+                while L.armed(ops.OPS)[0] and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertFalse(L.armed(ops.OPS)[0], "--off writes off immediately while waiting on lock")
+                e.switch.write_text(json.dumps({"armed": True, "at": iso(self.now), "by": "race", "generation": "d" * 32}), encoding="utf-8")
+                self.assertTrue(L.armed(ops.OPS)[0])
+            t.join(5)
+            self.assertEqual(done, [0])
+            self.assertFalse(L.armed(ops.OPS)[0], "--off's second write under the lock must undo the racing arm")
+
+    def test_s43_bootstrap_standalone_activation_loss_and_desk_move(self):
+        with self.s43_env() as e:
+            e.state["queue_on"] = False
+            e.qcfg.unlink()
+            (self.logs / "ops-judge.json").unlink()
+            self.qgit("update-ref", "-d", self.js.REF)
+            code, out = e.desk_cmd()
+            self.assertEqual((code, len(self.asked)), (0, 1), out)
+            self.assertNotIn("desk", self.state())
+            prior_calls = list(self.state()["calls"])
+
+            e.state["queue_on"] = True
+            e.qcfg.write_text("%s\n" % self.bare, encoding="utf-8")
+            self.asked.clear()
+            self.bug(2)
+            code, out = e.desk_cmd()
+            self.assertEqual((code, self.asked), (0, []), out)
+            self.assertIn("desk", self.state())
+            self.assertEqual(self.state()["calls"][:len(prior_calls)], prior_calls, "bootstrap preserves existing S28 calls")
+            self.assertEqual(self.js.get(self.store).row["state"], "ask")
+
+            e.state["queue_on"] = False
+            e.qcfg.unlink()
+            code, out = e.desk_cmd()
+            self.assertEqual((code, self.asked), (3, []), out)
+            self.assertIn("paired", out)
+
+            e.state["queue_on"] = True
+            e.qcfg.write_text("%s\n" % self.bare, encoding="utf-8")
+            saved_ledger = (self.logs / "ops-judge.json").read_text(encoding="utf-8")
+            ref_before = self.js.get(self.store).sha
+            (self.logs / "ops-judge.json").unlink()
+            code, out = e.desk_cmd()
+            self.assertEqual(code, 3, out)
+            self.assertFalse((self.logs / "ops-judge.json").exists())
+            self.assertEqual(self.js.get(self.store).sha, ref_before)
+
+            (self.logs / "ops-judge.json").write_text(saved_ledger, encoding="utf-8")
+            self.assertEqual(e.desk_cmd()[0], 0)
+
+    def test_s43_ops_judge_reset_recovers_torn_ref_and_charges_lost_ledger(self):
+        ns = SimpleNamespace(limit=False, dry_run=False, read=False, check_read=False, reset=True)
+        with self.s43_env() as e:
+            code, out = e.run_cmd(ns, {J.READER_ENV: ""})
+            self.assertEqual(code, 2, out)
+            self.assertIn("armed", out)
+            self.assertEqual(e.arm_desk(off=True)[0], 0)
+            self.assertEqual(e.run_cmd(ns, {"CLAUDE_UNATTENDED": "1", J.READER_ENV: ""})[0], 2)
+            self.assertEqual(e.run_cmd(ns, {"LIGHTHOUSE_DESK": "1", J.READER_ENV: ""})[0], 2)
+            self.assertEqual(e.run_cmd(ns, {J.READER_ENV: "1"})[0], 2)
+            e.state["desk_role"] = (3, "not desk")
+            self.assertEqual(e.run_cmd(ns, {J.READER_ENV: ""})[0], 2)
+            e.state["desk_role"] = (0, None)
+
+            self.edit_state(lambda s: s.update(calls=[[self.now - 10, "codex"]]))
+            self.plant(b"{torn-blob")
+            code, out = e.run_cmd(ns, {J.READER_ENV: ""})
+            self.assertEqual(code, 0, out)
+            self.assertIn("preserved", out)
+            row = self.js.get(self.store).row
+            self.assertEqual((row["state"], row["last"], len(self.state()["calls"])), ("idle", self.state()["desk"]["last"], 1))
+
+            self.cap = ["12"]
+            (self.logs / "ops-judge.json").unlink()
+            code, out = e.run_cmd(ns, {J.READER_ENV: ""})
+            self.assertEqual(code, 0, out)
+            self.assertEqual(len(self.state()["calls"]), 12)
+            self.assertEqual(e.arm_desk(off=False)[0], 0)
+            self.assertEqual(e.desk_cmd()[0], 0)
+            self.assertEqual(self.js.get(self.store).row["state"], "idle")
+
+            self.assertEqual(e.arm_desk(off=True)[0], 0)
+            self.cap = ["0"]
+            (self.logs / "ops-judge.json").write_text("{torn", encoding="utf-8")
+            self.assertEqual(e.run_cmd(ns, {J.READER_ENV: ""})[0], 0)
+            self.assertEqual(len(self.state()["calls"]), J.CAP_DEFAULT)
+
+    def test_s43_standby_missing_ssh_mixed_versions_and_mac_desk(self):
+        with self.s43_env() as e:
+            self.reg["roles"] = {"desk": ["other-desk", ops.common.host_name()]}
+            self.assertEqual(e.desk_cmd()[0], 0)
+            self.assertEqual(self.js.get(self.store).row["state"], "idle")
+            self.reg.pop("roles", None)
+
+            self.assertEqual(e.desk_cmd()[0], 0)
+            self.assertEqual(self.js.get(self.store).row["state"], "ask")
+            c, calls, _, _ = self.make_council()
+            orig_tool = ops.common.tool
+            with patch.object(ops.common, "role_home", lambda role, key: ("remote-desk", "roles.desk", None)), \
+                    patch.object(ops.common, "tool", lambda name: None if name == "orca-host" else orig_tool(name)):
+                code, out = e.mac_cmd(c)
+            self.assertEqual((code, calls), (3, []), out)
+            self.assertIn("no road to the desk", out)
+
+            old_dq = self.root / "old-dq.py"
+            old_dq.write_text("import sys; sys.stderr.write('invalid choice: judge\\n'); sys.exit(2)\n", encoding="utf-8")
+            with patch.object(J, "ref_tool", lambda o: old_dq), patch.object(J, "load_judge_store", lambda o: self.js):
+                self.assertEqual(e.desk_cmd()[0], 3)
+                self.assertEqual(e.mac_cmd(c)[0], 3)
+
+            old_ops = self.root / "old-ops.py"
+            old_ops.write_text("import sys; sys.stderr.write('unrecognized arguments: --check-read\\n'); sys.exit(2)\n", encoding="utf-8")
+            with patch.object(J, "desk_road", lambda o: (ops.common.host_name(), [sys.executable, str(old_ops), "judge", "--check-read"])):
+                code, out = e.mac_cmd(c)
+            self.assertEqual((code, calls), (3, []), out)
+
+            code, out = e.mac_cmd(c, name=ops.common.host_name(), admit_fn=e.admit)
+            self.assertEqual((code, calls, self.asked), (0, ["codex"], []), out)
+            self.assertEqual(e.desk_cmd()[0], 0)
+            self.assertEqual((len(self.followed()), self.js.get(self.store).row["state"]), (1, "idle"))
+
+    def test_s43_s37_five_cases_end_to_end(self):
+        with self.s43_env() as e, patch.object(J, "ref_call", e.fast_ref), patch.object(J, "load_judge_store", lambda o: self.js):
+            self.commit(T0 + 3 * H, "parse: rows go elsewhere", {FILE: "x = 1\n"})
+            self.main()
+            self.bug(1, body="UniquePhraseInBody", done="UniqueDoneLine")
+            self.bug(2, where=FILE + " split_row()", body="SecondBugSecretWords")
+            self.assertEqual(e.desk_cmd()[0], 0)
+            c1, calls1, _, _ = self.make_council(handlers={"codex": "VERDICT: gone " + FILE})
+            code, out = e.mac_cmd(c1, "mac-a", admit_fn=e.admit)
+            self.assertEqual((code, calls1, self.writes), (0, ["codex"], []), out)
+            blob = json.dumps(self.js.get(self.store).row)
+            for secret in ("UniquePhraseInBody", "UniqueDoneLine", "SecondBugSecretWords", "split_row", FILE, LOG):
+                self.assertNotIn(secret, blob)
+            self.assertEqual(e.desk_cmd()[0], 0)
+            self.assertEqual(self.closed(), [(1, "not_planned")])
+            writes_after_1 = len(self.writes)
+            c2, _, _, _ = self.make_council(handlers={"codex": "VERDICT: fixed " + self.fix})
+            self.assertEqual(e.mac_cmd(c2, "mac-a", admit_fn=e.admit)[0], 0)
+            self.assertEqual(e.desk_cmd()[0], 0)
+            self.assertEqual((len(self.writes), sorted(self.followed())), (writes_after_1, ["log#2"]))
+            self.assertEqual(e.desk_cmd()[0], 0)
+            self.assertEqual((len(self.writes), sorted(self.followed())), (writes_after_1, ["log#2"]))
+
+            self.bug(3)
+            self.assertEqual(e.desk_cmd()[0], 0)
+            c3, calls3, _, _ = self.make_council(handlers={"codex": "VERDICT: gone " + FILE})
+            self.assertEqual(e.mac_cmd(c3, "mac-a", admit_fn=e.admit)[0], 0)
+            self.issues[3]["updated_at"] = iso(self.now + 60)
+            self.assertEqual(e.desk_cmd()[0], 0)
+            self.assertNotIn((3, "not_planned"), self.closed())
+            self.assertEqual((self.js.get(self.store).row["state"], self.js.get(self.store).row["issue"]), ("ask", 3))
+            self.assertEqual(e.mac_cmd(c3, "mac-a", admit_fn=e.admit)[0], 0)
+            self.assertEqual(len(calls3), 2)
+            self.assertEqual(e.desk_cmd()[0], 0)
+            self.assertIn((3, "not_planned"), self.closed())
+
+            self.bug(4)
+            self.assertEqual(e.desk_cmd()[0], 0)
+            self.assertEqual(e.mac_cmd(c3, "mac-a", admit_fn=e.admit)[0], 0)
+            closed_before = list(self.closed())
+            with patch.object(J, "ref_call", lambda o, verb, *a, **k: (6, {}, "offline")):
+                self.assertEqual(e.desk_cmd()[0], 3)
+                self.assertEqual(e.mac_cmd(c3, "mac-a", admit_fn=e.admit)[0], 3)
+            self.assertEqual(self.closed(), closed_before)
+            self.plant(b"{torn")
+            self.assertEqual(e.desk_cmd()[0], 3)
+            self.assertEqual(e.mac_cmd(c3, "mac-a", admit_fn=e.admit)[0], 3)
+            self.assertEqual(self.closed(), closed_before)
+
+            self.assertEqual(e.arm_desk(off=True)[0], 0)
+            self.assertEqual(e.run_cmd(SimpleNamespace(limit=False, dry_run=False, read=False, check_read=False, reset=True), {J.READER_ENV: ""})[0], 0)
+            self.edit_state(lambda s: s.update(calls=[], bugs={}, owed={}))
+            self.assertEqual(e.arm_desk(off=False)[0], 0)
+            self.bug(5)
+            self.assertEqual(e.desk_cmd()[0], 0)
+            self.assertEqual(self.js.get(self.store).row["state"], "ask")
+            self.assertEqual(e.arm_desk(off=True)[0], 0)
+            c4, calls4, _, _ = self.make_council(handlers={"codex": "VERDICT: live"})
+            self.assertEqual(e.mac_cmd(c4, "mac-a", admit_fn=e.admit)[0], 0)
+            self.assertEqual(calls4, [], "unarmed desk stops an already-offered ask before any Mac read")
+
+            self.assertEqual(e.run_cmd(SimpleNamespace(limit=False, dry_run=False, read=False, check_read=False, reset=True), {J.READER_ENV: ""})[0], 0)
+            self.edit_state(lambda s: s.update(calls=[], bugs={}, owed={}))
+            self.assertEqual(e.arm_desk(off=False)[0], 0)
+            self.cap = ["7"]   # daily share ceil(7/7) = 1
+            for n in (6, 7, 8):
+                self.bug(n)
+            c5, calls5, _, _ = self.make_council(handlers={"codex": "VERDICT: live"})
+            self.assertEqual(e.desk_cmd()[0], 0)
+            self.assertEqual(e.mac_cmd(c5, "mac-a", admit_fn=e.admit)[0], 0)
+            self.assertEqual(e.desk_cmd()[0], 0)
+            self.assertEqual(self.js.get(self.store).row["state"], "idle")
+            self.assertEqual(e.mac_cmd(c5, "mac-b", admit_fn=e.admit)[0], 0)
+            self.assertEqual((len(calls5), len(self.state()["calls"])), (1, 1))
+
+    def test_s43_fix_round_guards_and_fail_closed(self):
+        ns_reset = SimpleNamespace(limit=False, dry_run=False, read=False, check_read=False, reset=True)
+        ns_limit = SimpleNamespace(limit=True, dry_run=False, read=False, check_read=False, reset=False)
+        real_ref_call = J.ref_call
+        with self.s43_env() as e, patch.object(J, "ref_call", e.fast_ref), patch.object(J, "load_judge_store", lambda o: self.js):
+            # 1. Paired desk passes fail closed (exit 3) on dangling helm/logbook-repo or helm/mention symlinks
+            self.assertEqual(e.desk_cmd()[0], 0)
+            for key in ("helm/logbook-repo", "helm/mention"):
+                link = e.cfg / key
+                link.parent.mkdir(parents=True, exist_ok=True)
+                os.symlink(str(self.root / "missing-target"), link)
+                try:
+                    code, out = e.desk_cmd()
+                    self.assertEqual(code, 3, (key, out))
+                    self.assertIn("link whose target moved", out)
+                    if key == "helm/mention":
+                        with self.assertRaises(ops.Refused):
+                            J.Desk(ops.OPS, self.now, self.js, self.store, lambda: J.desk_authority(ops.OPS))
+                finally:
+                    link.unlink()
+
+            # 2. Unsearchable CONFIG/live (mode 0000): fail closed (no PermissionError crash) on --limit, desk, --read, --reset
+            live_dir = e.cfg / ops.common.LIVE
+            live_dir.mkdir(parents=True, exist_ok=True)
+            c, _, _, _ = self.make_council()
+            os.chmod(live_dir, 0o000)
+            try:
+                self.assertEqual(e.run_cmd(ns_limit)[0], 2)
+                self.assertEqual(e.desk_cmd()[0], 3)
+                self.assertEqual(e.mac_cmd(c, admit_fn=e.admit)[0], 3)
+                self.assertEqual(e.arm_desk(off=True)[0], 0)
+                self.assertEqual(e.run_cmd(ns_reset, {J.READER_ENV: ""})[0], 3)
+            finally:
+                os.chmod(live_dir, 0o755)
+            self.assertEqual(e.arm_desk(off=False)[0], 0)
+
+            # 3. Dual desk/reader markers & non-Claude sessions refused (exit 2) on plain ops judge; ref_call preserves READER_ENV
+            self.assertEqual(e.desk_cmd({J.READER_ENV: "1"})[0], 2)
+            for k, v in (("CODEX_SESSION_ID", "c1"), ("AGY_SESSION_ID", "a1"), ("REGATTA_UNATTENDED", "1"),
+                         ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1"), ("CLAUDE_CODE_SESSION_ATTENDED", "0")):
+                self.assertEqual(e.desk_cmd({k: v})[0], 2, (k, v))
+            probe_dq = self.root / "probe-dq.py"
+            probe_dq.write_text("import json, os; print(json.dumps({'reader': os.environ.get('LIGHTHOUSE_JUDGE_READ')}))\n", encoding="utf-8")
+            with patch.object(J, "ref_tool", lambda o: probe_dq), patch.dict(os.environ, {J.READER_ENV: "1"}):
+                _, pdata, _ = real_ref_call(ops.OPS, "get", as_desk=True)
+                self.assertEqual(pdata.get("reader"), "1")
+
+            # 4. Unpatched role/ops_host failures exit 3 (torn registry, closed role, non-UTF-8/dangling/wrong ops-host)
+            with patch.object(ops, "ops_host", lambda: ops.desk_gate_lib.ops_host(ops.common)):
+                with patch.object(ops.common, "read_registry", lambda: (None, True)):
+                    self.assertEqual(e.desk_cmd()[0], 3)
+                self.reg["roles"] = {"desk": []}
+                self.assertEqual(e.desk_cmd()[0], 3)
+                self.reg.pop("roles", None)
+                oh = e.cfg / "lighthouse/ops-host"
+                oh_saved = oh.read_bytes()
+                try:
+                    oh.write_bytes(b"\xff\xfe\n")
+                    live_read = ops.common.config_read   # the queue home stays configured: the exchange's exits
+                    with patch.object(ops.common, "config_read", lambda k: (None, "not UTF-8") if k == "lighthouse/ops-host" else live_read(k)):
+                        self.assertEqual(e.desk_cmd()[0], 3)
+                    oh.unlink()
+                    os.symlink(str(self.root / "missing-ops-host"), oh)
+                    self.assertEqual(e.desk_cmd()[0], 3)
+                    oh.unlink()
+                    oh.write_text("other-host\n", encoding="utf-8")
+                    with patch.object(ops.common, "config_read", lambda k: (["other-host"], None) if k == "lighthouse/ops-host" else live_read(k)):
+                        self.assertEqual(e.desk_cmd()[0], 3)
+                finally:
+                    if oh.is_symlink() or oh.exists():
+                        oh.unlink()
+                    oh.write_bytes(oh_saved)
+
+            # 5. ops judge --reset: unattended markers refused, interactive attended allowed; torn pending/retiring/log & RecursionError charge full cap
+            self.assertEqual(e.arm_desk(off=True)[0], 0)
+            for k, v in (("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1"), ("CODEX_CI", "1"), ("WEEKLY_RUN", "1"),
+                         ("SKIPPER_SCOPE", "s1"), ("DISPATCH_WIP_UNATTENDED", "1"), ("CLAUDE_CODE_SESSION_ATTENDED", "0")):
+                self.assertEqual(e.run_cmd(ns_reset, {k: v, J.READER_ENV: ""})[0], 2, (k, v))
+            self.cap = ["12"]
+            # Torn pending, torn retiring, invalid log with owed -> each treated as lost and charged 12
+            for label, mut in (
+                ("torn-pending", lambda s: s["desk"].update(pending="corrupted-not-a-dict")),
+                ("torn-retiring", lambda s: s["desk"].update(retiring="corrupted-not-a-dict")),
+                ("bad-log-with-owed", lambda s: s.update(log=123, owed={"9": {"target": "t", "seen": "2026-10-01T00:00:00Z", "at": self.now, "verdict": "gone"}})),
+            ):
+                self.edit_state(lambda s: (s.update(calls=[], log=LOG, owed={}), s["desk"].update(pending=None, retiring=None), mut(s)))
+                code, out = e.run_cmd(ns_reset, {"CLAUDECODE": "1", J.READER_ENV: ""})
+                self.assertEqual(code, 0, (label, out))
+                self.assertEqual((len(self.state()["calls"]), self.state()["log"]), (12, LOG), label)
+            # Subsequent armed desk pass must NOT wedge after bad-log-with-owed reset
+            self.assertEqual(e.arm_desk(off=False)[0], 0)
+            self.assertEqual(e.desk_cmd()[0], 0)
+            # Logbook change with unfinished work: armed pass wedges (exit 3); --reset preserves calls and clears logbook state
+            kept_calls = [[int(self.now) - 60, "codex"], [int(self.now) - 30, "antigravity"]]
+            self.edit_state(lambda s: (
+                s.update(
+                    log="ex/old-log",
+                    calls=list(kept_calls),
+                    bugs={"1": [int(self.now) - 60, 0]},
+                    owed={"1": {"target": "demo", "seen": "2026-10-01T00:00:00Z", "at": int(self.now) - 60, "verdict": "gone"}},
+                ),
+                s["desk"].update(
+                    pending=None,
+                    retiring=None,
+                    seen={"1": [1001, "2026-10-01T00:00:00Z"]},
+                    proofs={"1": {"binding": {}, "row": {}, "generation": "g1"}},
+                    cursor=["demo", {"demo": 1}],
+                ),
+            ))
+            rc_wedge, out_wedge = e.desk_cmd()
+            self.assertEqual(rc_wedge, 3, out_wedge)
+            self.assertIn("logbook changed with unfinished judge work", out_wedge)
+            self.assertEqual(e.arm_desk(off=True)[0], 0)
+            rc_rlog, out_rlog = e.run_cmd(ns_reset, {J.READER_ENV: ""})
+            self.assertEqual(rc_rlog, 0, out_rlog)
+            self.assertIn("logbook state cleared", out_rlog)
+            self.assertIn("2 call(s) preserved", out_rlog)
+            st_rlog = self.state()
+            self.assertEqual((st_rlog["log"], st_rlog["calls"], st_rlog["bugs"], st_rlog["owed"]), (LOG, kept_calls, {}, {}))
+            self.assertEqual((st_rlog["desk"]["seen"], st_rlog["desk"]["proofs"], st_rlog["desk"]["cursor"],
+                              st_rlog["desk"]["pending"], st_rlog["desk"]["retiring"]), ({}, {}, [None, {}], None, None))
+            self.assertEqual(e.arm_desk(off=False)[0], 0)
+            self.assertEqual(e.desk_cmd()[0], 0)
+            self.assertEqual(e.arm_desk(off=True)[0], 0)
+            # RecursionError (both real deep nesting and injected at json.loads) treated as torn, charged full cap
+            (self.logs / "ops-judge.json").write_text("[" * 5000 + "]" * 5000, encoding="utf-8")
+            self.assertEqual(e.run_cmd(ns_reset, {J.READER_ENV: ""})[0], 0)
+            self.assertEqual(len(self.state()["calls"]), 12)
+            real_loads = json.loads
+            valid_zero = json.dumps({"log": LOG, "calls": [], "bugs": {}, "owed": {}, "desk": J.desk_ledger(None)})
+            def boom_on_ledger(s, *a, **k):
+                if s == valid_zero:
+                    raise RecursionError("depth")
+                return real_loads(s, *a, **k)
+            (self.logs / "ops-judge.json").write_text(valid_zero, encoding="utf-8")
+            with patch.object(J.json, "loads", side_effect=boom_on_ledger):
+                self.assertEqual(e.run_cmd(ns_reset, {J.READER_ENV: ""})[0], 0)
+            self.assertEqual(len(self.state()["calls"]), 12)
+
+            # 6. Deeply nested, non-dict & injected RecursionError in ops-judge.json fail closed (exit 3) across paired, standalone and --dry-run
+            ns_dry = SimpleNamespace(limit=False, dry_run=True, read=False, check_read=False, reset=False)
+            self.assertEqual(e.arm_desk(off=False)[0], 0)
+            for label, payload, patch_loads in (
+                ("deep-json", "[" * 5000 + "]" * 5000, False),
+                ("non-dict", "[1]", False),
+                ("injected-recursion", valid_zero, True),
+            ):
+                (self.logs / "ops-judge.json").write_text(payload, encoding="utf-8")
+                cm = contextlib.ExitStack()
+                if patch_loads:
+                    cm.enter_context(patch.object(J.json, "loads", side_effect=boom_on_ledger))
+                    cm.enter_context(patch.object(L.json, "loads", side_effect=boom_on_ledger))
+                with cm:
+                    rc_p, out_p = e.desk_cmd()
+                    e.state["queue_on"] = False
+                    rc_s, out_s = e.desk_cmd()
+                    e.state["queue_on"] = True
+                    rc_d, out_d = e.run_cmd(ns_dry, {J.READER_ENV: ""})
+                self.assertEqual((rc_p, rc_s, rc_d), (3, 3, 3), (label, out_p, out_s, out_d))
+                if patch_loads:
+                    for mode, out in (("paired", out_p), ("standalone", out_s), ("dry-run", out_d)):
+                        self.assertIn("RecursionError", out, (mode, out))
+
+            # 7. AGENT_MARKS (AGY_CLI, GEMINI_CLI_HOME, CLAUDE_CODE_SESSION_ATTENDED=1) refused on ops judge, --read, --check-read, and admission
+            self.assertEqual(e.arm_desk(off=True)[0], 0)
+            self.assertEqual(e.run_cmd(ns_reset, {J.READER_ENV: ""})[0], 0)
+            self.edit_state(lambda s: s.update(calls=[], bugs={}, owed={}))
+            self.assertEqual(e.arm_desk(off=False)[0], 0)
+            self.bug(9)
+            self.assertEqual(e.desk_cmd()[0], 0)
+            ask = self.pending()["ask"]
+            digest = self.pending()["binding"]["digest"]
+            for k, v in (("AGY_CLI", "1"), ("GEMINI_CLI_HOME", str(self.root / "gem")),
+                         ("CLAUDE_CODE_SESSION_ATTENDED", "1"), ("CODEX_SESSION_ID", "c1"),
+                         ("AGY_SESSION_ID", "a1"), ("ANTIGRAVITY_CONVERSATION_ID", "cid1")):
+                self.assertEqual(e.desk_cmd({k: v})[0], 2, ("desk", k))
+                ns_read = SimpleNamespace(limit=False, dry_run=False, read=True, check_read=False, reset=False)
+                self.assertEqual(e.run_cmd(ns_read, {k: v})[0], 2, ("read", k))
+                r1, w1 = os.pipe()
+                r2, w2 = os.pipe()
+                os.write(w1, J._line({"v": 1, "challenge": "0" * 32, "id": ask["id"], "issue": ask["issue"],
+                                      "github_id": ask["github_id"], "ask": J.ask_digest(self.js, ask),
+                                      "provider": "codex", "digest": digest}))
+                with patch.dict(os.environ, self.clean_env(**{k: v}), clear=True), contextlib.redirect_stderr(io.StringIO()):
+                    rc = J.check_read(ops.OPS, self.js, r1, w2)
+                os.close(w2)
+                self.assertEqual((rc, os.read(r2, 1)), (3, b""), ("check_read", k))
+                for fd in (r1, w1, r2):
+                    os.close(fd)
+                with patch.dict(os.environ, self.clean_env(**{k: v}), clear=True), self.assertRaises(ops.Refused):
+                    with J.admission(ops.OPS, self.js, ask, "codex", digest):
+                        pass
+            # REGATTA_UNATTENDED=ops-judge stays allowed inside check_read (local Mac-desk turn_env())
+            r1, w1 = os.pipe()
+            r2, w2 = os.pipe()
+            os.write(w1, J._line({"v": 1, "challenge": "1" * 32, "id": ask["id"], "issue": ask["issue"],
+                                  "github_id": ask["github_id"], "ask": J.ask_digest(self.js, ask)}))
+            with patch.dict(os.environ, self.clean_env(REGATTA_UNATTENDED="ops-judge"), clear=True):
+                rc = J.check_read(ops.OPS, self.js, r1, w2)
+            os.close(w2)
+            reply = json.loads(os.read(r2, 2048).decode("ascii"))
+            for fd in (r1, w1, r2):
+                os.close(fd)
+            self.assertEqual((rc, reply["word"]), (0, "ok"))
+
+            # 8. desk_word / --check-read fails closed when wharf-runs/queue-repo is missing/off/unreadable/dangling or helm/mention is dangling
+            req = {"v": 1, "challenge": "2" * 32, "id": ask["id"], "issue": ask["issue"],
+                   "github_id": ask["github_id"], "ask": J.ask_digest(self.js, ask),
+                   "provider": "codex", "digest": digest}
+            e.state["queue_on"] = False
+            self.assertEqual(J.desk_word(ops.OPS, self.js, req)[0], "queue", "missing queue-repo")
+            e.state["queue_on"] = True
+            with patch.object(ops.common, "config_read", lambda k: (["off"], None) if k == "wharf-runs/queue-repo" else self.config(k)):
+                self.assertEqual(J.desk_word(ops.OPS, self.js, req)[0], "queue", "off queue-repo")
+            with patch.object(ops.common, "config_read", lambda k: (None, "not UTF-8") if k == "wharf-runs/queue-repo" else self.config(k)):
+                self.assertEqual(J.desk_word(ops.OPS, self.js, req)[0], "queue", "non-UTF-8 queue-repo")
+            qlink = e.cfg / "wharf-runs/queue-repo"
+            qsaved = qlink.read_bytes()
+            qlink.unlink()
+            os.symlink(str(self.root / "missing-q"), qlink)
+            try:
+                self.assertEqual(J.desk_word(ops.OPS, self.js, req)[0], "queue", "dangling queue-repo")
+            finally:
+                qlink.unlink()
+                qlink.write_bytes(qsaved)
+            mlink = e.cfg / "helm/mention"
+            mlink.parent.mkdir(parents=True, exist_ok=True)
+            os.symlink(str(self.root / "missing-m"), mlink)
+            try:
+                self.assertEqual(J.desk_word(ops.OPS, self.js, req)[0], "mention", "dangling helm/mention")
+            finally:
+                mlink.unlink()
+            self.assertEqual(J.desk_word(ops.OPS, self.js, req)[0], "ok")
+
+    def test_s43_round2_guards_and_validation(self):
+        ns_reset = SimpleNamespace(limit=False, dry_run=False, read=False, check_read=False, reset=True)
+        with self.s43_env() as e, patch.object(J, "ref_call", e.fast_ref), patch.object(J, "load_judge_store", lambda o: self.js):
+            # 1. Pre-bootstrap ops-judge.json with non-dict or explicit null containers fails closed (exit 3), creates no ref, leaves file intact
+            self.qgit("update-ref", "-d", self.js.REF)
+            state_path = self.logs / "ops-judge.json"
+            self.logs.mkdir(parents=True, exist_ok=True)
+            for label, bad in (
+                ("list-bugs", {"log": LOG, "calls": [], "bugs": [1], "owed": {}}),
+                ("int-bugs", {"log": LOG, "calls": [], "bugs": 123, "owed": {}}),
+                ("list-owed", {"log": LOG, "calls": [], "bugs": {}, "owed": [1]}),
+                ("null-all", {"log": LOG, "calls": None, "bugs": None, "owed": None}),
+                ("null-calls", {"log": LOG, "calls": None, "bugs": {}, "owed": {}}),
+                ("bad-log-type", {"log": 123, "calls": [], "bugs": {}, "owed": {}}),
+            ):
+                blob = json.dumps(bad)
+                state_path.write_text(blob, encoding="utf-8")
+                code, out = e.desk_cmd()
+                self.assertEqual(code, 3, (label, out))
+                self.assertEqual(state_path.read_text(encoding="utf-8"), blob, label)
+                self.assertEqual(subprocess.run(["git", "--git-dir=" + str(self.bare), "rev-parse", "-q", "--verify", self.js.REF],
+                                                capture_output=True).returncode, 1, label)
+
+            # 2. Dangling ops-judge.json symlink fails closed in both paired bootstrap and absent queue-repo paths
+            state_path.unlink()
+            os.symlink(str(self.root / "missing-ledger"), state_path)
+            try:
+                code, out = e.desk_cmd()
+                self.assertEqual(code, 3, ("paired-dangling", out))
+                self.assertTrue(state_path.is_symlink(), "paired bootstrap must not replace dangling symlink")
+                self.assertEqual(subprocess.run(["git", "--git-dir=" + str(self.bare), "rev-parse", "-q", "--verify", self.js.REF],
+                                                capture_output=True).returncode, 1)
+                e.state["queue_on"] = False
+                code_s, out_s = e.desk_cmd()
+                self.assertEqual(code_s, 3, ("absent-queue-dangling", out_s))
+                self.assertTrue(state_path.is_symlink())
+                e.state["queue_on"] = True
+            finally:
+                state_path.unlink()
+
+            # 3. Unreadable or invalid base CONFIG/helm/mention fails closed even with no target repos cloned locally
+            saved_repos = dict(self.reg["repos"])
+            self.reg["repos"] = {}
+            mbase = e.cfg / "helm/mention"
+            mbase.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                mbase.write_bytes(b"\xff\xfe\n")
+                self.assertEqual(e.desk_cmd()[0], 3, "bad UTF-8 base helm/mention with no targets")
+                self.assertEqual(subprocess.run(["git", "--git-dir=" + str(self.bare), "rev-parse", "-q", "--verify", self.js.REF],
+                                                capture_output=True).returncode, 1)
+                mbase.write_text("@owner\n", encoding="utf-8")
+                mbase.chmod(0o000)
+                try:
+                    self.assertEqual(e.desk_cmd()[0], 3, "chmod 000 base helm/mention with no targets")
+                finally:
+                    mbase.chmod(0o600)
+                mbase.write_text("not a valid login!\n", encoding="utf-8")
+                orig_cfg_read = ops.common.config_read
+                with patch.object(ops.common, "owner_login", lambda *_: None), \
+                        patch.object(ops.common, "config_read", lambda k: (["not a valid login!"], None) if k == "helm/mention" else orig_cfg_read(k)):
+                    self.assertEqual(e.desk_cmd()[0], 3, "invalid login helm/mention with no targets")
+                    self.assertEqual(subprocess.run(["git", "--git-dir=" + str(self.bare), "rev-parse", "-q", "--verify", self.js.REF],
+                                                    capture_output=True).returncode, 1)
+            finally:
+                mbase.unlink(missing_ok=True)
+                self.reg["repos"] = saved_repos
+
+            # 4. Bootstrap clean, offer one ask, then verify REGATTA_UNATTENDED values and multi-line queue-repo off
+            self.bug(9)
+            self.assertEqual(e.desk_cmd()[0], 0)
+            ask = self.pending()["ask"]
+            digest = self.pending()["binding"]["digest"]
+            req = {"v": 1, "challenge": "3" * 32, "id": ask["id"], "issue": ask["issue"],
+                   "github_id": ask["github_id"], "ask": J.ask_digest(self.js, ask),
+                   "provider": "codex", "digest": digest}
+
+            # read_pass fails closed on unreadable base CONFIG/helm/mention even with no local targets
+            mac_o, _ = self.mac_ops("mac-mention")
+            mcfg = self.root / "s43-cfg-mac-mention"
+            (mcfg / "helm").mkdir(parents=True, exist_ok=True)
+            (mcfg / "helm/mention").write_bytes(b"\xff\xfe\n")
+            c, _, _, _ = self.make_council()
+            with patch.object(mac_o.common, "CONFIG", mcfg), \
+                    patch.object(J, "council", lambda o: c), \
+                    patch.object(J, "preflight", lambda o, js, a: SimpleNamespace(word="ok", main_sha=self.pending()["binding"]["main_sha"], providers=["codex"], offset=0)), \
+                    patch.object(mac_o.common, "read_registry", lambda: ({"repos": {}, "machine_account": BOT}, False)):
+                summary, rc = J.read_pass(mac_o, self.js, self.store)
+            self.assertEqual(rc, 3, summary)
+
+            # REGATTA_UNATTENDED values other than "ops-judge" are refused by check_read and admission
+            for val in ("1", "autofinish", "evolve-meta", "vendor-build", "dispatch"):
+                r1, w1 = os.pipe()
+                r2, w2 = os.pipe()
+                os.write(w1, J._line(req))
+                with patch.dict(os.environ, self.clean_env(REGATTA_UNATTENDED=val), clear=True), contextlib.redirect_stderr(io.StringIO()):
+                    rc = J.check_read(ops.OPS, self.js, r1, w2)
+                os.close(w2)
+                self.assertEqual((rc, os.read(r2, 1)), (3, b""), ("check_read", val))
+                for fd in (r1, w1, r2):
+                    os.close(fd)
+                with patch.dict(os.environ, self.clean_env(REGATTA_UNATTENDED=val), clear=True), self.assertRaises(ops.Refused):
+                    with J.admission(ops.OPS, self.js, ask, "codex", digest):
+                        pass
+
+            # Multi-line "off\n# comment\n" in wharf-runs/queue-repo classifies as off (not configured)
+            with patch.object(ops.common, "config_read", lambda k: (["off", "# disabled on this desk"], None) if k == "wharf-runs/queue-repo" else self.config(k)):
+                self.assertEqual(J.queue_home_state(ops.OPS), ("off", ""))
+                self.assertEqual(J.desk_word(ops.OPS, self.js, req)[0], "queue")
+
+            # 5. Non-numeric issue keys in owed/bugs/seen/proofs rejected by Desk.validate and replaced by ops judge --reset
+            self.assertEqual(e.arm_desk(off=True)[0], 0)
+            self.cap = ["12"]
+            for field, val in (
+                ("owed", {"bad": {"target": "t", "seen": "2026-12-30T00:00:00Z", "at": int(self.now), "verdict": "fixed"}}),
+                ("bugs", {"bad": [int(self.now), 0]}),
+                ("seen", {"bad": [1, "2026-12-30T00:00:00Z"]}),
+                ("proofs", {"bad": {"binding": {}, "row": {}, "generation": "g"}}),
+            ):
+                def _corrupt(s, f=field, v=val):
+                    s.update(calls=[], log=LOG, bugs={}, owed={})
+                    s["desk"].update(pending=None, retiring=None, seen={}, proofs={})
+                    (s["desk"] if f in ("seen", "proofs") else s)[f] = v
+                self.edit_state(_corrupt)
+                code, out = e.run_cmd(ns_reset, {J.READER_ENV: ""})
+                self.assertEqual(code, 0, (field, out))
+                self.assertEqual(len(self.state()["calls"]), 12, field)
+                self.assertNotIn("bad", self.state()["owed"])
+                self.assertNotIn("bad", self.state()["bugs"])
+                self.assertNotIn("bad", self.state()["desk"]["seen"])
+                self.assertNotIn("bad", self.state()["desk"]["proofs"])
+            self.assertEqual(e.arm_desk(off=False)[0], 0)
+            self.assertEqual(e.desk_cmd()[0], 0)
+
+    def test_s43_landing_bootstrap_is_finished_by_the_next_pass(self):
+        reset = SimpleNamespace(limit=False, dry_run=False, read=False, check_read=False, reset=True)
+        s28 = {"log": LOG, "calls": [[int(time.time()) - 60, "codex"], [int(time.time()) - 30, "antigravity"]],
+               "bugs": {"7": [int(time.time()) - 60, 0]},
+               "owed": {"7": {"target": "demo", "seen": "2026-10-01T00:00:00Z", "at": int(time.time()) - 60, "verdict": "gone", "tried": True}}}
+        with self.s43_env() as e, patch.object(J, "ref_call", e.fast_ref), patch.object(J, "load_judge_store", lambda o: self.js):
+            path, keep = self.logs / "ops-judge.json", ("calls", "bugs", "owed")
+
+            def fresh():
+                self.qgit("update-ref", "-d", self.js.REF)
+                path.write_text(json.dumps(s28), encoding="utf-8")
+
+            def lost_answer(o, verb, *a, **k):
+                got = e.fast_ref(o, verb, *a, **k)
+                return (6, {}, "took over 120 s") if verb == "bootstrap" else got
+
+            real_save = J._save_state
+
+            def dies_pairing(p, st):
+                if "desk" in st:
+                    raise OSError("disk full")
+                real_save(p, st)
+
+            stops = {"the push's answer lost": patch.object(J, "ref_call", lost_answer),
+                     "stopped before the pairing": patch.object(J, "_save_state", dies_pairing)}
+            for label, stop in stops.items():
+                with self.subTest(label):
+                    fresh()
+                    with stop:
+                        self.assertEqual(e.desk_cmd()[0], 3)
+                    self.assertNotIn("desk", self.state())
+                    mark = self.state()["bootstrap"]
+                    self.assertEqual(self.js.get(self.store).row, {"v": 1, "state": "idle", "last": mark})
+                    with patch.object(J.Desk, "pass_once", lambda *_: "stub"):
+                        code, out = e.desk_cmd()
+                    self.assertEqual(code, 0, out)
+                    st = self.state()
+                    self.assertEqual((st["desk"]["last"], "bootstrap" in st), (mark, False))
+                    self.assertEqual({k: st[k] for k in keep}, {k: s28[k] for k in keep})
+
+            # another desk's idle ref, whatever it names, is never taken over
+            for last in (None, "a" * 32):
+                fresh()
+                self.assertTrue(self.js.bootstrap(self.store, last).ok)
+                before = self.js.get(self.store).sha
+                for _ in range(2):
+                    code, out = e.desk_cmd()
+                    self.assertEqual(code, 3, out)
+                    self.assertIn("already exists", out)
+                self.assertEqual((self.js.get(self.store).sha, self.state()), (before, s28))
+
+            # a lost ledger beside a standing ref, torn or whole: nothing is written, so a reset still charges the week
+            for torn_ref in (False, True):
+                path.unlink(missing_ok=True)
+                if torn_ref:
+                    self.plant(b"{torn")
+                self.assertEqual(e.desk_cmd()[0], 3)
+                self.assertFalse(path.exists())
+            self.assertIsNone(J._valid_ledger_state(ops.OPS, self.js, {"bootstrap": "b" * 32}))
+
+            # …nor by a pass cut short before one that is refused: what stood, or its absence, is back whole
+            self.cap = ["12"]
+            unread = patch.object(J, "ref_call", lambda *a, **k: (6, {}, "took over 120 s"))
+            kept = {"log": LOG, "calls": [], "bugs": {"7": [int(time.time()) - 60, 0]}, "owed": {}}
+            for was in (None, kept, {"log": "ex/old", "calls": [], "bugs": {"7": [5, 5]}, "owed": {}}):
+                for passes in (1, 2):
+                    fresh()
+                    self.assertTrue(self.js.bootstrap(self.store, "a" * 32).ok)
+                    path.unlink() if was is None else path.write_text(json.dumps(was), encoding="utf-8")
+                    with unread:
+                        self.assertEqual(e.desk_cmd()[0], 3)
+                    self.assertEqual({k: v for k, v in self.state().items() if k != "bootstrap"}, was or {})
+                    if passes == 2:
+                        self.assertEqual(e.desk_cmd()[0], 3)
+                        self.assertEqual(json.loads(path.read_text(encoding="utf-8")) if path.exists() else None, was)
+                    if was is None or was is kept:
+                        self.assertEqual(e.arm_desk(off=True)[0], 0)
+                        code, out = e.run_cmd(reset, {J.READER_ENV: ""})
+                        self.assertEqual(code, 0, out)
+                        self.assertEqual((len(self.state()["calls"]), self.state()["bugs"]), (12, {}) if was is None else (0, kept["bugs"]))
+                        self.assertEqual(e.arm_desk(off=False)[0], 0)
+            self.cap = None
+
+            # the queue home lost in mid-activation: no standalone read, and the pairing finishes once it is back
+            fresh()
+            with patch.object(J, "ref_call", lost_answer):
+                self.assertEqual(e.desk_cmd()[0], 3)
+            half, qtext = self.state(), e.qcfg.read_text(encoding="utf-8")
+            e.state["queue_on"] = False
+            e.qcfg.unlink()
+            code, out = e.desk_cmd()
+            e.state["queue_on"] = True
+            e.qcfg.write_text(qtext, encoding="utf-8")
+            self.assertEqual((code, self.state()), (3, half), out)
+            with patch.object(J.Desk, "pass_once", lambda *_: "stub"):
+                self.assertEqual(e.desk_cmd()[0], 0)
+            self.assertEqual(self.state()["desk"]["last"], half["bootstrap"])
+
+            # a file under live/ for a key the core gives no live layer is ignored, as config_read ignores it
+            stray = e.cfg / ops.common.LIVE / "helm/logbook-repo"
+            stray.parent.mkdir(parents=True, exist_ok=True)
+            stray.symlink_to(self.root / "missing-stray")
+            J._check_key_files(ops.OPS, "helm/logbook-repo")
+            stray.unlink()
+
+            # a reply of the wrong shape is the reader's exit 3, never a traceback
+            with patch.object(J, "council", side_effect=AttributeError("'str' object has no attribute 'get'")):
+                self.assertEqual(J.read_pass(ops.OPS, self.js, self.store)[1], 3)
+
+            # a marker that is no id: refused, the file as it was
+            path.write_text(json.dumps(dict(s28, bootstrap="x")), encoding="utf-8")
+            self.assertEqual(e.desk_cmd()[0], 3)
+            self.assertEqual(self.state()["bootstrap"], "x")
+
+            # the way out the refusal names keeps a whole ledger that was never paired
+            fresh()
+            self.assertTrue(self.js.bootstrap(self.store, None).ok)
+            self.assertEqual(e.arm_desk(off=True)[0], 0)
+            code, out = e.run_cmd(reset, {J.READER_ENV: ""})
+            self.assertEqual(code, 0, out)
+            self.assertIn("existing ledger preserved", out)
+            st = self.state()
+            self.assertEqual({k: st[k] for k in keep}, {k: s28[k] for k in keep})
+            self.assertEqual(st["desk"]["last"], self.js.get(self.store).row["last"])
+
+            # one that does not read is kept beside the new one, byte for byte
+            torn, had = '{"log": "torn', set(self.logs.glob("ops-judge.json.lost-*"))
+            path.write_text(torn, encoding="utf-8")
+            code, out = e.run_cmd(reset, {J.READER_ENV: ""})
+            self.assertEqual(code, 0, out)
+            aside = [p for p in self.logs.glob("ops-judge.json.lost-*") if p not in had]
+            self.assertEqual([p.read_text(encoding="utf-8") for p in aside], [torn])
+            self.assertIn(str(aside[0]), out)
+
+    def test_s43_landing_standalone_exits_and_messages(self):
+        dry = SimpleNamespace(limit=False, dry_run=True, read=False, check_read=False, reset=False)
+        with self.s43_env() as e:
+            e.state["queue_on"] = False
+            e.qcfg.unlink()
+            path = self.logs / "ops-judge.json"
+            real_host = patch.object(ops, "ops_host", lambda: ops.desk_gate_lib.ops_host(ops.common))
+            real_gate = patch.object(ops, "desk_gate", lambda: ops.desk_gate_lib.gate(ops.common, ops.desk_refusal(), ops.ops_host()))
+            with real_host, real_gate:
+                live_read = ops.common.config_read
+                with patch.object(ops.common, "config_read", lambda k: (["other-host"], None) if k == "lighthouse/ops-host" else live_read(k)):
+                    self.assertEqual(e.desk_cmd()[0], 2, "another host, standalone")
+                self.reg["roles"] = {"desk": []}
+                self.assertEqual(e.desk_cmd()[0], 2, "role closed, standalone")
+                self.reg.pop("roles", None)
+
+            path.write_text("{torn", encoding="utf-8")
+            self.assertEqual(e.desk_cmd()[0], 3, "armed and torn")
+            self.assertEqual(e.arm_desk(off=True)[0], 0)
+            code, out = e.desk_cmd()
+            self.assertEqual(code, 0, out)
+            self.assertIn("off:", out)
+            self.assertEqual(path.read_text(encoding="utf-8"), "{torn")
+            self.assertEqual(e.arm_desk(off=False)[0], 0)
+
+            path.write_text(json.dumps({"log": LOG, "calls": [], "bugs": {}, "owed": {}}), encoding="utf-8")
+            saved = dict(self.reg["repos"])
+            live_read = ops.common.config_read
+            no_login = lambda k: (["a team"], None) if k == "helm/mention" else live_read(k)
+            with patch.object(ops.common, "owner_login", lambda *_: None), patch.object(ops.common, "config_read", no_login):
+                self.assertEqual(e.run_cmd(dry, {J.READER_ENV: ""})[0], 3, "a target cloned here still needs the login")
+                self.reg["repos"] = {}
+                try:
+                    self.assertEqual(e.run_cmd(dry, {J.READER_ENV: ""})[0], 0, "--dry-run with nothing to judge")
+                    self.assertEqual(e.desk_cmd()[0], 0, "the standalone pass with nothing to judge")
+                finally:
+                    self.reg["repos"] = saved
+
+            # the switch says which fault it met: a lock's file that does not open is no busy switch
+            self.assertEqual(e.arm_desk(off=True)[0], 0)
+            lock = self.logs / "ops-arm.lock"
+            lock.unlink()
+            lock.mkdir()   # opening it for append fails for every login, root too
+            try:
+                code, out = e.arm_desk(off=False)
+            finally:
+                lock.rmdir()
+            self.assertEqual(code, 2, out)
+            self.assertIn(str(lock), out)
+            self.assertNotIn("busy", out)
+
+            store = SimpleNamespace(as_desk=True)
+            with patch.object(J, "ref_call", lambda *a, **k: (3, {"kind": "torn"}, "torn: not a row")):
+                with self.assertRaises(self.js.JudgeError) as got:
+                    J._CliJS(ops.OPS, self.js).get(store)
+            self.assertEqual(str(got.exception), "torn: not a row")
+
+    def test_s43_landing_reader_waits_quietly_for_a_desk_that_never_started(self):
+        def has_ref():
+            return subprocess.run(["git", "--git-dir=%s" % self.bare, "rev-parse", "-q", "--verify", self.js.REF],
+                                  capture_output=True, env=self.qenv).returncode == 0
+
+        with self.s43_env() as e:   # the real dispatch-queue answers every read below, bar where a patch says so
+            c, calls, _, _ = self.make_council(handlers={"codex": "VERDICT: live"})
+            path = self.logs / "ops-judge.json"
+            path.unlink()
+            self.qgit("update-ref", "-d", self.js.REF)
+            self.assertEqual(e.arm_desk(off=True)[0], 0)
+            code, out = e.desk_cmd()
+            self.assertEqual((code, has_ref(), path.exists()), (0, False, False), out)
+            code, out = e.mac_cmd(c, admit_fn=e.admit)
+            self.assertEqual(code, 0, out)
+            self.assertIn("the desk has not started the exchange", out)
+            self.assertEqual((len(out.splitlines()), has_ref()), (1, False), out)
+
+            # a home that does not answer, or one that holds a ref that does not parse, is never read as an absent ref
+            away = self.bare.with_name("away.git")
+            self.bare.rename(away)
+            try:
+                code, out = e.mac_cmd(c, admit_fn=e.admit)
+            finally:
+                away.rename(self.bare)
+            self.assertEqual(code, 3, out)
+            self.assertIn("unread: unread:", out)
+            self.plant(b"{torn")
+            code, out = e.mac_cmd(c, admit_fn=e.admit)
+            self.assertEqual(code, 3, out)
+            self.assertIn("unread: torn:", out)
+            self.qgit("update-ref", "-d", self.js.REF)
+
+            # the first armed pass creates the ref and offers; the reader then sees the question
+            self.assertEqual(e.arm_desk(off=False)[0], 0)
+            code, out = e.desk_cmd()
+            self.assertEqual((code, self.js.get(self.store).row["state"]), (0, "ask"), out)
+
+            # a ref that goes between the reader's take and its next look is an error, and no vendor starts
+            def gone_after_take(o, verb, *a, **k):
+                got = e.fast_ref(o, verb, *a, **k)
+                if verb == "take":
+                    self.assertEqual(got[0], 0, got)
+                    self.qgit("update-ref", "-d", self.js.REF)
+                return got
+
+            with patch.object(J, "ref_call", gone_after_take):
+                code, out = e.mac_cmd(c, admit_fn=e.admit)
+            self.assertEqual((code, calls, has_ref()), (3, [], False), out)
+            self.assertIn("absent:", out)
+
+            # lost after activation: the desk's own exit 3, and it is never made again
+            before = path.read_text(encoding="utf-8")
+            code, out = e.desk_cmd()
+            self.assertEqual((code, has_ref(), path.read_text(encoding="utf-8")), (3, False, before), out)
+            self.assertIn("is not there", out)
+
+            # a first activation whose ref went before it was read back: refused as over a torn one, the file as it was
+            path.unlink()
+
+            def lost_race(o, verb, *a, **k):
+                return (0, {"word": "lost", "sha": "", "row": {}}, "") if verb == "bootstrap" else e.fast_ref(o, verb, *a, **k)
+
+            with patch.object(J, "ref_call", lost_race):
+                code, out = e.desk_cmd()
+            self.assertEqual((code, path.exists()), (3, False), out)
+            self.assertIn("desk ledger missing", out)
 
 
 if __name__ == "__main__":

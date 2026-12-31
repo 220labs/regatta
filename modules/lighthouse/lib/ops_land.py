@@ -72,6 +72,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import sys
 import time
 from pathlib import Path
@@ -1524,8 +1525,10 @@ def read_whole(o: Any, path: Path) -> dict:
     try:
         st = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
+        if link_gone(path):
+            raise o.Refused("%s is behind a link whose target moved" % path)
         return {}
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, RecursionError) as e:
         raise o.Refused("%s does not read (%s)" % (path, type(e).__name__))
     if not isinstance(st, dict):
         raise o.Refused("%s holds no state" % path)
@@ -1680,7 +1683,9 @@ def cmd_arm(o, a):
     """`ops arm`: the desk labels, comments, closes and reopens (S7), the owner's word on the ops host; `--off` takes it
     back, from anyone there; `--check` says which, exit 0 armed, 3 not."""
     return switch(o, a, "ops arm", arm_file(o), lambda: armed(o), "", "armed: the desk labels takeable bugs, links and closes "
-                  "their fixes, sends bugs whose file changed to a vendor to read, and closes one whose code is gone", "off: the desk labels, comments and closes nothing")
+                  "their fixes, sends bugs whose file changed to a vendor to read, and closes one whose code is gone",
+                  "off: the desk labels, comments and closes nothing",
+                  generation=secrets.token_hex(16), lock=arm_lock(o, ADMIT_S + 1))
 
 
 ADMIT_S = 5              # s from a request to start a vendor's read to the start it allows: the most one holds the switch
@@ -1715,16 +1720,30 @@ def arm_generation(o: Any) -> Optional[str]:
     return str(d["generation"])
 
 
+class NoLock:
+    """arm_lock's false answer where the lock's file did not open: WHY names the file and the error."""
+
+    def __init__(self, why: str) -> None:
+        self.why = why
+
+    def __bool__(self) -> bool:
+        return False
+
+
 @contextlib.contextmanager
-def arm_lock(o: Any, wait: float) -> Iterator[bool]:
-    """The switch's own lock, waited for WAIT s: False where it was not had. A vendor's start is allowed and an arming written under
+def arm_lock(o: Any, wait: float) -> "Iterator[bool | NoLock]":
+    """The switch's own lock, waited for WAIT s: False where it was not had, a NoLock where its file did not open. A vendor's start is allowed and an arming written under
     it, and `--off` waits for it after its write, so none is allowed once `--off` returned. One allowed before it may
     still be on its way to its vendor (council's and harness's preparation). It is never held over a vendor's turn or a ref."""
+    path = o.common.LOG_DIR / "ops-arm.lock"
+    fault = None
     try:
-        o.common.LOG_DIR.mkdir(parents=True, exist_ok=True)
-        lock = open(o.common.LOG_DIR / "ops-arm.lock", "a", encoding="utf-8")
-    except OSError:
-        yield False
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lock = open(path, "a", encoding="utf-8")
+    except OSError as e:
+        fault = NoLock("%s does not open (%s)" % (path, e.strerror or type(e).__name__))
+    if fault is not None:
+        yield fault
         return
     with lock:
         end, held = time.monotonic() + wait, False
@@ -1774,7 +1793,7 @@ def switch(o: Any, a: Any, verb: str, p: Any, armed_now: Any, on: str, said_on: 
     with lock if lock is not None else contextlib.nullcontext(True) as held:
         if not a.off:
             if not held:
-                print("%s: refused: the switch is busy; run it again" % verb, file=sys.stderr)
+                print("%s: refused: %s" % (verb, getattr(held, "why", None) or "the switch is busy; run it again"), file=sys.stderr)
                 return 2
             if armed_now()[0]:
                 print("%s: armed already (%s)" % (verb, p))
