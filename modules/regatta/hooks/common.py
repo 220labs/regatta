@@ -3226,6 +3226,9 @@ def council_problem(scope):
 
 
 SHEEP_PUBLISH = ("pages", "status", "all")   # a scope's sheep.publish values (scope_sessions reads them)
+SHEEP_TEAM_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+SHEEP_FIELDS = frozenset(("publish", "team", "repo_teams"))
+_SHEEP_PREFIX_RE = re.compile(r"^(?:[A-Za-z][A-Za-z0-9+.-]*://[^/]*/|gh:|[^/\s:]+:)")
 
 
 def scope_sheep_problem(scope):
@@ -3240,9 +3243,303 @@ def scope_sheep_problem(scope):
     if sheep.get("publish") not in SHEEP_PUBLISH:
         return "sheep.publish must be pages, status or all"
     team = sheep.get("team")
-    if not isinstance(team, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", team):
+    if not isinstance(team, str) or not SHEEP_TEAM_RE.fullmatch(team):
         return "sheep.team must be a nonempty team slug"
     return None
+
+
+def _sheep_takers(key: str, conf: dict) -> tuple:
+    """(takers, unread): confidential scopes taking KEY; unread is True if any check could not be read."""
+    if "\x00" in key:
+        return frozenset(), True
+    try:
+        os.fsencode(key)
+        if key.startswith("/") and not is_glob(key):
+            try:
+                os.stat(key)
+            except OSError as e:
+                if e.errno == errno.ELOOP:
+                    return frozenset(), True
+    except ValueError:
+        return frozenset(), True
+    out, unread = set(), False
+    for n, sc in conf.items():
+        ms = sc.get("repos")
+        if ms is None:
+            continue
+        if not (isinstance(ms, list) and all(isinstance(m, str) for m in ms)):
+            unread = True
+            continue
+        try:
+            for m in ms:
+                if "\x00" in m:
+                    raise ValueError("nul")
+                os.fsencode(m)
+                if m.startswith("/") and not is_glob(m):
+                    try:
+                        os.stat(m)
+                    except OSError as e:
+                        if e.errno == errno.ELOOP:
+                            raise
+            if scope_of_repo(key, reg={"scopes": {n: sc}})[0]:
+                out.add(n)
+        except (OSError, RuntimeError, ValueError, re.error):
+            unread = True
+    return frozenset(out), unread
+
+
+def _sheep_known(scope: dict, repos: dict) -> set:
+    ms = scope.get("repos") if isinstance(scope.get("repos"), list) else ()
+    lit = {e for e in ms if isinstance(e, str) and e and not is_glob(e)}
+    return {k for k in set(repos) | lit if isinstance(k, str) and k and not is_glob(k)}
+
+
+def _sheep_entry_faults(name: str, key: object, team: object, known: set, conf: dict,
+                        reg_unread: bool = False) -> list:
+    out = []
+    if not isinstance(key, str) or not key.strip() or is_glob(key):
+        out.append("sheep.repo_teams entry key must be an exact repo key, not empty or a glob")
+    elif reg_unread:
+        out.append("sheep.repo_teams entry could not be verified against confidential scope membership")
+    else:
+        tk, unread = _sheep_takers(key, conf) if key in known else (frozenset(), False)
+        if unread:
+            out.append("sheep.repo_teams entry could not be verified against confidential scope membership")
+        elif name not in tk:
+            out.append("sheep.repo_teams names a key that is not a registered member of this scope (a repository it still means gets no page; a key that means none leaves it on the scope's Team)")
+        elif len(tk) != 1:
+            out.append("sheep.repo_teams names a key taken by more than one confidential scope")
+    if not isinstance(team, str) or not SHEEP_TEAM_RE.fullmatch(team):
+        out.append("sheep.repo_teams team must be a nonempty team slug")
+    return out
+
+
+def sheep_repo_problems(name: str, scope: object, reg: object = None) -> list:
+    """Page-only faults of confidential scope NAME's sheep block (unknown fields and repo_teams), judged
+    apart from scope_sheep_problem so scope_sessions stays unchanged. Fixed diagnostics: no raw path or value."""
+    if not isinstance(scope, dict) or scope.get("confidential") is not True or not isinstance(scope.get("sheep"), dict):
+        return []
+    sheep, out = scope["sheep"], []
+    if any(k not in SHEEP_FIELDS for k in sheep):
+        out.append("sheep has an unknown field (only publish, team and repo_teams are allowed)")
+    if "repo_teams" not in sheep:
+        return out
+    rt = sheep["repo_teams"]
+    if not isinstance(rt, dict) or not all(isinstance(k, str) for k in rt):
+        return out + ["sheep.repo_teams must be an object mapping member repo keys to team slugs"]
+    if not rt:
+        return list(dict.fromkeys(out))
+    if reg is None:
+        reg_d, torn = read_registry()
+        bad_reg = torn or not isinstance(reg_d, dict)
+    else:
+        reg_d, bad_reg = reg, not isinstance(reg, dict)
+    if not bad_reg:
+        sv, rv = reg_d.get("scopes"), reg_d.get("repos")
+        bad_reg = (sv is not None and not isinstance(sv, dict)) or (rv is not None and not isinstance(rv, dict))
+    repos = reg_d.get("repos") if not bad_reg and isinstance(reg_d.get("repos"), dict) else {}
+    conf = dict(confidential_scopes(reg=reg_d)) if not bad_reg else {}
+    conf[name] = scope
+    bad_reg = bad_reg or registry_malformed({"scopes": conf})
+    known = _sheep_known(scope, repos) if not bad_reg else set()
+    for k, v in rt.items():
+        out.extend(_sheep_entry_faults(name, k, v, known, conf, reg_unread=bad_reg))
+    return list(dict.fromkeys(out))
+
+
+def _repo_token(raw: str) -> str:
+    s = raw.strip()
+    s = _guard_slug(s) or repo_slug(s) or _SHEEP_PREFIX_RE.sub("", s)
+    s = _norm_guard_rel(s)
+    s = re.sub(r"(?:/\.git|\.git)$", "", s, flags=re.I)
+    return _fold(s.rstrip("/"))
+
+
+def _repo_names(own: str, keys: set, repos: dict) -> tuple:
+    """(full_names, base_names) identifying checkout OWN and its registry KEYS (folded)."""
+    full, base = set(), set()
+    rk = repo_key(own) or ""
+    raws = [os.path.basename(own)] + ([rk] if rk and not rk.startswith("/") else [])
+    raws += [os.path.basename(k.rstrip("/")) if k.startswith("/") else k for k in keys]
+    # the configured origin: a registry entry may give no `github`, and a literal member has no entry at all
+    raws.append(repo_slug(_git_out(own, "config", "--get", "remote.origin.url", env=_git_clean_env())))
+    for k in keys:
+        spec = repos.get(k) if isinstance(repos, dict) else None
+        if isinstance(spec, dict) and isinstance(spec.get("github"), str):
+            raws.append(spec["github"])
+    for r in raws:
+        tok = _repo_token(r) if r else ""
+        if tok:
+            full.add(tok)
+            base.add(tok.rsplit("/", 1)[-1])
+    return full, base
+
+
+def _key_abs_targets(keys: set, roots: set) -> list:
+    p_real = os.path.realpath(str(PROJECTS))
+    out = list(roots)
+    for k in keys:
+        if k.startswith("/"):
+            kc = k.rstrip("/") or "/"
+            out.append(k)
+            if kc != "/":
+                out.append(os.path.join(os.path.realpath(os.path.dirname(kc)), os.path.basename(kc)))
+        else:
+            raw_k = str(PROJECTS / k)
+            kc = raw_k.rstrip("/")
+            out.extend((raw_k, os.path.join(p_real, k),
+                        os.path.join(os.path.realpath(os.path.dirname(kc)), os.path.basename(kc))))
+    for r in roots:
+        rk = repo_key(r)
+        if rk and not rk.startswith("/"):
+            out.extend((str(PROJECTS / rk), os.path.join(p_real, rk)))
+    return out
+
+
+def _means_checkout(entry: object, own: str, keys: set, names: tuple, all_named: object = (),
+                    worktrees: object = None) -> bool:
+    """True when a wrong sheep.repo_teams key ENTRY still means checkout OWN (keys KEYS)."""
+    if not isinstance(entry, str):
+        return False
+    if "\x00" in entry or entry in keys:
+        return True
+    s = entry.strip()
+    if not s:
+        return False
+    if s in keys:
+        return True
+    roots = set(worktrees) | {own} if worktrees else {own}
+    abs_targets = None
+    if is_glob(s):
+        try:
+            gs = os.path.expanduser(s) if s.startswith("~") else s
+            if "\x00" in gs:
+                return True
+            os.fsencode(gs)
+            fs = _fold(gs)
+            cands = list(keys) + [rk for r in roots for rk in (repo_key(r),) if rk]
+            if gs.startswith("/"):
+                cut = min((gs.find(ch) for ch in "*?[" if ch in gs), default=len(gs))
+                slash = gs.rfind("/", 0, cut)
+                static = gs[:slash] if slash > 0 else "/"
+                tail = gs[slash:] if slash > 0 else gs
+                os.fsencode(static)
+                try:
+                    os.stat(static)
+                except OSError as e:
+                    if e.errno == errno.ELOOP:
+                        return True
+                real_gs = _glob_escape(os.path.realpath(static).rstrip("/")) + tail
+                pats = (fs, _fold(real_gs))
+                abs_targets = _key_abs_targets(keys, roots)
+                if (any(entry_takes(g, k) for g in (gs, real_gs) for k in cands)
+                        or any(fnmatch.fnmatchcase(_fold(k), p) for k in cands for p in pats)
+                        or any(fnmatch.fnmatchcase(_fold(t), p) for t in abs_targets for p in pats)):
+                    return True
+            else:
+                rel_cands = [k for k in cands if not k.startswith("/")]
+                tokens = set(names[0]) | set(names[1])
+                rel_targets = ({_fold(k) for k in rel_cands}
+                               | {"/" + _fold(k) for k in rel_cands}
+                               | tokens
+                               | {"/" + t for t in tokens if not t.startswith("/")})
+                if (any(entry_takes(gs, k) for k in rel_cands)
+                        or any(fnmatch.fnmatchcase(t, fs) for t in rel_targets)):
+                    return True
+        except (OSError, RuntimeError, ValueError, re.error):
+            return True   # Python 3.9 fnmatch reversed range or bad ~ / realpath: fail closed
+    if entry in all_named:
+        try:
+            os.fsencode(entry)
+            rp = os.path.realpath(entry if entry.startswith("/") else str(PROJECTS / entry))
+            return any(_fold(rp) == _fold(root) for root in roots)
+        except (OSError, RuntimeError, ValueError):
+            return False
+    try:
+        exp = os.path.expanduser(s) if s.startswith("~") else s
+    except (OSError, ValueError):
+        return True
+    if abs_targets is None:
+        abs_targets = _key_abs_targets(keys, roots)
+    for cand in (exp, re.sub(r"(?:/\.git|\.git)$", "", exp.rstrip("/"), flags=re.I)):
+        if not cand or "\x00" in cand:
+            continue
+        try:
+            os.fsencode(cand)
+            raw_p = cand if cand.startswith("/") else str(PROJECTS / cand)
+            rp = os.path.realpath(raw_p)
+            checks = (rp,) if ".." in raw_p.split("/") else (rp, raw_p.rstrip("/") or "/")
+            if any(_under(p, target) for p in checks for target in abs_targets):
+                return True
+        except (OSError, RuntimeError, ValueError):
+            return True
+    tok = _repo_token(s)
+    return bool(tok) and (tok in names[0] or tok.rsplit("/", 1)[-1] in names[1])
+
+
+def _sheep_misplaced(entry: str, own: str, worktrees: object, p: str) -> bool:
+    """True when registered key ENTRY, not one of checkout OWN's keys, still holds file P: its folder is one of the
+    checkout's trees (a linked worktree, a second spelling on a case-folding disk), or a folder inside one that
+    holds P, there or at the same place in P's own tree. A nested repository's files have another OWN."""
+    folder, trees = entry if entry.startswith("/") else str(PROJECTS / entry), set(worktrees or ()) | {own}
+    for tree in trees:
+        try:
+            if os.path.samefile(folder, tree):
+                return True
+        except OSError:
+            continue   # not on this disk: no folder of this checkout
+    real = os.path.realpath(folder)
+    home = max((t for t in trees if _under(real, t)), key=len, default=None)
+    top = max((t for t in trees if _under(p, t)), key=len, default=own)
+    if home is None:
+        return False
+    rest = real.split("/")[len(home.split("/")):]   # by parts: _under folds case, os.path.relpath does not
+    return _under(p, real) or _under(p, "/".join([top.rstrip("/")] + rest))
+
+
+def _sheep_repo_team(name: str, scope: dict, reg: dict, own: str, keys: set, mode: object,
+                     worktrees: object = None, p: str = "") -> object:
+    """Apply scope-wide, checkout-only and mode fences after scope_sheep's path/guarded/taker checks."""
+    if scope_sheep_problem(scope) or not isinstance(scope.get("sheep"), dict):
+        return None
+    sheep = scope["sheep"]
+    rt = sheep.get("repo_teams")
+    if any(k not in SHEEP_FIELDS for k in sheep) or (
+            "repo_teams" in sheep and (not isinstance(rt, dict) or not all(isinstance(k, str) for k in rt))):
+        return None
+    if mode == "scope":
+        return {"publish": sheep["publish"], "team": sheep["team"]}
+    if mode not in (None, "document"):
+        return None
+    repos = reg.get("repos") if isinstance(reg.get("repos"), dict) else {}
+    conf = confidential_scopes(reg=reg)
+    all_named = set(repos) | {e for sc in conf.values() for e in (sc.get("repos") or [])
+                              if isinstance(e, str) and e and not is_glob(e)}
+    names = None   # read only for a faulty entry: it asks git
+    for sname, ssc in (reg.get("scopes") or {}).items():
+        srt = ssc["sheep"].get("repo_teams") if isinstance(ssc, dict) and isinstance(ssc.get("sheep"), dict) else None
+        if not isinstance(srt, dict):
+            continue
+        ok_sc = ssc.get("confidential") is True and not scope_sheep_problem(ssc)
+        known = _sheep_known(ssc, repos) if ok_sc else set()
+        for k, v in srt.items():
+            if k not in keys and k in all_named and _sheep_misplaced(k, own, worktrees, p):
+                return None   # asked before the faults: a second fault must not turn the hold into the scope's Team
+            if ok_sc and not _sheep_entry_faults(sname, k, v, known, conf):
+                continue
+            names = names or _repo_names(own, keys, repos)
+            if _means_checkout(k, own, keys, names, all_named, worktrees=worktrees):
+                return None
+    vals = [rt[k] for k in keys if k in rt] if isinstance(rt, dict) else []
+    if any(not isinstance(v, str) or not SHEEP_TEAM_RE.fullmatch(v) for v in vals):
+        return None
+    chosen = set(vals)
+    if len(chosen) > 1:
+        return None
+    team, from_entry = (next(iter(chosen)), True) if chosen else (sheep["team"], False)
+    if mode is None:
+        return None if from_entry else {"publish": sheep["publish"], "team": team}
+    return {"publish": sheep["publish"], "team": team, "repo_team": from_entry}
 
 
 def _under(p, folder):
@@ -3254,7 +3551,7 @@ def _under(p, folder):
     return p == folder or p.startswith(folder.rstrip("/") + "/")
 
 
-def scope_sheep(path, reg=None):
+def scope_sheep(path, reg=None, *, mode=None):
     """The sheep block (publish, team) of the one confidential scope whose registered repository holds
     PATH, else None: no page is written to spacesheep, as before the block existed (sessions: scope_sessions).
 
@@ -3273,6 +3570,10 @@ def scope_sheep(path, reg=None):
     that is none of the checkout's worktrees (a `.git` link or `gitdir:` file elsewhere), a hard-linked
     file, keys the scopes place differently, no confidential taker or two, a taker of the checkout's own
     key or of the file's path as given that is not the grant's scope, and an invalid block. Never raises.
+
+    MODE "document" gives the Team PATH's pages go to and `repo_team`, whether a `sheep.repo_teams` entry chose it;
+    "scope" the scope's own; none, None on a mapped checkout. None too for an unknown MODE or `sheep` field, a map
+    that is no object, a wrong or misplaced entry that means this checkout, and two of its entries that differ.
     """
     if reg is None:
         reg, torn = read_registry()
@@ -3317,7 +3618,8 @@ def scope_sheep(path, reg=None):
             return None   # outside git, a bare repo, a submodule
         own, top = os.path.realpath(lines[0][:-len("/.git")]), os.path.realpath(lines[1])
         listed = os.fsdecode(_git_out(own, "worktree", "list", "--porcelain", "-z", binary=True, env=env) or b"")
-        if top not in {os.path.realpath(x[len("worktree "):]) for x in listed.split("\0") if x.startswith("worktree ")}:
+        worktrees = {os.path.realpath(x[len("worktree "):]) for x in listed.split("\0") if x.startswith("worktree ")}
+        if top not in worktrees:
             return None   # 6a: a .git link or gitdir: file to a member's .git makes no folder that member
         if any(_under(own, g) for g in gfolders):
             return None   # the checkout is, or lies in, a guarded folder (the list's spelling, resolved)
@@ -3345,11 +3647,9 @@ def scope_sheep(path, reg=None):
         # file, not of a linked folder's name), though no registered key names it, fences; it never grants
         if any(takers(k) - mine for k in {repo_key(own), repo_key(given)} if k):
             return None
-        sc = conf[next(iter(mine))]
-        if scope_sheep_problem(sc) or not isinstance(sc.get("sheep"), dict):
-            return None
-        return dict(sc["sheep"])
-    except (OSError, ValueError, TypeError, RuntimeError):
+        name = next(iter(mine))
+        return _sheep_repo_team(name, conf[name], reg, own, keys, mode, worktrees=worktrees, p=p)
+    except (OSError, ValueError, TypeError, RuntimeError, re.error):
         return None   # an unreadable folder, a path that is no path: doubt reads None
 
 

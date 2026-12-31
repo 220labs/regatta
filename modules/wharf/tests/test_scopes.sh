@@ -689,6 +689,18 @@ check(len(f) == 1 and "member b/in lies inside confidential scope two's paths" i
       "  and the same member taken by an absolute glob, as the hook takes it (finish review, 2026-11-09)")
 f, _ = sf({"a": {}, "b": {}, "b/in": {}}, {**two, "one": {**two["one"], "repos": ["b/in"]}, "two": {"repos": ["b"]}})
 check(f == [], "  an open scope's paths are no fault")
+# a registered sheep.repo_teams key whose folder is no repository of its own: the grant holds its pages, check says so
+def rt_git(*a):
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t", *a], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+(P / "rt-main/pkg").mkdir(parents=True)
+rt_git("init", "-q", str(P / "rt-main"))
+rt_git("-C", str(P / "rt-main"), "commit", "-q", "--allow-empty", "-m", "i")
+rt_git("-C", str(P / "rt-main"), "worktree", "add", "-q", "-b", "rtw", str(P / "rt-tree"))
+rt_all = {k: {} for k in ("rt-main", "rt-tree", "rt-main/pkg", "rt-away")}
+for rt_key, rt_bad in (("rt-main", False), ("rt-away", False), ("rt-tree", True), ("rt-main/pkg", True)):
+    f, _ = sf(rt_all, {"one": {"repos": ["rt-*"], "confidential": True, "sheep": {**sb, "repo_teams": {rt_key: "t-x"}}}})
+    check([x for x in f if "no repository of its own" in x] == f and bool(f) == rt_bad and rt_key not in " ".join(f),
+          f"sheep_faults: repo_teams key {rt_key} " + ("is held and said, with no key shown" if rt_bad else "is no fault"))
 _, n = sf({"a": {}, "b": {}}, two, guarded=["gone-here"])
 check(n and "guarded gone-here has no folder" in n[0], "sheep_faults: a guarded name with no folder here is a note")
 R.write_text(json.dumps({"repos": {"a": {}, "b": {}}, "guarded": ["a"], "scopes": {
@@ -751,6 +763,38 @@ R.write_text(json.dumps({"repos": {"a": {}, "b": {}}, "guarded": "a", "scopes": 
 r = sheep_cli("check")
 check(r.returncode == 1 and "guarded is 'a', not a list of names" in r.stdout,
       "check: a registry guarded that is no list of names fails a sheep registry")
+# repo-sheep-team S1: sheep.repo_teams and unknown sheep field faults in scopes check (fixed diagnostics, no raw paths/values)
+R.write_text(json.dumps({"repos": {"crew": {}, "sib": {}, "z-one": {}, "/abs/r": {}}, "scopes": {
+    "one": {"file": "one.code-workspace", "repos": ["crew", "sib", "z-*", "/abs/*"], "confidential": True,
+            "sheep": {"publish": "pages", "team": "t-work",
+                      "repo_teams": {"crew": "t-crew", "z-one": "t-z", "/abs/r": "t-abs"}}}}}))
+r = sheep_cli("check")
+check(r.returncode == 0, "check: valid sheep.repo_teams (literal, glob-taken, absolute) passes")
+for label, bad_sheep, want_sub, raw_secret in (
+    ("unknown field", {"publish": "pages", "team": "t-work", "/srv/secret/deal": "t-x"}, "unknown field", "secret/deal"),
+    ("malformed map", {"publish": "pages", "team": "t-work", "repo_teams": "/srv/secret/deal"}, "must be an object", "secret/deal"),
+    ("glob key", {"publish": "pages", "team": "t-work", "repo_teams": {"c*": "t-c"}}, "not empty or a glob", "c*"),
+    ("typo krew", {"publish": "pages", "team": "t-work", "repo_teams": {"krew": "t-k"}}, "scope's Team", "krew"),
+    ("wrong case Crew", {"publish": "pages", "team": "t-work", "repo_teams": {"Crew": "t-c"}}, "not a registered member", "Crew"),
+    ("owner/crew", {"publish": "pages", "team": "t-work", "repo_teams": {"owner/crew": "t-c"}}, "not a registered member", "owner/crew"),
+    ("path key", {"publish": "pages", "team": "t-work", "repo_teams": {"/srv/secret/crew": "t-c"}}, "not a registered member", "secret/crew"),
+    ("crew.git", {"publish": "pages", "team": "t-work", "repo_teams": {"crew.git": "t-c"}}, "not a registered member", "crew.git"),
+    ("invalid Team", {"publish": "pages", "team": "t-work", "repo_teams": {"crew": "bad/secret-team"}}, "team slug", "secret-team"),
+):
+    R.write_text(json.dumps({"repos": {"crew": {}, "sib": {}}, "scopes": {
+        "one": {"file": "one.code-workspace", "repos": ["crew", "sib"], "confidential": True, "sheep": bad_sheep}}}))
+    r = sheep_cli("check")
+    check(r.returncode == 1 and want_sub in r.stdout and raw_secret not in (r.stdout + r.stderr),
+          f"check: {label} fails with fixed diagnostic and no raw path/value")
+# Older core without sheep_repo_problems refuses repo_teams/unknown field and passes plain block
+srp_now = s.common.sheep_repo_problems
+del s.common.sheep_repo_problems
+try:
+    check(bool(s.sheep_repo_problems("one", {"confidential": True, "sheep": {"publish": "pages", "team": "t", "repo_teams": {"a": "t2"}}}, {}))
+          and s.sheep_repo_problems("one", {"confidential": True, "sheep": {"publish": "pages", "team": "t"}}, {}) == [],
+          "sheep_repo_problems: older core refuses repo_teams and passes plain sheep block")
+finally:
+    s.common.sheep_repo_problems = srp_now
 R.write_text(TEXT)
 
 # the yard (skipper-resilience S2): its type, a confidential scope's yard on its anchor's host, and
@@ -2050,6 +2094,51 @@ if [ "$(printf '%s\n' "$out" | grep -c -e '^H' -e 'drafts/deal')" = 0 ] && [ "$(
    && printf '%s\n' "$out" | grep -q "^scope raw3's first entry must name its anchor outright, not \['\*', 'layer'\]"; then
   echo "  ok   …an outside scope's unregistered path entries and file names stay hidden; its members and label's own file show"
 else echo "  FAIL filter_outside_faults second landing cases: [$out]"; fails=$((fails+1)); fi
+
+# repo-sheep-team S1: write --from exercises filter_outside_faults with foreign paths in sheep.repo_teams and no readable guard policy
+mkdir -p "$GW/proj/work-a" "$GW/proj/acme-a"
+ln -s "$GW/no-such-guard" "$GW/cfg/regatta/guarded"
+python3 - "$GW/repos-rt.json" <<'PY2'
+import json, sys
+reg = {"repos": {"pub": {}, "work-a": {}, "acme-a": {}},
+       "scopes": {"pub": {"file": "pub.code-workspace", "repos": ["pub"]},
+                  "work": {"file": "work.code-workspace", "repos": ["work-a"], "confidential": True,
+                           "sheep": {"publish": "pages", "team": "t-work",
+                                     "repo_teams": {"/srv/acme-secret/deal/merger": "bad/secret-val"}}},
+                  "acme": {"file": "acme.code-workspace", "repos": ["acme-a"], "confidential": True,
+                           "sheep": {"publish": "pages", "team": "t-acme", "bad_extra_key": "/srv/acme-secret/other"}}}}
+open(sys.argv[1], "w").write(json.dumps(reg))
+PY2
+rc_pub=0; out_pub=$(HOME="$GW/home" REGATTA_CONFIG="$GW/cfg" CLAUDE_REPOS_JSON="$GW/repos-rt.json" python3 "$B/scopes" write --dry-run --from "$GW/proj/pub" 2>&1) || rc_pub=$?
+rc_work=0; out_work=$(HOME="$GW/home" REGATTA_CONFIG="$GW/cfg" CLAUDE_REPOS_JSON="$GW/repos-rt.json" python3 "$B/scopes" write --dry-run --from "$GW/proj/work-a" 2>&1) || rc_work=$?
+rm -f "$GW/cfg/regatta/guarded"
+if [ "$rc_pub" -eq 1 ] && [ "$rc_work" -eq 1 ] \
+   && ! printf '%s\n%s\n' "$out_pub" "$out_work" | grep -e 'acme-secret' -e 'deal/merger' -e 'secret-val' -e 'bad_extra_key' >/dev/null \
+   && printf '%s\n' "$out_pub" | grep 'fault in a confidential scope this session is outside' >/dev/null \
+   && printf '%s\n' "$out_work" | grep "scope work's sheep\.repo_teams" >/dev/null \
+   && printf '%s\n' "$out_work" | grep 'fault in a confidential scope this session is outside' >/dev/null; then
+  echo "  ok   write --from: sheep.repo_teams faults use fixed diagnostics, hide outside faults and leak no foreign paths without a guard policy"
+else echo "  FAIL write --from sheep.repo_teams: pub($rc_pub)=[$out_pub] work($rc_work)=[$out_work]"; fails=$((fails+1)); fi
+
+# repo-sheep-team S1 (F5): symlink-loop or NUL-byte entry in an outside scope never crashes or leaks in write --from
+ln -s "$GW/loop-b" "$GW/loop-a"
+ln -s "$GW/loop-a" "$GW/loop-b"
+python3 - "$GW/repos-rt-loop.json" "$GW/loop-a/beta-secret-repo" <<'PY2'
+import json, sys
+reg = {"repos": {"pub": {}, "work-a": {}, "beta-a": {}},
+       "scopes": {"pub": {"file": "pub.code-workspace", "repos": ["pub"]},
+                  "work": {"file": "work.code-workspace", "repos": ["work-a"], "confidential": True,
+                           "sheep": {"publish": "pages", "team": "t-work", "repo_teams": {"work-a": "t-wa"}}},
+                  "beta": {"file": "beta.code-workspace", "repos": ["beta-a", sys.argv[2], "/srv/beta-secret\x00key"],
+                           "confidential": True}}}
+open(sys.argv[1], "w").write(json.dumps(reg))
+PY2
+rc_loop=0; out_loop=$(HOME="$GW/home" REGATTA_CONFIG="$GW/cfg" CLAUDE_REPOS_JSON="$GW/repos-rt-loop.json" python3 "$B/scopes" write --dry-run --from "$GW/proj/pub" 2>&1) || rc_loop=$?
+if [ "$rc_loop" -eq 1 ] \
+   && ! printf '%s\n' "$out_loop" | grep -e 'beta-secret' -e 'Traceback' -e 'RuntimeError' -e 'ValueError' >/dev/null \
+   && printf '%s\n' "$out_loop" | grep -E 'confidential-scope fault|fault in a confidential scope this session is outside' >/dev/null; then
+  echo "  ok   write --from: outside symlink-loop and NUL-byte keys do not crash sheep_repo_problems or leak paths"
+else echo "  FAIL write --from sheep.repo_teams loop/NUL: ($rc_loop)=[$out_loop]"; fails=$((fails+1)); fi
 
 # this Mac's registry (the core's repos_json(), C3): every repo in exactly one scope — skipped
 # where there is none, as on a CI runner

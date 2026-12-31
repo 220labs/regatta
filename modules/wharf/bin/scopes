@@ -328,8 +328,20 @@ def shared_builders_problem(scope):
     return None
 
 
+def sheep_repo_problems(name: str, scope: dict, reg: dict) -> list:
+    judge = getattr(common, "sheep_repo_problems", None)
+    if judge is not None:
+        return judge(name, scope, reg)
+    sheep = scope.get("sheep") if isinstance(scope, dict) else None
+    if isinstance(scope, dict) and scope.get("confidential") is True and isinstance(sheep, dict) \
+            and set(sheep) - {"publish", "team"}:
+        return ["sheep has repo_teams or an unknown field that the installed regatta core cannot judge; update the core"]
+    return []
+
+
 def faults(repos, scopes, windows=None, known=()):
     out, seen, files = [], {}, {}
+    reg_d = {"repos": repos, "scopes": scopes}
     # the core's host policy raises on a confidential scope whose repos is no list of strings: such a registry is
     # named here, and no yard is judged against it (scope-hosts-readers' finish review)
     torn = common.registry_malformed({"scopes": scopes})
@@ -366,6 +378,8 @@ def faults(repos, scopes, windows=None, known=()):
         sheep_problem = common.scope_sheep_problem(scope)
         if sheep_problem:
             out.append(f"scope {name}'s {sheep_problem}")
+        for repo_problem in sheep_repo_problems(name, scope, reg_d):
+            out.append(f"scope {name}'s {repo_problem}")
         council_problem = common.council_problem(scope)
         if council_problem:
             out.append(f"scope {name}'s {council_problem}")
@@ -376,7 +390,6 @@ def faults(repos, scopes, windows=None, known=()):
         if "yard" in scope and yard is not None and not (isinstance(yard, str) and yard.strip()):
             out.append(f"scope {name}'s yard is {yard!r}, not a host or null")
         elif yard and not torn:
-            reg_d = {"repos": repos, "scopes": scopes}
             # Confidential scope: its yard must hold the anchor checkout (explicit hosts list or inherited berths).
             anchor_bad = False
             if scope.get("confidential") is True and first and not is_glob(first):
@@ -524,6 +537,21 @@ def sheep_faults(repos, scopes, guarded=None, home=None, data=None):
         by_folder.setdefault(folder(k), []).append(k)
     reg = {"repos": repos, "scopes": scopes}
     paths = {n: [os.path.realpath(p) for p in common.scope_paths(n, reg=reg, home=home)] for n in conf}
+
+    def misplaced(key: str) -> bool:
+        f = folder(key)
+        if not os.path.isdir(f):
+            return False
+        for other in by_folder:
+            try:
+                if other != f and os.path.samefile(other, f):
+                    return True
+            except OSError:
+                continue
+        git = common._git_out(f, "rev-parse", "--path-format=absolute", "--git-common-dir", binary=True,
+                              env=common._git_clean_env())
+        main = os.fsdecode(git or b"")[:-1]
+        return main.endswith("/.git") and os.path.realpath(main[:-len("/.git")]) != f
     for name, sc in carrying.items():
         # the hook's own membership rule (entry_takes, absolute globs included), never members(): an
         # absolute glob took a key the hook granted and this check never judged (finish review, 2026-11-09)
@@ -541,6 +569,12 @@ def sheep_faults(repos, scopes, guarded=None, home=None, data=None):
                     out.append(f"scope {name}'s member {key} lies inside confidential scope {other}'s paths:"
                                " move it, or it is that scope's content too")
                     break
+        # a registered repo_teams key the core's grant holds rather than follows (_sheep_misplaced): fixed words,
+        # as sheep_repo_problems', with no key
+        teams = sc["sheep"].get("repo_teams")
+        if any(misplaced(k) for k in (teams if isinstance(teams, dict) else ()) if k in named):
+            out.append(f"scope {name}'s sheep.repo_teams names a key whose folder is no repository of its own (a linked"
+                       " worktree, a folder inside another repository or a second spelling of one): its pages are held")
     return out, notes
 
 

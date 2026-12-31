@@ -497,7 +497,27 @@ assert s.health_one("secret", sc, at=now, reg=reg)["state"] == "ok"
 assert s.health_one("secret", sc, at=now, reg=reg)["team"] == "orphan"
 sc["sheep"] = {"publish": "pages", "team": "team-a"}
 assert s.health_one("secret", sc, at=now, reg=reg)["team"] == "ok"
-sc["sheep"]["publish"] = "status"
+# repo-sheep-team S1: health_one uses explicit scope mode so a repo_teams override keeps scope default ok,
+# while scope-wide faults (unknown field, malformed map), status-only and legacy core with map fail closed
+sc["sheep"] = {"publish": "pages", "team": "team-a", "repo_teams": {"secret-notes": "team-repo"}}
+assert s.common.scope_sheep(str(P / "secret-notes"), reg=reg) is None
+assert s.common.scope_sheep(str(P / "secret-notes"), reg=reg, mode="document") == {
+    "publish": "pages", "team": "team-repo", "repo_team": True}
+assert s.health_one("secret", sc, at=now, reg=reg)["team"] == "ok"
+sc["sheep"] = {"publish": "pages", "team": "team-a", "repo_teams": "broken"}
+assert s.health_one("secret", sc, at=now, reg=reg)["team"] == "orphan"
+sc["sheep"] = {"publish": "pages", "team": "team-a", "repo_team": {"secret-notes": "team-repo"}}
+assert s.health_one("secret", sc, at=now, reg=reg)["team"] == "orphan"
+_orig_ss = s.common.scope_sheep
+s.common.scope_sheep = lambda p, reg=None: _orig_ss(p, reg=reg)
+try:
+    sc["sheep"] = {"publish": "pages", "team": "team-a", "repo_teams": {"secret-notes": "team-repo"}}
+    assert s.health_one("secret", sc, at=now, reg=reg)["team"] == "orphan"
+    sc["sheep"] = {"publish": "pages", "team": "team-a"}
+    assert s.health_one("secret", sc, at=now, reg=reg)["team"] == "ok"
+finally:
+    s.common.scope_sheep = _orig_ss
+sc["sheep"] = {"publish": "status", "team": "team-a", "repo_teams": {"secret-notes": "team-repo"}}
 assert s.health_one("secret", sc, at=now, reg=reg)["team"] == "orphan"
 sc["sheep"] = {"publish": "pages", "team": "team-b"}
 assert s.health_one("secret", sc, at=now, reg=reg)["team"] == "orphan"

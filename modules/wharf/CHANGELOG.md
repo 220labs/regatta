@@ -13,6 +13,8 @@
   `api-request*` rows unjudged by the text path fence and keeps them off the stage even when they carry a `cwd`,
   while still judging their `cwd`s as any other; a cleanly decoded session left with zero kept `cwd` lines now
   withdraws with `"no kept cwd"` (leaving zero stage files).
+- `scopes check` and `scopes write --from` diagnose `sheep.repo_teams` and unknown `sheep` fields via `common.sheep_repo_problems`
+  with fixed field diagnostics that keep foreign paths and raw values out of output; `check` also names a key whose folder is no repository of its own (repo-sheep-team S1).
 - mirror-push-split S24 (2026-12-29): `tend`'s `mirror_to()` now parses one destination per line
   (`[berth=][user@]ssh_host:<path>` ending in `wharf/transcripts`, stripping a leading `~/` once, refusing `~` / `~user`,
   skipping this host without a word, failing the run on a bad line or duplicate label without stopping other lines, and

@@ -28,6 +28,8 @@
 - Spend guard evidence scans malformed `gcp` containers for intact yard identities and resets relisted clocks and
   power after an empty saved binding, preserving requests, drains, holds and dead marks (spend-guard-s2-redo S16).
 - `secrets_guard`: close `regatta/jev.env` and its `regatta/.jev.env.*.tmp` temp files to agents across every CLI (file tools, globs, Grep and recursive copies; jev-gates-split S8).
+- `scope_console.health_one` calls `common.scope_sheep(..., mode="scope")` so a repository `sheep.repo_teams` override keeps the
+  scope console receipt compared against the scope default after the same fences (repo-sheep-team S1).
 - coding-scope S9 (2026-12-30): `health_ff.py` now discovers both `common.overlay_root()` and `atlas/layer` beside
   `lighthouse/ff`, registry repos, node clones and `regatta_root()`, so a flipped host fast-forwards both the new
   overlay and the layer (`tests/health_ff_test.py`, `tests/health.sh`). `libexec/overlay --check --overlay` grades a

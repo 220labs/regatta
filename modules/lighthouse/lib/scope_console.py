@@ -424,7 +424,11 @@ def health_one(name, sc, at=None, reg=None):
         if not isinstance(pin, dict):
             raise ValueError("bad receipt")
         if pin.get("space"):
-            block = common.scope_sheep(str(top), reg=reg)
+            try:
+                block = common.scope_sheep(str(top), reg=reg, mode="scope")
+            except TypeError:
+                sheep = sc.get("sheep") if isinstance(sc, dict) else None
+                block = None if isinstance(sheep, dict) and set(sheep) - {"publish", "team"} else common.scope_sheep(str(top), reg=reg)
             result["team"] = "ok" if block and block.get("publish") in ("all", "pages") and block.get("team") == pin.get("team") else "orphan"
     except FileNotFoundError:
         pass

@@ -4116,6 +4116,10 @@ echo "pass_slot: one rule names a weekly pass's cycle"
 python3 "$M/tests/pass_slot_cases.py" > "$T/pass-slot.out" 2>&1; rc=$?; check "$rc" 0 "tests/pass_slot_cases.py: $(tail -1 "$T/pass-slot.out")"
 [ "$rc" = 0 ] || cat "$T/pass-slot.out"
 
+echo "sheep_repo_team: sheep.repo_teams resolution and three-reach fencing"
+python3 "$M/tests/sheep_repo_team.py" > "$T/sheep-rt.out" 2>&1; rc=$?; check "$rc" 0 "tests/sheep_repo_team.py: $(tail -1 "$T/sheep-rt.out")"
+[ "$rc" = 0 ] || cat "$T/sheep-rt.out"
+
 echo "size_split: code vs test path classifier and scaled cap helpers"
 python3 -I - "$M/hooks" <<'PY'
 import sys
