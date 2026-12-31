@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """idea_receipts.py: the rules of an idea's admission receipt (S6 of docs/idea-start-2026-12-22.md).
 
-No git and no subprocess. dispatch-queue carries the receipts' file and refuses every put on a reserved topic; nothing
-calls admit_put or writes a receipt yet (S33).
+No git and no subprocess. dispatch-queue calls admit_put for each first-admission CAS retry, then commits the receipt
+and job together (S33). Later puts retain the admitted job; closing and recovery copying remain S7 and S34.
 
 An idea's topic is `bl-idea-v1-<12 hex note key>-<8 to 12 hex nonce>`, one per attempt. `bl-idea-v<number>`, alone or
 followed by `-`, is reserved: a topic of another version or shape there is refused, never read as an ordinary one.

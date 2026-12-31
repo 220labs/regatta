@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """idea-start S6 (docs/idea-start-2026-12-22.md): the rules of an idea's admission receipt (idea_receipts.py), how
-dispatch-queue reads the file, and its refusal of every put on a reserved topic. That each write carries the file is
+dispatch-queue reads the file, and its refusal of ungranted puts on a reserved topic. That each write carries the file is
 test_ships_file.py's.
 
 Run by test_queue.sh, inside its scratch HOME and config dir:
@@ -181,7 +181,7 @@ for order in (("shop", "yard"), ("yard", "shop")):
     ok(admit(both, grant=GRANT)[0] == "refuse" and "sealed" in admit(both, grant=GRANT)[2], "  nor beside a receipt of its own, %s first in the file" % order[0])
 ok(admit(held, attended=True, attempt=ir.make_topic(KEY))[0] == "admit", "another attempt at the idea is judged alone")
 
-print("  the queue: the file's strict read, and no put on a reserved topic")
+print("  the queue: the file's strict read, and no ungranted put on a reserved topic")
 url = str(BOX / "queue.git")
 subprocess.run(["git", "init", "-q", "--bare", url], check=True)
 s = q.Fleet(url)
@@ -205,8 +205,9 @@ def resume(topic):
 
 
 for name, store in (("the fleet's store", q.Fleet(url)), ("this host's own folder", q.Local(OWN.name))):
-    for op in (put(TOPIC), put("bl-idea-v2-x"), put(TOPIC, kind="finish", tip=TIP), dict(put(TOPIC), person=True), resume(TOPIC)):
-        ok(store.do([op], "put", defer=False) == ["idea admission is not built yet"] and store.entries() == {},
+    for op in (put(TOPIC), put("bl-idea-v2-x"), dict(put(TOPIC), person=True), resume(TOPIC)):
+        got = store.do([op], "put", defer=False)
+        ok(got[0].startswith("idea-refused:") and store.entries() == {},
            "%s refuses a %s of %s" % (name, op["entry"].get("kind", "put") if "entry" in op else "resume", op["key"]))
     ok(store.do([put("bl-idea-start-s7-a1b2")], "put", defer=False) == ["queued"] and len(store.entries()) == 1, "  and takes an ordinary one")
 s = q.Fleet(url)
@@ -216,9 +217,15 @@ q.flush(s)
 ok((q.outbox_dir() / "kept" / "1.json").is_file() and not q.outbox_files(), "one an older host left in its outbox is refused at its replay and kept there, never dropped")
 repo = BOX / "shop"
 subprocess.run(["git", "init", "-q", str(repo)], check=True)
-for more, code in (([], 2), (["--attended", "--claim"], 2), (["--resume"], 7)):
-    r = subprocess.run([sys.executable, QB, "enqueue", "--repo", str(repo), "--branch", BRANCH, *more], capture_output=True, text=True)
-    ok(r.returncode == code and "idea admission is not built yet" in r.stderr and not r.stdout,
+# a queue home of this file's own: the suite's may hold the torn receipts an earlier file left, which answer 4
+OWN_CFG = BOX / "own-cfg"
+shutil.copytree(os.environ["REGATTA_CONFIG"], OWN_CFG, symlinks=True)
+(OWN_CFG / "wharf-runs").mkdir(exist_ok=True)
+(OWN_CFG / "wharf-runs" / "queue-repo").write_text(url + "\n")
+for more, code in (([], 2), (["--attended", "--claim"], 2), (["--resume", "--seed-tip", TIP], 2)):
+    r = subprocess.run([sys.executable, QB, "enqueue", "--repo", str(repo), "--branch", BRANCH, *more], capture_output=True, text=True,
+                       env=dict(os.environ, REGATTA_CONFIG=str(OWN_CFG)))
+    ok(r.returncode == code and "dispatch-queue:" in r.stderr and not r.stdout,
        "enqueue %s exits %d, so dispatch runs nothing in its place (%d %s)" % (" ".join(more), code, r.returncode, r.stderr.strip()[-160:]))
 shutil.rmtree(OWN, ignore_errors=True)
 print("%d failed" % len(fails) if fails else "all passed")

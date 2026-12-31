@@ -837,9 +837,8 @@ LEASE_KEEP = 60 * 24 * 3600
 TUG_FILE = "tug.json"   # the receipts of the tug's published verdicts, at the ref's root (tugpublish.py)
 SHIPS_FILE = "ships.json"   # ship-priority: each ship's priority word, at each store's ref's root (ship_doc)
 IDEA_FILE = "idea-receipts.json"   # idea-start S6: the admission receipts of ideas' builds, at the ref's root (idea_doc)
-# any put on a reserved topic (idea_put; S33 admits one). Never `refused: …`: stale() reads that as nothing to keep, and
-# flush would then drop a put it replays with no card
-NO_IDEA_YET = "idea admission is not built yet"
+# what enqueue says, exit 4, where a first put (S33) could not be judged or confirmed: it never waits in the outbox
+IDEA_RETRY = "nothing is known to be queued; send it again"
 # the queue's protocol, which lighthouse's `hosts sample` puts in each host's row (`features` prints it): 1 is this
 # moves log; 2 is S2's reducer (the ledger's states, settle, the put rules, the removal gate), which reads and keeps a
 # ledger entry. The ledger's fields are written only once every live host's row reads LEDGER_PROTOCOL (ledger_ready):
@@ -850,7 +849,7 @@ NO_IDEA_YET = "idea admission is not built yet"
 # every live host's row reads TUG_PROTOCOL. 5 (ship-priority S1): its writes carry ships.json the same way, and nothing
 # writes a row there until every live host's row reads SHIPS_PROTOCOL (bar `born`, ship_starts', which needs no gate: a
 # lost start is made again from the entries, all but a doc's with none left). This code speaks 6 (idea-start S6): its writes
-# carry idea-receipts.json the same way, and nothing writes one yet
+# carry idea-receipts.json the same way, and a first receipt is written only once every live host's row reads 6 (S33)
 QUEUE_PROTOCOL = 6
 SHIPS_PROTOCOL = 5
 TUG_PROTOCOL = 4
@@ -1528,7 +1527,7 @@ _DOWN = {}      # url -> (monotonic, why): every Fleet of one process waited out
                 # (stores() builds a new one per call; the third review's item 13)
 _UNFETCHED = set()   # down_key of each store whose last fetch in this process did not finish (home down, clone busy)
 FRESH_S = 5     # a CAS round's own entries stand in for a fetch this long, in this process only
-_FRESH = {}     # url -> (monotonic, entries JSON, retirement register JSON)
+_FRESH = {}     # url -> (monotonic, entries JSON, retirement register JSON, the receipts' (blob id, bytes))
 SHA = re.compile(r"[0-9a-f]{40}")
 KEEP_STALE_S = 3600   # a .keep, temp pack/obj or maintenance.lock this old in the queue clone is a killed writer's (Fleet.collect)
 GC_PRUNE_EXPIRE = "%d.seconds.ago" % KEEP_STALE_S   # short prune window for Fleet.collect: past 60 s unlocked calls, far under git's 2 weeks
@@ -2794,6 +2793,8 @@ class Fleet:
             # advisory copy: once more without it, as do()'s last try goes. A caller's own guard keeps its refusal.
             event("work-copy", error=self.push_out[:200])
             self.last_try = True
+            if getattr(self, "idea_admitting", False):
+                return "lost", text   # a fresh round must judge admission before the queue-only retry
             return self.push(commit, base)
         if st == "lost":
             return "lost", text
@@ -2805,6 +2806,15 @@ class Fleet:
     def entries(self):
         """A fresh read; Unreachable or Torn when there is none to be had."""
         return self.read(self.fetch())
+
+    def push_round(self, commit, base, guard, ideas):
+        """A fresh admission's advisory fallback needs another judgement in do(), before publishing."""
+        admitting = getattr(self, "idea_admitting", False)
+        self.idea_admitting = bool(ideas and ideas["changed"])
+        try:
+            return self.push(commit, base, **({"guard": guard} if guard else {}))
+        finally:
+            self.idea_admitting = admitting
 
     # the outbox this store's deferred ops wait in: the fleet's own folder (a module function each, which the suites
     # stand in for), a scope's its own (Scope)
@@ -2819,7 +2829,8 @@ class Fleet:
 
     def with_outbox(self, entries):
         # A pending claim from before retirement is no right to start on a returning host (mine reads this view).
-        fleet_changes(entries, self.ob_ops(), self.retirements, self.removals)
+        ops = self.ob_ops()
+        fleet_changes(entries, ops, self.retirements, self.removals, idea_state=idea_overlay(self, ops))
         return entries
 
     def cached_view(self):
@@ -2836,6 +2847,8 @@ class Fleet:
         itself wrote or read in a CAS round seconds ago counts as fresh: a claim re-reads in its own round."""
         hit = _FRESH.get(self.url)
         if hit and time.monotonic() - hit[0] < FRESH_S:
+            if any(idea_put(o) for o in self.ob_ops()):
+                self.ideas = hit[3]   # the same round's: the cached ref may lag this write (push's busy lock)
             self.retirements = json.loads(hit[2])
             return self.with_outbox(json.loads(hit[1])), None
         try:
@@ -2877,6 +2890,7 @@ class Fleet:
         mark_ops(ops)
         give_way = give_way and all(o["actor"] == "sweep" and o.get("op") not in ("claim", "finish-result", REDRIVE) for o in ops)
         _FRESH.pop(self.url, None)
+        queue_only = False
         for i in range(TRIES):
             try:
                 self.pushed = None   # of this round alone (tugland.py): unread; False: judged, no op pushed; True: pushed
@@ -2884,6 +2898,7 @@ class Fleet:
                 entries = self.read(base)
                 record, self.pushed = fence(entries) if fence else None, False
                 hbase = self.retire_base(ops)
+                ideas = _idea_round_prepare(self, ops, entries, base) if any(idea_put(o) or "idea_admission" in o for o in ops) else None
             except Unreachable as e:
                 last, self.offline, whole = str(e), str(e), ""
                 break
@@ -2891,12 +2906,12 @@ class Fleet:
             rblame = _round_blame_open(self, base, entries, ops)
             try:
                 res, departures, self.retirement_freed = fleet_changes(entries, with_hw(ops, self.leases, self.lease_copy()),
-                                                                       self.retirements, self.removals, moves, ships)
+                                                                       self.retirements, self.removals, moves, ships, idea_state=ideas)
             finally:
                 _ROUND_BLAME[0] = None
             idle = None if any(c for c, _ in res) else [r for _, r in res]   # a round only the hold wrote in: settled, written or not
             if idle is not None and not ships.moved:
-                _FRESH[self.url] = (time.monotonic(), json.dumps(entries), json.dumps(self.retirements))
+                _FRESH[self.url] = (time.monotonic(), json.dumps(entries), json.dumps(self.retirements), self.ideas)
                 return idle
             waiting = self.give_way_to(defer) if give_way and not parks(ops, res) else []
             if waiting and idle is not None:
@@ -2906,7 +2921,7 @@ class Fleet:
                 self.offline = last
                 event("write-held", store=self.name, why=why, ops=[o.get("op") for o in ops], **{"for": waiting})
                 break
-            guard, self.last_try = None, i == TRIES - 1   # last_try: read once, by the push (work_guard)
+            guard, self.last_try = None, queue_only or i == TRIES - 1   # last_try: read once, by the push (work_guard)
             self.removals = removal_log(self.removals, departures, why, self.name)
             # S1: this round's moves, built from this round's read alone, so a round that loses the lease leaves no line
             self.log_lines, self.leases = move_lines(moves, why, self.name, self.leases, self.lease_copy(), entries)
@@ -2915,6 +2930,8 @@ class Fleet:
                 ships.put(self)
                 if record and idle is None:   # an op that changed nothing leaves no receipt, whatever the ships' hold wrote
                     record(entries, res[0][1])
+                if ideas and ideas["changed"]:
+                    self.ideas = root_blob(self, json.dumps(ideas["doc"], sort_keys=True) + "\n", "the idea receipts")
                 commit = self.write(entries, why)
                 if any(op.get("op") in ("retire", "unretire") for op in ops):
                     # the register's copy on the hosts ref, in the same atomic push (register_copy), at the hbase verified above
@@ -2930,10 +2947,11 @@ class Fleet:
                 self.offline = last
                 break
             self.pushed = idle is None   # from here on the home may hold the ops, whatever is heard back
-            st, text = self.push(commit, base, **({"guard": guard} if guard else {}))
+            st, text = self.push_round(commit, base, guard, ideas)
+            queue_only = queue_only or self.last_try   # an advisory-copy refusal asks for fresh queue-only rounds
             if st == "ok":
                 self.minted, ships.landed = round_minted(ops, entries), True
-                _FRESH[self.url] = (time.monotonic(), json.dumps(entries), json.dumps(self.retirements))
+                _FRESH[self.url] = (time.monotonic(), json.dumps(entries), json.dumps(self.retirements), self.ideas)
                 _MOVES_CACHE.pop((str(self.clone), base), None)
                 audit_departures(self.name, departures, why, commit=commit)
                 self.log_save()
@@ -2957,7 +2975,7 @@ class Fleet:
 
     def unwritten(self, ops, why, defer, last, whole):
         """do()'s answer for OPS no round wrote (LAST why, WHOLE the push's words): into the outbox, or Unreachable."""
-        if not defer or any(op.get("op") in ("claim", REDRIVE) for op in ops):
+        if not defer or any(op.get("op") in ("claim", REDRIVE) or op.get("idea_admission") is not None for op in ops):
             # A cached register cannot prove this host was not retired since the last fetch,
             # even for an entry only its own outbox holds. Claims always need the home's CAS.
             raise Unreachable(last)
@@ -2965,8 +2983,9 @@ class Fleet:
             self.offline = last or "unwritten"
         view = self.with_outbox(self.read(self.cached(), cached=True))
         out = []
+        ideas = idea_overlay(self, ops)
         for op in ops:
-            result, _, _ = fleet_changes(view, [op], self.retirements, self.removals)
+            result, _, _ = fleet_changes(view, [op], self.retirements, self.removals, idea_state=ideas)
             changed, r = result[0]
             if changed:
                 self.ob_add(op)
@@ -3084,6 +3103,319 @@ def idea_put(op: dict[str, Any]) -> bool:
     """Whether OP would put or resume a job on a topic reserved for ideas (idea_receipts.reserved)."""
     branch = _as_dict(op.get("entry")).get("branch") if op.get("op") == "put" else op.get("branch") if op.get("op") == "resume" else ""
     return idea_receipts().reserved(topic_of(branch or ""))
+
+
+def idea_receipt(doc, dest, topic):
+    return doc.get("receipts", {}).get(dest, {}).get(topic)
+
+
+def idea_put_attended(a):
+    return bool(getattr(a, "attended", False) and not getattr(a, "unattended", False)
+                and not caller_unattended() and not job_caller()
+                and not os.environ.get("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS")
+                and os.environ.get("CLAUDE_CODE_SESSION_ATTENDED") != "0")
+
+
+def idea_seed_tip(repo, branch):
+    """Origin's own seed tip; a local or cached ref cannot vouch for it."""
+    up = origin_tip(repo, branch)
+    if up is None:
+        if git_in(repo, "config", "--get", "remote.origin.url", timeout=20)[0] == 1:   # none is set: no wait gives it one
+            raise Refused("dispatch-queue: an idea seed needs a remote named origin, and this clone has none", 2)
+        raise Unreachable("origin did not answer for the idea seed")
+    if not up or not SHA_RE.fullmatch(up):
+        raise Refused("dispatch-queue: idea seed is not on origin", 2)
+    rc, head = git_in(repo, "rev-parse", "-q", "--verify", "refs/heads/" + branch + "^{commit}", timeout=20)
+    if rc not in (0, 1):
+        raise Unreachable("the local idea seed did not read")
+    if rc == 0 and head != up:
+        raise Refused("dispatch-queue: wrong tip: local idea seed differs from origin", 2)
+    return up
+
+
+def _idea_continues(doc, entries, op):
+    """A later build put or resume keeps the admitted job; a failed claim is no run."""
+    cur = _as_dict(entries.get(op.get("key")))
+    e = _as_dict(op.get("entry") or op.get("fallback") or cur)
+    rec = idea_receipt(doc, e.get("repo"), topic_of(e.get("branch") or ""))
+    ran = bool(cur.get("session") and cur.get("started")) or any(r.get("session") for r in history_of(cur))
+    return (op.get("idea_admission") is None and e.get("kind") != FINISH
+            and rec is not None and rec.get("state") == "admitted" and rec.get("branch") == e.get("branch")
+            and cur.get("branch") == e.get("branch") and cur.get("repo") == e.get("repo")
+            and cur.get("job_id") == rec.get("job_id") and ledger_state(cur) != DONE
+            and (ran or op.get("idea_attended") is True))
+
+
+# what each call mints, draws or reads of its caller's session (dispatch's queue_args), never part of what was asked for:
+# the builder draw's words change once the step has started (its need and its brief's class are left out below too)
+IDEA_CALL_ENV = ("DISPATCH_SID", "DISPATCH_PARENT", "DISPATCH_LAUNCHED_BY", "DISPATCH_DEPTH", "DISPATCH_ARM", "DISPATCH_ARM_STEP")
+IDEA_ENDED = "idea-refused: the admitted job ended"   # no wait and no caller clears it: another build is a new attempt
+IDEA_UNKNOWN = "idea-refused: unsupported idea topic"
+IDEA_RUNNING = "admitted, running on "   # the same put over its running job: enqueue says `queued` and names the host
+
+
+def _idea_admission_id(a, admission):
+    """The same admission request keeps its identity after the job has advanced to another task."""
+    identity = [admission[f] for f in ("destination", "attempt", "branch", "seed_tip")]
+    identity.append(_as_dict(admission["grant"]).get("grant_id") or "manual")
+    if admission["grant"] is None:
+        # Task and placement are intent; generated timestamps and caller/runtime context are not.
+        identity.append([x for x in getattr(a, "env", None) or [] if x.partition("=")[0] not in IDEA_CALL_ENV])
+        identity.append({f: getattr(a, f, None) for f in (
+            "arg", "priority", "inherit_priority", "pin", "why", "prefer", "typed", "pin_demoted",
+            "prefer_berth", "needs", "wait", "replace", "person", "wake", "after",
+            "next_start", "refused", "skip_hour")})
+    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode("utf-8")).hexdigest()[:32]
+
+
+def _prepare_idea_admission(a, store, repo, dest, topic):
+    """First admissions are synchronous and never use a folder or an outbox."""
+    if not isinstance(store, Fleet) or not home():
+        raise Refused("dispatch-queue: idea admission requires a shared queue home; no Local fallback", 2)
+    ir = idea_receipts()
+    ir.idea_key(topic)
+    # An authority probe, not a queued put: it reads no branch tip and writes nothing.
+    probe = {"key": key_of(repo, a.branch), "entry": {"repo": dest, "branch": a.branch},
+             "idea_attended": idea_put_attended(a)}
+    try:
+        entries = store.entries()
+    except Unreachable:
+        entries = store.read(store.cached(), cached=True)
+        if not _idea_continues(idea_doc(store), entries, probe):
+            raise
+    doc = idea_doc(store)
+    attended = idea_put_attended(a)
+    try:
+        grant = json.loads(a.idea_grant) if a.idea_grant else None
+    except (ValueError, RecursionError) as x:
+        raise Refused("dispatch-queue: --idea-grant takes a JSON object", 2) from x
+    if a.idea_grant and not isinstance(grant, dict):
+        raise Refused("dispatch-queue: --idea-grant takes a JSON object", 2)   # `null` is no word for "no grant"
+    rec = idea_receipt(doc, dest, topic)
+    # A retry can settle a lost reply after the grant expired or the job ran ahead.
+    tip = a.seed_tip or (_as_dict(grant).get("seed_tip")) or (rec or {}).get("seed_tip") or idea_seed_tip(repo, a.branch)
+    admission = {"destination": dest, "attempt": topic, "branch": a.branch, "seed_tip": tip,
+                 "grant": grant, "attended": attended, "repo_path": repo}
+    admission["entry_id"] = _idea_admission_id(a, admission)
+    # a person's word over a park, and a --replace, are never a mere resend: the ordinary rules judge them
+    if grant is None and attended and rec and rec.get("authority") == "manual" and rec.get("entry_id") == admission["entry_id"] \
+            and not (a.person or a.replace):
+        return admission   # carry the retry past continuation handling to the receipt's `same` judgement
+    if not a.idea_grant and _idea_continues(doc, entries, probe):
+        # The committed receipt vouches for a repeated seed even when origin no longer answers.
+        if a.seed_tip and a.seed_tip != rec["seed_tip"] and a.seed_tip != idea_seed_tip(repo, a.branch):
+            raise Refused("dispatch-queue: wrong tip: --seed-tip differs from origin", 2)
+        return None
+    return admission
+
+
+def _idea_round_prepare(store, ops, entries, base):
+    """Read receipts once per CAS round; ordinary ops keep working beside unread idea data."""
+    try:
+        return {"doc": idea_doc(store), "changed": False, "store": store, "base": base}
+    except Torn as x:
+        return {"unread": str(x), "changed": False}
+
+
+def idea_overlay(store, ops):
+    """fleet_changes' idea_state for laying the outbox's OPS over what STORE last read; None where no op is an idea's. It
+    asks no network and no ref, so a reader that must not call Fleet.cached (tidy) may use it."""
+    if not any(idea_put(o) for o in ops):
+        return None
+    return dict(_idea_round_prepare(store, ops, None, None), offline=True)
+
+
+def _idea_protocol_error(store):
+    if QUEUE_PROTOCOL < 6 or queue_limit("wharf-runs/queue-ledger") == "off":
+        return "idea admission requires protocol 6 and the queue ledger"
+    if not home():
+        return "idea admission requires a shared queue home"
+    # stores of its own: protocol_hosts reads the queue again, and a read that fails empties the object it is made on, which
+    # the write round would then publish from (its receipts, ships and retirement register gone)
+    own = Scope(store.scope, store.url) if isinstance(store, Scope) else Fleet(store.url)
+    own.clone = store.clone
+    _, behind = protocol_hosts(own if open_fleet(own) else Fleet(home()), 6, own)
+    return "idea admission requires protocol 6: %s" % behind if behind else ""
+
+
+def _idea_landing_barred(doc, dest, topic, branch):
+    for other, rows in doc["receipts"].items():
+        rec = rows.get(topic)
+        if rec and (rec["state"] == "sealed" or other != dest or rec.get("branch") != branch):
+            return "idea-refused: attempt is sealed or admitted on another branch"
+    return ""
+
+
+def _idea_same_said(op, cur, rec):
+    """The admitted put sent again moves nothing. In hand while its job waits or runs, but for a claim on the asker's own
+    host, which only that host can tell dead: `claimed here` has enqueue ask claim_dead, as for any branch. Else what became
+    of that job, in the ordinary words for a park or a landing, never `queued` over a job nothing will start."""
+    st = ledger_state(cur) if cur.get("job_id") == rec.get("job_id") else DONE
+    if st == PARKED:
+        ask = copy.deepcopy(op)
+        ask["entry"]["id"] = "asked-again"   # its own id would read as the replay of a put already applied
+        changed, said = ship_apply({op["key"]: copy.deepcopy(cur)}, [ask], None, None, idea_checked=True)[0][0]
+        return "busy parked: %s" % (park_of(cur).get("reason") or "its run ended") if changed else said
+    if st == DONE:
+        return "busy done: this attempt's one job has ended"
+    on = cur.get("running_on") or cur.get("claimed_by")
+    if st == LANDING or cur.get("kind") == FINISH and cur.get("pr"):
+        return "busy landing (pull request %s)" % (cur.get("pr") or "?")
+    if cur.get("kind") == FINISH:   # a landing that waits or runs is no queued build, and has opened no pull request yet
+        return "busy landing: it %s" % ("runs on %s" % (on or "?") if cur.get("state") == "running" else "waits in the queue")
+    if cur.get("state") == "running":
+        return IDEA_RUNNING + (on or "?")
+    return "claimed here" if cur.get("state") in LIVE and on and _low(on) == _low(op["entry"].get("from")) else "queued"
+
+
+def _idea_over_dead(doc, entries, op, cur):
+    """The admitted put sent again over this host's own claim that enqueue found dead (claim_dead), as a later put of the job
+    under an id of its own: under the first one it reads as a replay. None where that claim moved since, where the job went
+    on to a later step, or where a later put may not take it over (_idea_continues): the claimer's sweep frees that one."""
+    if not op.get("dead") or not _match(cur, op["dead"]) or (cur.get("step"), cur.get("args")) != (1, op["entry"].get("args")):
+        return None
+    later = {f: v for f, v in op.items() if f != "idea_admission"}
+    later["entry"] = dict(op["entry"], id=op["later_id"])
+    return later if _idea_continues(doc, entries, later) else None
+
+
+def _idea_landing_resume(op, cur):
+    """A resume of a landing still parked, which needs no receipt either; one asked for as a build is a build."""
+    return (op.get("op") == "resume" and cur.get("kind") == FINISH and cur.get("state") != "ended"
+            and ledger_state(cur) != DONE and not op.get("as_build"))
+
+
+def _enqueue_put(store, put, why):
+    """do()'s answer for PUT. An idea's first put never waits in the outbox: a home that says no to the write answers
+    `write refused`, which the caller's own retries take, and any other silence is not known to be queued (exit 4)."""
+    first = put.get("idea_admission") is not None
+    try:
+        return store.do([put], why, defer=not first)[0]
+    except (Unreachable, Torn) as x:
+        if not first:
+            raise
+        if getattr(store, "write_refused", None):
+            return "write refused"
+        raise Refused("dispatch-queue: %s (%s)" % (IDEA_RETRY, x), 4) from x
+
+
+def _idea_answer(r):
+    """Raise for a put's answer that queued nothing: refused for good, or not known to be queued."""
+    if r.startswith("idea-refused:"):
+        raise Refused("dispatch-queue: %s" % r, 2)
+    if r.startswith("idea-unread:"):
+        raise Refused("dispatch-queue: %s (%s)" % (IDEA_RETRY, r), 4)
+
+
+def _apply_idea_op(entries, op, moves, ships, state):
+    """Judge admission on every retry, then commit the receipt with the job. A refusal never starts `refused:`: stale()
+    reads that as nothing to keep, and flush would drop a later put it replays with no card."""
+    if not state:
+        return [(False, "idea-refused: unsupported store or writer")], []
+    if state.get("unread"):
+        return [(False, "idea-unread: %s" % state["unread"])], []
+    e = _as_dict(op.get("entry") if op.get("op") == "put" else op.get("fallback"))
+    cur = _as_dict(entries.get(op.get("key")))
+    branch = e.get("branch") or op.get("branch") or ""
+    dest, topic = e.get("repo") or op.get("repo") or cur.get("repo"), topic_of(branch)
+    ir, doc = idea_receipts(), state["doc"]
+    try:
+        ir.idea_key(topic)
+    except ValueError as x:
+        return [(False, "%s: %s" % (IDEA_UNKNOWN, x))], []
+    if e.get("topic", topic) != topic:
+        return [(False, "idea-refused: entry topic disagrees with branch")], []
+    barred = _idea_landing_barred(doc, dest, topic, branch)
+    if barred:
+        return [(False, barred)], []
+    if e.get("kind") == FINISH or _idea_landing_resume(op, cur):
+        return ship_apply(entries, [op], moves, ships, idea_checked=True)
+    if _idea_continues(doc, entries, op):
+        return _continue_idea_put(entries, op, moves, ships)
+    adm, rec = _as_dict(op.get("idea_admission")), idea_receipt(doc, dest, topic)
+    if not adm and rec and (cur.get("job_id") != rec.get("job_id") or ledger_state(cur) == DONE):
+        return [(False, IDEA_ENDED + ", and an attempt starts one build; another build of the idea is a new attempt")], []
+    if op.get("op") == "resume":
+        return [(False, "idea-refused: build resume requires an admitted job that ran or an attended caller")], []
+    if not adm and rec:
+        return [(False, "idea-refused: the admitted job has not run; its next put needs an attended caller")], []
+    if any(adm.get(f) != v for f, v in (("destination", dest), ("attempt", topic), ("branch", branch))):
+        return [(False, "idea-refused: admission disagrees with branch or destination")], []
+    status, row, why = ir.admit_put(doc, config_dir=common.CONFIG, destination=dest, attempt=topic, branch=branch,
+                                   seed_tip=adm.get("seed_tip"), job_id=e.get("job_id") or e.get("id"),
+                                   entry_id=e.get("id"), grant=adm.get("grant"), attended=adm.get("attended"),
+                                   at=now(), host=host_name())
+    if status == "same":
+        later = _idea_over_dead(doc, entries, op, cur)
+        if later:
+            return _continue_idea_put(entries, later, moves, ships)
+        return [(False, _idea_same_said(op, cur, row or rec))], []
+    if status == "refuse":
+        return [(False, "idea-refused: %s" % why)], []
+    if state.get("offline"):
+        return [(False, "idea-unread: a first idea put cannot wait in the outbox")], []
+    try:
+        why = _idea_protocol_error(state["store"])
+    except (Unreachable, Torn) as x:
+        return [(False, "idea-unread: %s" % x)], []
+    if why:
+        return [(False, "idea-refused: %s" % why)], []
+    try:
+        tip = idea_seed_tip(adm.get("repo_path") or repo_path(dest), branch)
+    except (Unreachable, Torn) as x:
+        return [(False, "idea-unread: %s" % x)], []
+    except Refused as x:
+        return [(False, "idea-refused: %s" % x)], []
+    if tip != adm.get("seed_tip"):
+        return [(False, "idea-refused: wrong tip: seed differs from origin")], []
+    return _commit_idea_put(entries, op, moves, ships, state, row)
+
+
+def _continue_idea_put(entries, op, moves, ships):
+    k = op["key"]
+    before, words = copy.deepcopy(entries[k]), copy.deepcopy(ships.__dict__) if ships else None
+    if op.get("op") == "put":
+        op["entry"]["job_id"] = before["job_id"]   # enqueue mints one per put: a recorded --replace is this job's too
+    made = []
+    got, gone = ship_apply(entries, [op], made, ships, idea_checked=True)
+    after = _as_dict(entries.get(k))
+    replacement = _as_dict(after.get("replace"))
+    if after.get("job_id") != before.get("job_id") or (replacement and replacement.get("job_id") != before.get("job_id")):
+        entries[k] = before
+        if ships:
+            ships.__dict__.update(words)
+        return [(False, "idea-refused: a later put cannot start another job")], []
+    if op.get(PERSON_REPLACE) and replacement.get("id") == _as_dict(op.get("entry")).get("id"):
+        replacement[PERSON_REPLACE] = True   # the same job, a person's new step of it: ledger_replace reads and drops it
+    if moves is not None:
+        moves.extend(made)
+    return got, gone
+
+
+def _commit_idea_put(entries, op, moves, ships, state, row):
+    k, e = op["key"], op["entry"]
+    before = copy.deepcopy(entries.get(k))
+    if before and before.get("state") in LIVE:
+        return [(False, "idea-refused: cannot adopt an unreceipted live job")], []
+    e.update(job_id=row["job_id"], step=1, step_since=0, history=[], lease_n=0, needs=keep_needs(e.get("needs")))
+    made = []
+    got, gone = ship_apply(entries, [op], made, ships, idea_checked=True)
+    if got[0][0]:
+        after = _as_dict(entries.get(k))
+        if got[0][1] not in ("queued", "replaced") or after.get("id") != e["id"] or not after.get("job_id"):
+            if before is None:
+                entries.pop(k, None)
+            else:
+                entries[k] = before
+            return [(False, "idea-refused: put did not establish an admitted job")], []
+        row = dict(row, job_id=after["job_id"])
+        state["doc"]["receipts"].setdefault(row["destination"], {})[row["attempt"]] = row
+        ir = idea_receipts()
+        ir.parse(json.dumps(state["doc"]).encode("utf-8"))
+        state["changed"] = True
+    if moves is not None:
+        moves.extend(made)
+    return got, gone
 
 
 def round_minted(ops, entries):
@@ -7064,7 +7396,7 @@ def _strict_fleet(c, st, timeout):
         # OUTBOX_TTL): what the replay changes or removes is returned as text too, so its session is never lost
         held = {k: json.dumps(e, sort_keys=True, ensure_ascii=False) for k, e in entries.items()}
         try:
-            res, _, _ = fleet_changes(entries, ops, st.retirements, st.removals)
+            res, _, _ = fleet_changes(entries, ops, st.retirements, st.removals, idea_state=idea_overlay(st, ops))
         except (Exception, RecursionError):   # noqa: BLE001  # cq: broad-except any malformed op replay fails closed as Doubt
             raise Doubt("%s failed to replay" % ob_what)
         if any(isinstance(r, str) and r.startswith(("unknown op ", "refused: it does not read", "refused: malformed")) for _, r in res):
@@ -11854,9 +12186,12 @@ def _attempt(cur, op, outcome, cls, code, t, swept=None):
     if len(h) > HISTORY_KEEP:
         # the oldest go first, but never a counted attempt of this step: the budget counts them, and waits or arm faults
         # (which spend nothing) must not push them out (R12); at most STEP_HARD of those before the step parks. Nor a host's
-        # newest: a park's end waits for each host the job ran on (redrive's named_hosts)
+        # newest: a park's end waits for each host the job ran on (redrive's named_hosts). Keep the newest real run
+        # across steps too: later pre-start refusals must never erase the job's prior-run authority.
         since, last = _whole(cur.get("step_since")), {x.get("host"): _whole(x.get("i")) for x in h}
-        kept = [_whole(x.get("i")) >= since and x.get("cls") in STEP_COUNTED or _whole(x.get("i")) == last[x.get("host")] for x in h]
+        ran = max((_whole(x.get("i")) for x in h if x.get("session")), default=-1)
+        kept = [_whole(x.get("i")) >= since and x.get("cls") in STEP_COUNTED
+                or _whole(x.get("i")) in (last[x.get("host")], ran) for x in h]
         must, rest = [x for x, keep in zip(h, kept) if keep], [x for x, keep in zip(h, kept) if not keep]
         rest = rest[len(rest) - max(0, HISTORY_KEEP - len(must)):]
         h = sorted(must + rest, key=lambda x: _whole(x.get("i")))
@@ -11958,6 +12293,7 @@ def ledger_replace(entries, k, cur, live=None, keep_on=None, t=None, ran_on=None
     run holds the branch any more, so the preference's grace starts at the run's end (free_fields)."""
     rep = dict(_as_dict(cur.get("replace")))
     pin_demoted = rep.pop("pin_demoted", False)   # the deferred put's word, consumed before it becomes an entry
+    fresh = rep.pop(PERSON_REPLACE, False)   # an admitted idea job's own --replace (_continue_idea_put)
     rep.update(state="queued", lease_n=_whole(cur.get("lease_n")), session="")
     for f in CLAIM_FIELDS + ("next", "replace", "park", "proof", "not_before", "continue", "tug"):
         rep.pop(f, None)
@@ -11967,7 +12303,10 @@ def ledger_replace(entries, k, cur, live=None, keep_on=None, t=None, ran_on=None
         for f in ("history", "step", "step_since", "tug_receipt", "redrive", "park_gen"):
             if f in cur:
                 rep[f] = copy.deepcopy(cur[f])
-        if isinstance(cur.get("next"), dict):
+        if fresh:
+            # a person's newer put, as ledger_carry has it: the holder's --next never rides into it, its budget is its own
+            rep.update(step=(_whole(rep.get("step")) or 1) + 1, step_since=next_i(rep))
+        elif isinstance(cur.get("next"), dict):
             rep["next"] = cur["next"]
     if not ledger(rep):
         rep.update(job_id=uuid.uuid4().hex, step=1, step_since=0, history=[])
@@ -14270,11 +14609,11 @@ def ledger_resume(entries, op, cur):
     return True, "queued"
 
 
-def apply_op(entries, op):
+def apply_op(entries, op, idea_checked=False):
     """(changed, result) — OP applied to ENTRIES in place, the entry it moved naming who moved it (stamp_actor)."""
     k = op.get("key")
     before = dict(entries.get(k) or {})
-    changed, result = _apply_op(entries, op)
+    changed, result = _apply_op(entries, op, idea_checked=True) if idea_checked else _apply_op(entries, op)
     if entries.get(k) and (changed or op.get("op") == "resume" and result == "kept"):
         if changed:
             stamp_queued(entries[k], before, op)
@@ -14566,7 +14905,7 @@ def stamp_actor(e, before, op):
     e["actor"] = act
 
 
-def _apply_op(entries, op):
+def _apply_op(entries, op, idea_checked=False):
     k, kind = op.get("key"), op.get("op")
     cur = entries.get(k)
     fields = op.get("fields") or {}
@@ -14584,8 +14923,11 @@ def _apply_op(entries, op):
     if cur and cur.get("state") == TRANSFERRING and kind != "claim" and op.get("migration") != cur.get("id") \
             and not (cur.get("local_owner") and op.get("fallback") == cur.get("id")):
         return False, "busy transferring to its scope's queue"
-    if idea_put(op):
-        return False, NO_IDEA_YET
+    # a landing needs no receipt, so this host's own folder takes one; its reservation in the shared store judges a seal
+    landing = (kind == "put" and _as_dict(op.get("entry")).get("kind") == FINISH and "idea_admission" not in op) \
+        or _idea_landing_resume(op, _as_dict(cur))
+    if (idea_put(op) or "idea_admission" in op) and not idea_checked and not landing:
+        return False, "idea-refused: unsupported store or writer"
     if kind == REDRIVE:
         return redrive_lib().apply(SimpleNamespace(**globals()), cur, op) if cur else (False, "gone")
     if kind == "put":
@@ -15411,7 +15753,7 @@ def departure_proof(before, after, action, op=None):
     return None
 
 
-def apply_changes(entries, ops, moves=None):
+def apply_changes(entries, ops, moves=None, idea_checked=False):
     """Apply a write's ops and collect entries leaving by removal, replacement or a finish's end; with MOVES, a list,
     each changed op's moves appended to it (op_moves), each carrying its op's outbox time where it was deferred. What
     an op's settle did to other entries or the fleet (_record_blame_effects' extra_moves) takes that op's mark here.
@@ -15423,7 +15765,7 @@ def apply_changes(entries, ops, moves=None):
         k = op.get("key")
         before = dict(entries.get(k) or {})
         made = len(extra)
-        changed, result = apply_op(entries, op)
+        changed, result = apply_op(entries, op, idea_checked=True) if idea_checked else apply_op(entries, op)
         for m in extra[made:]:
             m.update(op_mark(op))
             if op.get("swept") and not m.get("sweep_effect"):
@@ -15929,15 +16271,15 @@ def other_work(was: dict[str, Any], e: dict[str, Any], names: Any, unread: bool)
     return not fin and was.get("kind") == FINISH and ledger_state(was) == LANDING
 
 
-def ship_apply(entries: dict[str, Any], ops: list[Any], moves: Any, ships: Optional[ShipRows]) -> tuple[list[Any], list[Any]]:
+def ship_apply(entries: dict[str, Any], ops: list[Any], moves: Any, ships: Optional[ShipRows], idea_checked=False) -> tuple[list[Any], list[Any]]:
     """apply_changes, and what OPS did to the ranks people typed: each kept one stays through a re-put of its step, a
     requeue and its landing, and goes with its entry, or when a --next or other work takes the key; a held put's becomes
     its key's once it takes it. Judged after each op: a later one of the round may put the key again."""
     if ships is None:
-        return apply_changes(entries, ops, moves)
+        return apply_changes(entries, ops, moves, idea_checked=True) if idea_checked else apply_changes(entries, ops, moves)
     keys = set(ships.typed) | {h["key"] for h in ships.held.values()}
     was = {k: dict(_as_dict(entries.get(k))) for k in keys}
-    res, gone = apply_changes(entries, ops, moves)
+    res, gone = apply_changes(entries, ops, moves, idea_checked=True) if idea_checked else apply_changes(entries, ops, moves)
     # a fired --next handed back by its host's refusal is that same step put again, never a later one
     nexts = {op.get("key") for op, (changed, _) in zip(ops, res) if changed and op.get("next_start")
              and not put_entry(op).get("last_refusal")}
@@ -16200,7 +16542,7 @@ def unlinked_start(rows: list[dict[str, Any]], sid: str) -> Optional[int]:
     return min((v for v in (_whole(was), first) if v), default=None)
 
 
-def fleet_changes(entries, ops, retirements, receipts=(), moves=None, ships=None):
+def fleet_changes(entries, ops, retirements, receipts=(), moves=None, ships=None, idea_state=None):
     """Queue ops and the retirement word share a lease: a racing claim either precedes retirement and is
     freed in its retry, or follows it and is refused. Retirement is never deferred into an outbox. MOVES: as
     apply_changes', a retirement's own line before the moves it makes. SHIPS: the store's ShipRows in a write round,
@@ -16273,7 +16615,10 @@ def fleet_changes(entries, ops, retirements, receipts=(), moves=None, ships=None
             # `started` word sets neither (the build review's fresh loop, round 3)
             res.append((False, "retired host holds its branch"))
             continue
-        got, gone = ship_apply(entries, [op], moves, ships)
+        if idea_put(op) or "idea_admission" in op:
+            got, gone = _apply_idea_op(entries, op, moves, ships, idea_state)
+        else:
+            got, gone = ship_apply(entries, [op], moves, ships)
         res.extend(got)
         departures.extend(gone)
     if ships is not None:
@@ -17439,7 +17784,7 @@ def flush(fleet, ready=(), replay=False, give_way=False):
         res = fleet.do(ops, "outbox of %s" % host_name(), defer=False, **({"give_way": True} if give_way else {}))
     except (Unreachable, Torn):   # a torn ref: the outbox waits, and the caller's own read says so
         return []
-    for p, op, r in zip(keep, ops, res):
+    for p, op, r in (x for x in zip(keep, ops, res) if not str(x[2]).startswith("idea-unread:")):   # those wait, as behind a torn ref
         if op.get("op") == "unpark" and op.get("wake") in (*hold_mod().SWEEP_WAKES, BASE_WAKE) and r == "queued":
             # park-prevention S2's landing review: a sweep's wake the outbox held is said once its replay landed
             event("parked-woke", key="%s:%s" % (getattr(fleet, "name", "fleet"), op.get("key")), host=host_name(),
@@ -21856,7 +22201,7 @@ def login_holds(t=None):
     if holds and url:
         try:
             f = Fleet(url)
-            seen = {"%s:%s" % (f.name, k): e for k, e in apply_all(f.read(f.cached(), cached=True), outbox_ops()).items()}
+            seen = {"%s:%s" % (f.name, k): e for k, e in f.with_outbox(f.read(f.cached(), cached=True)).items()}
         except Exception:  # cq: broad-except a copy that does not read ends no hold: its time does
             seen = None
 
@@ -26091,10 +26436,9 @@ def cmd_pin_road(a, ctx):
 
 
 def cmd_enqueue(a, ctx):
-    if idea_receipts().reserved(topic_of(a.branch)):
-        # before any other judgement: dispatch reads a put's exit 1 or 4 as leave to run the branch with no entry at all
-        why = "%s — refused: %s" % (a.branch, NO_IDEA_YET)
-        raise resume_refused(why, FOR_GOOD) if getattr(a, "resume", False) else Refused("dispatch-queue: %s, never queued" % why, 2)
+    idea = idea_receipts().reserved(topic_of(a.branch))
+    if (a.idea_grant or a.seed_tip) and (not idea or getattr(a, "resume", False) or a.kind == FINISH):
+        raise Refused("dispatch-queue: --idea-grant and --seed-tip require an idea build put", 2)
     if getattr(a, "resume", False):
         if getattr(a, "dry_run", False):
             # the resume road writes as it judges: a dry run of it would write (the landing review, round 1)
@@ -26171,6 +26515,14 @@ def cmd_enqueue(a, ctx):
         raise Refused("dispatch-queue: %s — refused, never queued" % why, 3)
     store, confined = route(a.repo, a.branch, a.cwd or os.getcwd(), args, sid=os.environ.get("CLAUDE_CODE_SESSION_ID"))
     shared_store = store if isinstance(store, Scope) else None
+    admission = None
+    if idea and a.kind != FINISH:
+        try:
+            admission = _prepare_idea_admission(a, store, repo, repo_word(repo), topic_of(a.branch))
+        except (Unreachable, Torn) as x:
+            raise Refused("dispatch-queue: %s (%s)" % (IDEA_RETRY, x), 4) from x
+        except ValueError as x:
+            raise Refused("dispatch-queue: %s" % x, 2) from x
     if isinstance(store, Fleet) and not dry:
         flush(store)
     k = key_of(repo, a.branch)
@@ -26556,7 +26908,7 @@ def cmd_enqueue(a, ctx):
             e["refused_by"] = {h: t}
             if until is not None:
                 e["refused_until"] = {h: until}
-    if fin is None and caller_unattended() and not a.refused:
+    if fin is None and (not idea or admission is None) and caller_unattended() and not a.refused:
         # park-prevention S1 (R2, D2-B): an unattended build put on a branch that landed, or whose closed unmerged PR
         # covers its known work, queues nothing and says so (exit 0, neither the cap's waiting words nor a failure's). Not
         # beside a live run here (its end judges it), nor where this worktree holds what origin lacks (pinned_why); a
@@ -26632,6 +26984,9 @@ def cmd_enqueue(a, ctx):
     # the log of the store the step is put in: a scope's put that falls back to this host's folder is in the scope's too
     logged = shared_store if shared_store is not None else store
     text, rows = put_brief(repo, a.branch, a.cwd if a.kind == FINISH else None), log_rows(logged)
+    if admission is not None:
+        # Stable identity lets resending the same logical put settle a lost success reply. Before put_cohort, which copies it.
+        e["id"] = admission["entry_id"]
     steps, names = brief_step_names(text), \
         put_cohort(logged, e, repo, text, rows, None if logged is store else store)
     link_words = put_replaces(e, repo, text, store, confined, rows)
@@ -26639,6 +26994,10 @@ def cmd_enqueue(a, ctx):
     put = {"op": "put", "key": k, "entry": e, **put_tip(e, (pin or prefer) in ("", h), pinned_why, repo)}
     if ledger(e):
         put["seed_n"] = ledger_seed(store, k, rows)
+    if idea:
+        put["idea_attended"] = idea_put_attended(a)
+    if admission is not None:
+        put["idea_admission"] = admission
     rank_said(a, put)
     if getattr(a, "person", False):
         put["person"] = True
@@ -26680,7 +27039,9 @@ def cmd_enqueue(a, ctx):
         except (Unreachable, Torn) as x:
             raise Refused("dispatch-queue: shared ownership is unconfirmed, so the local fallback was dropped: %s" % x, 4) from x
     else:
-        r = store.do([put], "enqueue %s by %s" % (k, h))[0]
+        r = _enqueue_put(store, put, "enqueue %s by %s" % (k, h))
+    _idea_answer(r)
+
     if fin is not None and put.get("person") and not e.get("unattended") and not store.offline and not getattr(store, "write_refused", None) and _HELD_REFUSAL_RE.match(r or ""):
         try:
             cur_held = committed_entry(store, k) or {}
@@ -26715,7 +27076,7 @@ def cmd_enqueue(a, ctx):
             break
         time.sleep(put_pause() * tries)
         tries += 1
-        r = store.do([put], "enqueue %s by %s (try %d)" % (k, h, tries))[0]
+        r = _enqueue_put(store, put, "enqueue %s by %s (try %d)" % (k, h, tries))
         refused = getattr(store, "write_refused", None)
     if refused:
         qid = "%s:%s" % (store.name, k)
@@ -26737,7 +27098,8 @@ def cmd_enqueue(a, ctx):
         for o, got in flush(store):
             # the home answered for this put: as its first round would have. One dropped as stale (busy, a
             # clash, claimed here) is said by the roads below, never "queued" over a put the outbox let go
-            if o.get("op") == "put" and o.get("key") == k and (o.get("entry") or {}).get("id") == e["id"]:
+            if o.get("op") == "put" and o.get("key") == k and (o.get("entry") or {}).get("id") == e["id"] \
+                    and not got.startswith("idea-unread:"):   # that one waits in the outbox still
                 r = got
         if not any(o.get("op") == "put" and o.get("key") == k and (o.get("entry") or {}).get("id") == e["id"] for o in store.ob_ops()):
             store.offline = None
@@ -26753,10 +27115,18 @@ def cmd_enqueue(a, ctx):
             event("claim-dead-unread", key="%s:%s" % (store.name, k), host=h, why="%s: %s" % (type(x).__name__, x))
         if dead:
             put["dead"] = {"job": cur.get("job") or "", "claimed_at": cur.get("claimed_at"), "state": cur.get("state")}
-            r = store.do([put], "enqueue %s by %s, its claim here dead" % (k, h))[0]
+            if admission is not None:
+                put["later_id"] = uuid.uuid4().hex   # _idea_over_dead's: judged in the write round, never in the outbox
+            r = _enqueue_put(store, put, "enqueue %s by %s, its claim here dead" % (k, h))
             event("claim-dead", key="%s:%s" % (store.name, k), host=h, job=cur.get("job"), result=r, **({"offline": True} if store.offline else {}))
+            if admission is not None and r == "write refused":
+                raise Refused("dispatch-queue: %s (the queue home refused %s's write over its dead claim)" % (IDEA_RETRY, h), 4)
+            if admission is not None and r == "replaced":
+                e["id"], admission = put["later_id"], None   # the entry the queue holds now
+    _idea_answer(r)   # the flush, a retried write and a dead claim's put answer anew
     if r.startswith("retired host"):
         raise Refused("dispatch-queue: %s — refused, never queued" % r, 2)
+    ran_on, r = (r[len(IDEA_RUNNING):], "queued") if r.startswith(IDEA_RUNNING) else ("", r)
     if open_fleet(store) and not store.offline and r in ("queued", "replaced") and not e.get("host") \
             and _low(e.get("prefer")) not in ("", h):
         # a peer holds it for its grace: this host's pending poll hears the peer's release (poll_tend, D1-B)
@@ -26765,6 +27135,16 @@ def cmd_enqueue(a, ctx):
            "offline": store.offline, "claimed": None, "no_room": None,
            # a put the outbox holds says no berth: its grace counts from the put, and may lapse before the flush
            "berth_prefer": None if store.offline else berth_pick}
+    if admission is not None or (idea and fin is None and not store.offline):
+        rec = idea_receipt(idea_doc(store), e["repo"], topic_of(a.branch))
+        if admission is not None and (not rec or rec.get("entry_id") != e["id"]) and not r.startswith(("busy", "ran ", "clash")):
+            raise Refused("dispatch-queue: %s" % IDEA_RETRY, 4)
+        if rec is not None:
+            out["idea_receipt"] = rec
+    if ran_on:
+        # read back, nothing put: no event, no force mark, no claim, no kick
+        print(json.dumps(dict(out, admitted_on=ran_on)))
+        return 0
     if pin and pin != h and fin is None and shared_store is not None and isinstance(store, Local) \
             and r in ("queued", "replaced"):
         # a pin to another host put in this host's own folder (its TRANSFERRING reservation of the branch): the pinned
@@ -26788,6 +27168,8 @@ def cmd_enqueue(a, ctx):
         event("enqueued", key=out["qid"], branch=a.branch, repo=e["repo"], entry_id=cur.get("id"), entry_kind=e.get("kind") or "build", host=h, priority=a.priority, result=r, by=op_actor(put), **tip_said(put))
         print(json.dumps(out))
         return 0
+    if r.startswith("clash") and idea:
+        raise Refused("dispatch-queue: the entry %s is another branch's (%s) — refused, never queued" % (out["qid"], r), 2)
     if r.startswith("clash"):
         raise Refused("dispatch-queue: the entry %s is another branch's (%s) — a one-shot, as before the queue" % (out["qid"], r), 1)
     event("enqueued", key=out["qid"], branch=a.branch, repo=e["repo"], entry_id=e["id"], entry_kind=e.get("kind") or "build", host=h, priority=a.priority, result=r, refused=a.refused or None, offline=store.offline, by=op_actor(put), **tip_said(put))
@@ -26836,7 +27218,7 @@ def cmd_enqueue(a, ctx):
     return 0
 
 
-RESUME_FOR_GOOD = ("pinned elsewhere",)
+RESUME_FOR_GOOD = ("pinned elsewhere", IDEA_ENDED, IDEA_UNKNOWN)
 
 
 def store_scope(s, e=None):
@@ -27102,9 +27484,9 @@ def cmd_resume(a, ctx):
             or a.claim or a.tip or a.finish or a.priority != "normal" or getattr(a, "arm_need", "") \
             or a.why or a.log or a.queued_at or a.refused_at or a.skip_hour or getattr(a, "build_record", None) \
             or getattr(a, "prefer_berth", None) or getattr(a, "person", False) or getattr(a, "wake", "") \
-            or getattr(a, "attended", False) or getattr(a, "unattended", False) or getattr(a, "next_start", False):
+            or getattr(a, "next_start", False):
         raise resume_refused("enqueue --resume takes --repo, --branch, --on-here, --needs, --answer-build, --by and --cwd "
-                             "alone", FOR_GOOD)
+                             "with --attended or --unattended alone", FOR_GOOD)
     needs = sorted({n.strip().lower() for n in (a.needs or "").split(",") if n.strip()})
     if any(not NEED_RE.fullmatch(n) for n in needs):
         raise resume_refused("--needs takes lower-case feature names, a,b (%s)" % (a.needs or ""), FOR_GOOD)
@@ -27194,6 +27576,8 @@ def cmd_resume(a, ctx):
     pin, held = {}, False
     op = {"op": "resume", "key": k, "names": names, "repo": repo_word(repo), "branch": a.branch, "copy_id": eid, "ceiling": ceiling,
           "from": h, "at": t, "fallback": fallback}
+    if idea_put(op):
+        op["idea_attended"] = idea_put_attended(a)
     if as_build:
         held = pin_build(fallback, cur)
         fallback["needs"] = keep_needs(fallback.get("needs"))   # a ledger job's, whatever the switch reads now: judged with it
@@ -34477,7 +34861,7 @@ def cmd_requeue(a, ctx):
             # what a newer ref would change, and a fetch here could spend the whole hold (the landing review)
             k = key_of(str(Path(st["repo"]).resolve()), br)
             try:
-                view = apply_all(fleet.read(fleet.cached(), cached=True), outbox_ops())
+                view = fleet.with_outbox(fleet.read(fleet.cached(), cached=True))
             except Torn:
                 view = {}
             es = [view[k]] if k in view and same_branch(view[k], str(Path(st["repo"]).resolve()), br) else []
@@ -37099,7 +37483,7 @@ def _has_reads(listed):
                 try:
                     if isinstance(s, Fleet):
                         flush(s, give_way=True)
-                    got.append((s, apply_all(s.entries(), s.ob_ops()) if isinstance(s, Fleet) else s.entries(), None))
+                    got.append((s, s.with_outbox(s.entries()) if isinstance(s, Fleet) else s.entries(), None))
                 except (Unreachable, Torn) as x:
                     got.append((s, None, x))
                 except Exception as x:  # noqa: BLE001  # cq: broad-except kept for every branch's walk, raised again there
@@ -37688,7 +38072,7 @@ def poll_tend(ctx, own=False, closed=False):
             # may hold, and keeps its poll for an entry it may take once that peer lets go
             try:
                 f = Fleet(url)
-                entries = apply_all(f.read(f.cached(), cached=True), outbox_ops())
+                entries = f.with_outbox(f.read(f.cached(), cached=True))
             except (Torn, Unreachable, OSError) as x:   # unread: main's judgement below stands (a boot-out included)
                 event("poll-watch-unread", host=h, why="%s: %s" % (type(x).__name__, x))
                 entries = {}
@@ -37954,7 +38338,7 @@ def cmd_poll(a, ctx):
         return 0
     sha = (r.stdout.split() or [""])[0]
     try:
-        seen = apply_all(f.read(f.cached(), cached=True), outbox_ops())
+        seen = f.with_outbox(f.read(f.cached(), cached=True))
     except Torn:
         seen = {}
     floors = start_floors()   # once a poll, not once an entry
@@ -40101,6 +40485,8 @@ def main(argv=None):
     e.add_argument("--resume", action="store_true")
     e.add_argument("--on-here", action="store_true")
     e.add_argument("--answer-build", action="store_true")   # with --resume: the applied answers leave build work
+    e.add_argument("--idea-grant", default="")
+    e.add_argument("--seed-tip", default="")
     e.add_argument("--attended", action="store_true")
     e.add_argument("--unattended", action="store_true")
     e.add_argument("--next-start", action="store_true")

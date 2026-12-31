@@ -204,7 +204,7 @@ OURS = re.compile(r"(?:%s)" % "|".join((
     r"(?:council-test|fence-test|principal-test|comms-test|helm-issues-test|approach-cases|check-ci|ci-wait-budget|idle-wait|"
     r"landing-case|core-finder|load-source|clone-drivers|ci-line|backlog-(?:bug-start|case|course|else|env|import|pass|plist|"
     r"road|size|snap|start|torn)|bug-writer|builder-star|comms-board|comms-board-import|comms-switch|doc-pages|doc-watch|gh-etag|ghgate|"
-    r"imessage-(?:keys|rig|view)|issues-import|issues-writer|launched-by|machine-voice|memory-diff|pass-keep|pass-reads|"
+    r"idea-admission|imessage-(?:keys|rig|view)|issues-import|issues-writer|launched-by|machine-voice|memory-diff|pass-keep|pass-reads|"
     r"image-bake|render-stages|repo-name-guard|rl-test|run-context|runner-add|shakedown-py|skipper-token|skipper-wake|telegram-book|telegram-rig|token-children|"
     r"topic-notes)-" + RAND)))
 # Working files our tools make straight under the temp folder that may hold any repository's text: fenced as nameless

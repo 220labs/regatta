@@ -601,6 +601,33 @@
   A claim records the entry's own tip wherever it runs
   past it, a warm run's last commit too, and `dispatch`'s direct hand-over waits for a pushed apply to settle
   (`tests/test_autofinish_run.sh`, `test_vendor.py`, `test_resume_queue.sh`).
+- idea-start S33 second landing review (2026-12-30): a queue home that refuses an idea's first put is tried three times and
+  said as not queued (exit 6, with the card), no longer as silence. The same put sent again over a landing that waits or
+  runs answers `busy landing`. `tidy` and the strict view see an idea's op waiting in the outbox, a view seconds after a
+  write reads that write's own receipts, and a first put's step record names the entry the queue holds. The same put sent
+  again over this host's own claim is judged as any branch's is: a dead claim is taken over under the admitted job id where
+  the caller may continue the job, a live one answers `claimed here`, and only a running build is said to run
+  (issue [idea-resend-dead-claim]). A landing with no pull request yet is said to wait in the queue or to run, and names none.
+- idea-start S33 landing review (2026-12-30): the protocol check reads the queue on a store of its own, so a failed read no
+  longer empties the round's. The same idea put sent again answers a parked, landing or ended job's own state, and what each
+  call mints (its session link, its depth) is no part of the put. `--person` and `--replace` reach the ordinary rules under
+  the admitted job id. A refused first put says why, a lost reply keeps the worktree's hand-over mark, a clone with no origin
+  is refused, a landing may wait and resume in this host's own folder, and a later put waits out receipts that do not read.
+  A person's `--replace` opens a step of its own, the builder draw is no part of the put, a put over an ended job or an
+  unknown idea version is refused for good on every road, and `--idea-grant null` is no grant left out.
+- idea-start S33 follow-up (2026-12-30): direct idea puts reach the queue before the shell's origin preflight, so an
+  admitted retry settles even after its seed disappears. Later unattended puts take ordinary closed-PR checks and
+  keep their claim-proof marker. History trimming preserves the job's newest real run across step changes and
+  pre-start refusals, keeping its continuation authority without granting any to an unrun job.
+- idea-start S33 review fixes (2026-12-30): failed landing tombstones retain build continuation rights by ledger
+  terminality. Build resumes require a prior run or carried typing-host attendance, and live answers may record a
+  replacement under the admitted job id. Authority probes no longer count as queued puts in the tip audit; the
+  admission fixture's temp prefix joins scratch-tidy's closed suite list.
+- idea-start S33 (2026-12-30): an idea's first put commits its admission receipt and job together, verifies origin's
+  seed tip and protocol 6 on each fresh-admission retry, and requires a starter grant or carried attendance. A first
+  put never enters the outbox: unread or uncertain publication exits 4 and asks for the same put again. Later puts
+  retain the admitted job id and ordinary queue policy; a failed claim alone authorizes no unattended takeover.
+  Dispatch carries attendance over SSH and refuses idea one-shot or Local fallbacks. Recovery copying remains S34.
 - park-wakes-redo S46 (2026-12-27): `bin/ci_profile.py` names the two shards a CI comparison may judge,
   `wharf-runs-jobs` and `wharf-runs-landing`, each by a review of its own: the exact command, the members in lane order,
   one digest over all they could read (`modules/` whole and the root's names, but for paths named as unread with a reason), and why each

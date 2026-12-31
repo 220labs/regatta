@@ -225,7 +225,7 @@ def cached_state():
                 if not isinstance(op, dict):
                     raise dq.Torn("outbox entry does not parse")
                 ops.append(op)
-            dq.fleet_changes(data, ops, fleet.retirements)
+            dq.fleet_changes(data, ops, fleet.retirements, idea_state=dq.idea_overlay(fleet, ops))
             retired = dq.active_retirements(fleet.retirements)
             hosts["hosts"] = {h: row for h, row in hosts["hosts"].items() if h not in retired}
             hosts["retired"] = retired
@@ -251,7 +251,8 @@ def cached_state():
             # dispatch-queue's own offline view: a store never fetched here (or a ref its home lacks) is empty, a ref
             # heal() dropped reads as its noted sha and so Torn (Fleet.cached, which never calls ensure)
             sdata = sst.read(sst.cached(), cached=True)
-            dq.fleet_changes(sdata, sst.ob_ops(), {})
+            sops = sst.ob_ops()
+            dq.fleet_changes(sdata, sops, {}, idea_state=dq.idea_overlay(sst, sops))
             entries.extend(dict(e, qid="%s:%s" % (sst.name, k)) for k, e in sdata.items())
         except (OSError, ValueError, dq.Torn):
             bad.append({"store": sst.name, "why": "a shared scope queue did not read"})

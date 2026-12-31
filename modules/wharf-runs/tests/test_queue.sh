@@ -5675,10 +5675,12 @@ echo "ship-priority S1, ships.json rides on every write of a store: a put, a cla
 python3 "$(dirname "$0")/test_ships_file.py" "$QB" "$T" > "$T/ships-file.out" 2>&1
 check "$?" "0" "ship-priority S1's cases (tests/test_ships_file.py)"
 cat "$T/ships-file.out"
-echo "idea-start S6, the rules of an idea's admission receipt, and every put on a reserved topic refused"
+echo "idea-start S6, the rules of an idea's admission receipt, and ungranted puts refused"
 python3 "$(dirname "$0")/test_idea_receipts.py" "$QB" "$T" > "$T/idea-receipts.out" 2>&1
 check "$?" "0" "idea-start S6's cases (tests/test_idea_receipts.py)"
 cat "$T/idea-receipts.out"
+echo "idea-start S33, one admitted job per attempt: tests/test_idea_admission.py"
+python3 "$(dirname "$0")/test_idea_admission.py" "$QB" "$T" || exit 1
 echo "queue-root-cause S2, the dry tug's two reads: a scope's pass lease with its entries, and its own store's moves log"
 python3 "$(dirname "$0")/test_tug_pass.py" "$QB" "$T" > "$T/tug-pass.out" 2>&1
 check "$?" "0" "S2's cases (tests/test_tug_pass.py)"
