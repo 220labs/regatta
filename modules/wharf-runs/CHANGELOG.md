@@ -122,6 +122,14 @@
   preparation GitHub's limit then refused comes off again, the pushed build being the step. A reviewer still at its limit
   is asked before the resume, so no claim repeats the check for it. A limit in a later review round takes the old road
   too, its rounds being the loop's own record (`tests/test_vendor.py`, `tests/test_queue_keeps.py`).
+- queue-root-cause S46 (2026-12-31): `tugland.py` adds `Hub`, `not_ours`, `checks` (`CheckItem`, `CheckObs`), `Outcome`,
+  and `Pass.settle` / `park` / `reconcile_card` over the queue CAS fence: reads PRs and live branch protection afresh
+  (falling back to the branch API on 403/404, comparing against `origin/<base>:.github/main-protection.json`, never
+  trusting the file alone or shrinking to `check`, and releasing the claim when no trustworthy set reads), proves only
+  merges of owned or restack-chained heads, settles closed unmerged PRs without person cards, releases unarmed green PRs
+  when no pending effect or hold stands, returns typed check observations (`green`, `pending`, `cancelled`, `red`,
+  `mixed`, `missing`, `unread`) for S49–S52, logs only acknowledged moves, and reconciles uncertain parks and owed
+  person cards, reserved in `redrive_card` before the send (`tests/test_tug_prove.py`). Still dormant until S30/S57.
 - scratch-tidy (2026-12-29): the loose-names case no longer makes two folders whose names differ by one capital letter, which
   a Mac's disk takes for one, and a case holds `pending-step.` to the fenced list.
 - blockquoted-stop-mark, quoted-mark-note-end (2026-12-30, logbook #7979, #6915): `handover._has_stop_mark()` now ignores

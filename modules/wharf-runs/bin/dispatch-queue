@@ -13540,8 +13540,9 @@ def ledger_op(entries, k, cur, op):
     if kind == "unland":
         if st != LANDING:
             return False, "not landing"
-        ledger_park(cur, t, op.get("why") or "its landing stopped", "unfinished", op.get("code") or "landing-stopped",
-                    op.get("by"), wake="lander")
+        person = bool(op.get("person"))
+        ledger_park(cur, t, op.get("why") or "its landing stopped", "person" if person else "unfinished",
+                    op.get("code") or ("person" if person else "landing-stopped"), op.get("by"), wake=None if person else "lander")
         return True, PARKED
     if kind == "branch-gone":
         # a hand-back park's live host (park-prevention S4) is a run of the branch as a queued entry's running_on is

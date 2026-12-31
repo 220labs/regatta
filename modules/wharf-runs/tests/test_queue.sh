@@ -5691,6 +5691,10 @@ echo "queue-root-cause S45, one mover per PR: Pass lease, sweep cond race, S5 pu
 python3 "$(dirname "$0")/test_tug_claim.py" "$QB" "$T" > "$T/tug-claim.out" 2>&1
 check "$?" "0" "S45's cases (tests/test_tug_claim.py)"
 cat "$T/tug-claim.out"
+echo "queue-root-cause S46, prove the merge: Hub protection, not_ours, checks, merge proof, unarmed green and card retry"
+python3 "$(dirname "$0")/test_tug_prove.py" "$QB" "$T" > "$T/tug-prove.out" 2>&1
+check "$?" "0" "S46's cases (tests/test_tug_prove.py)"
+cat "$T/tug-prove.out"
 qreset; rm -f "$(cfg_own wharf-runs/queue-repo)"
 
 echo "the real-launcher guard (launchd-home-guard): the job install and the sweep and poll refuse a temp HOME's plist"
