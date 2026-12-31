@@ -67,8 +67,8 @@ its chart is `beacon/README.md`.
   twin. `.gitignore` stays off: it names deadman's build.
 - Every site value comes from the site's config file, never from this module: a test or example
   uses `example` names, and a real site's config and persona live in that site's own repo.
-- `beacon/lib/bot.js` is a library: no route, storage or secret in it. Its `PRICES` table is
-  written as JSON, because `bin/beacon` reads it to check a config's model.
+- `beacon/lib/bot.js` is a library: no route, storage or secret in it. Its `MODELS` and `PRICES`
+  tables are written as JSON, because `bin/beacon` reads them to check a config's model.
 - The Worker must load under plain Node for `tests/worker.test.mjs`: no `cloudflare:*` import,
   so the Meter is a fetch-interface Durable Object, not RPC. `tests/dev.sh` (opt-in, downloads the
   pinned wrangler, never run by `tests/check.sh`) is where the Workers runtime itself is proved.

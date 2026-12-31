@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- beacon: a site's config can name a newer Claude model. What the request says about thinking now comes from a table
+  of known models (`MODELS` in `beacon/lib/bot.js`): Sonnet 5.6, which cannot turn thinking off, is asked at `low`
+  effort with 1,024 tokens above `max_tokens` for the thinking, Sonnet 5.5 with `between_tools`, both priced in the
+  built-in table. The default Haiku's request is unchanged. `beacon build` refuses a model it does not know by name.
+  Both Sonnets list at 20 times Haiku's rates (10 times for a cache read), so a site's `cap_usd` holds far fewer
+  conversations on one: raise it with the model.
+
 - The overlay keeps a laptop's transcript receiver key when the laptops row is indented with spaces or tabs;
   generation, cleanup and checking share its normalized fields. The receiver suite aborts before cleanup on
   failed or empty temporary-directory creation or failed path resolution.
