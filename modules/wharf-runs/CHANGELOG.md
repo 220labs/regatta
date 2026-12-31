@@ -51,6 +51,8 @@
   the build it is for, and a new run clears them. A login with only the old window keys in every layer keeps its
   flat bar.
 
+- coding-scope S9 (2026-12-30): `tests/test_builder_host.sh` proves flipping the owner's overlay marker and links to a
+  data-only overlay root leaves every builder `KEYS` row byte-for-byte unchanged and leaks no overlay key or link (R7).
 - Vendor GitHub parity S15 (2026-12-30): `bin/ghrelay.py`, the core of a folder relay that carries a sandboxed turn's `gh`
   call to a broker outside: a client that judges and then writes one request (words, file bytes, stdin, `GH_REPO`), and a
   broker that judges it again by wharf's one policy, on a context only its launcher gives, and runs gh in an empty folder.
