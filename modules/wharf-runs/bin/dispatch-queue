@@ -90,6 +90,10 @@ holds the one home of (this host, the cap, the job's script, the label prefix); 
                                            says it replaces, and its start is its own entries' again, or the one it had
                                            before the link. It names each ship linked onto it, which keeps the start it
                                            took. Exit 2 for a ship with no link
+    dispatch-queue order [--repo R] [--store S] [--days N] [--since EPOCH] [--cached] [--json]
+                                           ship-order S5: each band's queued order, every start that passed an older
+                                           ready entry with the reason, and the daily flow (put, landed, cancelled, superseded,
+                                           open at day's end in PST) per repo from the moves log; exit 4 unreadable
     dispatch-queue raise --repo R --branch B --priority high|force [--dry-run] [--builds] [--repo-default] CTX
                                            raise B's queued finish in place (never a second entry, never
                                            lowered), and with --builds its queued build (a finish first):
@@ -672,6 +676,7 @@ import shlex
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -15212,6 +15217,14 @@ def _op_move_judged(op: dict[str, Any], after: dict[str, Any], line: dict[str, A
             line["landed"] = landed_said(after.get("proof"))
 
 
+def passed_words(op: dict[str, Any]) -> dict[str, Any]:
+    """What a claim OP says it passed (`_stamp_passed`, ship-order S5): the count, the first older entry and its reason."""
+    n = op.get("passed")
+    if not isinstance(n, int) or isinstance(n, bool) or n <= 0:
+        return {}
+    return {"passed": n, **{k: op[k] for k in ("passed_key", "passed_why") if op.get(k)}}
+
+
 def op_moves(op, before, after, action):
     """A changed op's departure, then its put, claim, start, word or field changes.
     Heartbeats alone make no move. move_lines adds the time, host and store."""
@@ -15254,6 +15267,7 @@ def op_moves(op, before, after, action):
                     steps=op.get("steps") or None)
     elif kind == "claim":
         line.update(move="claim", claimed_by=after.get("claimed_by"), attempts=after.get("attempts"))
+        line.update(passed_words(op))
         if ledger(after):
             # S2: the job and its lease number, which move_lines writes as the line's `n` (S6's N4 keys on the job)
             line.update(job_id=after["job_id"], lease_n=after.get("lease_n"))
@@ -15997,16 +16011,25 @@ def ship_origin(ships: ShipRows, sid: Any, t: float) -> tuple[Optional[int], lis
 def link_ship(ships: ShipRows, new: str, of: list[Any], held: Any, t: float, logged: Any = None) -> tuple[bool, str, Optional[int]]:
     """Ship NEW takes the start of what it replaces, the earliest of the ships OF, and keeps the link: (changed, what became
     of it, the start named). A branch in OF stands for its entry's other ships too, where one of HELD (each entry's
-    entry_ships) is its: a step stands where its doc does. LOGGED: the starts the moves log has (logged_ships), each for a
-    ship with none here, whose entries left before starts were kept or a branch's with its last one. `linked`; else nothing changes: `unknown` (no start of them
+    entry_ships) is its: a step stands where its doc does. LOGGED: the starts the moves log has (logged_ships).
+    The earlier of a ship's row here and its logged start counts, for a row is its newest put's; the rows of OF are put
+    back after the walk. `linked`; else nothing changes: `unknown` (no start of them
     reads here), `loop` (each would come back to NEW), `later` (NEW began first: a start only moves earlier)."""
     of = [i for i in of if isinstance(i, str)]
     of += [i for own in [o for o in held if o and o[-1].startswith("job-") and o[-1] in of] for i in own]   # a branch's own is its last
-    seeds = {i: at for i, at in _as_dict(logged).items() if i in of and start_reads(at, t) and not start_reads(ships.born.get(i), t)}
-    ships.born.update(seeds)
+    saved = {}
+    for i, at in _as_dict(logged).items():
+        if i in of and start_reads(at, t):
+            cur = ships.born.get(i)
+            if not start_reads(cur, t) or at < cur:
+                saved[i] = (i in ships.born, cur)
+                ships.born[i] = at
     walks = {i: ship_origin(ships, i, t) for i in of}
-    for i in seeds:
-        del ships.born[i]   # NEW keeps what it takes: a branch's row leaves with its entries, and the log stays the log's
+    for i, (had, cur) in saved.items():   # NEW keeps what it takes: a branch's row stays its entries', and the log stays the log's
+        if had:
+            ships.born[i] = cur
+        else:
+            ships.born.pop(i, None)
     free = {i: at for i, (at, walk) in walks.items() if at is not None and new not in walk}
     if not free:
         return False, "loop" if any(new in walk for _, walk in walks.values()) else "unknown", None
@@ -18798,8 +18821,7 @@ def _wip_as_old(e: dict, key: str, cnt: int, quiet: bool) -> int:
     for r in e[REPLACES] if SHIP_AT not in e and isinstance(e.get(REPLACES), list) else ():
         of, logged = _as_dict(r).get("of"), _as_dict(_as_dict(r).get("logged"))
         for i in of if isinstance(of, list) else ():
-            at = (born.get(i) if start_reads(born.get(i), t) else logged.get(i)) if isinstance(i, str) else None   # as link_ship reads it
-            since += [at] if start_reads(at, t) else []
+            since += [at for at in (born.get(i), logged.get(i)) if start_reads(at, t)] if isinstance(i, str) else []   # as link_ship reads it
     return sum(1 for at in starts if _num(at) <= min(since))
 
 
@@ -23906,6 +23928,53 @@ def asked_cap(ctx: Any) -> int:
     return 0 if getattr(ctx, "cap_unsaid", False) and rc_mod().run_pause(host_name()) else ctx.cap
 
 
+RANK_ERRORS = (TypeError, ValueError, AttributeError, OverflowError)   # what a torn entry's times raise (lift_ranks)
+
+
+def _went_past(passed_by: dict[str, list[Any]], s: Any, rk: Any, k: str, e: dict[str, Any], why: Any) -> None:
+    """Keep that _claim goes past entry K of a shared store, ranked RK, for WHY (ship-order S5): from memory alone."""
+    if isinstance(s, Fleet):
+        passed_by.setdefault(s.name, []).append((rk, k, str(why or "no slot free"), e))
+
+
+def _note_passed(passed_by: dict[str, list[Any]], s: Any, k: str, e: dict[str, Any], h: str,
+                 own: Any, lift: Any, why: Any) -> None:
+    """_went_past for a queued entry the scan refused before it was ranked. One that does not rank is left out: it never
+    stops the claim."""
+    if not isinstance(s, Fleet) or e.get("state") != "queued" or not why:
+        return
+    try:
+        rk = rank_here(e, h, s, own, lift=lift)
+    except RANK_ERRORS:
+        return
+    _went_past(passed_by, s, rk, k, e, why)
+
+
+def _waits_on(e: dict[str, Any], behind: set[Any]) -> bool:
+    """Whether entry E waits on one of BEHIND's (repo, branch)."""
+    return any(isinstance(w, dict) and (w.get("repo") or e.get("repo"), w.get("branch")) in behind for w in e.get("after") or ())
+
+
+def _stamp_passed(op: dict[str, Any], passed_by: dict[str, list[Any]], store_name: str, rk: Any, e: dict[str, Any]) -> None:
+    """Attach to claim OP of entry E how many entries of its band it passed that are older (their ship's start, then their
+    put) and the first one's reason. One that waits on E, directly or through the chain, was not passed: E is its turn."""
+    try:
+        rows = passed_by.get(store_name, ())
+        behind = {(e.get("repo"), e.get("branch"))}
+        size = 0
+        while size != len(behind):
+            size = len(behind)
+            behind |= {(x[3].get("repo"), x[3].get("branch")) for x in rows if _waits_on(x[3], behind)}
+        ahead = sorted((x for x in rows if x[0][0] == rk[0] and x[0] < rk and (x[0][3], x[0][5]) < (rk[3], rk[5])
+                        and not _waits_on(x[3], behind)), key=lambda x: x[0])
+    except RANK_ERRORS:
+        return   # an entry that does not read: the claim goes on without the count
+    if ahead:
+        op["passed"] = len(ahead)
+        op["passed_key"] = "%s:%s" % (store_name, ahead[0][1])
+        op["passed_why"] = LOCAL_QID_RE.sub("another entry", " ".join(ahead[0][2].split()))[:160]   # never on the fleet's ref
+
+
 def selected_claim(k: str, e: dict[str, Any], h: str, t: int, label: str, ev: int) -> dict[str, Any]:
     """A corrected build keeps its id when it becomes a landing. Never fire it from the old build snapshot."""
     return {"op": "claim", "key": k, "host": h, "at": t, "job": label,
@@ -23999,6 +24068,7 @@ def _claim(ctx, out=None, reselect=True):
     unretired = None if home() else "no fleet queue home"
     fleet_retired = {}
     store_healths = {}
+    passed_by: dict[str, list[Any]] = dict(getattr(ctx, "_passed", None) or {})   # a re-claim's: the landings it leaves out
     for s in stores():
         if open_fleet(s) and getattr(ctx, "_fleet_unreadable", None) is not None:
             event("claim-torn", store=s.name, host=h, why=ctx._fleet_unreadable)
@@ -24072,6 +24142,7 @@ def _claim(ctx, out=None, reselect=True):
                     peer_seen.add(p)
                     peer_cands.append((prk, "%s:%s" % (s.name, k), e, p))
             if why_not:
+                _note_passed(passed_by, s, k, e, h, own_here, lifts.get("%s:%s" % (s.name, k)), why_not)
                 if e.get("kind") == FINISH and why_not.startswith("finish-queue"):
                     print("not claimed %s:%s: %s" % (s.name, k, why_not), file=sys.stderr)
                 # S12: what prefers this host, is free to run, and is refused here for this host's own state — no
@@ -24097,7 +24168,9 @@ def _claim(ctx, out=None, reselect=True):
         if e.get("after") and not own_of(e) and not room_for(e):
             cands.append((rank_here(e, h, s, own_here, lift=lifts.get("%s:%s" % (s.name, k))), s, k, e, alone, True))
             continue
-        if after_holds("%s:%s" % (s.name, k), e, cached=after_cached):
+        waits = after_holds("%s:%s" % (s.name, k), e, cached=after_cached)
+        if waits:
+            _note_passed(passed_by, s, k, e, h, own_here, lifts.get("%s:%s" % (s.name, k)), waits)
             continue
         cands.append((rank_here(e, h, s, own_here, lift=lifts.get("%s:%s" % (s.name, k))), s, k, e, alone, False))
     for s, k, e, alone in eligible:
@@ -24113,7 +24186,9 @@ def _claim(ctx, out=None, reselect=True):
             # fix round's reviews)
             cands.append((rank_here(e, h, s, own_here, lift=lifts.get("%s:%s" % (s.name, k))), s, k, e, alone, True))
             continue
-        if after_holds("%s:%s" % (s.name, k), e, cached=after_cached):
+        waits = after_holds("%s:%s" % (s.name, k), e, cached=after_cached)
+        if waits:
+            _note_passed(passed_by, s, k, e, h, own_here, lifts.get("%s:%s" % (s.name, k)), waits)
             continue
         cands.append((rank_here(e, h, s, own_here, lift=lifts.get("%s:%s" % (s.name, k))), s, k, e, alone, False))
     cands.sort(key=lambda c: c[0])
@@ -24283,6 +24358,7 @@ def _claim(ctx, out=None, reselect=True):
         below_high = high_full is not None and e.get("priority") not in HIGH_PRIORITIES
         if kept:
             if full is not None or (build_full is not None and not is_fin) or below_high or i > last:
+                _went_past(passed_by, s, rk, k, e, getattr(ctx, "no_room", None))
                 continue
             # judged now, as it would have been with room: an entry still waiting on its predecessor waits on that,
             # not on a slot, and stops nothing (a chain whose --after names the own run's branch would deadlock).
@@ -24305,8 +24381,10 @@ def _claim(ctx, out=None, reselect=True):
                     full = unlocked[0]
                 no_room.append(qid)
                 ctx.no_room = "%s ranks ahead and its after test failed (queue.jsonl: after-error)" % qid
+                _went_past(passed_by, s, rk, k, e, ctx.no_room)
                 continue
             if waits:
+                _went_past(passed_by, s, rk, k, e, waits)
                 continue
             if is_fin and qid not in landings and not absorbed(e) and not handed_back(e, h):
                 landings.append(qid)
@@ -24321,13 +24399,16 @@ def _claim(ctx, out=None, reselect=True):
         # 2026-10-31 00:42). A --next with nothing waiting ahead of it is still claimed on a full host.
         own = own_of(e)
         if full is not None or (build_full is not None and not is_fin) or below_high:
+            _went_past(passed_by, s, rk, k, e, getattr(ctx, "no_room", None))
             no_room.append(qid)
             continue
         s_health = store_healths.get(s.name)
         if s_health is not None and ledger(e):
             ekind = "finish" if is_fin else "build"
             earm = "claude" if is_fin else entry_provider(e)
-            if queue_blame().claim_hold(s_health, h, ekind, earm, now()):
+            bhold = queue_blame().claim_hold(s_health, h, ekind, earm, now())
+            if bhold:
+                _went_past(passed_by, s, rk, k, e, bhold)
                 drop_landing(qid)
                 continue
         # park-prevention S1 (R1): a build whose own branch landed, or whose closed unmerged PR covers its known work, is
@@ -24368,6 +24449,7 @@ def _claim(ctx, out=None, reselect=True):
         # slot is its own whatever its topic's build run does)
         why = admission_hold(qid, e, h, s.name) if (own_of(e) and not is_fin) or room_for(e, landing=is_fin) else None
         if why:
+            _went_past(passed_by, s, rk, k, e, why)
             drop_landing(qid)
             if i in tier0:
                 tier0.remove(i)   # it takes no slot this pass: a landing behind it keeps the one held for it
@@ -24395,6 +24477,7 @@ def _claim(ctx, out=None, reselect=True):
         try:
             why = rc_mod().builder_refusal()
             if why:
+                _went_past(passed_by, s, rk, k, e, why)
                 event("claim-skipped", host=h, why=why)
                 ctx.no_room = why
                 drop_landing(qid)
@@ -24429,6 +24512,7 @@ def _claim(ctx, out=None, reselect=True):
                     build_full = n
                     own_stop = own_stop or own
                     own_kept = own_cap
+                    _went_past(passed_by, s, rk, k, e, ctx.no_room)
                     continue
                 if why:
                     no_room.append(qid)
@@ -24480,6 +24564,7 @@ def _claim(ctx, out=None, reselect=True):
                 else:
                     full = n
                     own_stop = own
+                _went_past(passed_by, s, rk, k, e, ctx.no_room)
                 continue
             if n >= eff_cap or barred:
                 no_room.append(qid)
@@ -24504,6 +24589,7 @@ def _claim(ctx, out=None, reselect=True):
                     ctx.no_room = cap_why(n, kept_qid=qid if kept else None, cap=eff_cap, later=True)
                     full = n
                     own_stop = own
+                _went_past(passed_by, s, rk, k, e, ctx.no_room)
                 continue
             t = now()
             label = job_label(ctx, e)
@@ -24531,7 +24617,9 @@ def _claim(ctx, out=None, reselect=True):
             op["shape"] = shape
         free = e.get("tip") if workflow_free(e, h) else None
         clear = "" if free else workflow_clearance(e, h, fresh=True)
-        if workflow_claim_refusal(e, h, clear, free):
+        wf_why = workflow_claim_refusal(e, h, clear, free)
+        if wf_why:
+            _went_past(passed_by, s, rk, k, e, wf_why)
             unreserve(qid, tag)
             drop_landing(qid)
             continue
@@ -24539,6 +24627,8 @@ def _claim(ctx, out=None, reselect=True):
             op["wf_credential"] = clear
         if free:
             op["wf_free"] = free
+        if isinstance(s, Fleet):
+            _stamp_passed(op, passed_by, s.name, rk, e)
         try:
             r = s.do([op], "claim %s by %s" % (k, h), defer=not isinstance(s, Fleet))[0]
         except (Unreachable, Torn) as x:   # Torn: the ref torn between the view and the CAS (item 7)
@@ -24630,6 +24720,7 @@ def _claim(ctx, out=None, reselect=True):
                         job_e["lease_n"] = _whole(e.get("lease_n")) + 1
             label, log = start_job(ctx, s, k, job_e, label)
         except (Refused, OSError, subprocess.SubprocessError) as x:
+            _went_past(passed_by, s, rk, k, e, why or x)
             unreserve(qid, tag)
             ref_res = s.do([{"op": "refuse", "key": k, "host": h, "at": now(), "why": str(x),
                              "cond": {"claimed_by": h, "claimed_at": t},
@@ -24663,11 +24754,12 @@ def _claim(ctx, out=None, reselect=True):
         # the pass below leaves the dropped landings out: something else than room held each
         note_room([c for c in cands if "%s:%s" % (c[1].name, c[2]) in dropped], h, None, held=no_room)
         ctx._reclaim = frozenset(dropped)
+        ctx._passed = {n: [x for x in rows if "%s:%s" % (n, x[1]) in dropped] for n, rows in passed_by.items()}
         ctx.no_room = None
         try:
             return _claim(ctx, out)
         finally:
-            ctx._reclaim = None
+            ctx._reclaim = ctx._passed = None
     if landing_slot and (landing_slot not in landings or full is not None):
         landing_slot = could_land[0] if could_land and full is None else None
         if not landing_slot:
@@ -31573,6 +31665,313 @@ def cmd_moves(a, ctx):
     if not rows and not a.json:
         print("no moves%s in the queue's log" % (" of %s" % want if want else ""))
     return MOVES_CACHED if cached and getattr(a, "cached_code", False) else 0
+
+
+PST_ZONE = "America/Los_Angeles"
+PST_ZERRORS = (ImportError, LookupError, OSError, RuntimeError, ValueError, struct.error, AssertionError)
+
+
+def _pst_tz() -> dt.tzinfo:
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(PST_ZONE)
+    except PST_ZERRORS:
+        return dt.timezone(dt.timedelta(hours=-8))
+
+
+def pst_day(t: float) -> str:
+    """Epoch T's calendar day in Pacific time (America/Los_Angeles, falling back to fixed UTC-8)."""
+    clamped = min(max(int(t), 0), MOVES_AT_MAX - 1)
+    return dt.datetime.fromtimestamp(clamped, _pst_tz()).strftime("%Y-%m-%d")
+
+
+def pst_time(t: float) -> str:
+    """Epoch T formatted in Pacific time."""
+    clamped = min(max(int(t), 0), MOVES_AT_MAX - 1)
+    return dt.datetime.fromtimestamp(clamped, _pst_tz()).strftime("%Y-%m-%d %H:%M %Z")
+
+
+def _order_repo_name(word: Any) -> str:
+    """The repo WORD of an entry or a log line as the listing names it: a linked checkout's is its repo's."""
+    w = str(word or "").strip().partition("/.claude/")[0].rstrip("/")
+    if not w:
+        return ""
+    if not os.path.isabs(w):
+        return repo_word(common.PROJECTS / w) if (common.PROJECTS / w).exists() else w
+    r = repo_word(w)
+    return os.path.basename(r.rstrip("/")) if os.path.isabs(r) else r
+
+
+def _order_repo_asked(word: str) -> str:
+    """The repo a caller's --repo names: its word under the projects folder, or a path, read from the caller's folder and
+    taken to the primary checkout."""
+    try:
+        p = Path(word).expanduser()
+    except RuntimeError:   # `~name` of no user here
+        return _order_repo_name(word)
+    if not p.is_absolute() and word.split("/")[0] not in (".", "..") and (common.PROJECTS / p).exists() or not p.exists():
+        return _order_repo_name(word)
+    rc, top = git_in(p.resolve(), "rev-parse", "--path-format=absolute", "--git-common-dir")
+    top = top.strip()
+    return _order_repo_name(os.path.dirname(top) if rc == 0 and os.path.basename(top) == ".git" else p.resolve())
+
+
+def _order_bands(entries: dict[str, Any], s: Any, t_now: float, repo_filter: str) -> dict[str, list[dict[str, Any]]]:
+    """Queued entries grouped by band and ordered by rank() (ship-order S5)."""
+    names = ("force", "high", "normal", "low")
+    bands: dict[str, list[dict[str, Any]]] = {b: [] for b in names}
+    lent = lift_ranks(entries, t_now)
+    ships_doc = ShipRows(s)
+    links = {} if ships_doc.torn else ships_doc.links
+    queued = []
+    for k, e in entries.items():
+        if not isinstance(e, dict) or e.get("state") != "queued":
+            continue
+        try:
+            rk = rank(e, t_now, lift=lent.get(k))
+            queued.append((rk, k, e, rk != rank(e, t_now)))
+        except RANK_ERRORS:
+            continue
+    queued.sort(key=lambda item: (item[0], item[1]))
+    for rk, k, e, lifted in queued:
+        repo = _order_repo_name(e.get("repo")) or k.partition("--")[0]
+        if repo_filter and repo != repo_filter:
+            continue
+        band = names[rk[0]] if 0 <= rk[0] < len(names) else "normal"
+        replaces = [r["name"] for r in (e.get("replaces") if isinstance(e.get("replaces"), list) else ()) if isinstance(r, dict) and r.get("name") and isinstance(r["name"], str)]
+        linked = bool(links and any(i in links for i in entry_ships(e, ships_doc.keys)))
+        bands[band].append({
+            "key": "%s:%s" % (s.name, k), "repo": repo, "topic": e.get("topic") or k,
+            "branch": e.get("branch") or "", "kind": "finish" if e.get("kind") == FINISH else "build",
+            "priority": e.get("priority") or "normal", "ship_at": rk[2], "queued_at": int(e.get("queued_at") or 0),
+            "lifted": lifted,
+            "linked": linked or bool(replaces), "replaces": replaces,
+        })
+    return bands
+
+
+def _order_key_repo(rows: list[dict[str, Any]], entries: dict[str, Any], store_name: str) -> Any:
+    repo_by_key = {}
+    for k, e in entries.items():
+        if isinstance(e, dict) and isinstance(e.get("repo"), str):
+            repo_by_key["%s:%s" % (store_name, k)] = _order_repo_name(e["repo"])
+    for m in rows:
+        if m.get("key") and isinstance(m.get("repo"), str):
+            repo_by_key[m["key"]] = _order_repo_name(m["repo"])
+    names = set(repo_by_key.values())
+
+    def named(fk: Any) -> str:
+        """The repo of key FK. The key alone has the folder's base name: a nested repo's where just one known repo ends in it."""
+        base = str(fk).partition(":")[2].partition("--")[0]
+        full = [] if base in names else [n for n in names if n.endswith("/" + base)]
+        return repo_by_key.get(fk) or (full[0] if len(full) == 1 else base)
+    return named
+
+
+def _order_passed(rows: list[dict[str, Any]], key_repo: Any, since_cut: int, repo_filter: str) -> list[dict[str, Any]]:
+    out = []
+    for m in rows:
+        if m.get("move") != "claim" or m["at"] < since_cut:
+            continue
+        p = m.get("passed")
+        if not (isinstance(p, int) and not isinstance(p, bool) and p > 0):
+            continue
+        fk = str(m.get("key") or "")
+        repo = key_repo(fk)
+        if repo_filter and repo != repo_filter:
+            continue
+        out.append({
+            "at": m["at"], "day": pst_day(m["at"]), "key": fk, "repo": repo,
+            "host": str(m.get("claimed_by") or m.get("host") or "?"),
+            "passed": p, "first_key": str(m.get("passed_key") or ""), "why": str(m.get("passed_why") or ""),
+        })
+    return out
+
+
+FLOW_EXITS = ("landed", "cancelled", "superseded")
+FLOW_SHUT = (DONE, "ended", TRANSFERRING)   # the states `open` leaves out
+
+
+def _flow_kind(m: dict[str, Any]) -> tuple[bool, str]:
+    """(whether moves line M is an entry coming in, how it says one left: a word of FLOW_EXITS, or ""). A done entry that
+    departs (its tombstone expires, or a put takes its place) left on the day it was done, so its departure is neither. A
+    done word from before lines had a `road` (2026-12-23) says it by its `word`."""
+    mv, word, state, was, said = m.get("move"), m.get("word"), m.get("state"), m.get("was"), m.get("outcome")
+    proof_road = _as_dict(m.get("proof")).get("road")
+    left: Any = ""
+    if mv == "word" and state == DONE and was != DONE:
+        left = m.get("road") or {"cancel": "cancelled", "prove": "landed"}.get(str(word)) or said
+    elif mv == "word" and was != DONE and (
+            word == "finish-result" and said == "landed" or was != "ended" and state == "ended"
+            and word in ("settle", "finish-result") and said == "cancelled"):
+        left = said
+    elif mv == "depart" and state != DONE and m.get("action") in ("removed", "replaced"):
+        if "landed" in m or said == "landed":   # `landed`: a prove that handed the key to the waiting --next
+            left = "landed"
+        elif m.get("op") == "cancel" or str(m.get("why") or "").startswith("cancelled"):
+            left = "cancelled"
+        else:
+            left = proof_road
+    return mv == "put" or (mv == "word" and word == "land" and was == DONE), left if left in FLOW_EXITS else ""
+
+
+def _order_flow(rows: list[dict[str, Any]], entries: dict[str, Any], s: Any, key_repo: Any,
+                t_now: float, since_cut: int, repo_filter: str) -> list[dict[str, Any]]:
+    counts: dict[tuple[str, str], list[int]] = {}   # put, then each of FLOW_EXITS
+    by_day: dict[str, list[dict[str, Any]]] = {}
+    all_repos: set[str] = set()
+    is_open: dict[str, bool] = {}
+    over: dict[str, Any] = {}   # a put over an open entry is that entry again, not one more: its departure is logged first
+    gone: set[str] = set()   # left already, by an earlier line: a kept tombstone's departure says so again
+    for k, e in entries.items():
+        if isinstance(e, dict):
+            fk = "%s:%s" % (s.name, k)
+            is_open[fk] = not entry_done(e) and e.get("state") != TRANSFERRING
+            all_repos.add(key_repo(fk))
+    for m in rows:
+        fk = m.get("key")
+        if not fk:
+            continue
+        d, r = pst_day(m["at"]), key_repo(fk)
+        all_repos.add(r)
+        by_day.setdefault(d, []).append(m)
+        is_put, left = _flow_kind(m)
+        replaced = m.get("move") == "depart" and m.get("action") == "replaced" and m.get("state") not in FLOW_SHUT
+        if is_put or m.get("move") == "word" and m.get("state") not in FLOW_SHUT:
+            gone.discard(fk)
+        if fk in gone:
+            left = ""
+        elif left and not replaced:   # a replaced key holds another entry now
+            gone.add(fk)
+        if replaced and left and m.get("op") != "put":
+            is_put = True   # the waiting --next that takes the key has no put line of its own
+        elif replaced and not left:
+            over[fk] = m["at"]
+        elif is_put and over.pop(fk, None) == m["at"]:
+            is_put = False
+        c = counts.setdefault((d, r), [0] * (1 + len(FLOW_EXITS)))
+        c[0] += int(is_put)
+        if left:
+            c[1 + FLOW_EXITS.index(left)] += 1
+    all_days = sorted(by_day)
+    if not all_days and any(is_open.values()):
+        all_days = [pst_day(t_now)]
+    open_at: dict[tuple[str, str], int] = {}
+    for d in reversed(all_days):
+        for fk, opened in is_open.items():
+            if opened:
+                r = key_repo(fk)
+                open_at[(d, r)] = open_at.get((d, r), 0) + 1
+        for m in reversed(by_day.get(d, ())):
+            fk, mv = m.get("key"), m.get("move")
+            if not fk:
+                continue
+            if mv == "put":
+                is_open[fk] = False
+            elif mv == "depart":
+                is_open[fk] = m.get("state") not in FLOW_SHUT
+            elif mv == "word" and m.get("was"):
+                is_open[fk] = m.get("was") not in FLOW_SHUT
+            elif mv == "set":   # a late outcome is set on an ended entry too
+                is_open[fk] = m.get("state") not in FLOW_SHUT
+            elif mv in ("claim", "start"):
+                is_open[fk] = True
+    since_day = pst_day(since_cut) if since_cut > 0 else ""
+    out = []
+    for d in all_days:
+        if since_day and d < since_day:
+            continue
+        for r in sorted(all_repos):
+            if repo_filter and r != repo_filter:
+                continue
+            c = counts.get((d, r)) or [0] * (1 + len(FLOW_EXITS))
+            o = open_at.get((d, r), 0)
+            if o or any(c):
+                out.append(dict(zip(("put",) + FLOW_EXITS, c), day=d, repo=r, open=o))
+    return out
+
+
+def _print_order(out: dict[str, Any]) -> None:
+    for band in ("force", "high", "normal", "low"):
+        items = out["bands"][band]
+        if not items:
+            continue
+        print("== band: %s (%d)" % (band, len(items)))
+        for idx, it in enumerate(items, 1):
+            sa = pst_time(it["ship_at"]) if it["ship_at"] else "?"
+            pa = pst_time(it["queued_at"]) if it["queued_at"] else "?"
+            tags = []
+            if it["replaces"]:
+                tags.append("replaces %s" % ", ".join(it["replaces"]))
+            elif it["linked"]:
+                tags.append("linked")
+            if it["lifted"]:
+                tags.append("lifted")
+            tail = "  (%s)" % "; ".join(tags) if tags else ""
+            print("  %d. %s  %s (%s)  ship %s  put %s%s" % (idx, it["repo"], it["topic"], it["kind"], sa, pa, tail))
+    if not any(out["bands"].values()):
+        print("== bands: empty")
+    print("== passed older ready entries (%d)" % len(out["passed"]))
+    for p in out["passed"]:
+        head = (p["first_key"] + " — ") if p["first_key"] else ""
+        print("  %s  %s claimed %s  passed %d (%s%s)" % (
+            pst_time(p["at"]), p["host"], p["key"], p["passed"], head, p["why"]))
+    print("== daily flow (PST)")
+    for f in out["flow"]:
+        print("  %s  %s  put %d, landed %d, cancelled %d, superseded %d, open %d" % (
+            f["day"], f["repo"], f["put"], f["landed"], f["cancelled"], f["superseded"], f["open"]))
+    if not out["flow"]:
+        print("  none")
+
+
+def cmd_order(a: Any, ctx: Any) -> int:
+    """ship-order S5: each band's queued order, every start that passed an older ready entry with its reason, and the
+    daily flow (put, landed, cancelled, open at day's end in PST) per repo from the moves log."""
+    url, store = home(), getattr(a, "store", None)
+    store = "fleet" if store is None else store   # "" is a caller's unset variable, and no store
+    if not url and store == "fleet":
+        print("dispatch-queue order: no queue home here (wharf-runs/queue-repo)", file=sys.stderr)
+        return 4
+    s = store_of(store)
+    if not isinstance(s, Fleet):
+        print("dispatch-queue order: a node-local store keeps no moves log", file=sys.stderr)
+        return 4
+    said = (lambda x: "the queue ref of %s does not read" % s.name) if isinstance(s, Scope) else str
+    cached, offline = bool(getattr(a, "cached", False)), None
+    try:
+        sha = s.cached() if cached else s.fetch()
+    except Unreachable as x:
+        sha, cached, offline = s.cached(), True, said(x)
+    if not sha and cached:   # a home that answers with no queue ref yet is an empty queue
+        print("dispatch-queue order: %s" % (offline or "this host never fetched the queue"), file=sys.stderr)
+        return 4
+    if offline:
+        print("dispatch-queue order: the home did not answer (%s); this host's last fetch:" % offline, file=sys.stderr)
+    try:
+        entries = s.read(sha, cached=cached) or {} if sha else {}
+        rows = ref_moves(s, sha) if sha else []
+    except (Torn, Unreachable) as x:
+        print("dispatch-queue order: %s" % said(x), file=sys.stderr)
+        return 4
+    t_now = now()
+    days = getattr(a, "days", LOG_DAYS)
+    since = getattr(a, "since", 0) or 0
+    since_cut = max(since, t_now - days * 86400) if days and days > 0 else since
+    repo_filter = _order_repo_asked(a.repo) if getattr(a, "repo", "") else ""
+    key_repo = _order_key_repo(rows, entries, s.name)
+    out = {
+        "store": s.name, "at": int(t_now), "cached": cached, "offline": offline,
+        "bands": _order_bands(entries, s, t_now, repo_filter),
+        "passed": _order_passed(rows, key_repo, since_cut, repo_filter),
+        "flow": _order_flow(rows, entries, s, key_repo, t_now, since_cut, repo_filter),
+    }
+    if repo_filter and not (any(out["bands"].values()) or out["passed"] or out["flow"]):
+        print("dispatch-queue order: nothing queued or logged for a repo named %s" % repo_filter, file=sys.stderr)
+    if getattr(a, "json", False):
+        print(json.dumps(out, sort_keys=True))
+    else:
+        _print_order(out)
+    return 0
 
 
 # ---- S6 of docs/queue-no-eat-2026-11-16.md: the audit — no job eaten (`audit --no-eat`) ----
@@ -39888,6 +40287,14 @@ def main(argv=None):
         sf.add_argument("--dry-run", action="store_true")
         if verb == "from":
             sf.add_argument("--of", required=True)
+    od = sub.add_parser("order")
+    ctxargs(od)
+    od.add_argument("--repo", default="")
+    od.add_argument("--store", default="fleet")
+    od.add_argument("--days", type=int, default=LOG_DAYS)
+    od.add_argument("--since", type=int, default=0)
+    od.add_argument("--cached", action="store_true")
+    od.add_argument("--json", action="store_true")
     ss = sub.add_parser("ship-schedule")
     ctxargs(ss)
     ss.add_argument("ss_verb", choices=("put", "drop", "get", "card"))
@@ -40005,6 +40412,8 @@ def main(argv=None):
             return {"set": cmd_ship_priority, "get": ship_get, "live": cmd_ships_live}[a.action](a)
         if a.verb == "ship-order":
             return cmd_ship_order(a)
+        if a.verb == "order":
+            return cmd_order(a, a)
         if a.verb == "ship-schedule":
             return cmd_ship_schedule(a)
         if a.verb == "trial":

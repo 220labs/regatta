@@ -804,8 +804,8 @@ the start of that one, and the same line above the first section of the doc it w
 `dispatch --ship`. A replaced branch stands for its doc too, whichever began first. `pickup seed <topic>-redo` writes the
 brief's line where the topic, the `Base:` line or the `--beside` branch names the branch, and asks for its copy in the doc's
 head. `from` in `ships.json` keeps the link, so a redo of a redo walks to the first; the put says once what came of it, and the
-moves log has a line of it (`ship-from`). One whose entries have left the queue has its start from the log's lines of it: a put
-reads two weeks of them. A start only moves earlier: a loop, another scope's ship, one that began later and one nothing knows
+moves log has a line of it (`ship-from`). The earlier of its row and
+the log's lines of it is its start: a put reads two weeks of them. A start only moves earlier: a loop, another scope's ship, one that began later and one nothing knows
 change nothing. By hand, only for a redo of what it names: `dispatch-queue ship-order from --repo R (--doc docs/<doc>.md |
 --branch B) --of <doc or branch>`, which reads the whole log. A wrong link comes off with `ship-order drop --repo R (--doc … |
 --branch B)`: the ship stands by its own entries again, or by the start it had before. Both take `--dry-run`.
@@ -825,6 +825,9 @@ ancestors, one's variables in its environment, ancestors that do not read, or a 
 `dispatch-queue moves`
 (`dispatch --queue --moves`) reads the log, `--audit` each host's copy against the ref, and a torn
 hosts row, which holds the protocol switch S2 waits on, is cleared by retiring its host.
+`dispatch-queue order` (ship-order S5; `--repo`, `--days`, `--since`, `--json`) reads the same log: each band's queued order, every
+start that passed an older entry of its band with the first one's reason, and per repo and Pacific day what was put, landed,
+cancelled, superseded and left open. It writes nothing.
 Each line of an entry that builds a step of a doc's ship says which as `cohort` (queue-root-cause S25): the ship's `kind`
 (`doc`) and id (`shipid.py`'s), the doc's `repo` key, the `doc`, the `step`, and the `id` and `at` of the step's first put.
 A re-put, a retry, a landing or a ship run again keeps that first put for as long as the log holds a line of the step.

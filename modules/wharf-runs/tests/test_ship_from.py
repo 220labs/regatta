@@ -2,6 +2,7 @@
 """A redo takes its step's place in line (ship-order S2, docs/ship-order-2026-12-29.md): what a brief's or a doc head's
 `Replaces:` line gives the redo's ship, and the hand road, `ship-order from`. On test_queue_tips.py's fixture. Run by
 test_rank.sh. No launchd or network; every name is synthetic."""
+import datetime as dt
 import json
 import os
 from pathlib import Path
@@ -21,8 +22,24 @@ WHOLE = "Task: build it.\nSteps: S1 of %s\nShip: %s S1 (queued whole)\n"
 NOW = int(time.time())
 
 
-class ShipFrom(unittest.TestCase):
-    setUpClass = classmethod(tips.Tips.setUpClass.__func__)
+class _ShipBase(unittest.TestCase):
+    _class_cleanups: list = []   # its own: before Python 3.11 every class shares TestCase's, and the first one done empties it
+
+    def __init_subclass__(cls, **kw):
+        super().__init_subclass__(**kw)
+        cls._class_cleanups = []
+
+    @classmethod
+    def setUpClass(cls):
+        if not hasattr(_ShipBase, "_ready"):
+            tips.Tips.setUpClass.__func__(_ShipBase)
+            _ShipBase._ready = True
+        cls.t, cls.env, cls.q, cls.qb = _ShipBase.t, _ShipBase.env, _ShipBase.q, _ShipBase.qb
+
+    @classmethod
+    def tearDownClass(cls):
+        pass
+
     git, commit = tips.Tips.git, tips.Tips.commit
 
     def setUp(self):
@@ -82,7 +99,16 @@ class ShipFrom(unittest.TestCase):
         """The same put again says nothing more of its links."""
         self.assertEqual(self.put(topic, "", days, env)[1], [])
 
+    def leave(self, *branches):
+        """The entries of BRANCHES leave the store, as a landing's or a cancelled one's do."""
+        s, entries, _ = self.store()
+        s.do([{"op": "remove", "key": k, "cond": {"id": e["id"]}} for k, e in entries.items() if e["branch"] in branches], "cancelled")
+        self.assertFalse({e["branch"] for e in self.store()[1].values()} & set(branches))
+
     # ---- the redo's own design ----
+
+
+class ShipFrom(_ShipBase):
     def test_a_redos_design_stands_where_its_step_did(self):
         old, _ = self.put("step", WHOLE % (OLD, OLD), 6)
         self.put("other", "Task: other work.\n", 3)
@@ -117,12 +143,6 @@ class ShipFrom(unittest.TestCase):
         self.assertEqual(self.ago(self.job(redo)), 4)
 
     # ---- an origin that left the queue: the moves log's word ----
-    def leave(self, *branches):
-        """The entries of BRANCHES leave the store, as a landing's or a cancelled one's do."""
-        s, entries, _ = self.store()
-        s.do([{"op": "remove", "key": k, "cond": {"id": e["id"]}} for k, e in entries.items() if e["branch"] in branches], "cancelled")
-        self.assertFalse({e["branch"] for e in self.store()[1].values()} & set(branches))
-
     def unref(self, branch):
         """BRANCH in no ref, here or on origin."""
         for repo, ref in ((self.repo, "heads/"), (self.repo, "remotes/origin/"), (self.origin, "heads/")):
@@ -154,12 +174,28 @@ class ShipFrom(unittest.TestCase):
         self.assertEqual(self.ago(self.job(redo)), 6)
         self.assertNotIn("did not read", said[0])
 
-    def test_the_logs_start_of_a_doc_only_where_the_store_has_none(self):
+    def test_link_ship_takes_the_earlier_of_row_and_log(self):
         new, old = self.doc(NEW), self.doc(OLD)
-        for born, want in (({}, NOW - 9 * DAY), ({old: NOW - 4 * DAY}, NOW - 4 * DAY)):
+        for born, want in (({}, NOW - 9 * DAY), ({old: NOW - 4 * DAY}, NOW - 9 * DAY), ({old: NOW - 12 * DAY}, NOW - 12 * DAY)):
             rows = self.q.ShipRows(type("S", (), {"ships": (None, json.dumps({"born": born}).encode())}))
             self.assertEqual(self.q.link_ship(rows, new, [old], [], NOW, {old: NOW - 9 * DAY}), (True, "linked", want))
             self.assertEqual(rows.born, dict(born, **{new: want}))
+
+    def test_a_link_whose_origin_has_a_later_row_here_and_an_earlier_start_in_the_log(self):
+        """A branch re-put later has a later row in born than its first put in the moves log: the earlier log start wins
+        by both roads and the origin's own row stays unchanged."""
+        origin, _ = self.put("origin", "Task: origin.\n", 9)
+        self.leave(origin)
+        self.put("origin", "", 2)
+        self.assertEqual(self.ago(self.job(origin)), 2)
+
+        redo_hand, _ = self.put("redo-hand", "Task: redo by hand.\n", 4)
+        r = self.by_hand(redo_hand, origin)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.ago(self.job(redo_hand)), self.ago(self.job(origin))), (9, 2))
+
+        redo_put, _ = self.put("redo-put", "Replaces: %s\nTask: redo by put.\n" % origin, 4)
+        self.assertEqual((self.ago(self.job(redo_put)), self.ago(self.job(origin))), (9, 2))
 
     def test_a_redo_of_a_redo_that_left_the_queue(self):
         """The first redo's own first line is days after the start its link gave it: the log's line of that link has it."""
@@ -492,6 +528,333 @@ class ShipFrom(unittest.TestCase):
         r = self.drop(NEW, "--dry-run")
         self.assertIn("dry run, nothing written: %s stands in line since %s" % (NEW, self.q.start_said(NOW - DAY)), r.stdout)
         self.assertEqual((self.store()[0].cached(), self.ago(self.doc(NEW))), (was, 6))
+
+
+class ShipOrder(_ShipBase):
+    """ship-order S5: `dispatch-queue order`, passed-over counts and reasons in the moves log, PST daily flow, and
+    unreadable log handling."""
+
+    def claim_once(self, at_off=0, cap=10, busy=0):
+        """One claim on the laptop with BUSY runs of CAP: no login has room for a chrome build, and no job starts."""
+        def fake_pick(repo, purpose, overdraw, bound, chrome=False, skip=(), live=False):
+            if chrome:
+                return (3, {"skipped": [["acct-a", "5h 94% > 90%; resets in 1 h"]]})
+            return (0, {"login": "acct-a"})
+
+        self.q._FRESH.clear()
+        self.q._DOWN.clear()
+        self.q.login_room.cache_clear()
+        ctx = self.q.argparse.Namespace(
+            host="laptop", cap=cap, cap_unsaid=False, jobbin=str(Path(self.qb).parent / "dispatch"),
+            prefix="org.example.claude", prefix_previous="", launchctl=str(self.t / "launchctl"),
+            rch="", actor=None, event_at=None, exit_claim=False, no_live_pick=True,
+        )
+        with patch.dict(os.environ, {"DISPATCH_QUEUE_NOW": str(NOW + at_off), "DISPATCH_HOST": "laptop"}), \
+                patch.object(self.q, "headroom_refuses", return_value=None), \
+                patch.object(self.q, "busy", return_value=busy), \
+                patch.object(self.q, "dark_wake", return_value=False), \
+                patch.object(self.q, "login_pick", side_effect=fake_pick), \
+                patch.object(self.q, "start_job", side_effect=lambda c, s, k, e, lbl: (lbl, str(self.t / "job.log"))):
+            return self.q.claim(ctx, sample=False)
+
+    def stamped(self, claimed, *waiting):
+        """What a claim of CLAIMED says of WAITING, each noted as the claim's scan notes it."""
+        s, rows, op = self.store()[0], {}, {}
+        entries = {e["key"]: dict({"repo": "r", "state": "queued", "priority": "normal"}, **e) for e in (claimed,) + waiting}
+        lifts = self.q.lift_ranks(entries, NOW)
+        for w in waiting:
+            self.q._note_passed(rows, s, w["key"], entries[w["key"]], "laptop", frozenset(), lifts.get(w["key"]), "why " + w["key"])
+        mine = entries[claimed["key"]]
+        self.q._stamp_passed(op, rows, s.name, self.q.rank_here(mine, "laptop", s, frozenset(), lift=lifts.get(mine["key"])), mine)
+        return op.get("passed"), op.get("passed_why")
+
+    def test_passed_counts_older_work_that_does_not_wait_on_the_claimed(self):
+        s1 = {"key": "s1", "branch": "b1", "queued_at": NOW - 60, "ship_at": NOW - 5 * DAY}
+        s2 = {"key": "s2", "branch": "b2", "queued_at": NOW - 4 * DAY, "ship_at": NOW - 5 * DAY, "after": [{"branch": "b1"}]}
+        s3 = dict(s2, key="s3", branch="b3", queued_at=NOW - 3 * DAY, after=[{"branch": "b2"}])
+        older = {"key": "older", "branch": "o", "queued_at": NOW - 9 * DAY}
+        self.assertEqual(self.stamped(s1, s2, s3), (None, None))
+        self.assertEqual(self.stamped(s1, s2, s3, older), (1, "why older"))
+        landing = {"key": "young", "branch": "y", "kind": self.q.FINISH, "queued_at": NOW - 60}
+        self.assertEqual(self.stamped(older, landing), (None, None))
+        op, held = {}, "scope=ab12:secret--thing ranks ahead"
+        rk = [self.q.rank_here(dict(e, repo="r", priority="normal"), "laptop", self.store()[0], frozenset()) for e in (older, s1)]
+        self.q._stamp_passed(op, {"fleet": [(rk[0], "older", held, older)]}, "fleet", rk[1], s1)
+        self.assertEqual(op["passed_why"], "another entry ranks ahead")
+        self.assertEqual(self.stamped(s1, dict(older, queued_at=float("inf")), dict(older, key="o2")), (1, "why o2"))
+
+    def test_a_start_past_an_entry_the_kept_high_slot_stopped(self):
+        """A lent band puts a normal build ahead of a newer high one; the slot kept for high work passes it."""
+        dep, _ = self.put("dep", "Task: dep.\n", 6)
+        for topic, days, more in (("waits", 6, ("--after", dep)), ("new-high", 1, ())):
+            b, _ = self.put(topic, "Task: %s.\n" % topic, days)
+            r = self.run_queue("enqueue", "--repo", str(self.repo), "--branch", b, "--priority", "high", *more, "--cap", "3",
+                               "--launchctl", str(self.t / "launchctl"), "--prefix", "org.example.claude", at=-days * DAY)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([x[0] for x in self.claim_once(cap=2, busy=1)], ["fleet:%s--new-high" % self.name])
+        r = self.run_queue("order", "--json", "--repo", str(self.repo), at=10)
+        self.assertEqual([(x["passed"], x["first_key"].split("--")[-1]) for x in json.loads(r.stdout)["passed"]], [(2, "dep")])   # and the high step that waits on dep
+        self.assertTrue(json.loads(r.stdout)["passed"][0]["why"])
+
+    def test_order_marks_lifted_only_what_a_loan_moved(self):
+        s = self.store()[0]
+        def row(k, days, **kw):
+            return dict({"key": k, "branch": k, "repo": "r", "state": "queued", "priority": "normal", "queued_at": NOW - days * DAY}, **kw)
+        rows = [row("first", 9), row("then", 8, after=[{"branch": "first"}]), row("late", 1), row("old", 5, after=[{"branch": "late"}]),
+                row("torn", 1, queued_at=float("inf"))]
+        got = self.q._order_bands({e["key"]: e for e in rows}, s, NOW, "")["normal"]
+        bad = [row("a", 1, replaces=5), row("b", 1, replaces=[{"name": 7}, {"name": "c"}])]
+        self.assertEqual([x["replaces"] for x in self.q._order_bands({e["key"]: e for e in bad}, s, NOW, "")["normal"]], [[], ["c"]])
+        self.assertEqual([(x["topic"], x["lifted"]) for x in got], [("first", False), ("then", False), ("old", False), ("late", True)])
+
+    def test_order_repo_takes_a_path_and_says_when_nothing_matches(self):
+        self.put("x", "Task: x.\n", 1)
+        listed = subprocess.run(["git", "-C", str(self.repo), "worktree", "list", "--porcelain"], capture_output=True, text=True, check=True).stdout
+        wt = [ln.partition(" ")[2] for ln in listed.splitlines() if ln.startswith("worktree ")][1]   # this case's own
+        for word in (str(self.repo), wt):
+            self.assertEqual(self.q._order_repo_asked(word), self.q._order_repo_name(self.repo), word)
+        r = self.run_queue("order", "--repo", str(self.repo), at=10)
+        self.assertIn("x (build)", r.stdout)
+        r = self.run_queue("order", "--repo", "no-such-repo", at=10)
+        self.assertEqual((r.returncode, "nothing queued or logged for a repo named no-such-repo" in r.stderr), (0, True))
+        self.assertEqual(self.q._order_repo_asked("~no-such-user-here"), "~no-such-user-here")
+        r = self.run_queue("order", "--store", "", at=10)
+        self.assertEqual((r.returncode, r.stdout), (2, ""), r.stderr)
+        named = self.q._order_key_repo([{"key": "fleet:film--a", "repo": "group/film"}], {}, "fleet")
+        self.assertEqual([named(k) for k in ("fleet:film--a", "fleet:film--b", "fleet:other--c")], ["group/film", "group/film", "other"])
+
+    def test_order_passes_wait_vendor_login_and_band_sort(self):
+        feats = self.t / tips.A / "config/wharf-runs/features"
+        old_feats = feats.read_text()
+        self.addCleanup(feats.write_text, old_feats)
+        feats.write_text("laptop: x, chrome\nbuildbox: x, codex\n")
+        dep = "claude/laptop/2026-12-23-dep"
+        wt = self.t / tips.A / "wt-dep"
+        self.git(self.repo, "worktree", "add", "-q", "-b", dep, str(wt), "main")
+        (wt / "f").write_text("dep\n")
+        self.git(wt, "add", "f")
+        self.git(wt, "commit", "-qm", "dep")
+        self.git(wt, "push", "-q", "origin", dep)
+
+        wait_b, _ = self.put("wait-step", "Task: waits.\n", 5)
+        r = self.run_queue("enqueue", "--repo", str(self.repo), "--branch", wait_b, "--after", dep,
+                           "--cap", "3", "--launchctl", str(self.t / "launchctl"), "--prefix", "org.example.claude", at=-5 * DAY)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        vend_b, _ = self.put("vend-step", "Task: needs codex.\n", 4)
+        r = self.run_queue("enqueue", "--repo", str(self.repo), "--branch", vend_b, "--needs", "codex",
+                           "--cap", "3", "--launchctl", str(self.t / "launchctl"), "--prefix", "org.example.claude", at=-4 * DAY)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        login_b, _ = self.put("login-step", "Task: needs chrome.\n", 3)
+        r = self.run_queue("enqueue", "--repo", str(self.repo), "--branch", login_b, "--needs", "chrome",
+                           "--cap", "3", "--launchctl", str(self.t / "launchctl"), "--prefix", "org.example.claude", at=-3 * DAY)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+        self.put("ready-a", "Task: a.\n", 1)
+        self.assertEqual([x[0] for x in self.claim_once()], ["fleet:%s--ready-a" % self.name])
+        self.run_queue("cancel", "--repo", str(self.repo), "--branch", wait_b, "--cap", "3",
+                       "--launchctl", str(self.t / "launchctl"), "--prefix", "org.example.claude")
+
+        self.put("ready-b", "Task: b.\n", 1)
+        self.assertEqual([x[0] for x in self.claim_once(1)], ["fleet:%s--ready-b" % self.name])
+        self.run_queue("cancel", "--repo", str(self.repo), "--branch", vend_b, "--cap", "3",
+                       "--launchctl", str(self.t / "launchctl"), "--prefix", "org.example.claude")
+
+        self.put("ready-c", "Task: c.\n", 1)
+        self.assertEqual([x[0] for x in self.claim_once(2)], ["fleet:%s--ready-c" % self.name])
+
+        # Add a newer normal entry, a redo linked to wait_b (put 0d ago, ship 5d ago), and a high entry
+        self.put("young", "Task: young.\n", 1)
+        self.put("redo-old", "Replaces: %s\nTask: redo.\n" % wait_b, 0)
+        hi_b, _ = self.put("urgent", "Task: urgent.\n", 0)
+        r = self.run_queue("enqueue", "--repo", str(self.repo), "--branch", hi_b, "--priority", "high",
+                           "--cap", "3", "--launchctl", str(self.t / "launchctl"), "--prefix", "org.example.claude", at=0)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+        r = self.run_queue("order", "--json", at=10)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        data = json.loads(r.stdout)
+        self.assertEqual([x["topic"] for x in data["bands"]["high"]], ["urgent"])
+        self.assertEqual([x["topic"] for x in data["bands"]["normal"]], ["redo-old", "login-step", "young"])
+        passed = {x["key"].split("--")[-1]: x for x in data["passed"]}
+        self.assertEqual(passed["ready-a"]["passed"], 3)
+        self.assertIn("after ", passed["ready-a"]["why"])
+        self.assertEqual(passed["ready-b"]["passed"], 2)
+        self.assertIn("lacks codex", passed["ready-b"]["why"])
+        self.assertEqual(passed["ready-c"]["passed"], 1)
+        self.assertIn("no login here has room", passed["ready-c"]["why"])
+
+        rt = self.run_queue("order", at=10)
+        self.assertEqual(rt.returncode, 0, rt.stderr)
+        self.assertIn("== band: normal (3)", rt.stdout)
+        self.assertIn("passed 3", rt.stdout)
+        self.assertIn("lacks codex", rt.stdout)
+        self.assertIn("no login here has room", rt.stdout)
+
+    def test_order_flow_across_midnight_pst(self):
+        midnight = dt.datetime.fromtimestamp(NOW, self.q._pst_tz()).replace(hour=0, minute=0, second=0, microsecond=0)
+        t1, t2 = int(midnight.timestamp()) - 1800, int(midnight.timestamp()) + 1800
+        d1, d2_name = self.q.pst_day(t1), self.q.pst_day(t2)
+        off2 = t2 - NOW
+        repo_name = self.q._order_repo_name(self.repo)
+        def mk_branch(topic):
+            b = "claude/laptop/2026-12-23-" + topic
+            wt = self.t / tips.A / ("wt-%s-%s" % (self.name, topic))
+            self.git(self.repo, "worktree", "add", "-q", "-b", b, str(wt), "main")
+            p = wt / "docs/handoff" / ("2026-12-23-%s.md" % topic)
+            p.parent.mkdir(parents=True)
+            p.write_text("Task: %s.\n" % topic)
+            self.git(wt, "add", "docs")
+            self.git(wt, "commit", "-qm", "brief")
+            self.git(wt, "push", "-q", "origin", b)
+            return b
+        b1, b2, b3 = mk_branch("f1"), mk_branch("f2"), mk_branch("f3")
+        def put_at(branch, t_epoch):
+            r = self.run_queue("enqueue", "--repo", str(self.repo), "--branch", branch,
+                               "--cap", "3", "--launchctl", str(self.t / "launchctl"), "--prefix", "org.example.claude",
+                               at=t_epoch - NOW)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        put_at(b1, t1)
+        put_at(b2, t1)
+        put_at(b3, t2)
+        r = self.run_queue("cancel", "--repo", str(self.repo), "--branch", b1,
+                           "--cap", "3", "--launchctl", str(self.t / "launchctl"), "--prefix", "org.example.claude", at=off2)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        s = self.store()[0]
+        e2 = s.entries()["%s--f2" % self.name]
+        with patch.dict(os.environ, {"DISPATCH_QUEUE_NOW": str(t2), "DISPATCH_HOST": "laptop"}):
+            s.do([self.q.spent_op("%s--f2" % self.name, e2, "landed on main", t2, state="queued", road="landed")], "prove", defer=False)
+
+        r = self.run_queue("order", "--json", "--days", "14", at=off2 + 60, env={"TZ": "UTC"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        flow = {(x["day"], x["repo"]): x for x in json.loads(r.stdout)["flow"]}
+        self.assertEqual((flow[(d1, repo_name)]["put"], flow[(d1, repo_name)]["open"]), (2, 2))
+        d2 = flow[(d2_name, repo_name)]
+        self.assertEqual((d2["put"], d2["landed"], d2["cancelled"], d2["open"]), (1, 1, 1, 1))
+
+    def test_order_flow_counts_entries_not_log_lines(self):
+        """An entry leaves once, on the day it is done: its tombstone's departure, or a put in its place, is no second
+        leaving; a put over an entry still open is no arrival. In less out is the change in the open count."""
+        def row(n, move, key, **kw):
+            return dict(at=NOW - DAY + n, move=move, key="fleet:r--" + key, repo="r", **kw)
+        old = [row(-DAY, "put", k, state="queued") for k in ("again", "stays")]
+        rows = old + [
+            row(1, "depart", "gone", action="removed", state="done", op="expire", proof={"road": "landed"}),
+            row(2, "word", "again", word="cancel", was="queued", state="done", road="cancelled"),
+            row(3, "depart", "again", action="replaced", state="done", op="put", proof={"road": "cancelled"}),
+            row(3, "put", "again", state="queued"),
+            row(4, "depart", "stays", action="replaced", state="parked", op="put"),
+            row(4, "put", "stays", state="queued"),
+            row(5, "put", "new", state="queued"),
+            row(6, "word", "new", word="prove", was="landing", state="done", road="landed")]
+        entries = {"r--again": {"state": "queued", "repo": "r"}, "r--stays": {"state": "queued", "repo": "r"},
+                   "r--new": {"state": "ended", "repo": "r"}}
+        store = self.q.argparse.Namespace(name="fleet")
+        flow = self.q._order_flow(rows, entries, store, lambda k: "r", NOW, 0, "")
+        self.assertEqual([(x["put"], x["landed"], x["cancelled"], x["open"]) for x in flow], [(2, 0, 0, 2), (2, 1, 1, 2)])
+
+    def test_a_kept_entry_whose_after_test_raises_is_counted(self):
+        """The kept high slot alone stops it, in the loop, and a newer high entry goes on."""
+        base, _ = self.put("base", "Task: base.\n", 7)
+        self.leave(base)   # else it stands ahead of dep, lent its start, and meets the kept slot first
+        b = {t: self.put(t, "Task: %s.\n" % t, d)[0] for t, d in (("dep", 6), ("waits", 6), ("own-next", 2), ("new-high", 1))}
+        for topic, days, more in (("dep", 6, ("--after", base)), ("waits", 6, ("--priority", "high", "--after", b["dep"])),
+                                  ("own-next", 2, ("--priority", "high")), ("new-high", 1, ("--priority", "high"))):
+            r = self.run_queue("enqueue", "--repo", str(self.repo), "--branch", b[topic], *more, "--cap", "3",
+                               "--launchctl", str(self.t / "launchctl"), "--prefix", "org.example.claude", at=-days * DAY)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        s, entries, _ = self.store()   # a live run's own --next behind dep: only then is dep's after test asked in the loop
+        s.do([{"op": "set", "key": k, "cond": {"id": e["id"]}, "fields": {"running_on": "laptop"}}
+              for k, e in entries.items() if e["branch"] == b["own-next"]], "running here")
+        real = self.q.after_holds
+
+        def after(qid, e, **kw):
+            if e["branch"] == b["dep"]:
+                raise RuntimeError("no answer")
+            return real(qid, e, **kw)
+        with patch.object(self.q, "after_holds", side_effect=after):
+            took = [x[0].split("--")[-1] for x in self.claim_once(cap=2, busy=1)]
+        self.assertIn("new-high", took)
+        lines = {x["key"].split("--")[-1]: x for x in json.loads(
+            self.run_queue("order", "--json", "--repo", str(self.repo), at=10).stdout)["passed"]}
+        self.assertEqual((lines["new-high"]["passed"], lines["new-high"]["first_key"].split("--")[-1]), (2, "dep"))
+        self.assertIn("after test failed", lines["new-high"]["why"])
+
+    def test_order_on_a_home_with_no_queue_yet(self):
+        s = self.store()[0]
+        with patch.object(type(s), "fetch", return_value=""), patch.object(self.q, "store_of", return_value=s), \
+                patch("builtins.print") as said:
+            rc = self.q.cmd_order(self.q.argparse.Namespace(json=True, repo=""), None)
+        self.assertEqual((rc, json.loads(said.call_args.args[0])["flow"]), (0, []))
+
+    def test_a_redos_put_is_judged_by_the_earlier_start_of_what_it_replaces(self):
+        """An origin that left the queue and was put again: its row is a day old, the log's start ten."""
+        starts = [NOW - d * DAY for d in range(2, 10)]
+        e = {"queued_at": NOW, "branch": "b", "repo": "r", self.q.REPLACES: [{"name": "o", "of": ["o"], "logged": {"o": NOW - 10 * DAY}}]}
+        with patch.dict(self.q._WIP_STARTS, {"k": starts}), patch.dict(self.q._WIP_BORN, {"k": {"o": NOW - DAY}}):
+            self.assertEqual(self.q._wip_as_old(e, "k", len(starts), False), 0)
+            self.assertEqual(self.q._wip_as_old(dict(e, **{self.q.REPLACES: []}), "k", len(starts), False), len(starts))
+
+    def flow(self, rows, **states):
+        """[(put, landed, cancelled, superseded, open)] a day, of ROWS (days ago, move, key, fields) and the store's STATES."""
+        rows = [dict(at=NOW - int(d * DAY), move=mv, key="fleet:r--" + k, repo="r", **kw) for d, mv, k, kw in rows]
+        got = self.q._order_flow(rows, {"r--" + k: {"state": v, "repo": "r"} for k, v in states.items()},
+                                 self.q.argparse.Namespace(name="fleet"), lambda k: "r", NOW, 0, "")
+        return [tuple(x[f] for f in ("put", "landed", "cancelled", "superseded", "open")) for x in got]
+
+    def test_order_flow_of_each_way_out(self):
+        done = {"was": "queued", "state": "done"}
+        puts = [(3, "put", k, {"state": "queued"}) for k in "abc"]
+        self.assertEqual(self.flow(puts + [   # done words from before the road, and a superseded one
+            (2, "word", "a", dict(done, word="cancel")), (2, "word", "b", dict(done, word="prove")),
+            (2, "word", "c", dict(done, word="prove", road="superseded"))]),
+            [(3, 0, 0, 0, 3), (0, 1, 1, 1, 0)])
+        self.assertEqual(self.flow(puts[:1] + [   # a settle that says cancelled, then its tombstone's removal
+            (2, "word", "a", dict(word="settle", was="running", state="ended", outcome="cancelled")),
+            (1, "depart", "a", dict(action="removed", op="expire", state="ended", proof={"road": "cancelled"}))]),
+            [(1, 0, 0, 0, 1), (0, 0, 1, 0, 0)])
+        self.assertEqual(self.flow(puts[:1] + [   # a proof that hands the key to the waiting --next
+            (2, "depart", "a", dict(action="replaced", op="prove", state="landing", landed={"pr": 1})),
+            (2, "word", "a", dict(word="prove", was="landing", state="queued"))], a="queued"),
+            [(1, 0, 0, 0, 1), (1, 1, 0, 0, 1)])
+        self.assertEqual(self.flow(puts[:1] + [   # a cancel that hands the key to the waiting --replace, which then lands
+            (2, "depart", "a", dict(action="replaced", op="cancel", state="running")),
+            (2, "word", "a", dict(word="cancel", was="running", state="queued", ended_job="j1")),
+            (1, "word", "a", dict(done, word="prove", road="landed"))]),
+            [(1, 0, 0, 0, 1), (1, 0, 1, 0, 1), (0, 1, 0, 0, 0)])
+        self.assertEqual(self.flow(puts[:2] + [   # an outcome set late on an ended entry
+            (2, "word", "a", dict(word="settle", was="running", state="ended")), (1, "set", "a", {"state": "ended"})],
+            a="ended", b="queued"), [(2, 0, 0, 0, 2), (0, 0, 0, 0, 1), (0, 0, 0, 0, 1)])
+
+    def test_order_unreadable_log_and_no_home(self):
+        qrepo = self.t / tips.A / "config/wharf-runs/queue-repo"
+        old_qrepo = qrepo.read_text()
+        self.addCleanup(qrepo.write_text, old_qrepo)
+        self.put("x", "Task: x.\n", 1)
+        s = self.store()[0]
+        cgit = ["git", "--git-dir=%s" % s.clone]
+        base = s.cached()
+        top = subprocess.run(cgit + ["ls-tree", base], capture_output=True, text=True, check=True).stdout
+        day_tree = subprocess.run(cgit + ["mktree", "--missing"], input="100644 blob %s\tlaptop.jsonl\n" % ("f" * 40),
+                                  capture_output=True, text=True, check=True).stdout.strip()
+        log_tree = subprocess.run(cgit + ["mktree"], input="040000 tree %s\t2026-12-23\n" % day_tree,
+                                  capture_output=True, text=True, check=True).stdout.strip()
+        keep = "".join(ln + "\n" for ln in top.splitlines() if ln.split("\t")[-1] != "log") + "040000 tree %s\tlog\n" % log_tree
+        root = subprocess.run(cgit + ["mktree"], input=keep, capture_output=True, text=True, check=True).stdout.strip()
+        c = subprocess.run(cgit + ["commit-tree", root, "-m", "torn log"], capture_output=True, text=True, check=True).stdout.strip()
+        subprocess.run(cgit + ["update-ref", self.q.REF, c, base], check=True)
+        r = self.run_queue("order", "--cached")
+        self.assertEqual(r.returncode, 4)
+        self.assertIn("does not read", r.stderr)
+
+        qrepo.write_text("off\n")
+        r2 = self.run_queue("order")
+        self.assertEqual(r2.returncode, 4)
+        self.assertIn("no queue home", r2.stderr)
+
+
+def tearDownModule():
+    if hasattr(_ShipBase, "_ready"):
+        _ShipBase.doClassCleanups()
 
 
 if __name__ == "__main__":

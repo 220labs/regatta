@@ -1778,7 +1778,8 @@ class WipLimitTest(unittest.TestCase):
         held, old = "held: steprepo has 4 open PRs (limit 3)", [{"ship": "s", "of": ["doc-b"], "logged": {"doc-b": now - 9000}}]
         self.assertIsNone(said(old), "being put: as the ship it names, whose start the log has")
         self.assertEqual(said(old, ship_at=now - 50), held, "in the store, its link refused")
-        self.assertEqual(said([{"ship": "s", "of": [doc], "logged": {doc: now - 9000}}]), held, "the store's start stands before the log's")
+        self.assertIsNone(said([{"ship": "s", "of": [doc], "logged": {doc: now - 9000}}]), "the earlier of the store's start and the log's, as link_ship")
+        self.assertEqual(said([{"ship": "s", "of": [doc], "logged": {doc: now - 50}}]), held, "a log's start later than the store's changes nothing")
         for rows in ("torn", [7], [{"of": [["x"], {}, None]}], [{"of": 5, "logged": 5}]):
             self.assertEqual(said(rows), held, rows)
 

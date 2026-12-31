@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- ship-order S5 (2026-12-30, `docs/ship-order-2026-12-29.md`): `dispatch-queue order` (`--repo`, `--store`, `--days`,
+  `--since`, `--cached`, `--json`) prints each band's queued order (`rank()`), every claim of the shared store that went past
+  an older entry of its band, and the daily flow per repo (put, landed, cancelled, superseded, open at the Pacific day's end)
+  from the moves log; exit 4 where the log or the home does not read. A claim's line has `passed`, `passed_key` and
+  `passed_why`, from what `_claim` holds already: a younger landing ranked ahead and a step
+  that waits on the claimed one do not count. The flow counts entries, not log lines: one that is done, then expires or is put over, left on the
+  day it was done, and a put over an open entry is no arrival. An entry that ended without a proof, or is in transfer, leaves
+  `open` under no count. `link_ship` takes the earlier of the store's row and the log's start for what a redo replaces,
+  and puts the origin's own row back (`tests/test_ship_from.py`).
 - Queue starts in `dispatch-queue` read hosts' waiting signals after a lost ask and hold up to `WAITING_HOLD` (20 s) for an earlier waiter (breaking ties by host name) without spending `START_LOST_MAX`, logging `start-held` in `queue.jsonl`.
 
 - park-wakes-redo S14 landing review (2026-12-30): a relaunched stop keeps its own rule, so a landing its mode launched is
