@@ -8658,7 +8658,8 @@ def vendor_attempted(e: dict, rec: dict) -> bool:
     tip = e.get("vendor_pending_tip")
     return rec.get("turns", 0) > 0 or bool(
         rec.get("failure_code") == "vendor-agy-silent" and rec.get("retry_vendor")) or bool(
-        e.get("vendor_pending_built") and SHA_RE.fullmatch(str(tip or "")) and rec.get("retry_vendor")
+        (e.get("vendor_pending_built") or e.get("vendor_limit_built"))
+        and SHA_RE.fullmatch(str(tip or "")) and rec.get("retry_vendor")
         and rec.get("resumed_ci") == tip == rec.get("vendor_pending_tip")
         and rec.get("branch") == e.get("branch"))
 
@@ -8699,7 +8700,7 @@ def vendor_end_op(k, e, rec, repo, h, qid, rescue_why=None):
               "vendor_end_session": rec["session"], "vendor_next": next_move}
     fields.update(recovery)
     if e.get("vendor_pending_tip"):
-        fields.update(vendor_pending_tip=None, vendor_pending_context=None)   # only another CI wait can renew this proof
+        fields.update(vendor_pending_tip=None, vendor_pending_context=None)   # only another CI or limit wait can renew this proof
     env_now = e.get("env") if isinstance(e.get("env"), dict) else {}
     if "DISPATCH_REMEDY_DONE" in env_now and not rec.get("remedy"):
         # park-prevention S3 (R11): the arm's run after a remedy named it on its record; a later run of the step does not
@@ -9032,6 +9033,18 @@ def vendor_retry_settle(k, e, cond, rec, why, at, fields, code=None):
     return op
 
 
+def _pending_step_fields(rec: dict) -> dict:
+    """The checked tip and validated step context carried on REC, when REC proved both."""
+    tip = rec.get("tip")
+    if rec.get("checked_tip") != tip or not SHA_RE.fullmatch(str(tip or "")):
+        return {}
+    out = {"vendor_pending_tip": tip}
+    context = _as_dict(rec.get("pending_context"))
+    if context and all(context.get(f) == rec.get(f) for f in ("branch", "tip", "result", "last_answer", "brief")):
+        out["vendor_pending_context"] = context
+    return out
+
+
 def vendor_limit_op(k, e, rec, repo, h, qid, cond, fields, why, recovery, retirement_owed, rescue_why=None):
     """A vendor end on a usage limit (account-drain S5, R16): the same entry queued again, its draw, routing, rank and
     arguments kept and no retry spent, once origin holds the run's work (its snapshot published, a retirement owed
@@ -9058,16 +9071,19 @@ def vendor_limit_op(k, e, rec, repo, h, qid, cond, fields, why, recovery, retire
         least, most = GITHUB_LIMIT_WAIT
         ended, reset = int(_num(rec.get("ended"))) or t, int(_num(rec.get("github_reset")))
         until = min(max(reset + 10, ended + least), ended + most) if reset else ended + VENDOR_LIMIT_WAIT
+    pending = _pending_step_fields(rec)
+    built = bool(rec.get("built") or e.get("vendor_limit_built")
+                 or e.get("vendor_retry_built") or e.get("vendor_pending_built")
+                 or e.get("vendor_wake") or pending.get("vendor_pending_context"))
     fields = dict(fields, vendor_next=VENDOR_NEXT[
-        "unsure" if unsure else "host" if host else "github" if github else "limit"])
+        "unsure" if unsure else "host" if host else "github" if github else "limit"], **pending)
     fields.update(free_fields(e, repo, h, t, qid))
     fields.update(dict.fromkeys(VENDOR_WAIT_FIELDS))   # the next claim's wait starts afresh
     fields.update(state="queued", session="", started=None, requeued_from=h, requeued_at=t, vendor_limit_at=t)
     # sticky: a stop after the build turn committed (a review or fix turn met the limit) makes the next run a resume,
     # as a failure retry over a built branch is, or a builder that rightly adds nothing holds `no-commit` (the
     # S5 landing review); a later limit stop whose run built nothing keeps an earlier stop's build
-    fields["vendor_limit_built"] = bool(rec.get("built") or e.get("vendor_limit_built")
-                                        or e.get("vendor_retry_built") or e.get("vendor_pending_built"))
+    fields["vendor_limit_built"] = built
     fields.update(vendor_pending_built=None, vendor_retry_why=None, vendor_retry_built=None)
     if not github:
         # this host alone skips it the wait (its login met the limit); any other host takes it at once, a ledger job too
@@ -9102,11 +9118,8 @@ def vendor_pending_op(k: str, e: dict, rec: dict, repo: str, h: str, qid: str,
     built = bool(rec.get("built") or e.get("vendor_pending_built")
                  or e.get("vendor_retry_built") or e.get("vendor_limit_built"))
     code = hold_mod().code_of("pending", why, rec.get("hold_code"))
-    if code == "ci" and rec.get("checked_tip") == rec.get("tip") and SHA_RE.fullmatch(str(rec.get("tip") or "")):
-        fields["vendor_pending_tip"] = rec["tip"]
-        context = _as_dict(rec.get("pending_context"))
-        if context and all(context.get(k) == rec.get(k) for k in ("branch", "tip", "result", "last_answer", "brief")):
-            fields["vendor_pending_context"] = context
+    if code == "ci":
+        fields.update(_pending_step_fields(rec))
     # Judge the pin against the evidence this end hands to the next claim, including an unpublished intent.
     freeing = dict(e, vendor_pending_built=built, vendor_pending_tip=fields.get("vendor_pending_tip"),
                    vendor_pending_context=fields.get("vendor_pending_context"))
@@ -14763,6 +14776,8 @@ def _apply_op(entries, op):
                         new.update(vendor_pending_tip=cur["vendor_pending_tip"], vendor_pending_context=cur.get("vendor_pending_context"))
                 if not unparked and cur.get("vendor_limit_built"):
                     new["vendor_limit_built"] = True
+                    if cur.get("vendor_pending_tip"):
+                        new.update(vendor_pending_tip=cur["vendor_pending_tip"], vendor_pending_context=cur.get("vendor_pending_context"))
                 if not unparked and not op.get("person"):
                     for f in ("vendor_pending_retries", "vendor_pending_at") + (() if ledger(cur) else ("not_before",)):
                         if cur.get(f) and not new.get(f):
@@ -23510,6 +23525,26 @@ def carried_env(e: dict) -> dict:
     return env
 
 
+def _vendor_job_env(e: dict) -> dict:
+    """DISPATCH_VENDOR_* environment flags carried into a claimed build's launchd job."""
+    env = {}
+    if e.get("vendor_retry_why"):
+        # Separate from --note, whose original value may already be at its limit.
+        env["DISPATCH_VENDOR_RETRY_WHY"] = str(e["vendor_retry_why"])
+        if e.get("vendor_retry_built"):
+            env["DISPATCH_VENDOR_RETRY_BUILT"] = "1"   # the failed run had committed: the retry resumes its build
+    if e.get("vendor_limit_built"):
+        env["DISPATCH_VENDOR_LIMIT_BUILT"] = "1"   # a run stopped on a usage limit had committed: the next resumes it
+    if e.get("vendor_pending_built"):
+        env["DISPATCH_VENDOR_PENDING_BUILT"] = "1"   # a run waiting on CI had committed: the next resumes it
+    if ((e.get("vendor_pending_built") or e.get("vendor_limit_built"))
+            and e.get("vendor_pending_context") and SHA_RE.fullmatch(str(e.get("vendor_pending_tip") or ""))):
+        env["DISPATCH_VENDOR_PENDING_TIP"] = e["vendor_pending_tip"]
+    if e.get("vendor_wake"):
+        env["DISPATCH_VENDOR_WAKE"] = str(e["vendor_wake"])   # park-prevention S2: a proved wake's run resumes its build
+    return env
+
+
 def start_job(ctx, store, key, e, label):
     """The claimed entry's fire path, as a launchd job that runs at load (RunAtLoad): dispatch BRANCH
     --repo R <the entry's flags> --from-queue STORE:KEY, its log and depth as a one-shot's. (label, log)."""
@@ -23544,19 +23579,7 @@ def start_job(ctx, store, key, e, label):
         env["DISPATCH_SHAPE"] = e["shape"]   # the entry's shape (entry_shape), the one the run builds by
     if not fin and e.get("brief_class"):
         env["DISPATCH_ARM_CLASS"] = str(e["brief_class"])   # the draw's class: a fix round's brief may name no tier
-    if e.get("vendor_retry_why"):
-        # Separate from --note, whose original value may already be at its limit.
-        env["DISPATCH_VENDOR_RETRY_WHY"] = str(e["vendor_retry_why"])
-        if e.get("vendor_retry_built"):
-            env["DISPATCH_VENDOR_RETRY_BUILT"] = "1"   # the failed run had committed: the retry resumes its build
-    if e.get("vendor_limit_built"):
-        env["DISPATCH_VENDOR_LIMIT_BUILT"] = "1"   # a run stopped on a usage limit had committed: the next resumes it
-    if e.get("vendor_pending_built"):
-        env["DISPATCH_VENDOR_PENDING_BUILT"] = "1"   # a run waiting on CI had committed: the next resumes it
-        if e.get("vendor_pending_context") and SHA_RE.fullmatch(str(e.get("vendor_pending_tip") or "")):
-            env["DISPATCH_VENDOR_PENDING_TIP"] = e["vendor_pending_tip"]
-    if e.get("vendor_wake"):
-        env["DISPATCH_VENDOR_WAKE"] = str(e["vendor_wake"])   # park-prevention S2: a proved wake's run resumes its build
+    env.update(_vendor_job_env(e))
     # one claim per chain (claim-after-failed-start's landing review, S1): a job a failed job's exit claim starts
     # carries the mark, and its own failed exit claims nothing, so a host-wide failure (origin down, a broken
     # worktree add) ends each chain at the slots free when its one exit claim ran, never a cascade through the

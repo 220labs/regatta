@@ -2149,7 +2149,11 @@ Dispatch checks owner holds against current main and can restore the brief in a
 fresh clone. To read CI on the same commit, run-vendor takes back only that
 launch's unpublished brief restores. A follow-up brief waits for its own step.
 Green goes to review, red to the usual fix round. A changed branch or a PR
-conflict takes the usual start merge and builder turn.
+conflict takes the usual start merge and builder turn. A usage limit after a
+committed turn, before its check or inside its first review, keeps the same
+record and resumes there; a red check, a review that came back, a merge run, a
+new note or answer, an open snapshot or an intent origin refused takes the
+builder turn.
 A CI run cancelled whole, or one that never started, owes no verdict: that end
 pushes the restored brief, and the new head asks CI again.
 

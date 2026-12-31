@@ -82,6 +82,15 @@
 - park-wakes-redo S14 fix round (2026-12-30): finish puts and a person's unpark keep workflow clearance visible to
   peers while requiring its host to prove the present credential again. Denied digests survive other hosts' claims
   and replacement puts, so a credential GitHub refused after clearance stays refused across the fleet.
+- limit-stop-resumes-step (2026-12-30, logbook #8061): a vendor build a usage limit stops after its turn, before its check
+  or inside its first review, resumes at that step by the road a CI wait takes, with no builder turn. The run's record and
+  the queue's entry carry the same step record, and origin keeps the commit it names, with no restored brief on it. A turn
+  is still paid for where one is owed or the proof does not hold: a stop inside a turn, a red check, a review that came
+  back, a moved tip, a main in conflict or a merge run begun, a snapshot still open, an owner's answer, a new note, or a
+  preparation whose intent origin refused, which ends held so any host finds the brief. A moved main merged for a
+  preparation GitHub's limit then refused comes off again, the pushed build being the step. A reviewer still at its limit
+  is asked before the resume, so no claim repeats the check for it. A limit in a later review round takes the old road
+  too, its rounds being the loop's own record (`tests/test_vendor.py`, `tests/test_queue_keeps.py`).
 - scratch-tidy (2026-12-29): the loose-names case no longer makes two folders whose names differ by one capital letter, which
   a Mac's disk takes for one, and a case holds `pending-step.` to the fenced list.
 - blockquoted-stop-mark, quoted-mark-note-end (2026-12-30, logbook #7979, #6915): `handover._has_stop_mark()` now ignores

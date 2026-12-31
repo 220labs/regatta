@@ -11075,9 +11075,9 @@ print("qeid=%s qpin=%s qheld=%s" % (shlex.quote(i if len(i) <= 80 and re.fullmat
   # are run-vendor's to merge, on either road below
   merge_for=""
   if vendor_pending || { [ -n "$remedy_code" ] && [ -n "$fromq" ]; }; then merge_for=vendor; fi
-  # Leave a queued CI wait on its checked head. run-vendor verifies origin again under its lock
+  # Leave a queued CI or limit wait on its checked head. run-vendor verifies origin again under its lock
   # and takes the ordinary start merge if the branch moved or the PR conflicts.
-  if [ "$vendor_pending_built" != 1 ] || [ "$vendor_pending_tip" != "$att_tip" ]; then
+  if { [ "$vendor_pending_built" != 1 ] && [ "$vendor_limit_built" != 1 ]; } || [ "$vendor_pending_tip" != "$att_tip" ]; then
     vendor_pending_tip=""
   elif ! vendor_pending; then
     # turned to a Claude run: where origin refused the build's intent, only the claim can give this host its brief back

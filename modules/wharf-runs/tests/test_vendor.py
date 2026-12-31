@@ -6778,6 +6778,8 @@ class VendorTests(EarlyRoadCases, unittest.TestCase):
         self.assertEqual(self.state()['outcome'], 'limit')
         rdir = self.record.parent / (self.record.stem + '.review-1')
         self.assertFalse((rdir / 'reviewer.md').exists())
+        # that stop keeps the prepared tip for its resume, so the usual road's brief is put back as dispatch puts it
+        self.assertEqual(cmd(sys.executable, B / 'build-review', 'restore-brief', self.wt).returncode, 0)
 
         # 2) Continuation verdict holding a credential shape is caught by fence before saving .continue.md or merging.
         r2 = self.launch(CLEAN_REVIEWS='1', CLEAN_TEXT='INCOMPLETE: UNREAD ["f.py"]',
@@ -7519,8 +7521,10 @@ class VendorTests(EarlyRoadCases, unittest.TestCase):
         self.assertIn("FAIL the first CI log", self.calls()[1]["prompt"])
         self.assertIn("Build it.", self.calls()[1]["prompt"])   # a new conversation, and no brief on the branch
 
-    def pending_dispatch(self, **extra):
-        entry = dict(self.ledger_entry(), vendor_pending_built=True)
+    def pending_dispatch(self, limit=False, **extra):
+        flag = "vendor_limit_built" if limit else "vendor_pending_built"
+        env_flag = "DISPATCH_VENDOR_LIMIT_BUILT" if limit else "DISPATCH_VENDOR_PENDING_BUILT"
+        entry = dict(self.ledger_entry(), **{flag: True})
         self.queue_end(entry)
         tip = entry["vendor_pending_tip"]
         self.assertEqual(entry["vendor_pending_context"], self.state()["pending_context"])
@@ -7537,8 +7541,8 @@ elif sys.argv[1] == 'answers':
 elif sys.argv[1] == 'ended':
     (here / 'end').write_text(json.dumps(sys.argv[2:]))
 """)
-        env = self.fire_env(DISPATCH_VENDOR_PENDING_BUILT="1", DISPATCH_VENDOR_PENDING_TIP=tip,
-                            DISPATCH_QUEUE_BIN=str(q), CLEAN_REVIEWS="1", **extra)
+        env = self.fire_env(**{env_flag: "1", "DISPATCH_VENDOR_PENDING_TIP": tip,
+                               "DISPATCH_QUEUE_BIN": str(q), "CLEAN_REVIEWS": "1"}, **extra)
         r = cmd(B / "dispatch", entry["branch"], "--repo", self.repo, "--harness", "codex",
                 "--from-queue", "fleet:repo--build", env=env, timeout=300)
         return r.stdout + r.stderr + (self.log.read_text() if self.log.exists() else "")
@@ -7788,6 +7792,706 @@ if sys.argv[0].endswith('run-vendor'):
         self.pending_fire()
         r = self.launch(CHECK_MAIN_MOVED=str(self.root / "moved"), NO_COMMIT="1", CLEAN_REVIEWS="1")
         self.assertEqual(self.state()["outcome"], "clean", r.stdout + r.stderr)
+        self.assertEqual(self.calls()[0]["mode"], "build")
+
+    def run_limit_end(self, **patches):
+        launcher = v.common.load_source("vendor_limit_pending_fixture", B / "run-vendor")
+        args = SimpleNamespace(worktree=self.wt, cli="codex", model=v.MODEL, effort="xhigh", origin="",
+                               record=self.record, brief=self.brief, preflight=False, next=False, timeout=90)
+        with contextlib.ExitStack() as stack:
+            for obj_name, kw in patches.items():
+                target = launcher.v if obj_name == "v" else launcher
+                attr = kw.pop("attr")
+                stack.enter_context(patch.object(target, attr, **kw))
+            return launcher.run(args), self.state()
+
+    def ended_dispatch_record(self):
+        args = json.loads((self.root / "end").read_text())
+        return json.loads(Path(args[args.index("--vendor-record") + 1]).read_text())
+
+    def test_limit_before_check_resumes_at_check_without_build_turn(self):
+        # Case 1: build turn committed and pushed, GitHub limit stops preparation before the check.
+        self.small_seed()
+        reset = int(time.time()) + 600
+        rc, s = self.run_limit_end(launcher=dict(attr="run_stoppable",
+                                                return_value=(75, json.dumps({"github_reset": reset}),
+                                                              "build-review: preparation held: spent")))
+        self.assertEqual((rc, s["outcome"]), (1, "limit"), s.get("end_reason"))
+        tip = s["tip"]
+        self.assertEqual(s["checked_tip"], tip)
+        self.assertFalse(s["pending_context"]["prepared"])
+        self.assertEqual(v.git(self.root / "origin.git", "rev-parse", s["branch"]), tip)
+        self.assertEqual([c["mode"] for c in self.calls()], ["build"])
+        self.audit.write_text("")
+        # Main advances cleanly; next run prepares, checks, and reviews with zero builder turns.
+        v.git(self.repo, "commit", "--allow-empty", "-qm", "main advanced cleanly")
+        v.git(self.repo, "push", "-q", "origin", "main")
+        log = self.pending_dispatch(limit=True)
+        self.assertIn("vendor end: clean", log)
+        self.assertEqual([c["mode"] for c in self.calls()], ["review"])
+        rec2 = self.ended_dispatch_record()
+        self.assertEqual((rec2["outcome"], rec2["turns"], rec2["resumed_ci"]), ("clean", 0, tip))
+
+    def test_limit_before_check_with_conflicting_main_takes_builder_road(self):
+        self.small_seed()
+        reset = int(time.time()) + 600
+        rc, s = self.run_limit_end(launcher=dict(attr="run_stoppable",
+                                                return_value=(75, json.dumps({"github_reset": reset}),
+                                                              "build-review: preparation held: spent")))
+        self.assertEqual((rc, s["outcome"], s["checked_tip"]), (1, "limit", s["tip"]))
+        self.audit.write_text("")
+        # Main modifies the same file f.py so prepare's rebase hits a conflict and falls back to builder road.
+        (self.repo / "f.py").write_text("main conflict\n")
+        v.git(self.repo, "add", "f.py")
+        v.git(self.repo, "commit", "-qm", "conflicting main change")
+        v.git(self.repo, "push", "-q", "origin", "main")
+        launcher = v.common.load_source("vendor_limit_conflict_resume", B / "run-vendor")
+        args = SimpleNamespace(worktree=self.wt, cli="codex", model=v.MODEL, effort="xhigh", origin="",
+                               record=self.record, brief=self.brief, preflight=False, next=False, timeout=1200)
+        entry = dict(self.ledger_entry(), vendor_limit_built=True)
+        self.queue_end(entry)
+        self.assertEqual(entry["vendor_pending_tip"], s["tip"])
+        d = dict(s, vendor_limit_built="1", vendor_pending_tip=entry["vendor_pending_tip"],
+                 vendor_pending_context=entry["vendor_pending_context"])
+        self.record.write_text(json.dumps(d))
+        with patch.dict(os.environ, CLEAN_REVIEWS="1", NO_COMMIT="1", MERGE_STUB="resolve", MERGE_TURN="resolve"):
+            rc = launcher.run(args)
+        self.assertEqual(rc, 0, self.state())
+        self.assertEqual(self.calls()[0]["mode"], "build")
+
+    def test_limit_after_green_check_before_review_reads_check_and_reviews(self):
+        # Case 2: check green (CI or local), limit before the review -> next run reads check and reviews with no build turn.
+        import vendorhandover
+        self.small_seed()
+        s = self.reviewer_preflight_end("agy pre-flight: usage limit: own login: the weekly ceiling")
+        tip = s["tip"]
+        self.assertEqual((s["outcome"], s["checked_tip"]), ("limit", tip), s.get("end_reason"))
+        self.assertTrue(s["pending_context"]["prepared"])
+        self.assertEqual(v.git(self.root / "origin.git", "rev-parse", s["branch"]), tip)
+        self.assertFalse(self.brief.exists(), "restored brief was not pushed back")
+        entry = self.ledger_entry()
+        self.queue_end(entry)
+        self.assertIs(entry["vendor_limit_built"], True)
+        self.assertEqual(entry["vendor_pending_tip"], tip)
+        self.assertEqual(entry["vendor_pending_context"], s["pending_context"])
+        # Resume on a peer clone via queue entry (simulating GitHub green check reuse via check args/heads).
+        self.repo = self.root / "peer" / "repo"
+        self.repo.parent.mkdir()
+        self.assertEqual(cmd("git", "clone", "--no-local", "-b", "main", self.root / "origin.git", self.repo).returncode, 0)
+        self.wt = self.repo / ".claude/worktrees/peer"
+        v.git(self.repo, "worktree", "add", "--no-track", "-b", s["branch"], str(self.wt), "origin/" + s["branch"])
+        self.brief = self.wt / s["brief"]
+        os.environ["BUILD_REVIEW_LOG"] = str(self.root / "peer/review.jsonl")
+        folder = self.root / "peer"
+        with patch.object(sys, "stdin", io.StringIO(json.dumps(entry))):
+            vendorhandover.pending_files(folder, s["branch"], tip, self.wt)
+        cmd(sys.executable, B / "build-review", "restore-brief", self.wt)
+        self.audit.write_text("")
+        (self.root / "pushes").touch()
+        hook = self.repo / ".git/hooks/pre-push"
+        hook.write_text('#!/bin/sh\ncat >> "%s"\n' % (self.root / "pushes"))
+        hook.chmod(0o755)
+        heads, cargs = self.root / "heads", self.root / "check.args"
+        d = json.loads((folder / "record").read_text())
+        self.record = self.root / "resume_limit.json"
+        self.record.write_text(json.dumps(dict(d, session=s["session"] + "-again", repo=str(self.repo), topic="build",
+                                               vendor_limit_built="1",
+                                               vendor_pending_restore=v.git(self.wt, "rev-parse", "HEAD"))))
+        r = self.launch(CLEAN_REVIEWS="1", CHECK_HEADS=str(heads), CHECK_ARGS=str(cargs))
+        end_s = self.state()
+        self.assertEqual((r.returncode, end_s["outcome"], end_s["turns"], end_s["resumed_ci"]),
+                         (0, "clean", 0, tip), r.stdout + r.stderr)
+        self.assertEqual(heads.read_text().splitlines(), [tip + " " + tip])
+        self.assertIn("--ci-no-merge", cargs.read_text())
+        self.assertEqual([c["mode"] for c in self.calls()], ["review"])
+        self.assertNotIn("refs/heads/", (self.root / "pushes").read_text())
+        spec, _, why_ho = vendorhandover.prepare_handover(self.wt, end_s)
+        self.assertIsNotNone(spec, why_ho)
+        self.assertIsNone(why_ho)
+
+    def test_limit_inside_the_first_review_resumes_at_that_review(self):
+        # The reviewer started and met its limit: nothing came back, so the review is owed whole and no builder turn is.
+        self.small_seed()
+        launcher, args = self._run_with_hooks("vendor_limit_mid_review")
+        with patch.object(launcher.v, "role_turn", side_effect=launcher.v.LimitStop("codex: usage limit (review)")):
+            self.assertEqual(launcher.run(args), 1)
+        s = self.state()
+        self.assertEqual((s["outcome"], s["checked_tip"]), ("limit", s["tip"]), s)
+        self.assertEqual(cmd(sys.executable, B / "build-review", "show", self.wt).stdout.strip(), "none")
+        self.audit.write_text("")
+        self.assertIn("vendor end: clean", self.pending_dispatch(limit=True))
+        self.assertEqual([c["mode"] for c in self.calls()], ["review"])
+
+    def test_limit_after_main_was_merged_for_the_preparation_keeps_the_pushed_tip(self):
+        # GitHub refuses the preparation once its launcher merged a moved main: the merge is unpublished and goes, the
+        # build's own commit stands on origin and is the step.
+        self.small_seed()
+        launcher, args = self._run_with_hooks("vendor_limit_merged_main")
+        stop, turn = launcher.run_stoppable, launcher.v.turn
+
+        def moved(*a, **kw):
+            v.git(self.repo, "commit", "--allow-empty", "-qm", "main moved during the build")
+            v.git(self.repo, "push", "-q", "origin", "main")
+            return turn(*a, **kw)
+
+        def spent(argv, *a, **kw):
+            if "prepare" in [str(x) for x in argv]:
+                self.assertEqual(len(v.git(self.wt, "rev-parse", "HEAD^@").split()), 2)
+                return 75, json.dumps({"github_reset": int(time.time()) + 600}), "build-review: preparation held: spent"
+            return stop(argv, *a, **kw)
+
+        with patch.object(launcher.v, "turn", side_effect=moved), patch.object(launcher, "run_stoppable", side_effect=spent):
+            self.assertEqual(launcher.run(args), 1)
+        s = self.state()
+        self.assertEqual((s["outcome"], s["checked_tip"]), ("limit", s["tip"]), s)
+        self.assertFalse(s["pending_context"]["prepared"])
+        self.assertEqual(v.git(self.root / "origin.git", "rev-parse", s["branch"]), s["tip"])
+        self.audit.write_text("")
+        self.assertIn("vendor end: clean", self.pending_dispatch(limit=True))
+        self.assertEqual([c["mode"] for c in self.calls()], ["review"])
+
+    def limit_in_merge_turn(self, left):
+        """A build whose main moved into a conflict, its merge turn (or, for `finished`, the preparation after it) stopped
+        by a limit. No step is kept, and the next run pays for a builder turn."""
+        self.small_seed()
+        launcher, args = self._run_with_hooks("vendor_limit_merge_" + left)
+        args.timeout = 1200   # a merge run needs 900 s of the build's time left
+        stop, turn, merges = launcher.run_stoppable, launcher.v.turn, []
+
+        def turns(cli, wt, prompt, *a, **kw):
+            if "Leave the merge open" in prompt:
+                merges.append(left)
+                if left == "finished":
+                    return turn(cli, wt, prompt, *a, **kw)
+                if left == "half":
+                    (self.wt / "f.py").write_text("half merged\n")
+                raise launcher.v.LimitStop("codex: usage limit (merge)")
+            if not merges and not kw.get("review"):
+                (self.repo / "f.py").write_text("main side\n")
+                v.git(self.repo, "add", "f.py")
+                v.git(self.repo, "commit", "-qm", "main moved into the build")
+                v.git(self.repo, "push", "-q", "origin", "main")
+            return turn(cli, wt, prompt, *a, **kw)
+
+        def spent(argv, *a, **kw):
+            if "prepare" in [str(x) for x in argv]:
+                return 75, json.dumps({"github_reset": int(time.time()) + 600}), "build-review: preparation held: spent"
+            return stop(argv, *a, **kw)
+
+        env = dict(CLEAN_REVIEWS="1", VENDOR_MERGE_RUN="", MERGE_TURN="resolve")
+        with patch.dict(os.environ, env), patch.object(launcher.v, "turn", side_effect=turns), \
+                patch.object(launcher, "run_stoppable", side_effect=spent):
+            self.assertEqual(launcher.run(args), 1)
+        s = self.state()
+        self.assertEqual((merges, s["outcome"], s["checked_tip"], s["pending_context"]), ([left], "limit", None, None), s)
+        entry = dict(self.ledger_entry())
+        self.queue_end(entry)
+        self.assertEqual((entry.get("vendor_pending_tip"), entry["vendor_limit_built"]), (None, True))
+        self.audit.write_text("")
+        self.record.write_text(json.dumps(dict(s, vendor_limit_built="1")))
+        r = self.launch(NO_COMMIT="1", **env)
+        self.assertEqual((self.state()["outcome"], self.state()["resumed_ci"]), ("clean", None), r.stdout + r.stderr)
+        self.assertIn("build", [c["mode"] for c in self.calls()])
+
+    def test_limit_inside_a_merge_turn_takes_the_builder_road(self):
+        self.limit_in_merge_turn("cut")
+
+    def test_limit_over_a_half_made_merge_takes_the_builder_road(self):
+        self.limit_in_merge_turn("half")
+
+    def test_limit_after_a_finished_unpublished_merge_turn_takes_the_builder_road(self):
+        self.limit_in_merge_turn("finished")
+
+    def test_limit_after_review_findings_runs_builder_fix_turn(self):
+        # Case 3: review found something, limit before the fix turn -> builder turn as today.
+        self.small_seed()
+        launcher = v.common.load_source("vendor_limit_after_findings", B / "run-vendor")
+        orig_gate = launcher.v.limits_gate
+
+        def gate(cli, wt, first=False):
+            if self.audit.exists() and any("fresh verifier" in c["prompt"] for c in self.calls()):
+                raise launcher.v.LimitStop("usage limit before fix turn")
+            return orig_gate(cli, wt, first)
+
+        args = SimpleNamespace(worktree=self.wt, cli="codex", model=v.MODEL, effort="xhigh", origin="",
+                               record=self.record, brief=self.brief, preflight=False, next=False, timeout=90)
+        with patch.dict(os.environ, ALWAYS_FIND="1"), \
+                patch.object(launcher.v, "limits_gate", side_effect=gate):
+            self.assertEqual(launcher.run(args), 1)
+        s = self.state()
+        self.assertEqual([c["mode"] for c in self.calls()], ["build", "review", "review"])
+        self.assertEqual((s["outcome"], s["checked_tip"], s["pending_context"]), ("limit", None, None))
+        entry = self.ledger_entry()
+        self.queue_end(entry)
+        self.assertIs(entry["vendor_limit_built"], True)
+        self.assertNotIn("vendor_pending_tip", entry)
+        self.audit.write_text("")
+        # Next run takes builder turn to fix findings.
+        q = self.root / "queue.py"
+        (self.root / "entry").write_text(json.dumps(entry))
+        q.write_text("import json, sys\nfrom pathlib import Path\nhere=Path(__file__).parent\n"
+                     "if sys.argv[1]=='mine': print((here/'entry').read_text())\n"
+                     "elif sys.argv[1]=='answers': print('[]')\n")
+        env = self.fire_env(DISPATCH_VENDOR_LIMIT_BUILT="1", DISPATCH_QUEUE_BIN=str(q), CLEAN_REVIEWS="1", NO_COMMIT="1")
+        r = cmd(B / "dispatch", entry["branch"], "--repo", self.repo, "--harness", "codex",
+                "--from-queue", "fleet:repo--build", env=env, timeout=300)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr + self.log.read_text())
+        self.assertEqual(self.calls()[0]["mode"], "build")
+
+    def test_limit_before_turn_and_mid_turn1_keep_usual_road(self):
+        # Stop before any vendor turn and mid-turn 1 limit both keep today's road without pending_context.
+        self.small_seed()
+        rc, s = self.run_limit_end(v=dict(attr="limits_gate", side_effect=v.LimitStop("spent before turn")))
+        self.assertEqual((rc, s["outcome"], s["turns"], s.get("checked_tip"), s["pending_context"]),
+                         (4, "limit", 0, None, None))
+        rc, s = self.run_limit_end(v=dict(attr="turn", side_effect=v.LimitStop("mid-turn 1 usage limit")))
+        self.assertEqual((rc, s["outcome"], s["turns"], s["completed_turn"], s.get("checked_tip"), s["pending_context"]),
+                         (1, "limit", 1, 0, None, None))
+
+    def test_limit_mid_turn2_takes_builder_road(self):
+        # Case 4: mid-fix_turn LimitStop on Turn 2 (after Turn 1 committed) does not carry pending_context.
+        self.small_seed()
+        launcher = v.common.load_source("vendor_limit_mid_turn2", B / "run-vendor")
+        orig_turn = launcher.v.turn
+        turns_called = [0]
+
+        def cut_fix(*args, **kwargs):
+            if not kwargs.get("review"):
+                turns_called[0] += 1
+                if turns_called[0] >= 2:
+                    raise launcher.v.LimitStop("mid-fix usage limit")
+            return orig_turn(*args, **kwargs)
+
+        args = SimpleNamespace(worktree=self.wt, cli="codex", model=v.MODEL, effort="xhigh", origin="",
+                               record=self.record, brief=self.brief, preflight=False, next=False, timeout=90)
+        with patch.dict(os.environ, CHECK_RC="1", CHECK_SUMMARY="10:00 rc=1 1s bash t.sh\\nDONE 0/1\\n"), \
+                patch.object(launcher.v, "turn", side_effect=cut_fix):
+            self.assertEqual(launcher.run(args), 1)
+        s = self.state()
+        self.assertEqual((s["outcome"], s["turns"], s["completed_turn"]), ("limit", 2, 1))
+        self.assertEqual((s["checked_tip"], s["pending_context"]), (None, None))
+
+    def test_limit_after_red_check_and_dirty_snapshot_take_builder_road(self):
+        self.small_seed()
+        with patch.dict(os.environ, CHECK_RC="1", CHECK_SUMMARY="10:00 rc=1 1s bash t.sh\\nDONE 0/1\\n"):
+            s_red = self.reviewer_preflight_end("agy pre-flight: usage limit: weekly ceiling")
+        self.assertEqual((s_red["outcome"], s_red["checked_tip"], s_red["pending_context"]), ("limit", None, None))
+
+    def test_limit_with_dirty_worktree_before_review_takes_builder_road(self):
+        self.small_seed()
+        launcher = v.common.load_source("vendor_limit_dirty_snap", B / "run-vendor")
+        orig_preflight = launcher.v.preflight
+        reviewer = dict(v.resolve_role("vendor.review", "antigravity", inspect_only=True), fallback="other")
+
+        def dirty_before_review(cli, *a, **kw):
+            if kw.get("review"):
+                (self.wt / "uncommitted.txt").write_text("unsaved work\n")
+                return "agy pre-flight: usage limit: weekly ceiling"
+            return orig_preflight(cli, *a, **kw)
+
+        args = SimpleNamespace(worktree=self.wt, cli="codex", model=v.MODEL, effort="xhigh", origin="",
+                               record=self.record, brief=self.brief, preflight=False, next=False, timeout=90)
+        with patch.object(launcher.v, "preflight", side_effect=dirty_before_review), \
+                patch.object(launcher.v, "reviewer_cli", return_value="antigravity"), \
+                patch.object(launcher.v, "review_role", return_value=reviewer):
+            self.assertEqual(launcher.run(args), 1)
+        s_snap = self.state()
+        self.assertEqual((s_snap["outcome"], s_snap["checked_tip"], s_snap["pending_context"]), ("limit", None, None))
+
+    def test_limit_origin_moved_takes_builder_road(self):
+        # Case 5: origin moved while queued after limit-before-review -> takes today's builder road.
+        self.small_seed()
+        s = self.reviewer_preflight_end("agy pre-flight: usage limit: own login: weekly")
+        tip = s["tip"]
+        self.assertEqual(s["checked_tip"], tip)
+        self.audit.write_text("")
+        entry = dict(self.ledger_entry(), vendor_limit_built=True)
+        self.queue_end(entry)
+        q = self.root / "queue_moved.py"
+        (self.root / "entry_moved").write_text(json.dumps(entry))
+        q.write_text("import json, sys\nfrom pathlib import Path\nhere=Path(__file__).parent\n"
+                     "if sys.argv[1]=='mine': print((here/'entry_moved').read_text())\n"
+                     "elif sys.argv[1]=='answers': print('[]')\n")
+        env = self.fire_env(DISPATCH_VENDOR_LIMIT_BUILT="1", DISPATCH_VENDOR_PENDING_TIP=tip,
+                            DISPATCH_QUEUE_BIN=str(q), CLEAN_REVIEWS="1", NO_COMMIT="1")
+        mover = self.root / "mover"
+        cmd("git", "clone", "-q", "-b", s["branch"], self.root / "origin.git", mover)
+        (mover / "extra.txt").write_text("moved on origin\n")
+        for gargs in (("add", "."), ("commit", "-qm", "origin moved"), ("push", "-q", "origin", "HEAD")):
+            v.git(mover, *gargs)
+        r = cmd(B / "dispatch", entry["branch"], "--repo", self.repo, "--harness", "codex",
+                "--from-queue", "fleet:repo--build", env=env, timeout=300)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr + self.log.read_text())
+        self.assertEqual(self.calls()[0]["mode"], "build")
+
+    def test_limit_stored_answer_and_note_take_builder_road(self):
+        # Case 6: stored owner's answer waiting when limit-before-review resumes -> builder road.
+        self.small_seed()
+        s = self.reviewer_preflight_end("agy pre-flight: usage limit: own login: weekly")
+        self.assertEqual(s["checked_tip"], s["tip"])
+        self.audit.write_text("")
+        copy = self.root / "answered_lim"
+        shutil.copytree(B.parents[1], copy, symlinks=True, ignore=shutil.ignore_patterns("__pycache__", "node_modules"))
+        dispatcher = copy / "wharf-runs/bin/dispatch"
+        text, head = dispatcher.read_text(), "\nstored_fire() {\n"
+        dispatcher.write_text(text.replace(head, head + '  [ "$stored_fired" = 0 ] || return 0; stored_fired=1\n'
+            '  git -C "$wt" commit -q --allow-empty -m "an answer" && git -C "$wt" push -q origin HEAD; return 0\n'))
+        with patch.dict(globals(), B=copy / "wharf-runs/bin"):
+            log = self.pending_dispatch(limit=True, NO_COMMIT="1")
+        self.assertEqual(self.calls()[0]["mode"], "build", log)
+
+    def test_limit_note_arrived_takes_builder_road(self):
+        self.small_seed()
+        s = self.reviewer_preflight_end("agy pre-flight: usage limit: own login: weekly")
+        entry = self.ledger_entry()
+        self.queue_end(entry)
+        self.audit.write_text("")
+        d = dict(s, vendor_limit_built="1", vendor_pending_tip=entry["vendor_pending_tip"],
+                 vendor_pending_context=entry["vendor_pending_context"], note="builder: handle new note")
+        self.record.write_text(json.dumps(d))
+        launcher = v.common.load_source("vendor_limit_note_fallback", B / "run-vendor")
+        args = SimpleNamespace(worktree=self.wt, cli="codex", model=v.MODEL, effort="xhigh", origin="",
+                               record=self.record, brief=self.brief, preflight=False, next=False, timeout=90)
+        with patch.dict(os.environ, CLEAN_REVIEWS="1", NO_COMMIT="1"):
+            self.assertEqual(launcher.run(args), 0, self.state())
+        self.assertEqual(self.calls()[0]["mode"], "build")
+
+    def test_limit_over_an_unpublished_intent_keeps_no_step(self):
+        # Origin refused the intent, so only this host could give the next one its brief: the stop ends held, which puts
+        # the brief back on the branch for any host, and the next run pays for a builder turn.
+        hook = self.repo / ".git/hooks/pre-push"
+        hook.write_text('#!/bin/sh\nwhile read -r l s r o; do case "$r" in refs/build-intent/*) exit 1;; esac; done\nexit 0\n')
+        hook.chmod(0o755)
+        self.small_seed()
+        s = self.reviewer_preflight_end("agy pre-flight: usage limit: own login: weekly")
+        self.assertEqual((s["outcome"], s["checked_tip"], s["pending_context"]), ("limit", None, None), s)
+        self.assertEqual(v.git(self.root / "origin.git", "show", s["branch"] + ":" + s["brief"]), "Build it.")
+        entry = self.ledger_entry()
+        self.queue_end(entry)
+        self.assertEqual((entry.get("vendor_pending_tip"), entry["vendor_limit_built"]), (None, True))
+
+    def test_limit_resume_over_a_newer_brief_meets_main_moved(self):
+        # The resume's own preparation takes this step's brief off; the next step's stays, so there is none to restore
+        # once main moves into a conflict, and the run still takes the builder road.
+        self.small_seed()
+        with patch.dict(os.environ, NEXT_BRIEF="1"):
+            rc, s = self.run_limit_end(launcher=dict(attr="run_stoppable", return_value=(
+                75, json.dumps({"github_reset": int(time.time()) + 600}), "build-review: preparation held: spent")))
+        self.assertEqual((rc, s["outcome"], s["checked_tip"]), (1, "limit", s["tip"]), s)
+        self.brief = sorted((self.wt / "docs/handoff").glob("*-build.md"))[-1]
+        self.assertIn("The next step.", self.brief.read_text())
+        self.audit.write_text("")
+        self.record.write_text(json.dumps(dict(s, session=s["session"] + "-again", vendor_limit_built="1",
+                                               vendor_pending_tip=s["checked_tip"], vendor_pending_context=s["pending_context"])))
+        r = self.launch(CHECK_MAIN_MOVED=str(self.root / "moved"), NO_COMMIT="1", CLEAN_REVIEWS="1")
+        self.assertTrue((self.root / "moved").exists())
+        self.assertEqual([c["mode"] for c in self.calls()][:1], ["build"], r.stdout + r.stderr)
+        self.assertNotEqual(self.state()["outcome"], "failed", r.stdout + r.stderr)
+
+    def test_pending_ci_wait_recorded_without_its_note_resumes(self):
+        # a wait recorded before the step carried its note: the entry's own note is no new one
+        tip = self.pending_fire()
+        d = json.loads(self.record.read_text())
+        self.assertNotIn("note", d["vendor_pending_context"])
+        self.record.write_text(json.dumps(dict(d, note="the entry's own note")))
+        r = self.launch(CLEAN_REVIEWS="1")
+        s = self.state()
+        self.assertEqual((s["outcome"], s["turns"], s["resumed_ci"]), ("clean", 0, tip), r.stdout + r.stderr)
+
+    def test_pending_ci_stopped_after_its_resumed_check_keeps_the_step(self):
+        # A CI wait on an unprepared build: a limit at the fix turn of a red check, or a lane that cannot be read after a
+        # green one, is a stop before any turn (exit 4), so the entry keeps its step and no retry is spent.
+        self.small_seed()
+        first, args = self._run_with_hooks("vendor_ci_wait_free", shape="free")
+        with patch.dict(os.environ, CHECK_RC="75", CHECK_SUMMARY="PENDING CI — waiting\\n"):
+            first.run(args)
+        old = self.state()
+        self.assertEqual((old["outcome"], old["checked_tip"]), ("pending", old["tip"]), old)
+        self.assertFalse(old["pending_context"]["prepared"])
+        for name, env in (("red", dict(CHECK_RC="1", CHECK_SUMMARY="10:00 rc=1 1s bash t.sh\\nDONE 0/1\\n")), ("lane", {})):
+            with self.subTest(stop=name):
+                self.record.write_text(json.dumps(dict(
+                    old, session=old["session"] + "-" + name, vendor_pending_built="1", vendor_pending_tip=old["tip"],
+                    vendor_pending_context=old["pending_context"])))
+                launcher, args = self._run_with_hooks("vendor_ci_wait_" + name, shape="free")
+                run = launcher.subprocess.run
+
+                def no_lane(a, *k, **kw):
+                    if name == "lane" and len(a) > 2 and Path(str(a[1])).name == "build-review" and a[2] == "lane":
+                        return subprocess.CompletedProcess(a, 2, "", "lane: injected")
+                    return run(a, *k, **kw)
+
+                with patch.dict(os.environ, env), patch.object(launcher.subprocess, "run", side_effect=no_lane), \
+                        self.fix_turn_stopped(launcher, launcher.v.LimitStop("codex: usage limit (fix)")):
+                    self.assertEqual(launcher.run(args), 4, self.state())
+                s = self.state()
+                self.assertEqual((s["outcome"], s["turns"], s["resumed_ci"], s["retry_vendor"]),
+                                 ("limit" if name == "red" else "failed", 0, old["tip"], False), s)
+
+    def _run_with_hooks(self, name, **kw):
+        launcher = v.common.load_source(name, B / "run-vendor")
+        args = SimpleNamespace(worktree=self.wt, cli="codex", model=v.MODEL, effort="xhigh", origin="",
+                               record=self.record, brief=self.brief, preflight=False, next=False, timeout=90,
+                               **{k: kw.pop(k) for k in ("shape",) if k in kw})
+        return launcher, args
+
+    def fix_turn_stopped(self, launcher, stop):
+        """The limits gates before the resume pass; the fix turn's, after the resumed check, raises STOP before its turn."""
+        gate = launcher.v.limits_gate
+
+        def limits(*a, **kw):
+            if self.state().get("resumed_ci"):
+                raise stop
+            return gate(*a, **kw)
+
+        return patch.object(launcher.v, "limits_gate", side_effect=limits)
+
+    def test_limit_gated_free_build_prepares_and_reviews_on_resume(self):
+        self.small_seed()
+        reset = int(time.time()) + 600
+        lane = json.dumps({"name": "full", "build_loop": True, "judge": "modules/x/hooks/h.py"})
+        l1, a1 = self._run_with_hooks("vendor_limit_gated_free", shape="free")
+
+        def run_with_lane(real_run):
+            def wrapped(a, *k, **kw):
+                if len(a) > 2 and Path(str(a[1])).name == "build-review" and a[2] == "lane":
+                    return subprocess.CompletedProcess(a, 0, lane, "")
+                return real_run(a, *k, **kw)
+            return wrapped
+
+        real_stop1 = l1.run_stoppable
+
+        def stop1(argv, *k, **kw):
+            if "prepare" in [str(x) for x in argv]:
+                return 75, json.dumps({"github_reset": reset}), "build-review: preparation held: spent"
+            return real_stop1(argv, *k, **kw)
+
+        with patch.object(l1.subprocess, "run", side_effect=run_with_lane(l1.subprocess.run)), \
+                patch.object(l1, "run_stoppable", side_effect=stop1):
+            rc = l1.run(a1)
+        s = self.state()
+        self.assertEqual((rc, s["outcome"], s["shape"], s["population"], s["road"]), (1, "limit", "free", "gated", "loop"), s)
+        self.assertEqual((s["checked_tip"], s["pending_context"]["shape"], s["pending_context"]["prepared"]),
+                         (s["tip"], "free", False), s)
+        # the step keeps its shape, so the resume judges the gate again before it prepares, checks and reviews
+        self.audit.write_text("")
+        entry = dict(self.ledger_entry(), vendor_limit_built=True)
+        self.queue_end(entry)
+        d = dict(s, vendor_limit_built="1", vendor_pending_tip=entry["vendor_pending_tip"],
+                 vendor_pending_context=entry["vendor_pending_context"])
+        self.record.write_text(json.dumps(d))
+        l2, a2 = self._run_with_hooks("vendor_limit_gated_free_resume", shape="free")
+        with patch.dict(os.environ, CLEAN_REVIEWS="1"), \
+                patch.object(l2.subprocess, "run", side_effect=run_with_lane(l2.subprocess.run)):
+            rc2 = l2.run(a2)
+        s2 = self.state()
+        self.assertEqual((rc2, s2["outcome"], s2["turns"], s2["resumed_ci"], s2["shape"], s2["population"]),
+                         (0, "clean", 0, s["tip"], "free", "gated"), s2)
+        self.assertEqual([c["mode"] for c in self.calls()], ["review"])
+        self.assertEqual(s2["preparation"]["tip"], v.git(self.wt, "rev-parse", "HEAD"))
+        self.assertFalse(v.git(self.wt, "ls-tree", "HEAD", "--", str(self.brief.relative_to(self.wt))).strip())
+
+    def test_limit_taken_cap_answer_a_resumes_at_check_without_build_turn(self):
+        self.small_seed()
+        self.cap_answer("A")
+        s = self.reviewer_preflight_end("agy pre-flight: usage limit: own login: weekly")
+        tip = s["tip"]
+        self.assertEqual((s["outcome"], s["checked_tip"]), ("limit", tip), s.get("end_reason"))
+        self.assertFalse(self.brief.exists())
+        self.audit.write_text("")
+        log = self.pending_dispatch(limit=True)
+        rec2 = self.ended_dispatch_record()
+        self.assertIn("vendor end: clean", log)
+        self.assertEqual([c["mode"] for c in self.calls()], ["review"], log)
+        self.assertEqual((rec2["outcome"], rec2["turns"], rec2["resumed_ci"]), ("clean", 0, tip))
+
+    def _with_round_cap(self, n: int):
+        cap = Path(os.environ["REGATTA_CONFIG"]) / "wharf-runs/build-review-rounds"
+        old = cap.read_text()
+        cap.write_text(f"{n}\n")
+        self.addCleanup(cap.write_text, old)
+
+    def test_limit_in_round2_prepare_after_fix_turn_holds(self):
+        self._with_round_cap(3)
+        reset = int(time.time()) + 600
+        l1, a1 = self._run_with_hooks("vendor_limit_r2_prepare")
+        real_stop = l1.run_stoppable
+        prep_calls = [0]
+
+        def stop(argv, *k, **kw):
+            if "prepare" in [str(x) for x in argv]:
+                prep_calls[0] += 1
+                if prep_calls[0] == 2:
+                    return 75, json.dumps({"github_reset": reset}), "build-review: preparation held: spent"
+            return real_stop(argv, *k, **kw)
+
+        with patch.dict(os.environ, ALWAYS_FIND="1"), patch.object(l1, "run_stoppable", side_effect=stop):
+            rc = l1.run(a1)
+        s = self.state()
+        self.assertEqual((rc, s["outcome"], s["checked_tip"], s["pending_context"]), (1, "limit", None, None), s)
+        self.assertTrue(self.brief.exists())
+        shown = json.loads(cmd(sys.executable, B / "build-review", "show", self.wt).stdout)
+        self.assertEqual((shown["outcome"], bool(shown["ended"]), len(shown["rounds"])), ("held", True, 1))
+
+    def _assert_held_preserves_rounds(self, launcher, args, r2_cap=None, **env):
+        log = Path(os.environ["BUILD_REVIEW_LOG"])
+        before = len(log.read_text().splitlines()) if log.exists() else 0
+        with patch.dict(os.environ, **env):
+            rc = launcher.run(args)
+        s = self.state()
+        self.assertEqual((rc, s["outcome"], s["checked_tip"], s["pending_context"]), (1, "limit", None, None), s)
+        self.assertTrue(self.brief.exists())
+        shown = json.loads(cmd(sys.executable, B / "build-review", "show", self.wt).stdout)
+        self.assertEqual((shown["outcome"], bool(shown["ended"])), ("held", True))
+        self.assertGreaterEqual(len(shown["rounds"]), 1)
+        n_rounds = len(shown["rounds"])
+        if r2_cap is not None:
+            self._with_round_cap(r2_cap)
+        self.audit.write_text("")
+        r2 = self.launch(CLEAN_REVIEWS="1")
+        self.assertEqual((r2.returncode, self.state()["outcome"]), (0, "clean"), r2.stdout + r2.stderr)
+        entries = [json.loads(l) for l in log.read_text().splitlines()[before:]]
+        self.assertFalse(any(e.get("outcome") == "died" for e in entries), entries)
+        return n_rounds
+
+    def test_limit_in_round2_and_narrow_preserve_round_and_fall_back_to_held(self):
+        self._with_round_cap(3)
+        l1, a1 = self._run_with_hooks("vendor_limit_r2_review")
+        real_role_turn = l1.v.role_turn
+
+        def turn_r2(*k, **kw):
+            if any(c["mode"] == "resume" for c in self.calls()):
+                raise l1.v.LimitStop("codex: usage limit (round 2)")
+            return real_role_turn(*k, **kw)
+
+        with patch.object(l1.v, "role_turn", side_effect=turn_r2):
+            n_r2 = self._assert_held_preserves_rounds(l1, a1, ALWAYS_FIND="1")
+        self.assertEqual(n_r2, 1)
+
+    def test_limit_in_narrow_round_preserves_rounds_and_falls_back_to_held(self):
+        l1, a1 = self._run_with_hooks("vendor_limit_narrow_review")
+        real_role_turn = l1.v.role_turn
+
+        def turn_narrow(*k, **kw):
+            prompt = k[2] if len(k) > 2 else kw.get("prompt", "")
+            if "narrow round past the review cap" in prompt:
+                raise l1.v.LimitStop("codex: usage limit (narrow)")
+            return real_role_turn(*k, **kw)
+
+        with patch.object(l1.v, "role_turn", side_effect=turn_narrow):
+            n_narrow = self._assert_held_preserves_rounds(l1, a1, r2_cap=3, FIND_UNTIL_NARROW="1")
+        self.assertEqual(n_narrow, 2)
+
+    def test_limit_wake_and_no_wake_no_commit_resumes_at_check(self):
+        self.small_seed()
+        (self.wt / "f.py").write_text("built\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "add", "f.py").returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm", "built on branch").returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "push", "-q", "origin", "HEAD").returncode, 0)
+        self.record.write_text(json.dumps(dict(self.state(), vendor_wake="CI green on bbbbbbbb: its review goes on")))
+        reset = int(time.time()) + 600
+        with patch.dict(os.environ, NO_COMMIT="1"):
+            rc, s = self.run_limit_end(launcher=dict(
+                attr="run_stoppable", return_value=(75, json.dumps({"github_reset": reset}),
+                                                    "build-review: preparation held: spent")))
+        tip = s["tip"]
+        self.assertEqual((rc, s["outcome"], s["built"], s["checked_tip"]), (1, "limit", False, tip), s)
+        self.assertEqual(s["pending_context"]["tip"], tip)
+        # Both a woken job (`vendor_wake`) and a non-wake `built=False` job carrying validated `pending_context`
+        # (such as a `Redesign? B continue` run that committed nothing new) must stay resumable.
+        plain_entry = self.ledger_entry()
+        self.queue_end(plain_entry)
+        self.assertIs(plain_entry["vendor_limit_built"], True)
+        self.assertEqual(plain_entry["vendor_pending_tip"], tip)
+        self.assertEqual(plain_entry["vendor_pending_context"], s["pending_context"])
+        wake_entry = dict(self.ledger_entry(), vendor_wake="CI green on bbbbbbbb: its review goes on")
+        self.queue_end(wake_entry)
+        self.assertIs(wake_entry["vendor_limit_built"], True)
+        self.assertEqual(wake_entry["vendor_pending_tip"], tip)
+        self.assertEqual(wake_entry["vendor_pending_context"], s["pending_context"])
+        self.audit.write_text("")
+        log = self.pending_dispatch(limit=True)
+        rec2 = self.ended_dispatch_record()
+        self.assertIn("vendor end: clean", log)
+        self.assertEqual([c["mode"] for c in self.calls()], ["review"], log)
+        self.assertEqual((rec2["outcome"], rec2["turns"], rec2["resumed_ci"]), ("clean", 0, tip), rec2)
+
+    def test_limit_in_place_red_resumed_check_clears_pending_without_before_turn(self):
+        wf = self.repo / ".claude/workflow.json"
+        wf.parent.mkdir(exist_ok=True)
+        wf.write_text('{"main":"main","in_place":["docs/","AGENTS.md"]}\n')
+        for gargs in (("add", ".claude/workflow.json"), ("commit", "-qm", "fixture: in-place main"),
+                      ("push", "-q", "origin", "main")):
+            self.assertEqual(cmd("git", "-C", self.repo, *gargs).returncode, 0)
+        s1 = self.reviewer_preflight_end("agy pre-flight: usage limit: weekly ceiling")
+        t1 = s1["tip"]
+        self.assertEqual((s1["outcome"], s1["checked_tip"]), ("limit", t1), s1)
+        self.assertIsNone(s1.get("preparation"))
+        self.assertFalse(s1["pending_context"]["prepared"])
+        self.assertEqual(cmd("git", "-C", self.wt, "push", "-q", "origin", "HEAD:" + s1["branch"]).returncode, 0)
+        entry = self.ledger_entry()
+        self.queue_end(entry)
+        self.assertIs(entry["vendor_limit_built"], True)
+        self.assertEqual(entry["vendor_pending_tip"], t1)
+
+        reviewer = dict(v.resolve_role("vendor.review", "antigravity", inspect_only=True), fallback="other")
+
+        def resume_in_place(name, check_rc, preflight_why=None, check_summary="", fix_stop=None):
+            self.audit.write_text("")
+            self.record.write_text(json.dumps(dict(
+                s1, session=s1["session"] + "-" + name,
+                vendor_limit_built="1", vendor_pending_tip=t1,
+                vendor_pending_context=entry["vendor_pending_context"])))
+            launcher = v.common.load_source(name, B / "run-vendor")
+            orig_preflight = launcher.v.preflight
+
+            def rev_refused(cli, *a, **kw):
+                if kw.get("review"):
+                    return preflight_why
+                return orig_preflight(cli, *a, **kw)
+
+            env_patch = {"CHECK_RC": str(check_rc), "CHECK_ARGS": str(self.root / (name + ".check"))}
+            if check_summary:
+                env_patch["CHECK_SUMMARY"] = check_summary
+            args = SimpleNamespace(worktree=self.wt, cli="codex", model=v.MODEL, effort="xhigh", origin="",
+                                   record=self.record, brief=self.brief, preflight=False, next=False, timeout=90)
+            if fix_stop:
+                with patch.dict(os.environ, env_patch), self.fix_turn_stopped(launcher, fix_stop):
+                    return launcher.run(args), self.state()
+            with patch.dict(os.environ, env_patch), \
+                    patch.object(launcher.v, "preflight", side_effect=rev_refused), \
+                    patch.object(launcher.v, "reviewer_cli", return_value="antigravity"), \
+                    patch.object(launcher.v, "review_role", return_value=reviewer):
+                return launcher.run(args), self.state()
+
+        # A reviewer still not ready is asked before the resume: exit 4, the entry's step kept, no check run again.
+        rc2g, s2g = resume_in_place("vendor_ip_green_host", 0, "agy pre-flight: host reviewer binary missing")
+        self.assertEqual((rc2g, s2g["outcome"], s2g["failure_code"], s2g["turns"], s2g["resumed_ci"]),
+                         (4, "limit", "vendor-host-not-ready", 0, None), s2g)
+        self.assertFalse((self.root / "vendor_ip_green_host.check").exists(), "no check before the reviewer is ready")
+        # Red resumed check + OwnerUnsure at its fix turn -> exit 1 (not before_turn), clears T1 & keeps code/built.
+        rc2r, s2r = resume_in_place("vendor_ip_red_unsure", 1, check_summary="10:00 rc=1 1s bash t.sh\\nDONE 0/1\\n",
+                                    fix_stop=v.OwnerUnsure("agy pre-flight: owner's fence: limits unknown"))
+        self.assertEqual((rc2r, s2r["outcome"], s2r["failure_code"], s2r["checked_tip"], s2r["pending_context"],
+                          s2r["turns"], s2r["resumed_ci"]),
+                         (1, "limit", "vendor-owner-unsure", None, None, 0, t1), s2r)
+        entry_after = dict(entry, state="running", running_on="laptop", claimed_by="laptop", claimed_at=200,
+                           session=s2r["session"])
+        self.queue_end(entry_after)
+        self.assertIs(entry_after["vendor_limit_built"], True)
+        self.assertNotIn("vendor_pending_tip", entry_after)
+        self.assertNotIn("vendor_pending_context", entry_after)
+        self.assertIn("vendor owner unsure", json.dumps(entry_after.get("history") or []))
+        self.audit.write_text("")
+        q = self.root / "queue_ip.py"
+        (self.root / "entry_ip").write_text(json.dumps(entry_after))
+        q.write_text("import json, sys\nfrom pathlib import Path\nhere=Path(__file__).parent\n"
+                     "if sys.argv[1]=='mine': print((here/'entry_ip').read_text())\n"
+                     "elif sys.argv[1]=='answers': print('[]')\n")
+        env = self.fire_env(DISPATCH_VENDOR_LIMIT_BUILT="1", DISPATCH_QUEUE_BIN=str(q), CLEAN_REVIEWS="1", NO_COMMIT="1")
+        r3 = cmd(B / "dispatch", entry_after["branch"], "--repo", self.repo, "--harness", "codex",
+                 "--from-queue", "fleet:repo--build", env=env, timeout=300)
+        self.assertEqual(r3.returncode, 0, r3.stdout + r3.stderr + self.log.read_text())
         self.assertEqual(self.calls()[0]["mode"], "build")
 
     def test_the_check_ci_wait_stays_inside_the_cap(self):

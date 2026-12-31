@@ -3074,20 +3074,25 @@ def _merge_live_mark(wt: Path, gd: Path, branch: str, tip: str, launcher: str = 
             mark.unlink()
 
 
+def _merge_tree(wt: Path, a: str, b: str) -> Optional[subprocess.CompletedProcess]:
+    """Completed `git merge-tree --write-tree` process, or None when git is older than 2.38."""
+    r = subprocess.run(["git", "-C", str(wt), "version"], capture_output=True, text=True, timeout=30,
+                       stdin=subprocess.DEVNULL)
+    version = re.search(r"git version (\d+)\.(\d+)", r.stdout)
+    if not version or tuple(int(p) for p in version.groups()) < (2, 38):
+        return None
+    return subprocess.run(["git", "-C", str(wt), "merge-tree", "--write-tree", a, b],  # cq: git-floor git 2.38 checked just above
+                          capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+
+
 def clean_merge(wt, commit, parents):
     """Whether COMMIT is a two-parent merge whose tree is exactly the conflict-free merge of its PARENTS: what a
     launcher's or dispatch's plain merge of main makes, and no merge session's resolution can (a session ran only on a
     conflict). Any git that cannot say (older than 2.38, a failed read) reads as no: the caller holds."""
     if len(parents) != 2:
         return False
-    r = subprocess.run(["git", "-C", str(wt), "version"], capture_output=True, text=True, timeout=30,
-                       stdin=subprocess.DEVNULL)
-    version = re.search(r"git version (\d+)\.(\d+)", r.stdout)
-    if not version or tuple(int(p) for p in version.groups()) < (2, 38):
-        return False
-    r = subprocess.run(["git", "-C", str(wt), "merge-tree", "--write-tree", parents[0], parents[1]],  # cq: git-floor git 2.38 checked just above
-                       capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
-    if r.returncode or not r.stdout.strip():
+    r = _merge_tree(wt, parents[0], parents[1])
+    if r is None or r.returncode or not r.stdout.strip():
         return False
     tree = subprocess.run(["git", "-C", str(wt), "rev-parse", commit + "^{tree}"], capture_output=True, text=True,
                           timeout=30, stdin=subprocess.DEVNULL)
@@ -4429,7 +4434,9 @@ def run(a):
                      review_mode="finish_only" if finish_only else "landing" if landing else "build", docs_lane=None,
                      dispatch_mode=dispatch_mode,
                      cap_park=None, split=None, land_split=None, land_session=None, standing_land=None,
-                     resumed_ci=None, pending_context=None,
+                     resumed_ci=None, pending_context=None, checked_tip=None,
+                     # the last turn is committed and the check, or the first review, comes next (pending_limit_head)
+                     step_owed=False,
                      shape=shape, population=population, road="free" if free else "loop", result=None, nudges=0,
                      model=a.model, effort=a.effort,
                      origin_slug=origin_slug,
@@ -5381,6 +5388,9 @@ def run(a):
                     "finding here, and a split's new step takes it up.%s\n\n%s" % (
                         answers_note, (" " + go_on).rstrip(), brief_text))
 
+        reviewed = False   # a review came back: from there a stop may owe a fix turn, and the loop's rounds are recorded
+        resumed_checked = False
+
         def build_turn(prompt):
             """One builder turn, continued once where it ended on its own work, and its typed result (pipeline S2):
             done is committed and pushed; blocked holds (Blocked); none after one nudge on the same conversation is
@@ -5388,6 +5398,7 @@ def run(a):
             launcher commits leftovers, so its tip is the builder's; a turn with no result is committed and pushed before
             its nudge, so a nudge that meets a limit or the time cap costs none of the work. Returns the continuation's
             refusal, None when none was refused."""
+            state["step_owed"] = False
             since = v.git(wt, "rev-parse", "HEAD")
             start_tree = v.git(wt, "rev-parse", "HEAD^{tree}")
             buildend.clear(wt)
@@ -5459,6 +5470,7 @@ def run(a):
             state["builder_trees"] = kept + ([dropped_from] if dropped_from else []) + [tree]
             save_state()
             checkpoints.completed()
+            state["step_owed"] = True
             return refused
 
         def turn_and_continuation(prompt, since):
@@ -5614,15 +5626,17 @@ def run(a):
             except (v.Refused, OSError, subprocess.TimeoutExpired):
                 return None   # silence proves no movement and grants no permission to resume
 
-        def keep_step(tip: str) -> None:
+        def keep_step(tip: str) -> bool:
             """Only the validated turn's evidence travels with the job, never the conversation or a host path."""
             prep = state.get("preparation") or {}
             tool = vendorhandover.preparation_tool()
             try:
                 context = dict(branch=branch, tip=tip, brief=brief.relative_to(wt).as_posix(),
-                               blob=env["DISPATCH_BRIEF"], intent=brief_text, work=work, shape=shape, prepared=prepared,
+                               blob=env["DISPATCH_BRIEF"], intent=brief_text, work=work, shape=shape,
+                               prepared=prepared,
                                result=state.get("result"), last_answer=state.get("last_answer"),
-                               next_blob=next_blob(), next=bool(a.next or step.get("next")))
+                               next_blob=next_blob(), next=bool(a.next or step.get("next")),
+                               **({"note": state["note"]} if state.get("note") else {}))
                 if prep.get("intent") and not prep.get("intent_ref") and prep.get("tip") == tip:
                     context["recovery"] = dict(receipt={k: prep.get(k) for k in tool.PUBLISHED_KEYS},
                                                bundle=tool.intent_bundle(wt, prep))
@@ -5631,8 +5645,9 @@ def run(a):
             except (tool.Refused, v.Refused, OSError, ValueError) as err:
                 state["pending_evidence_error"] = str(err)[:300]
                 print("== vendor CI: the next run takes the usual road, this step was not carried: %s" % str(err)[:300], flush=True)
-                return
+                return False
             state["pending_context"] = context
+            return True
 
         def next_blob() -> str:
             """A named rewrite is still the next step after a later fix replaces the builder's reply."""
@@ -5654,6 +5669,33 @@ def run(a):
                     tip = meta.get("head", tip)
             with contextlib.suppress(v.Refused, OSError, subprocess.TimeoutExpired):
                 if tip and tip == v.git(wt, "rev-parse", "HEAD") and origin_holds(tip) is not False:
+                    return tip
+            return None
+
+        def pending_limit_head(why_text: str) -> "str | None":
+            """The committed tip origin holds where a limit stopped the run before its check or its first review,
+            else None: a builder turn is owed, or this cannot be told. A review cut short left no findings, so it is
+            owed whole; one that came back is not carried (its findings, the loop's rounds). Read before the run's
+            last snapshot, which would hold the merge taken off here."""
+            if (not state["step_owed"] or reviewed or landing or standing or state.get("ending")
+                    or why_text.startswith("launcher stopped by signal")):
+                return None
+            prep = state.get("preparation") or {}
+            if prep.get("intent") and not prep.get("intent_ref"):
+                return None   # origin refused the intent: held, the end puts the brief back for any host
+            with contextlib.suppress(v.Refused, OSError, subprocess.TimeoutExpired):
+                if v.git(wt, "status", "--porcelain"):
+                    return None
+                tip = v.git(wt, "rev-parse", "HEAD")
+                held = origin_holds(tip)
+                if held is False:
+                    # the preparation merged a moved main before GitHub refused it: that merge is on no origin, and the
+                    # next run makes it again
+                    parents = v.git(wt, "rev-parse", "HEAD^@").split()
+                    if clean_merge(wt, tip, parents) and origin_holds(parents[0]):
+                        v.git(wt, "reset", "--keep", parents[0])
+                        tip, held = parents[0], True
+                if held:
                     return tip
             return None
 
@@ -6044,6 +6086,16 @@ def run(a):
             lane = json.loads(br_call("lane", str(wt), "--full"))
             return lane.get("judge") or lane.get("warning") or ("judge" not in lane and "lane not read")
 
+        def check_gated(switched_by: "str | None" = None) -> None:
+            """The population: a completed free diff on a gated path (review-gate's classes 1 and 2, the lane's judge), or a
+            lane that does not read, runs the loop whatever its hash, reported apart."""
+            nonlocal free
+            gated = free and not finish_only and (switched_by or gated_why())
+            if gated:
+                free = False
+                state.update(population="gated", road="loop", gated=str(gated)[:300])
+                save_state()
+
         def free_end():
             """The machine's end for a free build (outcome, why, exit): the check; one fix turn with its red log, then
             `red` (a parked stall for a person); on green the stamp and free-lane handover proof. The review is
@@ -6294,7 +6346,8 @@ def run(a):
                 # words "could not judge" read `sandbox`)
                 out.code = "merge" if last.startswith("FAILED merge of origin/main") else "other"
                 raise out
-            return rc in (0, 3)
+            state["step_owed"] = rc in (0, 3)   # a red check owes a fix turn
+            return state["step_owed"]
 
         def check():
             nonlocal resumed_check
@@ -6309,10 +6362,31 @@ def run(a):
                         raise v.Held("the prepared base kept moving; no builder repair requested: %s" % ex)
                     prepare()
 
+        def ask_reviewer() -> None:
+            """A resume after a limit asks a cross-vendor reviewer before its check or a builder turn."""
+            if (not finish_only and not landing and not standing and (not free or gated_why())
+                    and json.loads(br_call("lane", str(wt)))["build_loop"]):
+                # A resume after a limit asks a cross-vendor reviewer first: the fire's pre-flight reads the builder's
+                # CLI alone, so a reviewer still spent would cost a builder turn and a check on every claim before the
+                # review met the same limit (the landing review of reviewer-limit-parks). Stopping here is a limit
+                # before any turn: exit 4, dispatch's limit skip, the build kept. Only where a review follows: a
+                # finish-only brief, a free build on no gated path or the docs lane never calls the reviewer, and a docs resume whose turn adds code
+                # meets the review's own limit after that one turn, as on main.
+                # The build's own CLI is asked too where its reviewer runs another model (own_review_model's None): the
+                # pre-flight looked up the build's model alone.
+                rcli = v.reviewer_cli(a.cli, wt)
+                if rcli != a.cli or own_review_model(a, state) is None:
+                    # the review row's shape for that reviewer, the one its review turn will start (S4's role table)
+                    rshape = v.resolve_role("vendor.review", rcli, inspect_only=True)
+                    rwhy = vendorreview.ready(rcli, rshape["model"], rshape["effort"], wt, a.cli)
+                    stop = vendorreview.refuse(rcli, rwhy) if rwhy else None
+                    if isinstance(stop, v.LimitStop):   # a spent limit, the owner's unknown or a host fault waits; a hold goes on
+                        raise stop
+
         def resume_ci(tip: str) -> "bool | None":
             """Rejoin CI before the start merge. Dispatch needed the brief for its own gates. Only its
             just-recorded, unpublished restore may come off, and a conflict needs it back for the builder."""
-            nonlocal prepared, base_tip
+            nonlocal prepared, base_tip, resumed_checked
             head = v.git(wt, "rev-parse", "HEAD")
             if head not in (tip, state.get("vendor_pending_restore")) or v.git(wt, "status", "--porcelain"):
                 return None
@@ -6348,12 +6422,32 @@ def run(a):
                          brief_blob=step["blob"], resumed_ci=tip)
             base_tip = tip
             save_state()
+            state["step_owed"] = True
             try:
-                return check_once(resume=True)
+                if not pending_resume and not prepared:
+                    # a limit stop before the build was prepared: no check has read this tip yet, so the loop's own
+                    # preparation comes first. A main in conflict with it is the start merge's and the builder's
+                    check_gated()
+                    if not free and not finish_only and json.loads(br_call("lane", str(wt)))["build_loop"]:
+                        fetch_main(wt, main)
+                        merged = _merge_tree(wt, "refs/remotes/origin/" + main, "HEAD")
+                        if merged is None or merged.returncode:
+                            raise MainMoved("main conflicts with the build")
+                        prepare()
+                green = check_once(resume=True)
+                resumed_checked = not pending_resume   # a CI wait stopped before any turn keeps its step (exit 4)
+                return green
             except MainMoved:
                 if head != tip:
                     br_call("restore-brief", str(wt))
-                prepared = False
+                elif v.git(wt, "rev-parse", "HEAD") != tip:
+                    # this resume's own preparation took the brief off; a later brief on HEAD leaves none to restore
+                    try:
+                        br_call("restore-brief", str(wt))
+                    except v.Refused as ex:
+                        if stopped_by_signal(ex):
+                            raise
+                prepared = state["step_owed"] = False
                 state["resumed_ci"] = None
                 return None
 
@@ -6403,6 +6497,8 @@ def run(a):
                         v.git(wt, "merge", "--abort")
                     if not conflicts:
                         raise refused   # a lock, an untracked file: no conflict, so the fetch's road, a wait
+                    # whatever the merge run leaves, the next run takes the start merge's road, then a builder turn
+                    state["step_owed"] = False
                     state.setdefault("merge_runs", []).append({"at": int(time.time()),
                                                                "files": conflicts[:20]})
                     save_state()
@@ -6524,12 +6620,16 @@ def run(a):
                 state["builder_trees"] = builder_trees(state) + [found]
             yes = ("1", "True", "true")
             pending_resume = str(state.get("vendor_pending_built") or "") in yes
+            limit_resume = str(state.get("vendor_limit_built") or "") in yes
             pending_tip = str(state.get("vendor_pending_tip") or "")
-            if (step and pending_resume and re.fullmatch(r"[0-9a-f]{40}", pending_tip)
-                    and not restored and not standing and not answered and not answers_note):
+            if (step and (pending_resume or limit_resume) and re.fullmatch(r"[0-9a-f]{40}", pending_tip)
+                    and not restored and not standing and not answered and not answers_note
+                    and (pending_resume or (state.get("note") or "") == (step.get("note") or ""))):
                 env["DISPATCH_BRIEF"] = step["blob"]
                 if a.cli == "codex":   # its first turn may be the review, whose pre-flight judges an agy login's limits alone
                     v.limits_gate(a.cli, wt, first_ask())
+                if not pending_resume:
+                    ask_reviewer()
                 resumed_check = resume_ci(pending_tip)
             if not restored and resumed_check is None:
                 try:
@@ -6621,7 +6721,6 @@ def run(a):
             # A run stopped on a usage limit or waiting on CI after its build turn committed resumes the same way
             # (vendor_limit_built, account-drain S5; vendor_pending_built, vendor-pending-retry), with no failure to fix
             retry_resume = bool(state.get("vendor_retry_why")) and str(state.get("vendor_retry_built") or "") in yes
-            limit_resume = str(state.get("vendor_limit_built") or "") in yes
             # park-prevention S2: a `ci` park its sweep woke (CI answered on the held tip) resumes too: the build is on
             # the branch, and the loop goes on from its check, which now reads CI's verdict (green: its review; red: its
             # fix round)
@@ -6658,24 +6757,8 @@ def run(a):
                 prompt += "\n\n" + state["note"]
             if state.get("vendor_retry_why"):
                 prompt += "\n\nVendor retry after failed run: " + state["vendor_retry_why"]
-            if (resuming and limit_resume and not finish_only and not landing and not standing and (not free or gated_why())
-                    and json.loads(br_call("lane", str(wt)))["build_loop"]):
-                # A resume after a limit asks a cross-vendor reviewer first: the fire's pre-flight reads the builder's
-                # CLI alone, so a reviewer still spent would cost a builder turn and a check on every claim before the
-                # review met the same limit (the landing review of reviewer-limit-parks). Stopping here is a limit
-                # before any turn: exit 4, dispatch's limit skip, the build kept. Only where a review follows: a
-                # finish-only brief, a free build on no gated path or the docs lane never calls the reviewer, and a docs resume whose turn adds code
-                # meets the review's own limit after that one turn, as on main.
-                # The build's own CLI is asked too where its reviewer runs another model (own_review_model's None): the
-                # pre-flight looked up the build's model alone.
-                rcli = v.reviewer_cli(a.cli, wt)
-                if rcli != a.cli or own_review_model(a, state) is None:
-                    # the review row's shape for that reviewer, the one its review turn will start (S4's role table)
-                    rshape = v.resolve_role("vendor.review", rcli, inspect_only=True)
-                    rwhy = vendorreview.ready(rcli, rshape["model"], rshape["effort"], wt, a.cli)
-                    stop = vendorreview.refuse(rcli, rwhy) if rwhy else None
-                    if isinstance(stop, v.LimitStop):   # a spent limit, the owner's unknown or a host fault waits; a hold goes on
-                        raise stop
+            if resuming and limit_resume and resumed_check is None:
+                ask_reviewer()
             if resumed_check is not None:
                 refused = None
                 print("== vendor CI: resumed the check at %s without a build turn" % pending_tip[:12], flush=True)
@@ -6714,20 +6797,11 @@ def run(a):
                 if getattr(end, "built", False):
                     state["no_commit_built"] = True
                 raise end
-            if free and not finish_only:
-                # the population: a completed diff on a gated path (review-gate's classes 1 and 2, the lane's judge),
-                # or a lane that does not read, runs the loop whatever its hash, reported apart
-                gated = gated_why()
-                if gated:
-                    free = False
-                    state.update(population="gated", road="loop", gated=str(gated)[:300])
-                    save_state()
+            check_gated()
             if free:
                 outcome, why, exit_code = free_end()
                 if outcome is None:
-                    free = False
-                    state.update(population="gated", road="loop", gated=why)
-                    save_state()
+                    check_gated(why)
             if not free:
                 n = 0
                 diverged = False   # an exit 5 or 6 ended the record itself: no end after the loop
@@ -6829,6 +6903,7 @@ def run(a):
                         save_state()
                     cost_phase = "review_reviewers"
                     review = read_round(wt, ".review-%d" % n)
+                    reviewed = True
                     cost_phase = "review_fixes"
                     state["turn_pid"] = None
                     state["rounds"] = n
@@ -7112,7 +7187,7 @@ def run(a):
             silent_merge = isinstance(ex, v.TurnSilent) and bool(state.get("merge_turns"))
             before_turn = (outcome in ("failed", "limit") and not isinstance(ex, (v.GithubLimit, v.HandoffNotReady))
                            and not state.get("turns")
-                           and not prepared and not review_turns and not silent_merge
+                           and not prepared and not review_turns and not silent_merge and not resumed_checked
                            and not why.startswith("launcher stopped by signal") and not state.get("ending"))
             if before_turn:
                 exit_code, why = 4, "refused for now: before any vendor turn: " + why
@@ -7122,6 +7197,9 @@ def run(a):
             if owner_stop:
                 state["owner_stop"] = True
             state["checkpoint_unsafe"] = tainted or bool(getattr(ex, "no_push", False))
+            # no step over a merge run that may still work in this tree (its no_push stop)
+            limit_tip = (pending_limit_head(why) if limit and not before_turn and not owner_stop
+                         and not state["checkpoint_unsafe"] else None)
             if checkpoints and state.get("turns") and not state["checkpoint_unsafe"]:
                 try:
                     checkpoints.attempt("run ended: " + outcome)
@@ -7130,8 +7208,14 @@ def run(a):
                 except v.Refused as stop:   # a second signal during the last save: the end is still recorded
                     state["checkpoint_error"] = str(stop)[:500]
                 checkpoint_final = True
+            if limit_tip and not tainted and not state.get("checkpoint_error"):
+                snap = state.get("snapshot") or (checkpoints.receipt() if checkpoints else None)
+                # an open snapshot may hold work the tip lacks
+                if (not snap or snap.get("consumed")) and keep_step(limit_tip):
+                    keep_tip = state["checked_tip"] = limit_tip
             with contextlib.suppress(v.Refused):
-                # A CI wait leaves the loop open: end held would retire the shared intent and publish a new head.
+                # A CI wait, or a limit before the check or review, leaves the loop open: end held would retire the
+                # shared intent and publish a new head.
                 if (not keep_tip and not before_turn and not free and (not docs_only or review_started or prepared)
                         and not tainted and not review_ended and not owner_stop
                         # over a written split trailer a held end is taken, and its fresh record would no longer mark that
@@ -7222,7 +7306,7 @@ def run(a):
             state["stopped"] = stopped   # trim counts a stop as no arm's failure (the end row carries it)
             state["retry_claude"] = False   # kept for older readers: the vendor draw stands
             state["retry_vendor"] = (outcome == "failed" and not stopped
-                                     and (state["turns"] > 0 or prepared or review_turns > 0 or silent_merge))
+                                     and (state["turns"] > 0 or prepared or review_turns > 0 or silent_merge or resumed_checked))
             save_state()
             # an owner's fence that could not say ends `limit` (a wait), but it is the refusal the file missed
             # `stopped` misses a signal a limits gate caught and worded as its own; matched in the gate's words, since a

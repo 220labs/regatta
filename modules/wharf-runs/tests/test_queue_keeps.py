@@ -3804,6 +3804,78 @@ with patch.object(q, "free_fields", return_value={"running_on": None, "freed_at"
     ok(r_cwput == (True, "replaced") and E_cw[k_cw].get("vendor_limit_built") is True
        and E_cw[k_cw].get("vendor_pending_retries") == 2,
        "non-person put after pending-to-limit transition keeps vendor_limit_built (%s, %s)" % (r_cwput, E_cw[k_cw]))
+    # limit stop carrying a pending step (checked_tip + pending_context) exposes vendor_pending_tip,
+    # vendor_pending_context, start_job env, replacement put preservation, and vendor_attempted.
+    ctx_kl = {"branch": E_cw[k_cw]["branch"], "tip": SHA_, "brief": "docs/handoff/2026-11-25-s4vpendcw.md",
+              "blob": SHA4, "intent": "Build it.\n", "work": "w", "shape": "loop", "prepared": True,
+              "result": {"outcome": "done", "tip": SHA4}, "last_answer": "Built.", "next_blob": "", "next": False}
+    E_cw[k_cw].update(state="running", running_on="laptop", session="cw-6", lease_n=6)
+    run(E_cw, q.vendor_end_op(k_cw, E_cw[k_cw],
+                              {"mode": "vendor", "outcome": "limit", "turns": 1, "session": "cw-6",
+                               "branch": E_cw[k_cw]["branch"], "tip": SHA_, "checked_tip": SHA_,
+                               "brief": ctx_kl["brief"], "result": ctx_kl["result"], "last_answer": "Built.",
+                               "pending_context": ctx_kl, "ended": 4800, "end_reason": "usage limit", "built": True},
+                              REPO, "laptop", "fleet:" + k_cw))
+    lbl_kl, _ = q.start_job(sctx, fleet(), k_cw, E_cw[k_cw], "org.example.claude.cwlimctx")
+    env_kl = plistlib.loads(next(x for x in q.run_plists(lbl_kl) if x.exists()).read_bytes())["EnvironmentVariables"]
+    ok(E_cw[k_cw].get("vendor_limit_built") is True and "vendor_pending_built" not in E_cw[k_cw]
+       and E_cw[k_cw].get("vendor_pending_tip") == SHA_ and E_cw[k_cw].get("vendor_pending_context") == ctx_kl
+       and env_kl.get("DISPATCH_VENDOR_LIMIT_BUILT") == "1"
+       and "DISPATCH_VENDOR_PENDING_BUILT" not in env_kl
+       and env_kl.get("DISPATCH_VENDOR_PENDING_TIP") == SHA_,
+       "limit end with checked_tip carries pending step context and env (%s, %s)" % (E_cw[k_cw], env_kl))
+    ok(q.vendor_attempted(E_cw[k_cw], {"branch": E_cw[k_cw]["branch"], "turns": 0, "retry_vendor": True,
+                                      "resumed_ci": SHA_, "vendor_pending_tip": SHA_}) is True
+       and q.vendor_attempted(E_cw[k_cw], {"branch": E_cw[k_cw]["branch"], "turns": 0, "retry_vendor": True,
+                                           "resumed_ci": SHA4, "vendor_pending_tip": SHA_}) is False,
+       "vendor_attempted accepts resumed limit run only when resumed_ci matches vendor_pending_tip")
+    reput_kl = dict(ljob("s4vpendcw", env={"DISPATCH_ARM": "gpt-big:0:2026-11-23:0"},
+                         args=["--harness", "codex", "--priority", "high"]),
+                    id="s4vpendcw-prio-kl", priority="high")
+    E_kl_new = copy.deepcopy(E_cw)
+    r_klnew = run(E_kl_new, {"op": "put", "key": k_cw, "entry": dict(
+        ljob("s4vpendcw", env={"DISPATCH_ARM": "gpt-big:0:2026-11-23:0"}, args=["--harness", "codex", "--note", "new-step"]),
+        id="s4vpendcw-klnew")})
+    r_klput = run(E_cw, {"op": "put", "key": k_cw, "entry": reput_kl})
+    ok(r_klput == (True, "replaced") and E_cw[k_cw].get("vendor_limit_built") is True
+       and E_cw[k_cw].get("vendor_pending_tip") == SHA_ and E_cw[k_cw].get("vendor_pending_context") == ctx_kl
+       and r_klnew == (True, "replaced") and "vendor_pending_tip" not in E_kl_new[k_cw]
+       and "vendor_pending_context" not in E_kl_new[k_cw],
+       "non-person put keeps limit pending step context for same step and drops it for new step (%s, %s, %s)" % (r_klput, E_cw[k_cw], r_klnew))
+    E_cw[k_cw].update(state="running", running_on="laptop", session="cw-7", lease_n=7)
+    run(E_cw, q.vendor_end_op(k_cw, E_cw[k_cw],
+                              {"mode": "vendor", "outcome": "limit", "turns": 1, "session": "cw-7",
+                               "ended": 4900, "end_reason": "usage limit", "built": False},
+                              REPO, "laptop", "fleet:" + k_cw))
+    ok(E_cw[k_cw].get("vendor_limit_built") is True
+       and "vendor_pending_tip" not in E_cw[k_cw] and "vendor_pending_context" not in E_cw[k_cw],
+       "later limit end without checked_tip clears stale pending step (%s)" % (E_cw[k_cw],))
+    # Limit stop with built=False under vendor_wake (and under validated pending_context alone) still sets
+    # vendor_limit_built=True, exposes env, and keeps vendor_pending_tip/context.
+    for case_i, wake_val in enumerate(("CI green on bbbbbbbb: its review goes on", None), start=8):
+        e_wk = copy.deepcopy(ljob("s4vpendcw", env={"DISPATCH_ARM": "gpt-big:0:2026-11-23:0"},
+                                  args=["--harness", "codex"]))
+        e_wk.update(id="s4vpendcw-wk-%d" % case_i, state="running", running_on="laptop",
+                    session="cw-%d" % case_i, lease_n=case_i)
+        if wake_val:
+            e_wk["vendor_wake"] = wake_val
+        state_wk = {k_cw: e_wk}
+        run(state_wk, q.vendor_end_op(k_cw, state_wk[k_cw],
+                                      {"mode": "vendor", "outcome": "limit", "turns": 1, "session": "cw-%d" % case_i,
+                                       "branch": e_wk["branch"], "tip": SHA_, "checked_tip": SHA_,
+                                       "brief": ctx_kl["brief"], "result": ctx_kl["result"], "last_answer": "Built.",
+                                       "pending_context": ctx_kl, "ended": 4900 + case_i,
+                                       "end_reason": "usage limit", "built": False},
+                                      REPO, "laptop", "fleet:" + k_cw))
+        lbl_wk, _ = q.start_job(sctx, fleet(), k_cw, state_wk[k_cw], "org.example.claude.cwwk%d" % case_i)
+        env_wk = plistlib.loads(next(x for x in q.run_plists(lbl_wk) if x.exists()).read_bytes())["EnvironmentVariables"]
+        ok(state_wk[k_cw].get("vendor_limit_built") is True
+           and state_wk[k_cw].get("vendor_pending_tip") == SHA_
+           and state_wk[k_cw].get("vendor_pending_context") == ctx_kl
+           and env_wk.get("DISPATCH_VENDOR_LIMIT_BUILT") == "1"
+           and env_wk.get("DISPATCH_VENDOR_PENDING_TIP") == SHA_,
+           "limit end with built=False (wake=%r) keeps vendor_limit_built and pending context (%s, %s)" % (
+               wake_val, state_wk[k_cw], env_wk))
     # Non-ledger 3rd pending end (state=ended, outcome=pending, vendor_pending_built=True) preserves vendor_pending_built on re-dispatch put.
     nl3 = {k_cw: {"id": "nl3-1", "key": k_cw, "repo": str(REPO), "branch": "claude/laptop/2026-11-25-s4vpendcw",
                   "topic": "s4vpendcw", "state": "running", "running_on": "laptop", "session": "nl3-s",
