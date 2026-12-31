@@ -408,8 +408,8 @@ or a glob (`acme-*`; `*` spans `/`) matched against the key and, when git cannot
 so a repo cloned later is the tenant's the day it lands. With no reading of the tenant login's
 limits, pick runs it there rather than nothing (bar an Antigravity row on a live pick, below), as no other row may; a tenant of several logins runs the first unread
 one only once every row was tried, so a later login of the tenant with room runs first (tenant-unknown-last), while the
-primary's rule still runs at once. Neither road takes a Claude login whose last known week, not yet reset, is at or over
-the bar for the work, though the answer now lacks it (note_week, 2026-12-31). `holds_denied` ignores tenancy, a folder
+primary's rule still runs at once. Neither road takes a Claude login whose last known week, read under 12 hours ago and not
+yet reset, is at or over the bar for the work, though the answer now lacks it (note_week, 2026-12-31). `holds_denied` ignores tenancy, a folder
 holding a tenant's repo loads nothing of it, bar one tenant: the one holding the vault (`lighthouse/vault`), whose files the
 default dir's CLAUDE.md imports. A folder holding any of that tenant's repos is off every row but the tenant's, the default dir's
 included (confidential-reach S7, 2026-10-26: the vault is a tenant like any other, and its tenant replaced the work seats' deny
@@ -4914,12 +4914,15 @@ def agy_read(a):
 
 # get_usage may answer a success whose every window is null (seen 2026-10-18), or lose one figure. Such an answer replaced
 # a reading of 97 % against a 40 % ceiling as "limits unknown", which the primary runs "rather than nothing" (logbook
-# unread-primary-over-bar, 2026-12-31: four builds). A week's use only grows until its reset, so the last week read still
-# says when to refuse. The answer stays the reading in everything else: its times, 5-hour window, Fable and plan.
+# unread-primary-over-bar, 2026-12-31: four builds). A week's use seldom falls before its reset, so the last week read
+# still says when to refuse; but Anthropic may refresh a week early and a soft bar's pace catches up with a week, so it
+# says so for NOTE_S alone. The answer stays the reading in everything else: its times, 5-hour window, Fable and plan.
+NOTE_S = 12 * 3600
+
+
 def note_week(lim, prev, t):
     """Claude answer LIM, with `last_week` where it has no week: the last one read ({seven_day, seven_day_resets, at}),
-    from the row's own cached record PREV or the note PREV carries, until its reset; one with no reset time is not
-    kept, as nothing would end it. It refuses only (known_week)."""
+    from the row's own cached record PREV or the note PREV carries, while it stands (noted). It refuses only (known_week)."""
     if _finite(lim.get("seven_day")) or not prev:
         return lim
     was = prev["limits"]
@@ -4929,9 +4932,9 @@ def note_week(lim, prev, t):
 
 
 def noted(note, t):
-    """Whether NOTE is a week read whose reset is still to come at T."""
+    """Whether NOTE is a week read under NOTE_S before T, whose reset is known and still to come."""
     return (isinstance(note, dict) and all(_finite(note.get(k)) for k in ("seven_day", "seven_day_resets", "at"))
-            and note["seven_day_resets"] > t)
+            and note["seven_day_resets"] > t and t - note["at"] < NOTE_S)
 
 
 def known_week(a, lim, t, at):
@@ -5066,6 +5069,11 @@ def limits(a, cached=False, reg=None):
         lim = note_week(lim, prev, at)
     if not (prev and _finite(prev.get("from")) and prev["from"] > started):
         _write_probe_cache(a, lim, at, started)
+    elif a["provider"] == "claude" and _finite(lim.get("seven_day")):
+        # the later-begun answer stays the reading; where it has no week, this one's is the last read
+        kept = note_week(prev["limits"], {"limits": lim, "at": at}, at)
+        if kept is not prev["limits"]:
+            _write_probe_cache(a, kept, prev["at"], prev["from"])
     for w in lim["locked"]:  # R11: the probe is the second writer of an exhaustion
         if a["provider"] == "codex" and (lim.get(w) or 0) < 100:
             continue  # a lock the Codex server reports, not a full window: judge refuses it; no week-long cooldown (review 2026-10-17)
@@ -7740,12 +7748,15 @@ def _pick(reg, kind=None, provider=None, bound=False, cached=False, repo=None, a
     raise Short(skipped)
 
 
+def may_lift(a, bar_why):
+    """Whether the overdraw pass may look past row a's refusal BAR_WHY at all: never past a hard bar's."""
+    return may_overdraw(a) and not any(w in bar_why for w in ("(finish ceiling)", "(week hard ceiling", "(lend bar"))
+
+
 def lift_bar(a, bar_why):
     """The week bar the overdraw pass judges row a by, past its refusal BAR_WHY, as (bar, its words); None where that
     refusal or the row is outside the lift (lift, header "Overdraw")."""
-    if not may_overdraw(a):
-        return None
-    if "(finish ceiling)" in bar_why or "(week hard ceiling" in bar_why or "(lend bar" in bar_why:
+    if not may_lift(a, bar_why):
         return None
     live, src, _ = live_week_max(a.get("label"))
     if live is not None and not src.endswith(" *:"):
@@ -7787,13 +7798,15 @@ def lift(over, t, allow_overage, skipped, reg=None, repo=None, own=False, finish
     `week_finish_hard_max`, `week_lend_hard_max` / `lend_max`, and an own live `lighthouse/week-max` line) are never
     lifted. The row returned is a copy carrying `overdraw`, what the caller hands `account overdraw-log` at its start."""
     for a, lim, at, bar_why in over:
-        lifted = lift_bar(a, bar_why)
-        if not lifted:
+        if not may_lift(a, bar_why):
             continue
         if reg is not None and lend_bar(reg, a, lim, repo, own, finish=finish, held=False):
             # week_lend_hard_max is hard (Addendum): even if soft < lend_bar was what judge refused first, never lift
             # past the lend bar; held room lends through the pick's own pass, never on top of an overdraw (S4's review)
             skipped[:] = [(l, lend_bar(reg, a, lim, repo, own, finish=finish, held=False) if l == a["label"] else w) for l, w in skipped]
+            continue
+        lifted = lift_bar(a, bar_why)
+        if not lifted:
             continue
         bar, od_why = lifted
         ok, why = judge(a, lim, t, allow_overage, at, bar=bar, bar_why=od_why)
@@ -9335,7 +9348,9 @@ def pick_for_ship(reg, key, kind=None, provider=None, cached=False, repo=None, p
                 seen = _DRAIN_SEEN.pop(a["label"], None)   # the drain line on a ship's own row, logged as pick's walk is
                 if not ok:
                     why = unread_why(reg, a, lim, t, at, why, repo, own, finish)
-                lent = lend_bar(reg, a, lim, repo, own, at=at, finish=finish) if ok else "(lend bar" in why
+                # an unread row moves only where it would else have run unread, as the primary does; another waits
+                lent = (lend_bar(reg, a, lim, repo, own, at=at, finish=finish) if ok
+                        else a.get("primary") and "(lend bar" in why)
                 lent_seen = _LEND_SEEN.get(a["label"]) if ok else None
                 if lent:
                     # past its lend bar the login takes its own work only, so another repo's ship moves on, as from

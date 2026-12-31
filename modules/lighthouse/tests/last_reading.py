@@ -19,9 +19,9 @@ NOW = 1800000000
 H = 3600
 MIN = 60
 ADDRESS = "main" + "@example.com"
-UNREAD = "limits unknown — the primary runs it rather than nothing"
 # get_usage's answer on <dir>/stub-usage, a JSON `rate_limits` or null (every window null); with no such file, no answer.
-# <dir>/later: another probe's record, cached while this one runs. <dir>/dead: it names no plan, as a login the server no longer takes (`auth status` still says logged in)
+# <dir>/later: another probe's record, cached while this one runs. <dir>/dead: it names no plan, as a login the server no
+# longer takes (`auth status` still says logged in)
 STUB = r'''#!/bin/sh
 dir="${CLAUDE_CONFIG_DIR:-$STUB_HOME/.claude}"
 [ "$1" = auth ] && { echo '{"loggedIn": true, "authMethod": "claude.ai", "email": "ADDRESS"}'; exit 0; }
@@ -88,10 +88,16 @@ class LastReading(unittest.TestCase):
         return json.loads(r.stdout)
 
     def read(self, home, week, five=10, at=0):
-        """A probe of HOME's login that reads WEEK, cached AT."""
-        self.answer(home, week, five)
+        """HOME's record of a probe AT that read WEEK, as account writes it (a CLI call costs a quarter of a second)."""
         label = next(r["label"] for r in self.rows if r["home"] == str(home))
-        self.assertEqual(self.account("limits", label, at=at)[0]["limits"]["seven_day"], week)
+        lim = {"plan": "max", "locked": [], "fable": None, "kinds": [], "seven_day": week, "seven_day_resets": NOW + 60 * H,
+               "five_hour": five, "five_hour_resets": NOW + 3 * H, "fable_week": None, "fable_week_resets": None, "extra_usage": None}
+        (home / "usage-probe.json").write_text(json.dumps({"at": NOW + at, "limits": lim, "from": NOW + at, "account": "u-" + label}))
+
+    def ship(self, label):
+        """Ship s1, pinned to LABEL."""
+        (self.home / ".claude").mkdir(exist_ok=True)
+        (self.home / ".claude/account-ships.json").write_text(json.dumps({"s1": {"label": label, "at": NOW}}))
 
     def why(self, got, label):
         self.assertIsNone(got["account"], got)
@@ -120,16 +126,29 @@ class LastReading(unittest.TestCase):
         self.assertEqual((c["at"], c["from"], c["limits"]["seven_day"]), (NOW + 14 * MIN, NOW + 14 * MIN, None), "the answer is the reading")
         self.assertEqual(c["limits"]["last_week"], {"seven_day": 97, "seven_day_resets": NOW + 60 * H, "at": NOW})
 
-    def test_blank_after_blank_carries_the_week_to_its_reset(self):
+    def test_blank_after_blank_carries_the_week_for_twelve_hours(self):
         main = self.row("main", primary=True)
         self.read(main, 97)
         self.answer(main)
-        for h in (1, 2, 3, 59):
+        for h in (1, 6, 11):
             why = self.why(self.account("pick", at=h * H), "main")
-        self.assertTrue(why.endswith("(last read 2.4 days ago)"), why)
-        self.unread("pick", "--cached", at=61 * H)
-        self.unread("pick", at=61 * H)
+        self.assertTrue(why.endswith("(last read 11 h ago)"), why)
+        self.unread("pick", "--cached", at=13 * H)   # the note is still in the record, and no longer judged
+        self.unread("pick", at=13 * H)
         self.assertNotIn("last_week", self.cached(main)["limits"])
+
+    def test_the_weeks_reset_ends_the_note_sooner(self):
+        main = self.row("main", primary=True)
+        self.read(main, 97, at=55 * H)
+        self.answer(main)
+        self.assertIn("week 97%", self.why(self.account("pick", at=59 * H), "main"))
+        self.unread("pick", "--cached", at=61 * H)
+
+    def test_the_note_is_paced_at_its_own_time(self):
+        main = self.row("main", primary=True, rules={"week_soft_max": 40, "week_hard_max": 90})
+        self.read(main, 70)   # 64% of the week had gone when it was read, 71% has 11 h later
+        self.answer(main)
+        self.assertIn("week 70% ≥ 40% (week ceiling)", self.why(self.account("pick", at=11 * H), "main"))
 
     def test_an_answer_with_a_week_ends_the_note(self):
         main = self.row("main", primary=True)
@@ -199,7 +218,6 @@ class LastReading(unittest.TestCase):
     def test_no_answer_is_judged_by_the_record_as_before(self):
         main = self.row("main", primary=True)
         self.read(main, 97)
-        (main / "stub-usage").unlink()
         self.assertRegex(self.why(self.account("pick", at=2 * H), "main"), r"^week 97% ≥ 40% \(week hard ceiling\); resets [^()]+$")
 
     def test_another_logins_week_is_not_carried(self):
@@ -240,8 +258,28 @@ class LastReading(unittest.TestCase):
             (main / "later").write_text(json.dumps(later))
             self.answer(main, week=week, five=50)
             got = self.account("limits", "main", at=H)[0]
-            self.assertEqual(self.cached(main), later, week)
+            c = self.cached(main)
+            note = c["limits"].pop("last_week")
+            self.assertEqual((note["seven_day"], note["at"]), (30, NOW + H) if week else (97, NOW), "the last week read")
+            self.assertEqual(c, dict(later, limits={k: v for k, v in later["limits"].items() if k != "last_week"}), week)
         self.assertIn("week 97% ≥ 40%", got["why"])
+
+    def test_a_slower_probes_week_is_noted_on_the_later_blank(self):
+        main = self.row("main", primary=True)
+        self.answer(main)
+        self.account("limits", "main", at=2 * H)
+        later = self.cached(main)
+        (main / "usage-probe.json").unlink()
+        (main / "later").write_text(json.dumps(later))
+        self.answer(main, week=97, five=10)
+        self.account("limits", "main", at=H)
+        self.assertIn("(last read 1 h ago)", self.why(self.account("pick", "--cached", at=2 * H), "main"))
+        read = json.loads(json.dumps(later))
+        read["limits"].update(seven_day=20, seven_day_resets=NOW + 60 * H)
+        (main / "later").write_text(json.dumps(read))
+        (main / "usage-probe.json").unlink()
+        self.account("limits", "main", at=H)
+        self.assertEqual(self.cached(main), read, "a later answer with its own week keeps it")
 
     def test_an_answer_without_fable_is_no_fable_room(self):
         main = self.row("main", primary=True)
@@ -320,6 +358,33 @@ class LastReading(unittest.TestCase):
             for road in (("pick",), ("pick", "--ship", "s1")):
                 self.assertIn("week 50% ≥ 5% (lend bar", self.why(self.account(*road, *repo, at=at), "main"), road)
             self.assertIn("week 50% ≥ 5% (lend bar", self.account("limits", "main", *repo, at=at)[0]["why"])
+
+    def test_a_ship_pinned_past_the_lend_bar_moves_off_a_blank_primary_alone(self):
+        self.tenants = {"acme": {"repos": ["acme-*"]}}
+        lend = {"week_soft_max": 90, "week_hard_max": 90, "week_lend_hard_max": 5}
+        main = self.row("main", primary=True, tenant="acme", rules=lend)
+        spare = self.row("spare", rules=lend)
+        road = ("pick", "--ship", "s1", "--repo", str(self.home / "projects/app"))
+        self.read(main, 50)
+        self.answer(main)
+        self.answer(spare, week=2, five=10)
+        self.ship("main")
+        self.assertEqual(self.account(*road, at=H)["account"], "spare")
+        self.read(spare, 50, at=2 * H)
+        self.answer(spare)
+        for week in (None, 2):   # a login that would not have run unread waits, as before the note, whatever the primary reads
+            self.answer(main, week=week)
+            self.ship("spare")
+            self.assertIn("spare", self.why(self.account(*road, at=3 * H), "spare"))
+
+    def test_an_overdraw_past_the_lend_bar_says_so(self):
+        self.tenants = {"acme": {"repos": ["acme-*"]}}
+        main = self.row("main", primary=True, tenant="acme",
+                        rules={"week_soft_max": 40, "week_hard_max": 90, "week_lend_hard_max": 45, "overdraw": True})
+        (self.home / "config/lighthouse/week-max").write_text("main:40\n")   # its own live line, which no overdraw lifts either
+        self.read(main, 60)
+        got = self.account("pick", "--cached", "--overdraw", "--repo", str(self.home / "projects/app"))
+        self.assertIn("week 60% ≥ 45% (lend bar", self.why(got, "main"))
 
 
 if __name__ == "__main__":

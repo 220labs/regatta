@@ -72,6 +72,11 @@
   at or over the bar for the work (soft, hard, overdraw, drain line or lend) does, with `(last read 14 min ago)`; so
   does a week read beside a lost 5-hour figure. Under the bar the login is "limits unknown", as before. An older
   version that writes the record drops the note (`tests/last_reading.py`).
+  The note also ends 12 hours after it was read (week-note-expiry, 2026-12-31): a week refreshed early, or a soft bar
+  whose pace has caught up with it, no longer keeps a login out for days of blank answers. A week read by a slower probe
+  is noted on a blank answer begun after it, not dropped; a ship pinned to an unread login past its lend bar moves only
+  off the primary, and waits elsewhere, as before the note; and an overdraw refused past the lend bar says so again
+  where the login also has its own live `week-max` line.
 - `account.judge` lets an ongoing caller relax the 5-hour pair's soft bar and pace while keeping every hard and
   weekly ceiling. The default verdict and pick's words stay the same; limits listings mark a refusal by that
   soft bar (`window_soft`) and give an Antigravity login's 5-hour hard ceiling (`window_hard`), every layer read.
