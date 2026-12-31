@@ -35,6 +35,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tarfile
 import io
 import tempfile
@@ -728,6 +729,8 @@ TOOL_TIMEOUT = 600    # one run of either binary: a 6,000-line suite takes shell
 # Bound its input, not the runner labels: the known killed files are 450-700 KB. Below this limit a SIGKILL
 # still retries without extended analysis. This is a workload bound, not an RSS guarantee.
 SC_EXTENDED_MAX_BYTES = 256 * 1024
+SC_OOM_ADJ_PATH = "/proc/self/oom_score_adj"
+SC_OOM_SCORE_ADJ = "1000"
 # One shellcheck at a time; the wait is not counted in TOOL_TIMEOUT, and a retry keeps its slot.
 SHELLCHECK_SLOTS = threading.BoundedSemaphore(1)
 FETCH_TIMEOUT = 180
@@ -876,6 +879,22 @@ def noqa_clears(codes: list, code: str) -> bool:
     return any(code == c or (c.isalpha() and code.startswith(c)) for c in codes)
 
 
+def _shellcheck_cmd(cmd: list) -> list:
+    """On Linux, raise only the shellcheck child's oom_score_adj to 1000 before exec so a runner's OOM kill
+    picks shellcheck rather than its caller and the SIGKILL fallback runs. Uses /bin/sh + exec (posix_spawn)
+    instead of preexec_fn because quality invokes shellcheck_hits from a ThreadPoolExecutor; write failures
+    are ignored and non-Linux platforms are unchanged."""
+    if sys.platform.startswith("linux") and os.path.exists("/bin/sh"):
+        return [
+            "/bin/sh", "-c",
+            'p=$1; shift; { printf "%s\\n" "$1" > "$p"; } 2>/dev/null || true; shift; exec "$@"',
+            "quality-shellcheck",
+            SC_OOM_ADJ_PATH,
+            SC_OOM_SCORE_ADJ,
+        ] + cmd
+    return cmd
+
+
 def shellcheck_hits(binary: str, rel: str, text: str, extended: bool = True) -> tuple[list, bool]:
     """(hits, extended analysis used), hits being (line, 'SCnnnn level: message', the line's text).
 
@@ -895,13 +914,15 @@ def shellcheck_hits(binary: str, rel: str, text: str, extended: bool = True) -> 
         tail = [] if text.startswith("#!") else ["--shell=bash"]
         env = {k: v for k, v in os.environ.items() if k != "SHELLCHECK_OPTS"}   # the verdict is the gate's, not a login's
         with SHELLCHECK_SLOTS:
-            r = subprocess.run(args + ["--extended-analysis=%s" % str(extended).lower()] + tail + [p],
-                               capture_output=True, timeout=TOOL_TIMEOUT, env=env)
+            r = subprocess.run(
+                _shellcheck_cmd(args + ["--extended-analysis=%s" % str(extended).lower()] + tail + [p]),
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=TOOL_TIMEOUT, env=env)
             if extended and r.returncode == -signal.SIGKILL:
                 shellcheck_fallback(rel, "extended analysis was killed by SIGKILL")
                 extended = False
-                r = subprocess.run(args + ["--extended-analysis=false"] + tail + [p],
-                                   capture_output=True, timeout=TOOL_TIMEOUT, env=env)
+                r = subprocess.run(
+                    _shellcheck_cmd(args + ["--extended-analysis=false"] + tail + [p]),
+                    stdin=subprocess.DEVNULL, capture_output=True, timeout=TOOL_TIMEOUT, env=env)
     try:
         comments = json.loads(r.stdout.decode("utf-8", "replace"))["comments"]
         if r.returncode not in (0, 1) or not isinstance(comments, list) or (r.returncode == 1 and not comments):

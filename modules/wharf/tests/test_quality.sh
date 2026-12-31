@@ -64,6 +64,10 @@ text = open(rest[0], encoding="utf-8").read()
 if os.environ.get("SC_STUB_LOG"):
     with open(os.environ["SC_STUB_LOG"], "a") as log:
         log.write("%s %s %s\n" % (os.path.basename(rest[0]), full, "base" if "SC_BASE" in text else "head"))
+if os.environ.get("SC_STUB_OOM_LOG") and os.path.isfile("/proc/self/oom_score_adj"):
+    with open(os.environ["SC_STUB_OOM_LOG"], "a") as log:
+        adj = open("/proc/self/oom_score_adj", encoding="utf-8").read().strip()
+        log.write("%s %s %s\n" % (os.path.basename(rest[0]), full, adj))
 if "SC_KILL_ALWAYS" in text or (full and "SC_KILL" in text):
     # Even complete JSON from a killed process must not be trusted as a clean verdict.
     print('{"comments": []}', flush=True)
@@ -741,10 +745,14 @@ echo "== shellcheck: bounded extended analysis and a visible retry after SIGKILL
 R="$T/sc-oom"; repo "$R"
 SCREL="modules/m/bin/killed.sh"
 printf '#!/usr/bin/env bash\ntrue # SC_KILL\n' > "$R/$SCREL"; commit "$R"
-out=$(q "$R" --base auto); check "$?" 0 "a killed extended pass retries successfully"
+out=$(SC_STUB_OOM_LOG="$T/sc-oom-kill.log" q "$R" --base auto); check "$?" 0 "a killed extended pass retries successfully"
 has "$out" "WAIVER shellcheck $SCREL:" "  names the file for the landing review"
 has "$out" "killed by SIGKILL" "  names the reason"
 has "$out" "--extended-analysis=false (SC2319 unavailable)" "  says which analysis was unavailable"
+if [ "$(uname -s)" = Linux ] && [ -r /proc/self/oom_score_adj ]; then
+  has "$(cat "$T/sc-oom-kill.log")" "killed.sh True 1000" "  the killed extended shellcheck child carried oom_score_adj=1000"
+  has "$(cat "$T/sc-oom-kill.log")" "killed.sh False 1000" "  and its basic fallback retry carried oom_score_adj=1000 too"
+fi
 out=$(q "$R" --whole --base auto); r=$?; check "$r" 0 "the core suite's --whole --base auto call retries too"
 has "$out" "WAIVER shellcheck $SCREL:" "  keeps the notice in --whole"
 reported=$(core_quality_report "$out" "$r"); check "$?" 0 "the core suite reports the successful quality result"
@@ -813,6 +821,62 @@ hasnt "$(cat "$T/sc-size-base.log")" " True " "  no extended pass at either end 
 printf 'true # SC_ERR\n' >> "$R/$SCREL"; commit "$R"
 out=$(q "$R" --base auto); check "$?" 1 "a new error in a size-limited comparison fails"
 has "$out" "SC1073 rose 1 -> 2" "  the size limit never excuses a real error"
+
+echo "== shellcheck: Linux child raises oom_score_adj before exec, macOS unchanged"
+out=$(python3 - "$B/../lib" "$T/stub/shellcheck" "$T" <<'PY'
+import os, sys, unittest.mock
+sys.path.insert(0, sys.argv[1])
+import qualitylib as Q
+
+stub, root = sys.argv[2], sys.argv[3]
+# macOS (and any non-Linux platform) leaves the argv untouched
+with unittest.mock.patch.object(Q.sys, "platform", "darwin"):
+    plain = [stub, "-f", "json1", "-S", "warning"]
+    assert Q._shellcheck_cmd(plain) == plain, Q._shellcheck_cmd(plain)
+
+# Linux wrapper writes 1000 to SC_OOM_ADJ_PATH and ignores write failures, even under PATH=/nonexistent
+direct = os.path.join(root, "sc-direct")
+with open(stub, encoding="utf-8") as fh:
+    body = fh.read().split("\n", 1)[1]
+with open(direct, "w", encoding="utf-8") as fh:
+    fh.write("#!%s\n%s" % (sys.executable, body))
+os.chmod(direct, 0o755)
+adj_file = os.path.join(root, "oom-adj-target")
+ro_file = os.path.join(root, "oom-adj-ro")
+open(ro_file, "w", encoding="utf-8").close()
+os.chmod(ro_file, 0o444)
+missing_file = os.path.join(root, "no-such-dir", "oom_score_adj")
+with unittest.mock.patch.object(Q.sys, "platform", "linux"):
+    with unittest.mock.patch.object(Q, "SC_OOM_ADJ_PATH", adj_file), \
+         unittest.mock.patch.dict(os.environ, {"PATH": "/nonexistent"}):
+        hits, ext = Q.shellcheck_hits(direct, "modules/m/bin/a.sh", "#!/usr/bin/env bash\ntrue # SC_ERR\n")
+        assert ext and len(hits) == 1 and hits[0][1].startswith("SC1073 "), (hits, ext)
+        assert open(adj_file, encoding="utf-8").read().strip() == "1000"
+    for bad in (missing_file, ro_file, root):
+        with unittest.mock.patch.object(Q, "SC_OOM_ADJ_PATH", bad):
+            hits, ext = Q.shellcheck_hits(direct, "modules/m/bin/a.sh", "#!/usr/bin/env bash\ntrue # SC_ERR\n")
+            assert ext and len(hits) == 1 and hits[0][1].startswith("SC1073 "), (bad, hits, ext)
+
+# On real Linux, prove the child gets 1000 while this parent keeps its original oom_score_adj
+if sys.platform.startswith("linux") and os.path.isfile("/proc/self/oom_score_adj"):
+    parent_before = open("/proc/self/oom_score_adj", encoding="utf-8").read().strip()
+    log1 = os.path.join(root, "real-oom-1.log")
+    with unittest.mock.patch.dict(os.environ, {"SC_STUB_OOM_LOG": log1}):
+        hits, ext = Q.shellcheck_hits(stub, "modules/m/bin/ok.sh", "#!/usr/bin/env bash\ntrue\n")
+        assert hits == [] and ext is True
+    assert open(log1, encoding="utf-8").read().strip() == "ok.sh True 1000"
+    assert open("/proc/self/oom_score_adj", encoding="utf-8").read().strip() == parent_before
+    log2 = os.path.join(root, "real-oom-2.log")
+    with unittest.mock.patch.object(Q, "SC_OOM_ADJ_PATH", missing_file), \
+         unittest.mock.patch.dict(os.environ, {"SC_STUB_OOM_LOG": log2}):
+        hits, ext = Q.shellcheck_hits(stub, "modules/m/bin/ok.sh", "#!/usr/bin/env bash\ntrue\n")
+        assert hits == [] and ext is True
+    assert open(log2, encoding="utf-8").read().strip() == "ok.sh True %s" % parent_before
+    assert open("/proc/self/oom_score_adj", encoding="utf-8").read().strip() == parent_before
+print("ok")
+PY
+)
+check "$out" "ok" "shellcheck raises oom_score_adj=1000 in the Linux child alone, ignores write failures, and leaves macOS unchanged"
 
 echo "== a new noqa or shellcheck directive: WAIVER with a reason, FAIL without"
 R="$T/s7"; repo "$R"

@@ -38,10 +38,12 @@ ruff and shellcheck are pinned binaries (settings/tools.json; code-quality S3, D
 (QUALITY_TOOLS, else the regatta config dir's tools/, where wharf's sync.py fetches ruff on a Mac) and then on PATH. A
 missing one fails where CI's linux-tools.sh ran, which fetches both (LINUX_TOOLS=1, exported by each Linux suite step
 beside its PATH line), and prints `SKIP <name>` anywhere else: a Mac, a Linux session host, the twin's CircleCI job.
-Shellcheck runs serially. Above 256 KiB of source, or after an extended pass dies by SIGKILL, it uses
---extended-analysis=false and prints a WAIVER naming the file and the unavailable SC2319 analysis. Both ends of
-the ratchet use the same mode; basic lint errors and a failed retry still fail. This bounds extended-analysis
-input, not process RSS, and requires no runner label changes.
+Shellcheck runs serially; on Linux the shellcheck child raises its own /proc/self/oom_score_adj to 1000 before
+exec (ignoring write failures; macOS unchanged) so an OOM kill picks shellcheck rather than quality. Above
+256 KiB of source, or after an extended pass dies by SIGKILL, it uses --extended-analysis=false and prints a
+WAIVER naming the file and the unavailable SC2319 analysis. Both ends of the ratchet use the same mode; basic
+lint errors and a failed retry still fail. This bounds extended-analysis input, not process RSS, and requires
+no runner label changes.
 
 What counts and why is lib/qualitylib.py's header; the design is docs/code-quality-2026-11-09.md ("The gate")
 in the regatta repo. Stdlib only, Python 3.9+.
@@ -312,6 +314,8 @@ def whole(root: str, rep: Report, args: list, env: dict, tools: dict, ref: str |
                 rep.say("WAIVER %s:%d cq: %s %s" % (rel, ln, name, reason))
     nb = bash_files(rep, {p: t for p, t in texts.items() if p.startswith(("modules/", ".github/"))})
     tools_said = [ruff_step(rep, texts, env, tools)]
+    if "--shellcheck-all" not in args:
+        texts.clear()   # release the tracked tree's texts before shellcheck's own peak memory
     if ref is not None:   # --whole --base: shellcheck's ratchet on the change, which the Linux share reaches this way
         mb, names, base, head = change(root, ref)
         tools_said.append(shellcheck_step(rep, names, base, head, renames(root, mb), env, tools))

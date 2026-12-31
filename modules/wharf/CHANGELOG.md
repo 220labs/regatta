@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+
 - The checkpoint's page note keeps keel's recovery command whole on a page that is up too, where a hold met while its
   Approve button was renewed was cut at 240 characters (`_names_recovery`, keel-deploy-saves S16).
 
@@ -1239,6 +1240,10 @@
   the closing lines, the report template and its preflight stay in SKILL.md; the reasons a run never acts on gather in
   `about.md`. The tests that read the skill's prose read the folder.
 
+- `quality` raises only the `shellcheck` child's `/proc/self/oom_score_adj` to `1000` before `exec` on Linux
+  (ignoring write failures; macOS unchanged; using `/bin/sh` + `exec` rather than `preexec_fn` inside the thread
+  pool), so a runner's OOM kill during extended analysis targets `shellcheck` rather than its caller and triggers the
+  existing `--extended-analysis=false` fallback (`tests/test_quality.sh`, issue [quality-oom-takes-caller]).
 - `scopes` keeps fallback freeze-policy read errors separate from an active freeze, so a carry exemption
   cannot clear unreadable policy; interactive `configure` rechecks the freeze immediately before saving.
 - Invitation acceptance's hourly stamp is checked and touched under a nonblocking lock, so simultaneous
