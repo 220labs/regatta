@@ -16,8 +16,22 @@ Untrusted, a Remote Control host will not start ("Workspace not trusted") and a 
 
   trust-projects           add the missing entries, read them back
   trust-projects --check   list what is missing; exit 1 if anything is
-  … --no-external-imports  also answer No, ahead, to the external-imports dialog for the home folder and every
-                           project (an employer login's dir; bin/account passes it, below)
+  … --no-external-imports  answer No, ahead, to the external-imports dialog for the home folder and every
+                           project too, over a Yes (an employer login's dir; bin/account passes it, below)
+
+Every dir that ends trusted (the ones this run trusts, and any entry already trusted, by hand or by Claude
+Code) also gets the external-imports dialog's No, ahead, where it holds no answer: an unattended run there
+would otherwise stop at "This project's CLAUDE.md or .claude/rules imports files outside the current working
+directory", with no one to answer (three landings on a Linux node, 2026-11-26: regatta#1047). The No is what
+the Macs' logins hold, and what Claude Code itself writes when a person picks No. A Yes a person gave is kept.
+Probed with 2.1.337 on a scratch home (docs/node-ext-imports-2026-12-03.md): the dialog asks wherever a project
+memory imports from outside the repo; the case met so far is a login whose config dir is not the default one, where the
+default dir's CLAUDE.md and rules load as an ancestor's project memory (a node's login dirs link no CLAUDE.md, the
+Macs' do). WarningShown true alone silences it, Approved false alone does not; under the No the login's own CLAUDE.md
+imports still load (user memory), and a session started at a repo's root (every dispatched run) holds back only that
+ancestor copy's; one started in a repo's subfolder reads the repo's own CLAUDE.md as an ancestor's too, so there, on any
+login, the default one included, the dialog asks for the repo's own imports (its AGENTS.md) and the No holds them back
+as well. The main checkout's entry covers its worktrees, and the home folder's entry covers no repo.
 
 Running it is the act of accepting the trust dialog for every repo here. The owner ran it by hand
 until 2026-10-07, when trust became part of starting or adopting a project ("make all these
@@ -83,6 +97,15 @@ TRUST = {"hasTrustDialogAccepted": True}
 # dialog (2.1.303's memory loader, read in its source by the review of 2026-10-18); one Yes would
 # load them.
 NO_EXTERNAL = {"hasClaudeMdExternalIncludesWarningShown": True, "hasClaudeMdExternalIncludesApproved": False}
+SHOWN_KEY, APPROVED_KEY = NO_EXTERNAL
+
+
+def answered(entry: object) -> bool:
+    """Whether Claude Code would skip the external-imports dialog for this entry: it was shown (either answer),
+    or a Yes stands (2.1.337 probed: Approved true alone asks nothing; Approved false alone still asks).
+    dispatch-rc's `trusted` reads the same rule (rc-hosts' trusted, imports=True)."""
+    e = entry if isinstance(entry, dict) else {}
+    return e.get(SHOWN_KEY) is True or e.get(APPROVED_KEY) is True
 
 
 TRUSTED = set()   # the dirs this run trusts: the projects folder and the repos under it, never home or a known entry elsewhere
@@ -90,10 +113,16 @@ TRUSTED = set()   # the dirs this run trusts: the projects folder and the repos 
 
 def wants(entry, d, noext):
     """The keys entry lacks: trust for the projects folder and its repos only (trust is its own
-    consent, never granted to home or a project found elsewhere), the No for every dir when noext."""
-    out = {k: v for k, v in TRUST.items() if (entry or {}).get(k) is not v} if d in TRUSTED else {}
+    consent, never granted to home or a project found elsewhere); the dialog's No, where it holds no
+    answer, for every dir that ends trusted; the No over any answer for every dir when noext."""
+    e = entry if isinstance(entry, dict) else {}
+    out = {k: v for k, v in TRUST.items() if e.get(k) is not v} if d in TRUSTED else {}
     if noext:
-        out.update({k: v for k, v in NO_EXTERNAL.items() if (entry or {}).get(k) is not v})
+        out.update({k: v for k, v in NO_EXTERNAL.items() if e.get(k) is not v})
+    elif (d in TRUSTED or e.get("hasTrustDialogAccepted") is True) and not answered(e):
+        out[SHOWN_KEY] = True
+        if APPROVED_KEY not in e:
+            out[APPROVED_KEY] = False
     return out
 
 
@@ -106,7 +135,8 @@ def write(dirs, noext=False):
     cfg = load()
     projects = cfg.setdefault("projects", {})
     for d in dirs:
-        projects[str(d)] = {**(projects.get(str(d)) or {}), **wants(projects.get(str(d)), d, noext)}
+        old = projects.get(str(d))
+        projects[str(d)] = {**(old if isinstance(old, dict) else {}), **wants(old, d, noext)}
     target = CONFIG.resolve()
     tmp = target.with_name(f"{target.name}.trust-{os.getpid()}")
     tmp.write_text(json.dumps(cfg, indent=2) + "\n")
@@ -122,17 +152,41 @@ def main():
         sys.exit(f"trust-projects: {CONFIG} missing — start `claude` once on this machine first")
     dirs = [PROJECTS] + [r for r in repos(PROJECTS, DEPTH) if r != PROJECTS]
     TRUSTED.update(dirs)
+    try:   # one line, not a traceback, for a file Claude Code left empty or torn (a node's timer runs this every 5 min)
+        cfg = load()
+        if not isinstance(cfg, dict):
+            raise ValueError("no JSON object")
+        if not isinstance(cfg.get("projects", {}), (dict, type(None))):
+            raise ValueError("its projects is no JSON object")
+    except ValueError as e:
+        sys.exit(f"trust-projects: {CONFIG} does not parse ({e}) — left as it is")
+    known = cfg.get("projects") or {}
+    known = known if isinstance(known, dict) else {}
     if noext:   # home and every project the dir already knows get the No too, not only the repos here
-        known = [Path(k) for k in (load().get("projects") or {})]
-        dirs += [d for d in [HOME] + known if d not in dirs]
+        dirs += [d for d in [HOME] + [Path(k) for k in known] if d not in dirs]
+    else:   # every entry already trusted elsewhere gets the dialog's answer, never trust it lacks; a key Path
+        # would respell (a trailing slash) is left alone here, as its answer would land under another key
+        dirs += [Path(k) for k, e in known.items()
+                 if str(Path(k)) == k and isinstance(e, dict) and e.get("hasTrustDialogAccepted") is True
+                 and Path(k) not in dirs]
     todo = missing(load(), dirs, noext)
+
+    def untrusted(d: Path) -> bool:   # lacks trust this run gives, rather than only the dialog's answer
+        e = known.get(str(d))
+        return d in TRUSTED and not (isinstance(e, dict) and e.get("hasTrustDialogAccepted") is True)
+    elsewhere = sum(1 for d in dirs if d not in TRUSTED)
+    scope = f"{SHOWN} and every repo under it" + (f", and {elsewhere} entr{'y' if elsewhere == 1 else 'ies'} elsewhere" if elsewhere else "")
     if check:
         for d in todo:
-            print(f"  untrusted  {d}")
-        print(f"  {len(dirs) - len(todo)}/{len(dirs)} trusted ({SHOWN} and every repo under it)")
+            print(f"  untrusted  {d}" if untrusted(d) else f"  unanswered {d} — the external-imports dialog")
+        # the first count is the dirs that owe nothing, as before; those owing only the answer are counted apart,
+        # so a login whose dirs are all trusted does not read as untrusted where account quotes this line
+        only = sum(1 for d in todo if not untrusted(d))
+        print(f"  {len(dirs) - len(todo)}/{len(dirs)} trusted and answered"
+              + (f", {only} of the rest owing only the external-imports answer" if only else "") + f" ({scope})")
         sys.exit(1 if todo else 0)
     if not todo:
-        print(f"  ok  all {len(dirs)} trusted ({SHOWN} and every repo under it)")
+        print(f"  ok  all {len(dirs)} trusted ({scope})")
         return
     write(todo, noext)
     time.sleep(SETTLE)
@@ -142,7 +196,7 @@ def main():
         time.sleep(SETTLE)
         lost = missing(load(), lost, noext)
     for d in todo:
-        print(f"  {'LOST     ' if d in lost else 'trusted  '}{d}"
+        print(f"  {'LOST     ' if d in lost else 'trusted  ' if untrusted(d) else 'answered '}{d}"
               + (" — a Claude Code save overwrote it twice; run again" if d in lost else ""))
     print(f"  {len(dirs) - len(lost)}/{len(dirs)} trusted")
     sys.exit(1 if lost else 0)

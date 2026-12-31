@@ -3,16 +3,17 @@
 A scope's `yard` turns wharf's fence on at once on every host: a plain `wharf apply` of a blueprint
 ship in that scope is refused (wharf-runs' bin/wharf, `yard_fence`), and the yard host's tick drives
 its ships. So the value waits for that tick, and for the blueprint ships laid here to finish
-(skipper-resilience S3 and S13). It refuses (exit 1), naming which check failed, unless both hold:
+(skipper-resilience S3 and S13). It refuses (exit 1), naming which check failed, unless HOST
+has access to every SCOPE (the core's scope_yard_allowed, asked before any ssh) and both hold:
 
-  * `helm tick --status` on HOST, over ssh (sendlib's road: `wharf-runs/ssh`'s alias, the yard's own
-    core), reads `armed`, or `dry` (armed, inside its first 3 h). Disarmed, no answer or an unreadable
+  * `helm tick --status` on HOST, over ssh (sendlib.host_alias: a node folder's `ssh` first, else
+    `wharf-runs/ssh`'s alias, never a node's for a confidential scope; the yard's own core), reads `armed`, or `dry` (armed, inside its first 3 h). Disarmed, no answer or an unreadable
     one is a refusal: a yard value with nothing driving is the state this guards against.
   * No blueprint ship of those scopes is in flight on this host: a task laid by `wharf apply` (its
     `blueprint` is set) running or relayed at any age, or not yet over and updated within --within hours
     (12). Those are the ships the fence would strand. A ship with no blueprint task (a typed session's,
     a skipper's own) is not one: the fence never refuses it, and counting it refused every arming while
-    any session on this host was at work (the laptop, 2026-11-01; TODO.md [arm-yard] (b)). A task whose repo's
+    any session on this host was at work (the laptop, 2026-11-01; issue [arm-yard] (b)). A task whose repo's
     scope cannot be told (no core, a path outside the projects folder, a torn registry) counts, as the fence
     fails closed; a repo the registry reads and puts in no scope does not, as the fence refuses nothing there.
     A repo is looked up by its registry key as the fence does (blueprintlib's repo_key: nested keys such
@@ -29,6 +30,7 @@ Moved from the overlay's `bootstrap.sh --yard-on` (2026-11-02): the hosts and sc
 never names in this file (AGENTS.md: public code never names a host).
 """
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -37,19 +39,18 @@ import helmlib
 import sendlib
 
 LIVE = ("running", "relayed")                       # a worker is on it right now
-OVER = ("done", "landed", "launched", "failed")     # nothing more will happen to the task
+OVER = helmlib.OVER                                 # its build ended, landed or not: no worker comes for the task
 
 
-def tick_mode(host):
-    """(mode, said): HOST's tick as `helm tick --status` there reads; mode None when it cannot be told, "node"
-    for a node's peer this Mac has no alias for (yard-on reaches no node yet)."""
-    alias = sendlib.alias_of(host)
-    if not alias and host.lower().endswith("-agent"):   # every node's peer (orca-host's NODE_ROLE)
-        return "node", ("%s is a node's peer: yard-on reaches no node yet (TODO.md [node-road-left] (g)); read "
-                      "`helm tick --status` on it and write the yard with `scopes set`, never a wharf-runs/ssh row "
-                      "for it" % host)
-    if not alias:
-        return None, "no ssh alias for %s (the config dir's wharf-runs/ssh) — cannot reach it" % host
+def tick_mode(host, confidential=False):
+    """(mode, said): HOST's tick as `helm tick --status` there reads; mode None when ssh failed, "unreached"
+    when HOST has no ssh alias or is refused before ssh (never framed as a tick not armed). Reaches HOST by
+    sendlib.host_alias (node folder ssh, shared-node agent-ssh, or wharf-runs/ssh, that last never
+    a node for a CONFIDENTIAL scope)."""
+    try:
+        alias = sendlib.host_alias(host, confidential=confidential)
+    except sendlib.Refused as e:
+        return "unreached", str(e)
     rc, out, err = sendlib.remote(alias, "helm", ["tick", "--status"], timeout=60)
     first = out.splitlines()[0] if (out or "").strip() else ""
     if rc != 0 or not first.startswith("helm tick: "):
@@ -121,6 +122,10 @@ def unattended():
 
 def run(host, scopes, dry=False, within=12.0, say=print, err=None):
     err = err or (lambda m: say(m))
+    if not isinstance(host, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*", host):
+        err("helm yard-on: %r is not a valid host name" % (host,))
+        return 2
+    host = host.lower()
     scopes_tool = helmlib.peer("scopes")
     if not scopes_tool:
         err("helm yard-on: wharf's `scopes` is not installed here")
@@ -133,15 +138,37 @@ def run(host, scopes, dry=False, within=12.0, say=print, err=None):
     elif unattended():
         err("helm yard-on: refused under %s — a yard is named by the person there" % unattended())
         return 2
-    if sendlib.machine() == host:
+    if sendlib.machine().lower() == host.strip().lower():
         err("helm yard-on: %s this host is %s — run it where the scopes' ships were laid"
             % ("would refuse:" if dry else "refused:", host))
         return 1
+    try:
+        common = helmlib._common()
+    except ImportError:
+        err("helm yard-on: regatta core is not installed here")
+        return 2
+    reg, torn = common.read_registry()
+    if torn:
+        err("helm yard-on: %s the registry %s does not read — cannot check yard access"
+            % ("would refuse:" if dry else "refused:", common.repos_json()))
+        return 1
+    me = sendlib.machine()
+    snap = common._nodes_snapshot(reg or {}, me=me)
+    access_why = []
+    for s in scopes:
+        ok, awhy = common.scope_yard_allowed(s, host, reg=reg or {}, me=me, require_known=True, nodes=snap)
+        if not ok:
+            access_why.append("scope %s: %s" % (s, awhy))
+    if access_why:
+        for w in access_why:
+            err("helm yard-on: %s %s" % ("would refuse:" if dry else "refused:", w))
+        return 1
     why = []
-    mode, said = tick_mode(host)
+    blocks = (reg or {}).get("scopes") or {}
+    mode, said = tick_mode(host, confidential=any(common._fenced_flag(blocks.get(s)) for s in scopes))
     if mode in ("armed", "dry"):
         say("  ok      %s's tick reads %s (%s)" % (host, mode, said))
-    elif mode == "node":   # its tick cannot be read from here: said as that, never as a tick not armed
+    elif mode == "unreached":   # its tick cannot be queried from here: said as that, never as a tick not armed
         why.append(said)
     else:
         why.append("%s's tick is not armed — %s. Arm it there first: `helm tick --arm`" % (host, said))
@@ -172,7 +199,7 @@ def run(host, scopes, dry=False, within=12.0, say=print, err=None):
     if common.registry_unreadable():
         err("helm yard-on: the registry %s does not read back" % common.repos_json())
         return 3
-    bad = [s for s in scopes if common.scope_yard(s) != host]
+    bad = [s for s in scopes if (common.scope_yard(s) or "").strip().lower() != host.strip().lower()]
     for s in scopes:
         say("  read back: %s yard = %r" % (s, common.scope_yard(s)))
     if bad:

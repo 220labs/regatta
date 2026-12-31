@@ -1,0 +1,11 @@
+{
+  "palette": {"allowed": ["#10222B", "#4C5F68", "#0A6F66", "#109E8E", "#F4F7F5", "#D8F5F0", "#D5DEDB", "#FFB23E", "#F25C4D", "#FFFFFF"]},
+  "face": {"family": "Source Sans 3", "stack": "Arial, sans-serif",
+           "href": "https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;600;700;800&display=swap", "glyphs": ""},
+  "layout": {"ink": "#10222B", "muted": "#4C5F68", "accent": "#0A6F66", "paper": "#FFFFFF", "raised": "#F4F7F5",
+             "commodore": {"tint": "#D8F5F0", "quiet": "#4C5F68", "screen": "#10222B", "screen_ink": "#F4F7F5"}},
+  "publish": {"asset_host": "assets.example.org"},
+  "claims": {"must_appear": {"acme-gate-2026-12-18": ["412 requests"]},
+             "admiral_must_appear": {"acme-gate-2026-12-18": ["412 requests"]},
+             "commodore_must_appear": {"acme-gate-2026-12-18": ["412 requests"]}}
+}

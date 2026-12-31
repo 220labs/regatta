@@ -1,0 +1,21 @@
+{
+  "v": 4,
+  "title": "Acme Gate: the pilot says ship it (sample document)",
+  "order": [
+    "cover",
+    "speed",
+    "teams",
+    "replay",
+    "console",
+    "options",
+    "costs",
+    "path",
+    "plan"
+  ],
+  "faces": {
+    "source-sans-3": {
+      "family": "Source Sans 3",
+      "href": "https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;600;700;800&display=swap"
+    }
+  }
+}

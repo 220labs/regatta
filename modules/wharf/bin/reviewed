@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""reviewed — hand a pull request over only on a commit a review loop ended clean on.
+
+    reviewed gh pr create --title TEXT --body-file FILE [gh's other flags]
+    reviewed gh pr create --fill [gh's other flags]
+    reviewed gh pr ready [NUMBER | URL | BRANCH] [--repo OWNER/NAME]
+    reviewed --check [DIR]        the verdict on the checkout alone (DIR, else here), no gh run
+
+It runs gh with the words it was given (a body file's text on gh's stdin, so that what is hashed is what is posted, the head
+named where the call names none, and a pull request by its address, so that gh picks no other) when wharf-runs' `build-review covers --handoff` says a clean loop read all that HEAD holds, the
+pull request is of origin's repository, onto its main, and its head is that commit; else it prints one line that says why, and
+for a commit no loop vouches for the command that prints the loop's text. It refuses a body on the command line, a browser
+or an editor, a run marked unattended, and a workflow repo of ours, whose pull request /finish opens. With no wharf-runs there is
+no loop, and it says so and runs gh. The rules are lib/reviewed.py's.
+
+Exit: gh's own where it ran; 1 refused; 2 usage. `--check`: 0 gh would be let run on this commit, 1 not. Each call that ran is one line of
+<log dir>/reviewed.jsonl: when, the repo (owner/name, its folder where origin is not GitHub's), the branch, the verb, the commit,
+its base, a hash of the title and body (what --fill takes is hashed as the commits' messages), gh's exit code.
+
+Why (docs/attended-review-split-2026-12-22.md, S5): a pull request in a guest's repo has a reader before anything of ours
+reviews it, and a hook that judged the shell's text could not tell what a command publishes. A program is handed its words expanded."""
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))  # cq: path-load the module's own lib
+import reviewed  # noqa: E402
+
+USAGE = "usage: gh pr create|ready …, or --check [DIR]"
+
+
+def log(words: list, verdict: reviewed.Verdict, rc: int) -> None:
+    """One line for a call that ran; a log that takes none costs a warning, never gh's exit code."""
+    top = reviewed.git(".", "rev-parse", "--show-toplevel") or ""
+    row = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "verb": words[1],
+           "repo": reviewed.slug(reviewed.origin(".")) or os.path.basename(top),
+           "branch": verdict.branch or reviewed.branch_at("."), "tip": verdict.tip, "base": verdict.base,
+           "text": verdict.text, "loop": verdict.note is None, "exit": rc}
+    path = Path(reviewed.common.LOG_DIR) / "reviewed.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(row, sort_keys=True) + "\n")
+
+
+def say(text: str, out) -> None:
+    """One line on OUT. Where nobody reads it any more, or it is closed (None), nothing: no line changes what the call does."""
+    if out is None:
+        return
+    try:
+        out.reconfigure(errors="backslashreplace")   # a folder's name may be no UTF-8
+        print("reviewed: " + text, file=out, flush=True)
+    except OSError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), out.fileno())   # Python flushes once more as it ends
+
+
+def publish(argv: list, body: "bytes | None") -> int:
+    """gh's exit code, BODY on its stdin where there is one. A signal sent here from now on ends nothing: gh is waited for and its call logged. The terminal's Ctrl-C
+    reaches gh too, which ends on it. One the caller ignores stays ignored, for gh as well."""
+    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(s) != signal.SIG_IGN:
+            signal.signal(s, lambda *_: None)   # a handler, which gh does not inherit
+    # a prompt could change the text
+    rc = subprocess.run(argv, input=body, env=dict(os.environ, GH_PROMPT_DISABLED="1")).returncode  # cq: no-timeout a publication is never cut
+    return rc if rc >= 0 else 128 - rc
+
+
+def main(argv: list) -> int:
+    if argv[:1] == ["--check"] and len(argv) < 3:
+        v = reviewed.check(argv[1] if argv[1:] else ".")
+        say(v.why or v.note or "a clean review loop vouches for %s, read against %s" % (v.tip[:9], v.base), sys.stdout)
+        return 1 if v.why else 0
+    if argv[:1] != ["gh"]:
+        say(USAGE, sys.stderr)
+        return 2
+    v = reviewed.judge(argv[1:])
+    if v.why or v.note:
+        say("refused: " + v.why if v.why else v.note, sys.stderr)
+    if v.why:
+        return 1
+    try:
+        rc = publish([argv[0], *(v.words or argv[1:])], v.body)
+    except OSError as e:
+        say("gh does not start (%s)" % e.strerror, sys.stderr)
+        return 127
+    try:
+        log(argv[1:], v, rc)
+    except (OSError, reviewed.Refused) as e:
+        say("gh ran, and its line was not logged (%s)" % e, sys.stderr)
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

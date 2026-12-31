@@ -1,15 +1,19 @@
 #!/usr/bin/env bash
 # Tests for bin/sparks — scratch dirs, stub whisper and stub claude, no network, no model.
 # The one thing it cannot stub is Apple's audio converter, so it makes a real recording with
-# `say` and lets afconvert do its job.        bash modules/sextant/tests/sparks.sh (macOS only)
+# `say` and lets afconvert do its job. The suite's own calls of both are bounded (lib/bounded_audio.sh); the
+# afconvert that bin/sparks runs is not.
+#        bash modules/sextant/tests/sparks.sh (macOS only)
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 # A config dir of the suite's own, before any case moves HOME: the core is found from this
 # checkout (lib/find_core.py), and no private value of the Mac's leaks into a case — no overlay
 # marker, so it reads as a stranger's install: every sextant/ key absent, its default in force.
-export REGATTA_CONFIG="$T/regatta-config"; mkdir -p "$REGATTA_CONFIG"
-unset REGATTA_HOME CLAUDE_REPOS_JSON
+export REGATTA_CONFIG="$T/regatta-config"; mkdir -p "$(cfg_own)"
+unset REGATTA_HOME CLAUDE_REPOS_JSON SPARKS_INTAKE REDACTIONS_RELEASE WEEKLY_RUN
 mkdir -p "$T/out" "$T/archive" "$T/bin"   # not "$T/in": the first case is a missing inbox
 # No config by default: the runner must be useless without one, and the env must still win.
 export SPARKS_CONFIG="$T/none.json"
@@ -26,7 +30,7 @@ HAIKU='{"kind": "generate", "provider": "claude", "model": "haiku"}'
 export GATE_TABLE="$T/models.json"; table "$HAIKU"
 for v in $(env | sed -n 's/^\(GATE_[A-Z0-9_]*\)=.*/\1/p'); do [ "$v" = GATE_TABLE ] || unset "$v"; done   # the caller's overrides
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
+. "$(dirname "${BASH_SOURCE[0]}")/lib/bounded_audio.sh"   # `say` and `afconvert` below are its functions
 
 touch "$T/model.bin"
 cat > "$T/bin/whisper" <<'EOF'
@@ -106,6 +110,7 @@ grep -q 'PERSONAL PROMPT from the vault' "$T/claude-args.txt"; check $? 0 "  the
 grep -q -- '--model haiku' "$T/claude-args.txt"; check $? 0 "  the table picks the model"
 grep -q -- '--model sonnet' "$T/claude-args.txt"; check $? 1 "  and a model left in the config is ignored"
 grep -q '"-l" "ru"\|-l ru' "$T/whisper-args.txt"; check $? 0 "  the config picks the language"
+grep -q -- '-mc 0' "$T/whisper-args.txt"; check $? 0 "  whisper gets no earlier text as its prompt (-mc 0: the loop that lost Recording 70)"
 say -o "$T/in/override.aiff" "A memo on one run's model" 2>/dev/null
 GATE_SPARKS_SHAPE_MODEL=sonnet python3 "$B/sparks" >/dev/null
 grep -q -- '--model sonnet' "$T/claude-args.txt"; check $? 0 "GATE_SPARKS_SHAPE_MODEL overrides the table for a run"
@@ -280,6 +285,10 @@ check "$(cfgland '{}' SPARKS_LAND=merge) $(cfgland '{}' SPARKS_LAUNCH=merge)" "m
 check "$(python3 -c 'import importlib.machinery as m, importlib.util as u, sys
 l = m.SourceFileLoader("sparks", sys.argv[1]); r = u.module_from_spec(u.spec_from_loader("sparks", l)); l.exec_module(r)
 print(callable(getattr(r, "launch_vault", None)))' "$B/sparks")" "True" "launch_vault is there by that name"
+# a host named after a confidential scope files into an open repo under a stand-in (the core's host_word), its git
+# address too; an ordinary host as itself; a torn registry files nothing. No audio: launch_git, on a scratch origin
+check "$(python3 "$(dirname "$0")/host_word_launch.py" "$B/sparks" "$T" 2>&1 | tail -3)" "ok" \
+  "a host named after a confidential scope: a stand-in in the branch, the commit and the pull request; a torn registry files nothing"
 export SPARKS_ROUTE=1 SPARKS_LAUNCH=merge SPARKS_PROJECTS="$P" SPARKS_REPOS="$T/repos.json" SPARKS_FAKE_MERGE=1 SPARKS_HOST=
 printf '{"deny": ["vault/me/"]}' > "$T/route-config.json"; export SPARKS_CONFIG="$T/route-config.json"
 rm -f "$T/in"/*   # the failure cases above leave their audio for a retry, by design
@@ -359,11 +368,13 @@ cat > "$M/meetings.json" <<EOF
   "notify": {"command": ["$T/bin/notify"], "on": ["received", "filed", "failed"]} }
 EOF
 printf 'MEETING PROMPT: keep the sections\n\nTranscript:\n' > "$M/meeting-prompt.md"
-meet() { env -u SPARKS_IN -u SPARKS_OUT -u SPARKS_ARCHIVE -u SPARKS_STATE -u SPARKS_ROUTE \
+meet() { env -u SPARKS_HOST -u SPARKS_IN -u SPARKS_OUT -u SPARKS_ARCHIVE -u SPARKS_STATE -u SPARKS_ROUTE \
   SPARKS_CONFIG="$M/meetings.json" SPARKS_REPOS="$T/repos-meet.json" python3 "$B/sparks" "$@"; }
 printf '# Notes — Acme sync\n\n## Summary\n\nThe cutover moves to May.\n\n## Follow-up research\n\n- none\n' > "$M/in/2026-10-20-acme-sync.md"
 printf '.' > "$M/in/.2026-10-20-half.md"
 meet --dry-run | grep -q 'would process: 2026-10-20-acme-sync.md$'; check $? 0 "the inbox lists the written note, not a dot-file being written"
+printf '{"repos": {}, "roles": {"intake": ["host-b"]}}\n' > "$M/roles.json"
+CLAUDE_REPOS_JSON="$M/roles.json" meet --dry-run | grep -q 'would process: 2026-10-20-acme-sync.md$'; check $? 0 "  its config names no host, so a role intake held elsewhere never skips it: the inbox is this Mac's own"
 route '{"repo": "acme", "path": "docs/meetings/2026-10-20-acme-sync.md", "confidence": "high", "why": "the Acme sync"}'
 : > "$T/claude-calls.txt"; out=$(meet)
 check "$(echo "$out" | grep -c '→ acme/docs/meetings/2026-10-20-acme-sync.md')" "1" "  high confidence: filed into the repo's docs/meetings/"
@@ -426,6 +437,10 @@ echo "session start, host, lock"
 say -o "$T/in/elsewhere.aiff" "a memo on the wrong Mac" 2>/dev/null
 check "$(SPARKS_HOST=nowhere python3 "$B/sparks" -v)" "" "another host: does nothing, says nothing"
 [ -f "$T/in/elsewhere.aiff" ]; check $? 0 "  and leaves the audio alone"
+sx_here=$(python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import common; print(common.host_name())" "$(cd "$B/../../regatta/hooks" && pwd)")
+printf '{"repos": {}, "roles": {"intake": ["host-b", "%s"]}}\n' "$sx_here" > "$T/roles.json"
+check "$(CLAUDE_REPOS_JSON="$T/roles.json" SPARKS_HOST="$sx_here" python3 "$B/sparks" -v 2>&1 | grep -c "role intake runs on host-b")" "1" "the registry's role intake names another host, the config this one: one line in its log"
+check "$(ls "$T/in/elsewhere.aiff" 2>/dev/null)" "$T/in/elsewhere.aiff" "  and the audio is left alone: the line wins"
 rm "$T/in/elsewhere.aiff"
 check "$(python3 "$B/sparks" --session-start)" "" "session start, empty inbox: silent"
 sleep 2   # the case above spawned a detached pass; let it finish
@@ -449,7 +464,7 @@ check "$(python3 "$B/sparks" -v | grep -c 'another sparks')" "1" "a second pass 
 [ -f "$T/in/locked.aiff" ]; check $? 0 "  and leaves the audio for the next"
 wait
 
-echo "ideas: one note per topic, the words with the audio (docs/record/ideas-pipeline-2026-10-02.md)"
+echo "ideas: one note per topic, the words with the audio (docs/sextant/ideas-pipeline-2026-10-02.md)"
 I="$T/ideas"; mkdir -p "$I/in" "$I/notes" "$I/archive"
 cat > "$T/bin/claude" <<'EOF2'
 #!/bin/sh
@@ -457,7 +472,7 @@ echo "$@" > "$TMPDIR_CAPTURE/claude-args.txt"
 printf '# Dinner talk about two things\n\n## Summary\nTwo ideas.\n\n## Topics\n### A tool for film editors\nTags: Product, film\nEditors want a faster cut.\n\n### Birthday party in a barn\nTags: party\nA barn, forty people.\n'
 EOF2
 printf '#!/bin/sh\necho " Verbatim words of the conversation."\n' > "$T/bin/whisper"
-printf '#!/bin/sh\necho "$@" > "$TMPDIR_CAPTURE/publish-args.txt"\n' > "$T/bin/publish"
+printf '#!/bin/sh\necho "$@" > "$TMPDIR_CAPTURE/publish-args.txt"\necho "${REDACTIONS_RELEASE:-unset}" > "$TMPDIR_CAPTURE/publish-release.txt"\n' > "$T/bin/publish"
 chmod +x "$T/bin/claude" "$T/bin/whisper" "$T/bin/publish"
 cat > "$I/ideas.json" <<EOF2
 { "inbox": "$I/in", "notes": "$I/notes", "archive": "$I/archive", "state": "$I/state.json",
@@ -777,8 +792,18 @@ grep -q -- "--vad -vm $T/vad.bin" "$T/whisper-args.txt"; check $? 0 "  WHISPER_V
 say -o "$I/in/novad.aiff" "no vad" 2>/dev/null
 WHISPER_VAD="$T/missing.bin" ideas >/dev/null
 grep -q -- "--vad" "$T/whisper-args.txt"; check $? 1 "  and a missing model leaves it off"
+if ! /usr/bin/afconvert -hf 2>&1 | grep "Oggf" >/dev/null; then
+  echo "  --   this macOS's afconvert reads no Ogg: a Telegram voice note not tried"
+else
+  rm -f "$T/whisper-args.txt"
+  python3 "$(dirname "${BASH_SOURCE[0]}")/lib/ogg_note.py" "$I/in/telegram-self-7.ogg" 60
+  out=$(ideas)
+  check "$(echo "$out" | grep -c '^✓ telegram-self-7.ogg')" "1" "a Telegram voice note, Ogg Opus, is filed as a memo is"
+  grep -q '\.wav$' "$T/whisper-args.txt"; check $? 0 "  through afconvert and Whisper"
+  check "$(cd "$I" && ls archive/telegram-self-7.ogg in/telegram-self-7.ogg 2>/dev/null)" "archive/telegram-self-7.ogg" "  and its audio is archived"
+fi
 
-echo "redaction (docs/idea-redaction-2026-10-04.md): a fake TypeSafe server, a stub shaping call"
+echo "redaction (docs/sextant/idea-redaction-2026-10-04.md): a fake TypeSafe server, a stub shaping call"
 # The fake flags a sentence that mentions a hospital (p 0.9, category health) and nothing else;
 # $T/jev.mode "error" answers HTTP 400. The stub claude writes what it was asked to shape and echoes
 # the transcript's markers into the first topic ($T/shape.mode "invent" adds one nobody issued).
@@ -853,9 +878,11 @@ red() { env -u SPARKS_IN -u SPARKS_OUT -u SPARKS_ARCHIVE -u SPARKS_STATE -u SPAR
 reds() { env -u SPARKS_IN -u SPARKS_OUT -u SPARKS_ARCHIVE -u SPARKS_STATE -u SPARKS_ROUTE PUBLISH_BIN="$T/bin/publish" \
   python3 "$B/redactions" --config "$D/red.json" "$@"; }
 say -o "$D/in/Home Street 12.aiff" "a recording about a tool" 2>/dev/null
+rm -f "$T/publish-release.txt"   # a stale value from an earlier filing would pass the case below
 out=$(red)
 check "$(echo "$out" | grep -c '^✓')" "1" "a redacting config files the recording"
 grep -q 'hospital' "$T/shape-input.txt"; check $? 1 "  a flagged sentence never reaches the shaping call"
+check "$(cat "$T/publish-release.txt")" unset "  a filing's publish runs without REDACTIONS_RELEASE"
 grep -q '0123456789' "$T/shape-input.txt"; check $? 1 "  nor a 10-digit number Jev did not flag (the regex layer)"
 grep -q 'We could build a tool for editors.' "$T/shape-input.txt"; check $? 0 "  the rest of the transcript does"
 grep -q 'keep its marker verbatim' "$T/shape-input.txt"; check $? 0 "  and the prompt carries the marker rule"
@@ -891,13 +918,15 @@ echo "$out" | grep -q 'hospital'; check $? 0 "show in the owner's terminal print
 echo "$out" | grep -q 'We could build a tool'; check $? 0 "  with the sentence before it"
 out=$(reds list)
 echo "$out" | grep -q "$a.*2 pending.*health 1, secret 1"; check $? 0 "list: the recording, its pending notes, a count per category"
-cp "$note1" "$T/note1.bak"; sed -i '' 's/^Editors want a timeline\./Editors want a timeline, edited after filing./' "$note1"; rm -f "$T/shape-input.txt"
+cp "$note1" "$T/note1.bak"; sed -i '' 's/^Editors want a timeline\./Editors want a timeline, edited after filing./' "$note1"; rm -f "$T/shape-input.txt"  # cq: sed-i a Darwin-only suite, BSD sed by design
 out=$(reds release "$hid" 2>&1; echo "exit $?")
 echo "$out" | grep -q 'edited since filing'; check $? 0 "release refuses a note edited since filing"
 [ ! -f "$T/shape-input.txt" ]; check $? 0 "  without a re-shape"
-cp "$T/note1.bak" "$note1"; sed -i '' 's/^status: new$/status: kept/' "$note1"
+cp "$T/note1.bak" "$note1"; sed -i '' 's/^status: new$/status: kept/' "$note1"  # cq: sed-i a Darwin-only suite, BSD sed by design
+rm -f "$T/publish-release.txt"
 out=$(reds release "$hid")
 echo "$out" | grep -q 'released 1, 1 still hidden'; check $? 0 "release: one put back, one still hidden"
+check "$(cat "$T/publish-release.txt")" 1 "  its commit and publish run under REDACTIONS_RELEASE=1 (the notes repo's pre-commit reads it)"
 grep -q 'My father was in the hospital last week.' "$T/shape-input.txt"; check $? 0 "  the sentence is back in the re-shape's input"
 grep -q '0123456789' "$T/shape-input.txt"; check $? 1 "  the one not released stays out"
 [ -f "$note1" ]; check $? 0 "  the note keeps its file name"
@@ -1033,6 +1062,9 @@ out=$(env -u CLAUDECODE -u SPARKS_IN -u SPARKS_OUT -u SPARKS_ARCHIVE -u SPARKS_S
 echo "$out" | grep -q 'Her mother is in hospital again.' && echo "$out" | grep -q 'An old talk.'; check $? 0 "  show reads the trial, with context"
 out=$(reds trial "$D/archive/old talk.m4a.txt" 2>&1)
 echo "$out" | grep -q 'exists — --force'; check $? 0 "  a second trial does not overwrite a sidecar"
+out=$(reds trial --force --dry-run "$D/archive/old talk.m4a.txt" 2>&1)
+echo "$out" | grep -Eq '^would classify [0-9a-f]{8}: 3 sentence\(s\), 0 regex hit\(s\)$'; check $? 0 "  trial --dry-run: the counts under the key"
+echo "$out" | grep -q 'old talk'; check $? 1 "  never the audio name (a place)"
 
 echo "review fixes (2026-10-05)"
 tid=$(python3 -c 'import json, sys; print(next(iter(json.load(open(sys.argv[1]))["ids"])))' "$D/archive/old talk.m4a.redactions.json")
@@ -1080,6 +1112,8 @@ rm -f "$D/in/Oak Lane 3.aiff"
 grep -qE '/Users/|projects/_' "$B/redactions"; check $? 1 "bin/redactions names no owner's path"
 
 echo "Voice Memos: the library is read, never written; each new recording is copied into the inbox (2026-10-16)"
+python3 "$B/../tests/capture.py"
+check "$?" 0 "capture provenance: bound memo, substituted copy and each refusal"
 V="$T/vm"; mkdir -p "$V/lib" "$V/in" "$V/notes" "$V/archive"
 cat > "$T/bin/claude" <<'EOF2'
 #!/bin/sh
@@ -1128,6 +1162,7 @@ EOF2
 vm() { env -u SPARKS_IN -u SPARKS_OUT -u SPARKS_ARCHIVE -u SPARKS_STATE -u SPARKS_ROUTE SPARKS_CONFIG="$V/c.json" \
   SPARKS_VOICEMEMOS="$V/lib" python3 "$B/sparks" "$@"; }
 sum_lib() { find "$V/lib" -type f -exec shasum {} + | sort | shasum; }
+touch "$V/lib/e.m4a"   # still being written: a hung `say` above, tried again, must not have aged it
 before=$(sum_lib)
 out=$(vm --dry-run)
 check "$(echo "$out" | grep -c 'would copy from Voice Memos')" "2" "dry run: names the two it would copy"
@@ -1210,19 +1245,19 @@ printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/notify.txt"\n' "$V" > "$T/bin/not
 
 echo "the private values, through the config dir (the design's C3)"
 say -o "$D/in/source.aiff" "a recording that waits for its source" 2>/dev/null
-redcfg '{}'; mkdir -p "$REGATTA_CONFIG/sextant"; printf 'owner-vault\n' > "$REGATTA_CONFIG/sextant/source"
+redcfg '{}'; mkdir -p "$(cfg_own sextant)"; printf 'owner-vault\n' > "$(cfg_own sextant/source)"
 out=$(red)
 echo "$out" | grep -q "refused: data from owner-vault goes to typesafe only with"; check $? 0 "sextant/source names the guarded source the refusal states"
-rm -f "$REGATTA_CONFIG/sextant/source"; mkdir -p "$REGATTA_CONFIG/regatta"; : > "$REGATTA_CONFIG/regatta/overlay"
-for k in owner guarded orca-deny log-dir projects; do mkdir -p "$REGATTA_CONFIG/regatta"; printf 'x\n' > "$REGATTA_CONFIG/regatta/$k"; done
-printf '%s\n' "$T" > "$REGATTA_CONFIG/regatta/log-dir"; printf '%s\n' "$T" > "$REGATTA_CONFIG/regatta/projects"
+rm -f "$(cfg_own sextant/source)"; mkdir -p "$(cfg_own regatta)"; : > "$(cfg_own regatta/overlay)"
+for k in owner guarded orca-deny log-dir projects; do mkdir -p "$(cfg_own regatta)"; printf 'x\n' > "$(cfg_own "regatta/$k")"; done
+printf '%s\n' "$T" > "$(cfg_own regatta/log-dir)"; printf '%s\n' "$T" > "$(cfg_own regatta/projects)"
 redcfg '{"typesafe": "test: the fake server only"}'
 out=$(red)
 echo "$out" | grep -q "sextant/source is missing"; check $? 0 "an overlay installed and sextant/source missing: redaction refuses, fail-closed"
-rm -rf "$REGATTA_CONFIG/regatta"
-printf '%s\n' "$T/where.log" > "$REGATTA_CONFIG/sextant/log"
+rm -rf "$(cfg_own regatta)"
+printf '%s\n' "$T/where.log" > "$(cfg_own sextant/log)"
 check "$(env -u SPARKS_LOG python3 -c "from importlib.machinery import SourceFileLoader as L; print(L('sparks', '$B/sparks').load_module().CFG['log'])")" "$T/where.log" "sextant/log moves the log; SPARKS_LOG still wins"
-rm -f "$REGATTA_CONFIG/sextant/log"
+rm -f "$(cfg_own sextant/log)"
 check "$(env -u SPARKS_LOG -u SPARKS_CONFIG python3 -c "from importlib.machinery import SourceFileLoader as L; print(L('sparks', '$B/sparks').load_module().CONFIG)")" "$REGATTA_CONFIG/sextant/sparks.json" "the default config is sextant/sparks.json in the config dir"
 check "$(env -u SPARKS_REPOS python3 -c "from importlib.machinery import SourceFileLoader as L; s = L('sparks', '$B/sparks').load_module(); print(s.CFG['repos'], s.candidates())")" "None {}" "no registry at all: no candidates, no stack trace"
 check "$(env -u SPARKS_REPOS CLAUDE_REPOS_JSON="$T/repos.json" python3 -c "from importlib.machinery import SourceFileLoader as L; print(L('sparks', '$B/sparks').load_module().CFG['repos'])")" "$T/repos.json" "  the registry through the core's repos_json()"
@@ -1288,7 +1323,7 @@ A="$T/acts"; mkdir -p "$A/ideas" "$A/projects/shop/docs/meetings" "$A/projects/l
 for r in shop lab pub vault; do git init -q -b main "$A/projects/$r"; done
 D0=$(date +%Y-%m-%d); D1=$(python3 -c "import datetime as d; print(d.date.today()-d.timedelta(days=40))")
 HERE=$(python3 -c "import sys; sys.path.insert(0, '$B/../../regatta/hooks'); import common; print(common.host_name())")
-mkdir -p "$REGATTA_CONFIG/regatta"; printf 'Robin\n' > "$REGATTA_CONFIG/regatta/owner"
+mkdir -p "$(cfg_own regatta)"; printf 'Robin\n' > "$(cfg_own regatta/owner)"
 printf -- '---\nby: sam\nstatus: new\n---\n\n# Tidy the kiln page\n\nPlease tidy the kiln page.\n' > "$A/ideas/$D0-tidy.md"
 printf -- '---\nstatus: dropped\n---\n\n# Dropped one\n\nNot this.\n' > "$A/ideas/$D0-dropped.md"
 printf -- '---\nstatus: new\n---\n\n# An old one\n\nToo old.\n' > "$A/ideas/$D1-old.md"
@@ -1326,14 +1361,28 @@ printf '{ broken' > "$A/torn.json"
 REPOS="$A/torn.json" acts > "$A/torn.out" 2> "$A/torn.err"; check "$? $(wc -c < "$A/torn.out" | tr -d ' ')" "4 0" "an unreadable registry reads nothing and exits 4, never 0 with an empty list (keel would close every card)"
 grep -q 'does not read' "$A/torn.err"; check $? 0 "  and says why on stderr"
 acts --days x >/dev/null 2>&1; check $? 2 "--days wants a number: usage, exit 2"
+sx_h=$(python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import common; print(common.host_name())" "$(cd "$B/../../regatta/hooks" && pwd)")
+cat > "$T/acts-hosts.py" <<'PY'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("sparks_mod", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("sparks_mod", loader))
+loader.exec_module(m)
+print(sorted(m.acts_hosts()))
+PY
+AH_() { env -u SPARKS_OUT -u SPARKS_SPLIT -u SPARKS_HOST python3 "$T/acts-hosts.py" "$B/sparks"; }
+printf '{ "notes": "%s/ideas", "split": "topics", "host": "host-c" }\n' "$A" > "$A/hosted.json"
+printf '{"repos": {}, "roles": {"intake": ["host-b"]}}\n' > "$A/roles.json"
+check "$(SPARKS_CONFIG="$A/hosted.json" AH_ 2>/dev/null) $(CLAUDE_REPOS_JSON="$A/roles.json" SPARKS_CONFIG="$A/hosted.json" AH_ 2>/dev/null)" "['host-c'] ['host-b']" "the acts' hosts: the configs' host, and the registry's role intake over it"
+printf '{"repos": {}, "roles": {"intake": []}}\n' > "$A/roles.json"
+CLAUDE_REPOS_JSON="$A/roles.json" acts > "$A/torn.out" 2> "$A/torn.err"; check "$? $(wc -c < "$A/torn.out" | tr -d ' ') $(grep -c 'role intake is closed' "$A/torn.err")" "4 0 1" "a closed role: exit 4, never an empty list"
 echo '{"sparks": "off"}' > "$A/peers.json"
 check "$(acts | pyj 'print(sorted(set(x["kind"] for x in d)))')" "['promise']" "the sparks peer off: no ideas pool read, a meeting's promises still are"
 rm "$A/peers.json"
-: > "$REGATTA_CONFIG/regatta/overlay"; for k in guarded orca-deny; do printf 'x\n' > "$REGATTA_CONFIG/regatta/$k"; done
-printf '%s\n' "$T" > "$REGATTA_CONFIG/regatta/log-dir"; printf '%s\n' "$T" > "$REGATTA_CONFIG/regatta/projects"
+: > "$(cfg_own regatta/overlay)"; for k in guarded orca-deny; do printf 'x\n' > "$(cfg_own "regatta/$k")"; done
+printf '%s\n' "$T" > "$(cfg_own regatta/log-dir)"; printf '%s\n' "$T" > "$(cfg_own regatta/projects)"
 out=$(acts 2> "$A/src.err")
 check "$(echo "$out" | pyj 'print(sorted(set(x["kind"] for x in d)))') $(grep -c 'sextant/source is missing' "$A/src.err")" "['promise'] 1" "an overlay and no sextant/source: no pool note leaves under a source the gate does not guard; promises do"
-rm -f "$REGATTA_CONFIG/regatta/overlay" "$REGATTA_CONFIG/regatta/guarded" "$REGATTA_CONFIG/regatta/orca-deny" "$REGATTA_CONFIG/regatta/log-dir" "$REGATTA_CONFIG/regatta/projects"
+rm -f "$(cfg_own regatta/overlay)" "$(cfg_own regatta/guarded)" "$(cfg_own regatta/orca-deny)" "$(cfg_own regatta/log-dir)" "$(cfg_own regatta/projects)"
 printf '{ "notes": "%s/ideas", "split": "topics", "host": "nowhere" }\n' "$A" > "$A/ideas.json"
 acts > "$A/host.out" 2> "$A/host.err"; check "$? $(wc -c < "$A/host.out" | tr -d ' ') $(grep -c 'read on nowhere' "$A/host.err")" "3 0 1" "a Mac the pool's config does not name reads nothing: exit 3, one line (one host cards a note)"
 printf '{ "notes": "%s/ideas", "split": "topics", "host": "%s" }\n' "$A" "$HERE" > "$A/ideas.json"
@@ -1342,7 +1391,16 @@ printf '{ "notes": "%s/no-such-pool", "split": "topics", "host": "nowhere" }\n' 
 printf '{ "also": ["ideas.json"], "host": "%s" }\n' "$HERE" > "$A/root.json"
 acts > "$A/host.out" 2> "$A/host.err"; check "$? $(wc -c < "$A/host.out" | tr -d ' ')" "3 0" "  the pool's folder absent here: its config still names the Mac, never the root config's host (two Macs would card one note)"
 printf '{ "also": ["ideas.json"] }\n' > "$A/root.json"
-rm -f "$REGATTA_CONFIG/regatta/owner"
+printf '{ "notes": "%s/ideas", "split": "topics" }\n' "$A" > "$A/ideas.json"
+# meeting-recordings S4: the front matter's closed word travels, any other is ignored; `## Actions` gives no promise
+for w in soft Softly maybe; do printf -- '---\nstatus: new\npromise: %s\n---\n\n# Compare vendors\n\nI will try.\n' "$w" > "$A/ideas/$D0-w-$w.md"; done
+printf '# Sync\n\n## Summary\n\nRobin will ship the kiln page.\n\n## Promises\n\n- Robin: ship it\n\n## Actions\n\n- [ ] Robin: ship it\n' > "$A/projects/shop/docs/meetings/$D0-both.md"
+printf '# Sync\n\n## Summary\n\nRobin will ship the glaze page.\n\n## Promises\n\n- Robin: call Sam\n' > "$A/projects/shop/docs/meetings/$D0-prose.md"
+out=$(acts)
+check "$(echo "$out" | pyj 'print([x.get("promise") for x in d if "-w-" in x["rel"]].count("soft"), sum("promise" in x for x in d), sum("-w-" in x["rel"] for x in d))')" "1 1 3" "acts: a pool note's promise: soft is carried; an unknown word, and a note with none, carry nothing"
+check "$(echo "$out" | pyj 'print([x["text"] for x in d if x["rel"].endswith(("-both.md", "-prose.md"))])')" "['call Sam']" "acts: a note with ## Actions gives no promise, and prose outside ## Promises none"
+rm -f "$A/ideas/$D0-w-"*.md "$A/projects/shop/docs/meetings/$D0-both.md" "$A/projects/shop/docs/meetings/$D0-prose.md"
+rm -f "$(cfg_own regatta/owner)"
 grep -qE '/Users/|projects/_' "$B/sparks"; check $? 1 "acts names no owner's path"
 
-echo; [ $fails -eq 0 ] && echo "all passed" || { echo "$fails FAILED"; exit 1; }
+echo; audio_verdict; [ $fails -eq 0 ] && echo "all passed" || { echo "$fails FAILED"; exit 1; }

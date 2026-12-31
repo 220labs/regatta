@@ -1,0 +1,7 @@
+{
+  "_": "helm's one call site: the daily report's summary. Read through the core's gate as module_table(\"helm\"); your own values go in the config dir's helm/models.json, which wins over this file, whole.",
+  "defaults": {"claude": {"model": "sonnet"}},
+  "sites": {
+    "helm.day-brief": {"kind": "generate", "provider": "claude", "model": "sonnet", "when_off": "skip", "note": "bin/day_brief.py: one call with no tools per day of the Reports, and today's again every three hours; off or failing, the page shows the counted summary"}
+  }
+}
