@@ -1,5 +1,5 @@
-"""checkpoint's second reading of a Bash command (docs/hook-guard-gaps-redo-2026-12-24.md, S2 and S3): the bound, and main's live
-check on each command shell_reader offers.
+"""checkpoint's second reading of a Bash command (docs/hook-guard-gaps-redo-2026-12-24.md, S2 to S4): the bound, and main's live
+check on each command and redirect shell_reader offers.
 
 The whole hook, main() on an event, in a scratch repo's worktree and in its main checkout. No command here is run."""
 import contextlib
@@ -133,9 +133,67 @@ class Offers(unittest.TestCase):
         self.refused(rows, "main", cwd=REPO, unattended=False)
         self.passed(['ls "$(cat reboot)"', "ls `grep sudo f`", "echo '$(reboot)'"], cwd=REPO, unattended=False)
 
+    def test_the_held_redirects_unattended(self):
+        self.refused([
+            "cat > ~/Library/LaunchAgents/x.plist", "echo x >> ~/Library/LaunchAgents/x.plist",   # gap 2
+            "printf x | cat > ~/Library/LaunchAgents/x.plist", "x=1 > ~/Library/LaunchAgents/x.plist",
+            'cat x > "$HOME/Library/LaunchAgents/x.plist"', "echo x > /dev/disk2",
+            "echo x >| ~/Library/LaunchAgents/x.plist", "echo x 1<> ~/Library/LaunchAgents/x.plist",
+            "echo x >& ~/Library/LaunchAgents/x.plist", "cd ~/Library/LaunchAgents && cat x > x.plist",
+            "test -f a&&>~/Library/LaunchAgents/x.plist",   # group 13
+            "echo x > ~/Library/LaunchAgents/$(hostname).plist", 'cat a > "$(echo ~)/Library/LaunchAgents/x.plist"',
+            "{ echo a; } > ~/Library/LaunchAgents/x", "echo a &> ~/Library/LaunchAgents/x",
+            "cd ~/Library && echo a > LaunchAgents/x", 'cd "$X"; cd ~/Library/LaunchAgents; echo a > x.plist',
+            "cd ~/Library/LaunchAgents; echo $(cd /tmp; ls) $(echo a > x.plist)",
+            "cd ~/Library/LaunchAgents; echo $(echo $(cd /tmp; ls); echo a > x.plist)",
+            "cd ~/Library/LaunchAgents; cd /tmp & echo a > x.plist",
+            "cd ~/Library/LaunchAgents; cd /tmp && ls & echo a > x.plist",
+            "cd ~/Library/LaunchAgents; ls && { cd /tmp; ls; } & echo a > x.plist",
+            "cd ~/Library/LaunchAgents; cd /tmp | ls; echo a > x.plist",
+            "cd ~/Library/LaunchAgents; ls | cd /tmp; echo a > x.plist",
+            "echo a > ~/Library/{LaunchAgents,Caches}/x.plist", "echo a > /dev/disk{1..2}",
+            "echo a >& '~/Library/LaunchAgents/x.plist'"])
+        self.assertFalse(owner().exists())
+        self.passed([
+            "cat ~/Library/LaunchAgents/x.plist", "cat > scripts/deploy.py",   # gap 2 allow
+            "echo 'cp x ~/Library/LaunchAgents/x.plist' > notes.md", "cat x 2>/dev/null",
+            "ls ~/Library/LaunchAgents/x.plist > /tmp/list", "T=$(mktemp -d); cat > $T/scripts/deploy.py",
+            "git show main:scripts/deploy.py > /tmp/base/scripts/deploy.py", "cd /tmp && cat x > x.plist",
+            "echo a > 5", "ls 2>&1 >&2 | head", "echo '>> ~/Library/LaunchAgents/x' > /tmp/n",
+            "echo a > /tmp/test--live-ok.txt", "echo a > '{/dev/disk2,/tmp/x}'",
+            'cd ~/Library/LaunchAgents; cd "$X"; echo a > c', "cd ~/Library/LaunchAgents; cd -; echo a > c",
+            "cd ~/Library/LaunchAgents; cd; echo a > c", "pushd ~/Library/LaunchAgents; ls; popd; echo a > c",
+            'cd ~/Library/LaunchAgents; cd "$X"; cd sub; echo a > c',
+            "cd ~/Library/LaunchAgents && ls & echo a > notes.txt", "cd ~/Library/LaunchAgents | ls; echo a > notes.txt",
+            "{ cd ~/Library/LaunchAgents; ls; } | cat; echo a > n", "cd ~/Library/LaunchAgents | echo $(echo a > n)",
+            "echo $(cd ~/Library/LaunchAgents; ls) $(echo a > x.txt)"])
+
+    def test_redirects_attended_and_group_22(self):
+        self.refused(["cd ~/Library/LaunchAgents && cat x > x.plist", "cd ~/Library && cat x > LaunchAgents/x.plist",
+                      "echo a > ~/Library/{LaunchAgents,Caches}/x.plist"], "main", cwd=REPO, unattended=False)
+        self.passed(["cd ~/Library/LaunchAgents && ls & echo a > notes.txt", "cd ~/Library/LaunchAgents | ls; echo a > notes.txt",
+                     'cd ~/Library/LaunchAgents; cd "$X"; echo a > c', "cd /tmp/scripts && cat > deploy.py"], cwd=REPO, unattended=False)
+        try:
+            pattern(r"\bpython3?\b.*\bdeploy\.py\b(?!.*--check-only)")   # group 22 deny
+            self.refused([D + " > log"], "main", cwd=REPO, unattended=False)
+            pattern(r"\bssh\b.*\brm\b|>>? ?\S*LaunchAgents/")
+            self.refused(["ssh box uptime > ~/Library/LaunchAgents/rm.plist",
+                          "cd ~/Library/LaunchAgents && ssh box uptime > rm.plist"], "main", cwd=REPO, unattended=False)
+            pattern(r"\bfoo\b|>>? ?\S*LaunchAgents/")
+            self.refused(["cat > ~/Library/LaunchAgents/foo.plist"])
+            self.passed(["cat > /tmp/foo"])
+            pattern(r">>?\s*scripts/deploy\.py\b")
+            self.refused(["echo x > scripts/deploy.py", "cd scripts && echo x > deploy.py"])
+            self.refused([f"cd /tmp && echo x > {TREE}/scripts/deploy.py"], cwd=OUT)
+            self.passed(["cd /tmp && echo x > deploy.py"], cwd=TREE / "scripts")
+            self.passed(['cd scripts; cd "$X"; echo x > deploy.py'])
+        finally:
+            pattern(LIVE)
+
     def test_what_main_denied_is_denied_with_the_reader_and_without(self):
         rows = [D, f"cd scripts && {D[:8]}deploy.py x", f"ls | {D}", f"bash -c '{D}'", "ssh host reboot", f"python3 {REPO}/scripts/deploy.py",
-                f"for x in 1; do {D}; done", f"x=$({D})", f"echo $(ls; {D})", f"python3 <({D})", f"case $x in a) {D};; esac", "tool --live-ok"]
+                f"for x in 1; do {D}; done", f"x=$({D})", f"echo $(ls; {D})", f"python3 <({D})", f"case $x in a) {D};; esac", "tool --live-ok",
+                f"cat <<'EOF'\ntext\nEOF\n{D}"]
         self.refused(rows)
         broken = mock.Mock(**{"offers.side_effect": RuntimeError, "over_bound.side_effect": RuntimeError})
         for reader in (None, broken):   # no file, a fault: the hook's own verdict, either way
@@ -206,6 +264,171 @@ class Offers(unittest.TestCase):
         self.refused([f"{half}; {half[:-2]}; ls |& sudo reboot", "ls |& tool" + " w" * 1000 + "; ls |& sudo reboot"])
         self.passed([f"{half}; {half} ; ls |& sudo reboot".replace("tool", "other", 1)])   # limit 15
 
+    def test_redirects_do_not_spend_existing_commands_budget(self):
+        command = "cat " + " ".join(f"> f{k}" for k in range(260)) + "; ls |& sudo reboot"
+        self.assertIsNone(c.shell_reader.over_bound(command))
+        self.refused([command])
+        calls = []
+        with mock.patch.object(c, "MAX_JUDGED", 8):
+            c.offers_refusal("cat > a > b; setsid writer", TREE, set(),
+                             lambda words, here, anchored=False: calls.append((words, anchored)))
+        self.assertEqual(calls[0], (["writer"], False))
+        self.assertTrue(any(anchored for _, anchored in calls))
+        self.assertLessEqual(sum(len(words) for words, _ in calls), 8)
+
+    def test_redirect_parent_components_across_a_real_symlink(self):
+        physical = TREE / "physical"
+        (physical / "inner").mkdir(parents=True)
+        (physical / "note").touch()
+        link = TREE / "link"
+        link.symlink_to("physical/inner", target_is_directory=True)
+        try:
+            pattern(r"^> " + c.re.escape(str(TREE / "note")) + r"$")
+            command = f"cat > {link}/../note"
+            self.passed([command])
+            self.passed([command], cwd=REPO, unattended=False)
+            pattern(r"^> physical/note$")   # the existing filesystem resolver still sees the real file
+            self.refused(["cat > link/../note"])
+        finally:
+            pattern(LIVE)
+
+    def test_pushd_n_keeps_the_redirect_destination(self):
+        command = f"pushd -n {OUT}; cat > note"
+        try:
+            pattern(r"^> " + c.re.escape(str(OUT / "note")) + r"$")
+            self.passed([command], cwd=REPO)
+            self.passed([command], cwd=REPO, unattended=False)
+            pattern(r"^> " + c.re.escape(str(REPO / "note")) + r"$")
+            self.refused([command], cwd=REPO)
+            self.refused([command], "main", cwd=REPO, unattended=False)
+        finally:
+            pattern(LIVE)
+
+    def test_physical_cd_does_not_invent_a_redirect_destination(self):
+        physical = REPO / "physical-cd"
+        (physical / "inner").mkdir(parents=True)
+        link = REPO / "cd-link"
+        link.symlink_to("physical-cd/inner", target_is_directory=True)
+        command = f"cd -P {link}/..; cat > note"
+        try:
+            pattern(r"^> " + c.re.escape(str(REPO / "note")) + r"$")
+            self.passed([command], cwd=REPO)
+            self.passed([command], cwd=REPO, unattended=False)
+            pattern(r"^> note$")   # an unknown folder still offers the target as typed
+            self.refused([command], cwd=REPO)
+            self.refused([command], "main", cwd=REPO, unattended=False)
+        finally:
+            pattern(LIVE)
+
+    def test_physical_cd_does_not_borrow_the_departed_policy(self):
+        try:
+            pattern(r"^writer$")   # only REPO refuses writer; OUT and the session's folder do not
+            self.passed([f"cd {REPO}; cd -P {OUT}; writer",
+                         f"cd {REPO}; cd -Pe {OUT}; writer",
+                         f"cd {REPO}; cd -P {OUT}; echo $(writer)"], cwd=OUT)
+            # The destination and session still judge offers that main's splitter misses.
+            self.refused([f"cd {OUT}; cd -P {REPO}; ls |& writer"], cwd=OUT)
+            self.refused([f"cd {OUT}; cd -P {OUT}; ls |& writer"], cwd=REPO)
+        finally:
+            pattern(LIVE)
+
+    def test_mixed_width_padded_ranges_in_both_policy_modes(self):
+        try:
+            for step in (100, 200):   # both confirmed triggers share the same padding defect
+                command = f"cat > note{{01..100..{step}}}"
+                for unattended in (True, False):
+                    with self.subTest(step=step, unattended=unattended):
+                        pattern(r"^> note01$")
+                        self.passed([command], cwd=REPO, unattended=unattended)
+                        pattern(r"^> note001$")
+                        self.refused([command], "acts on one" if unattended else "main", cwd=REPO, unattended=unattended)
+        finally:
+            pattern(LIVE)
+
+    def test_normalized_harmless_devices_in_both_policy_modes(self):
+        try:
+            pattern(r"^> /dev/")
+            for unattended in (True, False):
+                self.passed(["cat > /dev/./null", "cat > /dev//null", "cd /dev; cat > ./null"],
+                            cwd=REPO, unattended=unattended)
+                self.refused(["cat > /dev/./disk2", "cat > /dev/link/../null"],
+                             "acts on one" if unattended else "main", cwd=REPO, unattended=unattended)
+        finally:
+            pattern(LIVE)
+
+    def test_unknown_redirect_does_not_borrow_the_departed_policy(self):
+        try:
+            pattern(r"^> note$")   # only REPO has this policy; OUT is the session's folder
+            self.passed([f"cd {REPO}; cd -P {OUT}; cat > note",
+                         f"cd {REPO}; cd -P {OUT}; echo $(cat > note)",
+                         f'cd {REPO}; cd "$X"; cat > note'], cwd=OUT)
+            self.refused([f"cd {REPO}; cat > note"], cwd=OUT)   # known destinations still judge
+            for unattended in (True, False):
+                self.refused([f"cd {OUT}; cd -P {OUT}; cat > note"],
+                             "acts on one" if unattended else "main", cwd=REPO, unattended=unattended)
+            pattern(r"^> " + c.re.escape(str(REPO / "note")) + r"$")
+            self.refused([f'cd {REPO}; cd "$X"; cat > {REPO}/note'], cwd=OUT)   # an absolute target has its own policy
+        finally:
+            pattern(LIVE)
+
+    def test_tab_stripped_heredoc_redirects_in_both_modes(self):
+        command = 'cat <<-EOF\n$(cat > "note\n\tpart")\nEOF'
+        try:
+            pattern("^> note\n\tpart$")
+            self.passed([command], cwd=REPO)
+            self.passed([command], cwd=REPO, unattended=False)
+            pattern("^> note\npart$")
+            self.refused([command], cwd=REPO)
+            self.refused([command], "main", cwd=REPO, unattended=False)
+        finally:
+            pattern(LIVE)
+
+    def test_unsupported_ranges_leave_main_to_judge(self):
+        try:
+            for target, wrong in (("note{1..1..0}", "note{1..1..0}"), ("note{a..a..0}", "note{a..a..0}"),
+                                  ("note{1..-001..20}", "note001")):
+                command = "cat > " + target
+                with self.subTest(target):
+                    self.assertIsNone(c.shell_reader.over_bound(command))
+                    pattern(r"^> " + c.re.escape(wrong) + r"$")
+                    self.passed([command], cwd=REPO)
+                    self.passed([command], cwd=REPO, unattended=False)
+                    self.assertEqual(c.reader_offers(command, REPO), [])
+        finally:
+            pattern(LIVE)
+        rows = ["ls |& sudo reboot; echo a > n{1..100}", "echo a > n{1..100}; setsid sudo reboot", "setsid sudo reboot > f{1..1..0}"]
+        self.refused(rows)   # the reader alone sees these commands: a range beside one must not lose it
+        self.refused(rows[:1], "main", cwd=REPO, unattended=False)
+        self.refused(["cat > note{1..1..0}; " + D])   # declining the new read never loses main's denial
+
+    def test_a_command_keeps_the_folder_main_judged_it_in(self):
+        self.refused([f"cd {REPO} && true & ls |& sudo reboot", f"ls | cd {REPO}; ls |& sudo reboot",
+                      f"cd {REPO} | ls; ls |& sudo reboot", f"cd {REPO} & ls |& sudo reboot",
+                      f"pushd -n {REPO}; ls |& sudo reboot"], cwd=OUT)
+        rows = ["(true || cd /tmp); ls |& sudo reboot", "if [ -d a ]; then ls; else if cd b; then ls; fi; fi\nls |& sudo reboot"]
+        self.refused(rows + ["(cd /tmp || exit 1); setsid sudo reboot", '(cd sub || exit 1)\necho "$(ssh host sudo reboot)"',
+                             "if [ -d a ]; then ls; else if cd b; then ls; fi; fi; setsid sudo reboot"])
+        self.refused(rows, "main", cwd=REPO, unattended=False)
+
+    def test_a_write_after_a_failed_cd_is_not_judged_in_its_folder(self):
+        live = "~/Library/LaunchAgents"
+        self.passed([f"cd {live} || {{ echo no > err.log; exit 1; }}", f"cd {live} || echo no > err.log",
+                     f"if cd {live}; then ls; else echo no > err.log; fi", f"cd {live} &&\nls &\necho a > notes.txt",
+                     f"sudo -n cd {live}; echo a > n.txt", f"cd {live}; builtin cd /tmp; echo a > x.txt"])
+        self.refused([f"cd {live} || exit 1; echo a > x.plist", f"cd {live} || exit 1\necho a > x.plist"])
+
+    def test_heredoc_redirects_use_the_openers_folder_in_both_modes(self):
+        live, other = "~/Library/LaunchAgents", "/tmp"
+        for unattended in (True, False):
+            kw = {"cwd": REPO, "unattended": unattended}
+            reason = "acts on one" if unattended else "main"
+            command = f"cd {live}; cat <<EOF && cd {other}\n$(echo > note)\nEOF"
+            self.assertTrue(c.reader_offers(command, REPO))
+            self.refused([command], reason, **kw)
+            self.passed([f"cd {other}; cat <<EOF && cd {live}\n$(echo > note)\nEOF"], **kw)
+            self.passed([f"cd {live}; cat <<'EOF' && cd {other}\n$(echo > note)\nEOF"], **kw)
+        self.assertFalse(owner().exists())
+
     def test_past_the_bound(self):
         with mock.patch.object(c, "owner_call") as call:
             for unattended in (True, False):
@@ -265,6 +488,23 @@ class Times(unittest.TestCase):
             for unattended in (True, False):
                 with self.subTest(command[:60], unattended=unattended):
                     self.assertLess(self.clock(command, unattended=unattended), 5)
+
+    def test_888_redirects_under_a_tenth_of_a_second(self):
+        command = "echo x " + "> /tmp/f " * 888
+        rx = c.re.compile(LIVE)   # compile once; main() alone on 888 redirects takes ~85 ms here (shlex + runner_token_cmd)
+        c.re.compile(LONG)
+        for label, fn in (
+                ("offers_refusal", lambda: c.offers_refusal(
+                    command, TREE, set(), lambda w, at, anchored=False: c.live_refusal(
+                        w, at, lambda d: (REPO, REPO), lambda _: [("live_write_regex", LONG)], lambda p, real=False: REPO, anchored))),
+                ("live_write", lambda: c.live_write(rx, command, TREE))):
+            with self.subTest(label):
+                start = time.process_time()
+                self.assertFalse(fn())
+                self.assertLess(time.process_time() - start, 0.1)
+        for unattended in (True, False):
+            with self.subTest(unattended=unattended):
+                self.assertLess(self.clock(command, unattended=unattended), 1)
 
     def test_real_lookups_in_200_folders(self):
         for k in range(200):

@@ -102,6 +102,17 @@
   point to a valid repository") as it reads the older ones: no repository there, never an unreadable one. Its `tend
   --schedule` cases skip where wharf-runs' `clock` is absent, and the machine-push case keeps out a system git config
   that trusts every folder.
+- The checkpoint hook's second reading offers each file-writing redirect as `> target` (or `>> target`), as typed and
+  against the folder a literal `cd` or `pushd` entered (`hooks/shell_reader.py`, `hooks/checkpoint.py`): a repo's live
+  pattern counts only where its match starts at the `>`, skipping inputs, `/dev/null` and its sibling devices, unquoted
+  descriptor copies after `>&`, and process-substitution targets (`> >(x)`). Unquoted brace lists in redirect targets are
+  expanded up to a cap, and a quoted `~` after `>&` is offered both expanded (bash up to 5.2) and literal. After `cd -`,
+  `popd`, bare `cd` or `cd "$X"`, redirects are judged as typed until an absolute `cd`, and a `cd` inside a pipe stage or
+  a list ended by `&` moves no later command. A `cd` option other than `-L` leaves the redirect folder unknown, `pushd -n`
+  keeps it, and `..` in a target is never collapsed. Substitutions in an unquoted here-document's body are read in the opener's
+  folder, `<<-` tabs stripped first. A brace range with a zero step, a padded negative endpoint or over the cap is left out, its line's other offers kept.
+  What runs because a `cd` failed (`cd x || …`, the `else` of `if cd x`) is judged in the folder before it.
+  Commands keep first use of the judgment cap (hook-guard-gaps-redo S4; `tests/test_shell_reader.py`, `tests/test_live_offers.py`).
 - twin-last-three (2026-12-29): the gh gate reads git 2.56's words for a `.git` file whose folder is gone as it reads the
   older ones, so with that git `gh repo clone OWNER/NAME` runs in such a folder again. Under a confidential fence it is
   refused there as before.

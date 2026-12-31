@@ -1,13 +1,16 @@
 """A small reader of shell text for the checkpoint hook: pure text in, plain data out, no disk, no git.
 
   over_bound(command)    the first size of `command` that is over the hook's bound, or None (BOUND, below).
-  offers(command, cwd)   each command of `command` for the hook to judge beside its own reading: its wrappers off, with the
-                         folder a `cd` left it in. Raises as scan does.
+  offers(command, cwd)   each command and file-writing redirect of `command` for the hook to judge beside its own reading:
+                         a command with its wrappers off, a redirect as `> target` (or `>> target`), with the folder a `cd`
+                         left it in. Raises as scan does.
   scan(command)   the commands a shell would run for `command`, for the closed grammar below. Raises Unmodelled for
                   anything else, and the caller then keeps the verdict it already has.
 
 The grammar: words with quotes, `$'…'`, `$"…"`, `$x` and `${…}`; the operators `;` `&` `&&` `||` `|` `|&` and a line
-end; redirects and here-strings; `( … )`; the substitutions `$(…)`, a backtick pair, `<(…)` and `>(…)`, each with the
+end; redirects, here-strings and here-documents with literal delimiters made of ASCII letters, digits, `_`, `.` and `-`
+(only their local substitutions, not scripts);
+`( … )`; the substitutions `$(…)`, a backtick pair, `<(…)` and `>(…)`, each with the
 commands inside read by this same grammar, and `$((…))` of plain names and numbers; the keywords if, then, elif, else, fi,
 while, until, for, do, done, `{`, `}`, `!`, time; `[[ … ]]`; comments.
 Outside it, so Unmodelled: any other `$((…))`, `${ x; }`, a `<(…)` inside a `${…}`, zsh's `=(…)`, a comment inside a `$(…)`
@@ -16,7 +19,8 @@ that holds a quote or a bracket or ends in a backslash (bash 3.2 reads on past i
 a `$'…'` in a `$(…)` inside a `${…}`, a brace list that holds a quote, a range from a small letter to a capital one or back, or a `$` at
 an item's end, in a word with a `"$(…)"`, one that holds a blank, an operator, such a `$` or a `#` at an item's start in a word with a
 `<(…)`, four backslashes right behind a `$(` in a backtick pair, inside a substitution `"$$(`, `"$$[`, `$$"…"`, a `#` behind an escaped
-blank, and in an unquoted `${…}` there a `)` or a `#` behind a blank, a here-document, `case`, a function, an array, a subscript that is not plain, `((…))`, `select`, `coproc`, zsh's
+blank, and in an unquoted `${…}` there a `)` or a `#` behind a blank, a here-document with a nonliteral delimiter or a
+continued line in an unquoted body, `case`, a function, an array, a subscript that is not plain, `((…))`, `select`, `coproc`, zsh's
 `foreach`, `repeat` and `nocorrect`, an assignment that sets what a name
 runs (`functions[ls]=…`, `BASH_CMDS[ls]=…`) or switches one of zsh's options (`options[…]=…`), any mention of such a table
 where the shell evaluates text once more, a read too (`${commands[git]}`, `[[ -n ${options[k]} ]]`), a glob group, an escape
@@ -37,6 +41,8 @@ that is the keyword raises too (`time -o f x`: bash's posix mode and dash run x)
 `> $"f"` writes `$f` there); both end it at the same place. A glob and a `~` stay as typed, and so do a brace list (bar a range
 between a capital and a small letter, either way, `{A..z}`) and zsh's `=x` in an argument or as a redirect's file (`a > =x`: zsh
 writes the file of the program x). A redirect with no command is a command with no words: zsh runs `cat` or its pager there.
+Redirect brace ranges with a zero step, or a negative endpoint combined with zero padding, raise rather than invent a file.
+Only `cd` with no option, `-L` or `--` supplies a known redirect folder; other options leave it unknown.
 
 A substitution's output is not followed: its word holds a bare `$()` there, as the hook's own reading has it.
 A variable stays as typed and its value is not followed: a substitution in the value given to a variable that `typeset -i`,
@@ -53,7 +59,7 @@ be half of a character of a later line).
 Nor does it follow a script on zsh's standard input past a line zsh refuses (`! ! a`): zsh goes on with the next, inside a quote too.
 
 It never says a command is safe: it reads what is there, and the hook's own check judges it
-(docs/hook-guard-gaps-redo-2026-12-24.md: the reader S1, the bound and the offers S2, the substitutions S3, with the limits by number).
+(docs/hook-guard-gaps-redo-2026-12-24.md: the reader S1, the bound and the offers S2, the substitutions S3, the redirects S4, with the limits by number).
 """
 import os
 import re
@@ -74,7 +80,7 @@ ZSH_KEYWORDS = (KEYWORDS - {"!", "time", "{", "}"}) | UNMODELLED_HEADS | {"[["}
 PLAIN_RE = re.compile(r"[^ \t\n;&|()<>\\'\"$`]+")   # a carriage return is a word's character, as to the shell
 DQ_PLAIN_RE = re.compile(r'[^"\\$`]+')
 BRACE_PLAIN_RE = re.compile(r"[^({}\\'\"$`<>\n]+")
-REDIR_RE = re.compile(r"([0-9]*)(>>|>\||>&|<<<|<<|<&|<>|>|<)|(&>>|&>)")
+REDIR_RE = re.compile(r"([0-9]*)(>>|>\||>&|<<<|<<-|<<|<&|<>|>|<)|(&>>|&>)")
 NUMERIC_GLOB_RE = re.compile(r"<[0-9]*-[0-9]*>")
 # a name's character is written as "none of ASCII's others": the same set as [\w\x80-\U0010ffff], which takes 8 ms to compile each time
 FD_NAME_RE = re.compile(r"\{[^\x00-/:-@\[-^`{-\x7f]+(?:\[.*)?\}", re.S)   # whatever the brackets hold: bash evaluates `{m[']$(x)']}>f`
@@ -308,12 +314,16 @@ class Cmd:
     pipe     the pipe it stands in, a number; `stage` its place there, from 0; `amp` when a `|&` leads into it. A group's
              two marks stand where the group does, and what it holds in pipes of its own
     closed   true for a group's end and a `[[ … ]]`: only a redirect, an operator or a keyword may follow
-    lead     true while zsh may still start a command: no word yet, or `time`, `!` and assignments alone"""
-    __slots__ = ("kw", "assigns", "words", "redirs", "pipe", "stage", "amp", "closed", "lead")
+    lead     true while zsh may still start a command: no word yet, or `time`, `!` and assignments alone
+    covers   on a group's end, the commands and marks from its start to its last inner command
+    fork     where a `&` ended the list this command stands in (a group's end stands for its group), or None
+    orelse   true where a `||` stands before its pipe"""
+    __slots__ = ("kw", "assigns", "words", "redirs", "pipe", "stage", "amp", "closed", "lead", "covers", "fork", "orelse")
 
     def __init__(self, pipe, stage, amp):
         self.kw, self.assigns, self.words, self.redirs = [], [], [], []
         self.pipe, self.stage, self.amp, self.closed, self.lead = pipe, stage, amp, False, True
+        self.covers, self.fork, self.orelse = None, None, False
 
 
 def timed(kw):
@@ -326,17 +336,19 @@ class _List:
     the commands and marks read, in the order they stand; `text`, once a substitution's list ends, the text they stand in."""
 
     def __init__(self, scan):
-        self.cmds, self.text = [], ""
-        self.scan, self.cur, self.groups, self.under = scan, None, [], False   # under: inside a group that a `time` measures
+        self.cmds, self.text, self.kind = [], "", ""
+        self.scan, self.cur, self.groups, self.under, self.cuts = scan, None, [], False, [0]   # under: inside a group that a `time` measures
         self.new_pipe()
 
     def new_pipe(self):
         self.scan.pipes += 1
         self.pipe, self.stage, self.amp, self.piped, self.clock = self.scan.pipes, 0, False, False, False   # clock: it has a `time`
+        self.joined = ""   # the `&&` or `||` it stands behind
 
     def here(self):
         if self.cur is None:
             self.cur = Cmd(self.pipe, self.stage, self.amp)
+            self.cur.orelse = self.joined == "||"
         return self.cur
 
     def finish(self):
@@ -359,20 +371,37 @@ class _List:
         """A group's start: a mark of its own, then pipes of its own."""
         if len(self.groups) >= MAX_DEPTH:
             raise Unmodelled("nested too deep")
-        self.groups.append((closer, self.pipe, self.stage, self.amp, self.clock, self.under))
+        self.groups.append((closer, len(self.cmds), self.pipe, self.stage, self.amp, self.clock, self.under))
         self.under = self.under or self.clock
         self.here().kw.append(mark)
         if mark != "for":   # its header is read first
             self.end()
+            self.cuts.append(len(self.cmds))
 
     def close(self, closer):
         """A group's end, where the group stood: its redirects are kept on it, and a `|` goes on from there."""
         self.finish()
         if not self.groups or self.groups[-1][0] != closer:
             raise Unmodelled("a stray " + closer)
-        _, self.pipe, self.stage, self.amp, self.clock, self.under = self.groups.pop()
+        _, first, self.pipe, self.stage, self.amp, self.clock, self.under = self.groups.pop()
+        self.joined = ""   # an inner `||` stands before the last inner command, not before the group
         self.here().kw.append(closer)
         self.cur.closed = True
+        self.cur.covers = self.cmds[first:]
+
+    def background(self, at):
+        """The list a `&` at `at` ends runs in a shell of its own: mark its commands, and a group's by its end alone."""
+        k, start = len(self.cmds) - 1, self.cuts[-1]
+        while k >= start:
+            if self.cmds[k].covers:   # `x && { a; b; } &`: the list began before the group did
+                low = self.cmds.index(self.cmds[k].covers[0])
+                if low < start:
+                    start = max((c for c in self.cuts if c <= low), default=start)
+            k -= 1
+        held = {id(c) for cmd in self.cmds[start:] for c in cmd.covers or ()}
+        for cmd in self.cmds[start:]:
+            if id(cmd) not in held:
+                cmd.fork = at
 
     def timed(self, kw):
         """timed(), and any `time` in a group that another one measures: a program to zsh too."""
@@ -399,6 +428,7 @@ class _List:
             if self.cur.kw[-1:] in (["fi"], ["done"]) and name not in CLOSERS:
                 raise Unmodelled("a keyword right after fi or done")   # `if for q in 1; do a; done then [[ b || x ]]`, a line end, `fi`: zsh runs x
             self.end()
+            self.cuts.append(len(self.cmds))
         if name in GROUPS and self.timed(self.here().kw):
             raise Unmodelled("a group or a test after time's option")   # `time -p { [[ a || x ]]`, a line end, `}`: x runs in zsh, from a file
         if name in GROUPS:
@@ -551,10 +581,11 @@ class Scan:
     def sub(self, i, val, depth):
         """Past the `$(`, `<(` or `>(` at `i`: a list of commands in a shell of its own."""
         self.spend(depth + 1)
+        kind = self.text[i:i + 2]
         around, kept, ansis = (self.bare, self.out, self.subs, self.depth, self.braced, self.within), len(self.kept), len(self.ansis)
         self.depth, self.braced, self.within = depth + 1, False, self.within or self.braced
         lst, j = self.commands(i + 2, True)
-        lst.text = self.text
+        lst.text, lst.kind = self.text, kind
         self.bare, self.out, self.subs, self.depth, self.braced, self.within = around
         del self.kept[kept:], self.ansis[ansis:]   # they are inside, and judged there
         return self.hold(lst, i, j, val)
@@ -742,7 +773,7 @@ class Scan:
 
     def commands(self, i, inside):
         """The list of commands from `i` to the end of the text, or `inside` a substitution to its `)`, and where it ends."""
-        lst = _List(self)
+        lst, docs = _List(self), []   # pending bodies, each kept on its opener's redirect Word
         while True:
             i = self.blanks(i)
             if i >= self.n:
@@ -761,11 +792,17 @@ class Scan:
                     raise Unmodelled("a quote in a comment in a substitution")
                 i = j
             elif redir:
-                i = self.redirect(redir, lst.here())
+                i = self.redirect(redir, lst.here(), docs)
             elif c in "\n;&|()":
                 i = self.operator(i, c, two, lst)
+                if c == "\n":
+                    for w, tabs in docs:
+                        i = self.heredoc(w, tabs, i)
+                    docs.clear()
             else:
                 i = self.argument(i, lst)
+        if docs:
+            raise Unmodelled("a here-document never closes")
         lst.end()
         if lst.groups:
             raise Unmodelled("a group never closes")
@@ -784,15 +821,21 @@ class Scan:
             lst.close(")")
         elif c == "|" and two != "||":
             lst.next_stage(two == "|&")
+        elif c == "\n" and lst.joined and lst.cur is None:
+            pass   # `a &&` goes on over the line end: one list, so no cut
         elif c not in "\n;" or not lst.piped or lst.cur is not None:   # `a |` goes on over the line end, and in zsh over a `;`
             lst.end()
+            if two not in ("&&", "||"):
+                if c == "&":
+                    lst.background(i)
+                lst.cuts.append(len(lst.cmds))
+            else:
+                lst.joined = two
         return self.apart(i + (2 if two in ("&&", "||", "|&") else 1))
 
-    def redirect(self, m, cmd):
+    def redirect(self, m, cmd, docs):
         """A redirect and its target, kept on its command."""
         op = m[2] or m[3]
-        if op == "<<":
-            raise Unmodelled("a here-document")
         if NUMERIC_GLOB_RE.match(self.text, m.end(1) if m[2] else m.start()):
             raise Unmodelled("a numeric glob")
         if len(m[1] or "") > 1:
@@ -811,8 +854,49 @@ class Scan:
             self.again(w.start, w.end, listed)
             if re.search(r"""['"\\]""", w.value):
                 raise Unmodelled("a name bash takes the quotes off twice")   # `>& "'f'"` writes f, and `'f'` in zsh
+        if op in ("<<", "<<-"):
+            raw = self.text[w.start:w.end]
+            if w.subs or not re.fullmatch(r"[\w.-]+", w.value, re.A) or "$" in raw or "\n" in raw:
+                raise Unmodelled("a here-document delimiter")
+            docs.append((w, op == "<<-"))
         cmd.redirs.append((op, m[1] or "", w))
         return w.end
+
+    def heredoc(self, w, tabs, i):
+        """Past one body; its local expansions belong to the opener, before later words on that line move the folder."""
+        start = i
+        while i < self.n:
+            j = self.text.find("\n", i)
+            end = self.n if j < 0 else j
+            line = self.text[i:end]
+            if (line.lstrip("\t") if tabs else line) == w.value:
+                if not w.quoted:
+                    body = self.text[start:i]
+                    if tabs:
+                        body = re.sub(r"(?m)^\t+", "", body)
+                    if "\\\n" in body:
+                        raise Unmodelled("a continued line in a here-document")
+                    inner = Scan(body, self, self.depth)   # normalized copy: outer source offsets stay unchanged
+                    inner.braced, inner.within = self.braced, self.within
+                    inner.body_subs(0, inner.n)
+                    w.subs = inner.subs
+                    self.pipes, self.left = inner.pipes, inner.left
+                return min(end + 1, self.n)
+            i = end + 1
+        raise Unmodelled("a here-document never closes")
+
+    def body_subs(self, i, end):
+        """Read expansions in an unquoted body. Quotes and process-substitution spellings are literal here."""
+        while i < end:
+            c = self.text[i]
+            if c == "\\" and self.text[i + 1:i + 2] in ("\\", "$", "`", "\n"):
+                i += 2
+            elif c in "$`":
+                i = self.dollar(i, [], True, self.depth) if c == "$" else self.backtick(i, [], False, self.depth)
+                if i > end:
+                    raise Unmodelled("a substitution runs past its here-document")
+            else:
+                i += 1
 
     def argument(self, i, lst):
         """A word: a keyword, an assignment or an argument, by where it stands in its command."""
@@ -963,9 +1047,21 @@ WRAPPER_VALUES = {
 ENV_ASSIGN_RE = re.compile(r"[^=]+=", re.S)   # to env and sudo any word with a `=` past its start
 EXPANSIONS_RE = re.compile(r"\$(?:\w+|[@*#?$!-]|\{[^{}]*\}|\(\))(?:\[[^][]*\])?")
 
-# One command to judge. words: the program and its arguments, the quotes off; typed: the same as it stands in the text, to
-# its last word or redirect; here: the folder a literal `cd` left it in
-Offer = namedtuple("Offer", "words typed here")
+# One command or redirect to judge. words: the program and its arguments, the quotes off (or `[">", target]` / `[">>", target]`);
+# typed: the same as it stands in the text, to its last word or redirect; here: the folder a literal `cd` left it in,
+# or the session's folder for a redirect whose destination folder is unknown;
+# anchored: true for a redirect on this host, which counts only where a pattern matches from the `>`
+Offer = namedtuple("Offer", "words typed here anchored", defaults=(False,))
+FILE_WRITES = {">", ">>", ">|", "&>", "&>>", "<>", ">&"}
+HARMLESS_TARGET_RE = re.compile(r"/dev/(?:null|stdout|stderr|tty|fd/[0-9]+)")
+COPY_TARGET_RE = re.compile(r"[0-9]+-?|-")   # `2>&1`, `>&-`: a descriptor, and only after `>&`; `> 5` writes a file named 5
+TILDE_RE = re.compile(r"~[^/'\"\\$`]*(?:/|\Z)")
+MAX_BRACES = 64
+INT_RANGE_RE = re.compile(r"(-?[0-9]+)\.\.(-?[0-9]+)(?:\.\.(-?[0-9]+))?\}")
+CHR_RANGE_RE = re.compile(r"([a-z])\.\.([a-z])(?:\.\.(-?[0-9]+))?\}|([A-Z])\.\.([A-Z])(?:\.\.(-?[0-9]+))?\}")
+REDIR_PLAIN_RE = re.compile(r"[^'\"\\${},]+")
+REDIR_TOP_PLAIN_RE = re.compile(r"[^'\"\\${]+")
+REDIR_SPECIAL_RE = re.compile(r"[{'\"\\$`]")
 
 
 def takes_next(option, valued):
@@ -1008,39 +1104,379 @@ def program_at(words, typed):
 
 def offers(command, cwd):
     """The Offers of `command` as run in the folder `cwd`, a test and a `cd` left out. A wrapper's own name is never one. A `cd` to
-    a literal folder moves what follows, to the end of its `( … )` or its substitution; any other leaves the folder, as the
-    hook's own walk does. A substitution's commands come before the command that holds it, and start in its folder."""
+    a literal folder moves what follows, to the end of its `( … )`, its pipe stage, its `&` list or its substitution; any other
+    leaves the folder for commands and marks it unknown for redirects until an absolute `cd`. A substitution's commands come before
+    the command that holds it, and start in its folder; a file-writing redirect is offered as `> target` (or `>> target`)."""
     out = []
     _offered(scan(command), cwd, out)
     return out
 
 
-def _offered(read, here, out):
-    """offers() of one list of commands, `read`, which starts in the folder `here`: each goes to `out`."""
-    around = []
+def _failed(cmds, piped):
+    """`{pipe: cd}` for each pipe that runs because the `cd` before its `||` failed; `a` and `b` of `cd x || a || b` both."""
+    out, last = {}, None
+    for cmd in cmds:
+        if cmd.orelse and cmd.pipe not in out and last is not None:
+            cd = out.get(last.pipe) or (last if _is_cd(last) and last.pipe not in piped else None)
+            if cd is not None:
+                out[cmd.pipe] = cd
+        last = cmd
+    return out
+
+
+def _is_cd(cmd):
+    return not cmd.closed and "!" not in cmd.kw and bool(cmd.words) and cmd.words[0].value in ("cd", "pushd")
+
+
+def _if_failed(covers):
+    """`(cd, commands)`: those an `if cd x` runs where the `cd` failed, its `else` and `elif`, or its `then` behind a `!`."""
+    held = {id(c) for cmd in covers for c in cmd.covers or ()}
+    top = [c for c in covers if id(c) not in held]
+    if len(top) < 3 or top[0].kw[-1:] != ["if"] or "then" not in top[2].kw or top[1].closed or not top[1].words \
+            or top[1].words[0].value not in ("cd", "pushd"):
+        return None, []
+    other = next((k for k, c in enumerate(top) if k > 1 and ("else" in c.kw or "elif" in c.kw)), len(top))
+    return top[1], top[2:other] if "!" in top[1].kw else top[other:]
+
+
+def _lanes(cmds):
+    """What bounds the `cd`s of each command, outermost first: a list ended by `&`, a stage of a pipe, those of the groups
+    around it. A `cd` in one moves no other. A `failed` one, which names a `cd`, runs in the folder from before that `cd`."""
+    piped = {c.pipe for c in cmds if c.stage}
+    failed = _failed(cmds, piped)
+    around, lanes, branch = {}, {}, {}
+    for cmd in reversed(cmds):   # a group's end stands after all it holds
+        opener = bool(cmd.kw) and (cmd.kw[-1] == "(" or cmd.kw[-1] in GROUPS)
+        own = branch.get(id(cmd), []) + [("&", cmd.fork)] * (cmd.fork is not None)
+        if cmd.pipe in failed and not opener:
+            own += [("failed", cmd.pipe, id(failed[cmd.pipe]))]
+        own += [("|", cmd.pipe, cmd.stage)] * (not opener and cmd.pipe in piped)
+        lanes[id(cmd)] = around.get(id(cmd), []) + own
+        for c in cmd.covers or ():
+            around[id(c)] = around.get(id(c), []) + own
+        cd, runs = _if_failed(cmd.covers) if cmd.covers and cmd.kw[-1:] == ["fi"] else (None, [])
+        for c in runs:
+            branch[id(c)] = [("failed", id(cmd), id(cd))]
+    return lanes
+
+
+def _dquote_val(typed, i):
+    """`(value, has_var, end)` past the double quote that opened before `i` in a `lean()`ed word."""
+    out, has_var, n = [], False, len(typed)
+    while i < n:
+        c = typed[i]
+        if c == '"':
+            return "".join(out), has_var, i + 1
+        if c == "\\":
+            nxt = typed[i + 1:i + 2]
+            out.append("" if nxt == "\n" else nxt if nxt in '$`"\\' else c + nxt)
+            i += 2
+        elif c == "$":
+            nxt = typed[i + 1:i + 2]
+            has_var = has_var or nxt in ("{", "(") or bool(PARAM_RE.match(typed, i + 1))
+            if nxt == "{":
+                j = _skip_brace(typed, i)
+                out.append(typed[i:j])
+                i = j
+            else:
+                out.append("$")
+                i += 1
+        else:
+            m = DQ_PLAIN_RE.match(typed, i)
+            out.append(m[0])
+            i = m.end()
+    return "".join(out), has_var, i
+
+
+def _skip_brace(typed, i):
+    """Past the `${…}` at `i` in a `lean()`ed word."""
+    j, n, depth = i + 2, len(typed), 1
+    while j < n and depth:
+        c = typed[j]
+        if c == "\\":
+            j += 2
+        elif c == "'":
+            j = typed.find("'", j + 1) + 1 or n
+        elif c == '"':
+            _, _, j = _dquote_val(typed, j + 1)
+        elif c == "$" and typed[j + 1:j + 2] == "{":
+            depth, j = depth + 1, j + 2
+        elif c == "$" and typed[j + 1:j + 2] == "'":
+            m = ANSI_RE.match(typed, j)
+            j = m.end() if m else j + 2
+        elif c == "}":
+            depth, j = depth - 1, j + 1
+        else:
+            j += 1
+    return j
+
+
+def _range_items(typed, i, cap):
+    """`(items, end)` if `typed[i:]` (right after `{`) is a `{a..b[..step]}` range, else `None`."""
+    m = INT_RANGE_RE.match(typed, i)
+    if m:
+        if max(len(m[1]), len(m[2]), len(m[3] or "")) > 20:
+            raise Unmodelled("a brace list in a redirect")
+        a, b, step = int(m[1]), int(m[2]), abs(int(m[3])) if m[3] else 1
+        if step == 0:
+            raise Unmodelled("a zero-step brace range")
+        if abs(b - a) // step + 1 > cap:
+            raise Unmodelled("a brace list in a redirect")
+        padded = any(x.lstrip("-").startswith("0") and len(x.lstrip("-")) > 1 for x in (m[1], m[2]))
+        pad = max(len(x) for x in (m[1], m[2])) if padded else 0
+        if pad and any(x.startswith("-") for x in (m[1], m[2])):
+            raise Unmodelled("a signed padded brace range")
+        sign = step if b >= a else -step
+        return ([f"{n:0{pad + (n < 0)}d}" if pad else str(n) for n in range(a, b + (1 if sign > 0 else -1), sign)], m.end())
+    m = CHR_RANGE_RE.match(typed, i)
+    if not m:
+        return None
+    lo, hi, st = (m[1], m[2], m[3]) if m[1] else (m[4], m[5], m[6])
+    if st and len(st) > 20:
+        raise Unmodelled("a brace list in a redirect")
+    step = abs(int(st)) if st else 1
+    if step == 0:
+        raise Unmodelled("a zero-step brace range")
+    a, b = ord(lo), ord(hi)
+    if abs(b - a) // step + 1 > cap:
+        raise Unmodelled("a brace list in a redirect")
+    sign = step if b >= a else -step
+    return ([chr(n) for n in range(a, b + (1 if sign > 0 else -1), sign)], m.end())
+
+
+def _combine(out, choices, quoted, cap):
+    if len(out) * len(choices) > cap:
+        raise Unmodelled("a brace list in a redirect")
+    return [(a + b, av or bv, at and ("/" in a or (not quoted and bt)))
+            for a, av, at in out for b, bv, bt in choices]
+
+
+def _expand_brace(typed, i, depth, cap):
+    """`(choices, end)` for a `{` at `i` in a `lean()`ed word, expanding a valid brace list or keeping `{…}` literal."""
+    if depth >= MAX_DEPTH:
+        raise Unmodelled("a brace list in a redirect")
+    ranged = _range_items(typed, i + 1, cap)
+    if ranged is not None:
+        return [(x, False, True) for x in ranged[0]], ranged[1]
+    j, n, groups = i + 1, len(typed), []
+    while j <= n:
+        part, j = _expand_seq(typed, j, depth + 1, cap)
+        groups.append(part)
+        if sum(len(g) for g in groups) > cap:
+            raise Unmodelled("a brace list in a redirect")
+        if j < n and typed[j] == ",":
+            j += 1
+        else:
+            break
+    if len(groups) > 1 and j < n and typed[j] == "}":
+        return [item for g in groups for item in g], j + 1
+    end = "}" if j < n and typed[j] == "}" else ""
+    if all(len(g) == 1 for g in groups):
+        items = [g[0] for g in groups]
+        return [("{" + ",".join(t for t, _, _ in items) + end, any(v for _, v, _ in items), True)], j + bool(end)
+    lit = [("{", False, True)]
+    for k, g in enumerate(groups):
+        if k:
+            lit = _combine(lit, [(",", False, True)], False, cap)
+        lit = _combine(lit, g, False, cap)
+    return (_combine(lit, [(end, False, True)], False, cap) if end else lit), j + bool(end)
+
+
+def _expand_seq(typed, i, depth, cap):
+    """`(items, end)` of `typed[i:]` up to `,` or `}` when `depth > 0`; each item is `(value, has_var, tilde_ok)`."""
+    out, buf, bvar, btok, bslash = [("", False, True)], [], False, True, False
+    n, plain = len(typed), REDIR_PLAIN_RE if depth else REDIR_TOP_PLAIN_RE
+
+    def flush():
+        nonlocal out, buf, bvar, btok, bslash
+        if buf:
+            out = _combine(out, [("".join(buf), bvar, btok)], False, cap)
+            buf, bvar, btok, bslash = [], False, True, False
+
+    def push(s, hv, quoted, tok=True):
+        nonlocal bvar, btok, bslash
+        btok = btok and (bslash or (not quoted and tok))
+        bslash = bslash or "/" in s
+        bvar = bvar or hv
+        buf.append(s)
+
+    while i < n:
+        c = typed[i]
+        if depth and c in ",}":
+            break
+        if c == "'":
+            j = typed.index("'", i + 1)
+            push(typed[i + 1:j], False, True)
+            i = j + 1
+        elif c == '"':
+            val, hv, i = _dquote_val(typed, i + 1)
+            push(val, hv, True)
+        elif c == "\\":
+            push(typed[i + 1], False, True)
+            i += 2
+        elif c == "$" and typed[i + 1:i + 2] == "'":
+            m = ANSI_RE.match(typed, i)
+            push(re.sub(r"\\(.)", lambda e: ANSI_ESCAPES[e[1]], m[1], flags=re.S), False, True)
+            i = m.end()
+        elif c == "$" and typed[i + 1:i + 2] == '"':
+            i += 1
+        elif c == "$":
+            if typed[i + 1:i + 2] == "{":
+                j = _skip_brace(typed, i)
+                push(typed[i:j], True, False)
+                i = j
+            elif typed[i + 1:i + 2] == "(":
+                push("$(", True, False)
+                i += 2
+            else:
+                m = PARAM_RE.match(typed, i + 1)
+                push(typed[i:m.end()] if m else "$", bool(m), False)
+                i = m.end() if m else i + 1
+        elif c == "{":
+            choices, i = _expand_brace(typed, i, depth, cap)
+            if len(choices) == 1:
+                push(choices[0][0], choices[0][1], False, choices[0][2])
+            else:
+                flush()
+                out = _combine(out, choices, False, cap)
+        else:
+            m = plain.match(typed, i)
+            push(m[0], False, False)
+            i = m.end()
+    flush()
+    return out, i
+
+
+def _redir_targets(typed, value, braces):
+    """`(target, tilde, has_var)` for each file a redirect target writes (zsh opens an unquoted brace list too)."""
+    if not REDIR_SPECIAL_RE.search(typed):
+        return [(value, bool(TILDE_RE.match(typed)), False)]
+    items, _ = _expand_seq(typed, 0, 0, braces[0] + 1)
+    if len(items) > 1:
+        braces[0] -= len(items) - 1
+        if braces[0] < 0:
+            raise Unmodelled("a brace list in a redirect")
+    return [(t, tok and bool(TILDE_RE.match(t)), hv) for t, hv, tok in items]
+
+
+def _redir_path(path):
+    """Normalize only without a parent component: `link/../file` needs the filesystem's symlink reading."""
+    return path if ".." in path.split("/") else os.path.normpath(path)
+
+
+def _offer_redir(op, w, text, here, known, out, braces, session_here):
+    """Offer write targets, resolving against `here` when `known`; otherwise only the session supplies a policy folder."""
+    if op not in FILE_WRITES:
+        return
+    if len(w.subs) == 1 and getattr(w.subs[0], "kind", "") in (">(", "<(") and READ_RE.fullmatch(text, w.start, w.end):
+        return   # `a > >(x)`: writes to a process substitution, no file
+    sign = ">>" if ">>" in op else ">"
+    raw = lean(text[w.start:w.end]) if w.subs else text[w.start:w.end]
+    for target, tilde, has_var in _redir_targets(raw, w.value, braces):
+        if HARMLESS_TARGET_RE.fullmatch(_redir_path(target)) or (op == ">&" and not w.quoted and COPY_TARGET_RE.fullmatch(target)):
+            continue
+        targets = [target]
+        if op == ">&" and w.quoted and target.startswith("~"):   # bash up to 5.2 expands a quoted `~` after `>&`
+            exp = os.path.expanduser(target)
+            if os.path.isabs(exp):
+                targets.append(_redir_path(exp))
+        if not has_var:
+            to = os.path.expanduser(target) if tilde else target
+            if os.path.isabs(to) or (known and not tilde):
+                resolved = _redir_path(os.path.join(here, to))
+                if HARMLESS_TARGET_RE.fullmatch(resolved):
+                    continue   # the raw spelling opens the same harmless device too
+                targets.append(resolved)
+        for t in dict.fromkeys(targets):
+            out.append(Offer([sign, t], f"{sign} {t}", here if known else session_here, True))
+
+
+def _move(prog, args, typed, here, known):
+    """The `(folder, known)` after a `cd`, `pushd` or `popd`."""
+    if prog == "popd":
+        return here, False
+    if prog == "pushd" and "-n" in (args[:args.index("--")] if "--" in args else args):
+        return here, known   # only the directory stack changes, even when the current folder is unknown
+    k = 0
+    while k < len(args) and args[k].startswith("-") and args[k] not in ("-", "--"):
+        if args[k] != "-L":
+            return here, False   # a physical cd and other unmodelled options must not fabricate a redirect folder
+        k += 1
+    if k < len(args) and args[k] == "--":
+        k += 1
+    pos, tpos = args[k:], typed[k:]
+    if len(pos) != 1 or pos[0] == "-" or (prog == "pushd" and pos[0].startswith("+")) or re.search(r"[$`]", pos[0]):
+        return here, False
+    tilde = bool(TILDE_RE.match(tpos[0]))
+    to = os.path.expanduser(pos[0]) if tilde else pos[0]
+    if tilde and not os.path.isabs(to):
+        return here, False
+    if not known and not os.path.isabs(to):
+        return here, False
+    return os.path.normpath(os.path.join(here, to)), True
+
+
+def _offered(read, here, out, known=True, braces=None, command_here=None, session_here=None):
+    """Offers of one list. `here, known` resolve redirects; `command_here` is the folder every `cd` moves
+    but one in a `( … )`, a command's own: a refusal it gives is never lost to a closer reading of the shell."""
+    lanes, stack, around, before = _lanes(read.cmds), [], [], {}
+    if command_here is None:
+        command_here = here
+    if session_here is None:
+        session_here = here   # constant across substitutions, unlike either tracked destination
+    if braces is None:
+        braces = [MAX_BRACES]
     for cmd in read.cmds:
-        mark, start = cmd.kw[-1:], here
+        path = lanes[id(cmd)]
+        same = next((k for k, (a, b) in enumerate(zip(stack, path)) if a[0] != b), min(len(stack), len(path)))
+        while len(stack) > same:
+            here, known = stack.pop()[1]
+        for lane in path[same:]:
+            stack.append((lane, (here, known)))
+            if lane[0] == "failed":
+                here, known = before[lane[2]]
+        before[id(cmd)] = here, known
+        mark, start, start_known, command_start = cmd.kw[-1:], here, known, command_here
         if mark and (mark[0] == "(" or mark[0] in GROUPS):
-            around.append(here)
+            around.append((here, known, command_here))
         elif mark and mark[0] in CLOSERS:
-            start = around.pop()   # where a redirect on the group runs its substitutions
-            here = start if mark[0] == ")" else here
+            start, start_known, command_start = around.pop()   # where a group-end redirect writes and expands
+            if mark[0] == ")":
+                here, known, command_here = start, start_known, command_start
         for w in cmd.assigns + cmd.words + [w for _, _, w in cmd.redirs]:
             for sub in w.subs:
-                _offered(sub, start, out)
+                _offered(sub, start, out, start_known, braces, command_start, session_here)
+        for op, _fd, w in cmd.redirs:
+            left = braces[0]
+            try:
+                _offer_redir(op, w, read.text, start, start_known, out, braces, session_here)
+            except Unmodelled:   # that redirect is main's alone to judge; every other offer stands
+                braces[0] = left
         if not cmd.words or cmd.closed:
             continue
         words = [w.value for w in cmd.words]
-        i = program_at(words, [lean(read.text[w.start:w.end]) for w in cmd.words])
+        typed = [lean(read.text[w.start:w.end]) if w.subs else read.text[w.start:w.end] for w in cmd.words]
+        i = program_at(words, typed)
         if i == len(words):
             continue
-        if os.path.basename(words[i]) in ("cd", "pushd"):
-            to = next((w for w in words[i + 1:] if w[:1] != "-"), "")
+        prog = os.path.basename(words[i])
+        if prog in ("cd", "pushd", "popd"):
+            args = words[i + 1:]
+            to = next((w for w in args if w[:1] != "-"), "") if prog != "popd" else ""
             if to and not re.search(r"[$`]", to):
-                here = os.path.normpath(os.path.join(here, os.path.expanduser(to)))
+                command_here = os.path.normpath(os.path.join(command_here, os.path.expanduser(to)))
+            front = os.path.basename(words[0]) if i else "time"
+            if front == "time":
+                here, known = _move(prog, args, typed[i + 1:], here, known)
+            elif front == "command":
+                known = False   # bash moves, zsh does not; behind any other wrapper the `cd` is a child's
             continue
         end = max([cmd.words[-1].end] + [w.end for _, _, w in cmd.redirs])
-        out.append(Offer(words[i:], lean(read.text[cmd.words[i].start:end]), here))
+        out.append(Offer(words[i:], lean(read.text[cmd.words[i].start:end]), command_here))
+        if prog == "builtin" and words[i + 1:i + 2] and words[i + 1] in ("cd", "pushd", "popd"):
+            here, known = _move(words[i + 1], words[i + 2:], typed[i + 2:], here, known)
+        elif prog == "eval" and re.search(r"\b(?:cd|pushd|popd)\b", " ".join(words[i + 1:])):
+            known = False
 
 
 # ---- the bound -----------------------------------------------------------------------------------------------------

@@ -3258,7 +3258,8 @@ def unattended_live(command, cwd):
                 return refusal
     if stuck or not marker:   # a git that hangs in the session's checkout would hang for each offer
         return None
-    return offers_refusal(command, session_dir, judged, lambda words, at: live_refusal(words, at, repo, patterns, near))
+    return offers_refusal(command, session_dir, judged,
+                          lambda words, at, anchored=False: live_refusal(words, at, repo, patterns, near, anchored))
 
 
 def walk(command, here, preserve_shell_parses=False):
@@ -3284,15 +3285,15 @@ def no_path(word):
     return len(os.fsencode(word)) >= os.pathconf("/", "PC_PATH_MAX") or any(len(os.fsencode(p)) > 255 for p in word.split("/"))
 
 
-def live_refusal(words, here, repo, patterns, near):
+def live_refusal(words, here, repo, patterns, near, anchored=False):
     """Why an unattended run may not start `words` in the folder `here`, or None. `repo`, `patterns` and `near` are
-    unattended_live's cached lookups."""
+    unattended_live's cached lookups. `anchored`: a redirect offered as `> target`, where a pattern counts only from the `>`."""
     text = " ".join(words)
-    hit = CONSENT_FLAG_RE.search(text)
+    hit = None if anchored else CONSENT_FLAG_RE.search(text)
     # near takes a file and returns the folder it is in: the cwd as a file in itself
     dirs, rel = [near(here / "_")], list(words)
     for i, w in enumerate(words):
-        if hit or w.startswith("-") or UNRESOLVABLE_RE.search(w):
+        if hit or (anchored and (i == 0 or not os.path.isabs(w))) or w.startswith("-") or UNRESOLVABLE_RE.search(w):
             continue
         look = nas_form(here / os.path.expanduser(w))
         if look is None:   # under the NAS root: judged by the text alone (the command's own regex match above)
@@ -3323,7 +3324,7 @@ def live_refusal(words, here, repo, patterns, near):
                 continue
             searched.add(rx)
             try:
-                hit = next((m for m in (re.search(rx, t) for t in texts) if m), None)
+                hit = next((m for m in ((re.match if anchored else re.search)(rx, t) for t in texts) if m), None)
             except re.error:
                 return (f"⛔ Unattended run: {key} in {d}'s workflow.json does not compile, so "
                         f"nothing there can be judged — `{text}` is denied. Leave it for the owner.")
@@ -3346,7 +3347,8 @@ LEVELS = 20   # words count once more for each 20 levels of the folder, and of t
 def reader_offers(command, cwd):
     """shell_reader's offers for `command` that some live check judges, or none."""
     try:
-        return [o for o in shell_reader.offers(command, str(cwd)) if not only_reads(o.words)]
+        return [o for o in shell_reader.offers(command, str(cwd))
+                if getattr(o, "anchored", False) or not only_reads(o.words)]
     except Exception:  # cq: broad-except a form outside the grammar, a fault or no reader: the hook's own verdict stands
         return []
 
@@ -3355,9 +3357,17 @@ def offers_refusal(command, session_dir, judged, refusal):
     """The first refusal of an offer in the folder a `cd` entered or in the session's own, or None. `judged` holds what the walk
     has judged already. A shell's `-c` script, an `eval` and a command with a line end in an argument are judged by the walk's own
     split of them, so that they read here as they do there."""
-    left = MAX_JUDGED
-    for offer in reader_offers(command, session_dir):
-        split = os.path.basename(offer.words[0]) in SHELLS or offer.words[0] == "eval" or any("\n" in w for w in offer.words)
+    left, seen = MAX_JUDGED, set()
+    # Existing command checks keep first use of the cap; redirects use only what remains (R3).
+    offers = sorted(reader_offers(command, session_dir), key=lambda o: bool(getattr(o, "anchored", False)))
+    for offer in offers:
+        anchored = bool(getattr(offer, "anchored", False))
+        mark = (offer.here, anchored, tuple(offer.words))
+        if mark in seen:
+            continue
+        seen.add(mark)
+        split = (not anchored
+                 and (os.path.basename(offer.words[0]) in SHELLS or offer.words[0] == "eval" or any("\n" in w for w in offer.words)))
         # a quoted `|` is a word, and the walk would take it for the operator
         text = shlex.join("_" if re.fullmatch(r"[;&|()<>]+", w) else w for w in offer.words) if split else ""
         for at in dict.fromkeys((offer.here, str(session_dir))):
@@ -3366,16 +3376,17 @@ def offers_refusal(command, session_dir, judged, refusal):
             except Exception:  # cq: broad-except a script the walk cannot split: no offer
                 continue
             for words, here in parts:
-                if (str(here), *words) in judged or only_reads(words):
+                key = (str(here), ">", *words) if anchored else (str(here), *words)
+                if key in judged or (not anchored and only_reads(words)):
                     continue
-                judged.add((str(here), *words))
+                judged.add(key)
                 size = len(" ".join(words).split()) + sum(w.count("/") for w in words) // LEVELS
                 size *= 1 + str(here).count("/") // LEVELS
                 if size > left:
                     continue   # goes unjudged; a shorter one behind it may still fit
                 left -= size
                 try:
-                    found = refusal(words, here)
+                    found = refusal(words, here, anchored) if anchored else refusal(words, here)
                 except subprocess.TimeoutExpired:   # git hangs there: the next offer would wait as long
                     return None
                 except Exception:  # cq: broad-except a folder that cannot be read: the walk met its own words without a fault
@@ -3423,8 +3434,16 @@ def floor_writes(command: str) -> "list[tuple[str, str]]":
 
 
 def live_write(live_re, command, cwd):
-    """True where the live regex hits a command's text, or that of one of its offers: `^reboot` behind a `|&` or a wrapper."""
-    return live_re is not None and bool(live_re.search(command) or any(live_re.search(o.typed) for o in reader_offers(command, cwd)))
+    """True where the live regex hits a command's text, or that of one of its offers: `^reboot` behind a `|&` or a wrapper,
+    or a redirect offered as `> target` where the match starts at the `>`."""
+    if live_re is None:
+        return False
+    if live_re.search(command):
+        return True
+    for anchored, typed in dict.fromkeys((bool(getattr(o, "anchored", False)), o.typed) for o in reader_offers(command, cwd)):
+        if (live_re.match if anchored else live_re.search)(typed):
+            return True
+    return False
 
 
 def judge_bash(command, cwd, session):

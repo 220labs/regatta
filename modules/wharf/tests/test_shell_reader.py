@@ -1,7 +1,8 @@
 """shell_reader, the small reader of shell text the checkpoint hook asks beside its own reading, and the hook's bound
-(docs/hook-guard-gaps-redo-2026-12-24.md, S1 to S3).
+(docs/hook-guard-gaps-redo-2026-12-24.md, S1 to S4).
 
 Pure cases: a command in, the commands a shell would run out, or Unmodelled. Nothing is run, no disk, no network."""
+import os
 import sys
 import time
 import unittest
@@ -32,7 +33,12 @@ def why(command):
 
 def runs(command):
     """The commands offers() gives for `command`, each substitution's before the command that holds it."""
-    return [" ".join(o.words) for o in r.offers(command, "/s")]
+    return [" ".join(o.words) for o in r.offers(command, "/s") if not o.anchored]
+
+
+def redirs(command, cwd="/s"):
+    """The redirect offers offers() gives for `command` in `cwd`, as `(typed, here)`."""
+    return [(o.typed, o.here) for o in r.offers(command, cwd) if o.anchored]
 
 
 class Reader(unittest.TestCase):
@@ -72,26 +78,27 @@ class Reader(unittest.TestCase):
             ("awk '{print $1 | \"sort -u\"}' f", [["awk", '{print $1 | "sort -u"}', "f"]]),
             ("awk '$2 ~ /a|b/ {print}' f", [["awk", "$2 ~ /a|b/ {print}", "f"]]),
             ("cat f | xargs sed -n 5p", [["cat", "f"], ["xargs", "sed", "-n", "5p"]]),
-            ("ssh host 'uptime\n# never reboot here\ndf -h'", [["ssh", "host", "uptime\n# never reboot here\ndf -h"]])])
+            ("ssh host 'uptime\n# never reboot here\ndf -h'", [["ssh", "host", "uptime\n# never reboot here\ndf -h"]]),
+            (f"cat <<EOF.x\nhi\nEOF.x\n{D}", [["cat"], DW]),
+            ("ssh host \"$(cat <<'EOF'\nls\nreboot\nEOF\n)\"", [["ssh", "host", "$()"]]),
+            ("cat <<-E\nx\nE", [["cat"]])])
         self.assertEqual([w.value for w in r.scan(S + "ls").cmds[0].assigns], [SW])
 
     def test_held_group_13_left_to_main(self):
         self.leaves([
-            (f"cat <<EOF.x\nhi\nEOF.x\n{D}", "a here-document"),
             (f"f() {{ echo '{D}'; }}; f | bash", "an array, a function or a glob group"),
             ("x=($(sudo reboot))", "an array, a function or a glob group"),
             (f'cmd=({D}); "${{cmd[@]}}"', "an array, a function or a glob group"),
             ("local cmd=(sudo apt)", "an array, a function or a glob group"),
             ("case $x in\n  reboot) sudo reboot ;;\nesac", "case"),
-            ("cat scripts/deploy.py; case $x in a) ls;; esac | bash", "case"),
-            ("ssh host \"$(cat <<'EOF'\nls\nreboot\nEOF\n)\"", "a here-document")])
+            ("cat scripts/deploy.py; case $x in a) ls;; esac | bash", "case")])
 
     def test_every_other_reason(self):
         self.leaves([
             ("echo ${ ls; }", "a substitution"), ("echo ${|ls; }", "a substitution"),
             ("cat ${(e):-'$(ls)'}", "a substitution"),
             ("${x:-<(ls)}", "a substitution"), ('echo "${x#<(sudo reboot)}"', "a substitution"), ('echo "${x/b/>(ls)}"', "a substitution"), ("echo $[1+2]", "arithmetic"),
-            ("((x++))", "arithmetic"), ("for ((;;)); do ls; done", "arithmetic"), ("cat <<-E\nx\nE", "a here-document"),
+            ("((x++))", "arithmetic"), ("for ((;;)); do ls; done", "arithmetic"),
             ("ls ;; ls", "case"), ("esac", "esac"), ("function f { ls; }", "function"), ("select x in a; do ls; done", "select"),
             ("coproc ls", "coproc"), ("for x\nin a; do ls; done", "in"), ("ls @(a|b)", "an array, a function or a glob group"),
             ("(ls) (x)", "an array, a function or a glob group"), ("(ls) x", "words after a group or a test"),
@@ -671,6 +678,8 @@ AT_THE_CAPS = ["{" * 99000, "echo ${x" + "'a'$y" * 19900 + "}", "echo ${m[" + "$
                "a " + "$(b) " * 130 + "x" * 98000, "a " + "`b` " * 130 + "`" + "x" * 98000, "a $((" + "1" * 98000, "a $((" + "(1" * 49000, "a $((" + "(1)" * 32000, "a $((" + "$a" * 49000 + "))",
                "a " + "${x:-$(b " * 3 + "'$'{" * 24000 + ")}" * 3, "a $(b #" + "x" * 98000, "a " + "<(" * 49000, "a $(" + "a<" * 49000,
                "OPTIND=$u=[" + "options" + "'" * 90000, "a " + "${x:-" * 6 + "$'a'" * 24000 + "snoitcnuf[" + "}" * 6, "a " + "${x:-" * 6 + ":g" * 45000 + "$snoitcnp[1]" + "}" * 6]
+AT_THE_CAPS_OFFERS = ["a > " + "\\a" * 45000 + ",{b}", "a > " + "{a}" * 30000 + ",b", "a > " + "{" * 90000,
+                      "a " + "> {a,b} " * 200, "a > {1..100000000}"]
 
 
 class Time(unittest.TestCase):
@@ -682,6 +691,19 @@ class Time(unittest.TestCase):
                 start = time.process_time()
                 why(command)
                 self.assertLess(time.process_time() - start, bound)
+        for command in AT_THE_CAPS_OFFERS:
+            with self.subTest(command[:60]):
+                start = time.process_time()
+                try:
+                    r.offers(command, "/s")
+                except r.Unmodelled:
+                    pass
+                self.assertLess(time.process_time() - start, 0.5)
+        for command in ("echo x " + "> /tmp/f " * 888, "echo x " + " ".join(f"> /tmp/f{k}" for k in range(888))):
+            with self.subTest(command[:40]):
+                start = time.process_time()
+                self.assertEqual(len(redirs(command)), 888)
+                self.assertLess(time.process_time() - start, 0.1)
 
 
 class Offers(unittest.TestCase):
@@ -716,7 +738,8 @@ class Offers(unittest.TestCase):
                 ("for q in $(cd a; x); do cd b; y; done; z", [("x", "/s/a"), ("y", "/s/b"), ("z", "/s/b")])):
             with self.subTest(command):
                 self.assertEqual([(" ".join(o.words), o.here) for o in r.offers(command, "/s")], want)
-        self.assertEqual([o.typed for o in r.offers("nice x \"$(sudo y 'b c' >f)\" >\"`z  1`\" 'd'", "/s")], ["y 'b c' >f", "z  1", "x \"$()\" >\"$()\" 'd'"])
+        self.assertEqual([o.typed for o in r.offers("nice x \"$(sudo y 'b c' >f)\" >\"`z  1`\" 'd'", "/s")],
+                         ["> f", "> /s/f", "y 'b c' >f", "z  1", "> $()", "x \"$()\" >\"$()\" 'd'"])
 
     def test_a_program_a_substitution_may_leave_out(self):
         self.offers([("$(a) x", ["a", "$() x"]), ("$(a) {x,} y", ["a"]), ("$(a)/b x", ["a", "$()/b x"]), ("$(awk '{print $1, $2}' f)/x y", ["awk {print $1, $2} f", "$()/x y"]),
@@ -726,11 +749,238 @@ class Offers(unittest.TestCase):
         for command, want in (
                 ("cd a; x; cd ../b; y", [("x", "/s/a"), ("y", "/s/b")]), ("(cd a && x); y", [("x", "/s/a"), ("y", "/s")]),
                 ("{ cd /a; }; (x; (cd b; y); z)", [("x", "/a"), ("y", "/a/b"), ("z", "/a")]),
-                ('cd "$X"; cd -; popd; x', [("popd", "/s"), ("x", "/s")]), ("pushd -n /a; command cd b; x", [("x", "/a/b")]),
-                ("a |& sudo x 'b c' >f | y", [("a", "/s"), ("x 'b c' >f", "/s"), ("y", "/s")]),
-                (">f x; if nice x; then { y; }; fi", [("x", "/s"), ("x", "/s"), ("y", "/s")])):
+                ('cd "$X"; cd -; popd; x', [("x", "/s")]), ("pushd -n /a; command cd b; x", [("x", "/a/b")]),
+                ("a |& sudo x 'b c' >f | y", [("a", "/s"), ("> f", "/s"), ("> /s/f", "/s"), ("x 'b c' >f", "/s"), ("y", "/s")]),
+                (">f x; if nice x; then { y; }; fi", [("> f", "/s"), ("> /s/f", "/s"), ("x", "/s"), ("x", "/s"), ("y", "/s")])):
             with self.subTest(command):
                 self.assertEqual([(o.typed, o.here) for o in r.offers(command, "/s")], want)
+
+    def test_a_redirect_is_offered_as_typed_and_against_its_folder(self):
+        home = os.path.expanduser("~")
+        for command, want in (
+                ("echo x > a; echo x >> b; echo x >| c; echo x &> d; echo x &>> e; echo x 1<> f; echo x >& g",
+                 ["> a", "> /s/a", ">> b", ">> /s/b", "> c", "> /s/c", "> d", "> /s/d", ">> e", ">> /s/e", "> f", "> /s/f", "> g", "> /s/g"]),
+                ("cat < f; cat <&3; cat <<< x; cat 2>/dev/null; cat >/dev/stdout; cat >/dev/stderr; cat >/dev/tty; cat >/dev/fd/1", []),
+                ("ls 2>&1 >&2 >&-; echo a > >(cat)", []),
+                ("echo a > 5", ["> 5", "> /s/5"]),
+                ("echo a >& '1'", ["> 1", "> /s/1"]),
+                ("echo a > $'/dev/null\\n'", ["> /dev/null\n"]),
+                ("x=1 > f; > g; test -f a && > h", ["> f", "> /s/f", "> g", "> /s/g", "> h", "> /s/h"]),
+                ("(a) > p; { a; } > q; if a; then b; fi > r; while a; do b; done > s; for x in a; do b; done > t; [[ a ]] > u",
+                 ["> p", "> /s/p", "> q", "> /s/q", "> r", "> /s/r", "> s", "> /s/s", "> t", "> /s/t", "> u", "> /s/u"]),
+                ("echo a > ~/x.plist", ["> ~/x.plist", f"> {home}/x.plist"]),
+                ("echo a > '~/x.plist'", ["> ~/x.plist", "> /s/~/x.plist"]),
+                ("echo a >& '~/x.plist'", ["> ~/x.plist", f"> {home}/x.plist", "> /s/~/x.plist"]),
+                ("echo a >& '$f'", ["> $f", "> /s/$f"]),
+                ('echo a >& "$f"', ["> $f"]),
+                ("echo a >& '*.plist'", ["> *.plist", "> /s/*.plist"]),
+                ("echo a > ~/d/$(hostname).plist", ["> ~/d/$().plist"]),
+                ('echo a > "$(echo ~)/d/x.plist"', ["> $()/d/x.plist"]),
+                ("echo a > {live,x}.plist", ["> live.plist", "> /s/live.plist", "> x.plist", "> /s/x.plist"]),
+                ("echo a > '{live,x}.plist'", ["> {live,x}.plist", "> /s/{live,x}.plist"]),
+                ('echo a > "{live,x}.plist"', ["> {live,x}.plist", "> /s/{live,x}.plist"]),
+                (r"echo a > \{live,x\}.plist", ["> {live,x}.plist", "> /s/{live,x}.plist"]),
+                ("echo a > f{1..3}", ["> f1", "> /s/f1", "> f2", "> /s/f2", "> f3", "> /s/f3"]),
+                ("echo a > f{01..02}", ["> f01", "> /s/f01", "> f02", "> /s/f02"]),
+                ("echo a > f{c..a}", ["> fc", "> /s/fc", "> fb", "> /s/fb", "> fa", "> /s/fa"]),
+                ("echo a > /dev/{null,disk2}", ["> /dev/disk2"]),
+                ("echo a > ~/{a,'b'}", ["> ~/a", f"> {home}/a", "> ~/b", f"> {home}/b"]),
+                ("echo a > {a,{b,c}}", ["> a", "> /s/a", "> b", "> /s/b", "> c", "> /s/c"]),
+                ("echo a > ${x:-a,b}", ["> ${x:-a,b}"]),
+                ('echo a > $$"a"', ["> $$a"]),
+                ("echo a > {foo}", ["> {foo}", "> /s/{foo}"]),
+                ("echo a > {a,b", ["> {a,b", "> /s/{a,b"])):
+            with self.subTest(command):
+                self.assertEqual([t for t, _ in redirs(command)], want)
+        for over in ("echo a > {1..100}", "echo a > " + "{a,b}" * 7, "echo a > " + "{" * 8 + "a,b" + "}" * 8,
+                     "echo a > {1.." + "9" * 5000 + "}", "echo a > {" + "0" * 5000 + "1..2}",
+                     "echo a > {a..z.." + "9" * 5000 + "}"):
+            with self.subTest(over):   # that redirect is main's to judge, and every other offer stands
+                self.assertEqual([o.typed for o in r.offers(over + " > ok |& writer", "/s")][:2], ["> ok", "> /s/ok"])
+                self.assertEqual([o.typed for o in r.offers(over + " |& writer", "/s")][1:], ["writer"])
+
+    def test_unknown_folder_and_lanes(self):
+        home = os.path.expanduser("~")
+        for command, want in (
+                ("cd /a; cd -; echo > f", ["> f"]),
+                ("pushd /a; popd; echo > f", ["> f"]),
+                ("cd /a; cd; echo > f", ["> f"]),
+                ('cd /a; cd "$X"; echo > f', ["> f"]),
+                ('cd /a; cd "$X"; echo > ~/x.plist', ["> ~/x.plist", f"> {home}/x.plist"]),
+                ('cd /a; cd "$X"; echo > /dev/./disk2', ["> /dev/./disk2", "> /dev/disk2"]),
+                ('cd /a; cd "$X"; cd sub; echo > f', ["> f"]),
+                ('cd /a; cd "$X"; cd /b; echo > f', ["> f", "> /b/f"]),
+                ("cd /a; pushd +1; echo > f", ["> f"]),
+                ("cd /a; cd a b; echo > f", ["> f"]),
+                ('cd /a; (cd "$X"); echo > f', ["> f", "> /a/f"]),
+                ("cd /a; { cd /b; } > f; echo > g", ["> f", "> /a/f", "> g", "> /b/g"]),
+                ("cd /a; (cd /b) > f; echo > g", ["> f", "> /a/f", "> g", "> /a/g"]),
+                ("cd /a; cd /b > f; echo > g", ["> f", "> /a/f", "> g", "> /b/g"]),
+                ("cd /a; echo $(cd /b; ls) $(echo > f)", ["> f", "> /a/f"]),
+                ("echo $(cd /a; ls) $(echo > f)", ["> f", "> /s/f"]),
+                ("cd /a; echo $(echo $(cd /b; ls); echo > f)", ["> f", "> /a/f"]),
+                ("cd /a && ls & echo > n", ["> n", "> /s/n"]),
+                ("cd /a; cd /b && ls & echo > n", ["> n", "> /a/n"]),
+                ("cd /a; ls && { cd /b; ls; } & echo > n", ["> n", "> /a/n"]),
+                ("{ cd /a; } && { ls; } & echo > n", ["> n", "> /s/n"]),
+                ("{ cd /a; }; { ls; } & echo > n", ["> n", "> /a/n"]),
+                ("cd /a && (cd /b; ls) & echo > n", ["> n", "> /s/n"]),
+                ("if true; then cd /a & echo > n; fi", ["> n", "> /s/n"]),
+                ("cd /a | ls; echo > n", ["> n", "> /s/n"]),
+                ("cd /a; cd /b | ls; echo > n", ["> n", "> /a/n"]),
+                ("cd /a; ls | cd /b; echo > n", ["> n", "> /a/n"]),
+                ("{ cd /a; ls; } | cat; echo > n", ["> n", "> /s/n"]),
+                ("cd /a; { cd /b; ls; } | cat; echo > n", ["> n", "> /a/n"]),
+                ("cd /a | echo $(echo > n)", ["> n", "> /s/n"]),
+                ("cd /a; { cd /b; } > f | cat", ["> f", "> /a/f"])):
+            with self.subTest(command):
+                self.assertEqual([t for t, _ in redirs(command)], want)
+
+    def test_redirect_paths_keep_parent_components(self):
+        for command, want in (
+                ("cat > link/../note", ["> link/../note", "> /s/link/../note"]),
+                ("cat > /a/link/../note", ["> /a/link/../note"]),
+                ("cd /a/link; cat > ../note", ["> ../note", "> /a/link/../note"])):
+            with self.subTest(command):
+                self.assertEqual([t for t, _ in redirs(command)], want)
+
+    def test_padded_positive_ranges_use_both_endpoints(self):
+        for target, names in (
+                ("note{01..100..200}", ["note001"]),
+                ("note{01..100..100}", ["note001"]),
+                ("note{01..100..40}", ["note001", "note041", "note081"]),
+                ("note{100..01..40}", ["note100", "note060", "note020"]),
+                ("note{001..10..20}", ["note001"]),
+                ("note{1..001}", ["note001"])):
+            with self.subTest(target):
+                self.assertEqual([t for t, _ in redirs("cat > " + target)],
+                                 [t for name in names for t in ("> " + name, "> /s/" + name)])
+
+    def test_normalized_harmless_devices_offer_no_write(self):
+        for target in ("/dev/./null", "/dev//null", "/dev/./stdout", "/dev/./stderr", "/dev/./tty", "/dev/./fd/2"):
+            with self.subTest(target):
+                self.assertEqual(redirs("cat > " + target), [])
+        self.assertEqual(redirs("cd /dev; cat > ./null"), [])
+        self.assertEqual(redirs("cat > /dev/link/../null"), [("> /dev/link/../null", "/s")])
+
+    def test_unknown_redirect_policy_uses_the_session_folder(self):
+        for command in ("cd /a; cd -P /b; cat > note", 'cd /a; cd "$X"; cat > note',
+                        "cd /a; cd -; cat > note", "cd /a; popd; cat > note",
+                        "cd /a; echo $(cd -P /b; cat > note)",
+                        "cd /a; cd -P /b; echo $(cat > note)"):
+            with self.subTest(command):
+                self.assertEqual(redirs(command), [("> note", "/s")])
+
+    def test_pushd_without_changing_directory(self):
+        for command, want in (
+                ("pushd -n /a; cat > note", ["> note", "> /s/note"]),
+                ("pushd -n; cat > note", ["> note", "> /s/note"]),
+                ("pushd -P /a/..; cat > note", ["> note"]),
+                ('cd "$X"; pushd -n /a; cat > note', ["> note"])):
+            with self.subTest(command):
+                self.assertEqual([t for t, _ in redirs(command)], want)
+
+    def test_physical_cd_leaves_redirect_directory_unknown(self):
+        for command, want in (
+                ("cd -P /a/..; cat > note", ["> note"]),
+                ("cd -Pe /a/..; cat > note", ["> note"]),
+                ("cd -LP /a/..; cat > note", ["> note"]),
+                ("cd -P /a/..; cd sub; cat > note", ["> note"]),
+                ("cd -P /a/..; cd /b; cat > note", ["> note", "> /b/note"]),
+                ("cd -L /a/..; cat > note", ["> note", "> /note"])):
+            with self.subTest(command):
+                self.assertEqual([t for t, _ in redirs(command)], want)
+
+    def test_command_folders_are_separate_from_redirect_certainty(self):
+        for command, want in (
+                ("cd /a; cd -P /b; writer", ["/b"]),
+                ("cd /a; cd -Pe /b; writer", ["/b"]),
+                ("cd /a; cd -LP /b; cd sub; writer", ["/b/sub"]),
+                ('cd /a; cd "$X"; cd sub; writer', ["/a/sub"]),   # S3's literal command tracking
+                ("cd /a; (cd -P /b; writer); writer", ["/b", "/a"]),
+                ("cd /a; { cd -P /b; writer; }; writer", ["/b", "/b"]),
+                ("cd /a; cd -P /b | writer; writer", ["/b", "/b"]),   # no lane narrows a command's folder
+                ("cd /a; cd -P /b && writer & writer", ["/b", "/b"]),
+                ("cd /a; cd -P /b; echo $(writer) $(cd /c; writer); writer", ["/b", "/c", "/b"]),
+                ("cd /a; (cd -P /b) > $(writer); writer", ["/a", "/a"]),
+                ("cd /a; cd -P /b; pushd -n /c; writer", ["/c"])):
+            with self.subTest(command):
+                self.assertEqual([o.here for o in r.offers(command, "/s") if o.words == ["writer"]], want)
+
+    def test_what_runs_when_a_cd_failed_is_judged_in_the_folder_before_it(self):
+        for command, want in (
+                ("cd /a || echo > n", ["/s/n"]), ("cd /a || { echo > n; exit 1; }; echo > m", ["/s/n", "/a/m"]),
+                ("cd /a || (ls; echo > n); echo > m", ["/s/n", "/a/m"]), ("cd /a || ls | cat > n; echo > m", ["/s/n", "/a/m"]),
+                ("cd /a || ls || echo > n", ["/s/n"]), ("cd /a ||\n  # why\n  echo > n", ["/s/n"]),
+                ("cd /a || exit 1; echo > m", ["/a/m"]), ("cd /a || exit 1\necho > m", ["/a/m"]),
+                ("cd /a || cd /b; echo > m", ["/a/m"]), ("cd /a && ls || echo > n", ["/a/n"]),
+                ("cd /b; cd a || { cd c; echo > n; }; echo > m", ["/b/c/n", "/b/a/m"]),
+                ("if cd /a; then echo > y; else echo > n; fi; echo > m", ["/a/y", "/s/n", "/a/m"]),
+                ("if cd /a; then ls; elif b; then echo > n; else { echo > o; }; fi", ["/s/n", "/s/o"]),
+                ("if ! cd /a; then echo > n; exit; fi; echo > m", ["/s/n", "/a/m"]),
+                ("if cd /a; then if b; then ls; else echo > y; fi; fi", ["/a/y"]),
+                ("(cd /a || exit 1); echo > m", ["/s/m"]), ("(true || cd /a); echo > m", ["/s/m"]),
+                ("(cd /a || cd /b) > f; echo > n", ["/s/f", "/s/n"]), ("x || (cd /a || b); echo > n", ["/s/n"]),
+                ("if a; then b; else if cd /a; then echo > y; fi; fi", ["/a/y"]),
+                ("cd /a || echo > n &\necho > m", ["/s/n", "/s/m"])):
+            with self.subTest(command):
+                self.assertEqual([t[2:] for t, _ in redirs(command) if t[2] == "/"], want)
+
+    def test_only_the_shells_own_cd_moves_a_redirect(self):
+        for command, want in (
+                ("sudo -n cd /a; echo > n", ["> n", "> /s/n"]), ("env cd /a; echo > n", ["> n", "> /s/n"]),
+                ("command cd /a; echo > n", ["> n"]), ("builtin cd /a; echo > n", ["> n", "> /a/n"]),
+                ("cd /a; eval cd /b; echo > n", ["> n"]), ("cd /a; eval ls; echo > n", ["> n", "> /a/n"]),
+                ("cd /a &&\nls &\necho > n", ["> n", "> /s/n"]), ("cd /a && # why\n{ ls; } & echo > n", ["> n", "> /s/n"])):
+            with self.subTest(command):
+                self.assertEqual([t for t, _ in redirs(command)], want)
+
+    def test_zero_step_and_signed_padded_ranges_are_left_out(self):
+        for target in ("note{1..1..0}", "note{3..1..0}", "note{a..a..0}", "note{c..a..0}",
+                       "note{1..-001..20}", "note{-001..1..20}", "note{-01..-03}", "note{003..-1}"):
+            with self.subTest(target):
+                self.assertEqual(redirs("cat > " + target), [])
+                self.assertEqual(runs("cat > " + target + " |& writer"), ["cat", "writer"])
+                self.assertEqual([t for t, _ in redirs("cat > '" + target + "'")], ["> " + target, "> /s/" + target])
+
+    def test_heredoc_substitutions_keep_the_openers_directory(self):
+        for first, later in (("/a", "/b"), ("/b", "/a")):
+            command = f"cd {first}; cat <<EOF && cd {later}\n$(echo > note)\nEOF\ncat > next"
+            self.assertEqual(redirs(command), [("> note", first), (f"> {first}/note", first),
+                                               ("> next", later), (f"> {later}/next", later)])
+        self.assertEqual(redirs('cd "$X"; cat <<EOF && cd /a\n$(echo > note)\nEOF'), [("> note", "/s")])
+        self.assertEqual(redirs("cat <<A <<B\n$(cd /a; echo > f)\nA\n$(echo > g)\nB"),
+                         [("> f", "/a"), ("> /a/f", "/a"), ("> g", "/s"), ("> /s/g", "/s")])
+        for opener in ("EOF", "'EOF'", '"EOF"', "\\EOF"):
+            with self.subTest(opener):
+                command = f"cat <<{opener}\n'$(echo > note)' `echo > other`\nEOF"
+                self.assertEqual([t for t, _ in redirs(command)],
+                                 ["> note", "> /s/note", "> other", "> /s/other"] if opener == "EOF" else [])
+        self.assertEqual(redirs("cat <<-EOF\n\t$(echo > note)\n\tEOF"), [("> note", "/s"), ("> /s/note", "/s")])
+        self.assertEqual(redirs("cat <<EOF\n\\$(echo > note) <(echo > other)\nEOF"), [])
+        self.assertEqual(runs("cat <<EOF\nwriter arg\nEOF"), ["cat"])   # script payloads are S5, not body expansions
+
+    def test_heredoc_limits_leave_the_whole_text_to_main(self):
+        for command in ("cat <<EOF", "cat <<EOF\nbody", "cat <<$end\nbody\nEOF",
+                        "cat <<EOF\n$(echo > note\nEOF\n)", "cat <<EOF\nline\\\nEOF\nEOF",
+                        "cat <<EOF\n" + "$(echo) " * r.MAX_CMDS + "\nEOF",
+                        "cat <<EOF\n" + "$(" * (r.MAX_DEPTH + 1) + "echo" + ")" * (r.MAX_DEPTH + 1) + "\nEOF"):
+            with self.subTest(command):
+                with self.assertRaises(r.Unmodelled):
+                    r.offers(command, "/s")
+
+    def test_heredoc_strips_tabs_before_reading_substitutions(self):
+        body = '\t$(cat > "note\n\t\tpart")\n'
+        command = "cd /a; cat <<-EOF && cd /b\n" + body + "\tEOF\ncat > next"
+        self.assertEqual(redirs(command), [("> note\npart", "/a"), ("> /a/note\npart", "/a"),
+                                           ("> next", "/b"), ("> /b/next", "/b")])
+        self.assertEqual(redirs("cat <<-'EOF'\n" + body + "\tEOF"), [])
+        self.assertEqual([t for t, _ in redirs('cat <<EOF\n$(cat > "note\n\tpart")\nEOF')],
+                         ["> note\n\tpart", "> /s/note\n\tpart"])
+        for body in ("\t$(echo) " * r.MAX_CMDS + "\n", "\t" + "$(" * (r.MAX_DEPTH + 1) + "echo" + ")" * (r.MAX_DEPTH + 1) + "\n"):
+            with self.subTest(body[:50]):
+                with self.assertRaises(r.Unmodelled):
+                    redirs("cat <<-EOF\n" + body + "\tEOF")
 
 
 class Bound(unittest.TestCase):
