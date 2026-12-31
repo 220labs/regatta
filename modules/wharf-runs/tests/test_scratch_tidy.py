@@ -200,8 +200,11 @@ class Case(unittest.TestCase):
         (d / ("%d.json" % n)).write_text(json.dumps({"pid": os.getpid() if pid is None else pid, "sessionId": sid(n)}))
 
     def git(self, cwd, *args):
-        r = subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"] + list(args),
-                           cwd=cwd, capture_output=True, text=True, env=dict(clean_env(), GIT_CONFIG_GLOBAL=os.devnull))
+        # Upkeep off: git 2.54 starts it detached behind a commit, and its worktree-prune takes the record of the
+        # worktree this fixture adds next ("could not open '.git/worktrees/aside/locked'", CI, 2026-12-31).
+        r = subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@t", "-c", "init.defaultBranch=main",
+                            "-c", "maintenance.auto=false", "-c", "gc.auto=0"] + list(args), cwd=cwd,
+                           capture_output=True, text=True, env=dict(clean_env(), GIT_CONFIG_GLOBAL=os.devnull))
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def record(self, name, **kw):
