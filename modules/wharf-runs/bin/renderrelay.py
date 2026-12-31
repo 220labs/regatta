@@ -37,7 +37,7 @@ Chrome died as a builder login on a Mac with no display and a locked console (EX
 every flag tried), and its Crashpad reads its default profile under the builder's home, inside the wall's deny; the shell
 draws no window and wrote every probe's PNG as a builder, walled or not. `builder-host make` (a Mac) and node-up (a yard
 node) install the pinned build below into SHELLS through chromeshell.py, root's and read only; `chrome()` takes it before
-full Chrome, which stays the fallback.
+full Chrome, which stays the pick where no shell is; on a Mac walled() then refuses it (it aborts under the wall).
 A render ends when Chrome exits, when its output is complete (`</html>` for an HTML --dump-dom; a dump whose root is
 no `<html>`, an SVG's or an XML page's, or one past what is relayed, once it stopped growing; a written file that stopped
 growing: headless Chrome may write its page and never exit, keel.sh's chrome_dom, and with the broker's own profile it
@@ -461,12 +461,10 @@ def _fence():
 
 def _install_reads(binary):
     """What of BINARY's install the render profile opens for reading and exec: the shell's install folder for
-    chrome-headless-shell (its dylibs and pak sit beside it), the .app bundle for Chrome.app, else the file alone."""
+    chrome-headless-shell (its dylibs and pak sit beside it), else the file alone (walled() refuses a Chrome.app)."""
     real = os.path.realpath(shutil.which(binary) or binary)
     if os.path.basename(real) == SHELL_NAME:
         return [os.path.dirname(real)]
-    if ".app/Contents/MacOS/" in real:
-        return [real[:real.index(".app/Contents/MacOS/") + 4]]
     return [real]
 
 
@@ -475,7 +473,7 @@ def walled(binary, args, work, reads):
     with Chrome's own sandbox off (it cannot start inside another); on Linux with it off too (Ubuntu's AppArmor
     refuses it an unprivileged user namespace: the shell exits 133, "No usable sandbox", node-chrome's build review,
     reproduced on a node), as keel's chrome_run passes it; elsewhere as it is. Refused on a Mac with no fence or
-    sandbox-exec: a render past the wall never runs."""
+    sandbox-exec, and for a full Chrome.app there: a render past the wall never runs."""
     if sys.platform.startswith("linux"):
         return [binary, "--no-sandbox"] + args
     if sys.platform != "darwin":
@@ -486,6 +484,11 @@ def walled(binary, args, work, reads):
         raise Refused("no fence.py here: the relay's file wall cannot stand, so nothing renders") from e
     if not f.available():
         raise Refused("no %s here: the relay's file wall cannot stand, so nothing renders" % SANDBOX_EXEC)
+    if ".app/Contents/MacOS/" in os.path.realpath(shutil.which(binary) or binary):
+        # it registers with LaunchServices at its start, which the wall closes (regatta-logbook#8492): it would abort and
+        # leave a crash report per call. It rendered nothing here before either (exit 21, no ProcessSingleton)
+        raise Refused("full Chrome does not run under the relay's file wall: install %s (`builder-host make`), "
+                      "and unset REGATTA_RENDER_CHROME or KEEL_CHROME where one names the app" % SHELL_NAME)
     prof = f.profile(os.path.realpath(work), None, reads=list(reads) + _install_reads(binary))
     return [SANDBOX_EXEC, "-p", prof, binary, "--no-sandbox"] + args
 

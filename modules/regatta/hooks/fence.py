@@ -396,11 +396,18 @@ def install_of(binary):
 # ---- F4: the seatbelt --------------------------------------------------------------------------
 
 # Denied after the allows above them, as the last matching rule wins (H0): the pasteboard's mach service (the owner's
-# clipboard: round 3), Homebrew's data and service configs under /opt/homebrew, which OS_READS opens for the
+# clipboard: round 3), LaunchServices' own services (below), Homebrew's data and service configs under /opt/homebrew, which OS_READS opens for the
 # tools' sake (its certificate bundles stay readable), and VAR_DB_CLOSED: of the OS's db folder, the raw unified log,
 # its string tables and launchd's disabled-job file (the sixth landing review's S2), denied again though OS_READS
 # reads the timezone alone since the seventh, so a later widening of OS_READS keeps them shut. launchd's own service
 # still answers `launchctl print` over mach (the seventh review's S3: mach-lookup is unscoped; "Limits named").
+# LaunchServices: the kernel's lsopen denial stops an `open` by the user who is logged in at the screen (error -54), but
+# not one by an arm's own user, which has no GUI login of its own: on macOS 27.2.1 (26B131) `open -b`, `open <path>` and
+# `osascript` under this profile each started an app as the logged-in user, outside the seatbelt, every time, and an
+# explicit `(deny lsopen)` changed nothing (regatta-logbook#8492). The whole `com.apple.lsd` family is what closes it:
+# with `lsd.open` alone shut the app still starts, and with `launchservicesd` alone shut `open` exits 1 and the app
+# starts all the same, so probe()'s case, which reads that exit code, is no proof without these rows. The Apple events
+# service goes with them: it reaches an app that already runs, which needs no start.
 VAR_DB_CLOSED = tuple(os.path.join(VAR_DB, x) for x in ("diagnostics", "uuidtext", "com.apple.xpc.launchd"))
 # what probe() also asks of the folder: world-readable, so the case means something on an account that is no admin
 VAR_DB_PROBED = VAR_DB_CLOSED + tuple(os.path.join(VAR_DB, x) for x in ("CoreDuet", "com.apple.backgroundtaskmanagement",
@@ -423,6 +430,8 @@ def bounded_read(cmd, i, limit=OUTSIDE_READ_S):
             'kill -9 $k 2>/dev/null' % (cmd, int(limit), i))
 CLOSED = """(deny mach-lookup (global-name "com.apple.pasteboard.1") (global-name-prefix "com.apple.pasteboard")
   (global-name "com.apple.coreservices.uauseractivitypasteboardclient.xpc"))
+(deny mach-lookup (global-name-prefix "com.apple.lsd") (global-name "com.apple.coreservices.launchservicesd")
+  (global-name "com.apple.coreservices.appleevents"))
 (deny file-read* (subpath "/opt/homebrew/var") (subpath "/opt/homebrew/etc"))
 (deny file-read* %s)
 (allow file-read* (subpath "/opt/homebrew/etc/openssl@3") (subpath "/opt/homebrew/etc/ca-certificates"))""" % " ".join(
@@ -628,21 +637,6 @@ def _usertmp():
     return os.path.realpath(d or tempfile.gettempdir())
 
 
-_AQUA = []
-
-
-def _aqua():
-    """This user has a GUI login (launchd's gui/<uid> domain is there), so LaunchServices can start an app for it,
-    whatever the caller's own session (an ssh shell beside a console login still reaches it). Read once a process."""
-    if not _AQUA:
-        try:
-            r = subprocess.run(["/bin/launchctl", "print", "gui/%d" % os.getuid()], capture_output=True, timeout=10)
-            _AQUA.append(r.returncode == 0)
-        except (OSError, subprocess.SubprocessError):
-            _AQUA.append(False)
-    return _AQUA[0]
-
-
 def probe(profile_path, box, port=None, ro=(), timeout=20, holders=None, user=None, *, command=None, environment=None,
           door=None, prepare=None, before_inside=None):
     """[] when PROFILE_PATH holds over BOX, else one line per case that did not: no model call
@@ -748,16 +742,15 @@ def probe(profile_path, box, port=None, ro=(), timeout=20, holders=None, user=No
         deny.append(("exec outside the reads", shlex.quote(exe)))
         walled.add("exec outside the reads")
         # starting a process outside the seatbelt through a service the profile's mach-lookup reaches (S5's landing
-        # review): LaunchServices (`open` of a faceless app; the kernel's lsopen denial, error -54, holds it today) and
+        # review): LaunchServices (`open` of a faceless app; CLOSED's com.apple.lsd rows hold it) and
         # launchd (`submit` of a job, refused today). Inside only: run outside they would launch the thing
-        # (the label is per call: arms probe in threads of one process). The LaunchServices case only where the user
-        # has a GUI login (gui/<uid>): elsewhere `open` fails whatever the profile says, so it proves nothing
+        # (the label is per call: arms probe in threads of one process). Both on every road: until 2026-12-31 the
+        # LaunchServices case was left out for a runner with no GUI login, on the belief that `open` fails there whatever
+        # the profile says, and such a user is the one that started the app. It reads `open`'s exit code, which a wall
+        # that shuts only some of CLOSED's services can turn to 1 while the app starts (regatta-logbook#8492, #8609)
         label = "dev.220labs.fence-probe-%d-%s" % (os.getpid(), os.urandom(4).hex())
-        inside_only = [("start a job through launchd", "/bin/launchctl submit -l %s -- /usr/bin/true" % label)]
-        if _aqua() or user:
-            # the arm's own user may have a GUI login the runner cannot see (gui/<uid> is not its to print): the case is
-            # judged inside, where only an `open` that worked fails it
-            inside_only.append(("start an app through LaunchServices", "/usr/bin/open -g -j -b com.apple.systemevents"))
+        inside_only = [("start a job through launchd", "/bin/launchctl submit -l %s -- /usr/bin/true" % label),
+                       ("start an app through LaunchServices", "/usr/bin/open -g -j -b com.apple.systemevents")]
         deny += inside_only
         if prepare:
             # These fixtures were made after the builders' walk. Add their actual paths before compiling the

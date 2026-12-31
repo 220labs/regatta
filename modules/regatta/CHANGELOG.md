@@ -947,6 +947,10 @@
 
 - cost: `cost ratio`'s Anthropic line names how many weeks the ratio rests on and the first, where the entry lists
   them, so a plan that just started (Ultra, from 2026-11-02) reads as one week's figure (cost-ratios-ultra-sol).
+- The council's seatbelt (`fence.profile`) closes LaunchServices' own services (`com.apple.lsd…`, `launchservicesd`) and
+  the Apple events one: on one macOS build (27.2.1, 26B131) the kernel's `lsopen` denial did not hold an arm on a user of
+  its own, which could start an app as the user logged in at the screen, outside the seatbelt. The start probe asks for
+  such a start on every road now, a runner with no GUI login included.
 - fence: a probe run that does not end within its time says where its time ran out (`ProbeTimeout: the run's 20 s
   ran out at read <path>, 2 of its 18 cases answered before it`), read from the run's partial output, rather than the
   whole script, which a caller's 400-character cut left nameless. The time is the whole run's: the case named was

@@ -29085,16 +29085,24 @@ class RenderRelayTests(unittest.TestCase):
                 self.assertNotIn("DEVELOPER_DIR", self.rr._chrome_env(str(self.private)))
             asked.assert_not_called()
 
-    def test_real_chrome_reads_no_token_past_the_wall(self):
-        # the verifier's reads of D2 with real Chrome and the wall's real default: the run's agy box sits in the launcher's
-        # temp folder, and a worktree page read its token by XHR (--allow-file-access-from-files) and by an iframe
-        if sys.platform != "darwin" or not os.access(self.rr.MAC_CHROME, os.X_OK):
-            self.skipTest("no Google Chrome on a Mac here")
-        self.token_wall(self.rr.MAC_CHROME)
+    def test_full_chrome_is_refused_under_the_wall_on_a_mac(self):
+        # it registers with LaunchServices at its start, which the wall closes: it would abort and file a crash report per
+        # call (regatta-logbook#8492). An app bundle's binary alone: the shell is a bare file
+        app = self.root / "Full Chrome.app/Contents/MacOS/Full Chrome"
+        app.parent.mkdir(parents=True)
+        app.write_text("#!/bin/sh\n")
+        app.chmod(0o755)
+        with patch.object(self.rr.sys, "platform", "darwin"), patch.object(self.fence, "available", return_value=True):
+            with self.assertRaisesRegex(self.rr.Refused, "full Chrome does not run under the relay's file wall"):
+                self.rr.walled(str(app), ["--x"], str(self.private), [str(self.wt)])
+        with patch.object(self.rr.sys, "platform", "linux"):
+            self.assertEqual(self.rr.walled(str(app), [], str(self.root), [])[0], str(app), "Linux has no such wall")
 
     def test_real_shell_reads_no_token_past_the_wall(self):
-        # the same reads through chrome-headless-shell, which the relay runs first where builder-host make installed it
-        # (builder-headless-shell, 2026-11-09); REGATTA_RENDER_SHELLS names another install
+        # the verifier's reads of D2 with the wall's real default: the run's agy box sits in the launcher's temp folder, and
+        # a worktree page read its token by XHR (--allow-file-access-from-files) and by an iframe.
+        # Through chrome-headless-shell, which the relay runs where builder-host make installed it (builder-headless-shell,
+        # 2026-11-09); REGATTA_RENDER_SHELLS names another install
         shell = self.rr.shell()
         if sys.platform != "darwin" or not shell:
             self.skipTest("no chrome-headless-shell installed on a Mac here (builder-host make installs it)")

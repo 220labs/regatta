@@ -1216,7 +1216,7 @@ class CodexArmWall(unittest.TestCase):
             return SimpleNamespace(stdout="\n".join(answers))
         with contextlib.ExitStack() as stack:
             for obj, name, value in (
-                (fence, "available", lambda: True), (fence, "homes", lambda: []), (fence, "_aqua", lambda: False),
+                (fence, "available", lambda: True), (fence, "homes", lambda: []),
                 (fence, "_usertmp", lambda: str(self.root)), (fence.socket, "socket", lambda *a: sock),
                 (fence.subprocess, "Popen", lambda *a, **k: sleeper), (fence.subprocess, "run", run),
                 (fence, "sudo_as", lambda user, argv, env=None: ["bare-user"] + list(argv)),
@@ -1384,7 +1384,7 @@ class CodexArmWall(unittest.TestCase):
                 answers.append('%d %d' % (index, rc))
             return SimpleNamespace(stdout="\n".join(answers))
         with patch.object(fence, "available", return_value=True), patch.object(fence, "homes", return_value=[]), \
-             patch.object(fence, "_aqua", return_value=False), patch.object(fence, "_usertmp", return_value=str(self.root)), \
+             patch.object(fence, "_usertmp", return_value=str(self.root)), \
              patch.object(fence.socket, "socket", return_value=sock), patch.object(fence.subprocess, "Popen", return_value=sleeper), \
              patch.object(fence.subprocess, "run", side_effect=run), \
              patch.object(fence, "sudo_as", side_effect=lambda user, argv, env=None: ["bare-user"] + list(argv)), \

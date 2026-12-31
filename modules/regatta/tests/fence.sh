@@ -109,7 +109,7 @@ try:
     fence.probe(sys.argv[2] + "/arm.sb", sys.argv[2], holders={})
 finally:
     fence.subprocess.run = real
-lines = [a for a in seen if 'echo "' in str(a)][0].splitlines()   # the outside run, past _aqua()'s launchctl call
+lines = [a for a in seen if 'echo "' in str(a)][0].splitlines()   # the outside run
 reads = [l for l in lines if l.startswith("( ls ") or l.startswith("( head -c1 ")]   # the read cases' commands (hosts' head -1 is an allow case)
 print(len(reads) > 2, all("kill -9" in l for l in reads),
       not any("kill -9" in l for l in lines if l not in reads))
@@ -125,7 +125,7 @@ ssh = None
 def answer(argv, **kw):
     global ssh
     text = str(argv[-1])
-    if 'echo "' not in text:   # _aqua()'s launchctl: no GUI login
+    if 'echo "' not in text:   # any call but the script's own
         return subprocess.CompletedProcess(argv, 1, "", "")
     held = [int(i) for i in re.findall(r'echo "(\d+) \$\?"', text)]
     lines = dict(zip(held, text.splitlines()))
@@ -1136,6 +1136,28 @@ check "$(F <<'PY'
 print("uauseractivitypasteboardclient" in fence.profile("/x/box", 1))
 PY
 )" "True" "the profile closes pboard's second service too"
+check "$(F <<'PY'
+t = fence.profile("/x/box", 1)
+row = '(deny mach-lookup (global-name-prefix "com.apple.lsd") (global-name "com.apple.coreservices.launchservicesd")'
+print(row in t, '(global-name "com.apple.coreservices.appleevents")' in t, t.find(row) > t.index("(allow mach-lookup)"))
+PY
+)" "True True True" "the profile closes LaunchServices' and the Apple events services, after the allows: the lsopen denial may not hold an arm's own user"
+if [ "$(uname -s)" = Darwin ] && [ -x /usr/bin/sandbox-exec ]; then
+  # the refusal must be the services' ("no such application" to this process), not the kernel's -54, which on one macOS
+  # build an arm's own user never met. No run without the rows as a control: for a CI user with no GUI login it could
+  # start the app on the screen of whoever is logged in
+  check "$(F <<'PY'
+import os, subprocess, tempfile
+d = os.path.realpath(tempfile.mkdtemp())
+def said(text):
+    p = fence.write_profile(os.path.join(d, "ls.sb"), text)
+    r = subprocess.run(fence.wrap(["/usr/bin/open", "-g", "-j", "-b", "com.apple.systemevents"], p), cwd=d,
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+    return r.returncode != 0, "LSCopyApplicationURLsForBundleIdentifier() failed" in r.stderr
+print(said(fence.profile(d, None)))
+PY
+)" "(True, True)" "  an open under it finds no application at all: the services never answer"
+fi
 echo "round 6 of the build review: research waits for the withdrawal; stop() closes open tunnels"
 check "$(F <<'PY'
 import socket, threading, time

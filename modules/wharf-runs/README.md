@@ -1788,7 +1788,8 @@ flags block. The build prompt names it. The broker runs chrome-headless-shell
 where `builder-host make` installed it (Chrome for Testing's build, pinned with
 its hash, root's and read only in `/Users/Shared/regatta-chrome`): full Chrome
 crashed as a builder on a Mac with no display, and the shell drew there.
-Full Chrome is the fallback.
+Full Chrome is the fallback off a Mac; on a Mac the relay refuses it, since it
+cannot start behind the file wall.
 
 A yard node gets the same pinned build (node-chrome, 2026-11-10): `node-up.py`'s
 step 2b runs `bin/chromeshell.py` (the install `builder-host make` shares) as the
