@@ -113,6 +113,13 @@
 
     /* the queue: the fleet store, each entry with why it waits and a tone the eye reads first */
     var Q = H.queue && typeof H.queue === 'object' ? H.queue : {};
+    var START_MAX = 180 * 86400;
+    var shipBegan = function (e) {
+      var own = num(e.queued_at) || 0, at = num(e.ship_at);
+      if (at != null && Math.floor(at) === at && at > Math.max(0, now - START_MAX) && at <= now) return Math.min(own || at, at);
+      return own;
+    };
+    var queueOrder = {};
     var queue = (Array.isArray(Q.entries) ? Q.entries : []).filter(function (e) { return e && typeof e === 'object'; }).map(function (e) {
       var ts = topicStep(e.topic), store = String(e.qid || '').split(':')[0], pin = e.host || null, finish = e.kind === 'finish';
             // a finish with a host is held whatever its pin_kind (S4's rule: the ladder or held_here pinned it, never a person)
@@ -139,6 +146,7 @@
         built: e.state === 'parked' && typeof e.park === 'string' && e.park.indexOf('built:') === 0,
         uncertain: !!e.uncertain || ['queued', 'relayed', 'parked', 'landing', 'running', 'claimed', 'reserved', 'waiting'].indexOf(e.state) < 0,
         why: '', state: '', tone: 'wait', acts: [] };
+      queueOrder[q.qid] = { began: shipBegan(e), put: num(e.queued_at) || 0 };   // before the confidential return below: such a row has its put's time
       var pinned = q.pin && byHost[q.pin];
       var high = e.priority === 'high' || e.priority === 'force', loginHeld = function (x) { return x.loginHolds && typeof x.loginHolds[q.qid] === 'string'; };
       // a kept last slot is no room for a normal entry, whatever its logins say
@@ -197,7 +205,14 @@
       return q;
     });
     var prioN = { force: 0, high: 1, normal: 2, low: 3 };
-    queue.sort(function (a, b) { return (prioN[a.prio] == null ? 4 : prioN[a.prio]) - (prioN[b.prio] == null ? 4 : prioN[b.prio]) || b.age - a.age || (a.qid < b.qid ? -1 : a.qid > b.qid ? 1 : 0); });
+    queue.sort(function (a, b) {
+      var ao = queueOrder[a.qid] || { began: 0, put: 0 }, bo = queueOrder[b.qid] || { began: 0, put: 0 };
+      return (prioN[a.prio] == null ? 4 : prioN[a.prio]) - (prioN[b.prio] == null ? 4 : prioN[b.prio])
+        || (a.finish ? 0 : 1) - (b.finish ? 0 : 1)
+        || ao.began - bo.began
+        || ao.put - bo.put
+        || (a.qid < b.qid ? -1 : a.qid > b.qid ? 1 : 0);
+    });
     // a relayed row is in neither list (ask-resume-road S1): `claimed` was every row not queued, which the headline counts
     var queued = queue.filter(function (q) { return q.queued; }), claimed = queue.filter(function (q) { return q.tone === 'run' || q.state.indexOf('waiting on ') === 0; });
 

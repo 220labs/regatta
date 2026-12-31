@@ -459,14 +459,14 @@ import importlib.machinery, importlib.util, json, sys
 ld = importlib.machinery.SourceFileLoader("hosts", sys.argv[1])
 m = importlib.util.module_from_spec(importlib.util.spec_from_loader("hosts", ld)); ld.exec_module(m)
 q = {"entries": [
-    {"qid": "fleet:open--a", "key": "open--a", "topic": "a", "repo": "open", "state": "queued", "priority": "normal",
+    {"qid": "fleet:open--a", "key": "open--a", "topic": "a", "repo": "open", "state": "queued", "priority": "normal", "ship_at": 1700000100,
      "args": ["--note", "the session's words"], "env": {"DISPATCH_SKIPPER": "x"}, "by": "0123abcd-ffff-4444", "cwd": sys.argv[2],
      "host": "alpha", "pin_kind": "typed", "pin_why": "live key in " + sys.argv[2] + " see https://example.invalid/x",
      "start_hold": "held: below the start floor (high)", "start_hold_on": "alpha",
      "finish_hold": "a finish below normal is held (priority low): no host claims a landing below normal; raise it with `autofinish-run <worktree> --priority high`",
      "wip_hold": "held: open has 23 open PRs, 16 of ships as old (limit 15)",
      "after": [{"branch": "claude/alpha/2026-11-01-b"}], "last_refusal": "no room in " + sys.argv[2]},
-    {"qid": "fleet:open--c", "key": "open--c", "topic": "c", "repo": "open", "state": "queued", "confined": True},
+    {"qid": "fleet:open--c", "key": "open--c", "topic": "c", "repo": "open", "state": "queued", "ship_at": 1700000100, "confined": True},
     {"qid": "local=vault:secret--d", "key": "secret--d", "topic": "d", "repo": "secret", "state": "queued"},
     {"qid": "local=_spawn:open--e", "key": "open--e", "topic": "e", "repo": "open", "state": "queued"},
     {"qid": "fleet:open--f", "key": "open--f", "topic": "f", "repo": "open", "state": "queued", "kind": "finish"},
@@ -621,6 +621,8 @@ check "$(python3 "$T/built.py" "$H")" "1 1 ['built: its landing takes it', 'park
 check "$(echo "$v" | j 'd["entries"][0]["after"], sorted(set(d["entries"][0]) & {"args", "env", "cwd"})')" "(['b'], [])" "an entry passes its names and numbers: after by topic, no args, env or cwd"
 echo "the queue's S4 fields: the pin's kind, a held pin's why in fixed words, the waiting session"
 qe() { echo "$v" | python3 -c "import json,sys; e={x['qid']: x for x in json.load(sys.stdin)['entries']}[sys.argv[1]]; print(eval(sys.argv[2]))" "$1" "$2"; }
+check "$(qe fleet:open--a 'e["ship_at"]')" "1700000100" "ship-order S5: the page keeps an open entry's ship_at"
+check "$(qe fleet:open--c '"ship_at" in e')" "False" "  a confidential entry strips ship_at"
 check "$(qe fleet:open--a 'e["start_hold"], e["start_hold_on"]')" "('held: below the start floor (high)', 'alpha')" "the page keeps the floor hold and the host that judged it"
 check "$(qe fleet:open--a 'e["finish_hold"]')" "a finish below normal is held (priority low)" "the page keeps the landing floor's hold, its head only"
 check "$(qe fleet:open--a 'e["wip_hold"]')" "held: open has 23 open PRs, 16 of ships as old (limit 15)" "the page keeps the per-repo open-PR hold"

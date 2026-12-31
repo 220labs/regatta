@@ -15,6 +15,11 @@
   An answer another host pushes while two others on its question conflict reads as pushed. A backlog answer from the shared
   board counts in `helm act --stats` and the day report again, from `actions.counted.jsonl`, which the drain never reads. Two
   conflicting answers older than a release are refused without the word "held". Cases: `tests/board_deliver_cases.py`.
+- ship-order S5 (2026-12-30, `docs/ship-order-2026-12-29.md`): `helm_render.py` (`ENGINE_ALLOW`) passes `ship_at` on
+  queue entries and `engine_adapter.js` sorts the Engine room queue by priority band, finish before build, validated
+  `ship_at` (`START_MAX`, not future, else `queued_at`), `queued_at`, and `qid`. A place lent by a waiting step, and a
+  `low` entry aged to normal, are the claim's alone and not drawn (`tests/engine_proof.js`,
+  `tests/test_engine.sh`).
 - idea-start S25 S2 follow-up (2026-12-30): a retry of an unpushed backlog Save proves that the validated commit descends
   from the judged origin tip, then pushes that immutable commit with an exact lease on the tip. A deletion or rewind
   between validation and push leaves the answer owed; moving the local branch cannot send unjudged work. Missing tips or

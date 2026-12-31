@@ -848,5 +848,22 @@ for (const [limits, was, value] of [
   const torn = view(r, 'press', 'queue').html;
   ok('  an audit with no time that reads says so, never NaN', /audit time unread/.test(torn) && !/NaN/.test(torn));
 }
+{
+  // ship-order S5: queue entries sort by priority band, finish before build, ship_at (falling back to queued_at), queued_at
+  const o = clone(SRC), day = 86400;
+  o.hosts.queue.entries = [
+    { qid: 'fleet:younger-put-old-ship', topic: 'a', repo: 'quay', state: 'queued', priority: 'normal', kind: 'step', queued_at: NOW - 60, ship_at: NOW - 5 * day },
+    { qid: 'fleet:older-put-new-ship', topic: 'b', repo: 'quay', state: 'queued', priority: 'normal', kind: 'step', queued_at: NOW - 3 * day, ship_at: NOW - 2 * day },
+    { qid: 'fleet:future-ship', topic: 'c', repo: 'quay', state: 'queued', priority: 'normal', kind: 'step', queued_at: NOW - 1 * day, ship_at: NOW + 3600 },
+    { qid: 'fleet:ancient-ship', topic: 'd', repo: 'quay', state: 'queued', priority: 'normal', kind: 'step', queued_at: NOW - 30, ship_at: NOW - 200 * day },
+    { qid: 'fleet:fin-new', topic: 'e', repo: 'quay', state: 'queued', priority: 'normal', kind: 'finish', queued_at: NOW - 30, ship_at: NOW - 30 },
+    { qid: 'fleet:high-new', topic: 'f', repo: 'quay', state: 'queued', priority: 'high', kind: 'step', queued_at: NOW - 10, ship_at: NOW - 10 },
+    { qid: 'vault:secret', repo: 'vault', state: 'queued', priority: 'normal', kind: 'step', queued_at: NOW - 2 * day, confidential: true }
+  ];
+  const E = ADAPT(o, NOW);
+  const got = E.queue.map((q) => q.qid.replace('fleet:', ''));
+  ok('ship-order S5: high band first, finish ahead of build, ship_at ahead of queued_at, bad ship_at falls back, a confidential row by its put',
+    got.join() === 'high-new,fin-new,younger-put-old-ship,older-put-new-ship,vault:secret,future-ship,ancient-ship', got.join());
+}
 console.log('PROVE the Engine room\'s adapter and view: ' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);

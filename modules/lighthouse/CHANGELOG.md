@@ -6,6 +6,9 @@
   generation, cleanup and checking share its normalized fields. The receiver suite aborts before cleanup on
   failed or empty temporary-directory creation or failed path resolution.
 
+- ship-order S5 (2026-12-30, `docs/ship-order-2026-12-29.md`): `hosts`'s `ENTRY_KEYS` keeps `ship_at` on open queue
+  entries while confidential entries still strip it (`tests/hosts.sh`).
+
 - `burst describe` treats legacy preemptible VMs as Spot evidence with `STANDARD` or an omitted provisioning model.
   Torn yard paths respect their known project and zone, keeping same-named CI VMs elsewhere described, billed and
   counted; an unmatched scoped entry freezes target authority (spend-guard-s2-redo S16 fix round).

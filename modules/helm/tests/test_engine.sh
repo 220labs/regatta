@@ -43,7 +43,7 @@ else
   sed -n 's/^PASS /  ok   /p; s/^FAIL /  FAIL /p' "$T/proof.out"
   n=$(grep -c '^FAIL' "$T/proof.out"); fails=$((fails+n))
   [ "$prc" = 0 ] || [ "$n" != 0 ] || { echo "  FAIL the proof exited $prc: $(tail -3 "$T/proof.out")"; fails=$((fails+1)); }
-  check "$(grep -c '^PASS' "$T/proof.out")" "196" "the proof ran every case (196)"
+  check "$(grep -c '^PASS' "$T/proof.out")" "197" "the proof ran every case (197)"
 fi
 
 # the stubs: a hosts tool and an ops tool that print what the real ones may, private fields included
@@ -266,8 +266,8 @@ check "$(python3 "$T/umbrella.py" "$B" 2>&1 | tail -1)" "['reef'] {'deadman': 1}
   "a card whose repo a confidential scope lists, under an umbrella scope ops named first: counted, never listed; a guarded list that does not read counts every card"
 check "$(PLAN_NO_HOSTS=1 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import helm_render as h; e = h.engine_state({}); print(e["sources"]["hosts"]["state"], e["hosts"])' "$B" 2>&1 | tail -1)" "off None" \
   "no hosts tool on this host: the hosts source off, said apart from a read that failed"
-check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import helm_render as h; q = h.engine_pick({"entries": [{"qid": "fleet:x", "state": "relayed", "ran_on": "host-a", "relayed_at": 7, "args": ["--note", "x"]}], "relayed": 1}, h.ENGINE_ALLOW["hosts"]["queue"]); e = q["entries"][0]; print(e.get("ran_on"), e.get("relayed_at"), "args" in e, q.get("relayed"))' "$B" 2>&1 | tail -1)" "host-a 7 False 1" \
-  "a relayed entry's ran_on and relayed_at, and the queue's relayed count, pass the page's allowlist (ask-resume-road S1); its args never"
+check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import helm_render as h; q = h.engine_pick({"entries": [{"qid": "fleet:x", "state": "relayed", "ran_on": "host-a", "relayed_at": 7, "ship_at": 5, "args": ["--note", "x"]}], "relayed": 1}, h.ENGINE_ALLOW["hosts"]["queue"]); e = q["entries"][0]; print(e.get("ran_on"), e.get("relayed_at"), e.get("ship_at"), "args" in e, q.get("relayed"))' "$B" 2>&1 | tail -1)" "host-a 7 5 False 1" \
+  "a relayed entry's ran_on, relayed_at and ship_at, and the queue's relayed count, pass the page's allowlist (ask-resume-road S1, ship-order S5); its args never"
 check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import helm_render as h; line = {"avail": 10, "swap": 8, "rate": 50, "battery": 20, "swapuse": 100, "disk": 0, "segments": 75}; d = h.engine_pick({"hosts": {"node-1": {"limits": dict(line, cap=2, high_slot_below=3)}}}, h.ENGINE_ALLOW["hosts"]); print(d["hosts"]["node-1"]["limits"] == dict(line, cap=2, high_slot_below=3), all(h.ENGINE_LIMITS["headroom"][1].fullmatch(",".join("%s=%s" % kv for kv in list(line.items())[:n])) for n in range(1, len(line) + 1)))' "$B" 2>&1 | tail -1)" "True True" \
   "every word of a headroom line passes the page's allowlist and the sheet's own shape: one it dropped would refuse each edit"
 check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import helm_render as h; print(h._scalar("fetch git" + "@" + "example.org:o/r.git failed"), "|", h._scalar("as owner" + "@" + "hostb"), "|", h._scalar("x;/var/x"))' "$B" 2>&1 | tail -1)" "fetch <url> failed | as <address> | x;<path>" \

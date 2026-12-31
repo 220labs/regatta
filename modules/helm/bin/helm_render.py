@@ -6556,7 +6556,7 @@ ENGINE_ALLOW = {
             "login_holds": {"*": _V},   # {entry: words}: what this host leaves unclaimed for login room
             "history": _HIST}},
         "queue": {"entries": [{"qid": _V, "topic": _V, "repo": _V, "state": _V, "priority": _V, "kind": _V, "host": _V,
-                               "prefer": _V, "prefer_off": _V, "running_on": _V, "queued_at": _V, "claimed_at": _V,
+                               "prefer": _V, "prefer_off": _V, "running_on": _V, "queued_at": _V, "ship_at": _V, "claimed_at": _V,
                                "claimed_by": _V, "attempts": _V, "needs": _V, "last_refusal": _V,
                                "start_hold": _V, "start_hold_on": _V, "finish_hold": _V, "wip_hold": _V,
                                "refused_by": {"*": _V}, "after": _V,
