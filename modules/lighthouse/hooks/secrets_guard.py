@@ -606,7 +606,7 @@ CLI_LOGINS_LITERAL = re.compile(
     r"|(?:\.gemini|\$\{?GEMINI_CLI_HOME\}?)/(?:[^\s'\"]*/)?(?:" + _AG_NAMES + r")"
     r"|(?:" + _DISCORD_STATE_PREFIXES + r")/\.env"
     r"|(?:" + _RIG_CFG_PREFIXES + r")/(?:discord-rig/bot\.json|regatta/(?:jev\.env|\.jev\.env\.[^/\s'\"]+\.tmp)|telegram-rig/(?:" + _TG_CFG_NAMES + r")|"
-    + _MAIL_RIG + r"/" + _MAIL_CLIENT + r"|comms/book\.json)"
+    + _MAIL_RIG + r"/" + _MAIL_CLIENT + r"|comms/book\.json|state/wharf-runs/idea-grant-key(?:\.[^/\s'\"]+\.tmp)?)"
     r"|(?:" + _RIG_STATE_PREFIXES + r")/(?:telegram-rig/(?:" + _TG_STATE_NAMES + r")|"
     + _MAIL_RIG + r"/" + _MAIL_TOKEN + r"|" + _COMMS_STATE + r")"
     r"|\.regatta/(?:comms\.json|comms-state/(?:" + _MAIL_RIG + r"/(?:" + _MAIL_CLIENT + r"|" + _MAIL_TOKEN + r")|"
@@ -615,11 +615,11 @@ CLI_LOGINS_LITERAL = re.compile(
 )
 CLI_LOGINS_CANDIDATE = re.compile(
     r"[^\s'\"()\[\]{},;=<>|&`]*(?:\.oauth-token|auth\.json|" + _AG_NAMES + "|" + _TG_CFG_NAMES + "|" + _TG_STATE_NAMES
-    + r"|\.env|client\.json|token\.json|book\.json|comms\.json|proposals\.json|salt)[^\s'\"()\[\]{},;=<>|&`]*",
+    + r"|\.env|client\.json|token\.json|book\.json|comms\.json|proposals\.json|salt|idea-grant-key)[^\s'\"()\[\]{},;=<>|&`]*",
     _CLI_FLAGS,
 )
 CLI_LOGINS_REASON = ("⛔ {what}: a coding CLI's own login (Claude's .oauth-token, Codex's auth.json, Antigravity's oauth_creds.json and token files, "
-                     "telegram-rig's bot.json, api.json and user.session), regatta/jev.env, discord-rig's bot.json or the Discord channel's .env, a mail rig's client or token, "
+                     "telegram-rig's bot.json, api.json and user.session), regatta/jev.env, the queue's idea-grant-key, discord-rig's bot.json or the Discord channel's .env, a mail rig's client or token, "
                      "or comms' book, proposed contacts or hash key is "
                      "closed to agents of every CLI — it is the account itself, and a transcript that holds it "
                      "leaves with the session. The CLI reads it in its own process: `codex login status`, "
@@ -736,8 +736,8 @@ def cli_logins():
         for n in AG_LOGINS:
             files += [os.path.join(ag, n)] + globbed(os.path.join(ag, "*", n)) + globbed(os.path.join(ag, "*", "*", n))
     for cfg in {_regatta_config()} | {os.path.join(h, ".config", "regatta") for h in own_homes()}:
-        files.append(os.path.join(cfg, "discord-rig", "bot.json"))
-        files.append(os.path.join(cfg, "regatta", "jev.env"))
+        files += [os.path.join(cfg, *p) for p in (("state", "wharf-runs", "idea-grant-key"), ("discord-rig", "bot.json"), ("regatta", "jev.env"))]
+        files += globbed(os.path.join(glob.escape(cfg), "state", "wharf-runs", "idea-grant-key.*.tmp"))
         files += globbed(os.path.join(glob.escape(cfg), "regatta", ".jev.env.*.tmp"))
         files += [os.path.join(cfg, "telegram-rig", n) for n in TG_CONFIG_LOGINS]
         files += [os.path.join(cfg, "comms", "book.json")]

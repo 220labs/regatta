@@ -500,6 +500,8 @@
   own folder, or one that holds it (the home folder), is refused with them; name the target file instead. `mdfind` is
   judged as a walk of each `-onlyin` folder, else of the whole disk, so from outside the scope it needs `-onlyin` a
   folder that holds none of it, and a Codex or Antigravity call one that holds none of atlas's vault (cr-s2-redo S4).
+- idea-start S33 (2026-12-30): the secrets guard closes the host's idea grant key and unfinished key writes through
+  the existing credential rules, including before creation. The CLI parity table covers reads, writes and relative reads.
 - `vendor_hook`: a guard's refusal of a Codex or Antigravity call is no longer lost to an encoding, which let the call
   through. A refusal naming a path with a U+2028 or U+0085 was cut in two. Where the locale is not UTF-8, the hook could
   not read a call with a non-ASCII path or print a refusal, nor could the guard it runs, `checkpoint` among them.
