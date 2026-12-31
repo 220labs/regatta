@@ -1762,12 +1762,13 @@ def council(o: Any) -> Any:
 
 
 @contextlib.contextmanager
-def turn_env(c: Any, slot_wait: Optional[str] = None) -> Iterator[None]:
+def turn_env(c: Any, caller: str = "ops-judge", slot_wait: Optional[str] = None) -> Iterator[None]:
     """What council's main() sets round an arm, for one turn: its files closed to the arm's own user, its stop handler;
-    and this caller named unattended, so harness holds the turn to its bounds, with no desk or reader marker for a child."""
+    and this caller named unattended, so harness holds the turn to its bounds, with no desk or reader marker for a child. The
+    pull-request round (ops_pr_read) sets its Claude arm up the same way, as CALLER."""
     mask, env = os.umask(0o077), dict(os.environ)
     before = {s: signal.getsignal(s) for s in c.STOP_SIGNALS}
-    os.environ["REGATTA_UNATTENDED"] = "ops-judge"
+    os.environ["REGATTA_UNATTENDED"] = caller
     os.environ.pop("LIGHTHOUSE_DESK", None)
     os.environ.pop(READER_ENV, None)
     if slot_wait is not None:

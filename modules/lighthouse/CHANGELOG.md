@@ -659,6 +659,14 @@
 - `lib/scope_console.py` yard resolution now follows the core's one yard rule through
   `sendlib.yard_alias` (any host with access to the scope, Mac or node, any fence).
 
+- `ops prs` reads the whole repository at the pull request's head and its whole diff, in council's read-only sandbox
+  (pr-desk S7, `lib/ops_pr_read.py`), instead of a diff cut at 60,000 characters and eight files pasted to a call with no
+  tools. The two commits are fetched by id into a scratch repo, so the host needs no clone; the reply ends on what the
+  round did not check. Where the sandbox cannot start the pass holds with the reason, and nothing is posted. `diff_max` in
+  `prs.json` is read as nothing now. `ops prs --dry-round URL` takes a real round and writes nothing.
+  Saved replies from the old partial reader are discarded on upgrade and their activity gets a fresh repository round.
+  Fetch timeouts hold the pass without spending a pull request's retries. A fix-status post includes what the round
+  did not check even when its reply is empty.
 - `ops classify`'s pre-check finds `claude` as the core's gate now does (`gate.claude_bin()`: `CLAUDE_BIN`, PATH, then
   the installer's link in the home folder's `.local/bin`), so a launchd PATH without it no longer holds the queue
   while the gate would run (evolve-gate-login).

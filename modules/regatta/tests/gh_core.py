@@ -32,8 +32,8 @@ NO_CORE = {
     "modules/lighthouse/bin/hookwatch": "no core by design (its header: it must run when the core broke); launchd "
                                         "runs it, and a session's `hookwatch scan` meets the gate (S4's carry)",
     "modules/lighthouse/bin/mac-setup": "never in a session: a fresh account's setup, run by hand in a terminal",
-    "modules/lighthouse/lib/ops_prs.py": "loaded by bin/ops, which imports the core; its gh runs in functions called "
-                                         "after that",
+    "modules/lighthouse/lib/ops_pr_read.py": "loaded by bin/ops, which imports the core; its gh (git's credential "
+                                             "helper) runs in functions called after that",
     "modules/wharf-runs/bin/builder-user": "never in a session: run as root (sudo), by hand or over builder-host's ssh",
     "modules/shakedown/bin/shakedown_build.py": "loaded by bin/shakedown, which imports the core before it",
     "modules/shakedown/bin/shakedown_node.py": "loaded by bin/shakedown, which imports the core before it",

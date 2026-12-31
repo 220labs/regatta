@@ -34,7 +34,7 @@ issue loop's S7, docs/issue-loop-2026-11-21.md, the desk judges and closes: take
                                      found by its topic, labelled ops:auto and linked; its run's cost written back; the
                                      issue closed on R9's three facts, reopened on a red over its merge, ops:failed on a
                                      failed attempt — written only once armed. The desk's job on the ops host, as ingest
-    ops prs [--dry-run] [--round URL]  the pull-request round, after land in the ingest job (lib/ops_prs.py's header)
+    ops prs [--dry-run] [--round URL | --dry-round URL]  the pull-request round, after land in the ingest job (lib/ops_prs.py's header)
     ops sweep [--dry-run] [--limit]  a stalled or parked job's logbook issue closed on its own fresh reading, after land
                                      in the ingest job, once armed; --dry-run anywhere (lib/ops_sweep.py's header)
     ops bound [--json|--limit NAME|--arm|--off|--check|--reopen DATE]   each repo's live bugs against its bound, after
