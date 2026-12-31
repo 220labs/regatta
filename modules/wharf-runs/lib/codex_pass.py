@@ -4,8 +4,22 @@ in. The codex adapter (bin/harness_adapters/codex.py) calls both; they live here
 gate's giant size (the landing review's fix round, 2026-12-22). Python 3.9, stdlib only.
 """
 import json
+import os
 import subprocess
 import threading
+
+
+def pass_guards_why(home, cwd, inventory):
+    """Load the installed writer and judge the pass's sole wall; absence refuses the start."""
+    import common
+    tool = common.tool("vendor-hooks")
+    if not tool:
+        return "vendor-hooks is not installed here: a Codex pass has no guards to run (lighthouse's vendor-hooks apply)"
+    try:
+        vh = common.load_source("pass_vendor_hooks", str(tool))
+    except (OSError, ValueError, ImportError, SyntaxError) as e:
+        return "vendor-hooks does not load (%s): a Codex pass has no guards (pull main)" % type(e).__name__
+    return guards_why(vh, os.path.join(home, "hooks.json"), cwd, inventory)
 
 
 def hook_inventory(argv, cwd, env, timeout=15):

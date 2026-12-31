@@ -422,6 +422,7 @@ def vendor_live(ctx):
 # pane's, expanded by its shell: the terminal's own (a caller's TERM=dumb stops the TUI at a prompt, and a launchd
 # tick has none) and what Orca's Codex hook gates on, without which `_start_on` waits out agent_unconfigured.
 WORKER_ENV = ("HOME", "CODEX_HOME", "PATH", "TMPDIR", "CHECK_LOGS", "CHECK_PASS_TTL", "PLAN_HARNESS",
+              "GH_TOKEN", "REGATTA_GH_RELAY_DIR", "REGATTA_GH_REMOTE_ONLY",
               "REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "DISPATCH_DEPTH", "DISPATCH_MAX_DEPTH", "REGATTA_CONFIG",
               "CLAUDE_REPOS_JSON", "SESSIONPIPE_LAUNCHED_BY")
 PANE_ENV = ("TERM", "COLORTERM", "TERM_PROGRAM", "LANG", "LC_ALL", "LC_CTYPE",
@@ -489,6 +490,8 @@ def _codex_terminal(ctx, where, path, name, req):
         # must never survive. Named keys only, as this line is argv and scrollback, and a name filter misses
         # `*_KEY` or `*_URL`. What is the pane's own (PANE_ENV) the pane's shell expands, so it stays the pane's.
         child.update(HOME=cx._home(), CODEX_HOME=home)
+        ghgate = cx._lib("ghgate")
+        child, github = ghgate.stage(box, child, path, ghgate.start(path, quiet=True))
         # the request's captured launcher; child_env read this process's, and a new terminal resumes nothing
         child.pop("SESSIONPIPE_LAUNCHED_BY", None)
         if getattr(common, "session_launch_env", None):
@@ -509,17 +512,26 @@ def _codex_terminal(ctx, where, path, name, req):
                           "--folder", render_dir, "--read", path, "--read", scratch,
                           "--out", path, "--out", scratch, "--binary", binary,
                           "--timeout", str(int(timeout))]
+        import ghrelay
+        relay.update({k: v for k, v in child.items() if k.startswith("GIT_CONFIG_")})
+        if github:
+            relay_argv = [sys.executable, "-I", ghrelay.__file__, "serve", json.dumps(github), json.dumps(relay_argv),
+                          json.dumps(ghrelay.host_env())]
         try:   # the walk bounded, failing closed: no worker without its fence (codex.fence_bounded, in _build_flags)
             flags = cx._build_flags(path, scratch)
         except (cx.FenceStalled, ValueError) as e:
             ctx.fail(str(e), 1 if isinstance(e, cx.FenceStalled) else 2)
         cmd = [cx._bin()] + cx.use_argv("build") + ["-C", path] + flags
+        # named keys here too: a REGATTA_ one of the launcher's that WORKER_ENV lacks stays off this line
+        cmd += ghgate.shell_args({**{k: v for k, v in child.items() if k in WORKER_ENV or not k.startswith("REGATTA_")}, **relay})
         if mark:   # the build column of the core's one Codex table (fence.CODEX_FEATURES)
             cmd += cx.off_argv("build") + ["-c", "mcp_servers={}"]
         if req.get("model"):
             cmd += ["-m", req["model"]]
         if req.get("effort"):   # on its own, as codex._argv: an effort without a model is still asked for
             cmd += ["-c", 'model_reasoning_effort="%s"' % cx.effort_capped(req["effort"])]
+        if github:
+            cmd = [sys.executable, "-I", ghrelay.__file__, "launch", json.dumps(github[1]), github[2], *cmd]
         # the box's supervised command (its `env` found on the named PATH), under the line's own `env -i`; the render
         # relay's keys are the box's to add, as its relay is the box's to start
         command = " ".join(["/usr/bin/env -i"] + env + [box.command(cmd, drop=("CLAUDE_CODE_SESSION_ID", "CLAUDECODE"),

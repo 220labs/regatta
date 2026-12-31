@@ -1,21 +1,18 @@
 """The Codex adapter: OpenAI's Codex CLI 0.162.1 behind the harness contract
 (docs/record/harness-contract-2026-10-11.md section 3 and H2, E4; orchestration B5 part 2 — the owner's D6-B,
 2026-10-14: ChatGPT Pro, the CLI from the Homebrew cask on both Macs; the laptop's is signed in).
-
 Codex keeps no live registry, so the contract's wrapper shim (section 3, "How the shims work"):
 V1 runs `codex exec --json` under a wrapper process this file forks off, detached (double fork,
 setsid: it outlives the caller's Bash call), which owns the codex pid and writes the run's record
 from the JSONL stream — the thread id from the first event, the last agent message, the turns,
 the exit. V3/V5 answer from that record; V4 is the directory of records whose codex still runs, and each pass
 whose wrapper waits to start it or is still finishing it.
-
     HARNESS_RUNS_DIR (default ~/Library/Logs/claude-weekly/harness-runs/)
         codex-<stamp>-<hex>-<name>.json  the record: run, thread, pid, proc_start, cwd, branch, repo,
                                      model, effort, started, ended, exit, end_reason, last_message,
                                      turns, resumed_from, fork, codex_home
         codex-<stamp>-<hex>-<name>.jsonl codex's own events, as printed
         codex-<stamp>-<hex>-<name>.log   its stderr; .reply.md, a research run's whole reply
-
 Codex's own store is read too, for a thread no wrapper ran (the desktop app, a TUI): $CODEX_HOME
 (else ~/.codex) and the login homes recorded by ordinary harness runs. Research and council scratch homes
 are never store sources. Each store's `state_5.sqlite` table `threads` (id, rollout_path, cwd, title, model,
@@ -24,7 +21,6 @@ reasoning_effort, git_branch, created_at_ms, updated_at_ms, archived), `goals_1.
 (`last_agent_message`) or turn_aborted. All read-only (sqlite `mode=ro`); shapes read on this
 laptop 2026-10-14 (the B5 part 2 report). Such a thread is live only while its turn is open and
 its rollout was written in the last FRESH_S seconds: Codex says no more than that.
-
 The command, every time bar a pass (below): `codex exec --json --approve-for-me -C <cwd> <the fence> [--disable <app>…]
 [--ephemeral] [-m M] [-c model_reasoning_effort="E"] [resume|fork <thread>] -`, the prompt on stdin (so no
 prompt is ever parsed as a flag). The fence (vendor-fence, 2026-10-29; F2, F3 of
@@ -95,7 +91,6 @@ isolation design's seven fences (docs/principal-council-isolation-2026-10-29.md;
   reply; the turn's first tool call reads what of it is still on disk (fence.FirstTool); both go back in the
   record's `credential`, for council to judge beside its scan of what the arm left.
 --review BASE is `codex exec … review --base BASE`, no prompt. The caller waits: the turn ends, or the deadline stops it.
-
 Pass mode (`harness run --harness codex --mode pass`, Evolve's scope pass on a vendor, 2026-12-18; the owner: "we
 should be using any supported vendor, and make sure we don't create any new sandboxes for that - reuse an existing
 road. don't handicap the vendors, they should be free to do whatever they need to do their job well"): the core's
@@ -117,7 +112,7 @@ and effort from Codex's store (`observed_model`, `observed_effort`; when the sto
 command sent, read back from its argv; `effort` stays the request's)
 — and `cost`, the tokens of every turn.completed summed (`usd` null: a plan login has no price here).
 """
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, redirect_stderr
 import fcntl
 import hashlib
 import json
@@ -1039,7 +1034,8 @@ def fence_profile(cwd, scratch, home=None):
         if os.path.exists(extra):
             keep[os.path.realpath(extra)] = "read"
     if scratch:
-        keep[scratch] = "write"
+        client = scratch + ".gh" if sys.platform == "darwin" else os.path.join(home, SCRATCH_HOME, "gh", os.path.basename(scratch) + ".gh")
+        keep.update({scratch: "write", **({client: "read"} if os.path.isdir(client) else {})})   # the relay's (ghrelay.client_home)
     inst = _install_root(home, (root, cwd))
     if inst:
         keep.setdefault(inst, "read")
@@ -1639,10 +1635,10 @@ def scratch_parent(cwd, home=None, platform=None):
     for HOME at `/`, for a checkout outside HOME (HOME is denied whole there, and a scratch in it would open the
     walk), or where a level is not this user's own closed folder (_own_folder): that one is said on stderr, since
     the run then meets the refused `stat` again."""
-    if (platform or sys.platform) != "darwin":
-        return None
-    home = os.path.realpath(home or _home())
-    if home == os.sep:
+    mac, home = (platform or sys.platform) == "darwin", os.path.realpath(home or _home())
+    if not mac:
+        _sweep_scratch(os.path.join(home, SCRATCH_HOME))   # what a killed run left there of the relay's clients
+    if not mac or home == os.sep:
         return None
     top = _git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
     root = os.path.realpath(top if top and os.path.basename(top) != ".git" else os.path.dirname(top)) if top else \
@@ -1677,20 +1673,9 @@ def pass_wall_why():
 
 
 def pass_guards_why(home=None, cwd=None):
-    """None when the Codex home (HOME, else this run's CODEX_HOME) runs vendor-hooks' one guards entry, else why not
-    (lib/codex_pass's guards_why: the hooks file, and with CWD Codex's own listing for it). A pass has no other wall
-    (the module docstring), so no vendor-hooks to judge by refuses the start too."""
-    import common
-    tool = common.tool("vendor-hooks")
-    if not tool:
-        return "vendor-hooks is not installed here: a Codex pass has no guards to run (lighthouse's vendor-hooks apply)"
+    """The pass's sole wall, judged by the existing hooks helper."""
     home = home or _codex_home()
-    try:
-        vh = common.load_source("pass_vendor_hooks", str(tool))
-    except (OSError, ValueError, ImportError, SyntaxError) as e:
-        return "vendor-hooks does not load (%s): a Codex pass has no guards (pull main)" % type(e).__name__
-    return _lib("codex_pass").guards_why(vh, os.path.join(home, "hooks.json"), cwd,
-                                         lambda c: _build_hook_inventory(c, home))
+    return _lib("codex_pass").pass_guards_why(home, cwd, lambda c: _build_hook_inventory(c, home))
 
 
 def child_env(scratch=None, env=None, *, child_id=None):
@@ -1716,7 +1701,7 @@ def child_env(scratch=None, env=None, *, child_id=None):
             env.pop(k, None)
     # PLAN_SESSION_*: the caller's own session's name, never this child's (vendorlib's turn gives a named one its own)
     for k in ("CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "PLAN_SESSION_NAME", "PLAN_SESSION_LAUNCH", "KEEL_CHROME", "CHROME",
-              "REGATTA_RENDER_DIR", "REGATTA_RENDER_WAIT"):
+              "REGATTA_RENDER_DIR", "REGATTA_RENDER_WAIT", "REGATTA_GH_PASS_READS"):
         env.pop(k, None)
     env["PLAN_HARNESS"] = "codex"
     if mark:
@@ -1747,6 +1732,8 @@ def _argv(req, cwd, sub=None, scratch=None, unattended=None, flags=None):
     if use != "pass":
         argv += flags if flags is not None else _build_flags(cwd, scratch)
     argv += off_argv(use) + ["-c", "mcp_servers={}"]
+    if use == "pass":
+        argv += ["-c", 'shell_environment_policy.set.REGATTA_GH_PASS_READS="1"']
     if req.get("ephemeral"):
         argv.append("--ephemeral")
     if req.get("model"):
@@ -1956,7 +1943,7 @@ def _wrap_run(path, argv, prompt, cwd, env=None, timeout=None, slot=None, startu
                 _drop_gate(path)
                 return
             _update(path, wrapper=os.getpid(), wrapper_start=me)
-    broker = None   # the render relay's, entered into the box's stack: a disown below must end it first
+    broker = gate = None   # the render relay's, entered into the box's stack: a disown below must end it first
     try:
         # a research turn's codex leads a process group of its own, killed whole when the turn ends: what its shell
         # left running never outlives the arm (round 3: council's group kill never reached the Codex road)
@@ -1981,14 +1968,19 @@ def _wrap_run(path, argv, prompt, cwd, env=None, timeout=None, slot=None, startu
                         try:   # the relay's own failure named as the relay's, never as codex's (S5's landing review)
                             folder = tempfile.mkdtemp(prefix="regatta-render.", dir=box.temp)
                             client = rr.stage_client(box.temp)
-                            b = box._stack.enter_context(
+                            broker = box._stack.enter_context(
                                 rr.Broker(folder, rr.turn_roots(cwd, box.temp), binary, client=client))
-                            broker = b
                         except OSError as e:
                             why = "the codex run's render relay did not start: %s" % e
                             _update(path, ended=time.time(), exit=127, end_reason=why)
                             return
-                        env = dict(env or {}, **b.env())
+                        env = dict(env or {}, **broker.env())
+                    if rec.get("mode") != "pass":
+                        gate = _lib("ghgate")
+                        with redirect_stderr(err):   # this wrapper's own went with the detach
+                            env = gate.relay(box, env or {}, cwd, rec.get("gh_start"))
+                        at = len(argv) - (3 if rec.get("resumed_from") else 1)
+                        argv[at:at] = gate.shell_args(env)
                     # a pass's codex leads a group of its own too (GROUPED), killed whole as research's is: what its
                     # unsandboxed shell left running never outlives the run weekly-run records after (the landing review)
                     p = box.run(argv, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, text=True,
@@ -1997,6 +1989,9 @@ def _wrap_run(path, argv, prompt, cwd, env=None, timeout=None, slot=None, startu
                     p = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, text=True,
                                          env=env, start_new_session=rec.get("mode") == "research")
                 _update(path, pid=p.pid, proc_start=_pstart(p.pid), wrapper=os.getpid())
+                if gate and env.get("REGATTA_GH_RELAY_DIR"):
+                    with redirect_stderr(err):
+                        gate.stamp(p.pid, cwd, rec.get("gh_start"), env, above=gate.above())
                 if rec.get("mode") == "pass" and os.path.exists(_stop_path(path)):
                     # stopped before this pid was recorded (stop() signalled nothing): the group ends here
                     _update(path, ending="stopped by harness stop")
@@ -2155,6 +2150,8 @@ def _wrap_run(path, argv, prompt, cwd, env=None, timeout=None, slot=None, startu
                 if box is not None:
                     if broker is not None:   # disown pops the whole stack: the broker kills its renders only on exit
                         broker.__exit__(None, None, None)
+                    if getattr(box, "_gh_stack", None) is not None:
+                        box._gh_stack.close()
                     box.disown()   # its close would remove them: kept for diagnosis, as without a box
                 return   # keep the original logs for diagnosis
     if box is None and scratch and os.path.basename(scratch).startswith("codex-run-") and os.path.isdir(scratch):
@@ -2207,9 +2204,8 @@ def _start(ctx, req, cwd, sub, name, prior=None, fork=False, extra=None, env=Non
     base = os.path.join(_runs_dir(), "codex-%s-%s-%s" % (stamp, uuid.uuid4().hex[:6], re.sub(r"[^A-Za-z0-9.-]+", "-", name)))
     run_id = "codex-run-" + uuid.uuid4().hex[:12]
     path = base + ".json"
-    # the run's scratch dir, on a Mac under HOME's walk (scratch_parent), else in /private/tmp: its TMPDIR, writable,
-    # removed at its end
-    # research mode (ARGV given) brings its own: the box's scratch, the allowlisted ENV, the seatbelt-wrapped argv
+    # the run's scratch dir, on a Mac under HOME's walk (scratch_parent), else in /private/tmp: its TMPDIR, writable, removed at
+    # its end. Research mode (ARGV given) brings its own: the box's scratch, the allowlisted ENV, the seatbelt-wrapped argv
     own = argv is None
     scratch, box = None, None
     try:
@@ -2221,6 +2217,10 @@ def _start(ctx, req, cwd, sub, name, prior=None, fork=False, extra=None, env=Non
             box.__enter__()
             scratch = box.temp
             env = box.environ(child_env(scratch, child_id=prior if not fork else None), mark=None, keep_dispatch=True)
+            if req.get("mode") == "pass":
+                env["REGATTA_GH_PASS_READS"] = "1"
+            else:
+                _lib("ghgate").prepare(box)
             if req.get("mode") == "pass" and not caller_unattended():
                 # a pass is unattended whoever starts it (agy's _pass_mark): one the owner typed carries the marker too,
                 # so the guards' unattended deny lists answer it as they answer the clock's (the landing review)
@@ -2232,9 +2232,8 @@ def _start(ctx, req, cwd, sub, name, prior=None, fork=False, extra=None, env=Non
             if why:
                 _fail(ctx, why + ": nothing started", 2)
         if own:
-            # before the record: a walk that fails leaves no run behind, only its line (fence_bounded); the box's
-            # close below removes the scratch. HOME: a resumed thread's; a fresh run may take the build home (D2-A),
-            # and its env and record name the one it starts from
+            # before the record: a walk that fails leaves no run behind, only its line (fence_bounded); the box's close below
+            # removes the scratch. HOME: a resumed thread's; a fresh run may take the build home (D2-A), named in its env and record
             if home is None and sub:
                 home = _codex_home()   # a resumed thread with no home recorded: the login's, never a fresh build home
             try:
@@ -2255,6 +2254,7 @@ def _start(ctx, req, cwd, sub, name, prior=None, fork=False, extra=None, env=Non
                      "effort": req.get("effort"), "effort_run": argv_effort(argv), "started": time.time(), "events": base + ".jsonl", "log": base + ".log",
                      "resumed_from": prior, "fork": fork, "codex_home": home, "account": None,
                      "scratch": scratch, "unattended": mark, "timeout_s": limit,
+                     "gh_start": None if not own or req.get("mode") == "pass" else req.get("_gh_start") if prior else _lib("ghgate").start(cwd, quiet=True),
                      "fence": ("none (pass: the guards)" if req.get("mode") == "pass" else PROFILE) if own else "seatbelt",
                      "mode": req.get("mode") or None,
                      "apps_off": True, "reply": base + ".reply.md", **(extra or {}), **_lib("walled_run").files(req, cwd, base)})
@@ -2270,8 +2270,7 @@ def _start(ctx, req, cwd, sub, name, prior=None, fork=False, extra=None, env=Non
     # the id is codex's (thread.started, its first event), so it is read back, never made up here
     end = time.time() + _start_wait()
     if not own:
-        # research mode: once codex's pid is on the record, dispatch-rc counts the run, so the start lock goes back
-        # now, not after thread.started (finding 9)
+        # research mode: with codex's pid on the record, dispatch-rc counts the run: the start lock goes back now (finding 9)
         while time.time() < end and not {"pid", "ended"} & set(_load(path) or {}):
             time.sleep(0.05)
         _startup_result(path)   # acknowledge or cancel before research gives back its slot
@@ -2792,7 +2791,8 @@ def resume(ctx, rec, req):
     name = re.sub(r"[^A-Za-z0-9-]+", "-", name).strip("-")[:60] or tid[:8]
     # the thread lives in the home it started in: a build home's (D2-A) or the login's, as the record names it (_start
     # takes the login's where none is named)
-    return _selected_start(ctx, dict(req, repo=req.get("repo") or native.get("repo")), cwd, sub, name,
+    return _selected_start(ctx, dict(req, repo=req.get("repo") or native.get("repo"),
+                                    _gh_start=(_load(native.get("run") or "") or {}).get("gh_start")), cwd, sub, name,
                            previous=rec, prior=tid, fork=bool(req.get("fork")), home=native.get("codex_home"))
 
 

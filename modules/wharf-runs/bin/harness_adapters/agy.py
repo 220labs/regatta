@@ -718,7 +718,7 @@ def _child_env(login_home=None, keep=(), owner_shell=False, child_id=None):
     except ImportError:
         relay_drop = ("KEEL_CHROME", "CHROME", "REGATTA_RENDER_DIR", "REGATTA_RENDER_WAIT")
     drop = tuple(k for k in ("CLAUDECODE", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_SESSION_ID", "HARNESS_DISPATCHED",
-                             "PLAN_SESSION_NAME", "PLAN_SESSION_LAUNCH") + relay_drop   # the caller's own name, never this child's
+                             "PLAN_SESSION_NAME", "PLAN_SESSION_LAUNCH", "REGATTA_GH_PASS_READS") + relay_drop   # the caller's own name, never this child's
                  if k not in keep)
     if getattr(common, "session_launch_env", None):
         env = common.session_launch_env(os.environ, launcher=os.environ.get("DISPATCH_LAUNCHED_BY"),
@@ -941,6 +941,8 @@ def _stream_run(path, argv, prompt, cwd, box):
                                  owner_shell=rec.get("mode") == "pass", child_id=rec.get("resumed_from")),
                       mark=_pass_mark() if rec.get("mode") == "pass" else None, keep_dispatch=True)
     gated = _gh_gate() if rec.get("mode") != "pass" else None   # a pass has no sandbox to leave
+    if rec.get("mode") == "pass":
+        env["REGATTA_GH_PASS_READS"] = "1"
     if gated:
         env = gated.enter(env, cwd)
     try:

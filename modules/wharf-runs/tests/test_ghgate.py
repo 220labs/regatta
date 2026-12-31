@@ -2,6 +2,7 @@
 
     python3 -B modules/wharf-runs/tests/test_ghgate.py"""
 import json
+import io
 import os
 import re
 import shutil
@@ -11,6 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))   # cq: path-load the helper under test
@@ -42,6 +44,30 @@ class GhGate(unittest.TestCase):
 
     def record(self, pid):
         return json.loads((T / "records" / ("%d.json" % pid)).read_text())
+
+    def test_pass_marker_is_explicit_and_never_inherited_by_builds(self):
+        adapters = HERE.parent / "bin/harness_adapters"
+        cx = common.load_source("ghgate_pass_codex", str(adapters / "codex.py"))
+        agy = common.load_source("ghgate_pass_agy", str(adapters / "agy.py"))
+        marker = "REGATTA_GH_PASS_READS"
+        with mock.patch.dict(os.environ, {marker: "1"}):
+            self.assertNotIn(marker, cx.child_env())
+            self.assertNotIn(marker, agy._child_env())
+        args = cx._argv({"mode": "pass"}, str(self.wt))
+        self.assertIn('shell_environment_policy.set.REGATTA_GH_PASS_READS="1"', args[:args.index("-")])
+        self.assertFalse(any(marker in arg for arg in cx._argv({}, str(self.wt), flags=[])))
+        class ChildReached(BaseException):
+            pass
+        streams = [io.StringIO(), io.StringIO()]
+        for stream in streams:
+            self.addCleanup(stream.close)
+        box = SimpleNamespace(environ=lambda env, **kw: env, run=mock.Mock(side_effect=ChildReached))
+        with mock.patch.object(agy, "_load", return_value={"mode": "pass", "events": "events", "log": "log"}), \
+                mock.patch.object(agy, "_child_env", return_value={}), \
+                mock.patch.object(agy, "open", side_effect=streams, create=True):
+            with self.assertRaises(ChildReached):
+                agy._stream_run("record", ["agy"], "prompt", str(self.wt), box)
+        self.assertEqual(box.run.call_args.kwargs["env"][marker], "1")
 
     def test_the_facts_are_the_folders_at_the_start(self):
         facts = ghgate.start(str(self.wt))

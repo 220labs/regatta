@@ -31,6 +31,7 @@ import agybuild
 import briefdocs
 import buildend
 import renderrelay
+import ghgate
 import vendorbox   # the core's launcher: both builders' turns compose their box through it (one-sandbox S2)
 from harness_adapters import codex
 
@@ -804,6 +805,8 @@ def turn(cli, wt, prompt, *, model=None, effort="high", conversation=None,
     why = codex_guards()
     if why:
         raise Refused(why)
+    if str(wt) not in agybuild.GH_START:
+        agybuild.GH_START[str(wt)] = {} if conversation else ghgate.start(str(wt), quiet=True)
     binary = None if review else renderrelay.broker_chrome(cli="codex")
     # the turn's box (vendorbox): its own temp folder (vendor-turn.), the Codex scratch and TMPDIR, removed at its end;
     # for a writing turn, chrome-relay is staged in the scratch (Codex's fence keeps scratch open while denying
@@ -821,6 +824,7 @@ def turn(cli, wt, prompt, *, model=None, effort="high", conversation=None,
                 box.render(roots=renderrelay.turn_roots(wt, scratch))
             except (OSError, ValueError, subprocess.CalledProcessError) as ex:
                 raise Refused("the codex turn's render relay did not start: %s" % ex) from ex
+        ghgate.prepare(box, detaches=False)   # before the fence, which gives the relay's client its read row
         # A review is a plain exec under the read-only rewrite below, never `codex exec review`: review mode ignores
         # the format it is given and writes its own "Review comment: - [P1] ..." text, which no parser here reads
         # (probed on codex-cli 0.166.0, the landing review, 2026-11-05).
@@ -849,6 +853,12 @@ def turn(cli, wt, prompt, *, model=None, effort="high", conversation=None,
                           add=extra_env or None, worktree=wt)
         if launcher is not None:
             env = session_lineage.launch_env(common, env, launcher=launcher, child_harness="codex", child_id=conversation)
+        try:
+            env = ghgate.relay(box, env, str(wt), agybuild.GH_START[str(wt)])
+            at = len(argv) - 1 - len(sub)
+            argv[at:at] = ghgate.shell_args(env)
+        except (OSError, ValueError) as ex:
+            raise Refused("the codex turn's GitHub relay did not start: %s" % ex) from ex
         left = timeout() if callable(timeout) else timeout
         if left is not None and left <= 0:
             ex = Refused("codex turn exceeded its time cap")
@@ -857,6 +867,8 @@ def turn(cli, wt, prompt, *, model=None, effort="high", conversation=None,
         with tempfile.TemporaryFile(mode="w+") as err:
             # no group of its own, as a Codex build has always run: a stop reaches the CLI alone (TERM, 10 s, KILL)
             p = box.run(argv, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, text=True)
+            if env.get("REGATTA_GH_RELAY_DIR"):
+                ghgate.stamp(p.pid, str(wt), agybuild.GH_START[str(wt)], env)
             if on_pid:
                 on_pid(p.pid)
             try:

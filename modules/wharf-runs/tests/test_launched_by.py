@@ -1026,19 +1026,23 @@ class LaunchTests(unittest.TestCase):
         import orca as oa
         import vendorbox
         import login_road
+        import ghgate
 
-        captured = []
+        captured, commands = [], []
 
         class Box:
             temp = SANDBOX.name
 
             def __enter__(self):
+                self._stack = contextlib.ExitStack()
                 return self
 
             def __exit__(self, *args):
+                self._stack.close()
                 return False
 
             def command(self, argv, **kwargs):
+                commands.append((argv, kwargs))
                 return "fixture-command"
 
             def disown(self):
@@ -1048,7 +1052,11 @@ class LaunchTests(unittest.TestCase):
             captured.append(shlex.split(argv[argv.index("--command") + 1]))
             return {"handle": "terminal"}
 
-        for launcher, modern in itertools.product(("claude-code:lease-holder", ""), (True, False)):
+        for launcher, modern, missing in itertools.product(("claude-code:lease-holder", ""), (True, False),
+                                                          ("", "gate", "lighthouse")):
+            tool = SimpleNamespace(gate_dir=lambda: None)
+            offline = patch.object(ghgate, "_tool_path", return_value=tool,
+                                   side_effect=FileNotFoundError if missing == "lighthouse" else None)
             with patch.dict(os.environ, {KEY: "codex:stale", "CODEX_THREAD_ID": "starter"}, clear=True), \
                     patch.object(common, "tool", return_value=None), patch.object(common, "read_registry", return_value=({}, None)), \
                     patch.object(common, "fenced_scopes", return_value=[]), \
@@ -1059,6 +1067,7 @@ class LaunchTests(unittest.TestCase):
                     patch.object(codex, "_build_flags", return_value=[]), \
                     patch.object(vendorbox, "Box", return_value=Box()), patch.object(oa, "_renderrelay", return_value=None), \
                     patch.object(oa, "_must", side_effect=must), patch.object(oa, "_own"), \
+                    (offline if missing else contextlib.nullcontext()), contextlib.redirect_stderr(io.StringIO()) as err, \
                     (contextlib.nullcontext() if modern else older_core()):
                 oa._codex_terminal(SimpleNamespace(adapter=lambda key: codex), "path:fixture", SANDBOX.name,
                                    "fixture", {"launcher": launcher})
@@ -1069,6 +1078,15 @@ class LaunchTests(unittest.TestCase):
             self.assertEqual(named["PLAN_HARNESS"], "codex")
             self.assertEqual(named.get(KEY), launcher if modern and launcher else None)
             self.assertNotIn("CODEX_THREAD_ID", named)
+            if missing:
+                self.assertNotIn("REGATTA_GH_RELAY_DIR", named)
+                self.assertIsNone(commands[-1][1]["relay"])
+                self.assertNotIn("launch", commands[-1][0])
+                self.assertEqual(err.getvalue().count("off for this turn, which gets no gh"), 1)
+                self.assertEqual(len(err.getvalue().splitlines()), 1, err.getvalue())
+            else:
+                self.assertIn("REGATTA_GH_RELAY_DIR", named)
+                self.assertIn("launch", commands[-1][0])
 
     def test_vendor_children_and_resumes(self):
         for env, expected in (({}, None), ({KEY: "codex:stale"}, None),
@@ -1458,10 +1476,14 @@ class LaunchTests(unittest.TestCase):
                     close = Mock()
                     stop = Mock()
 
+                    def __init__(self):
+                        self._stack = contextlib.ExitStack()
+
                     def __enter__(self):
                         return self
 
                     def __exit__(self, *args):
+                        self._stack.close()
                         return False
 
                     environ = staticmethod(lambda env, **kw: env)

@@ -7925,7 +7925,7 @@ needs_chrome
 # refusals, --web, GraphQL mutations, REST merge/update-branch and every confidential-fence rule); a missing gate file,
 # unreadable table or registry, or a git that does not say its credential helpers, falls back to `Bash(gh:*)`, as before 2026-11-25. A Codex or Antigravity run
 # never receives this list: checkpoint's vendor_denied (wharf's suite checks it against this literal line, where
-# `Bash(gh:*)` no longer stands) passes bare `gh` through to a gate first on PATH and keeps main's words road otherwise.
+# `Bash(gh:*)` no longer stands) passes bare `gh` through to a gate first on PATH and refuses it otherwise.
 denied=("Bash(git push:*)" "Bash(ssh:*)" "Bash(*bin/pr ready*)" "Bash(*bin/pr merge*)" "Bash(*libexec/pr ready*)" "Bash(*libexec/pr merge*)" "Bash(*regatta pr ready*)" "Bash(*regatta pr merge*)" "Bash(python3 scripts/deploy.py:*)" "Bash(*dispatch-queue enqueue*)" "Bash(*dispatch-queue claim*)" "Bash(*dispatch-queue sweep*)" "Bash(*dispatch --claim*)" "Bash(*dispatch --poll*)" "Bash(*dispatch-queue poll*)" "Bash(*dispatch-queue jobs*)" "Bash(*dispatch --queue-jobs*)" "Bash(*dispatch-queue unreserve*)" "Bash(*dispatch --requeue*)" "Bash(*dispatch-queue requeue*)" "Bash(*dispatch --kick*)" "Bash(*dispatch --queue-finish*)" "Bash(*dispatch-queue finished*)" "Bash(*dispatch-queue kick*)" "Bash(*dispatch-rc kick-listen*)" AskUserQuestion)
 # The fence (dispatch-queue S7's Linux half): a run never reads a confidential scope's work it was not started
 # in. A host that carries one beside open repos (a scope's node opened to fleet work) denies the run's Read and

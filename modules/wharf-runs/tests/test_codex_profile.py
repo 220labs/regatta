@@ -62,7 +62,8 @@ class ProfileTests(unittest.TestCase):
         patch.object(cx, "fence_bounded", side_effect=lambda cwd, scratch, home=None: cx.fence_profile(cwd, scratch, home)).start()
         self.config = self.base / "config"
         self.config.mkdir()
-        patch.dict(os.environ, {"HOME": str(self.home), "REGATTA_CONFIG": str(self.config)}, clear=True).start()
+        patch.dict(os.environ, {"HOME": str(self.home), "REGATTA_CONFIG": str(self.config),
+                                "REGATTA_RUN_RECORDS": str(self.base / "records")}, clear=True).start()
 
     def filesystem(self, network=False):
         # the network key is _launch's (network_args), never the walk's: the table is the same either way
@@ -477,7 +478,7 @@ if sys.argv[1:] == ["--version"]:
     print("codex-cli 0.166.0"); sys.exit(0)
 logs = pathlib.Path(os.environ["CHECK_LOGS"]); logs.mkdir()
 (logs / "case.log").write_text("run output")
-(logs / "env.json").write_text(json.dumps(sorted(os.environ)))
+(logs / "env.json").write_text(json.dumps(dict(os.environ)))
 print(json.dumps({"type": "thread.started", "thread_id": "fixture-thread"}))
 ''')
         stub.chmod(0o755)
@@ -489,7 +490,7 @@ print(json.dumps({"type": "thread.started", "thread_id": "fixture-thread"}))
         self.assertNotEqual(*dirs)
         for d in dirs:
             self.assertEqual((d / "case.log").read_text(), "run output")
-            self.assertNotIn("GH_TOKEN", json.loads((d / "env.json").read_text()))
+            self.assertEqual(json.loads((d / "env.json").read_text())["GH_TOKEN"], "gh-gate")
         self.assertEqual(list(self.base.glob("codex-run-*")), [self.scratch])
 
     def test_a_start_that_fails_with_no_ctx_exits_plainly(self):
@@ -666,6 +667,9 @@ print(json.dumps({"type": "thread.started", "thread_id": "fixture-thread"}))
         self.assertEqual(rec["native"]["codex_home"], str(bh))
         self.assertEqual([p.read_text() for p in self.base.glob("codex-run-*.home")], [str(bh)])
         self.assertEqual(seen, [str(bh)])   # the run's model is read from its own home's store
+        # the caller's run records stay in the wrapper's memory: this folder is every session's to read
+        self.assertNotIn("gh_above", json.loads(next((self.base / "runs").glob("codex-*.json")).read_text()))
+        self.assertEqual(list(self.base.glob("codex-run-*.gh")), [])   # the relay's client goes with its box
 
     @unittest.skipUnless(live_codex(), "live: no Codex 0.166+ here")
     def test_live_hooks_list_of_a_build_home(self):
@@ -733,13 +737,27 @@ print(json.dumps({"type": "thread.started", "thread_id": "fixture-thread"}))
         self.assertIn("permissions.regatta-fence.network={enabled=true}", cmd)
         self.assertIn("--dangerously-bypass-hook-trust", cmd)
         self.assertEqual(cmd[:2], ["/usr/bin/env", "-i"])
-        self.assertFalse(any(s.startswith(("GH_TOKEN=", "SSH_AUTH_SOCK=")) for s in cmd))
+        self.assertIn("GH_TOKEN=gh-gate", cmd)
+        self.assertFalse(any(s.startswith("SSH_AUTH_SOCK=") for s in cmd))
         self.assertNotIn("fake", cmd)
         self.assertTrue(any(s.startswith("CHECK_LOGS=") and "/codex-worker-" in s for s in cmd))
 
     def test_orca_command_replaces_a_different_terminal_environment(self):
         self.install_hooks()
         orca = self.orca()
+        # The real terminal worker stamps before exec. Move its trusted login/record reader in a copied core;
+        # an environment override is deliberately not a road to the records, even for this fixture.
+        peers = self.base / "peers/modules"
+        for part in ("wharf/gate", "wharf/hooks", "wharf/lib", "wharf/.claude-plugin", "regatta/hooks"):
+            shutil.copytree(ADAPTER.parents[3] / part, peers / part, ignore=shutil.ignore_patterns("__pycache__"))
+        reader = peers / "regatta/hooks/run_context.py"
+        reader.rename(reader.with_name("run_context_real.py"))
+        reader.write_text("from run_context_real import *\ndef login_home():\n    return %r\n"
+                          "def folder(env=None, reading=False):\n    return %r\n" % (str(self.home), str(self.base / "records")))
+        ghgate = cx._lib("ghgate")
+        tool = ghgate._tool_path()
+        patch.object(tool, "gate_dir", return_value=str(peers / "wharf/gate")).start()
+        patch.object(ghgate, "_tool_path", return_value=tool).start()
         stub = self.base / "worker-probe"
         stub.write_text("#!" + sys.executable + "\nimport json, os, sys\n"
                         "print(json.dumps({'env': dict(os.environ), 'args': sys.argv[1:]}))\n")
@@ -775,7 +793,8 @@ print(json.dumps({"type": "thread.started", "thread_id": "fixture-thread"}))
                 env = worker["env"]
                 self.assertEqual(env["HOME"], str(self.home))
                 self.assertEqual(env["CODEX_HOME"], str(self.home / ".codex"))
-                for key in ("OPENAI_API_KEY", "TERMINAL_ONLY_SECRET", "SSH_AUTH_SOCK", "GH_TOKEN", "STRIPE_KEY",
+                self.assertEqual(env["GH_TOKEN"], "gh-gate")
+                for key in ("OPENAI_API_KEY", "TERMINAL_ONLY_SECRET", "SSH_AUTH_SOCK", "STRIPE_KEY",
                             "DATABASE_URL", "COLORTERM"):
                     self.assertNotIn(key, env)
                 self.assertEqual((env["TERM"], env["ORCA_PANE_KEY"], env["ORCA_AGENT_HOOK_ROOT"]),
@@ -822,7 +841,7 @@ print(json.dumps({"type": "thread.started", "thread_id": "fixture-thread"}))
                               run=lambda argv, **kw: subprocess.Popen(argv, **kw),
                               disown=lambda: calls.append("disown") or box._stack.pop_all())
         with patch.object(cx, "_renderrelay", return_value=rr), patch.object(cx, "_observed", return_value=(None, None)):
-            cx._wrap_run(path, [str(stub)], "hello", str(self.cwd), env=dict(os.environ, PATH="/usr/bin:/bin"), box=box)
+            cx._wrap_run(path, [str(stub), "exec", "-"], "hello", str(self.cwd), env=dict(os.environ, PATH="/usr/bin:/bin"), box=box)
         rec = cx._load(path)
         self.assertIn("could not preserve check logs", rec.get("check_logs_error", ""), rec)
         self.assertEqual(calls, ["broker exit", "disown"])

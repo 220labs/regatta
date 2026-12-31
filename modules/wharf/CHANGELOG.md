@@ -155,6 +155,9 @@
   checkout and failed fetch lines alike, never that it is a confidential scope's. A core without `repo_action_guard` is
   refused in words, `tend --mirror --counts` included.
 
+- Vendor GitHub parity S7 review fix: unsandboxed Codex and Antigravity passes select read-only checks through the shared GitHub policy, retaining the start fence and current remote checks. Ungated builds still refuse GitHub calls; pass writes, path-qualified calls and compound commands remain refused. Under a confidential fence a pass is held to the gate's own word rules (no search, `--org`, blank filter or repository with no owner), and `{owner}/{repo}` is filled from the checkout.
+- Vendor GitHub parity S7: retire checkpoint's read-only words road now that vendor launchers supply the gate; keep plain()'s shell differential and the gate's denial cases.
+
 - third-reader-redo S1 (2026-12-26, docs/third-reader-redo-2026-12-26.md): `review-gate`'s `parse_code_review(strict=True)`
   requires valid UTF-8 non-empty string `file` (no NUL) and `summary`/`failure_scenario`, catches
   `OverflowError`/`TypeError`/`AttributeError`/`RecursionError`, accepts `[]` and `NO_FINDINGS` (with optional unique

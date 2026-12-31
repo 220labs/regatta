@@ -80,6 +80,9 @@ BUILD = {"claude-code": claude, "codex": codex, "antigravity": antigravity}
 # (rule, guard, deny case, allow case, env); a case is (kind, argument, cwd). guard "native:<what>" is judged
 # by native(); "trailer" expects a rewrite for the deny case (the commit gains the CLI's Co-Authored-By).
 S = SGV + "/_secrets"
+# a vendor launcher's PATH: wharf's gh gate first (wharf-runs' lib/ghgate.py)
+GATED = {"PATH": str(Path(CP).parents[1] / "gate") + os.pathsep + E.get("PATH", os.defpath)} if CP else {}
+
 RULES = [
     ("secrets: a file tool on _secrets", SG, ("read", S + "/app.env", WT), ("read", SGV + "/notes.md", WT), {}),
     ("secrets: a shell read of _secrets", SG, ("shell", f"cat {S}/app.env", WT), ("shell", f"ls {S}", WT), {}),
@@ -169,9 +172,9 @@ RULES = [
     ("unattended: pr merge", "native:dispatch:Bash(*bin/pr merge*)", ("shell", "bin/pr merge 12", WT),
      ("shell", "git log -1", WT), {"CLAUDE_UNATTENDED": "1"}),
     # gh's writes, never every gh call (runs-gh-split): a Claude run's rule comes from run_gh.py (S1); a vendor run's
-    # one plain read passes checkpoint's words road, judged by run_gh's lists (S2)
+    # read passes checkpoint to the gate its launcher puts first on PATH (vendor-github-parity-redo S7)
     ("unattended: gh pr merge (vendor-neutral marker)", "native:run-gh:Bash(gh pr merge:*)", ("shell", "gh pr merge 12", WT),
-     ("shell", "gh pr view 12", WT), {"REGATTA_UNATTENDED": "1"}),
+     ("shell", "gh pr view 12", WT), {"REGATTA_UNATTENDED": "1", **GATED}),
     ("unattended: ssh", "native:dispatch:Bash(ssh:*)", ("shell", "ssh host ls", WT),
      ("shell", "git status --short", WT), {"CLAUDE_UNATTENDED": "1"}),
     ("unattended: git push", "native:dispatch:Bash(git push:*)", ("shell", "git push -u origin claude/x/2026-10-29-t", WT),

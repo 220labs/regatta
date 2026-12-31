@@ -184,7 +184,7 @@ def ask_git(caller: dict, *args: str, needs_repo: bool = True) -> str:
 
 def remotes(caller: dict) -> tuple:
     """What names the repository gh reads in the call's folder: (`git remote -v`, url rewrites applied; the
-    `gh-resolved` keys, which it never prints), as checkpoint's gh_remotes. Both empty outside a repository."""
+    `gh-resolved` keys, which it never prints). Both empty outside a repository."""
     return (ask_git(caller, "remote", "-v"),
             ask_git(caller, "config", "--get-regexp", r"^remote\..*\.gh-resolved$"))
 

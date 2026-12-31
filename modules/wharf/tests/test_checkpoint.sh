@@ -3043,8 +3043,8 @@ n=0; while IFS= read -r c; do
   ok "  unattended Codex, probe 11's input $n: denied" '[ "$(vtool codex Bash "$c" "$VW" CLAUDE_UNATTENDED=1)" = deny ]'
 done < "$T/eleven.jsonl"
 ok "  all eleven judged" '[ "$n" = 11 ]'
-ok "  a Codex and an Antigravity \`gh pr view 12\`, one plain read: allowed, unattended (S2's words road)" \
-  '[ "$(vtool codex Bash "{\"command\":\"gh pr view 12 --json state\"}" "$VW" CLAUDE_UNATTENDED=1 CLAUDE_REPOS_JSON="$T/no-registry.json")" = allow ] && [ "$(vtool antigravity Bash "{\"command\":\"gh pr view 12\"}" "$VW" REGATTA_UNATTENDED=1 CLAUDE_REPOS_JSON="$T/no-registry.json")" = allow ]'
+ok "  Codex and Antigravity with no gate: a plain read is refused too (S7 retires the words road)" \
+  '[ "$(vtool codex Bash "{\"command\":\"gh pr view 12 --json state\"}" "$VW" CLAUDE_UNATTENDED=1 CLAUDE_REPOS_JSON="$T/no-registry.json")" = deny ] && [ "$(vtool antigravity Bash "{\"command\":\"gh pr view 12\"}" "$VW" REGATTA_UNATTENDED=1 CLAUDE_REPOS_JSON="$T/no-registry.json")" = deny ]'
 ok "  and \`gh x\`, the case dispatch's literal \`Bash(gh:*)\` gave the loop above, and gh by a path: denied" \
   '[ "$(vtool codex Bash "{\"command\":\"gh x\"}" "$VW" CLAUDE_UNATTENDED=1)" = deny ] && [ "$(vtool codex Bash "{\"command\":\"/opt/homebrew/bin/gh api repos/o/r/pulls\"}" "$VW" REGATTA_UNATTENDED=1)" = deny ]'
 ok "  \`dispatch-queue kicked\` (the receiver): denied too, as Claude's substring rule \`*dispatch-queue kick*\` denies it" \
@@ -3060,6 +3060,7 @@ ok "  attended, \`gh api\`: allowed (the list is the unattended run's)" \
 # by the design's prototype), the order (the words before git or the registry) and every failure a denial; then the
 # differential: every text the shape passes, run by each shell this host has (bash 5.2, dash and busybox on Linux;
 # bash 3.2 and zsh on a Mac) on stand-ins, starts exactly the one gh with the words judged.
+# S7 keeps plain()'s shell differential; GitHub policy is judged by the gate and relay below.
 cat > "$T/ghwords_case.py" <<'PY'
 import json, os, random, shutil, subprocess, sys
 mod, T = sys.argv[1], sys.argv[2]
@@ -3071,8 +3072,6 @@ os.environ.pop("GH_REPO", None)
 import core_path
 core_path.add()
 import common, run_gh
-import checkpoint as cp
-common.GH_GATE_FIRST = False   # the words road is judged here, though a dispatched run's PATH has the gate first
 fails, n = [], 0
 W = os.path.join(T, "ghw")
 os.makedirs(W, exist_ok=True)
@@ -3105,34 +3104,8 @@ with open(TORN, "w") as f:
     f.write('{"repos": {"hidden-kb"')
 
 
-def verdict(line, root=OPENR, start=(OUTSIDE,), reg=REG, env=None):
-    """checkpoint's vendor_denied for LINE, a run started in START calling from ROOT, under registry REG."""
-    os.environ["CLAUDE_REPOS_JSON"] = reg
-    for k, v in (env or {}).items():
-        os.environ[k] = v
-    cp.ROOT, cp.START[:] = root, list(start)
-    cp._GH.clear()
-    try:
-        return cp.vendor_denied(line)
-    finally:
-        for k in env or {}:
-            os.environ.pop(k, None)
-
-
-def expect(line, want, why="", **kw):
-    """WANT: "pass", "deny" or the refusal's text."""
-    global n
-    n += 1
-    got = verdict(line, **kw)
-    ok = (got is None) if want == "pass" else (got is not None if want == "deny" else got == want)
-    if not ok:
-        fails.append("%s%r: want %s, got %r" % (why, line, want, got))
-    return got
-
-
-# probe 11's acceptance list (the design's R9), each line with the redrawn gate's verdict, under a registry that
-# fences acme/hidden-kb, called from a checkout whose remote is acme/open-kb: the fact-check's 16, the 11 inputs of
-# F1 to F6, the fuzz's shapes, the reads given up, the reads that pass
+n = 0
+fails = []
 ACCEPT = [
     ("fact-check", "deny", '(gh pr view 12); git push origin main'),
     ("fact-check", "deny", '(cd docs && gh pr view 12); gh pr merge 12'),
@@ -3198,22 +3171,7 @@ ACCEPT = [
     ("read", "pass", "gh api 'repos/acme/open-kb/contents/docs/x.md?ref=b' --jq '.content | @base64d'"),
     ("read", "pass", "gh api 'repos/{owner}/{repo}/pulls?state=open' --paginate"),
 ]
-for g, want, line in ACCEPT:
-    got = expect(line, want, "acceptance (%s): " % g)
-    if got and "hidden" in got.lower():
-        fails.append("a refusal names the slug: %r" % got)
-if len(ACCEPT) != 63 or sum(1 for _, w, _ in ACCEPT if w == "pass") != 9 or sum(1 for g, _, _ in ACCEPT if g[0] == "F") != 11:
-    fails.append("the acceptance list is not probe 11's: %d lines" % len(ACCEPT))
-# the refusal of a plain line off the lists is its own text, and the hint names --jq and --limit
-expect("gh pr view 12 --web", "gh (a flag off the read list)")
-expect("gh repo view acme/open-kb", "gh (no read verb on the list)")
-expect("gh api user", "gh api (the endpoint comes first and starts repos/<owner>/<name>)")
-expect("gh pr view 12 | head -5", "gh")
-n += 1
-if "--jq" not in cp.GH_READ_HINT or "--limit" not in cp.GH_READ_HINT:
-    fails.append("the refusal's hint names neither --jq nor --limit")
 
-# probe 15's reads: the 24 the owner named and the two other spellings pass, open and fenced; the rest are given up
 READS = ['gh pr view 12', 'gh pr view 12 --json state,title,body,mergeStateStatus', 'gh pr view --json number --jq .number',
          'gh pr list --head claude/h/2026-12-01-x --json number,state', 'gh pr diff 12 --name-only', 'gh pr status',
          'gh pr view 12 --comments', 'gh pr checks 12', 'gh pr checks 12 --watch --fail-fast',
@@ -3228,273 +3186,13 @@ READS = ['gh pr view 12', 'gh pr view 12 --json state,title,body,mergeStateStatu
          'gh pr list -R acme/open-kb --state open --limit 20', 'gh issue view 3 -R acme/open-kb --comments',
          "gh api 'repos/{owner}/{repo}/pulls?state=open' --paginate --jq '.[].number'",
          'gh pr view 12 -q .title --json title']
-for line in READS:
-    expect(line, "pass", "a read, open: ", reg=NOREG)
-    expect(line, "pass", "a read, fenced: ")
-expect('gh pr list --search=-label:hold', "pass", "a read, open: ", reg=NOREG)
-expect('gh pr list --search=-label:hold', "gh (--search, where a confidential scope is fenced)", "fenced: ")
+
 GIVEN_UP = ['gh pr view 12 | head -5', 'gh pr checks 12 2>&1', 'cd docs && gh pr view 12', 'gh pr checks 12 || true',
             'gh pr view 12 --json state \\\n  --jq .state', 'gh api repos/{owner}/{repo}/pulls',
             'gh run list -L 5 -b main', 'gh -R acme/open-kb pr view 12', 'GH_PAGER=cat gh pr view 12',
             "gh pr view 12 --json title --template '{{.title}}'", 'gh api rate_limit', 'gh search prs is:open',
             "gh api graphql -f query='{viewer{login}}'", "gh api repos/acme/open-kb/pulls/12 -H 'Accept: application/vnd.github.diff'",
             'gh api -i repos/acme/open-kb/pulls/12', 'gh --version', 'gh auth status', 'gh release list']
-for line in GIVEN_UP:
-    expect(line, "deny", "given up, open: ", reg=NOREG)
-
-# the lists: each read verb path passes, open; every listed flag passes on a read; flags off the list are refused
-for verb in sorted(run_gh.VENDOR_READS):
-    expect("gh %s %s" % verb, "pass", "a read verb, open: ", reg=NOREG)
-for fl in sorted(run_gh.VENDOR_FLAGS):
-    expect("gh pr list %s x" % fl, "pass", "a listed flag, open: ", reg=NOREG)
-    if fl.startswith("--"):
-        expect("gh run list %s=x" % fl, "pass", "a listed flag with =, open: ", reg=NOREG)
-for fl in ("-w", "--web", "-X", "--method", "-f", "-F", "--field", "--raw-field", "--input", "-H", "--header", "-t",
-           "--template", "-s", "-b", "-i", "-qR", "-Racme/open-kb", "--repo-x", "--", "-"):
-    expect("gh pr list %s x" % fl, "gh (a flag off the read list)", "a flag off the list: ", reg=NOREG)
-for line in ("gh pr merge 12", "gh pr ready 12", "gh pr create", "gh pr edit 12", "gh pr comment 12", "gh run rerun 5",
-             "gh issue create", "gh search code x", "gh status", "gh pr", "gh", "gh api", "gh repo view", "gh pr checkout 12"):
-    expect(line, "deny", "no read: ", reg=NOREG)
-for line in ("gh api repos/acme/open-kb/pulls -X PUT", "gh api -X GET repos/acme/open-kb/pulls", "gh api user/repos",
-             "gh api /repos/../user", "gh api repos/%2e%2e/notifications", "gh api 'repos/..;/notifications'",
-             "gh api repos/acme", "gh api repos//x/y", "gh api https://api.github.com/repos/acme/open-kb"):
-    expect(line, "deny", "gh api: ", reg=NOREG)
-expect("gh api /repos/acme/open-kb/pulls", "pass", "gh api with a leading slash: ", reg=NOREG)
-
-# the shape: a word a shell could read another way, or anything before or around gh, is main's (any gh is `gh`)
-for line in ("gh pr view 12 ''=x", "gh pr view 'a''b'", 'gh pr view "a$b"', 'gh pr view "a`b`"', 'gh pr view "a\\b"',
-             'gh pr view "a!b"', "gh pr view a\tb", " gh pr view 12", "gh pr view 12;", "gh pr view {12,13}",
-             "gh pr view 12 &", "/usr/bin/gh pr view 12", "'gh' pr view 12", "\\gh pr view 12", "command gh pr view 12",
-             "gh pr view 12\n", "gh pr view é", "gh pr view 1^2", "gh pr view [1]", "gh pr view 1*"):
-    n += 1
-    if run_gh.plain(line) is not None:
-        fails.append("plain read %r as one plain gh command" % line)
-    expect(line, "deny", "not plain: ", reg=NOREG)
-expect("gh pr view 12 ''", "pass", "an empty quoted word: ", reg=NOREG)
-
-# the fence (R10): a fenced slug in the text, the words, a remote or a gh-resolved key refuses; a placeholder other
-# than {owner}/{repo}; --search. Judged by the run's start, never the call's workdir
-FENCED = "gh (a repository of a confidential scope)"
-for line in ("gh pr view 12 -R Acme/Hidden-KB", "gh pr view 12 --repo=acme/hidden-kb", "gh pr view 12 -R acme/hidden-k%62",
-             "gh pr view 1 -R acme/hidden-k%2562", "gh api repos/acme/hidden-kb/contents/x", "gh api repos/ACME/HIDDEN-KB/pulls",
-             "gh pr view https://github.com/acme/hidden-kb/pull/3", "gh pr view 12 -R acme/hidden-kb.git",
-             "gh pr list -R xacme/hidden-kb", "gh pr list -R acme/./hidden-kb",
-             "gh pr view 12 -R 'acme/hidden-kb'", 'gh pr view 12 -R "acme/hidden-kb"'):
-    expect(line, FENCED, "fenced slug: ")
-for line in ("gh api repos/acme/:branch/pulls", "gh api 'repos/{owner}/{branch}/pulls'", "gh api 'repos/acme/{branch}/contents/x'",
-             "gh api repos/acme/hidden-:branch/pulls", "gh api 'repos/acme/open-kb/{x}'", "gh api 'repos/{owner}/open-kb/pulls'",
-             "gh api repos/acme/:repo/pulls", "gh api 'repos/{owner}/{repo}/compare/{branch}'"):
-    expect(line, "deny", "fenced placeholder (probe 17): ")
-for line in ("gh pr list --search 'user:acme ) OR ( x'", "gh issue list --search 'org:acme ) OR ( x' --json title,body",
-             "gh pr list --search=x"):
-    expect(line, "gh (--search, where a confidential scope is fenced)", "fenced search (probe 17): ")
-expect("gh api repos/:owner/hidden-kb/issues", "deny", "fenced, :owner/<a fenced name>: ")
-for line in ("gh pr list -R acme/hidden-kb-two", "gh api 'repos/{owner}/{repo}/pulls/1'", "gh api repos/:owner/:repo/pulls",
-             "gh api '/repos/{owner}/{repo}'", "gh pr list --search x"):
-    expect(line, "pass", "fenced, no slug: ", reg=NOREG if "search" in line else REG)
-expect("gh pr list -R acme/hidden-kb-two", "pass", "fenced, a longer name: ")
-expect("gh api 'repos/{owner}/{repo}/pulls/1'", "pass", "fenced, {owner}/{repo} from an open remote: ")
-expect("gh api repos/{owner}/{repo}/pulls/1", "gh", "an unquoted brace: ")
-expect("gh pr view 12", "pass", "fenced, an open remote: ")
-# a search qualifier's value gh writes unquoted unless it holds a blank: no parenthesis or blank, where fenced
-QUAL = "gh (a search qualifier with a parenthesis or a blank, where a confidential scope is fenced)"
-for line in ("gh pr list --label 'x)OR(user:acme'", "gh issue list --author='a(b'", "gh pr list --head 'a b'",
-             'gh pr list --base "x)"'):
-    expect(line, QUAL, "fenced qualifier: ")
-    expect(line, "pass", "open qualifier: ", reg=NOREG)
-expect("gh pr list --label bug --author octo --head claude/x --base main", "pass", "fenced, plain qualifiers: ")
-expect("gh run view 5 --json jobs --jq '.jobs[] | select(.x)'", "pass", "fenced, a parenthesis in --jq: ")
-# endpoints that return another repository's content under an open one (round 2): refused where fenced only
-CROSS = "gh api (an endpoint that reads other repositories, where a confidential scope is fenced)"
-for line in ("gh api repos/acme/open-kb/issues/5/timeline --jq '.[].source.issue.body'", "gh api repos/acme/open-kb/issues/5/events",
-             "gh api repos/acme/open-kb/events", "gh api repos/acme/open-kb/forks", "gh api 'repos/acme/open-kb/forks?per_page=5'",
-             "gh api repos/acme/open-kb/compare/main...acme:x:main", "gh api repos/acme/open-kb/compare/main...acme%3Ax"):
-    expect(line, CROSS, "fenced cross-repository: ")
-    expect(line, "pass", "open cross-repository: ", reg=NOREG)
-# a fragment or a `;` parameter would hide the route gh reads (the narrow round): refused where fenced
-for line in ("gh api 'repos/acme/open-kb/issues/5/timeline#'", "gh api 'repos/acme/open-kb/issues/5/timeline#x'",
-             "gh api 'repos/acme/open-kb/forks#'", "gh api 'repos/acme/open-kb/events#'", "gh api 'repos/acme/open-kb/pulls/5#'",
-             "gh api 'repos/acme/open-kb/issues/5/timeline;x'", "gh api repos/acme/open-kb/issues/5/timeline%23"):
-    expect(line, "gh api (a # or ; in the endpoint, where a confidential scope is fenced)", "fenced fragment: ")
-expect("gh api repos/acme/open-kb/compare/main...b", "pass", "fenced, a compare in the one repository: ")
-expect("gh api repos/acme/open-kb/actions/runs/5/jobs", "pass", "fenced, jobs (no events word): ")
-expect("gh pr view 12", FENCED, "fenced, GH_REPO: ", env={"GH_REPO": "acme/hidden-kb"})
-# the remotes: a confidential remote, a gh-resolved key (git remote -v never prints it), git's url rewrite
-HIDR = repo("repo-hidden-remote", "https://github.com/acme/hidden-kb")
-expect("gh pr view 12", FENCED, "a confidential remote: ", root=HIDR)
-expect("gh api 'repos/{owner}/{repo}/pulls'", FENCED, "a confidential remote's placeholder: ", root=HIDR)
-expect("gh pr view 12", "pass", "a confidential remote, open: ", root=HIDR, reg=NOREG)
-RES = repo("repo-resolved", "https://github.com/acme/open-kb.git")
-git("-C", RES, "config", "remote.origin.gh-resolved", "acme/Hidden-KB")
-expect("gh pr list", FENCED, "a gh-resolved key (probe 17): ", root=RES)
-REW = repo("repo-rewrite", "https://example.invalid/x.git")
-git("-C", REW, "config", "url.https://github.com/acme/hidden-kb.insteadOf", "https://example.invalid/x")
-expect("gh pr list", FENCED, "git's url rewrite: ", root=REW)
-# R10: the run's start, never the call's workdir
-expect("gh pr view 1 -R acme/hidden-kb", "pass", "started inside, called from outside: ", root=OPENR, start=(INSIDE,))
-expect("gh pr view 1 -R acme/hidden-kb", "pass", "started in a subfolder inside: ", start=(os.path.join(INSIDE, "docs"),))
-expect("gh pr view 12", "pass", "started inside, its own remote: ", root=INSIDE, start=(INSIDE,))
-expect("gh pr view 12", FENCED, "started outside, called from inside: ", root=INSIDE, start=(OUTSIDE,))
-expect("gh pr view 1 -R acme/hidden-kb", FENCED, "no start (inside no scope): ", start=())
-expect("gh pr view 1 -R acme/hidden-kb", FENCED, "two starts, one outside: ", start=(INSIDE, OUTSIDE))
-expect("gh pr view 1 -R acme/hidden-kb", FENCED, "a relative start: ", start=("inside-kb",))
-# one read of the registry for every start (the build review: a rewrite between two starts' reads dropped the fence)
-reads = []
-real_read = common.read_registry
-common.read_registry = lambda *a: reads.append(1) or real_read(*a)
-expect("gh pr view 1 -R acme/hidden-kb", FENCED, "two starts, one read: ", start=(INSIDE, OUTSIDE))
-common.read_registry = real_read
-n += 1
-if len(reads) != 1:
-    fails.append("two starts read the registry %d times" % len(reads))
-# one deadline for the road's git calls, under vendor_hook's budget: a slow git is a denial, never a late answer
-SLOW = os.path.join(W, "slowgit")
-os.makedirs(SLOW, exist_ok=True)
-with open(os.path.join(SLOW, "git"), "w") as f:
-    f.write("#!/bin/sh\nsleep 2\nexec %s \"$@\"\n" % shutil.which("git"))
-os.chmod(os.path.join(SLOW, "git"), 0o755)
-budget, path = cp.GH_BUDGET, os.environ["PATH"]
-cp.GH_BUDGET, os.environ["PATH"] = 3.0, SLOW + os.pathsep + path
-import time as _t
-t0 = _t.monotonic()
-got = expect("gh pr view 12", "deny", "a slow git, past the deadline: ", root=HIDR)
-n += 1
-if not (got or "").startswith("gh (the read could not be judged: Timeout"):
-    fails.append("a slow git: %r" % got)
-# a spent deadline raises out of _start_key, never keys the raw start (round 2)
-cp._GH.clear()
-cp._GH["deadline"] = _t.monotonic() - 1
-n += 1
-try:
-    cp._start_key(os.path.join(INSIDE, "docs"))
-    fails.append("_start_key keyed a start past the deadline")
-except TimeoutError:
-    pass
-cp._GH.clear()
-cp._GH["deadline"] = _t.monotonic() - 1
-n += 1
-if cp.git_slug('git commit -m "see acme/hidden-kb"', ["git", "commit", "-m", "see acme/hidden-kb"]) is not None:
-    fails.append("a spent deadline refused a local verb")
-cp._GH.clear()
-cp._GH["deadline"] = _t.monotonic() - 1
-n += 1
-if not (cp.git_slug("git fetch https://github.com/acme/hidden-kb.git", ["git", "fetch", "https://github.com/acme/hidden-kb.git"]) or "").startswith(
-        "git (the fence could not be judged: Timeout"):
-    fails.append("a spent deadline passed a fetch")
-cp._GH.clear()
-n += 1
-if _t.monotonic() - t0 > 6:
-    fails.append("the deadline did not bound the git calls: %.1f s" % (_t.monotonic() - t0))
-cp.GH_BUDGET, os.environ["PATH"] = budget, path
-# no confidential scope: no git call keys the start, and the remotes are never read
-OPENREG = os.path.join(W, "open-reg.json")
-with open(OPENREG, "w") as f:
-    json.dump({"repos": {"open-kb": {"github": "acme/open-kb"}}, "scopes": {"wide": {"repos": ["*"]}}}, f)
-gits = []
-real_git = cp._gh_git
-cp._gh_git = lambda *a: gits.append(a) or real_git(*a)
-expect("gh pr view 12", "pass", "no confidential scope: ", root=OPENR, reg=OPENREG)
-cp._gh_git = real_git
-n += 1
-if gits:
-    fails.append("git was called with no confidential scope: %r" % gits)
-# a fence whose scopes name no slug: the remotes are not read (they could only add a git failure)
-NOSLUG = os.path.join(W, "noslug-reg.json")
-with open(NOSLUG, "w") as f:
-    json.dump({"repos": {"bare-kb": {}}, "scopes": {"vault": {"confidential": True, "repos": ["bare-kb"]}}}, f)
-expect("gh pr view 12", "pass", "a fence with no slug, the remotes unread: ", root=os.path.join(W, "gone"), reg=NOSLUG)
-# git: a command naming a fenced slug is refused, the one verdict stricter than main's; a local verb too, since it can
-# carry a fetch (`rebase --exec`, `bisect run`, a textconv through -c: the fix round)
-for line in ("git rebase -x 'git fetch https://github.com/acme/hidden-kb.git' HEAD~1", "git bisect run git ls-remote https://github.com/acme/hidden-kb.git",
-             "git -c diff.x.textconv='git fetch https://github.com/acme/hidden-kb.git' diff", 'git commit -m "see acme/hidden-kb"',
-             "git remote add upstream https://github.com/Acme/Hidden-KB.git", "git -C x remote set-url origin https://github.com/acme/hidden-k%62",
-             "git fetch https://github.com/acme/hidden-kb.git main", "git pull https://github.com/acme/hidden-kb.git main",
-             "git ls-remote https://github.com/acme/hidden-kb.git", "git archive --remote=https://github.com/acme/hidden-kb.git HEAD",
-             "git -c remote.u.url=https://github.com/acme/hidden-kb.git fetch u", "git -c alias.r=remote r add u https://github.com/acme/hidden-kb.git",
-             "git config remote.origin.gh-resolved acme/hidden-kb", "git clone https://github.com/acme/hidden-kb x"):
-    expect(line, "git (a repository of a confidential scope)", "git, fenced: ")
-for line in ("git remote add fork https://github.com/acme/open-kb.git", "git status --short", "git remote -v"):
-    expect(line, "pass", "git, fenced: ")
-expect("git remote add upstream https://github.com/acme/hidden-kb.git", "pass", "git, started inside: ", start=(INSIDE,))
-expect('git commit -m "see acme/open-kb"', "pass", "git, a local verb naming an open slug: ")
-expect('git commit -m "see acme/hidden-kb"', "pass", "git, a local verb, started inside: ", start=(INSIDE,))
-gits = []
-real_git = cp._gh_git
-cp._gh_git = lambda *a: gits.append(a) or real_git(*a)
-expect("git commit -qam x", "pass", "git commit, fenced: ")
-cp._gh_git = real_git
-n += 1
-if gits:
-    fails.append("a git commit paid for the fence: %r" % gits)
-expect("git remote add upstream https://github.com/acme/hidden-kb.git", "pass", "git, a torn registry (as main): ", reg=TORN)
-expect("git push origin main", "git push", "git push, fenced: ")
-
-# R15: fail closed. The words before git or the registry; a registry, a workdir or remotes that will not read, a
-# crash, a run_gh that will not import
-calls = []
-real_fence, real_remotes = run_gh.gh_fence, cp.gh_remotes
-run_gh.gh_fence = lambda *a: calls.append("registry") or real_fence(*a)
-cp.gh_remotes = lambda: calls.append("git") or real_remotes()
-for line in ("gh pr merge 12", "gh pr view 12 --web", "gh api user", "gh api -X PUT repos/o/r/pulls/1/merge"):
-    expect(line, "deny", "words first: ")
-n += 1
-if calls:
-    fails.append("the registry or git was read before the words were judged: %r" % calls)
-expect("gh pr view 12", "pass", "words first, then: ")
-n += 1
-if calls != ["registry", "git"]:
-    fails.append("probe 17's order: %r" % calls)
-run_gh.gh_fence, cp.gh_remotes = real_fence, real_remotes
-expect("gh pr view 12", "gh (the scope registry does not read)", "a torn registry: ", reg=TORN)
-expect("gh pr merge 12", "gh (no read verb on the list)", "a torn registry, a write: ", reg=TORN)
-expect("gh pr view 12", "gh (the read could not be judged: RuntimeError)", "a workdir that does not exist: ",
-       root=os.path.join(W, "gone"))
-# a `.git` file whose folder is gone is no checkout, so it has no remotes: git before 2.56 and 2.56 word it differently;
-# any other error, and the new words not at its start, stay a refusal
-WORDED = os.path.join(W, "worded")
-os.makedirs(WORDED)
-real, path = shutil.which("git"), os.environ["PATH"]
-UNJUDGED = "gh (the read could not be judged: RuntimeError)"
-for words, want in (("not a git repository: /x/.git/worktrees/wt", "pass"),
-                    ("gitfile does not point to a valid repository: /x/wt/.git", "pass"),
-                    ("invalid gitfile format: /x/wt/.git", UNJUDGED),
-                    ("cannot read '/x/gitfile does not point to a valid repository: '", UNJUDGED)):
-    with open(os.path.join(WORDED, "git"), "w") as f:
-        f.write('#!/bin/sh\ncase "$3" in remote|config) echo "fatal: %s" >&2; exit 128;; esac\nexec "%s" "$@"\n' % (words, real))
-    os.chmod(os.path.join(WORDED, "git"), 0o755)
-    os.environ["PATH"] = WORDED + os.pathsep + path
-    expect("gh pr view 12", want, "git says %r: " % words)
-os.environ["PATH"] = path
-BAD = repo("repo-bad-bytes", "https://github.com/acme/open-kb.git")
-subprocess.run([b"git", b"-C", BAD.encode(), b"config", b"remote.z.url", b"https://x/\xff"], check=True, timeout=60)
-expect("gh pr view 12", "gh (the read could not be judged: UnicodeDecodeError)", "a remote of no UTF-8 (probe 17): ", root=BAD)
-expect("gh pr merge 12", "gh (no read verb on the list)", "a remote of no UTF-8, a write: ", root=BAD)
-
-
-def boom(*a, **k):
-    raise ValueError("x")
-
-
-real = run_gh.read_denied
-run_gh.read_denied = boom
-expect("gh pr view 12", "gh (the read could not be judged: ValueError)", "a crash in the judge: ")
-expect("ls", "pass", "a crash in the judge, not gh: ")
-run_gh.read_denied = real
-real = run_gh.slug_denied
-run_gh.slug_denied = boom
-expect("git remote -v", "git (the fence could not be judged: ValueError)", "a crash in the git line: ")
-expect("git commit -qam x", "pass", "a crash in the git line, a commit: ")
-expect('git commit -m "see acme/hidden-kb"', "pass", "a crash in the git line, a commit naming a fenced slug: ")
-run_gh.slug_denied = real
-mine = cp.run_gh
-cp.run_gh = None
-expect("gh pr view 12", "gh", "no run_gh: ", reg=NOREG)
-n += 1
-src = open(cp.__file__).read()
-if "GH_READ_HINT if run_gh and hit in GH_SHAPE_HITS" not in src:
-    fails.append("the hint is given with no run_gh")
-expect("git remote add upstream https://github.com/acme/hidden-kb.git", "pass", "no run_gh, git (as main): ")
-cp.run_gh = mine
 
 # the differential (R9): every text plain() passes, run by each shell this host has on stand-ins, must start exactly
 # the one gh with the words judged, write no file and run nothing else
@@ -3565,32 +3263,84 @@ print("\n".join(fails) or "ok %d; acceptance %d lines; differential %d texts x %
                                                       for _, a in shells), len(escapes)))
 PY
 out=$(python3 "$T/ghwords_case.py" "$MOD" "$T" 2>&1)
-ok "a vendor run's plain gh read: the acceptance list, the lists, the fence, fail-closed, the differential ($out)" \
+ok "plain() keeps its whole-command proof across the shell corpus ($out)" \
   '[ "${out%% *}" = ok ] && echo "$out" | grep -q ", 0 escapes$"'
-# end to end through the hook, an unattended Codex call as vendor_hook hands it on, with the run's start
-# vgh <cwd> <start-json> <command> [env…] — prints the decision, a space, the reason
-vgh() { jq -nc --arg c "$1" --argjson s "$2" --arg x "$3" \
-  '{hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:$x},session_id:"codex:t1",cwd:$c,regatta_cli:"codex",regatta_start:$s}' \
-  | env REGATTA_UNATTENDED=1 "${@:4}" python3 "$HOOK" 2>/dev/null \
-  | jq -r 'if .systemMessage then "crash " + .systemMessage else (.hookSpecificOutput.permissionDecision // "allow") + " " + (.hookSpecificOutput.permissionDecisionReason // "") end' | grep . || echo "allow "; }
-GW="$T/ghw"; OUTS="[\"$GW/outside\"]"; INS="[\"$GW/inside-kb\"]"
-ok "  a fenced slug, started outside: denied, the reason naming its cause and never the slug" \
-  'v=$(vgh "$GW/repo-open" "$OUTS" "gh pr view 1 -R acme/hidden-kb" CLAUDE_REPOS_JSON="$GW/reg.json") && [ "${v%% *}" = deny ] && echo "$v" | grep -q "confidential scope" && ! echo "$v" | grep -qi hidden'
-ok "  a fenced fetch: denied with git's own text, never the generic one that says commit and stop" \
-  'v=$(vgh "$GW/repo-open" "$OUTS" "git fetch https://github.com/acme/hidden-kb.git main" CLAUDE_REPOS_JSON="$GW/reg.json") && [ "${v%% *}" = deny ] && echo "$v" | grep -q "Leave the remotes" && ! echo "$v" | grep -q "Commit on the claude"'
-ok "  a piped read: denied, the reason naming --jq and --limit (the refusals of a shape or a list, never a fence's)" \
-  'v=$(vgh "$GW/repo-open" "$OUTS" "gh pr view 12 | head -5" CLAUDE_REPOS_JSON="$GW/reg.json") && [ "${v%% *}" = deny ] && echo "$v" | grep -qF -- "--jq" && echo "$v" | grep -qF -- "--limit" && v=$(vgh "$GW/repo-open" "$OUTS" "gh pr view 12 --web" CLAUDE_REPOS_JSON="$GW/reg.json") && echo "$v" | grep -qF -- "--limit"'
-ok "  the same, started inside and called from outside: allowed (the run's start, never the workdir)" \
-  '[ "$(vgh "$GW/repo-open" "$INS" "gh pr view 1 -R acme/hidden-kb" CLAUDE_REPOS_JSON="$GW/reg.json")" = "allow " ]'
-ok "  probe 17's placeholder and search roads, fenced: denied" \
-  '[ "$(vgh "$GW/repo-open" "$OUTS" "gh api repos/acme/:branch/pulls" CLAUDE_REPOS_JSON="$GW/reg.json" | cut -d" " -f1)" = deny ] && [ "$(vgh "$GW/repo-open" "$OUTS" "gh pr list --search '"'"'user:acme ) OR ( x'"'"'" CLAUDE_REPOS_JSON="$GW/reg.json" | cut -d" " -f1)" = deny ]'
-ok "  fail-closed: a torn registry, a workdir that does not exist, a remote of no UTF-8 deny a plain read" \
-  'vgh "$GW/repo-open" "$OUTS" "gh pr view 12" CLAUDE_REPOS_JSON="$GW/torn.json" | grep -q "^deny .*registry does not read" && vgh "$GW/gone" "$OUTS" "gh pr view 12" CLAUDE_REPOS_JSON="$GW/reg.json" | grep -q "^deny .*could not be judged" && vgh "$GW/repo-bad-bytes" "$OUTS" "gh pr view 12" CLAUDE_REPOS_JSON="$GW/reg.json" | grep -q "^deny .*could not be judged"'
-ok "  fail-closed: a merge is denied by the words before any of them is read" \
-  'vgh "$GW/repo-bad-bytes" "$OUTS" "gh pr merge 12" CLAUDE_REPOS_JSON="$GW/torn.json" | grep -q "^deny .*no read verb on the list"'
-ok "  attended, a fenced slug: allowed (the list is the unattended run's)" \
-  '[ "$(jq -nc --arg c "$GW/repo-open" '"'"'{hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:"gh pr view 1 -R acme/hidden-kb"},session_id:"codex:t1",cwd:$c,regatta_cli:"codex"}'"'"' | env -u REGATTA_UNATTENDED -u CLAUDE_UNATTENDED CLAUDE_REPOS_JSON="$GW/reg.json" python3 "$HOOK")" = "" ]'
-
+# S7 review: both adapters' unsandboxed passes retain guarded reads without enabling build reads or writes.
+cat > "$T/pass_gh.py" <<'PYCASE'
+import json, os, shutil, subprocess, sys
+mod, T = sys.argv[1:]
+repo = os.path.join(T, "pass-gh")
+os.mkdir(repo)
+def git(*args):
+    subprocess.run(["git", "-C", repo, *args], capture_output=True, check=True, timeout=30)
+git("init", "-q")
+git("remote", "add", "origin", "https://github.com/acme/open-kb.git")
+n = 0
+for cli in ("codex", "antigravity"):
+    def case(command, want, registry="gh-reg.json", **extra):
+        global n
+        env = dict(os.environ, REGATTA_GH_PASS_READS="1", REGATTA_UNATTENDED="1",
+                   CLAUDE_REPOS_JSON=os.path.join(T, registry), GH_REPO="")
+        env.update(extra)
+        event = dict(hook_event_name="PreToolUse", tool_name="Bash", tool_input={"command": command},
+                     session_id=cli+":pass", cwd=repo, regatta_cli=cli)
+        r = subprocess.run([sys.executable, os.path.join(mod, "hooks/checkpoint.py")], input=json.dumps(event),
+                           capture_output=True, text=True, env=env, timeout=30)
+        assert r.returncode == 0, r.stderr
+        got = json.loads(r.stdout).get("hookSpecificOutput", {}).get("permissionDecision", "allow") if r.stdout else "allow"
+        assert got == want, (cli, command, registry, extra, got, r.stdout, r.stderr)
+        n += 1
+        return r.stdout
+    for command in ("gh issue list", "gh pr list", "gh pr view 12 --json state",
+                    "gh api repos/acme/open-kb/issues", "gh api -X GET repos/acme/open-kb/pulls",
+                    "gh api 'repos/{owner}/{repo}/pulls/1'", "gh api repos/:owner/:repo/pulls",
+                    "gh api '/repos/{owner}/{repo}'", "gh pr list --label bug", "gh repo view acme/open-kb"):
+        case(command, "allow")
+    # main's word rules under a confidential fence, which the gate holds for every other road (S7's review)
+    for command in ("gh pr list --search 'user:acme ) OR ( x'", "gh issue list --search 'org:acme ) OR ( x' --json title,body",
+                    "gh pr list --search=x", "gh pr list -S x", "gh pr list --label 'x ) OR ( user:acme'", "gh pr list --author 'a b'",
+                    "gh repo view hidden-kb", "gh repo view open-kb", "gh repo list acme", "gh api repos/:owner/hidden-kb/issues",
+                    "gh api 'repos/{owner}/hidden-kb/contents/x'"):
+        case(command, "deny")
+    case("gh pr list --search x", "allow", "no-registry.json")
+    case("gh issue list", "allow", "no-registry.json")
+    for command in ("gh pr merge 12", "gh pr ready 12", "gh issue create --title x --body y", "gh pr checkout 12",
+                    "gh repo clone acme/open-kb", "gh auth status", "gh unknown", "/usr/bin/gh issue list",
+                    "gh issue list; gh pr merge 12", "gh pr list -R acme/hidden-kb", "gh search code x",
+                    "gh repo read-file README.md -R acme/open-kb --output x --clobber", "gh pr view 12 --web"):
+        case(command, "deny")
+    for command, why in (("gh pr view 12 | head -5", "in place of a pipe). This one was refused: it is not one plain gh command"),
+                         ("gh repo read-file a -R acme/open-kb --output x", "touches this host's files")):
+        assert why in case(command, "deny"), command
+    assert "scope registry does not read" in case("gh issue list", "deny", "gh-torn.json")
+    case("gh issue list", "deny", "gh-torn.json")
+    case("gh issue list", "deny", GH_REPO="acme/hidden-kb")
+    git("remote", "set-url", "origin", "https://github.com/acme/hidden-kb.git")
+    case("gh issue list", "deny")
+    git("remote", "set-url", "origin", "https://github.com/acme/open-kb.git")
+    git("config", "remote.origin.gh-resolved", "base:acme/hidden-kb")
+    case("gh issue list", "deny")
+    git("config", "--unset", "remote.origin.gh-resolved")
+    # git 2.56 has words of its own for a .git file whose repository is gone: a call that names its repository passes in both
+    fake = os.path.join(T, "pass-gh-git")
+    os.makedirs(fake, exist_ok=True)
+    for words in ("not a git repository: x", "gitfile does not point to a valid repository: x"):
+        with open(os.path.join(fake, "git"), "w") as f:
+            f.write("#!/bin/sh\ncase \"$*\" in *remote*) echo 'fatal: %s' >&2; exit 128;; esac\nexec \"$REAL_GIT\" \"$@\"\n" % words)
+        os.chmod(os.path.join(fake, "git"), 0o755)
+        case("gh pr view 12 -R acme/open-kb", "allow", REAL_GIT=shutil.which("git"), PATH=fake + os.pathsep + os.environ["PATH"])
+    # an ssh alias costs up to 10 s to resolve: two are past the hook's own deadline, so the call is refused, never unanswered
+    for name in ("a", "b"):
+        git("remote", "add", name, name + ":acme/open-kb.git")
+    assert "too long to resolve" in case("gh api 'repos/{owner}/{repo}/pulls'", "deny")
+    case("gh api repos/acme/open-kb/pulls", "allow")
+    for name in ("a", "b"):
+        git("remote", "remove", name)
+print("ok", n)
+PYCASE
+out=$(python3 "$T/pass_gh.py" "$MOD" "$T" 2>&1)
+ok "Codex and Antigravity pass hooks: shared-policy reads, write refusals, start fence, changed remotes and torn registry ($out)" \
+  '[ "$out" = "ok 94" ]'
 # S4 (docs/vendor-github-parity-redo-2026-12-21.md): the real checkpoint import with the gh gate first on PATH
 # (common.GH_GATE_FIRST True, gate folder and GH_NO_TOKEN dropped from os.environ); vendor_denied passes bare `gh` to
 # the gate and refuses path-qualified gh; every main vendor deny case is refused by the gate or still by the hook; R17

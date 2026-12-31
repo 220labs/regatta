@@ -637,8 +637,8 @@ GitHub parity (docs/vendor-github-parity-redo-2026-12-21.md S4): Claude sessions
 `gate/git-credential`), with wharf's `hooks/run_gh.py` keeping Claude deny rules for every verb `gh_policy` refuses
 unattended plus the confidential fence. When `common.GH_GATE_FIRST` is true, checkpoint passes bare `gh` through to the
 gate from one plain command or simple lines (still refusing path-qualified `gh`, `pr merge|ready`, and a gh beside a
-heredoc, a substitution or `bash -c`); without the gate first on PATH (Codex and Orca until
-S7), checkpoint keeps the words road (`run_gh.read_denied`).
+heredoc, a substitution or `bash -c`); without the gate first on PATH checkpoint
+refuses `gh`, bar a pass's one plain read. Codex's and Orca's tool shells find the gate's relay client instead (S7).
 Antigravity's sandbox has no network, so its turn asks to leave it (`BypassSandbox`) for a gh call, and `vendor_hook.py`
 grants that to one plain command alone whose first word is `gate/gh`'s own path, judged by the gate's policy in
 remote-only mode, from a turn wharf-runs stamped remote-only (`lib/ghgate.py`). A bare `gh`, a pipe, a redirect, a second

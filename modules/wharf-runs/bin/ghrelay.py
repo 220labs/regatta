@@ -10,6 +10,8 @@ import json
 import os
 import secrets
 import select
+import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -74,8 +76,22 @@ def pour(fd, data):
     return None
 
 
+def client_home(scratch):
+    """Where the client of a turn with this SCRATCH folder stands: never in it, since the turn writes there, and so does the
+    renderer's broker for it, outside the sandbox. On a Mac beside it. Elsewhere the scratch is in a temp root the fence
+    denies whole, and Codex's Linux sandbox opens no read-only folder in one, so under HOME, which the fence walks."""
+    real = os.path.realpath(scratch)
+    if sys.platform == "darwin":
+        return real + ".gh"
+    return os.path.join(os.path.realpath(os.path.expanduser("~")), ".rcx", "gh", os.path.basename(real) + ".gh")
+
+
 def alive(folder):
-    with os.fdopen(plain(folder, "broker.alive"), "rb") as f:
+    try:
+        fd = plain(folder, "broker.alive")
+    except FileNotFoundError:
+        raise ValueError("the GitHub broker did not start, so this turn has no GitHub") from None
+    with os.fdopen(fd, "rb") as f:
         if time.time() - os.fstat(f.fileno()).st_mtime > 15:
             raise ValueError("the GitHub broker stopped")
 
@@ -183,10 +199,11 @@ def execute(record, req, gate):
     spots = gh_policy.file_words(words)
     if len(spots) != len(req["files"]):
         raise ValueError("each file word needs client-supplied bytes")
-    if g.asks_help(words) and not spots:
-        return g.away(gh, words, g.identity(caller, False, g.Call()))
     box = g.lodge(caller)
     try:
+        if g.asks_help(words) and not spots:
+            g.fence(record)   # even help refuses an unreadable registry; it still runs remote-only
+            return g.away(gh, words, g.identity(caller, False, g.Call()))
         size = len(data)
         for at, (i, a, b) in enumerate(spots):
             name, encoded = req["files"][at]
@@ -231,12 +248,22 @@ def execute(record, req, gate):
             box.cleanup()
 
 
+def beyond(path, roots):
+    """PATH less every entry in one of ROOTS, which the turn writes, or that is no absolute path."""
+    tops = [os.path.realpath(r).rstrip("/") + "/" for r in roots]
+    return os.pathsep.join(p for p in path.split(os.pathsep) if os.path.isabs(p) and not any(
+        (os.path.realpath(p) + "/").startswith(t) for t in tops))
+
+
 def broker(folder, record, gate):
     """A separate broker lifetime on box._stack, including on review turns (render's refusal rows do not apply)."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # cq: path-load the broker's own transport
     import renderrelay as rr
     import threading
     record = {**record, "roots": {os.path.realpath(root): key for root, key in record["roots"].items()}}
+    # the worker runs the next gh on its PATH outside the sandbox, with the machine's token: never one the turn could write
+    kept = {k: os.environ[k] for k in KEEP if k in os.environ}
+    kept["PATH"] = beyond(kept.get("PATH") or os.defpath, [*record["roots"], os.path.dirname(folder)])
 
     class Broker(rr.Broker):
         def __enter__(self):
@@ -271,7 +298,7 @@ def broker(folder, record, gate):
                     raise ValueError("the request is not words, files, stdin and a repository")
                 cmd = [sys.executable, "-I", "-X", "utf8", __file__, "worker", gate]
                 p = self._spawn(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
-                                env={k: os.environ[k] for k in KEEP if k in os.environ})
+                                env=kept)
                 if p is None:
                     return
                 out, err = bytearray(), bytearray()
@@ -321,10 +348,84 @@ def broker(folder, record, gate):
     return Broker(folder, list(record["roots"]), "", timeout=RUN_LIMIT, private=folder)
 
 
+def host_env():
+    """What serve() takes of this launcher's environment, for its command line: a proxy's address that holds a login stays
+    off it, since the terminal shows it."""
+    return {k: os.environ[k] for k in KEEP if k in os.environ and not (k.lower().endswith("_proxy") and "@" in os.environ[k])}
+
+
+def serve(args, render, host):
+    """Orca's terminal supervisor owns this process and its stdin, as it owns renderrelay serve. It starts it in the worker's
+    environment, which RENDER, the renderer's command or None, is for; the GitHub broker takes HOST, its launcher's
+    host_env(). One that does not start leaves the other, and the worker starts whatever came of them; the supervisor
+    shows no stderr, so the worker reads why from its own gh. The client it staged goes at the end."""
+    import threading
+    done = threading.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, lambda *_: done.set())
+    threading.Thread(target=lambda: (sys.stdin.read(), done.set()), daemon=True).start()
+    def rendering():
+        p = stack.enter_context(subprocess.Popen(render, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=worker))
+        stack.callback(p.terminate)
+        if p.stdout.readline() != b"ready\n":
+            raise ValueError("it did not say it was ready")
+
+    def github():
+        for k in KEEP:
+            os.environ.pop(k, None)
+        os.environ.update(host)
+        stack.enter_context(broker(*args))
+
+    worker = dict(os.environ)
+    with contextlib.ExitStack() as stack:
+        for what, start in (("render", rendering if render else None), ("GitHub", github)):
+            try:
+                if start:
+                    start()
+            except Exception as e:  # cq: broad-except one broker's failure is never the other's
+                pour(2, ("ghrelay: the %s broker did not start: %s\n" % (what, e)).encode("utf-8", "replace"))
+        print("ready", flush=True)
+        done.wait()
+    shutil.rmtree(client_home(os.path.dirname(args[0])), ignore_errors=True)
+    return 0
+
+
+def imprint(run_context, pid, record, root=None):
+    """RECORD, as strictest() gives it, stamped on PID; whether every stamp was written. Its `roots` alone go in by name,
+    as a stamped folder is one the turn may read: where a record above held another repository, every scope is fenced."""
+    keys = set(record["roots"].values())
+    whole = record["fence_all"] or not record["roots"] or any(k not in keys for k in record["keys"])
+    return all([run_context.stamp(pid, dict(folder=folder, key=record["roots"].get(folder), unattended=record["unattended"],
+                                            own=pair, session=True, remote_only=True), root=root)
+                for folder in [*record["roots"], *([None] if whole else [])]
+                for pair in [*record["own"], *([None] if record["own_unknown"] or not record["own"] else [])]])
+
+
+def launch(record, gate, argv):
+    """Stamp Orca's worker before exec: its pid/start survive exec, and no tool can run before this record. One not written
+    leaves its hooks the strictest context there is; the broker holds its own copy, so the worker starts all the same."""
+    env = dict(os.environ)
+    try:
+        sys.path.insert(0, gate)  # cq: path-load the launcher's wharf gate
+        import gh as g
+        g.settle()
+        import run_context
+        done, why = imprint(run_context, os.getpid(), record, run_context.folder(reading=True)), "it was not written"
+    except Exception as e:  # cq: broad-except the worker is not GitHub's to hold back
+        done, why = False, "%s: %s" % (type(e).__name__, e)
+    if not done:
+        pour(2, ("ghrelay: the worker has no whole run record (%s), so its hooks fence every scope\n" % why).encode("utf-8", "replace"))
+    os.execvpe(argv[0], argv, env)
+
+
 if __name__ == "__main__":
     try:
         if os.path.basename(__file__) != "gh.py" and sys.argv[1:2] == ["worker"]:
             code = execute(*json.load(sys.stdin), sys.argv[2])
+        elif os.path.basename(__file__) != "gh.py" and sys.argv[1:2] == ["serve"]:
+            code = serve(*map(json.loads, sys.argv[2:5]))
+        elif os.path.basename(__file__) != "gh.py" and sys.argv[1:2] == ["launch"]:
+            code = launch(json.loads(sys.argv[2]), sys.argv[3], sys.argv[4:])
         else:
             code = client(sys.argv[1:])
     except Exception as e:  # cq: broad-except nothing was sent, or Unsure says that it was

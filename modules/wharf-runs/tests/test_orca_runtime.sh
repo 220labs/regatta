@@ -199,9 +199,14 @@ s = importlib.util.spec_from_file_location("orca_relay", sys.argv[1])
 m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
 wt, cli_script = sys.argv[2], sys.argv[3]
 captured = []
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(sys.argv[1]))))   # harness normally supplies bin/
+github = types.SimpleNamespace(start=lambda *a, **k: {}, stage=lambda box, env, *a: (env, None), shell_args=lambda env: [])
+from ghgate import shell_args
+github.shell_args = shell_args   # serialize the real tool-shell policy, with GitHub staging isolated
 class Ctx:
     def adapter(self, name):
         return types.SimpleNamespace(
+            _lib=lambda name: github if name == "ghgate" else sys.exit("unexpected lib " + name),
             caller_unattended=lambda: None,
             # the adapter's surface orca reads: the fence through _build_flags, the child's env from child_env
             _build_flags=lambda p, tmp: [],
@@ -235,10 +240,15 @@ print("off", "KEEL_CHROME=" in cmd_off, "renderrelay.py" in cmd_off)
 PY
 cat > "$T/orca_cli.py" <<'PY'
 #!/usr/bin/env python3
-import os, subprocess
+import json, os, subprocess, sys
+sets = [a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("shell_environment_policy.set=")]
+shell = {k: os.environ[k] for k in ("HOME", "PATH") if k in os.environ}
+shell.update(json.loads(sets[-1].replace('"=', '":')))
+assert shell["KEEL_CHROME"] == shell["CHROME"]
+assert shell["REGATTA_RENDER_DIR"] and shell["REGATTA_RENDER_WAIT"]
 open("orca-page.html", "w").write("<p>orca</p>\n")
-r = subprocess.run([os.environ["KEEL_CHROME"], "--headless=new", "--screenshot=orca-shot.png", "orca-page.html"],
-                   capture_output=True, text=True)
+r = subprocess.run(["/bin/sh", "-c", '"$KEEL_CHROME" --headless=new --screenshot=orca-shot.png orca-page.html'],
+                   env=shell, capture_output=True, text=True)
 assert r.returncode == 0, r.stderr
 assert os.path.realpath(os.environ["KEEL_CHROME"]).startswith(os.path.realpath(os.environ["TMPDIR"]) + os.sep)
 PY

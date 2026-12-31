@@ -2094,6 +2094,7 @@ import os, sys, types
 from unittest.mock import patch
 rr = m._renderrelay(respect_council=True)
 assert rr is not None and m._renderrelay() is rr
+gh = m._lib("ghgate")
 f = m._fence()
 sys.path.insert(0, os.path.dirname(os.path.abspath(f.__file__)))
 import vendorbox
@@ -2129,6 +2130,8 @@ with patch.object(rr, "arm_chrome", return_value=os.environ["REGATTA_RENDER_CHRO
      patch.object(m, "managed_why", return_value=None), \
      patch.object(m, "_claim_slot", return_value=None), \
      patch.object(m, "_start", fake_start), \
+     patch.object(gh, "relay", return_value={}) as github, \
+     patch.object(gh, "start", return_value={}) as facts, \
      patch.object(f.Credential, "in_box", return_value=types.SimpleNamespace(withdraw=lambda *a: None)), \
      patch.object(vendorbox, "Box", FakeBox):
     def _fail(msg, code=1):
@@ -2141,6 +2144,9 @@ with patch.object(rr, "arm_chrome", return_value=os.environ["REGATTA_RENDER_CHRO
                             "review": "main" if rv else None})
             except SystemExit:
                 pass
+    github.assert_not_called()
+    facts.assert_not_called()
+assert all("REGATTA_GH_RELAY_DIR" not in s and "GH_TOKEN" not in s for s, _ in started)
 keys = ("KEEL_CHROME=", "CHROME=", "REGATTA_RENDER_DIR=", "REGATTA_RENDER_WAIT=")
 print(got, [all(k in s for k in keys) for s, _ in started], [c for _, c in started])
 ' "$CP")" "[(None, False, False), ('nobody', True, False), ('nobody', False, True)] [False, False, True] [[0], [0], [0, 99]]" \

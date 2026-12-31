@@ -184,6 +184,9 @@
   preserve Packer failure output, and allow bounded signal cleanup before escalation, naming the builder VM.
   Continuation verification and remaining CI access limits: `docs/vm-pipeline-2026-12-28/verification-S9.md`.
 
+- Vendor GitHub parity S7 review fixes: preserve completion and render variables in Codex tool shells, place the final shell policy before the positional exec/resume suffix, and keep pass-mode reads on the shared guarded policy. Orca rendering uses the same explicit shell fields; CLI fixtures now test the tool shell and current adapter interface. The landing review's: the staged client is on the tool shell's PATH alone, never on the CLI's or a broker's, where a program the turn plants would run outside its sandbox, and in a folder that neither the turn nor the renderer's broker may write, since an approved command runs outside with that PATH; a detached `harness run` keeps its caller's run records; Orca's GitHub broker takes its launcher's environment and outlives a renderer that does not start; an older peer or a failed broker or stamp leaves the turn running; the tool shell is no login shell and keeps who commits.
+- Vendor GitHub parity S7: Codex builds, review turns and Orca workers use S15's bounded file relay with launcher-held context and the shared gh policy; research gets no GitHub road and missing peers leave turns running offline with one diagnostic. Orca stamps trusted records before exec, help stays remote-only, and the Codex adapter no longer needs a giant-file waiver.
+
 - park-wakes-redo S48 (2026-12-29): `bin/ci_build.py` (`read_summary`, `validate_summary`) validates S19's frozen CI
   check capture at A through `check_compare.Run.read`, requiring clean A, full capture and supervisor identity, the CI
   road, a final `FAILED` verdict consistent with local and CI counts, `ci_known` true, and nonempty commands reconciled

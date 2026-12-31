@@ -881,6 +881,8 @@ class OwnCapTests(unittest.TestCase):
                   patch.object(cx, '_observed', return_value=(None, None)), patch.object(cx, '_start_wait', return_value=3),
                   patch.object(cx, 'open', side_effect=lambda path, *a, **kw: io.StringIO()
                                if str(path).endswith(('.log', '.jsonl')) else open(path, *a, **kw), create=True),
+                  # whose repository this is: two git reads of the caller's, before the start lock, no spawn of codex's
+                  patch.object(cx._lib('ghgate'), 'start', return_value={}),
                   patch.object(cx.subprocess, 'Popen', Process),
                   patch.object(cx.tempfile, 'mkdtemp', side_effect=lambda **kw: make_scratch(prefix='ordinary-', dir=self.cfg))):
             p.start()
@@ -2103,6 +2105,7 @@ class BuilderHookTests(unittest.TestCase):
         parent = self.root / "rcx"
         parent.mkdir()
         cx = SimpleNamespace(caller_unattended=lambda: None, _bin=lambda: "/bin/true", APPS_OFF=(),
+                             _lib=v.codex._lib,
                              scratch_parent=lambda cwd: str(parent) if cwd == str(self.root) else None,
                              use_argv=lambda column: [], off_argv=lambda column: [], FenceStalled=RuntimeError,
                              # the adapter's surface orca reads now: the fence comes through _build_flags
@@ -21215,7 +21218,8 @@ line=sys.stdin.readline()
 if not line: sys.exit(1)
 if os.environ.get('HANG_AFTER_PROMPT'):
     child=subprocess.Popen(['sleep','120'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-    pathlib.Path(os.environ['AUDIT']+'.prompted').write_text(json.dumps([os.getpid(),child.pid]))
+    marker=pathlib.Path(os.environ['AUDIT']+'.prompted')   # whole at once: the case reads it as soon as it stands
+    marker.with_suffix('.part').write_text(json.dumps([os.getpid(),child.pid])); marker.with_suffix('.part').rename(marker)
     time.sleep(120); sys.exit(0)
 assert len(line.encode())<=65536, 'serialized message exceeded the byte guard'
 event=json.loads(line)
