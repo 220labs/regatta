@@ -165,6 +165,7 @@ import errno
 import fcntl
 import glob
 import hashlib
+import inspect
 import json
 import math
 import os
@@ -335,10 +336,109 @@ def item_of(doc, did, filled=False):
     return it, m, text
 
 
-def item_open(m, top, rel, text, it, ref="HEAD", cache=None, strict=True):
+def _holds_kwargs(holds_fn: object, deadline: "float | None", env: "dict | None", strict_err: bool) -> dict:
+    """Optional keyword args accepted by HOLDS_FN (keeps older keel and 3-arg stubs compatible)."""
+    want = {k: v for k, v in (("deadline", deadline), ("env", env), ("strict_unread", strict_err))
+            if v is not None and v is not False}
+    if not want:
+        return {}
+    try:
+        params = inspect.signature(holds_fn).parameters
+    except (TypeError, ValueError):
+        return {}
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return want
+    return {k: v for k, v in want.items() if k in params}
+
+
+def _read_ref_doc(top: object, ref: str, rel: str, deadline: "float | None", env: "dict | None",
+                  strict_err: bool) -> tuple:
+    """Read REF:REL for bounded item_open with stdin closed, optional env, and wall-clock deadline (time.time())."""
+    tmo = None if deadline is None else max(0.0, float(deadline) - time.time())
+    if tmo is not None and tmo <= 0:
+        if strict_err:
+            raise TimeoutError("timed out before reading %s at %s" % (rel, ref))
+        return "err", None
+    try:
+        r = subprocess.run(["git", "-C", str(top), "show", "%s:%s" % (ref, rel)],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           errors="surrogateescape", timeout=tmo, env=env)
+    except (OSError, subprocess.SubprocessError):
+        if strict_err:
+            raise
+        return "err", None
+    if r.returncode == 0 and r.stdout:
+        return "ok", r.stdout
+    if strict_err:
+        raise OSError((r.stderr or "").strip() or "git show failed for %s:%s" % (ref, rel))
+    return "missing", None
+
+
+def _item_open_bounded(m: object, top: object, rel: str, text: object, it: dict, ref: str, cache: "dict | None",
+                       strict: bool, deadline: "float | None", env: "dict | None", strict_err: bool,
+                       ref_text: "str | None") -> bool:
+    """Bounded, strict-error form of helmlib.doc_item_open for writer guards: reuses REF_TEXT without a second
+    git show, enforces wall-clock DEADLINE and non-interactive ENV, and surfaces read/history errors when STRICT_ERR."""
+    lines = text.split("\n") if isinstance(text, str) else text
+    empty = not (it.get("answer") or "").strip()
+    if empty and not m.answered(it, lines):
+        return True
+    nopick_marked, reopened_fn = getattr(m, "nopick_marked", None), getattr(m, "reopened", None)
+    if not (nopick_marked and reopened_fn):
+        return False
+    pick_fn, holds_fn = getattr(m, "item_pick", None), getattr(m, "nopick_holds", None)
+    text_reopen = nopick_marked(it, lines) and reopened_fn(it, lines)
+    text_none = bool(pick_fn and pick_fn(it) == "none")
+    strict = bool(strict and top and rel and holds_fn)
+    if not (empty or text_reopen or text_none or strict):
+        return False
+    if top and rel and holds_fn:
+        key = (str(top), ref, rel)
+        if cache is not None and key in cache:
+            entry = cache[key]
+        else:
+            status, doc_text = ("ok", ref_text) if ref_text is not None else _read_ref_doc(
+                top, ref, rel, deadline, env, strict_err)
+            entry = "err" if status == "err" else None
+            if status == "ok":
+                stop_cls = getattr(m, "Stop", OSError)
+                if strict_err:
+                    hlines, hitems, _ = m.parse(doc_text)
+                    holds = holds_fn(Path(top), ref, rel, **_holds_kwargs(holds_fn, deadline, env, strict_err))
+                    entry = (hlines, {x["id"]: x for x in hitems}, holds)
+                else:
+                    try:
+                        hlines, hitems, _ = m.parse(doc_text)
+                        holds = holds_fn(Path(top), ref, rel, **_holds_kwargs(holds_fn, deadline, env, strict_err))
+                        entry = (hlines, {x["id"]: x for x in hitems}, holds)
+                    except (stop_cls, OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError):
+                        entry = "err"
+            if cache is not None:
+                cache[key] = entry
+        if entry == "err":
+            if strict_err:
+                raise OSError("history unreadable for %s at %s" % (rel, ref))
+            return bool(empty or text_reopen or text_none)
+        if entry is None and strict_err:
+            raise OSError("document unreadable for %s at %s" % (rel, ref))
+        if entry is not None:
+            hlines, hmap, holds = entry
+            hit = hmap.get(it["id"])
+            if hit and (empty or strict or nopick_marked(hit, hlines) or (pick_fn and pick_fn(hit) == "none")):
+                return it["id"] in holds
+    if not text_reopen:
+        return False
+    return pick_fn(it) == "none" if pick_fn else True
+
+
+def item_open(m, top, rel, text, it, ref="HEAD", cache=None, strict=True,
+              deadline=None, env=None, strict_err=False, ref_text=None):
     """helmlib.doc_item_open, strict by default: relay, answer and apply ask git for every answered item (a
     builder's letter over a held no-pick included); the poll's open_items passes strict=False."""
-    return helmlib.doc_item_open(m, top, rel, text, it, ref=ref, _cache=cache, strict=strict)
+    if deadline is None and env is None and not strict_err and ref_text is None:
+        return helmlib.doc_item_open(m, top, rel, text, it, ref=ref, _cache=cache, strict=strict)
+    return _item_open_bounded(m, top, rel, text, it, ref=ref, cache=cache, strict=strict,
+                              deadline=deadline, env=env, strict_err=strict_err, ref_text=ref_text)
 
 
 def nopick_answer_refusal(a, it):
@@ -2535,67 +2635,199 @@ def _handoff_paths(top, ref, timeout=None, env=None, deadline=None):
     if tmo is not None and tmo <= 0:
         return None
     try:
-        r = subprocess.run(["git", "-C", str(top), "ls-tree", "-r", "--name-only", ref, "--", "docs/handoff/"],
+        r = subprocess.run(["git", "-C", str(top), "ls-tree", "-r", "-z", "--name-only", ref, "--", "docs/handoff/"],
                            stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
                            timeout=tmo, env=env)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if r.returncode:
         return None
-    return [p for p in r.stdout.splitlines() if p]
+    return [p for p in r.stdout.split("\0") if p]   # -z: git quotes a name past ASCII otherwise
 
 
-def new_brief(top, branch, timeout=None, env=None, strict=False, tip=None, deadline=None):
-    """The first `docs/handoff/` path the branch's tip (TIP when given, else origin's ref of BRANCH in TOP, else its
-    local ref) holds and origin's main lacks, else None. /finish removes a branch's brief, so a landed head holds
-    none; a landed branch dispatched again gains one, which landed.py's road 1 skips (round 1 of the finish review's
-    verified finding: its re-ask of an item that landed open read as landed). A stale tip from before curation holds
-    one too: it reads `unknown`, and the listener wakes as before. When STRICT is True, a failed tree read or budget
-    exhaustion returns False."""
+def new_briefs(top, branch, timeout=None, env=None, strict=False, tip=None, deadline=None):
+    """All `docs/handoff/` paths the branch's tip (TIP when given, else origin's ref of BRANCH in TOP, else its
+    local ref) holds and origin's main lacks. /finish removes a branch's brief, so a landed head holds none; a
+    landed branch dispatched again gains one, which landed.py's road 1 skips (round 1 of the finish review's
+    verified finding: its re-ask of an item that landed open read as landed). A stale tip from before curation
+    holds one too: it reads `unknown`, and the listener wakes as before. When STRICT is True, a failed tree read
+    or budget exhaustion returns None (distinct from [] for no briefs)."""
     end = (time.monotonic() + float(timeout)) if (deadline is None and timeout is not None) else deadline
+
     def _tmo():
         return _rem(end)
     if not tip:
         tmo = _tmo()
         if tmo is not None and tmo <= 0:
-            return False if strict else None
+            return None if strict else []
         tip = git(top, "rev-parse", "-q", "--verify", "refs/remotes/origin/" + branch, check=False, timeout=tmo, env=env)
         if not tip:
             tmo = _tmo()
             if tmo is not None and tmo <= 0:
-                return False if strict else None
+                return None if strict else []
             tip = git(top, "rev-parse", "-q", "--verify", "refs/heads/" + branch, check=False, timeout=tmo, env=env)
     if not tip:
-        return None
+        return []
     on_tip = _handoff_paths(top, tip, env=env, deadline=end)
     if on_tip is None:
-        return False if strict else None
+        return None if strict else []
     if not on_tip:
-        return None
+        return []
     try:
         mb = main_name(top, strict=strict)
     except ValueError:
-        return False if strict else None
+        return None if strict else []
     tmo = _tmo()
     if tmo is not None and tmo <= 0:
-        return False if strict else None
+        return None if strict else []
     main = git(top, "rev-parse", "-q", "--verify", "refs/remotes/origin/" + mb, check=False, timeout=tmo, env=env)
     if not main and mb == "main":
         tmo = _tmo()
         if tmo is not None and tmo <= 0:
-            return False if strict else None
+            return None if strict else []
         main = git(top, "rev-parse", "-q", "--verify", "refs/remotes/origin/master", check=False, timeout=tmo, env=env)
     if main:
         main_paths = _handoff_paths(top, main, env=env, deadline=end)
         if main_paths is None and strict:
-            return False
+            return None
         on_main = set(main_paths or ())   # the listener's form: main unread, so the brief counts, and it wakes
+    elif strict:
+        return None
     else:
         on_main = set()
-    for p in on_tip:
-        if p not in on_main:
-            return p
-    return None
+    return [p for p in on_tip if p not in on_main]
+
+
+def new_brief(top, branch, timeout=None, env=None, strict=False, tip=None, deadline=None):
+    """The first `docs/handoff/` path BRANCH holds and origin's main lacks, else None (False when STRICT fails)."""
+    briefs = new_briefs(top, branch, timeout=timeout, env=env, strict=strict, tip=tip, deadline=deadline)
+    if briefs is None:
+        return False if strict else None
+    return briefs[0] if briefs else None
+
+
+REFLOG_MAX = 2000   # HEAD's moves read for a reuse proof; a log that fills it may hide an older copy, so it proves nothing
+_COMMITTED = re.compile(r"commit(?: \(initial\))?:")   # an amend, a pick or a rebase gives old work a new sha
+
+
+def _new_here(repo: str, brief: str, made: str, at: str, deadline: "float | None", env: "dict | None") -> bool:
+    """Whether this checkout's HEAD log shows BRIEF to be work begun after the landing AT: MADE, its last change, is a plain
+    commit made after AT stood here, and so is the first commit in the log to hold the path at all. An original brief
+    committed again after a reset has an older holder. It knows only the rows the log still has: one git expired is not seen
+    as a gap. Raises TimeoutError past DEADLINE; whatever does not read is no proof."""
+    def read(args: list, text: "str | None" = None) -> "str | None":
+        tmo = _rem(deadline)
+        if tmo is not None and tmo <= 0:
+            raise TimeoutError("timed out")
+        given = {"stdin": subprocess.DEVNULL} if text is None else {"input": text}
+        r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, errors="surrogateescape",
+                           timeout=tmo, env=env, **given)
+        return r.stdout if r.returncode == 0 else None
+    log = read(["reflog", "show", "--no-show-signature", "--max-count=%d" % REFLOG_MAX, "--format=%H%x09%gs", "HEAD"])
+    rows = [tuple(line.split("\t", 1)) for line in (log or "").split("\n") if "\t" in line]   # newest first
+    landed = [n for n, (sha, _) in enumerate(rows) if sha == at]
+    mine = [n for n, (sha, action) in enumerate(rows) if sha == made and _COMMITTED.match(action)]
+    if not landed or not mine or mine[-1] > landed[-1] or len(rows) >= REFLOG_MAX or "\n" in brief:
+        return False
+    # the commit is asked beside the path, so one that does not read is no commit without the brief (git leaves most out)
+    said = read(["cat-file", "--batch-check"], "".join("%s^{commit}\n%s:%s\n" % (sha, sha, brief) for sha, _ in rows))
+    answers = (said or "").split("\n")[:-1]
+    if len(answers) != 2 * len(rows) or any(x.endswith(" missing") for x in answers[::2]):
+        return False
+    first = max(n for n, x in enumerate(answers[1::2]) if n == mine[-1] or not x.endswith(" missing"))
+    return first < landed[-1] and bool(_COMMITTED.match(rows[first][1]))
+
+
+def brief_reused(top, branch, brief, tip=None, confirmed=False, deadline=None, env=None, shared=None):
+    """Whether BRIEF at BRANCH's confirmed origin tip proves post-landing reuse.
+    An original pre-curation brief is not reuse. Uses the landing reader's content scan,
+    then the brief commit's local creation order in a bounded HEAD reflog, or strict ancestry
+    past the newest merged PR head for the configured base. Ignores commit clocks and
+    unrelated tip changes. Missing origin, history, budget or provenance never grants a write.
+    By the log an original brief amended or committed again is not new (`_new_here`); past the merged head ancestry decides. SHARED (a dict) keeps the content match
+    and GitHub's answer, a failed one too, for the other briefs of the same judgement."""
+    if not top or not branch or not brief:
+        return False
+    reader = helmlib._landed_mod()
+    if not reader:
+        return False
+    tmo = _rem(deadline)
+    if tmo is not None and tmo <= 0:
+        return False
+    kept = {} if shared is None else shared
+
+    def merged_prs():
+        if "prs" not in kept:
+            kept["prs"] = None   # an ask that fails is not made again for the next brief
+            kept["prs"] = _bounded(lambda: reader._prs(repo, branch), deadline)
+        return kept["prs"] or []
+    try:
+        repo = str(top)
+        mb = main_name(top, strict=True)
+        git_env = env if env is not None else _noninteractive_git_env(top, deadline=deadline)
+        tmo = _rem(deadline)
+        if tmo is not None and tmo <= 0:
+            return False
+        fetched_branch = git(top, "rev-parse", "-q", "--verify", "refs/remotes/origin/" + branch,
+                             check=False, timeout=tmo, env=git_env)
+        tmo = _rem(deadline)
+        if tmo is not None and tmo <= 0:
+            return False
+        fetched_main = git(top, "rev-parse", "-q", "--verify", "refs/remotes/origin/" + mb,
+                           check=False, timeout=tmo, env=git_env)
+        if not fetched_branch or not fetched_main:
+            return False
+        if confirmed:
+            origin_tip = tip or fetched_branch
+            if origin_tip != fetched_branch:
+                return False
+        else:
+            bref, mref = "refs/heads/" + branch, "refs/heads/" + mb
+            tmo = _rem(deadline)
+            if tmo is not None and tmo <= 0:
+                return False
+            live = origin_tips(top, [bref, mref], timeout=tmo, deadline=deadline)
+            if not live or live.get(bref) != fetched_branch or live.get(mref) != fetched_main:
+                return False
+            origin_tip = fetched_branch
+            if tip and tip != origin_tip:
+                return False
+            paths = _handoff_paths(top, origin_tip, env=git_env, deadline=deadline)
+            if not paths or brief not in paths:
+                return False
+        seen = (origin_tip, fetched_main)
+        if seen not in kept:
+            fork = _bounded(lambda: reader.merge_base(repo, origin_tip, fetched_main), deadline)
+            kept[seen] = _bounded(lambda: reader.scan_main(repo, origin_tip, fork, fetched_main), deadline)
+        at = kept[seen]
+        tmo = _rem(deadline)
+        if tmo is not None and tmo <= 0:
+            return False
+        r_made = subprocess.run(
+            ["git", "-C", repo, "--literal-pathspecs", "log", "-1", "--no-show-signature",
+             "--format=%H", origin_tip, "--", brief],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=tmo, env=git_env)
+        made = r_made.stdout.strip() if r_made.returncode == 0 else ""
+        if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", made):
+            return False
+        if at and _new_here(repo, brief, made, at, deadline, git_env):
+            return True   # else the newest content match can be a later restoration: merged-PR ancestry below
+        # Another clone has no creation reflog, and a later content restoration does not date the landing.
+        # Commit clocks cannot date work against a landing:
+        # require the brief change to follow the newest merged snapshot in the actual history.
+        tmo = _rem(deadline)
+        if tmo is not None and tmo <= 0:
+            return False
+        prs = [p for p in merged_prs()
+               if isinstance(p, dict) and p.get("merged_at") and (p.get("base") or {}).get("ref") == mb]
+        latest = max(prs, key=lambda p: (str(p["merged_at"]), int(p.get("number") or 0))) if prs else {}
+        head = (latest.get("head") or {}).get("sha")
+        if not (isinstance(head, str) and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", head) and head != made):
+            return False
+        return (bool(_bounded(lambda: reader._anc(repo, head, made), deadline))
+                and not _bounded(lambda: reader.changed(repo, head, origin_tip), deadline))
+    except (reader.Unknown, TimeoutError, OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError):
+        return False
 
 
 def _origin_tip_landed(top, branch, live_branch, live_main, mb, deadline=None, spent=False):
@@ -2733,16 +2965,21 @@ def _confirm_writer_tips(top, branch, v, why, deadline):
     return v, why, live_branch
 
 
-def branch_landed(top, branch, confirm=False, fresh=False, timeout=None):
+def branch_landed(top, branch, confirm=False, fresh=False, timeout=None, reuse=None):
     """(verdict, why) for BRANCH of the checkout TOP: wharf-runs' landed.py as helm reads it (helmlib.dep_landed: no
-    fetch, its proof file, GitHub's merged PR at most once per its GH_RECHECK). Only `landed` ends anything (an ask
+    fetch, its proof file, GitHub's merged PR at most once per its GH_RECHECK, bar a REUSE proof, which asks at most
+    once a call). Only `landed` ends anything (an ask
     that never wakes, an answer that resumes nothing); `waiting`, `gone` and `unknown` (no landed.py, no clone) leave
     every road as it was. Its read is the clone's last fetch, so a landed branch pushed again reads `landed` until a
     fetch (round 1's verified finding): CONFIRM (an answer, once) asks origin for the branch's live tip, and a tip
     past the fetched one, or an origin that does not answer, is `unknown`; the listener, which polls, never runs
     ls-remote (GitHub's merged-PR road at most once per landed.GH_RECHECK) and keys its drop on the item being on main
     instead (item_on_main). FRESH bypasses the ten-minute memo for writers and confirms live branch and configured
-    main tips within a single monotonic budget without overriding configured SSH transport."""
+    main tips within a single monotonic budget without overriding configured SSH transport. REUSE, when supplied to a
+    confirmed fresh writer call, receives a `confirmed` flag only for proved post-landing brief work at the confirmed
+    origin tip, separately from unread `unknown` proofs and stale original briefs."""
+    if reuse is not None:
+        reuse["confirmed"] = False
     if not top or not branch:
         return "unknown", "no clone or no branch"
     key = (str(top), branch, confirm)
@@ -2776,11 +3013,17 @@ def branch_landed(top, branch, confirm=False, fresh=False, timeout=None):
             v, why, live_branch = _confirm_writer_tips(top, branch, v, why, deadline)
             if v == "landed" and live_branch:
                 env = _noninteractive_git_env(top, deadline=deadline)
-                brief = new_brief(top, branch, env=env, strict=True, tip=live_branch, deadline=deadline)
-                if brief is False:
+                briefs = new_briefs(top, branch, env=env, strict=True, tip=live_branch, deadline=deadline)
+                if briefs is None:
                     v, why = "unknown", "could not read handoff briefs on %s" % branch
-                elif brief:
-                    v, why = "unknown", "%s holds a brief origin's main lacks (%s): dispatched again" % (branch, brief)
+                elif briefs:
+                    if reuse is not None:
+                        shared = {}
+                        reuse["confirmed"] = any(
+                            brief_reused(top, branch, brief, tip=live_branch, confirmed=True,
+                                         deadline=deadline, env=env, shared=shared)
+                            for brief in briefs)
+                    v, why = "unknown", "%s holds a brief origin's main lacks (%s): dispatched again" % (branch, briefs[0])
     else:
         if v == "landed":
             brief = new_brief(top, branch, env=_noninteractive_git_env(top, deadline=deadline) if fresh else None,

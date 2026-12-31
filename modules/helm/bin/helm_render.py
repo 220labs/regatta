@@ -32,6 +32,7 @@ import functools
 import glob
 import hashlib
 import html
+import inspect
 import io
 import json
 import math
@@ -8321,6 +8322,18 @@ def _drain_doc_saves(doc_key, items, bstate, now, deadline=None):
                         "the drain failed (%s): answer where the doc is" % type(e).__name__)
 
 
+def _plumb_where_kw(fn: object, deadline: object, item_ids: list) -> dict:
+    """Keyword arguments for keel's plumb_where, keeping older unpinned keel compatible."""
+    kw = {"deadline": deadline}
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return kw
+    if "item_ids" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        kw["item_ids"] = item_ids
+    return kw
+
+
 def _drain_doc_road(doc_key, items, bstate, now, deadline=None):
     """One commit of _drain_doc_saves' through keel's `plumb_where` and `plumb_commit` (or `ask`'s pending row when a
     session holds the worktree). Returns the rows left for a commit of their own, those of the backlog's other road."""
@@ -8435,9 +8448,8 @@ def _drain_doc_road(doc_key, items, bstate, now, deadline=None):
     if not remaining:
         return
     items = remaining
-    refusal = read_refusal or k.landed_answer_refusal(top, branch, rel,
-                                                      [r[6] for r in items if re.fullmatch(r"D\d+", str(r[6]))],
-                                                      deadline=deadline)
+    board_items = [r[6] for r in items if re.fullmatch(r"D\d+", str(r[6]))]
+    refusal = read_refusal or k.landed_answer_refusal(top, branch, rel, board_items, deadline=deadline)
     if refusal:
         waiting = []
         for row in items:   # another host took these words in and they landed: this answer is delivered, as a page Save's is
@@ -8453,6 +8465,13 @@ def _drain_doc_road(doc_key, items, bstate, now, deadline=None):
                 "id": eid, "kind": env.get("kind"), "key": env.get("key"), "doc": doc_key, "status": "pushed", "state": "pushed",
                 "why": "main holds these words already", "steps": ["sent", "drained", "committed", "pushed"], "at": now}
             bstate["drained"][eid] = now
+        if waiting and len(waiting) < len(items) and not read_refusal:
+            again = k.landed_answer_refusal(top, branch, rel,
+                                            [r[6] for r in waiting if re.fullmatch(r"D\d+", str(r[6]))],
+                                            deadline=deadline)
+            if again:   # a passing failure keeps what the first verdict found
+                merge_why = getattr(k, "_merge_prior_why", lambda w, _p: (w, None))
+                refusal = (merge_why(again[0], refusal[0])[0], again[1])
         _write_retry(waiting, refusal[0], refusal[1])
         return
     if has_origin:
@@ -8479,12 +8498,13 @@ def _drain_doc_road(doc_key, items, bstate, now, deadline=None):
         k.pin_row = _pin_row
         if _is_backlog(rel, branch) and has_origin:   # past a branch left diverged keel writes onto origin and mends nothing
             _settle_replayed(k, top, branch, rel, _DRAIN_CONFLICTED)
+        plumb_kw = _plumb_where_kw(k.plumb_where, deadline, board_items)
         try:
-            loc = k.plumb_where(doc_key, deadline=deadline)
+            loc = k.plumb_where(doc_key, **plumb_kw)
         except Exception as e1:   # noqa: BLE001 — a divergence of board commits origin holds already: settled, asked again (a keel before origin_only; today's writes past it)
             if not ("have diverged" in str(e1) and _settle_replayed(k, top, branch, rel)):
                 raise
-            loc = k.plumb_where(doc_key, deadline=deadline)
+            loc = k.plumb_where(doc_key, **plumb_kw)
     except getattr(k, "AnswerGuardStop", ()) as e:
         _lock_read(remaining)   # past the worktree's lock and status, or a guard that failed just before them: that only waits longer
         _write_retry(remaining, str(e), getattr(e, "historical", False))

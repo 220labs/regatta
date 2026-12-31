@@ -66,6 +66,15 @@
 
 
 
+- answer-to-merged-branch-redo S4 (2026-12-30): `ask.new_briefs` and `ask.brief_reused` prove post-landing brief-only
+  branch reuse at the confirmed origin tip by bounded `HEAD` reflog creation order against the content match or strict
+  ancestry past the newest merged PR head for the configured base, ignoring commit clocks and unrelated tip changes (by
+  the reflog an original brief amended or committed again is not new, and one judgement asks GitHub at most once for all its briefs);
+  `ask.branch_landed(..., confirm=True, fresh=True, reuse=...)` returns a separate reuse proof to writers without
+  changing listener reads, `helmlib.doc_item_open` decodes non-UTF-8 blobs with `surrogateescape`, and
+  `helm_render._drain_doc_road` re-judges remaining waiting items after partial main settlement
+  (`tests/test_landed_answers.py`).
+
 - queue-root-cause S45 (2026-12-28): `lander_tick` reads `tug_skip`, passes `--skip` to `pr stuck`, filters PR rows by
   `(repo, pr)`, marks repos unread when the claims store does not read, and acquires action-time CAS exclusion before
   driving `refinish`, lander roads and `upkeep` (`lander settle`, resolving the PR number from `autofinish.json` and

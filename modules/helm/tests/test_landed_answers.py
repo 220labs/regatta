@@ -185,7 +185,7 @@ class LandedAnswersS1(unittest.TestCase):
     def test_merged_open_item_refuses_visibly_on_both_surfaces_and_keeps_words(self):
         self.landed()
         self.assert_held("main needs a PR")
-        self.assertNotIn("still open", self.state["receipts"]["answer-1"]["why"])
+        self.assertIn("D1 is still open on main", self.state["receipts"]["answer-1"]["why"])
         # Session write pull is also guarded before mutation, while preview is left alone.
         self.g("checkout", "-q", self.branch)
         before = self.g("rev-parse", "HEAD")
@@ -340,16 +340,17 @@ class LandedAnswersS1(unittest.TestCase):
         self.assertEqual(self.state["receipts"]["answer-2"]["state"], "retry")
         self.assertEqual(set(self.state["drained"]), {"answer-1"})
 
-    def test_ambiguous_brief_is_held_until_s4(self):
-        self.landed()
+    def test_ambiguous_brief_is_held_without_post_landing_proof(self):
         self.g("checkout", "-q", self.branch)
-        brief = self.top / "docs/handoff/2026-12-26-next.md"
+        brief = self.top / "docs/handoff/2026-12-26-orig.md"
         brief.parent.mkdir(parents=True, exist_ok=True)
-        brief.write_text("# Next\n\nBuild next.\n")
+        brief.write_text("# Orig\n\nBuild orig.\n")
         self.g("add", ".")
-        self.g("commit", "-qm", "brief only")
+        self.g("commit", "-qm", "original brief before landing")
+        self.head = self.g("rev-parse", "HEAD")
         self.g("push", "-q", "origin", self.branch)
         self.g("checkout", "-q", "main")
+        self.landed()
         self.assert_held("cannot tell whether this branch has landed")
 
     def test_configured_trunk_and_missing_base(self):
@@ -678,13 +679,14 @@ class LandedAnswersS1(unittest.TestCase):
     def test_branch_landed_and_keel_helpers_track_remaining_budget(self):
         with mock.patch.object(a.helmlib, "dep_landed", side_effect=AssertionError("must not call dep_landed on 0 budget")), \
                 mock.patch.object(a, "_noninteractive_git_env", side_effect=AssertionError("must not call git on 0 budget")), \
-                mock.patch.object(a, "new_brief", side_effect=AssertionError("must not call new_brief on 0 budget")):
+                mock.patch.object(a, "new_brief", side_effect=AssertionError("must not call new_brief on 0 budget")), \
+                mock.patch.object(a, "new_briefs", side_effect=AssertionError("must not call new_briefs on 0 budget")):
             v0, why0 = a.branch_landed(self.top, self.branch, confirm=True, fresh=True, timeout=0)
         self.assertEqual(v0, "unknown")
         self.assertIn("timed out", why0)
         seen_tmo = []
         def slow_dep(*args, **kwargs):
-            time.sleep(0.25)
+            time.sleep(0.4)
             return ("waiting", "not on origin/main yet")
         real_tips = a.origin_tips
         def spy_tips(top, refs, timeout=30, deadline=None):
@@ -692,9 +694,10 @@ class LandedAnswersS1(unittest.TestCase):
             return real_tips(top, refs, timeout=timeout, deadline=deadline)
         with mock.patch.object(a.helmlib, "dep_landed", side_effect=slow_dep), \
                 mock.patch.object(a, "origin_tips", side_effect=spy_tips):
-            a.branch_landed(self.top, self.branch, confirm=True, fresh=True, timeout=0.6)
+            a.branch_landed(self.top, self.branch, confirm=True, fresh=True, timeout=5.0)
         self.assertEqual(len(seen_tmo), 1)
-        self.assertLess(seen_tmo[0], 0.45)
+        self.assertGreater(seen_tmo[0], 0)
+        self.assertLess(seen_tmo[0], 4.7)
         with mock.patch.object(k, "git", side_effect=AssertionError("must not call git when deadline expired")):
             env = k._answer_git_env(self.top, deadline=time.time() - 1.0)
             self.assertNotIn("GIT_SSH_COMMAND", env)
@@ -1861,9 +1864,9 @@ class LandedAnswersS1(unittest.TestCase):
         return answered.replace("Which route?", "Which paint colour?"), answered.replace("Second", "Third")
 
     def test_the_same_letter_under_another_question_waits_where_the_branch_merged(self):
-        for main_text in self.other_questions():
+        for main_text, phrase in zip(self.other_questions(), ("title changed on main", "answered already on main")):
             self.landed(main_text=main_text)
-            self.assert_held("needs a PR")
+            self.assert_held(phrase)
             self.assertNotIn("answer-1", self.state["drained"])
 
     def test_the_same_letter_under_another_question_waits_where_the_branch_is_gone(self):
@@ -3220,6 +3223,1269 @@ class RecoverWaitingAnswersS3(unittest.TestCase):
         self.assertEqual(shown(log), [log[1]["card"]])
         for last in ({"action": "skipped", "record": True}, {"action": "pulled"}):
             self.assertEqual(shown(log + [dict({n: log[-1][n] for n in ("doc", "id", "event", "ts")}, **last)]), [])
+
+
+class ProveBranchReuseS4(unittest.TestCase):
+    """S4: prove post-landing brief reuse for writers and explain per-item main verdicts on both surfaces."""
+    cmd, g, landed, board, assert_held = (
+        getattr(LandedAnswersS1, n) for n in ("cmd", "g", "landed", "board", "assert_held"))
+    setUp = LandedAnswersS1.setUp
+
+    def commit_at(self, msg, when=None, extra=()):
+        env = dict(os.environ)
+        if when:
+            env.update(GIT_AUTHOR_DATE=when, GIT_COMMITTER_DATE=when)
+        subprocess.check_output(["git", "-C", str(self.top), "commit", "-q", *extra, "-m", msg],
+                                env=env, text=True, stderr=subprocess.STDOUT)
+
+    def reuse_by_brief(self, name="new.md", when=None, main_text=MEMO, main_branch="main"):
+        self.landed(main_text=main_text, main_branch=main_branch)
+        self.g("checkout", "-q", self.branch)
+        brief = self.top / "docs/handoff" / name
+        brief.parent.mkdir(parents=True, exist_ok=True)
+        brief.write_text("# Next work\n\nBuild the next step.\n")
+        self.g("add", ".")
+        self.commit_at("brief reuse: " + name, when=when)
+        tip = self.g("rev-parse", "HEAD")
+        self.g("push", "-q", "origin", self.branch)
+        self.g("checkout", "-q", main_branch)
+        a._LANDED.clear()
+        return tip
+
+    def old_brief(self, name="original.md", when=None):
+        self.g("checkout", "-q", self.branch)
+        brief = self.top / "docs/handoff" / name
+        brief.parent.mkdir(parents=True, exist_ok=True)
+        brief.write_text("# Original work\n\nRemoved by curation.\n")
+        self.g("add", ".")
+        self.commit_at("original brief: " + name, when=when)
+        self.head = self.g("rev-parse", "HEAD")
+        self.g("push", "-q", "origin", self.branch)
+        self.g("checkout", "-q", "main")
+        self.landed()
+        reuse = {}
+        verdict, _ = a.branch_landed(self.top, self.branch, confirm=True, fresh=True, reuse=reuse)
+        self.assertEqual((verdict, reuse["confirmed"]), ("unknown", False))
+        return self.head
+
+    def restored_main_after_brief(self, original=False):
+        if original:
+            self.old_brief(when="2030-01-01T00:00:00Z")
+        else:
+            self.reuse_by_brief()
+        (self.top / self.rel).write_text(MEMO + "\nMain changes the doc after the brief.\n")
+        self.g("commit", "-qam", "main changes doc")
+        (self.top / self.rel).write_text(MEMO)
+        self.g("commit", "-qam", "main restores doc")
+        restored = self.g("rev-parse", "HEAD")
+        self.g("push", "-q", "origin", "main")
+        reader = a.helmlib._landed_mod()
+        tip = self.g("rev-parse", "origin/" + self.branch)
+        main = self.g("rev-parse", "origin/main")
+        self.assertEqual(reader.scan_main(str(self.top), tip, reader.merge_base(str(self.top), tip, main), main), restored)
+        brief = "docs/handoff/" + ("original.md" if original else "new.md")
+        made = self.g("log", "-1", "--format=%H", tip, "--", brief)
+        reflog = self.g("reflog", "show", "--format=%H", "HEAD").splitlines()
+        self.assertLess(reflog.index(restored), reflog.index(made))
+        a._LANDED.clear()
+        return reader, brief, tip
+
+    def clone_here(self):
+        other = self.box / "other" / "demo"
+        other.parent.mkdir(parents=True, exist_ok=True)
+        self.cmd("clone", "-q", str(self.origin), str(other))
+        self.top = other
+        self.pin["repo_path"] = str(other)
+        self.event = dict(self.event, top=other)
+        self.g("branch", self.branch, "origin/" + self.branch)
+        for p in (mock.patch.object(h.helmlib, "repo_tops", return_value={"demo": [other]}),):
+            p.start()
+            self.addCleanup(p.stop)
+        a._LANDED.clear()
+        return other
+
+    def assert_live_both(self, tip):
+        """Assert both board drain and page plumbing accept and push 'B' onto origin/<branch>."""
+        self.state = {"receipts": {}, "drained": {}}
+        self.board()
+        self.assertEqual(self.state["receipts"]["answer-1"]["state"], "pushed")
+        self.assertIn("answer-1", self.state["drained"])
+        self.assertEqual(k.answers_of(self.g("show", "origin/%s:%s" % (self.branch, self.rel)))[0]["D1"], "B")
+        # Reset branch tip on origin and locally without touching HEAD's reflog, then run page Save intake.
+        self.cmd("--git-dir", str(self.origin), "update-ref", "refs/heads/" + self.branch, tip)
+        self.g("update-ref", "refs/heads/" + self.branch, tip)
+        self.g("update-ref", "refs/remotes/origin/" + self.branch, tip)
+        a._LANDED.clear()
+        loc = k.plumb_where(self.key)
+        self.assertEqual(loc["tip"], tip)
+        class Room:
+            def __init__(self, *args, **kwargs): pass
+            def call(self, *args, **kwargs): return {"ok": True, "tabs": 0}
+        sheep_dir = self.box / ("sheep-live-" + tip[:8])
+        sheep_dir.mkdir(exist_ok=True)
+        with mock.patch.object(k, "SHEEP_STATE", sheep_dir), mock.patch.object(k, "pins", side_effect=REAL_PINS):
+            k.update_pin(self.key, lambda _: dict(self.pin, saves=[dict(self.pin["saves"][0])]))
+            with mock.patch.object(k, "Mcp", Room), mock.patch.object(k, "sheep_key", return_value="k"), \
+                    mock.patch.object(k, "sheep_comments", return_value={"comments": []}), \
+                    mock.patch.object(k, "drain_saves", return_value=[]), \
+                    mock.patch.object(k, "push_receipt", return_value="ok"), \
+                    mock.patch.object(k, "lookout_log"), mock.patch.object(k, "wake_answer_park"):
+                rc = k.sheep_pull(self.key, write=True, plumb=True)
+        self.assertEqual(rc, 0)
+        self.assertEqual(k.answers_of(self.g("show", "origin/%s:%s" % (self.branch, self.rel)))[0]["D1"], "B")
+
+    def test_brief_only_reuse_and_new_work_release_both_inputs_and_replay_kept_answer(self):
+        # 1. Held while landed, then journaled answer releases automatically once brief reuse lands.
+        root = self.box / "board-s4"
+        root.mkdir()
+        self.landed()
+        h.append_local_action(dict(self.envelope, road="board (signed)"), root)
+        res1 = h.act_drain(root=root)
+        self.assertEqual(res1["receipts"]["answer-1"]["state"], "retry")
+        self.assertIn("D1 is still open on main", res1["receipts"]["answer-1"]["why"])
+        self.g("checkout", "-q", self.branch)
+        brief = self.top / "docs/handoff/new.md"
+        brief.parent.mkdir(parents=True, exist_ok=True)
+        brief.write_text("# Next\n\nBuild next.\n")
+        self.g("add", ".")
+        self.g("commit", "-qm", "brief only")
+        tip = self.g("rev-parse", "HEAD")
+        self.g("push", "-q", "origin", self.branch)
+        self.g("checkout", "-q", "main")
+        reuse = {}
+        verdict, _ = a.branch_landed(self.top, self.branch, confirm=True, fresh=True, reuse=reuse)
+        self.assertEqual((verdict, reuse["confirmed"]), ("unknown", True))
+        # Listener call (fresh=False) never confirms reuse.
+        lreuse = {}
+        a.branch_landed(self.top, self.branch, confirm=False, fresh=False, reuse=lreuse)
+        self.assertFalse(lreuse["confirmed"])
+        res2 = h.act_drain(root=root)
+        self.assertEqual(res2["receipts"]["answer-1"]["state"], "pushed")
+        self.assertIn("answer-1", h.read_board_state(root)["drained"])
+        # Page Save also succeeds on the brief-only reuse tip.
+        self.cmd("--git-dir", str(self.origin), "update-ref", "refs/heads/" + self.branch, tip)
+        self.g("update-ref", "refs/heads/" + self.branch, tip)
+        self.g("update-ref", "refs/remotes/origin/" + self.branch, tip)
+        self.assert_live_both(tip)
+        # 2. Non-brief new work on a merged branch releases both inputs as waiting.
+        self.cmd("--git-dir", str(self.origin), "update-ref", "refs/heads/" + self.branch, tip)
+        self.g("update-ref", "refs/heads/" + self.branch, tip)
+        self.g("update-ref", "refs/remotes/origin/" + self.branch, tip)
+        self.g("checkout", "-q", self.branch)
+        (self.top / "new-code.txt").write_text("work\n")
+        self.g("add", ".")
+        self.g("commit", "-qm", "real new work")
+        tip2 = self.g("rev-parse", "HEAD")
+        self.g("push", "-q", "origin", self.branch)
+        self.g("checkout", "-q", "main")
+        self.assert_live_both(tip2)
+
+    def test_old_plus_new_briefs_and_equal_seconds_release_both_inputs(self):
+        self.old_brief()
+        self.g("checkout", "-q", self.branch)
+        (self.top / "docs/handoff/z-next.md").write_text("# New\n\nNext.\n")
+        self.g("add", ".")
+        self.g("commit", "-qm", "new brief beside original")
+        tip = self.g("rev-parse", "HEAD")
+        self.g("push", "-q", "origin", self.branch)
+        self.g("checkout", "-q", "main")
+        self.assert_live_both(tip)
+
+    def test_equal_seconds_reuse_releases_both_inputs(self):
+        with mock.patch.dict(os.environ, {"GIT_AUTHOR_DATE": "2026-12-20T00:00:00Z",
+                                          "GIT_COMMITTER_DATE": "2026-12-20T00:00:00Z"}):
+            tip = self.reuse_by_brief()
+            self.assert_live_both(tip)
+
+    def test_another_clone_uses_pr_ancestry_and_holds_on_missing_or_wrong_base_pr(self):
+        tip = self.reuse_by_brief(when="2030-01-01T00:00:00Z")
+        self.clone_here()
+        reuse = {}
+        a.branch_landed(self.top, self.branch, confirm=True, fresh=True, reuse=reuse)
+        self.assertTrue(reuse["confirmed"])
+        self.assert_live_both(tip)
+        # Missing PR evidence or wrong base in another clone holds both inputs.
+        self.cmd("--git-dir", str(self.origin), "update-ref", "refs/heads/" + self.branch, tip)
+        self.g("update-ref", "refs/heads/" + self.branch, tip)
+        self.g("update-ref", "refs/remotes/origin/" + self.branch, tip)
+        for bad_prs in ("{}", json.dumps({self.branch: [{"state": "closed", "merged_at": "2099-01-01T00:00:00Z",
+                        "head": {"ref": self.branch, "sha": self.head}, "base": {"ref": "other"}}]}), "{"):
+            self.prs.write_text(bad_prs)
+            self.state = {"receipts": {}, "drained": {}}
+            a._LANDED.clear()
+            self.assert_held("cannot tell whether this branch has landed")
+
+    def test_clock_skew_and_unrelated_commits_do_not_confirm_reuse(self):
+        self.old_brief(when="2030-01-01T00:00:00Z")
+        self.assert_held("cannot tell whether this branch has landed")
+        # Unrelated empty commit on top of original brief still does not confirm reuse.
+        self.g("checkout", "-q", self.branch)
+        self.commit_at("unrelated tip move", extra=("--allow-empty",))
+        self.g("push", "-q", "origin", self.branch)
+        self.g("checkout", "-q", "main")
+        self.assert_held("cannot tell whether this branch has landed")
+        # Second clone cannot date skewed original brief either (with or without PRs).
+        self.clone_here()
+        for prs in (self.prs.read_text(), "{}"):
+            self.prs.write_text(prs)
+            a._LANDED.clear()
+            self.assert_held("cannot tell whether this branch has landed")
+
+    def test_restoration_survives_for_real_reuse_and_holds_original_or_unread_prs(self):
+        reader, brief, tip = self.restored_main_after_brief(original=False)
+        with mock.patch.object(a.helmlib, "_landed_mod", return_value=reader), \
+                mock.patch.object(reader, "_prs", wraps=reader._prs) as provenance:
+            self.assertTrue(a.brief_reused(self.top, self.branch, brief))
+        provenance.assert_called_once_with(str(self.top), self.branch)
+        self.assert_live_both(tip)
+        # Unreadable PR provenance after restoration holds both inputs.
+        self.cmd("--git-dir", str(self.origin), "update-ref", "refs/heads/" + self.branch, tip)
+        self.g("update-ref", "refs/heads/" + self.branch, tip)
+        self.g("update-ref", "refs/remotes/origin/" + self.branch, tip)
+        self.prs.write_text("{")
+        self.state = {"receipts": {}, "drained": {}}
+        a._LANDED.clear()
+        self.assert_held("cannot tell whether this branch has landed")
+
+    def test_restoration_does_not_confirm_original_brief(self):
+        self.restored_main_after_brief(original=True)
+        self.assert_held("cannot tell whether this branch has landed")
+
+    def test_unread_or_expired_proof_and_deleted_branch_stay_waiting(self):
+        tip = self.reuse_by_brief()
+        # Expired budget never confirms reuse.
+        reuse = {}
+        v, _ = a.branch_landed(self.top, self.branch, confirm=True, fresh=True, timeout=0, reuse=reuse)
+        self.assertEqual((v, reuse["confirmed"]), ("unknown", False))
+        # Missing landed.py never confirms reuse.
+        with mock.patch.object(a.helmlib, "_landed_mod", return_value=None):
+            reuse2 = {}
+            a.branch_landed(self.top, self.branch, confirm=True, fresh=True, reuse=reuse2)
+            self.assertFalse(reuse2["confirmed"])
+        # Deleted origin branch cannot confirm reuse or be resurrected by a brief.
+        self.g("push", "-q", "origin", ":" + self.branch)
+        reuse3 = {}
+        a.branch_landed(self.top, self.branch, confirm=True, fresh=True, reuse=reuse3)
+        self.assertFalse(reuse3["confirmed"])
+        self.assert_held("main needs a PR")
+        self.assertNotIn("refs/heads/" + self.branch,
+                         self.cmd("--git-dir", str(self.origin), "for-each-ref", "--format=%(refname)", "refs/heads/").splitlines())
+        # Restore and verify live reuse under main's Record succeeds without reading main's blob.
+        self.cmd("--git-dir", str(self.origin), "update-ref", "refs/heads/" + self.branch, tip)
+        self.g("checkout", "-q", "main")
+        (self.top / self.rel).write_text(RECORD)
+        self.g("commit", "-qam", "main became Record")
+        self.g("push", "-q", "origin", "main")
+        real_blob = k._read_git_blob
+        refs_read = []
+        def spy_blob(top, ref, rel, **kw):
+            refs_read.append(ref)
+            return real_blob(top, ref, rel, **kw)
+        with mock.patch.object(k, "_read_git_blob", side_effect=spy_blob):
+            self.assertIsNone(k.landed_answer_refusal(self.top, self.branch, self.rel, ["D1"]))
+        self.assertFalse(any("origin/main" in r for r in refs_read), refs_read)
+        self.assert_live_both(tip)
+
+    def test_live_source_record_stays_authoritative_even_with_proved_brief_reuse(self):
+        # 1. Forked Record stays silent historical even after brief-only reuse.
+        self.g("checkout", "-q", "main")
+        (self.top / "docs").mkdir(exist_ok=True)
+        (self.top / self.rel).write_text(RECORD)
+        self.g("add", ".")
+        self.g("commit", "-qm", "main record")
+        self.g("push", "-q", "origin", "main")
+        self.g("checkout", "-qB", self.branch, "main")
+        (self.top / "work.txt").write_text("done\n")
+        self.g("add", ".")
+        self.g("commit", "-qm", "branch work on record")
+        self.head = self.g("rev-parse", "HEAD")
+        self.g("push", "-qf", "origin", self.branch)
+        self.g("checkout", "-q", "main")
+        (self.top / "work.txt").write_text("done\n")
+        self.g("add", ".")
+        self.g("commit", "-qm", "landed work")
+        self.g("push", "-q", "origin", "main")
+        self.g("checkout", "-q", self.branch)
+        brief = self.top / "docs/handoff/new.md"
+        brief.parent.mkdir(parents=True, exist_ok=True)
+        brief.write_text("# New\n\nNext.\n")
+        self.g("add", ".")
+        self.g("commit", "-qm", "brief on record")
+        self.g("push", "-q", "origin", self.branch)
+        self.g("checkout", "-q", "main")
+        why, historical = k.landed_answer_refusal(self.top, self.branch, self.rel, ["D1"])
+        self.assertTrue(historical)
+        self.assertIn("is a Record", why)
+        # 2. Branch-added Record stays carded ('take the banner off') under proved reuse.
+        self.g("checkout", "-q", self.branch)
+        (self.top / self.rel).write_text(RECORD.replace("Which route?", "New question?"))
+        self.g("commit", "-qam", "new question under record")
+        self.g("push", "-q", "origin", self.branch)
+        self.g("checkout", "-q", "main")
+        why2, historical2 = k.landed_answer_refusal(self.top, self.branch, self.rel, ["D1"])
+        self.assertFalse(historical2)
+        self.assertIn("take the banner off", why2)
+
+    def test_per_item_main_verdicts_distinct_on_both_surfaces_including_reopened_and_main_key(self):
+        # 1. Open (with whitespace-folded title match) -> still open + main needs a PR, single main blob read.
+        self.landed(MEMO.replace("Which route?", "Which   route?"))
+        real_blob = k._read_git_blob
+        main_reads = []
+        def count_main(top, ref, rel, **kw):
+            if "origin/main" in ref:
+                main_reads.append(ref)
+            return real_blob(top, ref, rel, **kw)
+        with mock.patch.object(k, "_read_git_blob", side_effect=count_main):
+            why_open, hist = k.landed_answer_refusal(self.top, self.branch, self.rel, ["D1"])
+        self.assertEqual((len(main_reads), hist), (1, False))
+        self.assertIn("D1 is still open on main", why_open)
+        self.assertIn("main needs a PR", why_open)
+        self.assert_held("D1 is still open on main")
+        # 2. Reopened item on main (no-pick hold, even if a builder overwrites box) -> still open, not answered.
+        reopened = MEMO.replace("➤ Answer:", "➤ Answer: maybe later\n  > **Reopened.** no listed option picked (2026-12-24)")
+        self.landed(reopened)
+        self.assert_held("D1 is still open on main")
+        self.assertNotIn("answered already", self.state["receipts"]["answer-1"]["why"])
+        self.g("checkout", "-q", "main")
+        (self.top / self.rel).write_text(reopened.replace("➤ Answer: maybe later", "➤ Answer: A"))
+        self.g("commit", "-qam", "builder edit\n\nCo-Authored-By: Claude")
+        self.g("push", "-q", "origin", "main")
+        a._LANDED.clear()
+        self.assert_held("D1 is still open on main")
+        # 3. Missing document -> distinct from unread.
+        self.landed(None)
+        self.assert_held("docs/route.md is missing on main")
+        self.assertFalse(k._is_temp_answer_why(self.state["receipts"]["answer-1"]["why"]))
+        # 4. Missing item -> distinct from missing document and changed title.
+        self.landed("# A route\n\nNo decisions left.\n")
+        self.assert_held("D1 is missing on main")
+        # 5. Changed title -> distinct from missing item and answered.
+        self.landed(MEMO.replace("Which route?", "Which colour?"))
+        self.assert_held("D1 title changed on main")
+        # 6. Answered item -> distinct from open and reopened.
+        self.landed(MEMO.replace("➤ Answer:", "➤ Answer: A"))
+        self.assert_held("D1 is answered already on main")
+        # 7. Unread main (fetch failure & blob unread) -> temporary, distinct from missing document.
+        self.landed()
+        real_fetch = k.fetch
+        def fail_main(top, branch, **kw):
+            if branch == "main":
+                raise k.Stop("origin did not answer")
+            return real_fetch(top, branch, **kw)
+        with mock.patch.object(k, "fetch", side_effect=fail_main):
+            self.assert_held("main could not be read")
+            self.assertTrue(k._is_temp_answer_why(self.state["receipts"]["answer-1"]["why"]))
+        def unread_main_blob(top, ref, rel, **kw):
+            if "origin/main" in ref:
+                return "unread", "corrupt object"
+            return real_blob(top, ref, rel, **kw)
+        with mock.patch.object(k, "_read_git_blob", side_effect=unread_main_blob):
+            self.assert_held("main could not be read (corrupt object)")
+            self.assertTrue(k._is_temp_answer_why(self.state["receipts"]["answer-1"]["why"]))
+        # 8. Multi-item batch reports each submitted item.
+        two = MEMO + "\n- **D2 — Which boat?**\n  - A — Sloop\n  - B — Ketch\n\n  Reversible: yes\n\n  ➤ Recommended: A\n\n  ➤ Answer:\n"
+        self.g("checkout", "-q", self.branch)
+        (self.top / self.rel).write_text(two)
+        self.g("commit", "-qam", "two items")
+        self.head = self.g("rev-parse", "HEAD")
+        self.g("push", "-q", "origin", self.branch)
+        self.landed(two)
+        self.landed(two.replace("Which boat?", "Which hull?"))
+        why_two, _ = k.landed_answer_refusal(self.top, self.branch, self.rel, ["D1", "D2"])
+        self.assertIn("D2 title changed on main", why_two)
+        self.assertIn("D1 is still open on main", why_two)
+        # 9. Page already keyed on main checks displayed revision; missing sha explains PR without claiming match.
+        main_key = "demo@main:" + self.rel
+        main_ev = dict(self.event, doc=main_key, branch="main", items=["D1"])
+        self.landed(MEMO)
+        with mock.patch.object(k, "pins", return_value={main_key: {"repo_path": str(self.top), "space": "sp",
+                "saves": [{"seq": 1, "at": "2026-12-24T01:00:00Z", "from": "Sam",
+                           "data": {"sha": self.head, "items": {"D1": "B"}}}]}}), \
+                mock.patch.object(k, "page_saves_outcome"), mock.patch.object(k, "pass_rows", return_value=[]):
+            row_match = k.lookout_act(main_ev, "test-host", [], False)
+        self.assertIn("D1 is still open on main", row_match["card"])
+        self.assertIn("needs a PR", row_match["card"])
+        self.landed(MEMO.replace("Which route?", "Which harbour?"))
+        with mock.patch.object(k, "pins", return_value={main_key: {"repo_path": str(self.top), "space": "sp",
+                "saves": [{"seq": 1, "at": "2026-12-24T01:00:00Z", "from": "Sam",
+                           "data": {"sha": self.head, "items": {"D1": "B"}}}]}}), \
+                mock.patch.object(k, "page_saves_outcome"), mock.patch.object(k, "pass_rows", return_value=[]):
+            row_changed = k.lookout_act(main_ev, "test-host", [], False)
+        self.assertIn("D1 title changed on main", row_changed["card"])
+        self.landed(MEMO)
+        with mock.patch.object(k, "pins", return_value={main_key: {"repo_path": str(self.top), "space": "sp",
+                "saves": [{"seq": 1, "at": "2026-12-24T01:00:00Z", "from": "Sam",
+                           "data": {"sha": "0" * 40, "items": {"D1": "B"}}}]}}), \
+                mock.patch.object(k, "page_saves_outcome"), mock.patch.object(k, "pass_rows", return_value=[]):
+            row_nover = k.lookout_act(main_ev, "test-host", [], False)
+        self.assertIn("needs a PR", row_nover["card"])
+        self.assertNotIn("still open", row_nover["card"])
+
+    def test_pr_ancestry_rejects_earlier_pr_when_later_non_brief_edits_also_landed(self):
+        # Round 1 merges via PR #1 (head = C1).
+        self.landed()
+        c1 = self.head
+        # Round 2 adds both a new brief and non-brief edits at C2 on top of C1.
+        self.g("checkout", "-q", self.branch)
+        brief = self.top / "docs/handoff/2026-12-30-round2.md"
+        brief.parent.mkdir(parents=True, exist_ok=True)
+        brief.write_text("# Round 2\n\nSecond pass.\n")
+        round2_doc = MEMO + "\nRound 2 non-brief change.\n"
+        (self.top / self.rel).write_text(round2_doc)
+        self.g("add", ".")
+        self.g("commit", "-qm", "round 2 brief plus doc change")
+        self.g("push", "-q", "origin", self.branch)
+        # Round 2's non-brief edit lands on main at M2 without a new merged PR under head=branch.
+        self.g("checkout", "-q", "main")
+        (self.top / self.rel).write_text(round2_doc)
+        self.g("commit", "-qam", "round 2 landed without new PR")
+        self.g("push", "-q", "origin", "main")
+        # Keep only Round 1's merged PR #1 (head=c1) in LANDED_PRS.
+        self.prs.write_text(json.dumps({self.branch: [{"number": 1, "state": "closed",
+            "merged_at": "2026-12-20T00:00:00Z", "head": {"ref": self.branch, "sha": c1},
+            "base": {"ref": "main"}}]}))
+        a._LANDED.clear()
+        reuse = {}
+        verdict, _ = a.branch_landed(self.top, self.branch, confirm=True, fresh=True, reuse=reuse)
+        self.assertEqual((verdict, reuse["confirmed"]), ("unknown", False))
+        self.assert_held("cannot tell whether this branch has landed")
+        # Another clone (no reflog) also refuses because C1 does not hold C2's non-brief diff.
+        self.clone_here()
+        reuse2 = {}
+        verdict2, _ = a.branch_landed(self.top, self.branch, confirm=True, fresh=True, reuse=reuse2)
+        self.assertEqual((verdict2, reuse2["confirmed"]), ("unknown", False))
+        self.assert_held("cannot tell whether this branch has landed")
+
+    def test_main_item_verdict_bounds_history_reads_reuses_main_text_and_surfaces_errors(self):
+        answered = MEMO.replace("➤ Answer:", "➤ Answer: A")
+        self.landed(answered)
+        # 1. Answered item reuses main_text (no git show) and bounds nopick_holds/cat-file/diff with env & deadline.
+        real_run = subprocess.run
+        real_raw = k._run_git_raw
+        calls = []
+        def spy_run(cmd, *args, **kw):
+            if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == "git":
+                calls.append(("run", list(cmd), kw.get("timeout"), kw.get("stdin"), kw.get("input"), kw.get("env")))
+            return real_run(cmd, *args, **kw)
+        def spy_raw(top, args, **kw):
+            calls.append(("raw", list(args), kw.get("timeout"), None, kw.get("input"), kw.get("env")))
+            return real_raw(top, args, **kw)
+        deadline = time.time() + 12.0
+        env = k._answer_git_env(self.top, deadline=deadline)
+        with mock.patch.object(a.subprocess, "run", side_effect=spy_run), \
+                mock.patch.object(h.helmlib.subprocess, "run", side_effect=spy_run), \
+                mock.patch.object(k.subprocess, "run", side_effect=spy_run), \
+                mock.patch.object(k, "_run_git_raw", side_effect=spy_raw):
+            why, hist = k._main_item_verdict(self.top, "main", self.rel, answered, ["D1"],
+                                             source_text=MEMO, reader=a, deadline=deadline, env=env)
+        self.assertEqual(hist, False)
+        self.assertIn("D1 is answered already on main", why)
+        self.assertTrue(calls)
+        for kind, argv, tmo, stdin_arg, inp_arg, call_env in calls:
+            self.assertNotIn("show", argv, f"unexpected git show: {argv}")
+            self.assertIsNotNone(tmo, f"unbounded git call: {kind} {argv}")
+            self.assertGreater(tmo, 0)
+            self.assertLessEqual(tmo, 12.5)
+            self.assertIsNotNone(call_env, f"missing non-interactive env: {kind} {argv}")
+            self.assertEqual(call_env.get("GIT_TERMINAL_PROMPT"), "0")
+            if kind == "run" and inp_arg is None:
+                self.assertEqual(stdin_arg, subprocess.DEVNULL)
+        # 1b. Direct ask.item_open without ref_text still bounds git show and surfaces strict_err failures.
+        _, ans_items, _ = k.parse(answered)
+        with self.assertRaises(TimeoutError):
+            a.item_open(k, self.top, self.rel, answered, ans_items[0], ref="refs/remotes/origin/main",
+                        strict=True, deadline=time.time() - 1.0, env=env, strict_err=True)
+        with mock.patch.object(a.subprocess, "run", return_value=subprocess.CompletedProcess([], 128, "", "bad object")):
+            with self.assertRaises(OSError):
+                a.item_open(k, self.top, self.rel, answered, ans_items[0], ref="refs/remotes/origin/main",
+                            strict=True, deadline=time.time() + 5.0, env=env, strict_err=True)
+        # 2. Unreadable nopick_holds (Stop) or expired deadline yields temporary 'could not be read', not 'answered already'.
+        with mock.patch.object(k, "nopick_holds", side_effect=k.Stop("git log failed")):
+            why_err, hist_err = k._main_item_verdict(self.top, "main", self.rel, answered, ["D1"],
+                                                     source_text=MEMO, reader=a)
+        self.assertEqual(hist_err, False)
+        self.assertIn("could not be read", why_err)
+        self.assertNotIn("answered already", why_err)
+        self.assertTrue(k._is_temp_answer_why(why_err))
+        why_exp, _ = k._main_item_verdict(self.top, "main", self.rel, answered, ["D1"],
+                                          source_text=MEMO, reader=a, deadline=time.time() - 1.0)
+        self.assertIn("could not be read", why_exp)
+        self.assertTrue(k._is_temp_answer_why(why_exp))
+
+    def test_plumb_where_ignores_echoed_answered_items_and_feedback_only_saves(self):
+        doc = (MEMO.replace("➤ Answer:", "➤ Answer: A")
+               + "\n- **D2 — Which boat?**\n  - A — Sloop\n  - B — Ketch\n\n"
+                 "  Reversible: yes\n\n  ➤ Recommended: A\n\n  ➤ Answer:\n")
+        self.g("checkout", "-q", self.branch)
+        (self.top / self.rel).write_text(doc)
+        self.g("commit", "-qam", "D1 answered, D2 open")
+        self.head = self.g("rev-parse", "HEAD")
+        self.g("push", "-q", "origin", self.branch)
+        self.g("checkout", "-q", "main")
+        self.landed(doc)
+        # 1. Partial Save echoing D1='A' and answering D2='B' blames only D2, never D1.
+        pin_partial = dict(self.pin, saves=[{"seq": 1, "at": "2026-12-24T01:00:00Z", "from": "Sam",
+                                             "data": {"items": {"D1": "A", "D2": "B"}}}])
+        with mock.patch.object(k, "pins", return_value={self.key: pin_partial}):
+            with self.assertRaises(k.AnswerGuardStop) as cm1:
+                k.plumb_where(self.key)
+        self.assertIn("D2 is still open on main", str(cm1.exception))
+        self.assertNotIn("D1", str(cm1.exception))
+        # 2. Feedback-only Save with blank items skips D-item comparison (does not blame D2).
+        pin_fb_blank = dict(self.pin, saves=[{"seq": 1, "at": "2026-12-24T01:00:00Z", "from": "Sam",
+                                              "data": {"items": {"D1": "", "D2": ""}, "feedback": "note"}}])
+        with mock.patch.object(k, "pins", return_value={self.key: pin_fb_blank}):
+            with self.assertRaises(k.AnswerGuardStop) as cm2:
+                k.plumb_where(self.key)
+        self.assertIn("main needs a PR", str(cm2.exception))
+        self.assertNotIn("D2", str(cm2.exception))
+        # 3. Feedback-only Save echoing already-answered D1='A' keeps the PR explanation and never blames D1.
+        pin_fb_echo = dict(self.pin, saves=[{"seq": 1, "at": "2026-12-24T01:00:00Z", "from": "Sam",
+                                             "data": {"items": {"D1": "A", "D2": ""}, "feedback": "note"}}])
+        with mock.patch.object(k, "pins", return_value={self.key: pin_fb_echo}):
+            with self.assertRaises(k.AnswerGuardStop) as cm3:
+                k.plumb_where(self.key)
+        self.assertIn("main needs a PR", str(cm3.exception))
+        self.assertNotIn("D1", str(cm3.exception))
+
+    def test_sheep_pull_reevaluates_refusal_against_newly_drained_saves(self):
+        class Room:
+            def __init__(self, *args, **kwargs): pass
+            def call(self, *args, **kwargs): return {"ok": True, "tabs": 0}
+        # 1. Landed branch with D1 answered A and D2 open (changed title on main); pin starts with empty saves.
+        doc = (MEMO.replace("➤ Answer:", "➤ Answer: A")
+               + "\n- **D2 — Which boat?**\n  - A — Sloop\n  - B — Ketch\n\n"
+                 "  Reversible: yes\n\n  ➤ Recommended: A\n\n  ➤ Answer:\n")
+        self.g("checkout", "-q", self.branch)
+        (self.top / self.rel).write_text(doc)
+        self.g("commit", "-qam", "two items for pull")
+        self.head = self.g("rev-parse", "HEAD")
+        self.g("push", "-q", "origin", self.branch)
+        self.g("checkout", "-q", "main")
+        self.landed(doc.replace("Which boat?", "Which hull?"))
+        sheep_dir = self.box / "sheep-post-drain"
+        sheep_dir.mkdir()
+        fb_save = {"seq": 1, "at": "2026-12-24T01:00:00Z", "from": "Sam",
+                   "data": {"items": {"D1": "A", "D2": ""}, "feedback": "just feedback"}}
+        def fake_drain(mcp, key, space, **kw):
+            k.update_pin(key, lambda p: dict(p, saves=[fb_save]))
+            return [fb_save]
+        with mock.patch.object(k, "SHEEP_STATE", sheep_dir), mock.patch.object(k, "pins", side_effect=REAL_PINS):
+            k.update_pin(self.key, lambda _: dict(self.pin, saves=[]))
+            with mock.patch.object(k, "Mcp", Room), mock.patch.object(k, "sheep_key", return_value="k"), \
+                    mock.patch.object(k, "sheep_comments", return_value={"comments": []}), \
+                    mock.patch.object(k, "drain_saves", side_effect=fake_drain):
+                with self.assertRaises(k.AnswerGuardStop) as cm1:
+                    k.sheep_pull(self.key, write=True, plumb=True)
+        self.assertIn("main needs a PR", str(cm1.exception))
+        self.assertNotIn("D2 title changed", str(cm1.exception))
+        self.assertNotIn("D1", str(cm1.exception))
+        # 2. Main-keyed non-plumbed write pull: pin starts empty, drain_saves adds a Save carrying displayed sha.
+        main_key = "demo@main:" + self.rel
+        self.landed(MEMO)
+        displayed_sha = self.g("rev-parse", "origin/main")
+        self.landed(MEMO.replace("Which route?", "Which harbour?"))
+        self.g("checkout", "-q", "main")
+        main_save = {"seq": 1, "at": "2026-12-24T01:00:00Z", "from": "Sam",
+                     "data": {"sha": displayed_sha, "items": {"D1": "B"}}}
+        def fake_drain_main(mcp, key, space, **kw):
+            k.update_pin(key, lambda p: dict(p, saves=[main_save]))
+            return [main_save]
+        with mock.patch.object(k, "SHEEP_STATE", sheep_dir), mock.patch.object(k, "pins", side_effect=REAL_PINS):
+            k.update_pin(main_key, lambda _: {"repo_path": str(self.top), "space": "sp-main", "saves": []})
+            with mock.patch.object(k, "Mcp", Room), mock.patch.object(k, "sheep_key", return_value="k"), \
+                    mock.patch.object(k, "sheep_comments", return_value={"comments": []}), \
+                    mock.patch.object(k, "drain_saves", side_effect=fake_drain_main):
+                with self.assertRaises(k.AnswerGuardStop) as cm2:
+                    k.sheep_pull(str(self.top / self.rel), write=True, plumb=False)
+        self.assertIn("D1 title changed on main", str(cm2.exception))
+
+    def test_main_branch_refusal_stops_before_answer_main_on_expired_deadline_or_origin_error(self):
+        with mock.patch.object(k, "answer_main", side_effect=AssertionError("must not call answer_main")) as am:
+            for branch, rel in (("main", None), ("main", self.rel), ("feature", self.rel)):
+                why, hist = k._main_branch_refusal(self.top, branch, rel, deadline=time.time() - 1.0)
+                self.assertFalse(hist)
+                self.assertTrue(k._is_temp_answer_why(why), (branch, rel, why))
+            with mock.patch.object(k, "git", return_value=subprocess.CompletedProcess([], 124, "", "timeout")):
+                for branch in ("main", "feature"):
+                    why, hist = k._main_branch_refusal(self.top, branch, self.rel)
+                    self.assertFalse(hist)
+                    self.assertTrue(k._is_temp_answer_why(why), (branch, why))
+        am.assert_not_called()
+
+    def test_brief_reused_proves_pr_ancestry_when_merge_commit_leaves_scan_main_none(self):
+        # Merge C1 into main via --no-ff while refs/heads/<branch> stays at C1, then another clone pushes brief C2.
+        c1 = self.head
+        self.g("checkout", "-q", "main")
+        self.g("merge", "--no-ff", "-qm", "merge branch", self.branch)
+        self.g("push", "-q", "origin", "main")
+        self.prs.write_text(json.dumps({self.branch: [{"number": 1, "state": "closed",
+            "merged_at": "2026-12-20T00:00:00Z", "head": {"ref": self.branch, "sha": c1},
+            "base": {"ref": "main"}}]}))
+        pusher = self.box / "pusher" / "demo"
+        pusher.parent.mkdir(parents=True, exist_ok=True)
+        self.cmd("clone", "-q", str(self.origin), str(pusher))
+        self.cmd("checkout", "-q", "-b", self.branch, "origin/" + self.branch, top=pusher)
+        brief = pusher / "docs/handoff/new.md"
+        brief.parent.mkdir(parents=True, exist_ok=True)
+        brief.write_text("# Next\n\nBrief-only reuse.\n")
+        self.cmd("add", ".", top=pusher)
+        self.cmd("commit", "-qm", "brief only", top=pusher)
+        self.cmd("push", "-q", "origin", self.branch, top=pusher)
+        self.g("fetch", "-q", "origin", self.branch, "main")
+        a._LANDED.clear()
+        reuse = {}
+        verdict, _ = a.branch_landed(self.top, self.branch, confirm=True, fresh=True, reuse=reuse)
+        self.assertEqual((verdict, reuse["confirmed"]), ("unknown", True))
+        self.assertIsNone(k.landed_answer_refusal(self.top, self.branch, self.rel, ["D1"]))
+
+    def test_drain_doc_road_passes_board_items_to_plumb_where_not_pin_saves(self):
+        doc = (MEMO
+               + "\n- **D2 — Which boat?**\n  - A — Sloop\n  - B — Ketch\n\n"
+                 "  Reversible: yes\n\n  ➤ Recommended: A\n\n  ➤ Answer:\n")
+        self.g("checkout", "-q", self.branch)
+        (self.top / self.rel).write_text(doc)
+        self.g("commit", "-qam", "two items")
+        self.head = self.g("rev-parse", "HEAD")
+        self.g("push", "-q", "origin", self.branch)
+        self.g("checkout", "-q", "main")
+        pin_d1 = dict(self.pin, saves=[{"seq": 1, "at": "2026-12-24T01:00:00Z", "from": "Sam",
+                                        "data": {"items": {"D1": "A", "D2": ""}}}])
+        fields = h.helmlib.doc_decisions(k, doc, {"D2"})[1]
+        env_d2 = {"v": 1, "id": "answer-d2", "kind": "answer", "key": self.key + "#D2",
+                  "hash": fields["D2"]["hash"], "text": "B", "at": 1700000000}
+        rows_d2 = [(env_d2, True, "Sam", "demo", self.branch, self.rel, "D2")]
+        real_guard = k.landed_answer_refusal
+        calls = [0]
+        def land_mid_drain(*args, **kwargs):
+            calls[0] += 1
+            if calls[0] == 1:
+                return None   # passes first guard in _drain_doc_road, then branch lands before plumb_where
+            if calls[0] == 2:
+                self.landed(doc.replace("Which route?", "Which harbour?"))
+            return real_guard(*args, **kwargs)
+        with mock.patch.object(k, "pins", return_value={self.key: pin_d1}), \
+                mock.patch.object(k, "landed_answer_refusal", side_effect=land_mid_drain), \
+                mock.patch.object(k, "Mcp", side_effect=AssertionError("no live board or page")):
+            h._drain_doc_saves(self.key, rows_d2, self.state, time.time())
+        rec = self.state["receipts"]["answer-d2"]
+        self.assertEqual(rec["state"], "retry")
+        self.assertIn("D2 is still open on main", rec["why"])
+        self.assertNotIn("D1", rec["why"])
+
+    def test_nopick_holds_strict_unread_ignores_earlier_directory_at_rel(self):
+        repo = self.box / "dir-then-file"
+        repo.mkdir()
+        self.cmd("init", "-q", top=repo)
+        (repo / "docs/route.md").mkdir(parents=True)
+        (repo / "docs/route.md/old.txt").write_text("was a dir\n")
+        self.cmd("add", ".", top=repo)
+        self.cmd("commit", "-qm", "dir at rel", top=repo)
+        (repo / "docs/route.md/old.txt").unlink()
+        (repo / "docs/route.md").rmdir()
+        answered = MEMO.replace("➤ Answer:", "➤ Answer: A")
+        (repo / "docs/route.md").write_text(answered)
+        self.cmd("add", "-A", top=repo)
+        self.cmd("commit", "-qm", "file at rel", top=repo)
+        self.assertEqual(k.nopick_holds(repo, "HEAD", "docs/route.md", strict_unread=True), {})
+
+    def test_sheep_pull_post_drain_uses_displayed_sha_with_pending_comments(self):
+        class Room:
+            def __init__(self, *args, **kwargs): pass
+            def call(self, *args, **kwargs): return {"ok": True, "tabs": 0}
+        two = (MEMO
+               + "\n- **D2 — Which boat?**\n  - A — Sloop\n  - B — Ketch\n\n"
+                 "  Reversible: yes\n\n  ➤ Recommended: A\n\n  ➤ Answer:\n")
+        main_key = "demo@main:" + self.rel
+        sheep_dir = self.box / "sheep-comments-sha"
+        sheep_dir.mkdir()
+        # 1. D1 open at sha1, retitled & answered B at sha2; Save submits D1='B' from sha1 + pending D2 comment.
+        self.landed(two)
+        sha1 = self.g("rev-parse", "origin/main")
+        self.landed(two.replace("Which route?", "Which harbour?").replace("➤ Answer:", "➤ Answer: B", 1))
+        self.g("checkout", "-q", "main")
+        sv1 = {"seq": 1, "at": "2026-12-24T01:00:00Z", "from": "Sam",
+               "data": {"sha": sha1, "items": {"D1": "B", "D2": ""}}}
+        comment_d2 = [{"id": "c1", "anchor": "D2", "text": "pick A", "from": "Sam", "at": "2026-12-24T01:01:00Z",
+                       "bot": False, "resolved": False, "replies": []}]
+        def fake_drain1(mcp, key, space, **kw):
+            k.update_pin(key, lambda p: dict(p, saves=[sv1]))
+            return [sv1]
+        with mock.patch.object(k, "SHEEP_STATE", sheep_dir), mock.patch.object(k, "pins", side_effect=REAL_PINS):
+            k.update_pin(main_key, lambda _: {"repo_path": str(self.top), "space": "sp-main", "saves": []})
+            with mock.patch.object(k, "Mcp", Room), mock.patch.object(k, "sheep_key", return_value="k"), \
+                    mock.patch.object(k, "sheep_comments", return_value={"comments": []}), \
+                    mock.patch.object(k, "comment_threads", return_value=comment_d2), \
+                    mock.patch.object(k, "drain_saves", side_effect=fake_drain1):
+                with self.assertRaises(k.AnswerGuardStop) as cm1:
+                    k.sheep_pull(str(self.top / self.rel), write=True, plumb=False)
+        self.assertIn("D1 title changed on main", str(cm1.exception))
+        self.assertIn("main needs a PR", str(cm1.exception))
+        self.assertNotIn("D2 title changed", str(cm1.exception))
+        # 2. D1 answered A at sha3, changed to B at sha4; feedback-only Save echoes D1='A' from sha3 + pending D2 comment.
+        self.landed(two.replace("➤ Answer:", "➤ Answer: A", 1))
+        sha3 = self.g("rev-parse", "origin/main")
+        self.landed(two.replace("➤ Answer:", "➤ Answer: B", 1))
+        self.g("checkout", "-q", "main")
+        sv2 = {"seq": 2, "at": "2026-12-24T02:00:00Z", "from": "Sam",
+               "data": {"sha": sha3, "items": {"D1": "A", "D2": ""}, "feedback": "note"}}
+        def fake_drain2(mcp, key, space, **kw):
+            k.update_pin(key, lambda p: dict(p, saves=[sv2]))
+            return [sv2]
+        with mock.patch.object(k, "SHEEP_STATE", sheep_dir), mock.patch.object(k, "pins", side_effect=REAL_PINS):
+            k.update_pin(main_key, lambda _: {"repo_path": str(self.top), "space": "sp-main", "saves": []})
+            with mock.patch.object(k, "Mcp", Room), mock.patch.object(k, "sheep_key", return_value="k"), \
+                    mock.patch.object(k, "sheep_comments", return_value={"comments": []}), \
+                    mock.patch.object(k, "comment_threads", return_value=comment_d2), \
+                    mock.patch.object(k, "drain_saves", side_effect=fake_drain2):
+                with self.assertRaises(k.AnswerGuardStop) as cm2:
+                    k.sheep_pull(str(self.top / self.rel), write=True, plumb=False)
+        self.assertIn("needs a PR", str(cm2.exception))
+        self.assertNotIn("D1", str(cm2.exception))
+        self.assertNotIn("missing on the displayed page", str(cm2.exception))
+        # 3. Feedback-only Save at sha_d1 (doc has only D1); D2 added later at sha_d2 before comment -> never blames D2 missing.
+        self.landed(MEMO)
+        sha_d1 = self.g("rev-parse", "origin/main")
+        self.landed(two)
+        self.g("checkout", "-q", "main")
+        sv_d1 = {"seq": 3, "at": "2026-12-24T03:00:00Z", "from": "Sam",
+                 "data": {"sha": sha_d1, "items": {"D1": ""}, "feedback": "note"}}
+        def fake_drain3(mcp, key, space, **kw):
+            k.update_pin(key, lambda p: dict(p, saves=[sv_d1]))
+            return [sv_d1]
+        with mock.patch.object(k, "SHEEP_STATE", sheep_dir), mock.patch.object(k, "pins", side_effect=REAL_PINS):
+            k.update_pin(main_key, lambda _: {"repo_path": str(self.top), "space": "sp-main", "saves": []})
+            with mock.patch.object(k, "Mcp", Room), mock.patch.object(k, "sheep_key", return_value="k"), \
+                    mock.patch.object(k, "sheep_comments", return_value={"comments": []}), \
+                    mock.patch.object(k, "comment_threads", return_value=comment_d2), \
+                    mock.patch.object(k, "drain_saves", side_effect=fake_drain3):
+                with self.assertRaises(k.AnswerGuardStop) as cm3:
+                    k.sheep_pull(str(self.top / self.rel), write=True, plumb=False)
+        self.assertIn("needs a PR", str(cm3.exception))
+        self.assertNotIn("missing on the displayed page", str(cm3.exception))
+        # 4. Feedback-only Save at sha_old_d2; D2 retitled before comment -> never blames D2 title changed.
+        sha_old_d2 = self.g("rev-parse", "origin/main")
+        self.landed(two.replace("Which boat?", "Which hull?"))
+        self.g("checkout", "-q", "main")
+        sv_old_d2 = {"seq": 4, "at": "2026-12-24T04:00:00Z", "from": "Sam",
+                     "data": {"sha": sha_old_d2, "items": {"D1": "", "D2": ""}, "feedback": "note"}}
+        def fake_drain4(mcp, key, space, **kw):
+            k.update_pin(key, lambda p: dict(p, saves=[sv_old_d2]))
+            return [sv_old_d2]
+        with mock.patch.object(k, "SHEEP_STATE", sheep_dir), mock.patch.object(k, "pins", side_effect=REAL_PINS):
+            k.update_pin(main_key, lambda _: {"repo_path": str(self.top), "space": "sp-main", "saves": []})
+            with mock.patch.object(k, "Mcp", Room), mock.patch.object(k, "sheep_key", return_value="k"), \
+                    mock.patch.object(k, "sheep_comments", return_value={"comments": []}), \
+                    mock.patch.object(k, "comment_threads", return_value=comment_d2), \
+                    mock.patch.object(k, "drain_saves", side_effect=fake_drain4):
+                with self.assertRaises(k.AnswerGuardStop) as cm4:
+                    k.sheep_pull(str(self.top / self.rel), write=True, plumb=False)
+        self.assertIn("needs a PR", str(cm4.exception))
+        self.assertNotIn("D2 title changed", str(cm4.exception))
+        # 5. Comment on D2 that is answered on main still reports D2 answered already.
+        self.landed(two.replace("➤ Answer:\n", "➤ Answer: A\n"))
+        self.g("checkout", "-q", "main")
+        with mock.patch.object(k, "SHEEP_STATE", sheep_dir), mock.patch.object(k, "pins", side_effect=REAL_PINS):
+            k.update_pin(main_key, lambda _: {"repo_path": str(self.top), "space": "sp-main", "saves": []})
+            with mock.patch.object(k, "Mcp", Room), mock.patch.object(k, "sheep_key", return_value="k"), \
+                    mock.patch.object(k, "sheep_comments", return_value={"comments": []}), \
+                    mock.patch.object(k, "comment_threads", return_value=comment_d2), \
+                    mock.patch.object(k, "drain_saves", side_effect=fake_drain3):
+                with self.assertRaises(k.AnswerGuardStop) as cm5:
+                    k.sheep_pull(str(self.top / self.rel), write=True, plumb=False)
+        self.assertIn("D2 is answered already on main", str(cm5.exception))
+
+    def test_displayed_sha_ignores_blank_echoed_keys_and_approve_only_saves(self):
+        main_key = "demo@main:" + self.rel
+        self.landed(MEMO)
+        s1 = self.g("rev-parse", "origin/main")
+        self.landed(MEMO.replace("Which route?", "Which harbour?"))
+        s2 = self.g("rev-parse", "origin/main")
+        self.g("checkout", "-q", "main")
+        sv_ans = {"seq": 1, "at": "2026-12-24T01:00:00Z", "from": "Sam",
+                  "data": {"sha": s1, "items": {"D1": "B", "D2": ""}}}
+        sv_fb = {"seq": 2, "at": "2026-12-24T01:05:00Z", "from": "Sam",
+                 "data": {"sha": s2, "items": {"D1": "", "D2": ""}, "feedback": "note"}}
+        # 1. lookout_act grouping answer Save at s1 with feedback-only Save echoing blank D1 at s2 keeps title check.
+        main_ev = dict(self.event, doc=main_key, branch="main", items=["D1"], seqs=[1, 2])
+        with mock.patch.object(k, "pins", return_value={main_key: {"repo_path": str(self.top), "space": "sp",
+                "saves": [sv_ans, sv_fb]}}), \
+                mock.patch.object(k, "page_saves_outcome"), mock.patch.object(k, "pass_rows", return_value=[]):
+            row = k.lookout_act(main_ev, "test-host", [], False)
+        self.assertIn("D1 title changed on main", row["card"])
+        # 2. sheep_pull pre-drain guard skips Approve-only Saves (with or without sha) beside Answer Save at s1.
+        for ap_data in ({"approve": True}, {"approve": True, "sha": s2}):
+            sv_ap = {"seq": 3, "at": "2026-12-24T01:10:00Z", "from": "Sam", "data": ap_data}
+            with mock.patch.object(k, "pins", return_value={main_key: {"repo_path": str(self.top), "space": "sp",
+                    "saves": [sv_ans, sv_ap]}}):
+                with self.assertRaises(k.AnswerGuardStop) as cm:
+                    k.sheep_pull(str(self.top / self.rel), write=True, plumb=False)
+            self.assertIn("D1 title changed on main", str(cm.exception))
+
+    def test_pruned_landed_branch_filters_echoed_items_against_displayed_or_main(self):
+        doc = (MEMO.replace("➤ Answer:", "➤ Answer: A")
+               + "\n- **D2 — Which boat?**\n  - A — Sloop\n  - B — Ketch\n\n"
+                 "  Reversible: yes\n\n  ➤ Recommended: A\n\n  ➤ Answer:\n")
+        self.g("checkout", "-q", self.branch)
+        (self.top / self.rel).write_text(doc)
+        self.g("commit", "-qam", "D1 answered, D2 open")
+        self.head = self.g("rev-parse", "HEAD")
+        self.g("push", "-q", "origin", self.branch)
+        self.g("checkout", "-q", "main")
+        self.landed(doc)
+        # Delete branch on origin and prune both local and remote-tracking refs; merged PR keeps landing proof.
+        self.cmd("--git-dir", str(self.origin), "update-ref", "-d", "refs/heads/" + self.branch)
+        self.g("branch", "-D", self.branch)
+        self.g("update-ref", "-d", "refs/remotes/origin/" + self.branch)
+        a._LANDED.clear()
+        pin_fb = dict(self.pin, saves=[{"seq": 1, "at": "2026-12-24T01:00:00Z", "from": "Sam",
+                                        "data": {"items": {"D1": "A", "D2": ""}, "feedback": "note"}}])
+        with mock.patch.object(k, "pins", return_value={self.key: pin_fb}):
+            with self.assertRaises(k.AnswerGuardStop) as cm1:
+                k.plumb_where(self.key, origin_tip=True)
+        self.assertIn("main needs a PR", str(cm1.exception))
+        self.assertNotIn("D1", str(cm1.exception))
+        pin_partial = dict(self.pin, saves=[{"seq": 1, "at": "2026-12-24T01:00:00Z", "from": "Sam",
+                                             "data": {"items": {"D1": "A", "D2": "B"}}}])
+        with mock.patch.object(k, "pins", return_value={self.key: pin_partial}):
+            with self.assertRaises(k.AnswerGuardStop) as cm2:
+                k.plumb_where(self.key, origin_tip=True)
+        self.assertIn("main needs a PR", str(cm2.exception))
+        self.assertNotIn("D1", str(cm2.exception))
+        # When the Save carries a readable displayed sha, open and title-change checks work on both plumb_where and lookout_act.
+        pin_sha = dict(self.pin, saves=[{"seq": 1, "at": "2026-12-24T01:00:00Z", "from": "Sam",
+                                         "data": {"sha": self.head, "items": {"D1": "A", "D2": "B"}}}])
+        ev_d2 = dict(self.event, items=["D2"], seqs=[1])
+        with mock.patch.object(k, "pins", return_value={self.key: pin_sha}), \
+                mock.patch.object(k, "page_saves_outcome"), mock.patch.object(k, "pass_rows", return_value=[]):
+            with self.assertRaises(k.AnswerGuardStop) as cm_open:
+                k.plumb_where(self.key, origin_tip=True)
+            row_open = k.lookout_act(ev_d2, "test-host", [], False)
+        self.assertIn("D2 is still open on main", str(cm_open.exception))
+        self.assertNotIn("D1", str(cm_open.exception))
+        self.assertIn("D2 is still open on main", row_open["card"])
+        self.assertIn("main needs a PR", row_open["card"])
+        self.assertNotIn("D1", row_open["card"])
+        self.landed(doc.replace("Which boat?", "Which hull?"))
+        with mock.patch.object(k, "pins", return_value={self.key: pin_sha}), \
+                mock.patch.object(k, "page_saves_outcome"), mock.patch.object(k, "pass_rows", return_value=[]):
+            with self.assertRaises(k.AnswerGuardStop) as cm3:
+                k.plumb_where(self.key, origin_tip=True)
+            row_chg = k.lookout_act(ev_d2, "test-host", [], False)
+        self.assertIn("D2 title changed on main", str(cm3.exception))
+        self.assertNotIn("D1", str(cm3.exception))
+        self.assertIn("D2 title changed on main", row_chg["card"])
+        self.assertNotIn("D1", row_chg["card"])
+
+    def test_displayed_source_ignores_echoed_and_already_landed_items_in_feedback_saves(self):
+        doc_open = (MEMO
+                    + "\n- **D2 — Which boat?**\n  - A — Sloop\n  - B — Ketch\n\n"
+                      "  Reversible: yes\n\n  ➤ Recommended: A\n\n  ➤ Answer:\n")
+        doc_a = doc_open.replace("➤ Answer:", "➤ Answer: A", 1)
+        doc_a_hull = doc_a.replace("Which boat?", "Which hull?")
+        doc_b_hull = doc_a_hull.replace("➤ Answer: A", "➤ Answer: B", 1)
+        self.landed(doc_open)
+        s0 = self.g("rev-parse", "origin/main")
+        self.g("checkout", "-q", self.branch)
+        (self.top / self.rel).write_text(doc_a)
+        self.g("commit", "-qam", "D1 answered A, D2 open")
+        self.head = self.g("rev-parse", "HEAD")
+        self.g("push", "-q", "origin", self.branch)
+        self.g("checkout", "-q", "main")
+        self.landed(doc_a)
+        s1 = self.g("rev-parse", "origin/main")
+        self.landed(doc_a_hull)
+        s2 = self.g("rev-parse", "origin/main")
+        # 1. D1='A' unchanged at s2 while D2 retitled: feedback Save echoing D1='A' at s2 does not discard sv1's s1 SHA.
+        sv1 = {"seq": 1, "at": "2026-12-24T01:00:00Z", "from": "Sam",
+               "data": {"sha": s1, "items": {"D1": "A", "D2": "B"}}}
+        sv2 = {"seq": 2, "at": "2026-12-24T01:05:00Z", "from": "Sam",
+               "data": {"sha": s2, "items": {"D1": "A", "D2": ""}, "feedback": "note"}}
+        why_m1, hist_m1 = k._main_branch_refusal(self.top, "main", self.rel, item_ids=None, saves=[sv1, sv2])
+        self.assertFalse(hist_m1)
+        self.assertIn("D2 title changed on main", why_m1)
+        self.assertNotIn("D1", why_m1)
+        # Same on a pruned landed branch via both plumb_where and lookout_act.
+        self.cmd("--git-dir", str(self.origin), "update-ref", "-d", "refs/heads/" + self.branch)
+        self.g("branch", "-D", self.branch)
+        self.g("update-ref", "-d", "refs/remotes/origin/" + self.branch)
+        a._LANDED.clear()
+        pin_mix = dict(self.pin, saves=[sv1, sv2])
+        ev_mix = dict(self.event, items=["D2"], seqs=[1, 2])
+        with mock.patch.object(k, "pins", return_value={self.key: pin_mix}), \
+                mock.patch.object(k, "page_saves_outcome"), mock.patch.object(k, "pass_rows", return_value=[]):
+            with self.assertRaises(k.AnswerGuardStop) as cm_pruned:
+                k.plumb_where(self.key, origin_tip=True)
+            row_pruned = k.lookout_act(ev_mix, "test-host", [], False)
+        self.assertIn("D2 title changed on main", str(cm_pruned.exception))
+        self.assertNotIn("D1", str(cm_pruned.exception))
+        self.assertIn("D2 title changed on main", row_pruned["card"])
+        self.assertNotIn("D1", row_pruned["card"])
+        # 2. D1 also changed A -> B at s4: neither item_ids=None nor lookout_events' ['D1', 'D2'] drops D2 or blames D1.
+        self.landed(doc_b_hull)
+        s4 = self.g("rev-parse", "origin/main")
+        sv2_s4 = {"seq": 2, "at": "2026-12-24T01:05:00Z", "from": "Sam",
+                  "data": {"sha": s4, "items": {"D1": "B", "D2": ""}, "feedback": "note"}}
+        for ids in (None, ["D1", "D2"]):
+            why_m4, _ = k._main_branch_refusal(self.top, "main", self.rel, item_ids=ids, saves=[sv1, sv2_s4])
+            self.assertIn("D2 title changed on main", why_m4, ids)
+            self.assertNotIn("D1", why_m4, ids)
+        # 3. Un-reloaded tab at s0 submitting D1='A' + feedback beside s1's D2='B' preserves both per-item verdicts.
+        self.landed(doc_a_hull)
+        sv_old = {"seq": 3, "at": "2026-12-24T01:10:00Z", "from": "Sam",
+                  "data": {"sha": s0, "items": {"D1": "A"}, "feedback": "note"}}
+        sv_new = {"seq": 4, "at": "2026-12-24T01:12:00Z", "from": "Sam",
+                  "data": {"sha": s1, "items": {"D2": "B"}}}
+        why_old, _ = k._main_branch_refusal(self.top, "main", self.rel, item_ids=None, saves=[sv_old, sv_new])
+        self.assertIn("D1 is answered already on main", why_old)
+        self.assertIn("D2 title changed on main", why_old)
+
+    def test_submitted_items_matching_main_box_preserve_reopened_and_answered_verdicts(self):
+        doc_open = (MEMO
+                    + "\n- **D2 — Which boat?**\n  - A — Sloop\n  - B — Ketch\n\n"
+                      "  Reversible: yes\n\n  ➤ Recommended: A\n\n  ➤ Answer:\n")
+        self.g("checkout", "-q", self.branch)
+        (self.top / self.rel).write_text(doc_open)
+        self.g("commit", "-qam", "both open on branch")
+        self.head = self.g("rev-parse", "HEAD")
+        self.g("push", "-q", "origin", self.branch)
+        self.g("checkout", "-q", "main")
+        self.landed(doc_open)
+        s0 = self.g("rev-parse", "origin/main")
+        # 1. Option text changed (First -> East) under same title and answered D1='A' on main.
+        self.landed(doc_open.replace("- A — First", "- A — East").replace("➤ Answer:", "➤ Answer: A", 1))
+        main_key = "demo@main:" + self.rel
+        sv_d1 = {"seq": 3, "at": "2026-12-24T01:10:00Z", "from": "Sam",
+                 "data": {"sha": s0, "items": {"D1": "A"}}}
+        sv_both = {"seq": 1, "at": "2026-12-24T01:00:00Z", "from": "Sam",
+                   "data": {"sha": s0, "items": {"D1": "A", "D2": "B"}}}
+        sv_d1_fb = {"seq": 2, "at": "2026-12-24T01:05:00Z", "from": "Sam",
+                    "data": {"sha": s0, "items": {"D1": "A"}, "feedback": "note"}}
+        why_opt, _ = k._main_branch_refusal(self.top, "main", self.rel, item_ids=["D1"], saves=[sv_d1])
+        self.assertIn("D1 is answered already on main", why_opt)
+        # 2. Same question on main with D1 answered 'A' and D2 open: single Save from s0 still reports D1 answered.
+        self.landed(doc_open.replace("➤ Answer:", "➤ Answer: A", 1))
+        why_one, _ = k._main_branch_refusal(self.top, "main", self.rel, item_ids=None, saves=[sv_d1])
+        self.assertIn("D1 is answered already on main", why_one)
+        why_pair, _ = k._main_branch_refusal(self.top, "main", self.rel, item_ids=None, saves=[sv_both])
+        self.assertIn("D1 is answered already on main", why_pair)
+        self.assertIn("D2 is still open on main", why_pair)
+        # Pruned landed branch for option-changed D1='A'.
+        self.landed(doc_open.replace("- A — First", "- A — East").replace("➤ Answer:", "➤ Answer: A", 1))
+        self.cmd("--git-dir", str(self.origin), "update-ref", "-d", "refs/heads/" + self.branch)
+        self.g("branch", "-D", self.branch)
+        self.g("update-ref", "-d", "refs/remotes/origin/" + self.branch)
+        a._LANDED.clear()
+        with mock.patch.object(k, "pins", return_value={self.key: dict(self.pin, saves=[sv_d1])}):
+            with self.assertRaises(k.AnswerGuardStop) as cm_opt:
+                k.plumb_where(self.key, origin_tip=True)
+        self.assertIn("D1 is answered already on main", str(cm_opt.exception))
+        # 3. Reopened D1 overwritten to 'A' by builder commit + D2 answered 'A' on main.
+        doc_reopen = (doc_open.replace("➤ Answer:", "➤ Answer: maybe later\n  > **Reopened.** no listed option picked (2026-12-24)", 1)
+                      .replace("➤ Answer:\n", "➤ Answer: A\n"))
+        self.landed(doc_reopen)
+        (self.top / self.rel).write_text(doc_reopen.replace("➤ Answer: maybe later", "➤ Answer: A", 1))
+        self.g("commit", "-qam", "builder overwrite\n\nCo-Authored-By: Claude")
+        self.g("push", "-q", "origin", "main")
+        # Main-keyed lookout_act & _main_branch_refusal preserve reopened D1 + PR notice.
+        main_ev = dict(self.event, doc=main_key, branch="main", items=["D1", "D2"], seqs=[1])
+        with mock.patch.object(k, "pins", return_value={main_key: {"repo_path": str(self.top), "space": "sp",
+                "saves": [sv_both]}}), mock.patch.object(k, "page_saves_outcome"), mock.patch.object(k, "pass_rows", return_value=[]):
+            row_m = k.lookout_act(main_ev, "test-host", [], False)
+        self.assertIn("D2 is answered already on main", row_m["card"])
+        self.assertIn("D1 is still open on main", row_m["card"])
+        self.assertIn("main needs a PR", row_m["card"])
+        why_fb, _ = k._main_branch_refusal(self.top, "main", self.rel, item_ids=None, saves=[sv_d1_fb])
+        self.assertIn("D1 is still open on main", why_fb)
+        self.assertIn("needs a PR", why_fb)
+        # Pruned landed branch lookout_act & plumb_where agree with surviving branch.
+        pin_both = dict(self.pin, saves=[sv_both])
+        ev_both = dict(self.event, items=["D1", "D2"], seqs=[1])
+        with mock.patch.object(k, "pins", return_value={self.key: pin_both}), \
+                mock.patch.object(k, "page_saves_outcome"), mock.patch.object(k, "pass_rows", return_value=[]):
+            with self.assertRaises(k.AnswerGuardStop) as cm_pruned:
+                k.plumb_where(self.key, origin_tip=True)
+            row_p = k.lookout_act(ev_both, "test-host", [], False)
+        for text in (str(cm_pruned.exception), row_p["card"]):
+            self.assertIn("D2 is answered already on main", text)
+            self.assertIn("D1 is still open on main", text)
+            self.assertIn("main needs a PR", text)
+
+    def test_displayed_source_unread_blob_returns_temporary_retry_and_preserves_prior_reason(self):
+        self.landed(MEMO)
+        s1 = self.g("rev-parse", "origin/main")
+        self.landed(MEMO.replace("Which route?", "Which harbour?"))
+        sv = {"seq": 1, "at": "2026-12-24T01:00:00Z", "from": "Sam",
+              "data": {"sha": s1, "items": {"D1": "B"}}}
+        # Baseline: readable s1 detects title change.
+        prior_why, hist0 = k._main_branch_refusal(self.top, "main", self.rel, item_ids=["D1"], saves=[sv])
+        self.assertFalse(hist0)
+        self.assertIn("D1 title changed on main", prior_why)
+        # 1. Unread blob on existing commit s1 returns temporary retry, preserving prior specific reason.
+        real_blob = k._read_git_blob
+        def unread_s1(top, ref, rel, **kw):
+            if ref == s1:
+                return "unread", "timed out reading " + rel
+            return real_blob(top, ref, rel, **kw)
+        with mock.patch.object(k, "_read_git_blob", side_effect=unread_s1):
+            why_tmp, hist_tmp = k._main_branch_refusal(self.top, "main", self.rel, item_ids=["D1"], saves=[sv])
+        self.assertFalse(hist_tmp)
+        self.assertTrue(k._is_temp_answer_why(why_tmp), why_tmp)
+        self.assertIn("could not be read", why_tmp)
+        merged, kept_prior = k._merge_prior_why(why_tmp, prior_why)
+        self.assertIn("D1 title changed on main", merged)
+        self.assertEqual(kept_prior, prior_why)
+        # 2. Same temporary retry on a pruned landed branch.
+        self.cmd("--git-dir", str(self.origin), "update-ref", "-d", "refs/heads/" + self.branch)
+        self.g("branch", "-D", self.branch)
+        self.g("update-ref", "-d", "refs/remotes/origin/" + self.branch)
+        a._LANDED.clear()
+        with mock.patch.object(k, "_read_git_blob", side_effect=unread_s1):
+            why_pruned, hist_p = k.landed_answer_refusal(self.top, self.branch, self.rel, item_ids=["D1"], saves=[sv])
+        self.assertFalse(hist_p)
+        self.assertTrue(k._is_temp_answer_why(why_pruned), why_pruned)
+        self.assertIn("could not be read", why_pruned)
+        # 3. Exhausted budget inside _displayed_source returns unread detail.
+        _, _, unread_exp = k._displayed_source(self.top, self.rel, [sv], MEMO, item_ids=["D1"],
+                                               deadline=time.time() - 1.0)
+        self.assertIsNotNone(unread_exp)
+        self.assertIn("budget exhausted", unread_exp)
+        # 4. Absent/pruned commit still resolves as missing (non-temporary PR fallback).
+        sv_gone = {"seq": 2, "at": "2026-12-24T01:05:00Z", "from": "Sam",
+                   "data": {"sha": "0" * 40, "items": {"D1": "B"}}}
+        why_gone, _ = k._main_branch_refusal(self.top, "main", self.rel, item_ids=["D1"], saves=[sv_gone])
+        self.assertFalse(k._is_temp_answer_why(why_gone), why_gone)
+        self.assertIn("needs a PR", why_gone)
+        self.assertNotIn("still open", why_gone)
+
+    def test_lookout_events_to_act_recovers_submitted_items_matching_main_box(self):
+        doc_open = (MEMO
+                    + "\n- **D2 — Which boat?**\n  - A — Sloop\n  - B — Ketch\n\n"
+                      "  Reversible: yes\n\n  ➤ Recommended: A\n\n  ➤ Answer:\n")
+        self.g("checkout", "-q", self.branch)
+        (self.top / self.rel).write_text(doc_open)
+        self.g("commit", "-qam", "both open on branch")
+        self.head = self.g("rev-parse", "HEAD")
+        self.g("push", "-q", "origin", self.branch)
+        self.g("checkout", "-q", "main")
+        self.landed(doc_open)
+        s0 = self.g("rev-parse", "origin/main")
+        # Prune branch refs to exercise approve_split routing of a pruned landed branch too.
+        self.cmd("--git-dir", str(self.origin), "update-ref", "-d", "refs/heads/" + self.branch)
+        self.g("branch", "-D", self.branch)
+        self.g("update-ref", "-d", "refs/remotes/origin/" + self.branch)
+        a._LANDED.clear()
+        main_key = "demo@main:" + self.rel
+        sv_both = {"seq": 1, "at": "2026-12-24T01:00:00Z", "from": "Sam",
+                   "data": {"sha": s0, "items": {"D1": "A", "D2": "B"}}}
+        sv_d1_fb = {"seq": 2, "at": "2026-12-24T01:05:00Z", "from": "Sam",
+                    "data": {"sha": s0, "items": {"D1": "A"}, "feedback": "note"}}
+
+        def run_pass(pinned, asks, only_key):
+            mcp = mock.MagicMock()
+            mcp.key = "k"
+            prev = {"open": {}, "comments": {}, "pending": [], "read": {}}
+            with mock.patch.object(k, "pins", return_value=pinned), \
+                    mock.patch.object(k, "drain_saves"), \
+                    mock.patch.object(k, "sheep_key", return_value="k"), \
+                    mock.patch.object(k, "sheep_comments", return_value={"comments": []}), \
+                    mock.patch.object(k, "watch_silent", return_value=None), \
+                    mock.patch.object(k, "page_saves_outcome"), \
+                    mock.patch.object(k, "pass_rows", return_value=[]):
+                evs, _ = k.lookout_events(asks, prev, pinned, [], [mcp, 0], True, [], only={only_key})
+                save_evs = [e for e in evs if e["kind"] == "save"]
+                self.assertEqual(len(save_evs), 1, save_evs)
+                ev = save_evs[0]
+                row = k.lookout_act(ev, "test-host", [], False)
+            return ev, row
+
+        def main_pin(sv):
+            return {main_key: {"repo_path": str(self.top), "space": "sp-main", "saves": [sv]}}
+
+        def approve_pin(sv):
+            return {self.key: {"repo_path": str(self.top), "space": "sp-br",
+                               "approve_drawn": k.now_ts(), "saves": [sv]}}
+
+        # 1. Option text changed on main (First -> East), D1 answered A, D2 open.
+        self.landed(doc_open.replace("- A — First", "- A — East").replace("➤ Answer:", "➤ Answer: A", 1))
+        for label, pinned, asks, only_key in (
+            ("main-both", main_pin(sv_both), {main_key: ["D1", "D2"]}, main_key),
+            ("approve-both", approve_pin(sv_both), {}, self.key),
+        ):
+            ev, row = run_pass(pinned, asks, only_key)
+            self.assertEqual(ev["doc"], main_key, label)
+            self.assertEqual(ev["items"], ["D2"], label)
+            self.assertIn("D1 is answered already on main", row["card"], label)
+            self.assertIn("D2 is still open on main", row["card"], label)
+            self.assertIn("main needs a PR", row["card"], label)
+        for label, pinned, asks, only_key in (
+            ("main-fb", main_pin(sv_d1_fb), {main_key: ["D1", "D2"]}, main_key),
+            ("approve-fb", approve_pin(sv_d1_fb), {}, self.key),
+        ):
+            ev, row = run_pass(pinned, asks, only_key)
+            self.assertEqual(ev["doc"], main_key, label)
+            self.assertEqual(ev["items"], [], label)
+            self.assertIn("D1 is answered already on main", row["card"], label)
+
+        # 2. Same question on main with D1 answered A and D2 open.
+        self.landed(doc_open.replace("➤ Answer:", "➤ Answer: A", 1))
+        s1 = self.g("rev-parse", "origin/main")
+        for label, pinned, asks, only_key in (
+            ("same-main", main_pin(sv_both), {main_key: ["D1", "D2"]}, main_key),
+            ("same-approve", approve_pin(sv_both), {}, self.key),
+        ):
+            ev, row = run_pass(pinned, asks, only_key)
+            self.assertEqual(ev["doc"], main_key, label)
+            self.assertEqual(ev["items"], ["D2"], label)
+            self.assertIn("D1 is answered already on main", row["card"], label)
+            self.assertIn("D2 is still open on main", row["card"], label)
+            self.assertIn("main needs a PR", row["card"], label)
+        # Echoed already-answered D1 from s1 (where D1 was already A) beside feedback still skips D1.
+        sv_echo = {"seq": 3, "at": "2026-12-24T01:10:00Z", "from": "Sam",
+                   "data": {"sha": s1, "items": {"D1": "A"}, "feedback": "note"}}
+        ev_echo, row_echo = run_pass(main_pin(sv_echo), {main_key: ["D2"]}, main_key)
+        self.assertEqual(ev_echo["items"], [])
+        self.assertIn("needs a PR", row_echo["card"])
+        self.assertNotIn("D1", row_echo["card"])
+
+        # 3. Reopened D1 (overwritten to A by builder commit) + D2 answered A on main.
+        doc_reopen = (doc_open.replace("➤ Answer:", "➤ Answer: maybe later\n  > **Reopened.** no listed option picked (2026-12-24)", 1)
+                      .replace("➤ Answer:\n", "➤ Answer: A\n"))
+        self.landed(doc_reopen)
+        (self.top / self.rel).write_text(doc_reopen.replace("➤ Answer: maybe later", "➤ Answer: A", 1))
+        self.g("commit", "-qam", "builder overwrite\n\nCo-Authored-By: Claude")
+        self.g("push", "-q", "origin", "main")
+        ev_rb, row_rb = run_pass(main_pin(sv_both), {main_key: ["D1", "D2"]}, main_key)
+        self.assertEqual(ev_rb["items"], ["D2"])
+        self.assertIn("D2 is answered already on main", row_rb["card"])
+        self.assertIn("D1 is still open on main", row_rb["card"])
+        self.assertIn("main needs a PR", row_rb["card"])
+        ev_rf, row_rf = run_pass(main_pin(sv_d1_fb), {main_key: ["D1", "D2"]}, main_key)
+        self.assertEqual(ev_rf["items"], [])
+        self.assertIn("D1 is still open on main", row_rf["card"])
+        self.assertIn("needs a PR", row_rf["card"])
+        # Reopened D1 (overwritten to A) + D2 still open on pruned approve_drawn branch routed by approve_split.
+        doc_reopen_d2open = doc_open.replace(
+            "➤ Answer:", "➤ Answer: maybe later\n  > **Reopened.** no listed option picked (2026-12-24)", 1)
+        self.landed(doc_reopen_d2open)
+        (self.top / self.rel).write_text(doc_reopen_d2open.replace("➤ Answer: maybe later", "➤ Answer: A", 1))
+        self.g("commit", "-qam", "builder overwrite 2\n\nCo-Authored-By: Claude")
+        self.g("push", "-q", "origin", "main")
+        ev_ra, row_ra = run_pass(approve_pin(sv_d1_fb), {}, self.key)
+        self.assertEqual(ev_ra["doc"], main_key)
+        self.assertEqual(ev_ra["items"], [])
+        self.assertIn("D1 is still open on main", row_ra["card"])
+        self.assertIn("needs a PR", row_ra["card"])
+
+    def proof(self):
+        a._LANDED.clear()
+        reuse = {}
+        verdict, _ = a.branch_landed(self.top, self.branch, confirm=True, fresh=True, reuse=reuse)
+        return verdict, reuse["confirmed"]
+
+    def test_an_original_brief_amended_after_the_landing_is_no_new_brief(self):
+        self.old_brief()
+        self.g("checkout", "-q", self.branch)
+        self.commit_at("original brief, reworded", extra=("--amend",))
+        self.g("push", "-qf", "origin", self.branch)
+        self.g("checkout", "-q", "main")
+        self.assertIn("commit (amend)", self.g("reflog", "show", "HEAD"))
+        self.assertEqual(self.proof(), ("unknown", False))
+        self.assertIn("cannot tell whether", k.landed_answer_refusal(self.top, self.branch, self.rel, ["D1"])[0])
+
+    def test_a_new_brief_with_a_name_past_ascii_is_proved(self):
+        self.reuse_by_brief("n\u00e4chste.md")
+        self.assertEqual(self.proof(), ("unknown", True))
+
+    def test_one_judgement_asks_github_and_scans_main_once_for_all_its_briefs(self):
+        self.g("checkout", "-q", self.branch)
+        folder = self.top / "docs/handoff"
+        folder.mkdir(parents=True, exist_ok=True)
+        for n in range(4):
+            (folder / ("old%d.md" % n)).write_text("# Original work %d\n" % n)
+        self.g("add", ".")
+        self.commit_at("original briefs")
+        self.head = self.g("rev-parse", "HEAD")
+        self.g("push", "-q", "origin", self.branch)
+        self.g("checkout", "-q", "main")
+        self.landed()
+        lm = a.helmlib._landed_mod()
+        real, asked = a.brief_reused, []
+        def briefs_only(*args, **kw):   # the landing's own judgement reads both roads too: count the briefs' alone
+            with mock.patch.object(a.helmlib, "_landed_mod", return_value=lm), \
+                    mock.patch.object(lm, "_prs", side_effect=lambda *x, **y: asked.append("prs") or []), \
+                    mock.patch.object(lm, "scan_main", side_effect=lambda *x, **y: asked.append("scan")):
+                return real(*args, **kw)
+        with mock.patch.object(a, "brief_reused", side_effect=briefs_only) as briefs:
+            self.assertEqual(self.proof(), ("unknown", False))
+        self.assertEqual((briefs.call_count, sorted(asked)), (4, ["prs", "scan"]))
+        def fails(*x, **y):
+            asked.append("prs")
+            raise lm.Unknown("no answer")
+        asked.clear()
+        shared, tip = {}, self.g("rev-parse", "refs/remotes/origin/" + self.branch)
+        with mock.patch.object(a.helmlib, "_landed_mod", return_value=lm), mock.patch.object(lm, "_prs", side_effect=fails):
+            for n in range(2):
+                self.assertFalse(a.brief_reused(self.top, self.branch, "docs/handoff/old%d.md" % n, tip=tip,
+                                                confirmed=True, shared=shared))
+        self.assertEqual(asked, ["prs"])
+
+    def test_a_save_is_judged_by_the_page_it_was_given_on_while_the_branch_stands(self):
+        shown = self.g("rev-parse", "refs/remotes/origin/" + self.branch)
+        reworded = MEMO.replace("Which route?", "Which vendor pays?")
+        self.g("checkout", "-q", self.branch)
+        (self.top / self.rel).write_text(reworded)
+        self.g("commit", "-qam", "reword the question")
+        self.head = self.g("rev-parse", "HEAD")
+        self.g("push", "-q", "origin", self.branch)
+        self.g("checkout", "-q", "main")
+        self.landed(reworded)
+        def why(sha):
+            save = {"seq": 1, "data": {"sha": sha, "items": {"D1": "B"}}}
+            return k.landed_answer_refusal(self.top, self.branch, self.rel, saves=[save])[0]
+        self.assertIn("D1 title changed on main", why(shown))
+        self.assertIn("D1 is still open on main", why(self.head))
+        self.assertIn("D1 is still open on main", why(""))   # an old page that names no revision: the branch's copy
+
+    def test_a_main_that_does_not_parse_is_no_passing_failure(self):
+        twice = MEMO + MEMO[MEMO.index("- **D1"):]
+        self.landed(twice)
+        why, historical = k.landed_answer_refusal(self.top, self.branch, self.rel, ["D1"])
+        self.assertIn("does not parse", why)
+        self.assertEqual((k._is_temp_answer_why(why), historical), (False, False))
+
+    def test_a_second_verdict_that_fails_keeps_the_first_ones_reason(self):
+        first = "This branch has landed; D1 is answered already on main; D2 is still open on main (main needs a PR)"
+        failed = "main could not be read (timed out); saved words wait for retry"
+        both = k._merge_prior_why(failed, first)[0]
+        self.assertEqual(both, "%s (previously: %s)" % (failed, first))
+        # the receipt's or the row's own merge neither nests it nor puts an older reason in its place
+        self.assertEqual(k._merge_prior_why(both, "an older reason"), (both, first))
+        doc = (MEMO.replace("\u27a4 Answer:", "\u27a4 Answer: A")
+               + "\n- **D2 \u2014 Which boat?**\n  - A \u2014 Sloop\n  - B \u2014 Ketch\n\n"
+                 "  Reversible: yes\n\n  \u27a4 Recommended: A\n\n  \u27a4 Answer:\n")
+        rows = []
+        for d in ("D1", "D2"):
+            fields = h.helmlib.doc_decisions(k, doc.replace("\u27a4 Answer: A", "\u27a4 Answer:"), {d})[1]
+            rows.append(({"v": 1, "id": "answer-" + d, "kind": "answer", "key": self.key + "#" + d,
+                          "hash": fields[d]["hash"], "text": "A", "at": 1700000000},
+                         True, "Sam", "demo", self.branch, self.rel, d))
+        self.landed(doc)
+        with mock.patch.object(k, "landed_answer_refusal", side_effect=[(first, False), (failed, False)]) as guard, \
+                mock.patch.object(k, "Mcp", side_effect=AssertionError("no live board or page")):
+            h._drain_doc_saves(self.key, rows, self.state, time.time())
+        self.assertEqual(guard.call_count, 2)
+        self.assertEqual(self.state["receipts"]["answer-D1"]["state"], "pushed")
+        self.assertEqual(self.state["receipts"]["answer-D2"]["why"], both)
+
+    def test_a_question_not_compared_is_named_beside_one_that_was(self):
+        doc = (MEMO + "\n- **D2 \u2014 Which boat?**\n  - A \u2014 Sloop\n  - B \u2014 Ketch\n\n"
+                      "  Reversible: yes\n\n  \u27a4 Recommended: A\n\n  \u27a4 Answer:\n")
+        self.landed(doc)
+        save = {"seq": 1, "data": {"sha": self.g("rev-parse", "origin/main"), "items": {"D1": "B"}}}
+        why = k._main_branch_refusal(self.top, "main", self.rel, saves=[save], extra_items=["D2"])[0]
+        self.assertIn("D1 is still open on main", why)
+        self.assertIn("D2 waits too, not compared with its page", why)
 
 
 if __name__ == "__main__":

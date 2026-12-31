@@ -60,6 +60,15 @@
   `sheep_wait`'s `due()`, stops no Approve's receipt on a landed doc, and triggers no lookout pass
   (`tests/test_lookout.sh`, `tests/watch_job.sh`, `tests/deploy_saves.py`).
 
+- answer-to-merged-branch-redo S4 (2026-12-30): `landed_answer_refusal` accepts proved post-landing brief reuse from
+  `ask.branch_landed(..., reuse=...)` without reading main's Record while keeping a live source's own Record
+  authoritative; for landed branches and pages already keyed on configured main (`_main_branch_refusal`),
+  `_main_item_verdict` compares each submitted item, by the revision its page showed when that reads, on one
+  main read, reporting distinct reasons for still open (including reopened via `ask.item_open`), missing document,
+  missing item, changed title, answered already, and unread main, and `plumb_where` re-verifies the confirmed origin tip
+  after a recheck fetch. A doc that does not parse is no passing failure, so an Approve on it still gets its receipt, and
+  a second verdict that fails to read keeps the first one's reason (`modules/helm/tests/test_landed_answers.py`).
+
 - suite-job-guard (2026-12-28): `tests/check.sh` runs under the shared launcher sentinel in `modules/regatta/tests/lib/suite.sh`.
 - Internal `reader_project` carries the raw form's comment ids and exact private placement records through the
   reader's retained own lines, including hidden repeats and split table rows (reader-page S13). Validation and

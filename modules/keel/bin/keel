@@ -6614,10 +6614,15 @@ def _update_retired(retired, cur, prev):
             retired[d] = now[0]
 
 
-def renamed_from(top, parent, sha, rel, unread=None):
+def renamed_from(top, parent, sha, rel, unread=None, deadline=None, env=None):
     """The path `sha` moved to `rel` from, against `parent` (git's rename detection), or None. UNREAD (a list): receives
     why git did not read it, which is no word that there was no move."""
-    r = git(top, "diff", "-M", "--name-status", "--diff-filter=R", parent, sha, check=False)
+    tmo = None if deadline is None else _answer_net_timeout(deadline)
+    if tmo is not None and tmo <= 0:
+        if unread is not None:
+            unread.append("git diff timed out")
+        return None
+    r = git(top, "diff", "-M", "--name-status", "--diff-filter=R", parent, sha, check=False, timeout=tmo, env=env)
     if r.returncode and unread is not None:
         unread.append("git diff failed (exit %d)" % r.returncode)
     for line in (r.stdout or "").splitlines() if r.returncode == 0 else []:
@@ -6627,7 +6632,8 @@ def renamed_from(top, parent, sha, rel, unread=None):
     return None
 
 
-def nopick_holds(top, ref, rel, _depth=0, _state=False, released=None, save=None, retired=None):
+def nopick_holds(top, ref, rel, _depth=0, _state=False, released=None, save=None, retired=None,
+                 deadline=None, env=None, strict_unread=False):
     """{Dn: sha} — the items of `rel` at `ref` whose no-pick answer still holds the step after them, each
     with the commit its hold started at. Each commit that touched the doc, oldest first, is judged against
     its own first parent's version (never the log's previous entry, which after a fork is another line's).
@@ -6649,7 +6655,11 @@ def nopick_holds(top, ref, rel, _depth=0, _state=False, released=None, save=None
     dropped too, which is why the `Design pass.` line releases on its own). An answer that never met intake
     (answered and landed before S3, or typed into the doc and committed by a session) holds nothing on `main`."""
     # the branch's own line (round 2): a side line's commits count only as the merge brings their text in
-    r = git(top, "log", "--first-parent", "--reverse", "--format=%H%x1f%P%x1f%B%x1e", ref, "--", rel, check=False)
+    tmo = None if deadline is None else _answer_net_timeout(deadline)
+    if tmo is not None and tmo <= 0:
+        raise Stop("git log timed out before reading %s's history at %s" % (rel, ref))
+    r = git(top, "log", "--first-parent", "--reverse", "--format=%H%x1f%P%x1f%B%x1e", ref, "--", rel,
+            check=False, timeout=tmo, env=env)
     if r.returncode:   # the review loop's round 2: a log that fails is no history, never "not held"
         raise Stop("git log could not read %s's history at %s: %s" % (rel, ref, (r.stderr or "").strip()[:120]))
     raw = r.stdout
@@ -6662,7 +6672,12 @@ def nopick_holds(top, ref, rel, _depth=0, _state=False, released=None, save=None
     # `git show` and two parses per commit. Along the first-parent line a commit's first parent holds the
     # version the previous entry left (no first-parent commit between them changed the doc), and the oldest
     # entry's parent had none: path-limited first-parent history lists every change on the line
-    blobs = _blobs_at(top, ["%s:%s" % (r[0], rel) for r in recs])
+    blob_kw = {}
+    if deadline is not None:
+        blob_kw["deadline"] = deadline
+    if env is not None:
+        blob_kw["env"] = env
+    blobs = _blobs_at(top, ["%s:%s" % (r[0], rel) for r in recs], **blob_kw)
     if save is not None and not _state:
         stext, sviewers = save
         sbody = "Keel: %s — Save\n\n%s%s\n" % (
@@ -6674,12 +6689,26 @@ def nopick_holds(top, ref, rel, _depth=0, _state=False, released=None, save=None
     # holds and its last version, or the move's commit, not the owner's, would start the doc afresh and drop them
     # (round 2: the whole walk state, so an old version that did not read is cleared by the next one that does here)
     if recs and recs[0][1] and _depth < 8:
-        old = renamed_from(top, recs[0][1][0], recs[0][0], rel)
+        ren_unread = [] if strict_unread else None
+        ren_kw = dict(blob_kw)
+        if ren_unread is not None:
+            ren_kw["unread"] = ren_unread
+        old = renamed_from(top, recs[0][1][0], recs[0][0], rel, **ren_kw)
+        if ren_unread:
+            raise Stop("git diff could not check rename for %s: %s" % (rel, ren_unread[0]))
         if old:
-            held, prev, last_unread, gap_owner, gap_text = nopick_holds(top, recs[0][1][0], old, _depth + 1, _state=True,
-                                                                                released=released, retired=retired)
+            held, prev, last_unread, gap_owner, gap_text = nopick_holds(
+                top, recs[0][1][0], old, _depth + 1, _state=True, released=released, retired=retired,
+                deadline=deadline, env=env, strict_unread=strict_unread)
     for (sha, parents, body), (oid, blob) in zip(recs, blobs):
         if blob is None:
+            if strict_unread:
+                tmo_ls = None if deadline is None else _answer_net_timeout(deadline)
+                if tmo_ls is not None and tmo_ls <= 0:
+                    raise Stop("git ls-tree timed out checking %s at %s" % (rel, sha[:7]))
+                lt = git(top, "--literal-pathspecs", "ls-tree", sha, "--", rel, check=False, timeout=tmo_ls, env=env)
+                if lt.returncode != 0 or any(line.split("\t", 1)[0].split()[1:2] == ["blob"] for line in lt.stdout.splitlines()):
+                    raise Stop("blob unreadable for %s at %s" % (rel, sha[:7]))
             held, prev, last_unread, gap_owner = {}, {}, None, False   # the doc removed at this commit
             if retired is not None:
                 retired.clear()
@@ -6749,14 +6778,17 @@ def nopick_holds(top, ref, rel, _depth=0, _state=False, released=None, save=None
     return held
 
 
-def _blobs_at(top, specs):
+def _blobs_at(top, specs, deadline=None, env=None):
     """[(oid, text)] of each `<rev>:<path>` in `specs`, read through one `git cat-file --batch`; (None, None) where
     git has no blob there (the doc absent at that commit, or the path a folder then)."""
     if not specs:
         return []
+    tmo = 120 if deadline is None else _answer_net_timeout(deadline)
+    if deadline is not None and tmo <= 0:
+        raise Stop("git cat-file timed out before reading %s's versions" % specs[0].split(":", 1)[-1])
     try:
         r = subprocess.run(["git", "-C", str(top), "cat-file", "--batch"], input="\n".join(specs).encode() + b"\n",
-                           capture_output=True, timeout=120)
+                           capture_output=True, timeout=tmo, env=env)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise Stop("git cat-file could not read %s's versions: %s" % (specs[0].split(":", 1)[-1], e))
     if r.returncode:   # a missing object is a "missing" line, not an exit: a non-zero exit read nothing
@@ -20956,10 +20988,13 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
     else:
         p, top, branch, rel, slug, key, _ = sheep_where(memo)
         if write:
-            why = landed_answer_refusal(top, branch, rel, unpublished_ok=True, record_ok=True) or _main_branch_refusal(top, branch, rel)
+            pin_saves = (pins().get(key) or {}).get("saves") or []
+            non_approve = [sv for sv in pin_saves if not wordless(sv)]
+            why = (landed_answer_refusal(top, branch, rel, unpublished_ok=True, record_ok=True, saves=non_approve or None)
+                   or _main_branch_refusal(top, branch, rel, saves=non_approve or None))
             if why:
                 answer_refusal, historical = why
-                if any(not wordless(sv) for sv in (pins().get(key) or {}).get("saves") or []):
+                if non_approve:
                     raise AnswerGuardStop(answer_refusal, historical=historical)
     # the pin, else the doc's `Routed:` line (doc_page): a host that never deployed the page reads it too
     pin = doc_page(key, p.read_text() if p else loc["text"], top=top, rel=rel)
@@ -21038,10 +21073,22 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
     # An Approve has its own main/deleted/unread verdict and can leave a receipt without writing the doc.
     # Drain it first, retaining any pending words; consumed threads do not block its receipt.
     # An unread/temporary landing proof grants no Approve exception either.
-    if answer_refusal and (any(not wordless(sv) for sv in pin.get("saves") or [])
-                           or sheep_answers(threads, pin, take=take)[1]
-                           or (_is_temp_answer_why(answer_refusal) and any(map(is_approve, pin.get("saves") or [])))):
-        raise AnswerGuardStop(answer_refusal, historical=historical)
+    if answer_refusal:
+        drained_saves = pin.get("saves") or []
+        non_approve = [sv for sv in drained_saves if not wordless(sv)]
+        pending_threads = sheep_answers(threads, pin, take=take)[1]
+        if non_approve or pending_threads or (_is_temp_answer_why(answer_refusal) and any(map(is_approve, drained_saves))):
+            if not _is_temp_answer_why(answer_refusal) and (non_approve or pending_threads):
+                t_items = sorted({w for _, w in pending_threads if re.fullmatch(r"D\d+", str(w))}, key=id_key)
+                re_items = None if non_approve else t_items
+                re_extra = t_items if (non_approve and t_items) else None
+                re_why = (landed_answer_refusal(top, branch, rel, re_items, unpublished_ok=not plumb, record_ok=True,
+                                                saves=non_approve or None, extra_items=re_extra)
+                          or _main_branch_refusal(top, branch, rel, re_items, saves=non_approve or None,
+                                                  extra_items=re_extra))
+                if re_why:   # a passing failure keeps what the first verdict found
+                    answer_refusal, historical = _merge_prior_why(re_why[0], answer_refusal)[0], re_why[1]
+            raise AnswerGuardStop(answer_refusal, historical=historical)
     if write and not answer_refusal and record_banner(p.read_text() if p else loc["text"]):
         threads, pin, out["record_held"] = record_leaves(threads, pin, rel, take, (top, "HEAD", p.read_text()) if p else (
             top, loc["base"], loc["text"]))
@@ -24287,6 +24334,8 @@ def _merge_prior_why(why, prior, is_temp=None, prior_specific=False):
     temp = _is_temp_answer_why(why) if is_temp is None else bool(is_temp)
     if not temp:
         return why, why
+    if " (previously: " in why:   # this pass's own specific verdict is in it already
+        return why, why.split(" (previously: ", 1)[1][:-1]
     if prior and (prior_specific or not _is_temp_answer_why(prior)):
         head = why if len(why) <= 160 else why[:157].rstrip() + "..."
         tail = prior if len(prior) <= 180 else prior[:177].rstrip() + "..."
@@ -24324,24 +24373,252 @@ def _record_takes_none(top: object, ref: str, rel: str, item_ids: list) -> bool:
     return kind == "ok" and record_banner(text) and record_stop(top, ref, rel, text, item_ids)[1]
 
 
-def _main_branch_refusal(top, branch, rel=None):
+def _saves_item_ids(saves, text=None):
+    """Submitted D-item ids carried by SAVES, in id order. Returns None when SAVES is empty, and [] when non-empty
+    Saves submit no D-item answers (distinct from None so feedback-only Saves skip D-item comparison). When TEXT is
+    given, excludes already-answered items echoed unchanged from TEXT (via save_items)."""
+    if not saves:
+        return None
+    if text is not None:
+        return sorted({str(d) for sv in saves for d in save_items(sv, text)
+                       if re.fullmatch(r"D\d+", str(d))}, key=id_key)
+    return sorted({str(d) for sv in saves if isinstance(sv.get("data"), dict)
+                   and isinstance(sv["data"].get("items"), dict)
+                   for d, v in sv["data"]["items"].items()
+                   if re.fullmatch(r"D\d+", str(d)) and str(v or "").strip()}, key=id_key)
+
+
+def _merge_item_ids(eff_items: object, extra_items: object) -> object:
+    """Union resolved D-item ids with pending-comment D-item ids, keeping None/[] when no extras apply."""
+    if not extra_items:
+        return eff_items
+    extras = [str(d) for d in extra_items if re.fullmatch(r"D\d+", str(d))]
+    if not extras:
+        return eff_items
+    return sorted(set(eff_items or ()) | set(extras), key=id_key)
+
+
+def _read_commit_blob(top: object, sha: str, rel: str, env: "dict | None" = None,
+                      deadline: "float | None" = None) -> tuple:
+    """Read REL at commit SHA, distinguishing an absent/pruned commit ('missing') from a timeout,
+    exhausted budget, or unreadable object on an existing commit ('unread')."""
+    if not sha or not top or not rel:
+        return "missing", ""
+    tmo = _answer_net_timeout(deadline)
+    if tmo <= 0:
+        return "unread", "budget exhausted before reading %s at %s" % (rel, sha[:7])
+    chk = git(top, "rev-parse", "-q", "--verify", sha + "^{commit}", check=False, timeout=tmo, env=env)
+    if chk.returncode == 1:
+        return "missing", ""
+    if chk.returncode != 0:
+        return "unread", (chk.stderr or "").strip() or "could not check commit %s" % sha[:7]
+    return _read_git_blob(top, sha, rel, env=env, deadline=deadline)
+
+
+def _save_item_keys(sv: dict) -> set:
+    """Non-empty D-item keys carried by SV's payload."""
+    data = sv.get("data") if isinstance(sv.get("data"), dict) else None
+    its = data.get("items") if data and isinstance(data.get("items"), dict) else {}
+    return {str(d) for d, v in its.items() if re.fullmatch(r"D\d+", str(d)) and str(v or "").strip()}
+
+
+def _displayed_source(top: object, rel: str, saves: object, main_text: str, item_ids: object = None,
+                      env: "dict | None" = None, deadline: "float | None" = None) -> tuple:
+    """Resolve per-item displayed-page blobs and effective D-item ids for SAVES against MAIN_TEXT.
+    Returns (source_by_item, eff_items, unread_detail). Each non-Approve Save's submitted D-items come
+    from save_items against its own readable data['sha'] blob (falling back to MAIN_TEXT only when that
+    commit/blob is absent), never dropping genuinely submitted items on raw text match against main.
+    An unread blob or exhausted budget on an existing Save commit propagates as unread_detail."""
+    if not saves:
+        return {}, item_ids, None
+    non_approve = [sv for sv in saves if not wordless(sv)]
+    if not non_approve:
+        return {}, ([] if item_ids is None else item_ids), None
+    blobs: "dict[str, tuple]" = {}
+    entries = []
+    for sv in non_approve:
+        data = sv.get("data") if isinstance(sv.get("data"), dict) else None
+        raw_sha = str((data or {}).get("sha") or "")
+        sha = raw_sha if re.fullmatch(r"[0-9a-f]{7,40}", raw_sha) else ""
+        if sha not in blobs:
+            blobs[sha] = _read_commit_blob(top, sha, rel, env=env, deadline=deadline) if sha else ("missing", "")
+        skind, stext = blobs[sha]
+        if skind == "unread":
+            return {}, item_ids, stext
+        own_text = stext if skind == "ok" else None
+        base = own_text if own_text is not None else main_text
+        sub = {str(d) for d in save_items(sv, base) if re.fullmatch(r"D\d+", str(d))} if base is not None else _save_item_keys(sv)
+        entries.append((sha, own_text, sub, _save_item_keys(sv)))
+    submitted_all = {d for _, _, sub, _ in entries for d in sub}
+    own_submitted = {d for _, own_text, sub, _ in entries if own_text is not None for d in sub}
+    if item_ids is None:
+        eff_items = sorted(submitted_all, key=id_key)
+    else:
+        kept = set()
+        for d in item_ids:
+            ds = str(d)
+            if not re.fullmatch(r"D\d+", ds):
+                continue
+            if ds not in submitted_all:
+                mentioning = [e for e in entries if ds in e[3]]
+                if mentioning and all(e[1] is not None for e in mentioning):
+                    continue
+            kept.add(ds)
+        eff_items = sorted(kept | own_submitted, key=id_key)
+    source_by_item: "dict[str, str]" = {}
+    for d in eff_items:
+        ds = str(d)
+        submitting = [e for e in entries if ds in e[2]]
+        shas = [e[0] for e in submitting]
+        if shas and all(shas) and len(set(shas)) == 1 and submitting[0][1] is not None:
+            source_by_item[ds] = submitting[0][1]
+    return source_by_item, eff_items, None
+
+
+def _main_item_verdict(top, main_branch, rel, main_text, item_ids=None, source_text=None, reader=None,
+                       prefix="This branch has landed; ", open_pr=None, tail="saved words wait for retry",
+                       source_name=None, deadline=None, env=None, source_by_item=None):
+    """Per-item comparison of ITEM_IDS on origin/<MAIN_BRANCH>'s copy of REL.
+    Distinguishes open (including reopened via ask.item_open), missing item, changed title,
+    answered, and unreadable document. An item is compared with its own copy in SOURCE_BY_ITEM (what the page showed),
+    else with SOURCE_TEXT; with neither, explains the PR restriction without claiming a match. A copy that does not
+    parse is no passing failure: its words must not read so to `_is_temp_answer_why`."""
+    ref = "refs/remotes/origin/" + main_branch
+    try:
+        main_lines, main_items, _ = parse(main_text)
+    except Stop as e:
+        return "%s%s on %s does not parse (%s); %s" % (prefix, rel, main_branch, e, tail), False
+    current = {it["id"]: it for it in main_items}
+    parsed_sources: "dict[str, dict]" = {}
+    old = src_lines = src_items = None
+    if source_text is not None:
+        try:
+            src_lines, src_items, _ = parse(source_text)
+        except Stop as e:
+            return "%s%s does not parse (%s); %s" % (prefix, rel, e, tail), False
+        old = {it["id"]: it for it in src_items}
+        parsed_sources[source_text] = old
+    if item_ids is None:
+        ids = [it["id"] for it in (src_items if old is not None else main_items)
+               if not answered(it, src_lines if old is not None else main_lines)]
+    else:
+        ids = list(dict.fromkeys(str(d) for d in item_ids if re.fullmatch(r"D\d+", str(d))))
+    pr_fallback = open_pr or (
+        "the answer belongs on %s, but this intake writes claude/* branches only; %s needs a PR"
+        % (main_branch, main_branch))
+    if not ids:
+        return "%s%s; %s" % (prefix, pr_fallback, tail), False
+    if reader is None and not _answer_reader_absent():
+        try:
+            reader = answer_reader()
+        except Stop as e:
+            return str(e), False
+    eff_deadline = deadline if deadline is not None else (time.time() + _answer_net_timeout(None))
+    git_env = env if env is not None else _answer_git_env(top, deadline=eff_deadline)
+    open_cache, opened_verified, opened_unverified, failed = {}, [], [], []
+    for did in ids:
+        now = current.get(did)
+        if not now:
+            failed.append("%s is missing on %s" % (did, main_branch))
+            continue
+        shown = (source_by_item or {}).get(did)
+        item_src_text = source_text if shown is None else shown
+        item_old = None
+        if item_src_text is not None:
+            if item_src_text not in parsed_sources:
+                try:
+                    parsed_sources[item_src_text] = {it["id"]: it for it in parse(item_src_text)[1]}
+                except Stop as e:
+                    return "%s%s does not parse (%s); %s" % (prefix, rel, e, tail), False
+            item_old = parsed_sources[item_src_text]
+            before = item_old.get(did)
+            if not before:
+                failed.append("%s is missing on %s" % (did, "the displayed page" if shown is not None
+                                                       else source_name or "the source copy"))
+                continue
+            if " ".join(before["title"].split()) != " ".join(now["title"].split()):
+                failed.append("%s title changed on %s" % (did, main_branch))
+                continue
+        try:
+            is_open = (reader.item_open(keel_self(), top, rel, main_text, now, ref=ref, cache=open_cache,
+                                        strict=True, deadline=eff_deadline, env=git_env, strict_err=True,
+                                        ref_text=main_text)
+                       if reader is not None else not answered(now, main_lines))
+        except (Stop, OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError) as e:
+            return "%s%s on %s could not be read (%s); %s" % (prefix, rel, main_branch, e, tail), False
+        if not is_open:
+            failed.append("%s is answered already on %s" % (did, main_branch))
+        elif item_old is not None:
+            opened_verified.append(did)
+        else:
+            opened_unverified.append(did)
+    if opened_verified and opened_unverified:
+        tail = "%s waits too, not compared with its page; %s" % (", ".join(opened_unverified), tail)
+    if failed:
+        parts = list(failed)
+        if opened_verified:
+            parts.append("%s %s still open on %s (%s needs a PR)" % (
+                ", ".join(opened_verified), "is" if len(opened_verified) == 1 else "are", main_branch, main_branch))
+        elif opened_unverified:
+            parts.append("%s needs a PR" % main_branch)
+        return "%s%s; %s" % (prefix, "; ".join(parts), tail), False
+    if opened_verified:
+        verb = "is" if len(opened_verified) == 1 else "are"
+        pr_clause = open_pr or ("%s needs a PR" % main_branch)
+        return "%s%s %s still open on %s; %s; %s" % (prefix, ", ".join(opened_verified), verb, main_branch, pr_clause, tail), False
+    return "%s%s; %s" % (prefix, pr_fallback, tail), False
+
+
+def _main_branch_refusal(top, branch, rel=None, item_ids=None, saves=None, deadline=None, extra_items=None):
     """For a non-claude/* branch, refuse if it is the configured main or configured main cannot be read. LANDED is main's
     key for a landed doc whatever the repo calls its main (approve_split). A repo with no origin keeps its local road: no
-    PR can be made there. With REL, a doc main holds as a Record is refused as history."""
+    PR can be made there. With REL, fetches configured main, refuses a Record as history, and compares the page's
+    displayed revision (when readable) against main's items."""
     if branch.startswith("claude/"):
         return None
-    tmo = _answer_net_timeout()
+    tmo = _answer_net_timeout(deadline)
+    if tmo <= 0:
+        return ("the answer guard timed out before reading %s; saved words wait for retry" % branch, False)
     try:
-        origin = git(top, "config", "--get", "remote.origin.url", check=False, timeout=tmo) if tmo > 0 else None
-        if origin and (origin.returncode == 1 or origin.returncode == 0 and not origin.stdout.strip()):
+        origin = git(top, "config", "--get", "remote.origin.url", check=False, timeout=tmo)
+        if origin.returncode not in (0, 1):
+            return ("the repository origin config could not be read; saved words wait for retry", False)
+        if origin.returncode == 1 or not origin.stdout.strip():
             return None
         main = answer_main(top)
     except (Stop, OSError, subprocess.SubprocessError):
         return ("the configured main could not be read; saved words wait for retry", False)
     if branch in (main, LANDED):
-        if rel and _record_at(top, "refs/remotes/origin/" + main, rel):
+        prefix = "The doc is on %s; " % main
+        open_pr = "this answer intake needs a PR and cannot take its Save"
+        tail = "saved words wait on the page"
+        if not rel:
+            return "%s%s; %s" % (prefix, open_pr, tail), False
+        net = _answer_git_env(top, deadline=deadline)
+        tmo = _answer_net_timeout(deadline)
+        if tmo <= 0:
+            return "%s could not be read (timed out); saved words wait for retry" % main, False
+        try:
+            if fetch(top, main, timeout=tmo, env=net):
+                return "%s could not be read (%s is absent from origin); saved words wait for retry" % (main, main), False
+        except Stop as e:
+            return "%s could not be read (%s); saved words wait for retry" % (main, e), False
+        kind, detail = _read_git_blob(top, "refs/remotes/origin/" + main, rel, env=net, deadline=deadline)
+        if kind == "unread":
+            return "%s could not be read (%s); saved words wait for retry" % (main, detail), False
+        if kind == "missing":
+            return "%s%s is missing on %s; %s" % (prefix, rel, main, tail), False
+        if record_banner(detail):
             return record_why(rel, main), True
-        return ("The doc is on %s; this answer intake needs a PR and cannot take its Save; saved words wait on the page" % main, False)
+        source_by_item, eff_items, disp_unread = _displayed_source(
+            top, rel, saves, detail, item_ids=item_ids, env=net, deadline=deadline)
+        if disp_unread:
+            return "%s%s on the displayed page could not be read (%s); saved words wait for retry" % (
+                prefix, rel, disp_unread), False
+        eff_items = _merge_item_ids(eff_items, extra_items)
+        return _main_item_verdict(top, main, rel, detail, item_ids=eff_items, source_by_item=source_by_item,
+                                  prefix=prefix, open_pr=open_pr, tail=tail, source_name="the displayed page",
+                                  deadline=deadline, env=net)
     return None
 
 
@@ -24441,25 +24718,55 @@ def unpublished_branch(top, branch, timeout=None, env=None, deadline=None):
     return not (upstream[0].stdout.strip() == "origin" and upstream[1].stdout.strip() == "refs/heads/" + branch)
 
 
-def landed_answer_refusal(top, branch, rel, item_ids=(), unpublished_ok=False, deadline=None, record_ok=False):
+def landed_answer_refusal(top, branch, rel, item_ids=None, unpublished_ok=False, deadline=None, record_ok=False,
+                          saves=None, extra_items=None):
     """(reason, historical) or None. Keep answers off a spent branch, using ask's confirmed reader and configured
     main, rather than a PR state or equal document blobs as proof. The existing main intake is a refusal
     (plumb_where writes claude/* only); retain the answer for retry instead of pushing main or recreating refs.
     `historical`: the doc is a Record on its own branch (the last copy here once origin let it go), or on main where the
-    branch landed or is gone. Main's Record says nothing of a live branch's work. `record_ok`: the caller itself keeps answers off the
-    Record of a live or never pushed branch, and takes its comments in (record_leaves)."""
+    branch landed or is gone. Main's Record says nothing of a live or proved-reused branch's work. `record_ok`: the
+    caller itself keeps answers off the Record of a live or never pushed branch, and takes its comments in (record_leaves)."""
     asked = []   # what the branch's own Record says of a question it still asks, unless the landing says more
     try:
-        return _landed_answer_refusal(top, branch, rel, item_ids, unpublished_ok, deadline, record_ok, asked) or (asked or [None])[0]
+        return _landed_answer_refusal(top, branch, rel, item_ids, unpublished_ok, deadline, record_ok, asked,
+                                      saves, extra_items) or (asked or [None])[0]
     except (OSError, subprocess.SubprocessError) as e:   # a git that would not start says nothing of the branch
         return "cannot tell whether this branch has landed (%s); saved words wait for retry" % type(e).__name__, False
 
 
-def _landed_answer_refusal(top, branch, rel, item_ids, unpublished_ok, deadline, record_ok, asked):
+def _source_doc_state(top: object, branch: str, rel: str, item_ids: object, saves: object, branch_absent: bool,
+                      unpublished_ok: bool, record_ok: bool, deadline: object, net: dict, asked: list,
+                      extra_items: object = None) -> tuple:
+    """Read BRANCH's copy of REL, resolve submitted item ids against it, and stop early on a forked Record or unread live blob."""
+    source_kind, source_detail, eff_items = "missing", "", item_ids
+    for base in ("refs/remotes/origin/",) + (("refs/heads/",) if branch_absent else ()):
+        ref = base + branch
+        if branch_absent and git(top, "rev-parse", "-q", "--verify", ref + "^{commit}", check=False,
+                                 timeout=_answer_net_timeout(deadline), env=net).returncode == 1:
+            continue   # ref was pruned/deleted: no source copy there, not an unread blob
+        kind, detail = _read_git_blob(top, ref, rel, env=net, deadline=deadline)
+        if kind == "ok" and source_kind != "ok":
+            source_kind, source_detail = kind, detail
+            if eff_items is None and saves:
+                eff_items = _saves_item_ids(saves, detail)
+        elif kind == "unread" and source_kind == "missing":
+            source_kind, source_detail = kind, detail
+        if kind == "ok" and record_banner(detail) and (not record_ok or branch_absent and not (
+                unpublished_ok and unpublished_branch(top, branch, env=net, deadline=deadline))):
+            stop = record_stop(top, ref, rel, detail, _merge_item_ids(eff_items, extra_items) or ())
+            if stop[1]:
+                return stop, source_kind, source_detail, eff_items
+            asked.append(stop)
+        if kind == "unread" and not branch_absent:
+            return ("%s could not be read (%s); saved words wait for retry" % (rel, detail), False), source_kind, source_detail, eff_items
+    return None, source_kind, source_detail, eff_items
+
+
+def _landed_answer_refusal(top, branch, rel, item_ids, unpublished_ok, deadline, record_ok, asked,
+                           saves=None, extra_items=None):
     if not branch.startswith("claude/"):
         return None
-    timeout = _answer_net_timeout(deadline)
-    if timeout <= 0:
+    if _answer_net_timeout(deadline) <= 0:
         return "the answer guard timed out before reading %s; saved words wait for retry" % branch, False
     net = _answer_git_env(top, deadline=deadline)
     tmo = _answer_net_timeout(deadline)
@@ -24468,8 +24775,7 @@ def _landed_answer_refusal(top, branch, rel, item_ids, unpublished_ok, deadline,
     origin_r = git(top, "config", "--get", "remote.origin.url", check=False, timeout=tmo, env=net)
     if origin_r.returncode not in (0, 1):
         return "the repository origin config could not be read; saved words wait for retry", False
-    origin = origin_r.returncode == 0 and bool(origin_r.stdout.strip())
-    if not origin:
+    if not (origin_r.returncode == 0 and origin_r.stdout.strip()):
         return None
     try:
         tmo = _answer_net_timeout(deadline)
@@ -24478,16 +24784,11 @@ def _landed_answer_refusal(top, branch, rel, item_ids, unpublished_ok, deadline,
         branch_absent = bool(fetch(top, branch, timeout=tmo, env=net))
     except Stop as e:
         return "the branch could not be read (%s); saved words wait for retry" % e, False
-    for base in ("refs/remotes/origin/",) + (("refs/heads/",) if branch_absent else ()):
-        kind, detail = _read_git_blob(top, base + branch, rel, env=net, deadline=deadline)
-        if kind == "ok" and record_banner(detail) and (not record_ok or branch_absent and not (
-                unpublished_ok and unpublished_branch(top, branch, env=net, deadline=deadline))):
-            stop = record_stop(top, base + branch, rel, detail, item_ids)
-            if stop[1]:
-                return stop
-            asked.append(stop)
-        if kind == "unread" and not branch_absent:
-            return "%s could not be read (%s); saved words wait for retry" % (rel, detail), False
+    early, source_kind, source_detail, eff_items = _source_doc_state(
+        top, branch, rel, item_ids, saves, branch_absent, unpublished_ok, record_ok, deadline, net, asked,
+        extra_items=extra_items)
+    if early:
+        return early
     if _answer_reader_absent():   # keel's own check alone: is the branch on origin
         if branch_absent and not (unpublished_ok and unpublished_branch(top, branch, env=net, deadline=deadline)):
             return "the branch is absent from origin; saved words wait for retry", False
@@ -24498,6 +24799,7 @@ def _landed_answer_refusal(top, branch, rel, item_ids, unpublished_ok, deadline,
         return str(e), False
     main_absent = False
     main_branch = "main"
+    reuse = {}
     try:
         main_branch = reader.main_name(top, strict=True)
         tmo = _answer_net_timeout(deadline)
@@ -24507,13 +24809,15 @@ def _landed_answer_refusal(top, branch, rel, item_ids, unpublished_ok, deadline,
         tmo = _answer_net_timeout(deadline)
         if tmo <= 0:
             return "cannot tell whether this branch has landed (timed out); saved words wait for retry", False
-        verdict, proof = reader.branch_landed(top, branch, confirm=True, fresh=True, timeout=tmo)
+        verdict, proof = reader.branch_landed(top, branch, confirm=True, fresh=True, timeout=tmo, reuse=reuse)
     except ValueError as e:
         return "the configured main could not be read (%s); saved words wait for retry" % e, False
     except (AttributeError, TypeError):
         return "the landing reader needs updating before it can judge this answer; saved words wait for retry", False
     except Stop as e:
         return "%s could not be read (%s); saved words wait for retry" % (main_branch, e), False
+    if not branch_absent and verdict == "unknown" and reuse.get("confirmed"):
+        return None   # proved post-landing brief reuse: stay clear of main's Record; the source's own Record spoke above
     kind = detail = None
     if not main_absent and (verdict == "landed" or branch_absent and not (unpublished_ok and unpublished_branch(
             top, branch, env=net, deadline=deadline))):
@@ -24528,8 +24832,23 @@ def _landed_answer_refusal(top, branch, rel, item_ids, unpublished_ok, deadline,
             return prefix + "%s is absent from origin; saved words wait for retry" % main_branch, False
         if kind == "unread":
             return prefix + "%s could not be read (%s); saved words wait for retry" % (main_branch, detail), False
-        return (prefix + "the answer belongs on %s, but this intake writes claude/* branches only; %s needs a PR; saved words wait for retry"
-                % (main_branch, main_branch)), False
+        if kind == "missing":
+            return prefix + "%s is missing on %s; saved words wait for retry" % (rel, main_branch), False
+        if source_kind == "unread":
+            return prefix + "%s on %s could not be read (%s); saved words wait for retry" % (rel, branch, source_detail), False
+        source_text, source_name = (source_detail, branch) if source_kind == "ok" else (None, branch)
+        source_by_item = None
+        if saves:   # what the page showed, before the branch's last copy: the branch may have reworded the question since
+            source_by_item, eff_items, disp_unread = _displayed_source(
+                top, rel, saves, detail if source_text is None else source_text, item_ids=eff_items, env=net,
+                deadline=deadline)
+            if disp_unread:
+                return "%s%s on the displayed page could not be read (%s); saved words wait for retry" % (
+                    prefix, rel, disp_unread), False
+        eff_items = _merge_item_ids(eff_items, extra_items)
+        return _main_item_verdict(top, main_branch, rel, detail, item_ids=eff_items, source_text=source_text,
+                                  source_by_item=source_by_item, reader=reader, prefix=prefix,
+                                  source_name=source_name, deadline=deadline, env=net)
     if branch_absent:
         if unpublished_ok and verdict in ("waiting", "gone") and unpublished_branch(
                 top, branch, env=net, deadline=deadline):
@@ -24586,7 +24905,30 @@ def _plumb_refused_loc(key, top, name, branch, rel, pin, refusal, approves, dead
             "answer_historical": bool(refusal[1])}
 
 
-def plumb_where(memo, origin_tip=False, approves=False, deadline=None, recover=False):
+def _plumb_fetch_tip(top, branch, rel, pin_saves, approves, deadline, net, item_ids=None):
+    """Fetch BRANCH from origin, recheck the answer guard if origin's tip moved, and return (o, recheck)."""
+    before_o = git(top, "rev-parse", "-q", "--verify", "refs/remotes/origin/" + branch, check=False).stdout.strip()
+    tmo = _answer_net_timeout(deadline)
+    if tmo <= 0:
+        raise AnswerGuardStop("the branch could not be read (timed out); saved words wait for retry")
+    try:
+        absent = fetch(top, branch, timeout=tmo, env=net)
+    except Stop as e:
+        raise AnswerGuardStop("the branch could not be read (%s); saved words wait for retry" % e) from None
+    if absent:
+        raise AnswerGuardStop("the branch is absent from origin; saved words wait for retry")
+    o = git(top, "rev-parse", "refs/remotes/origin/" + branch).stdout.strip()
+    if o != before_o:
+        recheck = landed_answer_refusal(top, branch, rel, item_ids=item_ids, deadline=deadline, record_ok=approves,
+                                        saves=pin_saves or None)
+        if recheck:
+            return o, recheck
+        if git(top, "rev-parse", "-q", "--verify", "refs/remotes/origin/" + branch, check=False).stdout.strip() != o:
+            raise AnswerGuardStop("cannot tell whether this branch has landed (%s moved on origin while being checked); saved words wait for retry" % branch)
+    return o, None
+
+
+def plumb_where(memo, origin_tip=False, approves=False, deadline=None, recover=False, item_ids=None):
     """Where `sheep pull --plumb` reads and writes: {key, top (the primary checkout), branch, rel,
     slug, repo, wt (the worktree with the branch out, or None), base (the branch's sha), text (the
     doc at it)}. `memo` is a pin key or a doc path (its key). Refused — before anything moves —
@@ -24609,7 +24951,9 @@ def plumb_where(memo, origin_tip=False, approves=False, deadline=None, recover=F
         raise Stop("%s: no checkout of %s at %s" % (key, name, top))
     if not branch.startswith("claude/"):   # main moves only through a PR; pre-push would refuse it anyway
         raise Stop("%s: --plumb writes claude/* branches only, not %s" % (key, branch))
-    refusal = landed_answer_refusal(top, branch, rel, deadline=deadline, record_ok=approves)
+    pin_saves = [sv for sv in (pin.get("saves") or []) if not wordless(sv)] if item_ids is None else []
+    refusal = landed_answer_refusal(top, branch, rel, item_ids=item_ids, deadline=deadline, record_ok=approves,
+                                    saves=pin_saves or None)
     if recover and not pin.get("space") and pin.get("saves") and (pin.get("old_space") or pin.get("let_go")) and git(top, "config", "--get", "remote.origin.url", check=False).returncode == 0:
         origin_tip = True   # recovery: verify a surviving origin branch and lease its push, including deletion during the pull
         if refusal and not _is_temp_answer_why(refusal[0]):
@@ -24643,22 +24987,10 @@ def plumb_where(memo, origin_tip=False, approves=False, deadline=None, recover=F
     if origin_tip and not has_origin:
         raise Stop("%s: the repo has no origin, so nothing writes onto origin's tip" % key)
     if has_origin:
-        before_o = git(top, "rev-parse", "-q", "--verify", "refs/remotes/origin/" + branch, check=False).stdout.strip()
-        tmo = _answer_net_timeout(deadline)
-        if tmo <= 0:
-            raise AnswerGuardStop("the branch could not be read (timed out); saved words wait for retry")
-        try:
-            absent = fetch(top, branch, timeout=tmo, env=net)
-        except Stop as e:
-            raise AnswerGuardStop("the branch could not be read (%s); saved words wait for retry" % e) from None
-        if absent:
-            raise AnswerGuardStop("the branch is absent from origin; saved words wait for retry")
-        o = git(top, "rev-parse", "refs/remotes/origin/" + branch).stdout.strip()
-        if o != before_o:
-            recheck = landed_answer_refusal(top, branch, rel, deadline=deadline, record_ok=approves)
-            if recheck:
-                return _plumb_refused_loc(key, top, name, branch, rel, pin, recheck, approves, deadline,
-                                          origin_tip=origin_tip, base=base, net=net, slug=slug)
+        o, recheck = _plumb_fetch_tip(top, branch, rel, pin_saves, approves, deadline, net, item_ids=item_ids)
+        if recheck:
+            return _plumb_refused_loc(key, top, name, branch, rel, pin, recheck, approves, deadline,
+                                      origin_tip=origin_tip, base=base, net=net, slug=slug)
         if origin_tip:
             if base and base != o and git(top, "merge-base", "--is-ancestor", o, base, check=False).returncode == 0:
                 raise Stop("%s: local branch %s is ahead of origin's tip" % (key, branch))
@@ -33135,9 +33467,11 @@ def lookout_act(ev, here, runs, dry, mates=None, quick=False):
         waiting_here = wait_lock(ev["doc"]).exists() and lock_held(wait_lock(ev["doc"]))
         words_only = _save_asks_nothing(ev)
         quick = quick and not waiting_here and not ev.get("plumb")   # each of these may end the act before any pull
-        refusal = None if quick else landed_answer_refusal(ev["top"], ev["branch"], ev["rel"], ev["items"], unpublished_ok=waiting_here, record_ok=words_only)
+        ev_saves = _event_saves(ev)
+        refusal = None if quick else landed_answer_refusal(ev["top"], ev["branch"], ev["rel"], ev["items"],
+                                                           unpublished_ok=waiting_here, record_ok=words_only, saves=ev_saves)
         if not refusal:
-            refusal = _main_branch_refusal(ev["top"], ev["branch"], ev["rel"])
+            refusal = _main_branch_refusal(ev["top"], ev["branch"], ev["rel"], ev["items"], saves=ev_saves)
         unpushed_state = _unpushed_commit_state(ev)
         if unpushed_state == "pushed":
             sha = _plumb_commit_sha(ev.get("plumb"))
@@ -33401,8 +33735,9 @@ def lookout_act(ev, here, runs, dry, mates=None, quick=False):
         # The save_pushed bypass is strictly for hailing an already-live session: once no session holds the branch,
         # guard before wake, seed or a parked job's resume so a surviving merged branch never wakes a dead session or
         # seeds a new run. An `owed` take-in is a pushed Save too, whatever its plumb line or kind says.
-        refusal = landed_answer_refusal(ev["top"], ev["branch"], ev["rel"], ev["items"], record_ok=not ev["items"]) \
-            or _main_branch_refusal(ev["top"], ev["branch"], ev["rel"])
+        ev_saves = _event_saves(ev)
+        refusal = landed_answer_refusal(ev["top"], ev["branch"], ev["rel"], ev["items"], record_ok=not ev["items"], saves=ev_saves) \
+            or _main_branch_refusal(ev["top"], ev["branch"], ev["rel"], ev["items"], saves=ev_saves)
         if refusal:
             if refusal[1] and ev["items"]:
                 return dict(row, action="skipped", record=True, why=refusal[0])

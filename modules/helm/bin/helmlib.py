@@ -2606,7 +2606,7 @@ def doc_item_open(m, top, rel, text, it, ref="HEAD", _cache=None, strict=False):
             entry = _cache[key]
         else:
             r = subprocess.run(["git", "-C", str(top), "show", "%s:%s" % (ref, rel)],
-                               capture_output=True, text=True)
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="surrogateescape")
             entry = None
             if r.returncode == 0 and r.stdout:
                 try:
