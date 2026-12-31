@@ -34,6 +34,11 @@ peak burn since, or where that is lower a reading less the runtime last known si
 every VM at peak from then on. Where only a VM or a row that no account owns keeps the amount back, both accounts hold and
 that alone never drains them: F goes on falling, and the floors still act.
 
+AWAY, {where: vm}, holds the machines the config let go of and nothing has settled (burst_bill's `away`), and JUDGED the
+config judged: burst.json's without the yard's machines, or the last good one, whose VMs count where it does not read. Each is counted once, by its `where`: in what is up, its
+vCPUs, its region and the burn, and in its account's floors while it is up and no roster holds it. None is a target, joins
+an account or adds a disk. One with no shape or no rate that reads bounds nothing, and holds both accounts.
+
 Observations are {where: {at, failed, status, machine_type, spot}}: `at` when the last describe that answered was asked,
 None for none yet, `failed` true once a later one did not answer. `net` is None with no notice intake, which neither
 holds nor drains; else {account: {at, usd, tripped, rejected, pull_failed}}, `at` the notice's publication."""
@@ -159,21 +164,24 @@ def _bound(rate, entry, shape):
     return rate * max(1, size / reviewed) if fam == was and std and was_std and reviewed and size else None
 
 
-def _machines(policy, seen, requested, prices, now):
-    """{where: ...} of every configured VM but the yard's, recorded or listed now (nothing describes those as CI): its account, upper hourly rate and vCPUs (None where
+def _machines(policy, seen, requested, prices, now, away=None, judged=None):
+    """{where: ...} of every configured VM but the yard's, recorded or listed now (nothing describes those as CI), and of those
+    `listed` nowhere now (AWAY, and JUDGED's where burst.json does not read): its account, upper hourly rate and vCPUs (None where
     nothing bounds them), whether it holds capacity, and `found`, [(level, code, detail, missing since)] with the level
     None for evidence that is missing: a hold, then a drain."""
-    cfg, by = policy["cfg"], policy["rates"]["review_by"]
+    cfg, by = policy["cfg"] or judged, policy["rates"]["review_by"]
     seen, prices = seen if isinstance(seen, dict) else {}, prices if isinstance(prices, dict) else {}
     prices = {k: v for k, v in prices.items() if v[1] <= now}
-    out = {}
-    for vm in cfg["vms"] if cfg else ():
+    out, known = {}, policy["cfg"] is not None
+    for vm, listed in [(vm, known) for vm in ((judged or cfg)["vms"] if cfg else ())] + [(vm, False) for vm in (away or {}).values() if cfg]:
         w, found = rule.where(vm), []
-        if w in policy["recorded_yard"] or vm["name"] in policy["yard"]:
+        if w in out or w in policy["recorded_yard"] or listed and vm["name"] in policy["yard"]:
             continue
         x = policy["projects"].get(vm["project"])
         entry = policy["accounts"][x]["roster"].get(w) if x else None
         o = seen.get(w) if isinstance(seen.get(w), dict) else {}
+        if entry and not (listed or o.get("machine_type") or vm.get("machine_type")):   # known by its place: as reviewed, not a guess
+            vm = dict(vm, machine_type=entry["machine_type"])
         status = rule.CANON.get(o["status"]) if isinstance(o.get("status"), str) else None
         at = o["at"] if rule.number(o.get("at")) and o["at"] <= now else None
         shape, spot = (o.get("machine_type"), o.get("spot")) if status != rule.ABSENT else (None, None)   # gone: neither is left
@@ -199,13 +207,15 @@ def _machines(policy, seen, requested, prices, now):
         bound = max(live or 0, _bound(rate, entry, shape) or 0) or None
         size, reviewed = (rule.parse_machine_type(t)[1] for t in (shape, entry and entry["machine_type"]))
         least = max(bound or 0, (rate or 0) * (max(1, size / reviewed) if size and reviewed else 1)) or None
-        bound = None if spot is False and vm["spot"] else bound   # a reviewed Spot rate bounds no on-demand VM
+        bound = None if spot is False and vm.get("spot", True) else bound   # a reviewed Spot rate bounds no on-demand VM
+        if not (listed or shape or vm.get("machine_type") or entry):   # made up from its place alone: a price is of no known size
+            bound = least = None
         until = max(by or 0, row[1] + PRICE_S if row else 0)
         if by is not None and now > until:
             found.append((None, "rate-stale", "%s: the reviewed rates have passed their date, and no live price is fresh" % w,
                           until))
-        bars = rule.vm_bars(cfg, vm)
-        out[w] = {"account": x, "found": found, "live": live, "type": shape or vm.get("machine_type"), "at": at, "read": bool(read),
+        bars = rule.vm_bars(cfg, vm if rule.bars_error(vm.get("bars", {})) is None else {})   # a kept entry's may be damaged
+        out[w] = {"account": x, "listed": listed, "found": found, "live": live, "type": shape or vm.get("machine_type"), "at": at, "read": bool(read),
                   "priced": row is not None or not table or reg in cfg["not_offered"],
                   "usd_per_hour": bound, "least_usd_per_hour": least,   # what it costs at least, where nothing bounds it
                   "vcpus": max(rule.parse_machine_type(t)[1] or 0 for t in (shape, vm.get("machine_type"), (entry or {}).get(
@@ -232,11 +242,14 @@ def _floors(x, policy, vms, known):
     """X's {hourly, continuing, vms}, `vms` the machines' part of `hourly`, or None where a figure or a configured VM's reviewed rate is missing: the sum would be
     too small."""
     a, roster = policy["accounts"][x], policy["accounts"][x]["roster"]
+    left = [v for w, v in vms.items() if v["account"] == x and not v["listed"] and v["up"] and w not in roster]
     if (not known or policy["cfg"] is None or "amount" in {c for c, _ in a["faults"]}
             or any(e["usd_per_hour"] is None for e in roster.values())
-            or any(v["account"] == x and w not in roster for w, v in vms.items())):
+            or any(v["account"] == x and v["listed"] and w not in roster for w, v in vms.items())
+            or any(v["usd_per_hour"] is None for v in left)):
         return None
-    rates = math.fsum(max(e["usd_per_hour"], (vms.get(w) or {}).get("least_usd_per_hour") or 0) for w, e in roster.items())
+    rates = math.fsum([max(e["usd_per_hour"], (vms.get(w) or {}).get("least_usd_per_hour") or 0) for w, e in roster.items()]
+                      + [v["usd_per_hour"] for v in left])
     return {"hourly": rates + _allow(a), "vms": rates, "continuing": 168 * a["idle_usd_per_hour"] + 672 * a["yard_usd_per_hour"]}
 
 
@@ -345,7 +358,7 @@ def _carried(policy, vms, kept):
         code, _, w = k.partition(" ")
         w = w.split(" ")[0]
         v = vms.get(w)
-        if policy["cfg"] is None and w and code != "yard":
+        if policy["cfg"] is None and w and code != "yard" and v is None:
             out[k] = t
         elif v and v["account"] is None and code == "price-drift":
             dear = _dear(w, v, kept)
@@ -400,8 +413,9 @@ def _account(x, policy, vms, month, ask, old, now, net, pace, yard):
     known = a["billing_account_id"] is not None and "map-unread" not in codes
     usable = known and not CREDIT & {c for c, _ in a["faults"]}
     # A VM joins when the config lists it, a later time again; a config that does not read forgets none.
-    met = {k: t for k, t in kept["since"].items() if k.startswith("reviewed ") and (policy["cfg"] is None or k[9:] in vms)}
-    new = {"reviewed " + w: e["usd_per_hour"] for w, e in a["roster"].items() if e["usd_per_hour"] and w in vms}
+    here = {w for w, v in vms.items() if v["listed"]}
+    met = {k: t for k, t in kept["since"].items() if k.startswith("reviewed ") and (policy["cfg"] is None or k[9:] in here)}
+    new = {"reviewed " + w: e["usd_per_hour"] for w, e in a["roster"].items() if e["usd_per_hour"] and w in here}
     joined = math.fsum(usd for k, usd in new.items() if k not in met)
     since.update(dict.fromkeys(new, now), **met)
     basis, late = _balance(x, a, kept, usable, ask, why, joined, now)
@@ -466,7 +480,7 @@ def _account(x, policy, vms, month, ask, old, now, net, pace, yard):
     state = "stop" if level == STOP else "drain" if level == DRAIN else "run"
     keep = {"basis": basis, "late": late, "floors": good, "peak": peak, "since": since, "state": state,
             "last": {"at": now, "usd": left} if whole else kept["last"]}
-    notice, proved = (net or {}).get(x), policy["cfg"] is not None and all(v["read"] for v in mine.values())
+    notice, proved = (net or {}).get(x), (policy["cfg"] is not None or vms) and all(v["read"] for v in mine.values())
     out = {"state": state, "hold": level > RUN, "reasons": sorted({c for _, c, _ in why}), "why": [(c, s) for _, c, s in why],
            "credit_observed_at": r and r["observed_at"], "credit_deferred": bool(late), "earliest_expiry": r and r["expires_at"],
            "net_observed_at": notice.get("at") if isinstance(notice, dict) else None,
@@ -481,23 +495,23 @@ def _account(x, policy, vms, month, ask, old, now, net, pace, yard):
     return out, old if torn else keep
 
 
-def evaluate(policy, track, rows, pending, seen, requested, prices, saved, now, net=None, pace=None):
+def evaluate(policy, track, rows, pending, seen, requested, prices, saved, now, net=None, pace=None, away=None, judged=None):
     """The accounts' limits at NOW. POLICY is burst_policy.read()'s, TRACK, ROWS and PENDING as burst_window.window()
     takes them, REQUESTED the wheres of starts on their way, PRICES burst_nodes.load_dated_prices()'s, PACE {account: usd an hour}
-    of actual burn where known. `month_ceiling_usd` drains both accounts at the ceiling less the drains' cost until
+    of actual burn where known, AWAY and JUDGED as above. `month_ceiling_usd` drains both accounts at the ceiling less the drains' cost until
     the cutover, and after it only says `exceeded`."""
     def ask(x, since, until):
         got = burst_window.window(track, rows, pending, policy["projects"], {x: (since, until)}, now, yard)
         return dict(got["accounts"][x], why=got["why"] + got["accounts"][x]["why"])
 
     net = net if net is None or isinstance(net, dict) else {}   # one that does not read covers nothing
-    cfg, vms = policy["cfg"], _machines(policy, seen, requested, prices, now)
+    cfg, vms = policy["cfg"], _machines(policy, seen, requested, prices, now, away, judged)
     for old in saved.values() if isinstance(saved, dict) else ():   # a dear price stands until a newer one reads
         for key, usd in old["since"].items() if readable(old) else ():
             v = vms.get(key.split(" ")[1]) if key.startswith("price-drift ") else None
             if v and not v["priced"]:
                 size, then = (rule.parse_machine_type(t)[1] for t in (v["type"], key.split(" ")[-1]))
-                ip = cfg["bars"]["ip_usd_per_hour"]
+                ip = (cfg or judged)["bars"]["ip_usd_per_hour"]
                 usd = (usd - ip) * size / then + ip if size and then else usd   # the price is an hour of the type it read for
                 v["least_usd_per_hour"] = max(v["least_usd_per_hour"] or 0, usd)
                 v["usd_per_hour"] = v["usd_per_hour"] and max(v["usd_per_hour"], usd)

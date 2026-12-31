@@ -3,7 +3,8 @@ read through it (burst_live.snapshot), and `plan` and `status` do not yet.
 
 decode() takes supplied file contents, not paths: config, arm, state and budgets, each UTF-8 text (or bytes), None
 only for a proved absent file. Pass failed opens/decodes in errors under those same keys, dangling links included.
-rows is the whole ledger's decoded rows, [] for proved absence, None for an unread ledger. No input is rewritten.
+rows is the whole ledger's decoded rows, [] for proved absence, None for an unread ledger; the answer's `rows` are the same,
+None where one of them does not read, but in legacy mode as supplied. No input is rewritten.
 Supply live.valid_state as valid_state; importing this decoder needs no live adapter or core/config discovery.
 
 mode chooses legacy (stateless if state is unusable), unadopted (legacy ceiling protection with admissions held),
@@ -144,7 +145,7 @@ def decode(contents, now, *, valid_state, errors=None, rows=None, preview=False,
                     arm=files["arm"]["obj"], state=files["state"]["obj"], stateless=False, faults=faults,
                     policy=dict(mode="fault", why=faults, cfg=None, freeze=True, cutover=False),
                     unadopted_key=False, first_use=False, initializing=False, recovery=True, writable=False,
-                    track={}, saved={}, view=None, binding=None)
+                    rows=None, track={}, saved={}, view=None, binding=None)
 
 
 def _decode(files, marks, now, *, valid_state, rows, preview, initializing):
@@ -170,7 +171,7 @@ def _decode(files, marks, now, *, valid_state, rows, preview, initializing):
                     arm=arm, state=state, stateless=not faults and cfg is not None and not valid_state(state), faults=faults,
                     policy=dict(mode="fault", why=faults, cfg=None, freeze=True, cutover=False) if faults else {"mode": "legacy"},
                     unadopted_key=False, first_use=False, initializing=False, recovery=False, writable=False,
-                    track={}, saved={}, view=None, binding=None)
+                    rows=rows, track={}, saved={}, view=None, binding=None)
     if not files["config"]["present"]:
         cfg, cfg_error = None, "config: the file is absent"
     else:
@@ -246,4 +247,4 @@ def _decode(files, marks, now, *, valid_state, rows, preview, initializing):
                 cfg=cfg, cfg_error=cfg_error, arm=arm, state=state, budgets=budgets, stateless=False, faults=faults, policy=pol,
                 unadopted_key=unadopted, first_use=first, initializing=init, recovery=bool(
                     lost or not good or prior and not initialized or durable and recorded is None or bool(codes & {"arm-unread", "track-unread"})),
-                writable=not fatal and whole, track=track, saved=saved, view=view, binding=binding)
+                writable=not fatal and whole, rows=rows if ledger_known else None, track=track, saved=saved, view=view, binding=binding)

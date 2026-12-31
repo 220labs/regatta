@@ -66,6 +66,12 @@
   returned to the ref, with failed writes exiting 3, zero logbook writes, and no local judge state. A take that starts
   nothing is answered `no-start` at once, so the desk drops its charge instead of waiting two hours,
   unless the ref cannot be reached.
+- `burst`'s spend guard has its one verdict (spend-guard-s2-redo S17), which no command calls yet: `lib/burst_decide.py` turns
+  one snapshot and one evidence pass into the state to save, the limits, the moves and a summary with no private text, and
+  saves or sends nothing itself. A machine taken out of `burst.json` that still runs counts once in vCPUs, region and burn
+  until it is down, and one of unknown size holds both accounts. An unread VM of one account no longer stops the other's
+  starts and drains; a queue read in part may start and never stops; an unread state or bill moves nothing. `overdue()` is split
+  into what it changes and what it says. Without a guard the live tick does as before.
 - `burst`'s spend guard separates evidence gathering from authorized targets (spend-guard-s2-redo S16), which no
   command calls yet: `lib/burst_evidence.py` excludes current and recorded yard identities (torn and extra lists
   included) from configured, cached last-good and detached inputs, limits SSH reads, pins, address refreshes, roster,

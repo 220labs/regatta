@@ -105,6 +105,43 @@ class Limits(unittest.TestCase):
         self.b["credit_usd"] = math.nextafter(edge, 999)
         self.expect(self.tick(), "B", "run")
 
+    def test_a_machine_the_config_let_go_of_counts_until_it_is_down(self):
+        self.up, self.prices = {B1: T0}, {("c4a", "us-east5"): (0.08, T0)}     # 0.64 an hour and its address, live
+        self.assertAlmostEqual(self.tick()["accounts"]["B"]["peak_burn_usd_per_hour"], 1.64)
+        gone, seen, was = self.burst["vms"].pop(1), dict(self.seen), dict(self.gcp["roster"])
+
+        def judge(away, judged=None, pol=None):
+            return limits.evaluate(pol or self.policy(), self.track, [], [], seen, (), self.prices, self.saved, self.now,
+                                   away=away, judged=judged)
+        del self.gcp["roster"][B1]
+        got = judge({B1: gone, B2: self.burst["vms"][1]})       # B2 is listed: once is enough
+        live = got["vms"][B1]["usd_per_hour"]
+        self.assertAlmostEqual(got["accounts"]["B"]["peak_burn_usd_per_hour"], 1.64 - 0.72 + live)
+        self.assertEqual((got["accounts"]["B"]["running_vcpus"], got["accounts"]["B"]["hold"]), (8, True))   # the map changed
+        self.assertAlmostEqual(got["month"]["month_spent_usd"], rule.disk_month(self.policy()["cfg"]))       # no disk of it
+        self.assertNotIn("reviewed " + B1, got["saved"]["B"]["since"])
+        nameless = {k: gone[k] for k in ("name", "project", "zone", "instance")}
+        seen[B1] = dict(seen[B1], machine_type=None)
+        self.assertIn("burn-unbounded", judge({B1: nameless})["accounts"]["A"]["reasons"])
+        seen[B1] = dict(seen[B1], status="TERMINATED", machine_type=MT)
+        self.assertNotIn("burn-unbounded", judge({B1: nameless})["accounts"]["A"]["reasons"])
+        # known by its place alone, but reviewed: priced as reviewed, never as the size a missing type is taken for
+        self.gcp["roster"][B1] = {"machine_type": "c4a-standard-2", "usd_per_hour": 0.2}
+        seen[B1] = None
+        got = judge({B1: nameless})
+        self.assertEqual((got["accounts"]["B"]["state"], got["vms"][B1]["type"]), ("run", "c4a-standard-2"))
+        self.assertFalse([k for k in got["saved"]["B"]["since"] if k.startswith("price-drift")])
+        seen[B1] = dict(self.seen[B1], machine_type=MT)         # what a describe names stands over the review
+        self.assertIn("shape-drift", judge({B1: nameless})["accounts"]["B"]["reasons"])
+        # burst.json does not read: the last good config's machines count, and a clock whose evidence reads is over
+        self.gcp["roster"], seen[B1], last = was, dict(self.seen[B1]), self.policy()["cfg"]
+        self.saved["A"]["since"]["vm-unread " + A1] = T0 - 5000
+        lost = dict(self.policy(), cfg=None, vms={}, drain={}, freeze=True)
+        self.assertEqual(judge(None, None, lost)["saved"]["A"]["since"]["vm-unread " + A1], T0 - 5000)
+        got = judge({B1: gone}, last, lost)
+        self.assertEqual([a["running_vcpus"] for a in got["accounts"].values()], [0, 8])
+        self.assertNotIn("vm-unread " + A1, got["saved"]["A"]["since"])
+
     def test_a_missing_credit_is_no_zero_and_the_last_good_basis_stands(self):
         self.tick()
         self.b["credit_usd"] = None

@@ -1773,10 +1773,11 @@ def _begin_drains(b, cfg, sts, state, verdict, rstate, busy_set, whole, now, kep
     return done, put_off
 
 
-def _guard_now(cfg, sts, state, now, guard_of):
+def _guard_now(cfg, sts, state, now, guard_of, by_where=None):
     """This tick's Guard, asked once the stops of its own that a describe confirms, down or up again since, are off the
-    record."""
-    seen = {rule.where(vm): sts.get(vm["name"]) or {} for vm in cfg["vms"]}
+    record. BY_WHERE, {where: describe}, adds the machines CFG no longer lists."""
+    seen = dict({w: st or {} for w, st in (by_where or {}).items()},
+                **{rule.where(vm): sts.get(vm["name"]) or {} for vm in cfg["vms"]})
 
     def took(w, at):
         return seen.get(w, {}).get("status") in rule.DOWN or (seen.get(w, {}).get("last_start") or 0) > at
@@ -1935,24 +1936,44 @@ def _left_why(guard, n):
 
 
 def overdue(b, cfg, sts, rd, state, now, kept, guard=None, skip_units=()):
+    """overdue_state()'s dead VMs, its words told at once."""
+    dead, said = overdue_state(cfg, sts, rd, state, now, guard, skip_units)
+    tell(state, said, kept)
+    return dead
+
+
+def tell(state, said, kept):
+    """Queue or settle in STATE what overdue_state() SAID, [(alarm's key, its text or None where the trouble is over)]. A
+    state that is not KEPT queues none."""
+    for key, body in said:
+        if body is None:
+            settled(state, key)
+        elif kept:
+            queue_alarm(state, key, body)
+
+
+def overdue_state(cfg, sts, rd, state, now, guard=None, skip_units=()):
     """Settle the open start requests: one whose runners read online is done, one past boot_s (2*boot_s if RUNNING,
-    3*boot_s if WAKING) failed (an alarm, skipped 15 minutes). Returns dead VMs to stop, under GUARD to drain; a held VM
-    is never one. SKIP_UNITS names VMs skipped by SSH unit reads (unnamed or yard under the guard): never failed or
-    alarmed for unread units."""
-    requests, dead = state["requests"], []
+    3*boot_s if WAKING) failed (an alarm, skipped 15 minutes). Returns (dead VMs to stop, under GUARD to drain, what tell()
+    takes); a held VM is never dead. SKIP_UNITS names VMs skipped by SSH unit reads (unnamed or yard under the guard):
+    never failed or alarmed for unread units. Only STATE's own marks and clocks change, never its alarms."""
+    requests, dead, said = state["requests"], [], []
     by = {v["name"]: v for v in cfg["vms"]}
-    held = rule.held_names(cfg, state.get("rule") or {})
-    held = guard.aside(held) if guard else held
+    own = rule.held_names(cfg, state.get("rule") or {})
+    held = guard.aside(own) if guard else own
+    # those no account names now: the policy may not read for this one tick, so a mark stays, and a boot whose graces end
+    # today is marked too, for nothing would mark it later. A mark alone moves nothing while no account names its VM.
+    lost = held - own - set(guard.account) if guard else set()
     marked = state.get("dead") or {}
     for n in list(marked):
         status = (sts.get(n) or {}).get("status")
-        if (n not in by or n in held or status in rule.DOWN
+        if (n not in by or n in held - lost or status in rule.DOWN
                 or rd and rd["vm_runners"][n].get("all_online", rd["vm_runners"][n]["online"])):
             marked.pop(n)
     for n, vm in by.items():
         if rd and rd["vm_runners"][n].get("all_online", rd["vm_runners"][n]["online"]) and (sts.get(n) or {}).get("status") == "RUNNING":
             requests.pop(n, None)
-            settled(state, "start failed: " + n)
+            said.append(("start failed: " + n, None))
     for n in list(requests):
         if n not in by:
             requests.pop(n)
@@ -1987,20 +2008,21 @@ def overdue(b, cfg, sts, rd, state, now, kept, guard=None, skip_units=()):
             dead.append(n)
             state.setdefault("dead", {})[n] = now
             state.setdefault("keepalive_attempt", {})[n] = now - max(0, bars["keepalive_days"] - 1) * 86400
-        if kept:
-            stop = "but %s, so it is not stopped" % _left_why(guard, n) if n in held else "so it is stopped" if not guard else (
-                "and it needs a hand: the spend guard stops no VM whose units it cannot read" if stuck else
-                "and it is stopped only once its units read empty")
-            queue_alarm(state, "start failed: " + n, "The VM %s; skipped for 15 minutes." % (
-                "runs but its runner units never read over ssh in three boot graces, " + stop
-                if units_unread else
-                "runs but no runner of it came online, " + stop if running else
-                "stayed %s past three boot graces, %s" % (status, stop) if stuck else "did not come up"))
-    _units_unread(cfg, by, sts, rd, state, now, kept, dead, held, guard, skip_units=skip_units)
-    return dead
+        elif (running or stuck) and n in lost:
+            state.setdefault("dead", {})[n] = now
+        stop = "but %s, so it is not stopped" % _left_why(guard, n) if n in held else "so it is stopped" if not guard else (
+            "and it needs a hand: the spend guard stops no VM whose units it cannot read" if stuck else
+            "and it is stopped only once its units read empty")
+        said.append(("start failed: " + n, "The VM %s; skipped for 15 minutes." % (
+            "runs but its runner units never read over ssh in three boot graces, " + stop
+            if units_unread else
+            "runs but no runner of it came online, " + stop if running else
+            "stayed %s past three boot graces, %s" % (status, stop) if stuck else "did not come up")))
+    _units_unread(cfg, by, sts, rd, state, now, said, dead, held, guard, skip_units=skip_units)
+    return dead, said
 
 
-def _units_unread(cfg, by, sts, rd, state, now, kept, dead, held, guard=None, skip_units=()):
+def _units_unread(cfg, by, sts, rd, state, now, said, dead, held, guard=None, skip_units=()):
     """A RUNNING VM whose own runner units read unread over ssh (the rule's class `other`, never drained) is clocked
     on every tick, its start request open or not. Past three boot graces it joins the dead road each tick and is
     alarmed: its stop still goes through the GitHub reread, which keeps it up only while a runner of it is busy,
@@ -2018,7 +2040,7 @@ def _units_unread(cfg, by, sts, rd, state, now, kept, dead, held, guard=None, sk
         if n in skip_units:
             st = (sts.get(n) or {}).get("status")
             if st is not None and st != "RUNNING" and UNITS_UNREAD + n not in (state.get("alarms_due") or {}):
-                settled(state, UNITS_UNREAD + n)
+                said.append((UNITS_UNREAD + n, None))
             continue   # unnamed or yard VM skipped by SSH unit reads: no spurious UNITS_UNREAD alarm
         running = (sts.get(n) or {}).get("status") == "RUNNING"
         if running and (rd["vm_runners"].get(n) or {}).get("unread"):
@@ -2029,15 +2051,15 @@ def _units_unread(cfg, by, sts, rd, state, now, kept, dead, held, guard=None, sk
                 if n not in dead and not is_held:
                     dead.append(n)
                     state.setdefault("dead", {})[n] = now
-                if kept and UNITS_UNREAD + n not in (state.get("alarms") or {}):
-                    queue_alarm(state, UNITS_UNREAD + n, "%s runs, but its runner units have read unread over ssh "
-                                "for %d min: %s" % (n, mins, _left_why(guard, n) + ", so it is not stopped." if is_held else
-                                                    "it is stopped only once they read empty." if guard else
-                                                    "it is stopped once GitHub reads none of its runners busy."))
+                if UNITS_UNREAD + n not in (state.get("alarms") or {}):
+                    said.append((UNITS_UNREAD + n, "%s runs, but its runner units have read unread over ssh "
+                                 "for %d min: %s" % (n, mins, _left_why(guard, n) + ", so it is not stopped." if is_held else
+                                                     "it is stopped only once they read empty." if guard else
+                                                     "it is stopped once GitHub reads none of its runners busy.")))
         elif (sts.get(n) or {}).get("status") is not None:
             since.pop(n, None)
             if UNITS_UNREAD + n not in (state.get("alarms_due") or {}):
-                settled(state, UNITS_UNREAD + n)
+                said.append((UNITS_UNREAD + n, None))
 
 
 def unsent(state, verdict, rstate, n, now):

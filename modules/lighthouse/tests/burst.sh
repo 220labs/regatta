@@ -3,6 +3,7 @@
 #   - pure rule cases (burst_rule.py), and the spend guard's (burst_policy_test.py, burst_window_test.py, burst_limits_test.py)
 #   - the spend guard's state by machine (burst_guard_test.py), its bill (burst_bill_test.py), its budget
 #     notices (burst_notices_test.py) and its input snapshot (burst_decode_test.py)
+#   - the guard's evidence and targets (burst_evidence_test.py) and the one verdict over both (burst_decide_test.py)
 #   - CLI cases against a stub gcloud (describe/get-guest-attributes/start/stop only), saved readings, ledger/ceiling
 #   - rampctl5.sh-compatible fixture replays (`burst tick --dry-run --config <cfg> --fixture <dir>`), and the same
 #     worlds given to the stand-in's own script where the tree holds it (burst_parity.py)
@@ -450,6 +451,11 @@ echo "-- the spend guard's evidence and authorized targets"
 python3 "$C/tests/burst_evidence_test.py" "$B" "$T" > "$T/evidence.out" 2>&1; rc=$?
 [ "$rc" = 0 ] || cat "$T/evidence.out"
 check "$rc" 0 "burst_evidence_test.py: all passed"
+
+echo "-- the spend guard's one verdict"
+python3 "$C/tests/burst_decide_test.py" "$B" "$T" > "$T/decide.out" 2>&1; rc=$?
+[ "$rc" = 0 ] || cat "$T/decide.out"
+check "$rc" 0 "burst_decide_test.py: all passed"
 
 echo
 python3 "$C/tests/burst_live_test.py" "$B" "$T" || fails=$((fails+1))
