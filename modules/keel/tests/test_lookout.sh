@@ -3010,6 +3010,22 @@ n0=$(wc -l < "$T/pickup.log" | tr -d ' ')
 "$B/keel" routed notes go promise-vvv > "$T/o7" 2>&1; rc=$?
 check "$rc $(grep -c 'vault is private — it is never mirrored — nothing is seeded there from a note' "$T/o7") $(wc -l < "$T/pickup.log" | tr -d ' ')" "1 1 $n0" "go asks the note's repo's fence: a guarded repo seeds nothing"
 
+# a soft promise's closed word, from `sparks acts` to the card's lead (meeting-recordings S4); a state of its own
+cp "$T/acts.json" "$T/acts.json.keep"
+note_acts set "promise-ssssssssssss|promise|shop|$M|5|Draw the kiln plan" "note-ssssssssssss|note|shop|$M||Draw the glaze plan" \
+  "note-pppppppppppp|note|shop|$M||Draw the shelf plan"
+python3 - "$T/acts.json" <<'EOF'
+import json, sys
+d = json.load(open(sys.argv[1]))
+for x in d:
+    x["promise"] = "plain" if x["id"].startswith("note-p") else "soft"
+json.dump(d, open(sys.argv[1], "w"))
+EOF
+MEMO_STATE_DIR="$T/soft-state" "$B/keel" routed notes > /dev/null 2>&1
+check "$(MEMO_STATE_DIR="$T/soft-state" "$B/keel" lookout --status --json | python3 -c "import json,sys; print(sorted((c['id'][:6], c['card'].split(' of 2026')[0]) for c in json.load(sys.stdin)['cards'] if c.get('event') == 'note'))")" \
+  "[('note-p', 'the note'), ('note-s', 'a soft promise in the note'), ('promis', 'a soft promise of yours in the meeting note')]" "a soft promise says so on its card, any other reads as before"
+cp "$T/acts.json.keep" "$T/acts.json"
+
 # the lookout's lock: go and dismiss write lookout.jsonl under it, so the pass's trim drops none of their rows
 python3 -c "import fcntl, sys, time; f = open(sys.argv[1], 'w'); fcntl.flock(f, fcntl.LOCK_EX); open(sys.argv[2], 'w').close(); time.sleep(8)" \
   "$T/state/lookout.lock" "$T/locked" &

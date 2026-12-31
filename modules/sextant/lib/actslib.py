@@ -18,7 +18,11 @@ def promise_lines(text, owner=""):
     the owner made. navigate writes each as `- <owner>: <what>` (its notes prompt); a `[me]` line counts as
     the owner's too. Only the line's own owner, its first word, counts: a `[them]` line that mentions
     `[me]` is theirs. A ticked `- [x]` line is kept, not fresh. A note's `## Asks` is never read: an ask is a
-    question (routed comments judge, section 4)."""
+    question (routed comments judge, section 4). A promise in prose outside `## Promises` is never read, on purpose:
+    finding one there takes a model, and this call has none (meeting-recordings S4). A note with an `## Actions`
+    section gives none at all: each of its actions has a card of its own."""
+    if re.search(r"^##\s+Actions\s*$", text, re.M):
+        return []
     who = r"\[me\]|me" + ("|" + re.escape(owner) if owner else "")
     rx = re.compile(r"^\s*[-*+]\s+(?:\[([ xX])\]\s+)?\**(?:\[me\]\**\s*:?|(?:%s)\**\s*:)\**\s+(\S.*)$" % who, re.I)
     out, inside = [], False

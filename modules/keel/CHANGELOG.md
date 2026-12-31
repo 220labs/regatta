@@ -115,6 +115,7 @@
   leaves that pull's receipt. A later Approve's verdict ends an older refused one's line.
   Until S16 the next deploy shows it; the lookout does not retry by itself (keel-deploy-saves S15).
 
+- `keel routed notes` says "a soft promise" on the card of a note marked `promise: soft` (meeting-recordings S4).
 - Lost Saves keep handover held even without a spacesheep key or CLI. Pageless plumbing verifies origin's surviving
   branch and leases its push, so recovery cannot recreate a deleted branch (keel-deploy-saves S14 review fixes).
 

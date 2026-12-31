@@ -40,6 +40,7 @@ python3 "$D/tests/startword.py" || rc=1
 python3 "$D/tests/propose.py" || rc=1
 python3 "$D/tests/recsource.py" || rc=1
 python3 "$D/tests/recordings.py" || rc=1
+python3 "$D/tests/promise_cases.py" || rc=1
 ok() { if [ "$1" = 0 ]; then echo "  ok   $2"; else echo "  FAIL $2"; rc=1; fi; }
 grep -q 'the step rule' "$D/agents/sounder.md" && ! grep -q 'the block rule' "$D/agents/sounder.md"
 ok $? "the shared sounder instructions name blueprint units steps"

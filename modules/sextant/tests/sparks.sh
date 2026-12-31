@@ -1391,6 +1391,15 @@ printf '{ "notes": "%s/no-such-pool", "split": "topics", "host": "nowhere" }\n' 
 printf '{ "also": ["ideas.json"], "host": "%s" }\n' "$HERE" > "$A/root.json"
 acts > "$A/host.out" 2> "$A/host.err"; check "$? $(wc -c < "$A/host.out" | tr -d ' ')" "3 0" "  the pool's folder absent here: its config still names the Mac, never the root config's host (two Macs would card one note)"
 printf '{ "also": ["ideas.json"] }\n' > "$A/root.json"
+printf '{ "notes": "%s/ideas", "split": "topics" }\n' "$A" > "$A/ideas.json"
+# meeting-recordings S4: the front matter's closed word travels, any other is ignored; `## Actions` gives no promise
+for w in soft Softly maybe; do printf -- '---\nstatus: new\npromise: %s\n---\n\n# Compare vendors\n\nI will try.\n' "$w" > "$A/ideas/$D0-w-$w.md"; done
+printf '# Sync\n\n## Summary\n\nRobin will ship the kiln page.\n\n## Promises\n\n- Robin: ship it\n\n## Actions\n\n- [ ] Robin: ship it\n' > "$A/projects/shop/docs/meetings/$D0-both.md"
+printf '# Sync\n\n## Summary\n\nRobin will ship the glaze page.\n\n## Promises\n\n- Robin: call Sam\n' > "$A/projects/shop/docs/meetings/$D0-prose.md"
+out=$(acts)
+check "$(echo "$out" | pyj 'print([x.get("promise") for x in d if "-w-" in x["rel"]].count("soft"), sum("promise" in x for x in d), sum("-w-" in x["rel"] for x in d))')" "1 1 3" "acts: a pool note's promise: soft is carried; an unknown word, and a note with none, carry nothing"
+check "$(echo "$out" | pyj 'print([x["text"] for x in d if x["rel"].endswith(("-both.md", "-prose.md"))])')" "['call Sam']" "acts: a note with ## Actions gives no promise, and prose outside ## Promises none"
+rm -f "$A/ideas/$D0-w-"*.md "$A/projects/shop/docs/meetings/$D0-both.md" "$A/projects/shop/docs/meetings/$D0-prose.md"
 rm -f "$(cfg_own regatta/owner)"
 grep -qE '/Users/|projects/_' "$B/sparks"; check $? 1 "acts names no owner's path"
 

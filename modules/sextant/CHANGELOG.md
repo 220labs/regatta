@@ -133,6 +133,9 @@
   is `deck.generator-drift` whatever `builder.require_content_file` says. The skill tells the author to decide slide by
   slide, and no check counts visuals. The other kinds and SVG stay refused; the admiral and slides with neither key
   build byte for byte as before.
+- meeting-recordings S4: `lib/promiselib.py` checks the promises a model finds in a meeting (`ASK`, `check`), holds the
+  rule that makes two sources' candidates one action, and finds the owner's plainest promises when no model may run.
+  `sparks acts` carries a pool note's `promise: plain|soft|accepted` and reads no promise from a note with `## Actions`.
 - idea-start S5 (2026-12-27): `sparks acts --key note-ID` prints one fresh note with its body whole, behind the fences `acts`
   has; exit 5 when no fresh note has that id. Its note readers moved to `lib/actslib.py`. `startword.strip_phrases()` takes the start words out of a text to be quoted.
 - pitch-visuals-redo S4: `pitchlib.py` adds `decode` (semicolon-terminated HTML character references only) and

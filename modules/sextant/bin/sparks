@@ -178,6 +178,7 @@ import startword  # noqa: E402  start-word parser and drop helpers
 import capturelib  # noqa: E402  private source-to-note bindings, never start authority alone
 from types import SimpleNamespace  # noqa: E402  path-loaded peers need not be in sys.modules
 import proposelib  # noqa: E402  advisory proposals, validated and built by code
+import promiselib  # noqa: E402  the closed promise words
 from actslib import note_day, promise_lines, stable_rel  # noqa: E402  what `acts` reads out of a note
 sys.path.insert(0, find_core.hooks())
 import common  # noqa: E402  host name, the GitHub client, tool() and the config dir
@@ -2685,7 +2686,7 @@ def acts(args):
     since = time.strftime("%Y-%m-%d", time.localtime(time.time() - days * 86400))
     out, seen = [], {}
 
-    def item(kind, p, source, words, day, line=None, start=None, proposal=None, capture=None):
+    def item(kind, p, source, words, day, line=None, start=None, proposal=None, capture=None, promise=None):
         rel = stable_rel(p)
         key = (kind, rel, words)
         seen[key] = seen.get(key, 0) + 1   # the same words twice in one note: two ids, neither tied to a line number
@@ -2695,7 +2696,7 @@ def acts(args):
         out.append({"kind": kind, "id": ident, "path": str(p), "rel": rel, "source": source,
                     "text": words if only else words[:1500], "day": day, **({"line": line} if line else {}),
                     **({"start": start} if start else {}), **({"proposal": proposal} if proposal else {}),
-                    **({"capture": capture()} if capture is not None and only else {})})
+                    **({"promise": promise} if promise else {}), **({"capture": capture()} if capture is not None and only else {})})
 
     if peer_state("sparks")[0] != "off":
         if REDACT_SOURCE_MISSING:
@@ -2717,7 +2718,7 @@ def acts(args):
                         continue
                     start_info = startword.parse_stamp(fm.get("start")) if fm.get("start") else None
                     proposal = proposelib.read_proposal(fm.get("proposal", ""), body, homes)
-                    item("note", p, REDACT_SOURCE, body.strip(), day, start=start_info, proposal=proposal,
+                    item("note", p, REDACT_SOURCE, body.strip(), day, start=start_info, proposal=proposal, promise=promiselib.validate_strength(fm.get("promise")),
                          capture=lambda: capturelib.inspect(SimpleNamespace(**globals()), p, configs, raw))
     if only and not out:
         print("sparks acts: no fresh note has that id", file=sys.stderr)

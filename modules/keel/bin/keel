@@ -23557,9 +23557,11 @@ def note_where(a):
 
 def note_card_text(a, label):
     """The card: where the note is (note_where), what it is judged to be, what `go` does. Never the words."""
+    soft = a.get("promise") == "soft"   # a closed word `sparks acts` validated (sextant's promiselib)
+    lead = (("a soft promise of yours in " if soft else "a promise of yours in ") if a["kind"] == "promise"
+            else "a soft promise in " if soft else "")
     return ("%s%s reads as an act (%s) — say `go` in chat to seed a run from it (`keel routed notes go %s`, Bash timeout 900000), "
-            "`keel routed notes dismiss %s` to drop it" % ("a promise of yours in " if a["kind"] == "promise" else "",
-                                                          note_where(a), label, a["id"], a["id"]))
+            "`keel routed notes dismiss %s` to drop it" % (lead, note_where(a), label, a["id"], a["id"]))
 
 
 def lookout_lock(what):
