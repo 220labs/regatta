@@ -20,12 +20,15 @@ import tarfile
 import tempfile
 import threading
 import time
+import types
 import unittest
 import unittest.mock
 from pathlib import Path
 
 CORE = Path(__file__).resolve().parent.parent
 ROOT = CORE.parent.parent
+sys.path.insert(0, str(CORE / "hooks"))
+import cgroup  # noqa: E402
 KIT = "modules/regatta/bin/agy-kit"
 LIST = "modules/regatta/templates/agy/release.txt"
 READER_LIST = "modules/regatta/templates/agy/release-reader.txt"
@@ -103,7 +106,7 @@ for line in p.stdout:
     if "ask" in frame:
         p.stdin.write(open(AT + "/click", "rb").read()); p.stdin.flush()
 p.stdin.close(); p.wait()
-sys.exit(1 if testing and not ready else 0)
+sys.exit("the program ended %%d and was not ready" %% p.returncode if testing and not ready else 0)
 """ % (sys.executable, at, open("program", "rb").read())
 open(out, "w").write(text)
 os.chmod(out, 0o755)
@@ -1827,6 +1830,17 @@ class Shipped(unittest.TestCase):
             env = kit.clean_env()
         self.assertEqual({k: env.get(k) for k in (*there, "NODE_OPTIONS")}, {**there, "NODE_OPTIONS": None})
 
+    def test_no_more_cases_at_once_than_the_quota(self):
+        """A container sees every processor of its host: a case for each ran out of its memory, and the kernel killed one."""
+        with tempfile.TemporaryDirectory() as t, unittest.mock.patch.dict(os.environ, REGATTA_CGROUP_DIR=t), \
+                unittest.mock.patch.object(sys, "argv", ["x"]), unittest.mock.patch.object(os, "cpu_count", return_value=28), \
+                unittest.mock.patch.object(cgroup, "affinity_cpus", return_value=None), unittest.mock.patch("builtins.print"), \
+                unittest.mock.patch.object(subprocess, "run", return_value=types.SimpleNamespace(returncode=0, stdout="")), \
+                unittest.mock.patch.object(concurrent.futures, "ThreadPoolExecutor", wraps=concurrent.futures.ThreadPoolExecutor) as pool:
+            (Path(t) / "cpu.max").write_text("300000 100000\n")
+            self.assertEqual(main("x", {"Shipped": Shipped}), 0)
+        self.assertEqual(pool.call_args.args, (3,))
+
     def test_the_list_is_what_the_kit_uses(self):
         kit = self.module()
         listed = set(Case.listed())
@@ -1848,7 +1862,8 @@ def main(file, names):
 
     def one(name):
         return subprocess.run([sys.executable, file, name], check=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    with concurrent.futures.ThreadPoolExecutor(min(len(cases), os.cpu_count() or 1)) as pool:
+    # the quota, not the processors in sight: a CI container capped at 3 sees its host's 28, and 28 cases at once ran it out of memory
+    with concurrent.futures.ThreadPoolExecutor(min(len(cases), cgroup.pool_jobs(os.cpu_count() or 1))) as pool:
         done = list(pool.map(one, cases))
     for name, r in zip(cases, done):
         print(f"{'skip' if 'skipped=' in r.stdout else 'ok':<5} {name}" if not r.returncode else f"FAIL  {name}\n{r.stdout.strip()}")   # a killed one is negative

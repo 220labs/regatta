@@ -99,6 +99,8 @@
   recorded, so the session's watch never woke. The owner's signals are held over that question. Ctrl-\ ends a run with its
   end recorded, as a closed window does, and a step no kill reaches is recorded as `not-killed` after 5 s. A Ctrl-C at
   `hand`'s own "run again?" is a no, recorded.
+- `tests/agy_kit_test.py` starts no more cases at once than the container's CPU quota (`cgroup.pool_jobs`): a runner capped at 3
+  processors saw its host's 28, and the kernel killed a case's process for memory. Its stand-in app says how the program ended.
 - `own_word()`, `host_word()` and `commit_env()` answer where a confidential scope lists an absolute path through a
   symlink loop, which stopped them for every repo before Python 3.13: such an entry places no repo there. Every fence still
   judges the entry itself (`tests/host_word.py`). `repo_name_guard()` withholds a path through a loop on every Python, and
