@@ -1314,7 +1314,7 @@ for (const state of states) {
                             patch.object(h, "backlog_last", return_value={"items": []}),
                             patch.object(h, "backlog_fresh", return_value=None),
                             patch.object(h, "budget_hold", return_value=None),
-                            patch.object(h, "board_page", side_effect=lambda st, *args: json.dumps(st)),
+                            patch.object(h, "board_page", side_effect=lambda st, *args, **kw: json.dumps(st)),
                             patch.object(h, "ask_links", return_value=(None, None)),
                             patch.object(h, "ask_frame", return_value=None),
                             patch.object(h, "ask_page_from", return_value=None),

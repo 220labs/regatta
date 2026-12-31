@@ -5,6 +5,20 @@
 - Reports (2026-12-30): the owner's time shows no assumed reading; its parts are typing, pages, recordings and VS Code.
 - park-wakes-redo S17 (2026-12-31, docs/park-wakes-redo-2026-12-22.md): `tug_score.action` classifies S17 peer landing
   transfers (`op="redrive"`, `act="land"`, `state="queued"`) as `"land"` instead of `"resume"` (`tests/test_tug_score.py`).
+- idea-start S26 (2026-12-30): `helm_render.act_drain` and `act_drain_fresh` now assemble and strictly verify a
+  versioned local drain proof (`board_drain.assemble_proof`, `verify_proof`, `validate_child_result`) and return
+  `complete`, safe fixed `blocked` reasons, `pending_stops` and `proof` alongside `drained`, `receipts` and `lines`.
+  Every required source (`"log"`, any distinct cache log, and the active room or proved absence), exclusive `act.lock`
+  ownership (failed `flock` now stops instead of running unlocked), deadline bounds, board-state copy writes
+  (`write_board_state` now reports unwritten copies beside the log), committed inbox positions and revision, recognized
+  terminal outcomes, and S28 by-hand settlement ranges (without private `by`/`why`) are checked; uncovered rooms,
+  omitted handlers, and crashing, timed-out, malformed or mismatched-attempt children fail closed. `complete` speaks for
+  the backlog's inputs and answers alone: a hail, a land or another doc the time budget left does not clear it. Waiting backlog
+  answers now get fixed-reason `retry` receipts (naming `helm inbox` where a record must be settled); one for a room answer,
+  or on a host with no clone of its repo, stays on that host (`local_only`), so it does not replace another host's `pushed` on
+  the shared page. Every deploy now builds in `overview-whole/`, a board that strips guarded cards too, so
+  `overview/` keeps those waits for this host's own board and the deployed page never holds one. `do_POST` distinguishes torn board/inbox files (`board_drain.torn_state_reason`) from busy, lock or
+  partial waits. Cases: `tests/test_board_proof.py`, `tests/board_deliver_cases.py`.
 - VS Code extension (2026-12-30): focused time runs on until 5 minutes after the Mac's last key, press or scroll
   (`src/input.ts`). VS Code's own `active` ends after about a minute and hears neither a webview nor a scroll, so reading in a chat panel was not logged.
 - idea-start S25, the landing's review (2026-12-30): a waiting backlog answer the page sends again under a later time is a

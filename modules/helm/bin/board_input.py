@@ -587,8 +587,9 @@ def cache_source_base(cache_log):
 def _active_cache_source(positions, base):
     best_ep, best_name, prefix = 1, base, base + "#"
     for k in positions:
-        if k.startswith(prefix) and k[len(prefix):].isdigit() and int(k[len(prefix):]) > best_ep:
-            best_ep, best_name = int(k[len(prefix):]), k
+        suf = k[len(prefix):] if k.startswith(prefix) else ""
+        if suf.isascii() and suf.isdigit() and not suf.startswith("0") and int(suf) > best_ep:
+            best_ep, best_name = int(suf), k
     return best_name, best_ep
 
 

@@ -745,7 +745,8 @@ def _code_stamp(me):
     the files that save a press (board_input, board_inbox, durable, idea_capture: do_POST appends in the server) or judge a receipt (board_publish), so a fix to any reaches a server the board's poll keeps alive (round 2's review)."""
     import board_publish
     h = hashlib.sha256()
-    for p in (me, board_publish.__file__, getattr(helmlib, "__file__", None), helmlib.peer("keel"), board_input.__file__, board_input.inbox.__file__, durable.__file__, idea_capture.__file__):
+    for p in (me, board_publish.__file__, getattr(helmlib, "__file__", None), helmlib.peer("keel"),
+              board_drain.__file__, board_drain.backlog_board.__file__, board_input.__file__, board_input.inbox.__file__, durable.__file__, idea_capture.__file__):
         try:
             h.update(Path(p).resolve().read_bytes())
         except (OSError, TypeError):
@@ -1074,7 +1075,7 @@ def _serve_handler(root, port, token=None, last=None):
                     return self._send(500, '{"ok":false,"error":"could not persist action"}', "application/json")
                 valid.append(ev)
             res = act_drain_fresh(root_p, verified=idea_capture.verified_args(valid))
-            rcpts = public_receipts(blocked_receipts(valid, str(res["blocked"])) if res.get("blocked") else res.get("receipts") or {})
+            rcpts = public_receipts(post_receipts(valid, res))
             return self._send(200, json.dumps({"ok": True, "receipts": rcpts}, ensure_ascii=False), "application/json")
 
         def _browser(self):
@@ -5766,7 +5767,7 @@ def board_sig(st, eng=None):
                                        # a drain's receipt (a refusal, a hail's verdict) may move no card, and live_push reaches
                                        # open tabs only: a page opened later reads it from a new version (the fix round, item 10)
                                        "receipts": sorted("%s %s" % (k, (v or {}).get("state") or (v or {}).get("status"))
-                                                          for k, v in (st.get("receipts") or {}).items() if isinstance(v, dict)),
+                                                          for k, v in (st.get("receipts") or {}).items() if isinstance(v, dict) and not v.get("local_only")),
                                        "skippers": [{"id": k.get("id"), "scope": k.get("scope"), "health": k.get("health"), "gen": k.get("gen"),
                                                      "mode": k.get("mode"), "ships": k.get("ships"),
                                                      "asks": [a.get("key") for a in k.get("asks") or () if isinstance(a, dict)],
@@ -6240,6 +6241,12 @@ def backlog_supervise(out, deadline, pidf, cmd):
         _backlog_unlink_own(pidf)
 
 
+def page_state(st):
+    """ST as the deployed page has it: without the `local_only` waits, whose answers another host may save and say."""
+    rcpts = {k: v for k, v in (st.get("receipts") or {}).items() if not (isinstance(v, dict) and v.get("local_only"))}
+    return dict({f: v for f, v in st.items() if f != "receipts"}, **({"receipts": rcpts} if rcpts else {}))
+
+
 def local_view(st):
     """ST, the owner's whole board (helm/board-guarded absent or `whole`), as this host keeps it: overview/state.json and
     index.html, which the VS Code extension and the local server read and any session on the host can, and `helm board
@@ -6304,9 +6311,9 @@ def local_view(st):
     return st
 
 
-# The deployed page's own folder while helm/board-guarded leaves the owner's board whole: its files hold every guarded
+# The deployed page's own folder: while helm/board-guarded leaves the owner's board whole its files hold every guarded
 # card whole, so they exist only for the deploy and are removed after it (overview's `finally`); the shared overview/
-# folder holds local_view's copy. deploy_dir copies them into its `deploy/` beside them, removed alike.
+# folder holds local_view's copy, with the `local_only` waits the deployed page leaves out. deploy_dir copies them into its `deploy/` beside them, removed alike.
 BOARD_WHOLE_DIR = "overview-whole"
 
 
@@ -6374,19 +6381,24 @@ def _overview(deploy=False, as_json=False):
     # whatever the key says now (round 3's review)
     board_whole_clear(cache_root() / BOARD_WHOLE_DIR)
     deploy = deploy and not os.environ.get("PLAN_NO_DEPLOY")
-    # the deploy's source: overview/ itself where the board strips, else BOARD_WHOLE_DIR, whose whole files go after it
+    # the deploy's source: a folder of its own, gone after it. overview/ keeps this host's copy, `local_only` waits and all
     whole = not helmlib.board_strips()
-    w = cache_root() / BOARD_WHOLE_DIR if whole else d
+    w = cache_root() / BOARD_WHOLE_DIR if deploy else d
+
+    def deployed():
+        pg = page_state(st)
+        return pg if whole else local_view(pg)
 
     def put_state():
         _write(d / "state.json", json.dumps(local_view(st), ensure_ascii=False, sort_keys=True))
-        if whole and deploy:
-            _write(w / "state.json", json.dumps(st, ensure_ascii=False, sort_keys=True))
+        if deploy:
+            _write(w / "state.json", json.dumps(deployed(), ensure_ascii=False, sort_keys=True))
 
     def put_page():
         _write(d / "index.html", board_page(local_view(st), "Helm · board", eng, bl))
-        if whole and deploy:
-            _write(w / "index.html", board_page(st, "Helm · board", eng, bl))
+        if deploy:   # its receipts are named: left out, board_page reads this host's own, `local_only` waits among them
+            pg = deployed()
+            _write(w / "index.html", board_page(pg, "Helm · board", eng, bl, receipts=pg.get("receipts") or {}))
 
     def put_json(name, doc):
         for f in {d, w} if deploy else {d}:
@@ -6422,12 +6434,11 @@ def _overview(deploy=False, as_json=False):
         return board_pass(st, eng, bl, w, out, put_state, put_page) + note
     finally:
         board_phase(None)
-        if whole:
-            board_whole_clear(w)
+        board_whole_clear(w)
 
 
 def board_pass(st, eng, bl, w, out, put_state, put_page):
-    """overview's deploy: ST, ENG and BL as written, W the deploy's source (BOARD_WHOLE_DIR, or overview/ itself)."""
+    """overview's deploy: ST, ENG and BL as written, W the deploy's source (BOARD_WHOLE_DIR)."""
     pin = cache_root() / "overview-space.txt"
     # ask poll deploys every 5 min: a board whose cards are what the pinned page shows already is
     # not deployed again (landing review 10: ~288 versions a day otherwise), but at least hourly, so
@@ -7397,8 +7408,18 @@ def drain_board_state(root, other=None):
     return {"later": cache["later"], "receipts": cache["receipts"], "drained": dict(kept or {}, **cache["drained"])}
 
 
-def blocked_receipts(envs, why):
-    """What the page is told of the presses ENVS it just sent while a board file does not read: nothing ran. Never saved. A
+def drained_copy_behind(root, bstate, other):
+    """Whether the copy beside the log lacks an id this ROOT's own state holds as drained (OTHER: those the copy alone held)."""
+    own = set(bstate["drained"]) - set(other)
+    try:
+        return bool(own - set(durable.read(state_drained_file(), finite=False) or {}))
+    except durable.Unread:   # torn since drain_board_state read it: the write names it
+        return True
+
+
+def blocked_receipts(envs, why, mended="the file is mended"):
+    """What the page is told of the presses ENVS it just sent while a board file does not read, or the lock fails: nothing ran
+    before MENDED holds. Never saved. A
     verified Engine verb runs only in its own POST's drain, so it is refused; an idea waits 16 minutes and files unverified
     without token capture proof unless resubmitted with the same id; any other waits in the log."""
     out, now = {}, time.time()
@@ -7406,17 +7427,27 @@ def blocked_receipts(envs, why):
         eid, kind = str(e["id"]), str(e["kind"]).strip()
         never = ENGINE_KINDS.get(kind) == "verified"
         if never:
-            tail = "mend it (helm's README), then set it again"
+            tail = "set it again once " + mended + (" (helm's README)" if "file" in mended else "")
         elif kind == "idea":
-            tail = "after mending the file it waits 16 minutes and files unverified without token capture proof unless resubmitted with the same id"
+            tail = "once " + mended + " it waits 16 minutes and files unverified without token capture proof unless resubmitted with the same id"
         else:
-            tail = "it runs at the first drain after the file is mended"
+            tail = "it runs at the first drain after " + mended
         out[eid] = {"id": eid, "kind": kind, "key": e.get("key"), "state": "refused" if never else "not drained",
                     "at": max(now, _at(e) + 0.01),   # past the page's own `sent`, whose rounded clock runs up to half a second ahead
                     "steps": ["sent", "refused"] if never else ["sent"],
                     "why": "%s: nothing ran; %s" % (why, tail)}
         out[eid]["status"] = out[eid]["state"]
     return out
+
+
+def post_receipts(envs, res):
+    """What a POST of ENVS answers after its drain's RES: the drain's receipts, or that nothing ran (a torn file, no lock)."""
+    torn = board_drain.torn_state_reason(res)
+    if torn:
+        return blocked_receipts(envs, torn)
+    if res.get("blocked") == ["drain lock failed"]:
+        return blocked_receipts(envs, "the drain could not lock act.lock", mended="that lock works again")
+    return res.get("receipts") or {}
 
 
 RECEIPT_DAYS = 7   # a receipt the page shows; `drained` keeps every id, as actions.jsonl keeps every line
@@ -7493,6 +7524,7 @@ def write_board_state(d, root=None):
                     v[f] = scrub(v[f], lim)
             if v.get("prior_why"):
                 v["prior_why"] = scrub(v["prior_why"], 200)
+    saved = True
     _write(Path(root or cache_root()) / "board-state.json", json.dumps(d, ensure_ascii=False, sort_keys=True), sync=True)
     others = {}
     if isinstance(d.get("drained"), dict):
@@ -7505,7 +7537,7 @@ def write_board_state(d, root=None):
             others = {k: v for k, v in (kept or {}).items() if k not in again and k not in d["drained"]}
             _write(state_drained_file(), json.dumps(dict(others, **d["drained"]), ensure_ascii=False, sort_keys=True), sync=True)
         except (OSError, durable.Unread):   # a copy torn meanwhile is left for the next pass to name
-            pass
+            saved = False
     if isinstance(d.get("later"), list):
         try:   # with the rows of the ids kept above: this root applies those presses itself on its next pass (act_drain)
             kept, keys = durable.read(state_later_file(), finite=False), {r.get("key") for r in d["later"] if isinstance(r, dict)}
@@ -7514,7 +7546,8 @@ def write_board_state(d, root=None):
             rows = [r for r in kept or [] if isinstance(r, dict) and str(r.get("id") or "") in others and r.get("key") not in keys]
             _write(state_later_file(), json.dumps(rows + d["later"], ensure_ascii=False, sort_keys=True), sync=True)
         except (OSError, durable.Unread):
-            pass
+            saved = False
+    return saved
 
 
 def _at(env):
@@ -7668,7 +7701,7 @@ def public_receipts(rcpts, strip=None, outgoing=False, space=None):
     the page. OUTGOING: for a push to SPACE, which raises where that policy does not read, even for an empty payload."""
     if not rcpts and not outgoing:
         return {}
-    rcpts = rcpts or {}
+    rcpts = {k: v for k, v in (rcpts or {}).items() if not (outgoing and isinstance(v, dict) and v.get("local_only"))}
     rcpts = {k: {f: x for f, x in v.items() if f != "press"} if isinstance(v, dict) else v for k, v in rcpts.items()}
     if outgoing or not strip:
         import board_publish
@@ -8344,11 +8377,14 @@ def _drain_doc_road(doc_key, items, bstate, now, deadline=None):
 
     def _wait_over(rows, why):
         """The guard let these answers through and they wait on WHY now: an earlier refusal's card and reason end."""
-        for eid in (str(r[0]["id"]) for r in rows):
+        for r in rows:
+            eid = str(r[0]["id"])
             prev = bstate["receipts"].get(eid)
             if isinstance(prev, dict) and prev.get("answer_retry"):
-                rec = {f: v for f, v in prev.items() if f not in ("answer_wait", "answer_retry", "prior_why", "unread_since")}
+                rec = {f: v for f, v in prev.items() if f not in ("answer_wait", "answer_retry", "prior_why", "unread_since", "local_only")}
                 bstate["receipts"][eid] = bstate["receipts"][doc_key] = dict(rec, why=why, at=now)
+            elif _is_backlog(rel, branch) and eid not in bstate["drained"]:
+                board_drain.defer_backlog(bstate, [r], doc_key, now, why)
 
     if not hasattr(k, "landed_answer_refusal"):   # plugins are unpinned: a keel from before the guard cannot say where they may go
         _write_retry(items, "keel needs updating before it can take this answer; saved words wait for retry")
@@ -8502,7 +8538,7 @@ def _drain_doc_road(doc_key, items, bstate, now, deadline=None):
                 return
         if wt and hinfo:
             # a /finish landing the worktree (its `finishing` marker, step 6 on) read the intake at step 6 already, and its
-            # ExitWorktree removes the git dir with the intake: feedback waits undrained, no receipt, and the pass after
+            # ExitWorktree removes the git dir with the intake: feedback waits undrained (the Backlog doc's with a `retry` receipt), and the pass after
             # the landing ends refuses it as the branch's other Saves (this landing's review, pick A)
             gd = k.tree_git_dir(wt) if hasattr(k, "tree_git_dir") else None
             if gd is not None and (Path(gd) / "claude" / "finishing").exists():
@@ -8514,6 +8550,8 @@ def _drain_doc_road(doc_key, items, bstate, now, deadline=None):
             _drain_held_worktree(wt, hinfo, doc_key, remaining, bstate, now)
             return
         if "fetch failed" in str(e):   # the network, not the doc: left undrained for the next pass,
+            if _is_backlog(rel, branch):
+                board_drain.defer_backlog(bstate, remaining, doc_key, now, "the branch fetch failed; saved words wait for retry")
             return                                      # never refused for good (the S4 narrow round's S3)
         if not any(subprocess.run(["git", "-C", str(top), "rev-parse", "-q", "--verify", ref + branch],
                                   capture_output=True, timeout=30).returncode == 0
@@ -8524,6 +8562,9 @@ def _drain_doc_road(doc_key, items, bstate, now, deadline=None):
             for env, _, _, _, _, _, _ in remaining:
                 if _at(env) and now - _at(env) > RECEIPT_DAYS * 86400:
                     _refuse(bstate, str(env["id"]), env.get("kind"), env.get("key"), doc_key, now, BRANCH_NOWHERE_WHY)
+            if _is_backlog(rel, branch):
+                board_drain.defer_backlog(bstate, remaining, doc_key, now,
+                                          "this host does not have the backlog branch yet; saved words wait for retry", local_only=True)
             return
         why = "diverged: answer where the doc is" if "have diverged" in str(e) else str(e)
         if _is_backlog(rel, branch) and not (isinstance(e, k.Stop) and (
@@ -9604,17 +9645,37 @@ DRAIN_MIN_LEFT = 60   # ask's MIN_LEFT: no doc or hail is started with less of t
 DRAIN_SHARE = 3   # a drain with a deadline starts no doc past a third of what was left when it began (the landing review's S3)
 
 
-def act_drain(root=None, deadline=None, verified=None):
+DRAIN_ATTEMPT_ENV = "HELM_DRAIN_ATTEMPT"   # act_drain_fresh's child: binds the returned proof to this call
+
+
+def act_drain(root=None, deadline=None, verified=None, attempt=None):
     """Drain pending board actions from local `actions.jsonl` (the verified local POST road, `board (signed)`)
     and from the board's room (`live_events` on `overview-space.txt`, never `board (signed)`). The Engine room's
     envelopes go to _engine_drain (engine-room S5: S4's verbs and `regatta limit`); `verified` names the ids the
     local server's POST handed this drain itself, the only ones a verified kind runs for. Returns
-    `{"drained": int, "receipts": dict, "lines": [str]}`."""
+    `{"drained": int, "receipts": dict, "lines": [str], "complete": bool, "blocked": [str],
+    "pending_stops": int | None, "proof": dict}` (idea-start S26)."""
     import fcntl
     import asklib
+    bounded = deadline is not None
+    attempt_id = board_drain.fresh_attempt(attempt)
+    if attempt_id is None:
+        return dict(board_drain.child_failure("drain attempt invalid"), lines=["drain attempt invalid"])
+    if bounded and time.time() >= deadline:
+        proof = board_drain.assemble_proof(attempt_id, lock_ok=False, lock_reason="", bounded=True,
+                                           deadline_exhausted=True, state_ok=False, state_saved=False)
+        return board_drain.drain_result(0, {}, ["drain deadline reached before lock"], proof,
+                                        expected_attempt=attempt_id, pending_stops=None)
     root_p = Path(root or cache_root())
-    root_p.mkdir(parents=True, exist_ok=True)
-    lock_f = open(root_p / "act.lock", "w")
+    lock_f = None
+    try:
+        root_p.mkdir(parents=True, exist_ok=True)
+        lock_f = open(root_p / "act.lock", "a")
+    except OSError:
+        proof = board_drain.assemble_proof(attempt_id, lock_ok=False, lock_reason="drain lock failed",
+                                           bounded=bounded, state_ok=False, state_saved=False)
+        return board_drain.drain_result(0, {}, ["drain lock failed: board actions not drained"], proof,
+                                        expected_attempt=attempt_id, pending_stops=None)
     # a caller with a deadline (the ask poll) waits LOCK_WAIT at most for a drain already running (the local POST's,
     # the listener's) and leaves the pass to it; a caller with none (the POST, the CLI) waits, its git bounded below
     end = None if deadline is None else time.time() + max(0.0, min(LOCK_WAIT, deadline - time.time()))
@@ -9625,21 +9686,44 @@ def act_drain(root=None, deadline=None, verified=None):
         except BlockingIOError:
             if time.time() >= end:
                 lock_f.close()
-                return {"drained": 0, "receipts": {}, "lines": ["busy: another drain holds the board's actions"]}
-            time.sleep(0.5)
+                proof = board_drain.assemble_proof(attempt_id, lock_ok=False, lock_reason="drain busy",
+                                                   bounded=bounded, state_ok=False, state_saved=False)
+                return board_drain.drain_result(0, {}, ["busy: another drain holds the board's actions"], proof,
+                                                expected_attempt=attempt_id, pending_stops=None)
+            time.sleep(min(0.5, max(0.01, end - time.time())))
         except OSError:
-            break
+            lock_f.close()
+            proof = board_drain.assemble_proof(attempt_id, lock_ok=False, lock_reason="drain lock failed",
+                                               bounded=bounded, state_ok=False, state_saved=False)
+            return board_drain.drain_result(0, {}, ["drain lock failed: board actions not drained"], proof,
+                                            expected_attempt=attempt_id, pending_stops=None)
     k = _keel()
     git_timeout = getattr(k, "GIT_TIMEOUT", None) if k else None
     if k:
         k.GIT_TIMEOUT = DRAIN_GIT_TIMEOUT
     bstate, before_drained, mcp, space = None, set(), None, None
+    board_drain.DEFERRED.clear()
+    state_saved = True
     try:
+        if bounded and time.time() >= deadline:
+            proof = board_drain.assemble_proof(attempt_id, lock_ok=True, bounded=True, deadline_exhausted=True,
+                                               state_ok=False, state_saved=False, state_reason="drain deadline")
+            return board_drain.drain_result(0, {}, ["drain deadline reached"], proof,
+                                            expected_attempt=attempt_id, pending_stops=None)
         try:
             other = set()
             bstate = drain_board_state(root_p, other)
         except BoardUnread as e:   # before the first write or act; the finally below has no state to save either
-            return {"drained": 0, "receipts": {}, "lines": ["board state unread: %s; nothing drained" % e], "blocked": str(e)}
+            proof = board_drain.assemble_proof(attempt_id, lock_ok=True, bounded=bounded,
+                                               state_ok=False, state_saved=False, state_reason=str(e))
+            return board_drain.drain_result(0, {}, ["board state unread: %s; nothing drained" % e], proof,
+                                            expected_attempt=attempt_id, pending_stops=None)
+        if drained_copy_behind(root_p, bstate, other):   # an earlier pass could not write it: mended here, or the proof says so
+            try:
+                # without OTHER's ids: the pass applies those itself, and one that stops before must not hold them as its own
+                state_saved = write_board_state(dict(bstate, drained={i: v for i, v in bstate["drained"].items() if i not in other}), root_p) is not False
+            except OSError:
+                state_saved = False
         own = asklib.owner()
         own_disp = helmlib.display(own)
         allowed_viewers = {own.casefold(), own_disp.casefold()}
@@ -9683,20 +9767,26 @@ def act_drain(root=None, deadline=None, verified=None):
             return mcp_box[0]
 
         state_log = state_actions_file()
+        cache_log = cache_actions_file(root_p)
+        distinct_cache = not board_input.same_path(state_log, cache_log)
         was_requeued = {}
         requeue_diverged(bstate, was_requeued)
         before_drained = set(bstate["drained"])
         capped = {k_: v.get("why") for k_, v in bstate["receipts"].items() if v.get("publisher_capped")}
         try:
-            snap = board_drain.snapshot(state_log, cache_actions_file(root_p), root_p, get_client,
+            snap = board_drain.snapshot(state_log, cache_log, root_p, get_client,
                                         owner_seen=owner_seen, deadline=deadline, before_drained=bstate["drained"])
         except board_inbox.Unread as e:
-            return {"drained": 0, "receipts": {}, "lines": ["board inbox unread: %s; nothing drained" % e], "blocked": "inbox unread"}
+            proof = board_drain.assemble_proof(attempt_id, lock_ok=True, bounded=bounded, state_ok=True,
+                                               state_saved=state_saved, distinct_cache=distinct_cache, inbox_state=None)
+            return board_drain.drain_result(0, {}, ["board inbox unread: %s; nothing drained" % e], proof,
+                                            expected_attempt=attempt_id, pending_stops=None)
         mcp, space, inbox_state = mcp_box[0], snap["space"], snap["inbox"]
         old_work = {wid: w for wid, w in inbox_state["work"].items() if w.get("cutover") is True}
         # the deliveries take the drain's share of a caller's deadline, as its docs do below
         tell_by = _drain_by() if deadline is None else time.time() + max(0.0, deadline - time.time()) / DRAIN_SHARE
         inbox_state, told = board_drain.deliver_pending(state_log, inbox_state, deadline=tell_by, now=time.time())
+        deadline_exhausted = "late" in (told.get("owed") or {}).values()
         notes, notified = [], []
         for wid in told["stopped"]:
             data = old_work[wid]["data"]
@@ -9710,7 +9800,7 @@ def act_drain(root=None, deadline=None, verified=None):
                 board_drain.receipt_fields(bstate["receipts"][eid], data, signed=data["signed"], backlog=True, owner=own_disp)
                 notified.append(eid)
         if notified:   # their rows are settled in the inbox, so no later pass would say it
-            write_board_state(bstate, root_p)
+            state_saved = write_board_state(bstate, root_p) is not False   # each write is the whole state: the last one counts
         if not snap["logs"]["sources"]:
             notes.append("%s: backlog answers wait" % "; ".join(snap["logs"]["blocked"]))
         raw_envs = []
@@ -9998,8 +10088,9 @@ def act_drain(root=None, deadline=None, verified=None):
                         took = _refuse(bstate, eid, kind, key, None, now, "the drain failed (%s)" % type(e).__name__)
                 if took:
                     try:
-                        write_board_state(bstate, root_p)
+                        state_saved = write_board_state(bstate, root_p) is not False
                     except OSError as exc:
+                        state_saved = False
                         print("helm act: idea board state not saved (%s)" % type(exc).__name__, file=sys.stderr)
                 if took and not signed and eid in bstate["drained"]:
                     append_local_action(dict(env, road="room", drained_at=now), root_p)
@@ -10014,9 +10105,9 @@ def act_drain(root=None, deadline=None, verified=None):
                 if took:
                     # each verb's mark saved as it ends: a drain killed later (act_drain_fresh's bound) never runs it again
                     try:
-                        write_board_state(bstate, root_p)
+                        state_saved = write_board_state(bstate, root_p) is not False
                     except OSError:
-                        pass
+                        state_saved = False
                 if took and not signed:
                     append_local_action(dict(env, road="room", drained_at=now), root_p)
             elif kind in ("answer", "take", "feedback"):
@@ -10055,8 +10146,13 @@ def act_drain(root=None, deadline=None, verified=None):
         def checked(row):   # when a doc's answers were last refused; 0 where one was not, so no old wait holds up a new answer
             rcs = [bstate["receipts"].get(str(t[0]["id"])) for t in row[1]]
             return min(_at(r) if isinstance(r, dict) and r.get("answer_retry") else 0.0 for r in rcs)
-        for doc_key, doc_items in sorted(by_doc.items(), key=checked):   # refused docs last, the longest unasked of them first
+        doc_skipped = False
+        ordered_docs = sorted(by_doc.items(), key=checked)
+        for idx, (doc_key, doc_items) in enumerate(ordered_docs):   # refused docs last, the longest unasked of them first
             if late():   # the poll's budget: the rest of the docs wait, undrained, for the next pass
+                if any(str(r[0]["id"]) in bl_work_by_eid for _, rem_items in ordered_docs[idx:] for r in rem_items):
+                    doc_skipped = True
+                    deadline_exhausted = True
                 break
             doc_bl_work = {str(r[0]["id"]): bl_work_by_eid[str(r[0]["id"])]
                            for r in doc_items if str(r[0]["id"]) in bl_work_by_eid}
@@ -10097,15 +10193,18 @@ def act_drain(root=None, deadline=None, verified=None):
                         count_room_answer(env, now)
                     else:
                         append_local_action(dict(env, road="room", drained_at=now), root_p)
+        board_drain.waiting_receipts(inbox_state, bstate, told, snap, now, own_disp=own_disp, doc_skipped=doc_skipped,
+                                     clones={name for name, tops in helmlib.repo_tops().items() if tops}, keel=bool(k))
         new_ids = [eid for eid in bstate["drained"] if eid not in before_drained]
         # a receipt this pass wrote for an id it left undrained (a retry) is saved, published and said too (round 3)
         retried = [k_ for k_, v in bstate["receipts"].items() if isinstance(v, dict) and v.get("id") == k_
                    and ((v.get("state") == "retry" and v.get("at") == now) or v.get("publisher_pending") is True
                         or (v.get("publisher_capped") and v.get("why") != capped.get(k_)))]
         if new_ids or retried or notified or strangers or cleared:
-            write_board_state(bstate, root_p)
+            state_saved = write_board_state(bstate, root_p) is not False   # each write is the whole state: the last one counts
             before_drained = set(bstate["drained"])   # written: the finally below has nothing left to save
-            if mcp and space:
+            told_page = [k_ for k_ in retried if k_ in bstate["receipts"] and not bstate["receipts"][k_].get("local_only")]   # the write prunes old ones
+            if mcp and space and (new_ids or told_page or notified or strangers or cleared):
                 try:
                     mcp.call("live_push", {"uuid": space, "edits": [
                         {"anchor": RECEIPT_ID, "op": "replace", "html": board_receipt_html(public_receipts(dict(page_rungs(), **bstate["receipts"]), outgoing=True, space=space))}]})
@@ -10114,7 +10213,20 @@ def act_drain(root=None, deadline=None, verified=None):
         lines = ["%s %s (%s): %s" % (eid, bstate["receipts"][eid].get("kind"), bstate["receipts"][eid].get("key"),
                                      bstate["receipts"][eid].get("status"))
                  for eid in new_ids + retried + strangers if eid in bstate["receipts"]]
-        return {"drained": len(new_ids), "receipts": bstate["receipts"], "lines": lines + notes}
+        if bounded and time.time() >= deadline:
+            deadline_exhausted = True
+        try:
+            final_inbox = board_inbox.load(state_log)
+        except board_inbox.Unread:
+            final_inbox = None
+        proof = board_drain.assemble_proof(
+            attempt_id, lock_ok=True, bounded=bounded, deadline_exhausted=deadline_exhausted,
+            state_ok=True, state_saved=state_saved, distinct_cache=distinct_cache,
+            snap=snap, inbox_state=final_inbox, owed=told.get("owed"),
+        )
+        pending_stops = len(final_inbox["work"]) if isinstance(final_inbox, dict) else None
+        return board_drain.drain_result(len(new_ids), bstate["receipts"], lines + notes, proof,
+                                        expected_attempt=attempt_id, pending_stops=pending_stops)
     finally:
         # an id marked drained (a hail sent) is written even when the pass ends in an error, so nothing is done twice
         if bstate is not None and set(bstate["drained"]) - before_drained:
@@ -10130,21 +10242,28 @@ def act_drain(root=None, deadline=None, verified=None):
             pass
 
 
-def act_drain_fresh(root_p, timeout=ACT_FRESH_TIMEOUT, verified=()):
+def act_drain_fresh(root_p, timeout=ACT_FRESH_TIMEOUT, verified=(), attempt=None):
     """`act_drain` in a child process, for the two long-lived drainers (the `helm open` server's POST, `act_listen`).
     keel's gate caches the confidential policy and `regatta/guarded` for its process's life, so a drain run inside a
     server up for hours would judge a repo made confidential since on the old policy and push its receipts to the
-    board's space (S4's finish review, round 1, pick B). A child loads the gate afresh each pass. A child that dies or
-    answers nothing returns no receipts: the next pass drains what it left. `verified`: the ids a POST
-    received, the only ones a verified Engine room kind runs for (engine-room S5)."""
+    board's space (S4's finish review, round 1, pick B). A child loads the gate afresh each pass. A child that dies,
+    times out, outputs malformed data or fails proof verification returns `complete: False` (idea-start S26).
+    `verified`: the ids a POST received, the only ones a verified Engine room kind runs for (engine-room S5)."""
+    req_id = board_drain.fresh_attempt(attempt)
+    if req_id is None:
+        return board_drain.child_failure("drain attempt invalid")
     try:
-        env = dict(os.environ, **{LAND_BY_ENV: "%.0f" % (time.time() + timeout - LAND_MARGIN)})
+        env = dict(os.environ, **{LAND_BY_ENV: "%.0f" % (time.time() + timeout - LAND_MARGIN),
+                                  DRAIN_ATTEMPT_ENV: req_id})
         r = subprocess.run([sys.executable, str(Path(__file__).resolve()), "drain", str(root_p)] + [str(x) for x in verified or ()],
-                           capture_output=True, text=True, timeout=timeout, env=env)
-        res = json.loads(r.stdout or "{}")
-        return res if isinstance(res, dict) else {"drained": 0, "receipts": {}, "lines": []}
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return {"drained": 0, "receipts": {}, "lines": []}
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout, env=env)
+    except subprocess.TimeoutExpired:
+        return board_drain.child_failure("drain child timed out")
+    except OSError:
+        return board_drain.child_failure("drain child failed")
+    except ValueError:   # a byte that is no UTF-8: text=True decodes inside run
+        return board_drain.child_failure("drain child output malformed")
+    return board_drain.validate_child_result(r, expected_attempt=req_id)
 
 
 POLICY_HOLD_WAIT = 300   # the ask poll's own pace
@@ -10410,4 +10529,8 @@ if __name__ == "__main__" and len(sys.argv) >= 3 and sys.argv[1] in ("serve", "l
     elif sys.argv[1] == "usage":   # engine_usage_bounded's child: (doc, state, at) as JSON on stdout
         print(json.dumps(list(engine_usage(float(sys.argv[2]) if len(sys.argv) > 2 else None)), ensure_ascii=False))
     elif sys.argv[1] == "drain":   # act_drain_fresh's child: one pass, its result as JSON on stdout
-        print(json.dumps(act_drain(root=sys.argv[2], verified=set(sys.argv[3:])), ensure_ascii=False, sort_keys=True))
+        res = act_drain(root=sys.argv[2], verified=set(sys.argv[3:]), attempt=os.environ.get(DRAIN_ATTEMPT_ENV) or None)
+        if not os.environ.get(DRAIN_ATTEMPT_ENV):   # a server from before S26, still up: to it any `blocked` means nothing ran
+            torn = board_drain.torn_state_reason(res)
+            res = dict({f: v for f, v in res.items() if f != "blocked"}, **({"blocked": torn} if torn else {}))
+        print(json.dumps(res, ensure_ascii=False, sort_keys=True))

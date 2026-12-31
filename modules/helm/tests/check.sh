@@ -32,7 +32,7 @@ export PLAN_NO_BACKLOG=1
 export HELM_DAY_JOB=0
 # the parts: SERIAL one after another, each a file under tests/ named whole (build-review's covers reads a suite as
 # run here by its file's name); SIDE together, each a tests/<part>.sh (vscode: the extension's build, below)
-SERIAL="peers.sh hooks.sh landing.sh test_feedback.sh test_vendor_records.sh test_main_check.sh test_lander_tick.sh test_stuck.sh test_backlog.py test_backlog_course.py test_backlog_start.py test_backlog_bugs.py test_board_inbox.py test_board_input.py test_board_room.py test_board_publish.py test_board_seen.py backlog_proof.js test_issues.py test_issues_writer.py test_issues_ships.py test_bug_writer.py test_skipper_token.py test_skipper_wake.py test_comms_cards.py test_day_report.py test_scope_days.py test_doc_pages.py test_doc_watch.py test_tug_score.py test_tug.py test_orphans.py vsce_pin.py"
+SERIAL="peers.sh hooks.sh landing.sh test_feedback.sh test_vendor_records.sh test_main_check.sh test_lander_tick.sh test_stuck.sh test_backlog.py test_backlog_course.py test_backlog_start.py test_backlog_bugs.py test_board_inbox.py test_board_input.py test_board_room.py test_board_proof.py test_board_publish.py test_board_seen.py backlog_proof.js test_issues.py test_issues_writer.py test_issues_ships.py test_bug_writer.py test_skipper_token.py test_skipper_wake.py test_comms_cards.py test_day_report.py test_scope_days.py test_doc_pages.py test_doc_watch.py test_tug_score.py test_tug.py test_orphans.py vsce_pin.py"
 SIDE="test_ask test_helm test_board test_engine test_charter test_answer test_digest test_scope_doc test_apply_rows test_day_figures vscode"
 SHARDS="ask-old ask-new ships rest"
 shard_parts() {
@@ -113,6 +113,7 @@ label() {
     test_board_inbox.py) echo "board inbox" ;;   # idea-start S3: the inbox, and a drain over a torn board file
     test_board_input.py) echo "board input" ;;   # idea-start S21: checked signed append, bounded log snapshots and envelope classifier
     test_board_room.py) echo "board room" ;;   # idea-start S22, S31: the room's unbroken run, the losses and resets two reads show, and the binding
+    test_board_proof.py) echo "board proof" ;;   # idea-start S26: local drain proof, missing-proof matrix and child validation
     test_board_publish.py) echo "board publishers" ;;
     test_board_seen.py) echo "board seen" ;;   # owner-time: how long the board was on screen
     backlog_proof.js) echo "backlog proof" ;;

@@ -312,7 +312,11 @@ inbox already settled it asks for the answer again, instead of waiting as sent.
 The page sends each waiting answer again with its next Save, under that Save's time: the same words under the same id are one
 answer, and the first one's row stands. Other words under the id are a conflict a person settles. A backlog answer from a viewer
 who is not the owner gets a refused receipt once and no drained mark, so the owner's own answer under that id still counts, and
-takes that receipt away while it waits. A
+takes that receipt away while it waits. A waiting backlog answer has a `retry` receipt that says what it waits on. For an answer
+from the board's room, which every host reads, a wait on the inbox, the backlog host or a run of the branch stays on the host that
+waits, since another may have saved the answer already; one on the branch's own git is shown to all. A deploy builds its files in a
+folder of its own, so this host's board keeps such a wait and the shared page never holds it. Each drain
+returns `complete`, `blocked`, `pending_stops` and the `proof` they come from (idea-start S26). A
 commit that never left this host is dropped, and the branch is origin's again, once origin holds each of its answers or the board
 refused them as conflicting; never while a worktree has the branch out or is in the middle of a rebase of it.
 

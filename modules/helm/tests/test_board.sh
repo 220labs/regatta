@@ -1791,7 +1791,7 @@ def sample(at):
     st["timeline"][0].update(skipper=h.skipper_on_watch({"id": "p"}, at), ladder={"eta": at + 100})
 sample(now)
 h.overview_state = lambda: st
-h.board_page = lambda *_: "page"
+h.board_page = lambda *_, **_k: "page"
 h.cache_root = lambda: Path(sys.argv[2])
 h.budget_hold = lambda _: None
 calls = []
@@ -4127,7 +4127,7 @@ def run(*answers):   # what each Chrome run gives, in order: its reads, or None 
             raise RuntimeError("Chrome did not finish in 1 s")
         return reads
     h._KEEL[:] = [SimpleNamespace(chrome_path=lambda: "fake-chrome", chrome_results=results)]
-    h.board_page = lambda *_: "<head></head><body></body>"
+    h.board_page = lambda *_, **_k: "<head></head><body></body>"
     os.environ["HELM_BOARD_ANY_OS"] = "1"
     sys.argv = [args[2], args[1], args[3], args[4], args[5]]
     out = io.StringIO()

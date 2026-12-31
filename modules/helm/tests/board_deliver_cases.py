@@ -266,8 +266,9 @@ class DeliverBeforePruning(unittest.TestCase):
         with patch.object(board, "deliver", side_effect=fail_before):
             r1 = self._drain(room=room1)
         self.assertEqual(r1["receipts"]["sn-1"]["state"], "drained")   # unrelated snooze continued independently
-        self.assertNotIn("ev-go", r1["receipts"])
-        self.assertNotIn("ev-stop", r1["receipts"])
+        self.assertEqual(r1["receipts"]["ev-go"]["state"], "retry")
+        self.assertEqual(r1["receipts"]["ev-stop"]["state"], "retry")
+        self.assertFalse(r1["complete"])
         self.assertEqual(self._tip(), tip0)
         self.assertEqual(self._row(0)["state"], "waiting")
         self.assertEqual(self._row(1)["state"], "waiting")
@@ -290,7 +291,8 @@ class DeliverBeforePruning(unittest.TestCase):
             r2 = self._drain(room=room2)
         self.assertEqual(self._row(0)["state"], "held")   # saved at writer, ack lost
         self.assertEqual(self._tip(), tip0)               # Go still withheld!
-        self.assertNotIn("ev-go", r2["receipts"])
+        self.assertEqual(r2["receipts"]["ev-go"]["state"], "retry")
+        self.assertFalse(r2["complete"])
         # Pass 3: forwarding recovers -> one acknowledgement, one settlement
         r3 = self._drain(room=room2)
         self.assertEqual(r3["receipts"]["ev-go"]["state"], "pushed")
@@ -339,7 +341,9 @@ class DeliverBeforePruning(unittest.TestCase):
                       "hash": self.h2, "text": "A", "at": self.now, "road": "board (signed)", "received_at": self.now})
         rb = self._drain(room=room_b)
         self.assertEqual(self._row(0)["state"], "held")   # valid sibling stop still delivered!
-        self.assertNotIn("ev-go-b", rb["receipts"])       # Go on D2 withheld while "D 1" is unresolved!
+        self.assertEqual(rb["receipts"]["ev-go-b"]["state"], "retry")       # Go on D2 withheld while "D 1" is unresolved!
+        self.assertIn("helm inbox", rb["receipts"]["ev-go-b"]["why"])
+        self.assertFalse(rb["complete"])
         self.assertNotIn("ev-go-b", _run(G + ["log", "-n", "5", "--format=%B", "refs/remotes/origin/" + BRANCH], self.repo))
         work_b = inbox.load(self.log)["work"]
         self.assertTrue(any(w["data"].get("reason") == "invalid_item" for w in work_b.values()), work_b)
@@ -348,7 +352,9 @@ class DeliverBeforePruning(unittest.TestCase):
         # Evict room -> unresolved and Go still stand on pass 2
         room_b2 = RoomStub([{"seq": 2, "at": self.now + 1, "name": "noop", "from": {"name": "Sam"}, "data": {}}], end=2)
         rb2 = self._drain(room=room_b2)
-        self.assertNotIn("ev-go-b", rb2["receipts"])
+        self.assertEqual(rb2["receipts"]["ev-go-b"]["state"], "retry")
+        self.assertIn("helm inbox", rb2["receipts"]["ev-go-b"]["why"])
+        self.assertFalse(rb2["complete"])
         self.assertIn("ev:ev-go-b", inbox.load(self.log)["work"])
         self.assertTrue(any(w["data"].get("reason") == "invalid_item" for w in inbox.load(self.log)["work"].values()))
         # C. Fresh state: undrained not_stop (yes) with no clone persists across eviction, drains once clone appears
@@ -470,7 +476,9 @@ class DeliverBeforePruning(unittest.TestCase):
         ], end=3)
         res = self._drain(room=room)
         self.assertEqual(self._row(0)["state"], "held")           # seq 2 stop delivered despite room gap!
-        self.assertNotIn("ev-go-gap", res["receipts"])            # Go withheld while gap & viewer_unread stand!
+        self.assertEqual(res["receipts"]["ev-go-gap"]["state"], "retry")            # Go withheld while gap & viewer_unread stand!
+        self.assertIn("helm inbox", res["receipts"]["ev-go-gap"]["why"])
+        self.assertFalse(res["complete"])
         self.assertNotIn("ev-unread-v", res["receipts"])          # viewer_unread NOT refused as stranger!
         self.assertNotIn("ev-unread-v", h.read_board_state(self.cache)["drained"])
         work = inbox.load(self.log)["work"]
@@ -486,7 +494,8 @@ class DeliverBeforePruning(unittest.TestCase):
         p = inbox.path(self.log)
         p.write_text("{torn", encoding="utf-8")
         res = self._drain()
-        self.assertEqual(res.get("blocked"), "inbox unread")
+        self.assertEqual(res.get("blocked"), ["inbox unread"])
+        self.assertFalse(res["complete"])
         self.assertEqual(res["drained"], 0)
         self.assertEqual(p.read_text(encoding="utf-8"), "{torn")
         self.assertEqual(h.read_board_state(self.cache)["later"], [])
@@ -1183,7 +1192,9 @@ class DeliverBeforePruning(unittest.TestCase):
         room = RoomStub(first + [ev(2, "Sam", t)])
         with patch.object(board, "deliver", return_value=dict(outcome="busy", settled=False)):
             self._drain(room=room)
-        self.assertNotIn("same", h.read_board_state(self.cache)["receipts"])
+        saved_same = h.read_board_state(self.cache)["receipts"].get("same") or {}
+        self.assertEqual(saved_same.get("state"), "retry")
+        self.assertNotIn("viewer ", str(saved_same.get("why") or ""))
         self.assertIn("ev:same", inbox.load(self.log)["work"])
         self.assertEqual(self._drain(room=room)["receipts"]["same"]["state"], "pushed")
 

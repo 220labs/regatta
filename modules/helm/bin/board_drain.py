@@ -1,5 +1,6 @@
-"""Board inbox delivery before pruning (idea-start S25): connects board_input, board_room and backlog_board to
-helm_render.act_drain.
+"""Board inbox delivery before pruning (idea-start S25) and local drain proof (S26): connects board_input,
+board_room and backlog_board to helm_render.act_drain, gives waiting backlog answers retry receipts (a room answer's
+stay on this host), and assembles and verifies the strict local proof for act_drain and act_drain_fresh.
 
 One snapshot reads persistent and cache logs through complete byte boundaries and the bound room via board_room.
 Narrowing runs via backlog_board.deliver outside locks and inbox replacements before any backlog document Save.
@@ -10,6 +11,7 @@ import copy
 import fcntl
 import os
 import re
+import secrets
 import stat
 import subprocess
 import time
@@ -21,11 +23,28 @@ import backlog_road
 import board_inbox as inbox
 import board_input
 import board_room
+import durable
 
 HOST_STOP = frozenset(("homeless", "roadless", "unanswered", "busy", "away"))
 STOP_OUTCOMES = frozenset(backlog_board.WRITTEN + ("duplicate",))
 ENDED = ("pushed", "committed", "refused", "conflicted")   # settle_backlog's words: the document handling is over
 TRANSIENT_REFUSALS = ("the drain failed (", "not pushed past this host's diverged branch")
+PROOF_VERSION = 1
+TERMINAL_OUTCOMES = frozenset(ENDED) | frozenset(backlog_board.SETTLED) | frozenset(("unassigned", "by hand"))
+_PROOF_KEYS = frozenset(("version", "attempt", "lock", "deadline", "state", "sources", "inbox"))
+_LOCK_KEYS = frozenset(("acquired", "reason"))
+_DEADLINE_KEYS = frozenset(("bounded", "exhausted"))
+_STATE_KEYS = frozenset(("ok", "saved", "reason"))
+_SOURCES_KEYS = frozenset(("expected", "distinct_cache", "logs", "log_blocked", "room", "uncovered_rooms"))
+_LOG_KEYS = frozenset(("ok", "absent", "persistent", "truncated", "trailing_incomplete", "start", "end", "reason"))
+_ROOM_KEYS = frozenset(("ok", "absent", "read_to_end", "source", "start", "end", "blocked"))
+_INBOX_KEYS = frozenset(("ok", "revision", "positions", "work", "backlog_work", "unresolved", "room_gaps",
+                         "unnarrowed", "unassigned", "retrying", "done", "outcomes", "hand", "hand_valid",
+                         "closed_rooms_covered"))
+_HAND_KEYS = frozenset(("key", "source", "at", "range"))
+_LOCK_FAIL_REASONS = frozenset(("", "drain busy", "drain lock failed"))
+DEFERRED = set()   # the ids the doc road deferred this pass, whose reason waiting_receipts leaves; act_drain clears it
+_KEEP_RETRY = ("requeued", "tries", "answer_wait", "answer_retry", "prior_why", "unread_since")
 
 
 def _replace(log, change):
@@ -202,7 +221,7 @@ def backlog_envelopes(state, logs_ok, room_ok, own_disp):
         if w["narrowed"] not in STOP_OUTCOMES and not can_go:
             continue
         env = {"v": 1, "id": d["id"], "kind": d["kind"], "key": d["key"], "doc": d["doc"],
-               "hash": d["hash"], "text": d["text"], "at": d["at"]}
+               "hash": d["hash"], "text": d["text"], "at": d["at"], "road": d["road"]}
         by_doc.setdefault(d["doc"], []).append(
             (env, bool(d["signed"]), own_disp, d["repo"], d["branch"], d["rel"], d["item"]))
         work_by_eid[d["id"]] = (wid, w)
@@ -447,5 +466,672 @@ def settle_backlog(state_log, work_by_eid, bstate, now):
     except inbox.InboxError:
         for eid, _, _ in to_settle:
             bstate["drained"].pop(eid, None)
+            rc = bstate["receipts"].get(eid)
+            if isinstance(rc, dict):
+                bstate["receipts"][eid] = dict(rc, status="retry", state="retry",
+                                               why="the board inbox could not save the settlement; saved words wait for retry",
+                                               steps=["sent", "drained", "retry"], at=now)
+                if _from_room(work_by_eid[eid][1]["data"]):
+                    bstate["receipts"][eid]["local_only"] = True
         return None, set()
     return state, {eid for eid, _, _ in to_settle}
+
+
+def _same_wait(prev, why, local_only):
+    """Whether PREV already says this wait: it keeps its time then, so an unchanged wait is saved and pushed once."""
+    return (isinstance(prev, dict) and prev.get("state") == "retry" and prev.get("why") == why
+            and bool(prev.get("local_only")) == local_only)
+
+
+def _from_room(data):
+    """Whether the answer DATA came from the board's shared room, where every host reads it: one host's wait there would
+    stand over the `pushed` of a host that saved it already, so it is `local_only` (idea-start S26, D1)."""
+    return data.get("road") == "room"
+
+
+def defer_backlog(bstate, rows, doc_key, now, why, local_only=False):
+    """Record a `retry` receipt at NOW with WHY for each undrained backlog row in ROWS, preserving prior retry metadata.
+    LOCAL_ONLY: another host saves these answers, so the receipts stay off the shared page, as a room answer's always does.
+    A row of the general drain carries no road (LOG_MARKS): unsigned (its second field), it came from the room."""
+    for row in rows:
+        env = row[0]
+        here = local_only or _from_room(env) or not row[1]
+        eid = str(env["id"])
+        if eid in bstate["drained"]:
+            continue
+        DEFERRED.add(eid)
+        prev = bstate["receipts"].get(eid)
+        if _same_wait(prev, why, here):
+            continue
+        rec = {"id": eid, "kind": env.get("kind"), "key": env.get("key"), "doc": doc_key,
+               "status": "retry", "state": "retry", "why": why,
+               "steps": ["sent", "drained", "retry"], "at": now}
+        if isinstance(prev, dict):
+            for kept in _KEEP_RETRY:
+                if kept in prev and prev[kept] is not None:
+                    rec[kept] = prev[kept]
+            if prev.get("answer_retry") and prev.get("why") and "prior_why" not in rec:
+                rec["prior_why"] = prev["why"]
+        if here:
+            rec["local_only"] = True
+        bstate["receipts"][eid] = rec
+
+
+def fresh_attempt(attempt=None):
+    """Return a validated opaque attempt id, or generate a fresh one when ATTEMPT is None; None if invalid."""
+    if attempt is None:
+        return secrets.token_hex(16)
+    if isinstance(attempt, str) and 0 < len(attempt) <= 128 and attempt.isprintable() and attempt == attempt.strip():
+        return attempt
+    return None
+
+
+def _dedup(items):
+    out = []
+    for item in items:
+        if isinstance(item, str) and item and item not in out:
+            out.append(item)
+    return out
+
+
+def _is_int(v):
+    return type(v) is int and v >= 0
+
+
+def _is_name(v):
+    return isinstance(v, str) and 0 < len(v) <= 300 and v.isprintable()
+
+
+def waiting_receipts(inbox_state, bstate, told, snap, now, *, own_disp, doc_skipped=False, clones=(), keel=True):
+    """Give every non-cutover waiting backlog answer in INBOX_STATE['work'] a fixed-reason `retry` receipt when
+    `_drain_doc_saves` did not already write one this pass, naming `helm inbox` wherever a record must be settled.
+    A receipt that would say the same again keeps its time, so a wait is saved once, and pushed once at most. One for a room
+    answer, or for a repo not in CLONES (no checkout here), is `local_only`: another host may save that answer, or has, and
+    its receipt is the page's."""
+    if not isinstance(inbox_state, dict):
+        return []
+    work = inbox_state.get("work") or {}
+    owed = (told or {}).get("owed") or {}
+    unresolved = any(w["data"].get("type") == "unresolved" for w in work.values())
+    unnarrowed = [k for k, w in work.items()
+                  if w["data"].get("type") == "backlog" and ("narrowed" not in w or w.get("cutover") is True)]
+    unsettled_bl = any(owed.get(k) == "unassigned" for k in unnarrowed)
+    logs_ok = bool(((snap or {}).get("logs") or {}).get("ok"))
+    room_ok = bool(((snap or {}).get("room") or {}).get("ok"))
+    updated = []
+    for wid, w in sorted(work.items(), key=lambda kv: (kv[1]["source"], kv[1]["at"], kv[0])):
+        d = w.get("data") or {}
+        if d.get("type") != "backlog" or w.get("cutover") is True:
+            continue
+        eid = d["id"]
+        prev = bstate["receipts"].get(eid)
+        if isinstance(prev, dict) and prev.get("state") == "retry" and (prev.get("at") == now or eid in DEFERRED):
+            continue
+        if "narrowed" not in w:
+            ow = owed.get(wid)
+            if ow == "unassigned":
+                why = "this question number is unknown to the backlog writer; run helm inbox to inspect or settle"
+            elif ow == "malformed":
+                why = "the backlog writer could not read this answer, and later answers wait behind it; its host's code needs a look"
+            elif ow == "busy":
+                why = "the backlog writer was busy; saved words wait for retry"
+            elif ow == "late":
+                why = "the drain ran out of time before reaching the backlog host; saved words wait for retry"
+            elif ow == "inbox_failed":
+                why = "the board inbox could not save the acknowledgement; saved words wait for retry"
+            elif ow is None:   # the delivery stopped at an earlier answer
+                why = "the backlog host was not asked about this answer yet; saved words wait for retry"
+            else:
+                why = "the backlog host did not acknowledge this answer; saved words wait for retry"
+        elif unnarrowed:
+            why = ("waiting for an unsettled backlog record (run helm inbox); saved words wait for retry"
+                   if unsettled_bl else "waiting for pending backlog stops to reach the backlog host; saved words wait for retry")
+        elif w["narrowed"] not in STOP_OUTCOMES and unresolved:
+            why = "waiting for an unsettled board record (run helm inbox); saved words wait for retry"
+        elif w["narrowed"] not in STOP_OUTCOMES and not (logs_ok and room_ok):
+            why = "waiting for all board inputs to read whole; saved words wait for retry"
+        elif not keel:
+            why = "keel did not load on this host; saved words wait for retry"
+        elif doc_skipped:
+            why = "the drain ran out of time before saving this answer; saved words wait for retry"
+        else:
+            why = "this host could not save the backlog doc yet (no clone or guard unread); saved words wait for retry"
+        local_only = _from_room(d) or d["doc"].partition("@")[0] not in clones
+        if _same_wait(prev, why, local_only):
+            bstate["drained"].pop(eid, None)
+            continue
+        rec = {"id": eid, "kind": d["kind"], "key": d["key"], "doc": d["doc"],
+               "status": "retry", "state": "retry", "why": why,
+               "steps": ["sent", "drained", "retry"], "at": now}
+        if isinstance(prev, dict):
+            for kept in _KEEP_RETRY:
+                if kept in prev and prev[kept] is not None:
+                    rec[kept] = prev[kept]
+            if prev.get("answer_retry") and prev.get("why") and "prior_why" not in rec:
+                rec["prior_why"] = prev["why"]
+            if doc_skipped and prev.get("answer_retry") and prev.get("at") is not None:
+                rec["at"] = prev["at"]   # not tried this pass: act_drain's order by last try keeps its turn
+        if local_only:
+            rec["local_only"] = True
+        receipt_fields(rec, d, signed=bool(d["signed"]), backlog=True, owner=own_disp)
+        bstate["receipts"][eid] = rec
+        bstate["drained"].pop(eid, None)
+        updated.append(eid)
+    return updated
+
+
+def _epoch_source(src, prefix):
+    """Parse PREFIX<name>[#<n>] (n >= 2, ASCII decimal without leading zeros) into (base, epoch), or None."""
+    if not isinstance(src, str) or not src.startswith(prefix):
+        return None
+    base, sep, suf = src.partition("#")
+    if len(base) <= len(prefix):
+        return None
+    if not sep:
+        return base, 1
+    if not (suf.isascii() and suf.isdigit() and not suf.startswith("0") and int(suf) >= 2):
+        return None
+    return base, int(suf)
+
+
+def _active_epoch(positions, base, prefix):
+    """Highest valid ASCII epoch number for BASE (with PREFIX) present in POSITIONS, at least 1."""
+    best = 1
+    for k in positions:
+        parsed = _epoch_source(k, prefix)
+        if parsed is not None and parsed[0] == base and parsed[1] > best:
+            best = parsed[1]
+    return best
+
+
+def _is_closed_room_source(src, positions, active_room_source, room_absent):
+    """Whether SRC is an older reset epoch of a bound room in POSITIONS (never the active epoch or an absent room)."""
+    if room_absent:
+        return False
+    parsed = _epoch_source(src, "room:")
+    if parsed is None:
+        return False
+    src_base, src_ep = parsed
+    active_ep = _active_epoch(positions, src_base, "room:")
+    if active_room_source is not None:
+        ap = _epoch_source(active_room_source, "room:")
+        return ap is not None and ap[0] == src_base and src_ep < ap[1] and src_ep < active_ep
+    return src_ep < active_ep
+
+
+def _closed_rooms_covered(positions, active_room_source, hand):
+    """Whether every prior reset epoch 1..(N-1) of ACTIVE_ROOM_SOURCE, and any other closed epoch of its base
+    in POSITIONS, has a positive end position covered by its canonical open-ended S28 hand row."""
+    if not active_room_source:
+        return True
+    parsed = _epoch_source(active_room_source, "room:")
+    if parsed is None:
+        return False
+    active_base, active_ep = parsed
+    if active_ep - 1 > len(positions):
+        return False
+    prior = [active_base if ep == 1 else "%s#%d" % (active_base, ep) for ep in range(1, active_ep)]
+    extra = [src for src in positions if src.startswith("room:") and src != active_room_source
+             and src.split("#", 1)[0] == active_base and src not in prior]
+    for src in prior + extra:
+        pos_end = positions.get(src, 0)
+        if pos_end <= 0 or not any(
+                r["source"] == src and r["at"] == pos_end and r["range"] == [pos_end, None]
+                and r["key"] == board_input._pos_id(src, pos_end, 0) for r in hand):
+            return False
+    return True
+
+
+def _inspect_done(inbox_state, active_room_source, *, room_absent=False):
+    """Inspect INBOX_STATE['done'] for terminal outcomes, S28 hand settlements (stripping private `by`/`why`),
+    and coverage of closed older reset sources of the bound room."""
+    positions = inbox_state.get("positions") or {}
+    outcomes, hand, hand_valid = {}, [], True
+    for k, d in sorted((inbox_state.get("done") or {}).items()):
+        out = d.get("outcome")
+        if not isinstance(out, str) or not out:
+            hand_valid = False
+            continue
+        outcomes[out] = outcomes.get(out, 0) + 1
+        has_hand = bool(set(inbox.HAND) & set(d))
+        if out == "by hand":
+            if not (set(inbox.HAND) <= set(d) and inbox._hand(d)):
+                hand_valid = False
+                continue
+            src, at = d["source"], d["at"]
+            first, last = d["range"]
+            pos_end = positions.get(src, -1)
+            if last is None:
+                is_closed_room = _is_closed_room_source(src, positions, active_room_source, room_absent)
+                gap_ok = (is_closed_room and at == first == pos_end and k == board_input._pos_id(src, at, 0)
+                          and d.get("digest") == inbox.digest(board_room._gap(src, at, None)["data"]))
+                if not gap_ok:
+                    hand_valid = False
+            else:
+                if not (1 <= first <= last == at <= pos_end):
+                    hand_valid = False
+                elif src.startswith("room:") and first < last:
+                    if not (k == board_input._pos_id(src, last, 0)
+                            and d.get("digest") == inbox.digest(board_room._gap(src, first, last)["data"])):
+                        hand_valid = False
+            hand.append({"key": k, "source": src, "at": at, "range": [first, last]})
+        elif has_hand:
+            hand_valid = False
+    hand.sort(key=lambda r: (r["source"], r["at"], r["key"]))
+    closed_covered = _closed_rooms_covered(positions, active_room_source, hand)
+    return outcomes, hand, hand_valid, closed_covered
+
+
+def assemble_proof(attempt, *, lock_ok=True, lock_reason="", bounded=False, deadline_exhausted=False,
+                   state_ok=True, state_saved=True, state_reason="", distinct_cache=False,
+                   snap=None, inbox_state=None, owed=None):
+    """Assemble the local proof dict for one `act_drain` pass. Never embeds paths, private words or S28 `by`/`why`."""
+    logs_raw = (snap or {}).get("logs") or {}
+    room_raw = (snap or {}).get("room") or {}
+    raw_sources = logs_raw.get("sources") if isinstance(logs_raw.get("sources"), dict) else {}
+    logs_blocked = _dedup(x for x in (logs_raw.get("blocked") or []) if isinstance(x, str) and x)
+    if logs_raw and logs_raw.get("ok") is False and not logs_blocked:
+        logs_blocked = ["action log unreadable"]
+    logs_proof = {}
+    for src, info in sorted(raw_sources.items()):
+        if isinstance(info, dict):
+            logs_proof[src] = {
+                "ok": bool(info.get("ok")),
+                "absent": bool(info.get("absent")),
+                "persistent": bool(info.get("persistent")),
+                "truncated": bool(info.get("truncated")),
+                "trailing_incomplete": bool(info.get("trailing_incomplete")),
+                "start": info.get("start") if _is_int(info.get("start")) else 0,
+                "end": info.get("end") if _is_int(info.get("end")) else 0,
+                "reason": str(info.get("reason") or ""),
+            }
+    r_src = room_raw.get("source") if isinstance(room_raw.get("source"), str) and room_raw.get("source") else None
+    r_absent = bool(room_raw.get("absent"))
+    r_blocked = [x for x in (room_raw.get("blocked") or []) if isinstance(x, str) and x]
+    room_proof = {
+        "ok": bool(room_raw.get("ok")),
+        "absent": r_absent,
+        "read_to_end": bool(room_raw.get("reached_end")),
+        "source": None if r_absent else r_src,
+        "start": room_raw.get("start") if _is_int(room_raw.get("start")) else 0,
+        "end": room_raw.get("end") if _is_int(room_raw.get("end")) else 0,
+        "blocked": _dedup(r_blocked),
+    }
+    expected = sorted(set(logs_proof) | ({room_proof["source"]} if not r_absent and room_proof["source"] else set()))
+    positions = dict(inbox_state.get("positions") or {}) if isinstance(inbox_state, dict) else {}
+    active_base = room_proof["source"].split("#", 1)[0] if room_proof["source"] else None
+    all_room_bases = {k.split("#", 1)[0] for k in positions if k.startswith("room:")}
+    if active_base is not None:
+        uncovered_rooms = sum(1 for b in all_room_bases if b != active_base)
+    elif r_absent:
+        uncovered_rooms = len(all_room_bases)
+    else:
+        uncovered_rooms = max(0, len(all_room_bases) - 1)
+    if isinstance(inbox_state, dict):
+        work = inbox_state.get("work") or {}
+        owed_map = owed or {}
+        bl_items = [(k, w) for k, w in work.items() if (w.get("data") or {}).get("type") == "backlog"]
+        unres_items = [w for w in work.values() if (w.get("data") or {}).get("type") == "unresolved"]
+        room_gaps = sum(1 for w in unres_items if (w.get("data") or {}).get("reason") == "room_gap")
+        unnarrowed = sum(1 for _, w in bl_items if "narrowed" not in w or w.get("cutover") is True)
+        unassigned = sum(1 for k, w in bl_items
+                         if ("narrowed" not in w or w.get("cutover") is True) and owed_map.get(k) == "unassigned")
+        retrying = len(bl_items) - unnarrowed
+        outcomes, hand, hand_valid, closed_covered = _inspect_done(inbox_state, room_proof["source"], room_absent=r_absent)
+        inbox_proof = {
+            "ok": True,
+            "revision": inbox_state.get("revision") if _is_int(inbox_state.get("revision")) else 0,
+            "positions": positions,
+            "work": len(work),
+            "backlog_work": len(bl_items),
+            "unresolved": len(unres_items),
+            "room_gaps": room_gaps,
+            "unnarrowed": unnarrowed,
+            "unassigned": unassigned,
+            "retrying": retrying,
+            "done": len(inbox_state.get("done") or {}),
+            "outcomes": outcomes,
+            "hand": hand,
+            "hand_valid": hand_valid,
+            "closed_rooms_covered": closed_covered,
+        }
+    else:
+        inbox_proof = {
+            "ok": False, "revision": 0, "positions": {}, "work": 0, "backlog_work": 0, "unresolved": 0,
+            "room_gaps": 0, "unnarrowed": 0, "unassigned": 0, "retrying": 0, "done": 0, "outcomes": {},
+            "hand": [], "hand_valid": False, "closed_rooms_covered": False,
+        }
+    return {
+        "version": PROOF_VERSION,
+        "attempt": attempt if isinstance(attempt, str) else "",
+        "lock": {"acquired": bool(lock_ok), "reason": str(lock_reason or "")},
+        "deadline": {"bounded": bool(bounded), "exhausted": bool(deadline_exhausted)},
+        "state": {"ok": bool(state_ok), "saved": bool(state_saved), "reason": str(state_reason or "")},
+        "sources": {
+            "expected": expected,
+            "distinct_cache": bool(distinct_cache),
+            "logs": logs_proof,
+            "log_blocked": logs_blocked,
+            "room": room_proof,
+            "uncovered_rooms": uncovered_rooms,
+        },
+        "inbox": inbox_proof,
+    }
+
+
+def _verify_logs(sources, positions, revision, reasons):
+    """Validate SOURCES['logs'] against POSITIONS and REVISION; schema was checked in `_proof_schema_ok`."""
+    logs = sources["logs"]
+    reasons.extend(sources["log_blocked"])
+    if "log" not in logs:
+        reasons.append("missing persistent log proof")
+    cache_keys = [k for k in logs if k.startswith("cache:")]
+    if sources["distinct_cache"] and len(cache_keys) != 1:
+        reasons.append("missing cache log proof")
+    for src, entry in sorted(logs.items()):
+        if src.startswith("cache:"):
+            base, src_ep = _epoch_source(src, "cache:")
+            if src_ep < _active_epoch(positions, base, "cache:"):
+                reasons.append("log position uncovered")
+        if not entry["ok"] or entry["truncated"] or entry["trailing_incomplete"] or entry["reason"]:
+            reasons.append(entry["reason"] or ("action log truncated" if entry["truncated"] else
+                                                "incomplete trailing line" if entry["trailing_incomplete"] else "action log unreadable"))
+        if entry["absent"]:
+            if src == "log" and (entry["end"] != 0 or positions.get("log", 0) != 0):
+                reasons.append("missing initialized action log")
+            elif positions.get(src, 0) != entry["end"]:
+                reasons.append("log position uncovered")
+        elif entry["end"] > 0:
+            if src not in positions or positions[src] < entry["end"] or revision <= 0:
+                reasons.append("log position uncovered")
+        elif positions.get(src, 0) < entry["end"]:
+            reasons.append("log position uncovered")
+    return True
+
+
+def _verify_room(sources, positions, revision, reasons):
+    """Validate SOURCES['room'], exact expected source membership and uncovered rooms; schema checked earlier."""
+    room, exp, logs = sources["room"], sources["expected"], sources["logs"]
+    reasons.extend(room["blocked"])
+    if room["absent"]:
+        if not room["ok"] or not room["read_to_end"]:
+            reasons.append("board room unread")
+        if any(k.startswith("room:") for k in positions):
+            reasons.append("board room binding lost")
+    elif room["source"] is None:
+        if not room["blocked"]:
+            reasons.append("missing room proof")
+    else:
+        parsed_room = _epoch_source(room["source"], "room:")
+        if not room["ok"] or not room["read_to_end"]:
+            if not room["blocked"]:
+                reasons.append("board room unread")
+        elif (room["source"] not in positions or positions[room["source"]] < room["end"] or revision <= 0
+              or parsed_room[1] < _active_epoch(positions, parsed_room[0], "room:")):
+            reasons.append("room position uncovered")
+    want_expected = set(logs) | ({room["source"]} if not room["absent"] and room["source"] else set())
+    if set(exp) != want_expected:
+        reasons.append("drain source set mismatch")
+    active_base = room["source"].split("#", 1)[0] if (not room["absent"] and room["source"]) else None
+    all_room_bases = {k.split("#", 1)[0] for k in positions if k.startswith("room:")}
+    has_other_room = (any(b != active_base for b in all_room_bases) if active_base is not None
+                      else (len(all_room_bases) > 1 if not room["absent"] else False))
+    if sources["uncovered_rooms"] > 0 or has_other_room:
+        reasons.append("uncovered board room")
+    return True
+
+
+def _verify_inbox(inb, room, reasons):
+    """Validate inbox work counts, terminal outcomes, S28 hand ranges and closed reset rooms; schema checked earlier."""
+    positions = inb["positions"]
+    active_room = None if room["absent"] else room["source"]
+    if (positions or inb["done"] > 0) and inb["revision"] <= 0:
+        reasons.append("inbox revision missing")
+    if inb["unassigned"] > 0:
+        reasons.append("unassigned backlog answer")
+    if inb["unnarrowed"] > inb["unassigned"]:
+        reasons.append("backlog narrowing pending")
+    if inb["retrying"] > 0:
+        reasons.append("backlog retry pending")
+    if inb["room_gaps"] > 0 and "board room gap" not in reasons:
+        reasons.append("board room gap")
+    if inb["unresolved"] > inb["room_gaps"]:
+        reasons.append("unresolved board input")
+    if any(out not in TERMINAL_OUTCOMES for out in inb["outcomes"]):
+        reasons.append("unrecognized inbox outcome")
+    hand_ok = inb["hand_valid"] and len(inb["hand"]) == inb["outcomes"].get("by hand", 0)
+    for row in inb["hand"]:
+        src, at = row["source"], row["at"]
+        first, last = row["range"]
+        if src not in positions:
+            hand_ok = False
+            break
+        pos_end = positions[src]
+        if last is None:
+            is_closed = _is_closed_room_source(src, positions, active_room, room["absent"])
+            if not (is_closed and at == first == pos_end and row["key"] == board_input._pos_id(src, at, 0)):
+                hand_ok = False
+                break
+        elif not (first <= last == at <= pos_end):
+            hand_ok = False
+            break
+        elif src.startswith("room:") and first < last and row["key"] != board_input._pos_id(src, last, 0):
+            hand_ok = False
+            break
+    if not hand_ok:
+        reasons.append("invalid hand settlement")
+    closed_ok = inb["closed_rooms_covered"]
+    if active_room is not None and not (hand_ok and _closed_rooms_covered(positions, active_room, inb["hand"])):
+        closed_ok = False
+    if not closed_ok and "board room gap" not in reasons:
+        reasons.append("closed board room uncovered")
+    return True
+
+
+def _proof_schema_ok(proof):
+    """Strict structural validation of PROOF, including nested logs, room, positions, inbox counts and hand entries.
+    Runs before any early return in `verify_proof` so malformed or private-field-leaking child proofs always fail as
+    `drain proof invalid`."""
+    if not isinstance(proof, dict) or set(proof) != _PROOF_KEYS:
+        return False
+    if type(proof["version"]) is not int or proof["version"] != PROOF_VERSION:
+        return False
+    att = proof["attempt"]
+    if not (isinstance(att, str) and 0 < len(att) <= 128 and att.isprintable() and att == att.strip()):
+        return False
+    lock, dl, st, sources, inb = proof["lock"], proof["deadline"], proof["state"], proof["sources"], proof["inbox"]
+    if not (isinstance(lock, dict) and set(lock) == _LOCK_KEYS and type(lock["acquired"]) is bool
+            and isinstance(lock["reason"], str)
+            and (lock["reason"] == "" if lock["acquired"] else lock["reason"] in _LOCK_FAIL_REASONS)
+            and isinstance(dl, dict) and set(dl) == _DEADLINE_KEYS and type(dl["bounded"]) is bool and type(dl["exhausted"]) is bool
+            and isinstance(st, dict) and set(st) == _STATE_KEYS and type(st["ok"]) is bool and type(st["saved"]) is bool
+            and isinstance(st["reason"], str) and (not st["reason"] or _is_name(st["reason"]))
+            and isinstance(sources, dict) and set(sources) == _SOURCES_KEYS
+            and isinstance(inb, dict) and set(inb) == _INBOX_KEYS):
+        return False
+    room, logs = sources["room"], sources["logs"]
+    if not (type(sources["distinct_cache"]) is bool and _is_int(sources["uncovered_rooms"])
+            and isinstance(sources["expected"], list) and all(_is_name(x) for x in sources["expected"])
+            and len(sources["expected"]) == len(set(sources["expected"]))
+            and isinstance(logs, dict)
+            and isinstance(sources["log_blocked"], list) and all(_is_name(x) for x in sources["log_blocked"])
+            and isinstance(room, dict) and set(room) == _ROOM_KEYS
+            and type(room["ok"]) is bool and type(room["absent"]) is bool and type(room["read_to_end"]) is bool
+            and _is_int(room["start"]) and _is_int(room["end"]) and room["end"] >= room["start"]
+            and (room["source"] is None or (_is_name(room["source"]) and _epoch_source(room["source"], "room:") is not None))
+            and (not room["absent"] or (room["source"] is None and room["start"] == 0 and room["end"] == 0))
+            and isinstance(room["blocked"], list) and all(_is_name(x) for x in room["blocked"])):
+        return False
+    cache_seen = 0
+    for src, entry in logs.items():
+        if src == "log":
+            pass
+        elif sources["distinct_cache"] and _is_name(src) and _epoch_source(src, "cache:") is not None:
+            cache_seen += 1
+            if cache_seen > 1:
+                return False
+        else:
+            return False
+        if not (isinstance(entry, dict) and set(entry) == _LOG_KEYS
+                and all(type(entry[k]) is bool for k in ("ok", "absent", "persistent", "truncated", "trailing_incomplete"))
+                and entry["persistent"] == (src == "log")
+                and _is_int(entry["start"]) and _is_int(entry["end"]) and entry["end"] >= entry["start"]
+                and (not entry["absent"] or entry["start"] == entry["end"])
+                and isinstance(entry["reason"], str) and (not entry["reason"] or _is_name(entry["reason"]))):
+            return False
+    if not (type(inb["ok"]) is bool and _is_int(inb["revision"]) and isinstance(inb["positions"], dict)
+            and all(_is_name(k) and _is_int(v)
+                    and (not k.startswith("room:") or _epoch_source(k, "room:") is not None)
+                    and (not k.startswith("cache:") or _epoch_source(k, "cache:") is not None)
+                    for k, v in inb["positions"].items())
+            and all(_is_int(inb[k]) for k in ("work", "backlog_work", "unresolved", "room_gaps",
+                                              "unnarrowed", "unassigned", "retrying", "done"))
+            and inb["work"] == inb["backlog_work"] + inb["unresolved"]
+            and inb["backlog_work"] == inb["unnarrowed"] + inb["retrying"]
+            and inb["unassigned"] <= inb["unnarrowed"] and inb["room_gaps"] <= inb["unresolved"]
+            and isinstance(inb["outcomes"], dict)
+            and all(_is_name(k) and type(v) is int and v > 0 for k, v in inb["outcomes"].items())
+            and sum(inb["outcomes"].values()) == inb["done"]
+            and isinstance(inb["hand"], list) and type(inb["hand_valid"]) is bool
+            and type(inb["closed_rooms_covered"]) is bool):
+        return False
+    hand_seen = set()
+    for row in inb["hand"]:
+        if not (isinstance(row, dict) and set(row) == _HAND_KEYS
+                and _is_name(row["key"]) and row["key"] not in hand_seen
+                and _is_name(row["source"]) and _is_int(row["at"]) and row["at"] > 0
+                and isinstance(row["range"], list) and len(row["range"]) == 2):
+            return False
+        first, last = row["range"]
+        if not (_is_int(first) and first > 0 and (last is None or (_is_int(last) and first <= last))):
+            return False
+        hand_seen.add(row["key"])
+    return True
+
+
+def verify_proof(proof, *, expected_attempt=None):
+    """Validate a local drain PROOF strictly. Returns `(complete: bool, blocked: list[str])`.
+    Every omission, wrong type, unknown key, version/attempt mismatch, uncovered source, unsettled work,
+    invalid S28 hand range or unrecognized outcome fails closed."""
+    if not _proof_schema_ok(proof):
+        return False, ["drain proof invalid"]
+    if expected_attempt is not None and proof["attempt"] != expected_attempt:
+        return False, ["drain attempt mismatch"]
+    lock, dl, st = proof["lock"], proof["deadline"], proof["state"]
+    sources, inb, room = proof["sources"], proof["inbox"], proof["sources"]["room"]
+    if not lock["acquired"]:
+        early = ([lock["reason"]] if lock["reason"] else []) + (["drain deadline"] if dl["exhausted"] else [])
+        return False, _dedup(early) or ["drain lock failed"]
+    if not st["ok"]:
+        return False, [st["reason"] or "board state unread"]
+    if st["reason"]:
+        return False, [st["reason"]]
+    if not inb["ok"] and not sources["logs"] and not sources["log_blocked"] and not room["ok"] and not room["blocked"]:
+        return False, ["inbox unread"]
+    reasons = []
+    if dl["exhausted"]:
+        reasons.append("drain deadline")
+    if not st["saved"]:
+        reasons.append("board state copy not written")
+    if not inb["ok"]:
+        reasons.append("inbox unread")
+    _verify_logs(sources, inb["positions"], inb["revision"], reasons)
+    _verify_room(sources, inb["positions"], inb["revision"], reasons)
+    _verify_inbox(inb, room, reasons)
+    final = _dedup(reasons)
+    return not final, final
+
+
+def drain_result(drained, receipts, lines, proof, *, expected_attempt, pending_stops):
+    """Assemble `act_drain`'s return dict, deriving `complete` and `blocked` strictly from `verify_proof`."""
+    complete, blocked = verify_proof(proof, expected_attempt=expected_attempt)
+    return {
+        "drained": drained,
+        "receipts": receipts,
+        "lines": lines,
+        "complete": complete,
+        "blocked": blocked,
+        "pending_stops": pending_stops,
+        "proof": proof,
+    }
+
+
+def torn_state_reason(res):
+    """Return the torn-file reason string only when RES stopped before draining on an unread board or inbox file,
+    else None. A busy drain, lock failure, child error or partial backlog wait never reads as a torn file."""
+    if not isinstance(res, dict) or res.get("complete") is True or res.get("receipts"):
+        return None
+    proof = res.get("proof")
+    if isinstance(proof, dict) and (not isinstance(proof.get("lock"), dict) or proof["lock"].get("acquired") is not True):
+        return None
+    blocked = res.get("blocked")
+    if isinstance(blocked, str):
+        reasons = [blocked]
+    elif isinstance(blocked, list):
+        reasons = [x for x in blocked if isinstance(x, str)]
+    else:
+        return None
+    for why in reasons:
+        if why == "inbox unread" or why.endswith(" does not read") or why.startswith("board-state.json is gone"):
+            return why
+    return None
+
+
+def child_failure(reason, blocked=None):
+    """Fail-closed result for `act_drain_fresh` when its child fails, times out or outputs invalid proof."""
+    return {
+        "drained": 0,
+        "receipts": {},
+        "lines": [],
+        "complete": False,
+        "blocked": _dedup(blocked or [reason]) or [reason],
+        "pending_stops": None,
+        "proof": None,
+    }
+
+
+def validate_child_result(proc, *, expected_attempt):
+    """Validate `act_drain_fresh`'s child process result. Non-zero exit, empty/malformed output, wrong types,
+    mismatched attempt or an unverified proof all fail closed with `complete: False`."""
+    if getattr(proc, "returncode", None) != 0:
+        return child_failure("drain child failed")
+    stdout = getattr(proc, "stdout", None)
+    if not isinstance(stdout, str) or not stdout.strip():
+        return child_failure("drain child output malformed")
+    try:
+        res = durable.parse(stdout, finite=False)
+    except durable.Unread:
+        return child_failure("drain child output malformed")
+    if not (isinstance(res, dict) and _is_int(res.get("drained")) and isinstance(res.get("receipts"), dict)
+            and isinstance(res.get("lines"), list) and all(isinstance(x, str) for x in res["lines"])
+            and type(res.get("complete")) is bool):
+        return child_failure("drain child output malformed")
+    raw_proof = res.get("proof")
+    proof_ok, proof_blocked = verify_proof(raw_proof, expected_attempt=expected_attempt)
+    if res["complete"] is True:
+        if not (proof_ok and res.get("blocked") == [] and type(res.get("pending_stops")) is int and res.get("pending_stops") == 0):
+            return child_failure("drain proof invalid", proof_blocked or ["drain proof invalid"])
+        return {
+            "drained": res["drained"],
+            "receipts": res["receipts"],
+            "lines": res["lines"],
+            "complete": True,
+            "blocked": [],
+            "pending_stops": 0,
+            "proof": raw_proof,
+        }
+    if (not isinstance(raw_proof, dict) or proof_ok or not proof_blocked
+            or proof_blocked in (["drain proof invalid"], ["drain attempt mismatch"])):
+        reason = "drain attempt mismatch" if proof_blocked == ["drain attempt mismatch"] else "drain proof invalid"
+        return child_failure(reason)
+    inb = raw_proof["inbox"]
+    pending = inb["work"] if (raw_proof["lock"]["acquired"] and raw_proof["state"]["ok"] and inb["ok"]) else None
+    return {
+        "drained": res["drained"],
+        "receipts": res["receipts"],
+        "lines": res["lines"],
+        "complete": False,
+        "blocked": _dedup(proof_blocked),
+        "pending_stops": pending,
+        "proof": raw_proof,
+    }

@@ -2501,7 +2501,7 @@
     if (isKey) m.keys++;
     return m;
   }
-  // one id's pushed rung is never taken back by another host's committed or not pushed for that same id: each host
+  // one id's pushed rung is never taken back by another host's committed, not pushed or retry for that same id: each host
   // pushes its whole set to one anchor, and the last writer would win; so every layer merges through this, the anchor
   // and the poll's included (the D6 round's review, round 2: a guard in takeReceipts alone met the anchor's own copy)
   function keepRung(o, k, v) {
@@ -2520,7 +2520,7 @@
     }
     // an idea's id settles once: filed outranks refused, and both any receipt of a send still on its way (idea-entry S18)
     if (x && v && x.kind === 'idea' && v.kind === 'idea') { if (IDEA.newer(v, x)) o[k] = v; return; }
-    if (xs === 'pushed' && (vs === 'not pushed' || vs === 'committed') && x.id && v && x.id === v.id) return;
+    if (xs === 'pushed' && (vs === 'not pushed' || vs === 'committed' || vs === 'retry') && x.id && v && x.id === v.id) return;
     // nor a refusal of that same id another host made (its own clone diverged, or its drain failed) once one host took
     // it: the answer is in, and a re-minted Save would only be refused "answered already" (the landing review's round 2)
     if ((xs === 'pushed' || xs === 'committed' || xs === 'pending') && vs === 'refused' && x.id && v && x.id === v.id) return;

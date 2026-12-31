@@ -420,8 +420,8 @@ def take_room(log, root, client, *, owner_seen=None, deadline=None, pages=PAGES)
     `blocked` holds fixed reasons, GAP last. `read_to_end` is `take`'s `whole`, a gap outstanding or not. After a retried
     write `records`, `taken` and `conflicts` may be empty for what `inbox` holds, and `blocked` may say STOPPED with
     `read_to_end` False over a loss just saved: a handler of its own state reads `retained`."""
-    out = {"ok": False, "blocked": [], "absent": False, "read_to_end": False, "source": None, "start": 0, "end": 0,
-           "records": [], "retained": [], "taken": [], "conflicts": [], "unresolved": [], "inbox": None}
+    out = {"ok": False, "blocked": [], "absent": False, "read_to_end": False, "reached_end": False, "source": None,
+           "start": 0, "end": 0, "records": [], "retained": [], "taken": [], "conflicts": [], "unresolved": [], "inbox": None}
 
     def fail(why):
         return dict(out, blocked=[why])
@@ -444,7 +444,7 @@ def take_room(log, root, client, *, owner_seen=None, deadline=None, pages=PAGES)
             state = inbox.load(log)
             if any(k.startswith("room:") for k in state["positions"]):
                 return fail("board room binding lost")
-            return dict(out, ok=True, absent=True, read_to_end=True, unresolved=owed(state), inbox=state)
+            return dict(out, ok=True, absent=True, read_to_end=True, reached_end=True, unresolved=owed(state), inbox=state)
         state = replaced(lambda s: bound(s, space))
         try:
             mcp = client()
@@ -470,4 +470,4 @@ def take_room(log, root, client, *, owner_seen=None, deadline=None, pages=PAGES)
     blocked = [why] if why else []
     if any(w["data"].get("reason") == "room_gap" and w["source"].split("#")[0] == "room:" + space for w in state["work"].values()):
         blocked.append(GAP)
-    return dict(out, ok=not blocked, blocked=blocked, read_to_end=whole, unresolved=owed(state), inbox=state, **got)
+    return dict(out, ok=not blocked, blocked=blocked, read_to_end=whole, reached_end=not why, unresolved=owed(state), inbox=state, **got)
