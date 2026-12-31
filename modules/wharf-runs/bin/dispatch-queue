@@ -462,15 +462,18 @@ the cache clone, and the ref it moves after a push, holds the clone's lock: two 
 on the ref and read as the home being down (items 3 and 8).
 
 A waiting start goes before background writes (queue-start-first, 2026-12-26) and takes turns with other waiting
-starts, longest wait first (queue-starts-take-turns, 2026-12-30): a lost start pushes its host's own
+starts, longest wait first (queue-starts-take-turns, 2026-12-30; same-host-start-turns, 2026-12-31): a lost start pushes its host's own
 `refs/regatta/waiting/<host>` (WAITING_REF: a time, the first lost ask's `since`, and no job; shared by starts on
 one host) and clears it as it ends. Background writes read every host's in the queue fetch and leave ops in the outbox
 (`write-held`) within WAITING_TTL, up to GIVE_WAY_MAX in a row. Lost starts read them too and hold up to WAITING_HOLD
 (within START_CONTEND_S, spending no START_LOST_MAX, one `start-held` event) while another host's active signal started
 earlier (`since`, else its own time; ties by host name; own host and past WAITING_TTL hold nobody), then say their
-own signal again. A claim, a run's
-or a person's word, a write that parks an entry and a probe's verdict never wait; a signal that does not write or read
-changes nothing. Both bounds are judged at each attempt: where no minute poll runs (a full host, a scope's store), a
+own signal again. After its first lost ask, a retrying start also takes its host's turn (`start-turn.lock` and
+`start-turns/` under `qdir()`, earliest first-lost ask first) before each later ask and frees it right after (never
+during a pause or cross-host hold), waiting up to TURN_HOLD inside START_CONTEND_S without spending START_LOST_MAX
+(`start-turn-wait`), then says its signal again; a dead process frees its lock, and an unopenable lock or an expired
+wait asks without the turn. A claim, a run's or a person's word, a write that parks an entry and a probe's verdict
+never wait; a signal that does not write or read changes nothing. Both bounds are judged at each attempt: where no minute poll runs (a full host, a scope's store), a
 held op waits for the next pass.
 
 Every entry leaving by removal, replacement or a finish's end is audited at the store's write boundary,
@@ -789,6 +792,10 @@ WAITING_TTL = 90         # s: an older signal counts for nothing, so a dead star
 # later asks' pauses, and it can run under dispatch's start lock, whose waiters give up at 150 s
 WAITING_HOLD = 20
 WAITING_POLL = 3         # s: how often a held start re-reads signals while waiting on an older one
+# s: each ask's bound on the wait for this host's turn. It spends START_CONTEND_S too, so it is WAITING_HOLD's: at 50 a
+# start beside slow neighbours was refused after three asks, not up to six (the landing review, 2026-12-31)
+TURN_HOLD = 20
+TURN_POLL = 0.2          # s: poll interval while waiting for this host's turn
 GIVE_WAY_MAX = 5 * 60    # s: a host holds its background writes to a store no longer than this in a row
 SIGNAL_PUSH_S = 15       # s: the bound on a signal's push, on its clearing and on a start's whole read of the signals
 _SAID = {}               # url -> (store, ref, shas): the signals this process's start pushed, cleared as main() ends
@@ -27374,15 +27381,92 @@ def cmd_resume_record(a, ctx):
 # began, and how many asks went unanswered as lost leases and as a home that did not answer. start_ask opens each ask
 # and start_retry reads it; the suites' in-process runs reset it through start_ask(first=True).
 _START_TALLY = {"t0": None, "ask_at": None, "ask_s": 0.0, "lost": 0, "down": 0, "asks": 0,
-                "lost_at": None, "held": False, "expired": set()}
+                "lost_at": None, "lost_ts": None, "lost_on": None, "held": False, "turn_waited": False, "turn_fh": None, "expired": set()}
 
 
-def start_ask(first=False):
+def _turn_drop(*items: Any) -> None:
+    for x in items or (_START_TALLY.pop("turn_fh", None),):
+        with suppress(OSError):
+            x.unlink(missing_ok=True) if isinstance(x, Path) else (x.close() if x is not None else None)
+
+
+def _earlier_turn_waiter(turns_dir: Path, my_name: str) -> bool:
+    """True if a live earlier retrying start on this host is waiting ahead of MY_NAME."""
+    with suppress(OSError):
+        for name in sorted(os.listdir(turns_dir)):
+            if name >= my_name:
+                break
+            if name[:1].isdigit():
+                p = turns_dir / name
+                with suppress(OSError), open(p, "r") as f:
+                    try:
+                        fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)   # shared: two testers never block each other
+                    except BlockingIOError:
+                        return True
+                    if os.path.samestat(os.fstat(f.fileno()), os.lstat(p)):
+                        p.unlink(missing_ok=True)
+    return False
+
+
+def _turn_take(qid: str, what: str) -> None:
+    """Acquire this host's retrying-start turn lock, earliest first-lost ask first. After a wait the start says its
+    signal again to the store it lost on: the wait and a slow ask outlast one signal's WAITING_TTL, and a neighbour
+    that won meanwhile cleared the ref the host's starts share."""
+    _turn_drop()
+    tl = _START_TALLY
+    turns_dir, lock_path = qdir() / "start-turns", qdir() / "start-turn.lock"
+    lock_fh = ticket_fh = tmp_path = ticket_path = None
+    try:
+        turns_dir.mkdir(parents=True, exist_ok=True)
+        lock_fh = open(lock_path, "a")
+        lat = max(0, int(tl["lost_at"] if tl.get("lost_at") is not None else now()))
+        lts = max(0, int((tl["lost_ts"] if tl.get("lost_ts") is not None else time.time()) * 1_000_000))
+        tag = "%d.%s" % (os.getpid(), uuid.uuid4().hex[:8])
+        tmp_path, dst = turns_dir / ("." + tag), turns_dir / ("%012d.%016d.%s" % (lat, lts, tag))
+        ticket_fh = open(tmp_path, "a")
+        fcntl.flock(ticket_fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.replace(tmp_path, dst)
+        tmp_path, ticket_path = None, dst
+    except OSError:
+        return _turn_drop(tmp_path, ticket_path, ticket_fh, lock_fh)
+    wait_t0, waited = time.monotonic(), False
+    deadline = wait_t0 + min(float(TURN_HOLD), max(0.0, start_contend_s() - max(0.0, wait_t0 - (tl["t0"] if tl.get("t0") is not None else wait_t0) - tl.get("ask_s", 0.0))))
+    try:
+        while True:
+            if not _earlier_turn_waiter(turns_dir, ticket_path.name):
+                try:
+                    fcntl.flock(lock_fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    tl["turn_fh"] = lock_fh
+                    break
+                except OSError as x:
+                    if not isinstance(x, BlockingIOError):
+                        break
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            waited = True
+            time.sleep(min(float(TURN_POLL), left))
+    finally:
+        _turn_drop(ticket_path, ticket_fh, None if tl.get("turn_fh") is lock_fh else lock_fh)
+    if waited:
+        tl["turn_waited"] = True
+        event("start-turn-wait", key=qid, host=host_name(), what=what, seconds=round(max(0.0, time.monotonic() - wait_t0), 1),
+              got=tl.get("turn_fh") is lock_fh)
+        if isinstance(tl["lost_on"], Fleet):   # a scoped start may have lost the fleet home's fence, not its scope's ref
+            t1 = time.monotonic()
+            tl["lost_on"].say_waiting(since=tl["lost_at"])
+            tl["ask_s"] += max(0.0, time.monotonic() - t1)   # a signal's time, outside the budget as the hold's is
+
+
+def start_ask(first: bool = False, turn: Optional[tuple] = None) -> None:
     """Mark the start of one ask of a start word (mine, started): FIRST resets the tally, as a verb's first ask."""
-    t = time.monotonic()
     if first or _START_TALLY["t0"] is None:
-        _START_TALLY.update(t0=t, ask_s=0.0, lost=0, down=0, asks=0, lost_at=None, held=False, expired=set())
-    _START_TALLY["ask_at"] = t
+        _turn_drop()
+        _START_TALLY.update(t0=time.monotonic(), ask_s=0.0, lost=0, down=0, asks=0, lost_at=None, lost_ts=None, lost_on=None,
+                            held=False, turn_waited=False, turn_fh=None, expired=set())
+    elif turn and _START_TALLY.get("lost"):
+        _turn_take(*turn)
+    _START_TALLY["ask_at"] = time.monotonic()
     _START_TALLY["asks"] += 1
 
 
@@ -27458,6 +27542,7 @@ def start_retry(s, x, what, qid, down=True):
     start lock) retries a confirmed lost lease only (the store's `contended`, or the home's lost-lease line), never a
     push that timed out, a busy clone lock or a 502: a second slow round would hold the lock past its waiters' 150 s
     (the landing reviews, 2026-11-26)."""
+    _turn_drop()
     tl = _START_TALLY
     if getattr(s, "write_refused", None):
         # the home's own no is never contention: tallied as unanswered, so a lost ask before it never makes the
@@ -27475,6 +27560,8 @@ def start_retry(s, x, what, qid, down=True):
     lost = bool(contended or PUSH_LOST.search(str(x).lower()))
     if lost:
         tl["lost"] += 1
+        tl["lost_on"] = s
+        if tl["lost_at"] is None: tl["lost_at"], tl["lost_ts"] = now(), time.time()
     else:
         tl["down"] += 1
         if not down or tl["down"] > 1:
@@ -27487,13 +27574,11 @@ def start_retry(s, x, what, qid, down=True):
         base * random.uniform(0.5, 1.5)
     contend = start_contend_s()
     spent = max(0.0, t - t0 - tl["ask_s"])
-    if lost and (tl["lost"] >= START_LOST_MAX or spent + pause > contend or (tl["held"] and spent >= contend)):
+    if lost and (tl["lost"] >= START_LOST_MAX or spent + pause > contend or ((tl["held"] or tl.get("turn_waited")) and spent >= contend)):
         return False
     event("start-retry", key=qid, host=host_name(), what=what, why=push_text(str(x))[:300],
           lost=tl["lost"], spent=round(t - t0, 1))
     if lost and isinstance(s, Fleet):   # queue-start-first: the background writes give this start way
-        if tl["lost_at"] is None:
-            tl["lost_at"] = now()
         t1 = time.monotonic()
         s.say_waiting(since=tl["lost_at"])
         read_ok = s.signals_read(timeout=min(SIGNAL_PUSH_S, max(1, int(contend or SIGNAL_PUSH_S))))
@@ -34693,7 +34778,7 @@ def _mine_replace_settle(a, ctx, s, k, e, h, retry, caller="mine"):
     return 3
 
 
-def cmd_mine(a, ctx, retry=True, again=False):
+def cmd_mine(a: Any, ctx: Any, retry: bool = True, again: bool = False) -> int:
     """The fired job's question before it starts (dispatch --from-queue): is QID still this job's claim —
     claimed or waiting, by this host, with this job's label, and no run of the claim recorded yet? 0 yes,
     3 no, 4 unreadable. A RunAtLoad plist a kill or a power loss left behind fires again at the next login,
@@ -34703,9 +34788,16 @@ def cmd_mine(a, ctx, retry=True, again=False):
     then the answer is 3, never a grant. AGAIN: this call is such a retry, inside the first one's tally."""
     s, k = split_qid(a.qid)
     h = host_name()
-    peek = getattr(a, "peek", False)
-    if not peek:
-        start_ask(first=not again)
+    if getattr(a, "peek", False):
+        return _mine_once(a, ctx, s, k, h, True, False)
+    try:
+        start_ask(first=not again, turn=(a.qid, "mine"))
+        return _mine_once(a, ctx, s, k, h, False, retry)
+    finally:
+        _turn_drop()
+
+
+def _mine_once(a: Any, ctx: Any, s: Any, k: str, h: str, peek: bool, retry: bool) -> int:
     try:
         if isinstance(s, Fleet) and not peek:
             _FRESH.pop(s.url, None)   # a fired job verifies the current retirement word before starting
@@ -35738,13 +35830,19 @@ def _started_scope_fence(s, a, h, retry):
     return "ok", False
 
 
-def fire_started(s, k, cond, a, h, ctx=None):
+def fire_started(s: Any, k: str, cond: "dict[str, Any]", a: Any, h: str, ctx: Any = None) -> Optional[str]:
     """S5 (R7, R8): the one pre-spawn compare-and-swap (`claimed`/`waiting` -> `running`), verifying retirement,
     ownership, job_id, lease_n and any waiting --replace. Returns 'running', a refusal word ('stale'/'moved'/
     'gone'/'retired'/'replaced'), or None on unconfirmed/unreachable (exit 4). Each pass re-reads the whole question;
     start_retry bounds the passes (a lost lease within START_CONTEND_S, an unanswered push once)."""
-    retry = True
     start_ask(first=True)
+    try:
+        return _fire_started_loop(s, k, cond, a, h, ctx)
+    finally:
+        _turn_drop()
+
+
+def _fire_started_loop(s: Any, k: str, cond: "dict[str, Any]", a: Any, h: str, ctx: Any, retry: bool = True) -> Optional[str]:
     while True:
         try:
             if isinstance(s, Fleet):
@@ -35780,13 +35878,13 @@ def fire_started(s, k, cond, a, h, ctx=None):
             if ledger(e) and isinstance(e.get("replace"), dict):
                 rc = _mine_replace_settle(a, ctx, s, k, e, h, retry, caller="started")
                 if rc == -1:
-                    start_ask()
+                    start_ask(turn=(a.qid, "started"))
                     continue
                 return None if rc == 4 else "replaced"
             if isinstance(s, Scope):
                 sf, again = _started_scope_fence(s, a, h, retry)
                 if again:
-                    start_ask()
+                    start_ask(turn=(a.qid, "started"))
                     continue
                 if sf != "ok":
                     return sf
@@ -35804,7 +35902,7 @@ def fire_started(s, k, cond, a, h, ctx=None):
             return s.do([op], "running %s on %s" % (k, h), defer=False)[0]
         except Unreachable as x:
             if retry and start_retry(s, x, "started", a.qid, down=not getattr(a, "no_retry_down", False)):
-                start_ask()
+                start_ask(turn=(a.qid, "started"))
                 continue
             print(start_unanswered(x, "queue %s: unconfirmed — start permission was not published: " % a.qid))
             return None

@@ -5815,7 +5815,7 @@ queue_unreserve() {
 # (`claimed`/`waiting` -> `running`) BEFORE any CLI is spawned (queue-no-eat S5, R7, R8), in every start road
 # (`--from-queue` builds and `--start --queued` finishes). Its `started` retries a confirmed lost lease within
 # dispatch-queue's START_CONTEND_S (60 s outside its asks, a hold for a start that has waited longer on another host
-# included; slow asks can still carry it past its waiters' 150 s, whose claims go back queued), never a timeout, a busy
+# or a wait for this host's turn included; slow asks can still carry it past its waiters' 150 s, whose claims go back queued), never a timeout, a busy
 # clone or a 502 (--no-retry-down: a second slow round would hold the lock past them). An unanswered one (exit 4: its write lost the
 # swap at every ask, said `contended:`, or the home did not read) hands the claim back queued
 # (claim_back), never ends the entry; a moved/stale one (exit 3) is not this job's to move and starts nothing.

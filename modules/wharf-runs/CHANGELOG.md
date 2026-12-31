@@ -12,6 +12,7 @@
   `open` under no count. `link_ship` takes the earlier of the store's row and the log's start for what a redo replaces,
   and puts the origin's own row back (`tests/test_ship_from.py`).
 - Queue starts in `dispatch-queue` read hosts' waiting signals after a lost ask and hold up to `WAITING_HOLD` (20 s) for an earlier waiter (breaking ties by host name) without spending `START_LOST_MAX`, logging `start-held` in `queue.jsonl`.
+- same-host-start-turns (2026-12-31, logbook #8491): after its first lost ask, a start (`mine`, `started`) in `dispatch-queue` takes its host's turn (`start-turn.lock` and `start-turns/` under `qdir()`, earliest first-lost ask first) before each later ask and releases it immediately after (never during pauses or cross-host holds), waiting up to `TURN_HOLD` (20 s) within `START_CONTEND_S` without spending `START_LOST_MAX` and logging `start-turn-wait` in `queue.jsonl` and saying its waiting signal again; unopenable or non-contention lock errors fall back to asking as before (`tests/test_queue_start_retry.py`).
 
 - park-wakes-redo S14 landing review (2026-12-30): a relaunched stop keeps its own rule, so a landing its mode launched is
   held once that mode is lowered. A person's unpark closes an older refunded retry, which refused every later claim. A

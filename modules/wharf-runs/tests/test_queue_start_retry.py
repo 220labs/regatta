@@ -15,6 +15,8 @@ Run by test_queue.sh, inside its scratch HOME, config dir, queue home and stand-
     python3 test_queue_start_retry.py DISPATCH_QUEUE T
 Every name is synthetic. Deletes stay under T."""
 import contextlib
+import errno
+import fcntl
 import importlib.machinery
 import io
 import json
@@ -26,6 +28,7 @@ import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, Optional
 from unittest.mock import patch
 
 QB, T = sys.argv[1], Path(sys.argv[2])
@@ -1322,6 +1325,650 @@ with patch.object(q, "time", clock):
     own_older = q._older_waiter(st_own, t0 + 10, set())
 ok(rc == 0 and not events("start-held") and clock.value == t0 + 10 and not signals() and own_older is None,
    "two starts on one host share one signal and neither holds for its own host (%s; own=%s)" % (rc, own_older))
+
+WORKER_CODE = """\
+import fcntl, importlib.machinery, importlib.util, json, os, subprocess, sys, time
+from pathlib import Path
+
+mode = sys.argv[1]
+if mode == "hold":
+    ready_p, lock_p = Path(sys.argv[2]), Path(sys.argv[3])
+    lock_p.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(lock_p, "a")
+    fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    tmp = ready_p.with_name(ready_p.name + ".tmp")
+    tmp.write_text("locked\\n")
+    os.replace(tmp, ready_p)
+    time.sleep(600)
+    sys.exit(0)
+
+cfg = json.loads(Path(sys.argv[2]).read_text())
+for k, v in cfg.get("env", {}).items():
+    os.environ[k] = str(v)
+_ldr = importlib.machinery.SourceFileLoader("dq_worker", cfg["qb"])
+_spec = importlib.util.spec_from_loader(_ldr.name, _ldr)
+q = importlib.util.module_from_spec(_spec)
+sys.modules[_ldr.name] = q
+_ldr.exec_module(q)
+q.TURN_HOLD = float(cfg["hold_s"])
+q.TURN_POLL = float(cfg["poll_s"])
+q.random.uniform = lambda *_a: float(cfg.get("uniform", 0.0))
+prc, hout, herr = 1, "!\\t%s:refs/regatta/queue\\t[rejected] (stale info)\\nDone\\n" % ("d" * 40), "error: failed to push some refs"
+real_git, real_view, real_do = q.Fleet.git, q.Fleet.view, q.Fleet.do
+ask_n, fail_pushes, barrier_done = [0], [0], [False]
+max_fail = int(cfg.get("fail_asks", 1)) * q.TRIES
+
+
+def trace(ev, **extra):
+    tf = cfg.get("trace_file")
+    if not tf:
+        return
+    rec = {"name": cfg["name"], "ask": ask_n[0], "event": ev, "t": time.time()}   # one clock for all workers: monotonic() is per process on a Mac's 3.9
+    rec.update(extra)
+    with open(tf + ".lock", "a") as lf:
+        fcntl.flock(lf, fcntl.LOCK_EX)
+        with open(tf, "a") as out:
+            out.write(json.dumps(rec) + "\\n")
+
+
+def wrapped_git(self, *args, **kw):
+    if args and args[0] == "push" and not any(q.WAITING_REF in str(a) for a in args):
+        if fail_pushes[0] < max_fail:
+            if not barrier_done[0] and cfg.get("barrier_dir"):
+                barrier_done[0] = True
+                bd = Path(cfg["barrier_dir"])
+                (bd / cfg["name"]).touch()
+                dead = time.monotonic() + 15.0
+                while len(list(bd.iterdir())) < int(cfg["barrier_count"]) and time.monotonic() < dead:
+                    time.sleep(0.02)
+            fail_pushes[0] += 1
+            return subprocess.CompletedProcess(args, prc, hout, herr)
+        delay = float(cfg.get("ask2_delay", 0.0))
+        if delay > 0:
+            time.sleep(delay)
+    return real_git(self, *args, **kw)
+
+
+def wrapped_view(self, *args, **kw):
+    ask_n[0] += 1
+    trace("enter")
+    return real_view(self, *args, **kw)
+
+
+def wrapped_do(self, ops, why, defer=True, **kw):
+    try:
+        return real_do(self, ops, why, defer=defer)
+    finally:
+        trace("exit")
+        if ask_n[0] == 1 and cfg.get("lost_marker"):
+            Path(cfg["lost_marker"]).touch()
+
+
+q.Fleet.git = wrapped_git
+q.Fleet.view = wrapped_view
+q.Fleet.do = wrapped_do
+q._FRESH.clear(); q._DOWN.clear(); q._SAID.clear(); q._PAST_BOUND.clear()
+argv = [cfg["word"], cfg["qid"], "--label", cfg["label"]]
+if cfg.get("session"):
+    argv += ["--session", cfg["session"]]
+argv += cfg["ctx"]
+try:
+    sys.exit(q.main(argv) or 0)
+except SystemExit as x:
+    sys.exit(x.code)
+"""
+
+
+def _turn_lock_path() -> Path:
+    return q.qdir() / "start-turn.lock"
+
+
+def _is_turn_lock_free() -> bool:
+    """True when start-turn.lock can be taken non-blocking and freed right away."""
+    lock_p = _turn_lock_path()
+    lock_p.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock_p, "a") as lf:
+        try:
+            fcntl.flock(lf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        fcntl.flock(lf, fcntl.LOCK_UN)
+        return True
+
+
+def _locked_tickets() -> list:
+    """Sorted list of currently flock-held ticket files in start-turns/."""
+    d = q.qdir() / "start-turns"
+    if not d.is_dir():
+        return []
+    held = []
+    for p in sorted(d.iterdir()):
+        if p.name.startswith(".") or not p.is_file():
+            continue
+        with open(p, "r") as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                held.append(p)
+    return held
+
+
+def _wait_tickets(want: int, timeout: float = 15.0) -> list:
+    """Poll until at least WANT locked ticket files sit in start-turns/."""
+    dead = time.monotonic() + timeout
+    while time.monotonic() < dead:
+        got = _locked_tickets()
+        if len(got) >= want:
+            return got
+        time.sleep(0.03)
+    return _locked_tickets()
+
+
+def _wait_file(path: Path, timeout: float = 15.0) -> bool:
+    """Poll until PATH exists."""
+    dead = time.monotonic() + timeout
+    while time.monotonic() < dead:
+        if path.exists():
+            return True
+        time.sleep(0.02)
+    return path.exists()
+
+
+def _spawn_worker(worker_py: Path, cfg_name: str, cfg: dict, procs: list) -> subprocess.Popen:
+    """Write CFG under T and spawn turn_worker.py running it."""
+    cfg_p = own(T / cfg_name)
+    cfg_p.write_text(json.dumps(cfg))
+    proc = subprocess.Popen([sys.executable, str(worker_py), "run", str(cfg_p)],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    procs.append(proc)
+    return proc
+
+
+def _spawn_holder(worker_py: Path, ready_p: Path, lock_p: Path, procs: list) -> subprocess.Popen:
+    """Spawn a process holding an exclusive flock on LOCK_P until killed."""
+    proc = subprocess.Popen([sys.executable, str(worker_py), "hold", str(ready_p), str(lock_p)],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    procs.append(proc)
+    return proc
+
+
+def _reap_procs(procs: list) -> None:
+    for proc in procs:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=10)
+
+
+def _worker_cfg(name: str, word: str, qid: str, label: str, **extra: Any) -> dict:
+    """Build a worker configuration inheriting test_queue_start_retry's ENV."""
+    env = dict(ENV)
+    env.update(extra.pop("env", {}))
+    cfg = {"qb": QB, "name": name, "word": word, "qid": qid, "label": label, "ctx": CTX,
+           "hold_s": 30.0, "poll_s": 0.05, "fail_asks": 1, "ask2_delay": 0.0, "env": env}
+    cfg.update(extra)
+    return cfg
+
+
+def _read_trace(trace_p: Path) -> list:
+    if not trace_p.exists():
+        return []
+    return [json.loads(line) for line in trace_p.read_text().splitlines() if line.strip()]
+
+
+def _ask_intervals(rows: list, ask_no: int) -> list:
+    """Sorted [(enter_t, exit_t, name)] for ASK_NO from worker trace rows."""
+    by_name = {}
+    for r in rows:
+        if r.get("ask") == ask_no:
+            by_name.setdefault(r["name"], {})[r["event"]] = r["t"]
+    out_iv = [(v["enter"], v["exit"], n) for n, v in by_name.items() if "enter" in v and "exit" in v]
+    return sorted(out_iv)
+
+
+def _check_first_ask_no_turn(lock_p: Path) -> None:
+    """While start-turn.lock is held, a start's first ask still proceeds as today without waiting."""
+    lock_p.parent.mkdir(parents=True, exist_ok=True)
+    for word in ("mine", "started"):
+        reset()
+        t0 = int(time.time())
+        qid, label = claimed_here("first-" + word, at=t0)
+        lock_p.parent.mkdir(parents=True, exist_ok=True)
+        with open(lock_p, "a") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            t_s = time.monotonic()
+            with patch.object(q, "TURN_HOLD", 30.0):
+                argv = [word, qid, "--label", label] + (["--session", "sess-" + word] if word == "started" else []) + CTX
+                rc, said = run(argv, at=t0)
+            elapsed = time.monotonic() - t_s
+        ok(rc == 0 and elapsed < 10.0 and not events("start-turn-wait"),
+           "%s: first ask ignores held turn lock and logs no wait (rc=%s elapsed=%.2f said=%s)"
+           % (word, rc, elapsed, said.strip()))
+
+
+def _check_same_host_no_overlap(worker_py: Path) -> None:
+    """Case 1: several starts on one host lose Ask 1; later asks never overlap and none loses to neighbours."""
+    print("same-host-start-turns: several starts take non-overlapping turns after a lost ask")
+    _check_first_ask_no_turn(_turn_lock_path())
+    for word in ("mine", "started"):
+        reset()
+        t0 = int(time.time())
+        bdir, trace_p = own(T / ("barrier-" + word)), own(T / ("trace-" + word + ".jsonl"))
+        shutil.rmtree(bdir, ignore_errors=True)
+        bdir.mkdir(parents=True)
+        trace_p.unlink(missing_ok=True)
+        own(Path(str(trace_p) + ".lock")).unlink(missing_ok=True)
+        procs = []
+        lock_p = _turn_lock_path()
+        lock_p.parent.mkdir(parents=True, exist_ok=True)
+        fh = open(lock_p, "a")   # held until all three queue, or on a busy host they come one by one and none waits
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            items = [claimed_here("ov-%s-%d" % (word, i), at=t0) for i in range(3)]
+            for i, (qid, label) in enumerate(items):
+                cfg = _worker_cfg("w%d" % i, word, qid, label,
+                                  session=("sess-ov-%d" % i) if word == "started" else "",
+                                  hold_s=30.0, poll_s=0.05, fail_asks=1, ask2_delay=0.15,
+                                  barrier_dir=str(bdir), barrier_count=3, trace_file=str(trace_p))
+                _spawn_worker(worker_py, "cfg-ov-%d.json" % i, cfg, procs)
+            assert len(_wait_tickets(3, timeout=25.0)) == 3
+            fh.close()
+            rcs = [p.wait(timeout=30) for p in procs]
+        finally:
+            fh.close()
+            _reap_procs(procs)
+        ivs = _ask_intervals(_read_trace(trace_p), 2)
+        non_overlap = len(ivs) == 3 and all(ivs[j][1] <= ivs[j + 1][0] for j in range(len(ivs) - 1))
+        waits = events("start-turn-wait")
+        retries = events("start-retry")
+        if word == "mine":
+            states_ok = all(int((entry("ov-%s-%d" % (word, i)) or {}).get("seen_at") or 0) >= t0 for i in range(3))
+        else:
+            states_ok = all((entry("ov-%s-%d" % (word, i)) or {}).get("state") == "running" for i in range(3))
+        left_tickets = _locked_tickets()
+        ok(rcs == [0, 0, 0] and states_ok and len(retries) == 3 and non_overlap and len(waits) == 3
+           and all(isinstance(w.get("seconds"), (int, float)) for w in waits)
+           and _is_turn_lock_free() and not left_tickets,
+           "%s: 3 retrying starts serialized Ask 2 cleanly (rcs=%s retries=%d ivs=%s waits=%s lock_free=%s)"
+           % (word, rcs, len(retries), [(n, round(a, 3), round(b, 3)) for a, b, n in ivs], len(waits), _is_turn_lock_free()))
+
+
+def _check_same_host_order(worker_py: Path) -> None:
+    """Case 2: the start whose first ask was lost earliest gets the turn first."""
+    print("  the start that lost earliest gets the turn first (lost_at and same-second lost_ts)")
+    for word in ("mine", "started"):
+        reset()
+        t0 = int(time.time())
+        qid2, lbl2 = claimed_here("ord2-" + word, at=t0)
+        qid1, lbl1 = claimed_here("ord1-" + word, at=t0)
+        trace_p = own(T / ("trace-ord-" + word + ".jsonl"))
+        trace_p.unlink(missing_ok=True)
+        own(Path(str(trace_p) + ".lock")).unlink(missing_ok=True)
+        lock_p, procs = _turn_lock_path(), []
+        lock_p.parent.mkdir(parents=True, exist_ok=True)
+        fh = open(lock_p, "a")
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _spawn_worker(worker_py, "cfg-ord2.json", _worker_cfg(
+                "L2", word, qid2, lbl2, session="sess-o2" if word == "started" else "",
+                hold_s=30.0, poll_s=0.05, trace_file=str(trace_p), env={"DISPATCH_QUEUE_NOW": str(t0 + 20)}), procs)
+            got1 = _wait_tickets(1, timeout=15.0)
+            assert len(got1) == 1, got1
+            _spawn_worker(worker_py, "cfg-ord1.json", _worker_cfg(
+                "L1", word, qid1, lbl1, session="sess-o1" if word == "started" else "",
+                hold_s=30.0, poll_s=0.05, trace_file=str(trace_p), env={"DISPATCH_QUEUE_NOW": str(t0 + 10)}), procs)
+            got2 = _wait_tickets(2, timeout=15.0)
+            assert len(got2) == 2, got2
+            fh.close()
+            rcs = [p.wait(timeout=25) for p in procs]
+        finally:
+            fh.close()
+            _reap_procs(procs)
+        ivs = _ask_intervals(_read_trace(trace_p), 2)
+        ok(rcs == [0, 0] and [x[2] for x in ivs] == ["L1", "L2"] and ivs[0][1] <= ivs[1][0],
+           "%s: earlier lost_at (L1) ran Ask 2 before queued-first later loser (L2) (rcs=%s ivs=%s)" % (word, rcs, ivs))
+
+    reset()
+    t0 = int(time.time())
+    qid1, lbl1 = claimed_here("tie1", at=t0)
+    qid2, lbl2 = claimed_here("tie2", at=t0)
+    trace_p, lm = own(T / "trace-ord-tie.jsonl"), own(T / "ord-tie.lost")
+    for fp in (trace_p, Path(str(trace_p) + ".lock"), lm):
+        fp.unlink(missing_ok=True)
+    lock_p, procs = _turn_lock_path(), []
+    lock_p.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(lock_p, "a")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _spawn_worker(worker_py, "cfg-tie1.json", _worker_cfg(
+            "L1", "mine", qid1, lbl1, hold_s=30.0, poll_s=0.05, uniform=1.0, lost_marker=str(lm),
+            trace_file=str(trace_p), env={"DISPATCH_QUEUE_NOW": str(t0), "DISPATCH_QUEUE_START_PAUSE": "2"}), procs)
+        assert _wait_file(lm, timeout=15.0), "L1 did not lose Ask 1 in time"
+        _spawn_worker(worker_py, "cfg-tie2.json", _worker_cfg(
+            "L2", "mine", qid2, lbl2, hold_s=30.0, poll_s=0.05,
+            trace_file=str(trace_p), env={"DISPATCH_QUEUE_NOW": str(t0), "DISPATCH_QUEUE_START_PAUSE": "0"}), procs)
+        assert len(_wait_tickets(2, timeout=15.0)) == 2
+        fh.close()
+        rcs = [p.wait(timeout=25) for p in procs]
+    finally:
+        fh.close()
+        _reap_procs(procs)
+    ivs = _ask_intervals(_read_trace(trace_p), 2)
+    ok(rcs == [0, 0] and [x[2] for x in ivs] == ["L1", "L2"] and ivs[0][1] <= ivs[1][0],
+       "same-second lost_at tie breaks by earlier microsecond lost_ts (rcs=%s ivs=%s)" % (rcs, ivs))
+
+
+def _check_same_host_killed(worker_py: Path) -> None:
+    """Case 3: a killed holder (and a killed earlier ticket holder) frees the turn at once."""
+    print("  a process killed while holding the turn frees it for the next start at once")
+    for word in ("mine", "started"):
+        reset()
+        t0 = int(time.time())
+        qid, lbl = claimed_here("kill-" + word, at=t0)
+        ready_p, lock_p, procs = own(T / ("hold-" + word + ".ready")), _turn_lock_path(), []
+        ready_p.unlink(missing_ok=True)
+        try:
+            holder = _spawn_holder(worker_py, ready_p, lock_p, procs)
+            assert _wait_file(ready_p, timeout=10.0), "holder did not lock turn"
+            waiter = _spawn_worker(worker_py, "cfg-kill.json", _worker_cfg(
+                "w", word, qid, lbl, session="sess-kill" if word == "started" else "",
+                hold_s=30.0, poll_s=0.05, env={"DISPATCH_QUEUE_NOW": str(t0)}), procs)
+            assert len(_wait_tickets(1, timeout=15.0)) == 1, "waiter never entered turn queue"
+            t_kill = time.monotonic()
+            holder.kill()
+            holder.wait(timeout=10)
+            rc = waiter.wait(timeout=15)
+            elapsed = time.monotonic() - t_kill
+        finally:
+            _reap_procs(procs)
+        ev = events("start-turn-wait")
+        want_state = "claimed" if word == "mine" else "running"
+        ok(rc == 0 and elapsed < 10.0 and (entry("kill-" + word) or {}).get("state") == want_state
+           and len(ev) == 1 and ev[0].get("key") == qid and ev[0].get("what") == word and ev[0].get("seconds", 99) < 10.0,
+           "%s: killed holder freed turn immediately (rc=%s elapsed=%.2fs ev=%s)" % (word, rc, elapsed, ev))
+
+    reset()
+    t0 = int(time.time())
+    qid, lbl = claimed_here("dead-ticket", at=t0)
+    turns_dir = q.qdir() / "start-turns"
+    turns_dir.mkdir(parents=True, exist_ok=True)
+    dead_ticket = turns_dir / ("%012d.%016d.99999.dead" % (t0 - 10, (t0 - 10) * 1_000_000))
+    dead_ready, procs = own(T / "dead-ticket.ready"), []
+    dead_ready.unlink(missing_ok=True)
+    try:
+        dead_holder = _spawn_holder(worker_py, dead_ready, dead_ticket, procs)
+        assert _wait_file(dead_ready, timeout=10.0)
+        dead_holder.kill()
+        dead_holder.wait(timeout=10)
+    finally:
+        _reap_procs(procs)
+    git, seen = home_answers(prc, out, err, q.TRIES)
+    t_s = time.monotonic()
+    with patch.object(q, "TURN_HOLD", 30.0), patch.object(q, "TURN_POLL", 0.05), patch.object(q.Fleet, "git", git):
+        rc, _ = run(["mine", qid, "--label", lbl] + CTX, at=t0)
+    elapsed = time.monotonic() - t_s
+    ok(rc == 0 and len(seen) == q.TRIES + 1 and elapsed < 10.0 and not events("start-turn-wait")
+       and not dead_ticket.exists(),
+       "killed earlier waiter ticket is cleaned up at once without waiting (rc=%s elapsed=%.2fs exists=%s)"
+       % (rc, elapsed, dead_ticket.exists()))
+
+
+def _check_same_host_bound() -> None:
+    """Case 4: turn held past TURN_HOLD / START_CONTEND_S asks as today and spends none of START_LOST_MAX."""
+    print("  a turn held past the bound lets the start ask as today without spending START_LOST_MAX")
+    lock_p = _turn_lock_path()
+    for word in ("mine", "started"):
+        reset()
+        t0 = int(time.time())
+        qid, lbl = claimed_here("bound-" + word, at=t0)
+        lock_p.parent.mkdir(parents=True, exist_ok=True)
+        with open(lock_p, "a") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            git, seen = home_answers(prc, out, err, q.TRIES)
+            argv = [word, qid, "--label", lbl] + (["--session", "sess-bnd"] if word == "started" else []) + CTX
+            with patch.object(q, "TURN_HOLD", 0.25), patch.object(q, "TURN_POLL", 0.04), \
+                    patch.object(q.Fleet, "git", git), patch.object(q.random, "uniform", return_value=0.0):
+                rc, _ = run(argv, at=t0)
+            ev = events("start-turn-wait")
+            want = "claimed" if word == "mine" else "running"
+            ok(rc == 0 and len(seen) == q.TRIES + 1 and (entry("bound-" + word) or {}).get("state") == want
+               and len(ev) == 1 and ev[0].get("key") == qid and ev[0].get("host") == "laptop"
+               and ev[0].get("what") == word and 0.15 <= ev[0].get("seconds", -1) <= 2.0,
+               "%s: held past TURN_HOLD asked Ask 2 anyway and won (rc=%s ev=%s)" % (word, rc, ev))
+
+        reset()
+        qid_m, lbl_m = claimed_here("max-" + word, at=t0)
+        lock_p.parent.mkdir(parents=True, exist_ok=True)
+        with open(lock_p, "a") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            git_m, seen_m = home_answers(prc, out, err, 99)
+            argv_m = [word, qid_m, "--label", lbl_m] + (["--session", "sess-max"] if word == "started" else []) + CTX
+            with patch.object(q, "TURN_HOLD", 0.12), patch.object(q, "TURN_POLL", 0.04), \
+                    patch.object(q.Fleet, "git", git_m), patch.object(q.random, "uniform", return_value=0.0):
+                rc_m, said_m = run(argv_m, at=t0)
+        ok(rc_m == 4 and len(seen_m) == q.START_LOST_MAX * q.TRIES and said_m.startswith(q.CONTENDED)
+           and len(events("start-turn-wait")) == q.START_LOST_MAX - 1
+           and len(events("start-retry")) == q.START_LOST_MAX - 1,
+           "%s: repeated turn waits spend none of START_LOST_MAX (rc=%s pushes=%d waits=%d)"
+           % (word, rc_m, len(seen_m), len(events("start-turn-wait"))))
+
+        reset()
+        qid_c, lbl_c = claimed_here("cap-" + word, at=t0)
+        lock_p.parent.mkdir(parents=True, exist_ok=True)
+        with open(lock_p, "a") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            git_c, seen_c = home_answers(prc, out, err, 99)
+            argv_c = [word, qid_c, "--label", lbl_c] + (["--session", "sess-cap"] if word == "started" else []) + CTX
+            t_s = time.monotonic()
+            with patch.object(q, "TURN_HOLD", 30.0), patch.object(q, "TURN_POLL", 0.04), \
+                    patch.object(q.Fleet, "git", git_c), patch.object(q.random, "uniform", return_value=0.0):
+                rc_c, said_c = run(argv_c, at=t0, env={"DISPATCH_QUEUE_START_CONTEND_S": "0.25"})
+            elapsed_c = time.monotonic() - t_s
+        ok(rc_c == 4 and len(seen_c) == 2 * q.TRIES and elapsed_c < 5.0 and said_c.startswith(q.CONTENDED)
+           and len(events("start-turn-wait")) == 1 and len(events("start-retry")) == 1,
+           "%s: START_CONTEND_S caps TURN_HOLD and still allows Ask 2 (rc=%s pushes=%d elapsed=%.2fs)"
+           % (word, rc_c, len(seen_c), elapsed_c))
+
+
+def _check_same_host_unopenable() -> None:
+    """Case 5: an unopenable or non-contention lock error lets the start ask as today."""
+    print("  an unopenable or non-held turn lock lets the start ask as today")
+    lock_p, real_flock = _turn_lock_path(), fcntl.flock
+    for word in ("mine", "started"):
+        argv_base = [word]
+        reset()
+        t0 = int(time.time())
+        qid, lbl = claimed_here("isdir-" + word, at=t0)
+        lock_p.parent.mkdir(parents=True, exist_ok=True)
+        lock_p.mkdir(exist_ok=True)
+        git, seen = home_answers(prc, out, err, q.TRIES)
+        try:
+            argv = argv_base + [qid, "--label", lbl] + (["--session", "sess-d"] if word == "started" else []) + CTX
+            with patch.object(q.Fleet, "git", git):
+                rc, _ = run(argv, at=t0)
+        finally:
+            lock_p.rmdir()
+        ok(rc == 0 and len(seen) == q.TRIES + 1 and not events("start-turn-wait"),
+           "%s: directory at start-turn.lock falls back to asking (rc=%s ev=%s)" % (word, rc, events("start-turn-wait")))
+
+        if os.geteuid() != 0:
+            reset()
+            qid_p, lbl_p = claimed_here("perm-" + word, at=t0)
+            lock_p.parent.mkdir(parents=True, exist_ok=True)
+            lock_p.touch()
+            os.chmod(lock_p, 0o000)
+            git_p, seen_p = home_answers(prc, out, err, q.TRIES)
+            try:
+                argv_p = [word, qid_p, "--label", lbl_p] + (["--session", "sess-p"] if word == "started" else []) + CTX
+                with patch.object(q.Fleet, "git", git_p):
+                    rc_p, _ = run(argv_p, at=t0)
+            finally:
+                os.chmod(lock_p, 0o600)
+            ok(rc_p == 0 and len(seen_p) == q.TRIES + 1 and not events("start-turn-wait"),
+               "%s: chmod 000 on start-turn.lock falls back cleanly (rc=%s)" % (word, rc_p))
+
+        reset()
+        qid_f, lbl_f = claimed_here("enolck-" + word, at=t0)
+        git_f, seen_f = home_answers(prc, out, err, q.TRIES)
+
+        def fail_turn_flock(fd: Any, op: int) -> None:
+            if getattr(fd, "name", "").endswith("start-turn.lock"):
+                raise OSError(errno.ENOLCK, "no locks available")
+            real_flock(fd, op)
+
+        argv_f = [word, qid_f, "--label", lbl_f] + (["--session", "sess-f"] if word == "started" else []) + CTX
+        with patch.object(q.fcntl, "flock", fail_turn_flock), patch.object(q.Fleet, "git", git_f):
+            rc_f, _ = run(argv_f, at=t0)
+        ok(rc_f == 0 and len(seen_f) == q.TRIES + 1 and not events("start-turn-wait"),
+           "%s: non-contention flock OSError (ENOLCK) falls back cleanly (rc=%s)" % (word, rc_f))
+
+
+def _check_same_host_cross_hold(worker_py: Path) -> None:
+    """Case 6: a cross-host hold still works and start-turn.lock stays free during holds and pauses."""
+    print("  hold for another host still works and the turn stays free during hold and pause")
+    for word in ("mine", "started"):
+        reset()
+        t0 = int(time.time())
+        qid1, lbl1 = claimed_here("xh1-" + word, at=t0 + 5)
+        qid2, lbl2 = claimed_here("xh2-" + word, at=t0 - 2)
+        waiting(t0, host="buildbox", since=t0)
+        git, _seen = home_answers(prc, out, err, q.TRIES)
+        hold_lock_free, child_rcs, real_sleep, procs = [], [], time.sleep, []
+
+        def hold_sleep(seconds: float) -> None:
+            if q._START_TALLY.get("held") and not hold_lock_free:
+                hold_lock_free.append(_is_turn_lock_free())
+                p2 = _spawn_worker(worker_py, "cfg-xh2.json", _worker_cfg(
+                    "s2", word, qid2, lbl2, session="sess-xh2" if word == "started" else "",
+                    hold_s=20.0, poll_s=0.05, env={"DISPATCH_QUEUE_NOW": str(t0 - 1)}), procs)
+                child_rcs.append(p2.wait(timeout=20))
+            real_sleep(seconds)
+
+        try:
+            argv = [word, qid1, "--label", lbl1] + (["--session", "sess-xh1"] if word == "started" else []) + CTX
+            with patch.object(q, "WAITING_HOLD", 1), patch.object(q, "WAITING_POLL", 0.3), \
+                    patch.object(q, "TURN_HOLD", 20.0), patch.object(q, "TURN_POLL", 0.05), \
+                    patch.object(q.Fleet, "git", git), patch.object(q.time, "sleep", hold_sleep), \
+                    patch.object(q.random, "uniform", return_value=0.0):
+                rc, _ = run(argv, at=t0 + 5)
+        finally:
+            _reap_procs(procs)
+        held_ev, wait_ev = events("start-held"), events("start-turn-wait")
+
+        reset()
+        qid3, lbl3 = claimed_here("xhp-" + word, at=t0 + 5)
+        git_p, _seen_p = home_answers(prc, out, err, q.TRIES)
+        pause_lock_free = []
+
+        def pause_sleep(seconds: float) -> None:
+            if seconds >= 0.2:
+                pause_lock_free.append(_is_turn_lock_free())
+            real_sleep(seconds)
+
+        argv_p = [word, qid3, "--label", lbl3] + (["--session", "sess-xhp"] if word == "started" else []) + CTX
+        with patch.object(q.Fleet, "git", git_p), patch.object(q.time, "sleep", pause_sleep), \
+                patch.object(q.random, "uniform", side_effect=lambda a, _b: 0.0 if a < 0.5 else 1.0):
+            rc_p, _ = run(argv_p, at=t0 + 5, env={"DISPATCH_QUEUE_START_PAUSE": "1.5"})
+        ok(rc == 0 and rc_p == 0 and child_rcs == [0] and len(held_ev) == 1
+           and held_ev[0].get("for") == "buildbox" and held_ev[0].get("what") == word
+           and hold_lock_free == [True] and pause_lock_free and all(pause_lock_free) and not wait_ev,
+           "%s: hold worked, second same-host start won during hold, lock stayed free (%s/%s; child=%s; hold=%s; pause=%s)"
+           % (word, rc, rc_p, child_rcs, hold_lock_free, pause_lock_free))
+
+
+def _check_same_host_slow_neighbours() -> None:
+    """Case 7: at the real bounds, a turn a slow neighbour never frees leaves a start four asks, each signalled."""
+    print("  slow asks and a turn never freed: the real bounds leave four asks, each with a fresh waiting signal")
+    lock_p = _turn_lock_path()
+    for word in ("mine", "started"):
+        reset()
+        t0 = int(time.time())
+        qid, lbl = claimed_here("slow-" + word, at=t0)
+        clock, seen, said_at, cleared = TurnClock(t0), [], [], []
+        lost_git, _ = home_answers(prc, out, err, 99)
+
+        def slow_git(self: Any, *args: Any, **kw: Any) -> Any:
+            if queue_push(args):
+                if len(seen) % q.TRIES == 0:
+                    said_at.append((int(clock.value), signals().get(q.WAITING_REF + "/laptop", "")))
+                seen.append(args)
+                clock.sleep(5)
+            return lost_git(self, *args, **kw)
+
+        def neighbour_won(seconds: float) -> None:
+            if seconds <= q.TURN_POLL and len(seen) not in cleared:   # once a wait: the shared ref, as a winner clears it
+                cleared.append(len(seen))
+                subprocess.run(QGIT + ["update-ref", "-d", q.WAITING_REF + "/laptop"], capture_output=True)
+            clock.sleep(seconds)
+
+        lock_p.parent.mkdir(parents=True, exist_ok=True)
+        with open(lock_p, "a") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            argv = [word, qid, "--label", lbl] + (["--session", "sess-slow"] if word == "started" else []) + CTX
+            with patch.object(q.Fleet, "git", slow_git), patch.object(q, "time", clock), \
+                    patch.object(q.random, "uniform", side_effect=lambda a, _b: 0.0 if a < 0.5 else 1.0):
+                rc, said = run(argv, env={"DISPATCH_QUEUE_START_PAUSE": str(q.START_RETRY_PAUSE)})
+        waits, asks = events("start-turn-wait"), len(seen) // q.TRIES
+        ok(rc == 4 and asks == 4 and [w.get("got") for w in waits] == [False] * 3,
+           "%s: a slow neighbour leaves four asks (rc=%s asks=%d waits=%s)" % (word, rc, asks, waits))
+        ok(len(said_at) == 4 and all(text.startswith("waiting %d\n" % at) and "\nsince " in text
+                                     for at, text in said_at[1:]),
+           "%s: the signal is said again after each wait for the turn (%s)" % (word, said_at))
+
+
+def _check_same_host_scope_fence() -> None:
+    """Case 8: a scoped start that lost the fleet home's start fence says its signal again there, not in its scope."""
+    print("  a scoped start that lost the fleet home's fence says its signal again to the home, not to its scope")
+    reset()
+    scope_home, lock_p = own(T / "scope-turn.git"), _turn_lock_path()
+    if scope_home.exists():
+        shutil.rmtree(scope_home)
+    subprocess.run(["git", "init", "-q", "--bare", str(scope_home)], check=True)
+    scope_git = ["git", "--git-dir=%s" % scope_home, "for-each-ref", q.WAITING_REF]
+    t0 = int(time.time())
+    _qid, label = claimed_here("scoped", at=t0)
+    sc = q.Scope("qz-sealed", str(scope_home))
+    sc.do([{"op": "put", "key": "repo--scoped", "entry": entry("scoped")}], "test: the scope's entry", defer=False)
+    asks, args = [], SimpleNamespace(qid="scope=qz-sealed:repo--scoped", session="sess-scoped", label=label)
+    lock_p.parent.mkdir(parents=True, exist_ok=True)
+
+    def fence(self: Any, _host: str) -> tuple:
+        """The fleet home's fence: lost at the first ask, whose signal a neighbour's win then clears; else granted."""
+        self.fetch()
+        asks.append((signals(), subprocess.run(scope_git, capture_output=True, text=True).stdout))
+        if len(asks) == 1:
+            raise q.Unreachable("! [rejected] (stale info)")
+        return "ok", ""
+
+    def cleared_in_wait(turns_dir: Path, my_name: str) -> bool:
+        """Clear the signal inside the wait for the turn alone: subprocess sleeps too while it waits for a push."""
+        subprocess.run(QGIT + ["update-ref", "-d", q.WAITING_REF + "/laptop"], capture_output=True)
+        return real_earlier(turns_dir, my_name)
+
+    real_earlier = q._earlier_turn_waiter
+    with open(lock_p, "a") as fh, patch.dict(os.environ, ENV), patch.object(q, "TURN_HOLD", 0.2), \
+            patch.object(q, "TURN_POLL", 0.04), patch.object(q.Hosts, "start_permission", fence), \
+            patch.object(q, "_earlier_turn_waiter", cleared_in_wait):
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        got = q.fire_started(sc, "repo--scoped", {}, args, "laptop")
+        q.waiting_clear()
+    ok(got == "running" and len(asks) == 2 and list(asks[1][0]) == [q.WAITING_REF + "/laptop"] and not asks[1][1]
+       and len(events("start-turn-wait")) == 1,
+       "the signal is said again where the ask was lost, never in the scope (%s; asks=%s)" % (got, asks))
+
+
+_TURN_WORKER = own(T / "turn_worker.py")
+_TURN_WORKER.write_text(WORKER_CODE)
+try:
+    _check_same_host_no_overlap(_TURN_WORKER)
+    _check_same_host_order(_TURN_WORKER)
+    _check_same_host_killed(_TURN_WORKER)
+    _check_same_host_bound()
+    _check_same_host_slow_neighbours()
+    _check_same_host_scope_fence()
+    _check_same_host_unopenable()
+    _check_same_host_cross_hold(_TURN_WORKER)
+finally:
+    _TURN_WORKER.unlink(missing_ok=True)
 
 reset()
 print("%d failed" % len(fails) if fails else "all passed")
