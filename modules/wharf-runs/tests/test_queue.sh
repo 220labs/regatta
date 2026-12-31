@@ -55,6 +55,8 @@ echo "kind-4 vendor policy and scope-word Claude fallback and writes-only pass (
 python3 "$(dirname "$0")/test_redrive_policy.py" || exit 1
 echo "source reply approval for built parks when landings are off and recovery is on (park-wakes-redo S16): tests/test_land_approval.py"
 python3 "$(dirname "$0")/test_land_approval.py" || exit 1
+echo "transfer proved built landings once to an eligible peer (park-wakes-redo S17): tests/test_land_transfer.py"
+python3 "$(dirname "$0")/test_land_transfer.py" || exit 1
 echo "the ship's doc step on every line of the moves log (queue-root-cause S25): tests/test_queue_cohort.py"
 python3 "$(dirname "$0")/test_queue_cohort.py" || exit 1
 echo "the receipts of each try to start a build or a landing (queue-root-cause S18, S33): tests/test_attempts.py"

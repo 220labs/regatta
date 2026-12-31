@@ -6872,7 +6872,9 @@ def _check_op(op, what):
                 and set(op) <= rd.KEYS and nnum(op.get("at")) and _whole(op.get("at")) > 0
                 and isinstance(op.get("rid"), str) and re.fullmatch(r"[0-9a-f]{32}", op["rid"])
                 and nstr(op.get("job_id")) and nstr(op.get("host"))
-                and ("for_act" not in op or (op.get("act") == "close" and op["for_act"] == "card"))):
+                and ("for_act" not in op or (op.get("act") == "close" and op["for_act"] == "card"))
+                and ("finish" not in op or (op.get("act") == rd.LAND and isinstance(op["finish"], dict)))
+                and ("finish_meta" not in op or (op.get("act") == rd.LAND and isinstance(op["finish_meta"], dict)))):
             raise Doubt("%s has a malformed redrive" % what)
     elif kind == "canary" and not (nstr(op.get("breaker_host")) and nstr(op.get("breaker_kind")) and isinstance(op.get("ok"), bool)):
         raise Doubt("%s has a malformed canary" % what)
@@ -12049,9 +12051,15 @@ def ledger_to_finish(cur, finish, tip, ran_on="-", t=None, meta=None):
                   and re.fullmatch(r"claude/shakedown/\d{4}-\d{2}-\d{2}-canary-[1-6]-[A-Za-z0-9-]+",
                                    str(cur.get("branch") or "")))
     built = carried_rank(cur)
-    if cur.get("force_attended") and _as_dict(finish).get("login") != entry_forced_login(cur):
-        # relaunch-forced-pin: the build's attended force vouches for its landing's login (force_vouched, the claim's
-        # FORCE_CARRIED) only where that landing carries the very login the build was forced onto; read before args go
+    forced = entry_forced_login(cur)
+    fin_d = _as_dict(finish)
+    kept_force = bool(forced) and (
+        (fin_d.get("login") == forced and "forced_off" not in fin_d)
+        or (fin_d.get("forced_off") == forced and "login" not in fin_d)
+    )
+    if cur.get("force_attended") is not True or not kept_force:
+        # relaunch-forced-pin & park-wakes-redo S17: the build's attended force vouches for its landing's active login
+        # (FORCE_CARRIED) or suspended forced_off (FORCE_SUSPENDED) only when matching the build's forced login; read before args go
         cur.pop("force_attended", None)
     if cur.get("wf_refused") and workflow_tip_moved(cur, tip):
         cur["wf_tip_moved"] = True   # read while CUR is still the build: a fix round's new tip may change no workflow file
@@ -12061,6 +12069,8 @@ def ledger_to_finish(cur, finish, tip, ran_on="-", t=None, meta=None):
         cur[CARRIED] = "build"
     else:
         cur.pop(CARRIED, None)
+    for f in [fk for fk in cur if fk.startswith("inelig_")]:
+        cur.pop(f, None)
     for f in ("after", "arm_need", "after_clear_at", "wip_clear_at", "stranded_since", "arm_busy_since", "arm_shut_since", "vendor_retries", "vendor_started", "vendor_retry_why",
               "vendor_retry_built", "vendor_limit_built", "vendor_pending_retries", "vendor_pending_built", "vendor_pending_tip", "vendor_pending_context",
               "vendor_pending_at", "vendor_retry_at", "vendor_end_session", "vendor_next", "outcome", "end_why",
@@ -12469,6 +12479,20 @@ def land_record_op(k, e, owed=()):
     return {"op": "set", "key": k, "fields": {"park": land_park(e)},
             "cond": {"id": e.get("id"), "state": PARKED, "park": copy.deepcopy(pk), "tug": e.get("tug"),
                      "tug_receipt": e.get("tug_receipt")}}
+
+
+def land_revoke_op(k: str, e: dict[str, Any], h: str, wait: Any, owed: Any = (),
+                   shape: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
+    """Revoke source reply approval on E when H's landing switch is no longer off, folded with SHAPE if present."""
+    lp = land_put_of(e)
+    if wait == LANDINGS_OFF_WAIT or land_park_host(e) != _low(h) or land_owed(k, owed) or "reply_approval" not in lp:
+        return shape
+    fields: dict[str, Any] = {"land_put": {fk: fv for fk, fv in lp.items() if fk != "reply_approval"}}
+    if shape:
+        fields["park"] = shape["fields"]["park"]
+    return {"op": "set", "key": k, "fields": fields,
+            "cond": {"id": e.get("id"), "state": PARKED, "park": copy.deepcopy(park_of(e)), "land_put": copy.deepcopy(e.get("land_put")),
+                     "tug": e.get("tug"), "tug_receipt": e.get("tug_receipt")}}
 
 
 def land_park(e):
@@ -30217,9 +30241,9 @@ def _land_pass(h, ctx, land):
     unkept = {}
     for s, k, e, owed in rest:
         if id(s) not in refused and (land_park_host(e) == h.lower() or land_orphan(e)):
-            shape = land_record_op(k, e, owed)
-            if shape:
-                unkept.setdefault(id(s), (s, []))[1].append(shape)
+            op = land_revoke_op(k, e, h, wait, owed, land_record_op(k, e, owed))
+            if op:
+                unkept.setdefault(id(s), (s, []))[1].append(op)
     for s, ops in unkept.values():
         try:
             if isinstance(s, Fleet):   # as the store's own batch: what a replay left held goes first
@@ -30615,6 +30639,10 @@ def _sweep(a, ctx, vendor_rescued=(), land=None):
                 # bar due candidates whose selection runs globally after all stores are scanned below
                 if not cand and not tugland().held(e, t, tug_d, tug_w, q=q_mod) and (land_park_host(e) == h.lower() or land_orphan(e)):
                     shape = land_record_op(k, e, owed)
+                    if land_park_host(e) == h.lower() and not land_owed(k, owed) and "reply_approval" in land_put_of(e):
+                        if not land_wait:
+                            land_wait.append(lander_waits())
+                        shape = land_revoke_op(k, e, h, land_wait[0], owed, shape)
                     if shape:
                         ops.append(dict(shape, _tug_fence=True))
                 if pk.get("wake") == BASE_WAKE and k in base_clean:
@@ -39767,8 +39795,12 @@ def cmd_health(a: Any, ctx: Any) -> int:
             moves = cached_ref_moves(s, sha) if isinstance(s, Fleet) else []
             recent = [m for m in moves if t - 86400 <= _whole(m.get("at")) <= t]
             snaps[s.name]["activity"] = {
-                # the lander's landing is put in place, by the word `land` (S5)
-                "put": sum(m.get("move") == "put" or (m.get("move") == "word" and m.get("word") == "land") for m in recent),
+                # the lander's landing is put in place, by the word `land` (S5) or peer transfer `redrive`/`land` (S17)
+                "put": sum(m.get("move") == "put"
+                           or (m.get("move") == "word"
+                               and (m.get("word") == "land"
+                                    or (m.get("word") == "redrive" and m.get("act") == "land" and m.get("state") == "queued")))
+                           for m in recent),
                 "done": len({m.get("ended_job") or m.get("job_id") or m.get("id") for m in recent
                              if m.get("move") == "word" and ((m.get("state") == DONE and m.get("was") != DONE)
                                  or (m.get("word") == "cancel" and m.get("ended_job")))}),

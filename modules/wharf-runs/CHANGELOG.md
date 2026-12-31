@@ -190,6 +190,18 @@
   or a prose file is none) is dropped before its check and again at its promotion. A split over one is
   refused, and the build patches. The step's `early-redesign` row says `confirmed_s1: true` (`tests/approach_cases.py`,
   `tests/decide_cases.py`, `tests/test_claude_road.py`, `tests/test_early_road.py`).
+- park-wakes-redo S17 (2026-12-29, docs/park-wakes-redo-2026-12-22.md): an eligible peer transfers a proved `built` landing
+  (`land` or `no-handover`) once after `wharf-runs/land-put-bound` via `redrive` (`act: "land"`, `lib/land_transfer.py`),
+  requiring a fresh source host row on `refs/regatta/hosts`, a valid bounded `land_put["reply_approval"]` with source landings
+  off and no held work or started put, origin holding the tip (and no open-loop prepared intent without `evidence`), and a
+  destination clone with landings on, default branch mode, allowed host, no dirty local copy, and a claimable finish. Transfers
+  use the guarded `ledger_to_finish` transition (handed rule C, no merge grant or rebuild), derive `force_vouched` authority
+  before dropping `args` (preserving `force_attended` for active `login` + `account` and suspended `forced_off` forms and
+  rejecting withdrawal at CAS/claim), revoke stale `reply_approval` across remaining parks when the source's landing switch
+  turns on, and count committed transfers in `dispatch-queue health`'s 24-hour `activity["put"]` (`tests/test_land_transfer.py`).
+  Its landing review: the registry's paths are read in a child with a time bound, so a dead mount cannot hold the sweep; a park
+  the tug holds is passed over before any network read; `land` and `no-handover` share a tip's one transfer; and the doc's
+  `Priority:` raises the landing as the source's own put would.
 - park-wakes-redo S14 landing review (2026-12-29): a host GitHub refused for the workflow scope is proved again at the
   claim of a new tip's or a person's put, where it stayed excluded for good; a credential refused after its clearance never
   clears again; a peer leaves a cleared landing to its own host. A failure that put nothing gives the restart back, a

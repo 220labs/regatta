@@ -1212,11 +1212,14 @@ def _fold_history(
             state["job_parks"].pop(k, None)
             continue
         if word == "redrive" and k:
-            # park-wakes-redo S4: only a wake (or a proof) leaves the park; an ask, a wait or a reserved start keeps it
+            # park-wakes-redo S4 & S17: only a wake, a peer landing transfer, or a proof leaves the park; an ask, a wait or a reserved start keeps it
             if m.get("state") in (QUEUED, DONE):
-                if m.get("act") == "wake" and claimed_at.get(k) != at:   # a claim of that second is newer, as at a put
+                if m.get("act") in ("wake", "land") and claimed_at.get(k) != at:   # a claim of that second is newer, as at a put
                     clear_trial_for_key(state, k)
                 if k in shadow:
+                    if m.get("act") == "land":
+                        shadow[k]["step_since"] = len(shadow[k]["history"])
+                        shadow[k]["kind"] = "finish"
                     shadow[k]["state"] = m["state"]
                     shadow[k].pop("park", None)
                 state["job_parks"].pop(k, None)

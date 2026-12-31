@@ -424,7 +424,8 @@ first, starts no proof past two minutes, says how many it did not reach and goes
 why, while the studio brake is on or cannot be read (a builder user never can: its owner's pass reaches the same parks), on
 a retired or writes-only host, in a DarkWake, for an unattended session, and while another pass of the host runs. The switch
 and the brake are asked again before each park, after its proof, and once more, with the park itself, between a start's or an
-ask's reservation and its going out. It never moves the owner's parks nor built work. `on` also moves the cards of machine parks: none at settlement, one from the pass
+ask's reservation and its going out. It never moves the owner's parks, nor built work but
+a landing its own host has switched off, which an eligible peer takes once (D4-C below). `on` also moves the cards of machine parks: none at settlement, one from the pass
 once the park is 48 hours old and nobody has taken it, asking its skipper first where this host can reach them, with cards outside the cap. The card
 follows at once when that ask arrived or failed, and when the last ask before it failed. Where the ask told nobody, or how it ended is not known, or the next
 try is not due yet, the card waits for another try, `wharf-runs/handback-wait-max` (2 hours, so to hour 50) at most. Switched back, a sweep files at 48 hours the cards
@@ -907,7 +908,9 @@ hand-over (every /finish gate runs), then makes the entry that landing in one fe
 actor `sweep`), at the tip the build proved and no other, where the landing switch is on (`autofinish arm --landings`, the switch a handed finish's claim
 reads; off, it spends no try and says so once, and with `wharf-runs/redrive` `on` this host judges the build's last reply,
 mode, held work and origin tip, and keeps the approval on the entry, `land_put`'s `reply_approval`, two builds checked a pass, the oldest check
-first). Only a `default` build is put, as dispatch hands over only a default
+first). With that approval current, the source's hosts row fresh and origin at the built tip, a peer's park pass past the same
+bound makes the entry a landing any eligible host may claim (`lib/land_transfer.py`, S17): once a tip, from a host with a clone,
+landings on, default mode and no work of its own on the branch. Only a `default` build is put, as dispatch hands over only a default
 one: `ask`, `yolo`, `dnd`, no mode or a mode that does not read declines before any put, and a clean vendor end (the
 builder row's park) is left to a person. D4-C lifts the done road's promise for this work (a build started with the
 switch off was told its landing is the owner's /finish); the mode and every /finish gate still hold. A refused put is
