@@ -518,12 +518,12 @@ class LandApprovalTests(unittest.TestCase):
         self.make_built("s16c2", T0 + 10)
         real, lost = q.Fleet.do, []
 
-        def race(store, ops, why, defer=True, give_way=False):
+        def race(store, ops, why, defer=True, give_way=False, **kw):
             if "the lander waits" in why and not lost:
                 lost.append(ops[0]["key"])
                 store.contended = True
                 raise q.Unreachable("the lease was lost")
-            return real(store, ops, why, defer=defer, give_way=give_way)
+            return real(store, ops, why, defer=defer, give_way=give_way, **kw)
         with patch.object(q.Fleet, "do", race):
             self.sweep(T0 + 700)
         self.assertEqual(lost, ["repo--s16c1"])
@@ -629,10 +629,10 @@ class LandApprovalTests(unittest.TestCase):
         self.make_built("s16drop", T0)
         real = q.Fleet.do
 
-        def shut(store, ops, why, defer=True, give_way=False):
+        def shut(store, ops, why, defer=True, give_way=False, **kw):
             if "the lander waits" in why:
                 raise q.Unreachable("no write here")
-            return real(store, ops, why, defer=defer, give_way=give_way)
+            return real(store, ops, why, defer=defer, give_way=give_way, **kw)
         with patch.object(q.Fleet, "do", shut):
             self.sweep(T0 + 700)
         judge = q.land_approve
@@ -659,10 +659,10 @@ class LandApprovalTests(unittest.TestCase):
             self.repark(n, park=dict(self.entry(n)["park"], cls="person", wake="landed"))
         real, ways = q.Fleet.do, []
 
-        def seen(store, ops, why, defer=True, give_way=False):
+        def seen(store, ops, why, defer=True, give_way=False, **kw):
             if "built park upkeep" in why:
                 ways.append(give_way)
-            return real(store, ops, why, defer=defer, give_way=give_way)
+            return real(store, ops, why, defer=defer, give_way=give_way, **kw)
         with patch.object(q.Fleet, "do", seen):
             self.sweep(T0 + 700)
         self.assertEqual(ways, [True])

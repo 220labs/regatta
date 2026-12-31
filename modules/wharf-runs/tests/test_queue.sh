@@ -5685,6 +5685,10 @@ echo "queue-root-cause S44, the acting tug's fence: a landing's move and its rec
 python3 "$(dirname "$0")/test_tug_land.py" "$QB" "$T" > "$T/tug-land.out" 2>&1
 check "$?" "0" "S44's cases (tests/test_tug_land.py)"
 cat "$T/tug-land.out"
+echo "queue-root-cause S45, one mover per PR: Pass lease, sweep cond race, S5 put preservation, and incumbent CAS exclusion"
+python3 "$(dirname "$0")/test_tug_claim.py" "$QB" "$T" > "$T/tug-claim.out" 2>&1
+check "$?" "0" "S45's cases (tests/test_tug_claim.py)"
+cat "$T/tug-claim.out"
 qreset; rm -f "$(cfg_own wharf-runs/queue-repo)"
 
 echo "the real-launcher guard (launchd-home-guard): the job install and the sweep and poll refuse a temp HOME's plist"

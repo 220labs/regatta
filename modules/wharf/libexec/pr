@@ -229,6 +229,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import Any, Callable, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
 sys.path.insert(1, str(Path(__file__).resolve().parent.parent / "lib"))
@@ -1828,7 +1829,7 @@ def lacked_by_head(cwd, base, local, sha):
     return lacked
 
 
-def restack_tree(primary, ref, sha, base, dry, red=False, before_push=None, refresh=True):
+def restack_tree(primary, ref, sha, base, dry, red=False, before_push=None, refresh=True, still=None):
     """(code, text, new): the rebase and its gates; pushed unless dry. code 0 pushed (or would), 1 refused
     with a finding for the PR, 2 not judged now (try again; nothing said on the PR). <red>: the red road's
     call, for a PR GitHub may not mark DIRTY, so no path need be changed on both sides. <before_push>(new): what
@@ -2011,6 +2012,8 @@ def restack_tree(primary, ref, sha, base, dry, red=False, before_push=None, refr
                                         if plain else "") if x) or "no path changed on both sides"
         if dry:
             return 0, f"would push {sha[:8]} → {new[:8]} ({merged})", new
+        if still is not None and not still():   # the rebase may outlive the queue claim: asked last, before the mark
+            return 2, "the queue did not keep it for this restack up to the push, so another mover may have it: nothing pushed", None
         if before_push is not None and not before_push(new, merged):
             return 2, f"the mark for {new[:8]} could not be written on the PR: nothing pushed", None
         # the push shape /finish's step 11 makes, from the repo itself so its pre-push guard reads the ref
@@ -2284,7 +2287,7 @@ def rerun_failed(slug: str, tok: str, n: int, ref: str, sha: str, red: list, sin
     return code, line
 
 
-def red_road(slug, tok, n, ref, sha, base, primary, red, dry):
+def red_road(slug, tok, n, ref, sha, base, primary, red, dry, still=None):
     """(code, line) for a PR whose required check is red. Stale (red_since): restacked onto main to a new tip, never
     a rerun, which would replay what main has moved past; on a tip a red restack made or tried, nothing more.
     Otherwise its failed jobs rerun once a run (a flake: rerun_failed)."""
@@ -2308,7 +2311,7 @@ def red_road(slug, tok, n, ref, sha, base, primary, red, dry):
                 f"on the new head; a red there is the PR's own (no second red restack of that tip).")}, tok=tok)
             return st == 201
         try:
-            code, text, new = restack_tree(primary, ref, sha, base, dry, red=True, before_push=mark)
+            code, text, new = restack_tree(primary, ref, sha, base, dry, red=True, before_push=mark, still=still)
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
             return 2, f"#{n} {ref}: not judged ({type(e).__name__}: {str(e)[:200]})"
         if code == 1:
@@ -2332,8 +2335,145 @@ def held(p):
     return held_label(p) is not None
 
 
-def restack_one(slug, tok, n, base, primary, dry=False, logins=None):
+def _parse_skip(args: list[str]) -> tuple[set[int], list[str]]:
+    """(set of PR numbers from repeatable --skip N[,M], remaining args)."""
+    skip, rest, i = set(), [], 0
+    while i < len(args):
+        a = args[i]
+        if a == "--skip" or a.startswith("--skip="):
+            raw = a.split("=", 1)[1] if "=" in a else (args[i + 1] if i + 1 < len(args) else "")
+            i += 1 if "=" in a else 2
+            if not raw:
+                sys.exit("pr: --skip takes PR numbers")
+            for part in raw.split(","):
+                p = part.strip().lstrip("#")
+                if not p.isdigit() or int(p) <= 0:
+                    sys.exit(f"pr: --skip takes PR numbers (got {part!r})")
+                skip.add(int(p))
+            continue
+        rest.append(a)
+        i += 1
+    return skip, rest
+
+
+_TUGLAND = []
+
+
+def _tugland() -> Any:
+    if not _TUGLAND:
+        path = common.tool("tugland.py")
+        tl = common.load_source("pr_tugland", str(path)) if path else None
+        _TUGLAND.append(tl if hasattr(tl, "peer_guard") else None)   # an older wharf-runs' has no guard: as none
+    return _TUGLAND[0]
+
+
+def _tug_guard(primary: str, n: int, mover: str, branch: Optional[str] = None, dry: bool = False) -> tuple[str, dict[str, Any]]:
+    """Action-time CAS exclusion against the queue ref before acting on a managed PR (queue-root-cause S45)."""
+    tl = _tugland()
+    return ("unmanaged", {}) if tl is None else tl.peer_guard(common, primary, n, mover, branch=branch, dry=dry)
+
+
+def _tug_renew(primary: str, n: int, lease: dict[str, Any], branch: Optional[str] = None) -> bool:
+    """True to go on to the push. LEASE's claim is renewed; an empty one (the guard had nothing to claim) is no word on what
+    came since, so the guard is asked again and a claim it takes now goes into LEASE, whose drop releases it."""
+    tl = _tugland()
+    if tl is None:
+        return True
+    if lease.get("store"):
+        return tl.peer_renew(common, primary, n, lease, branch=branch)
+    state, got = _tug_guard(primary, n, "restack", branch=branch)
+    if state == "taken":
+        lease.update(got)
+    return state in ("taken", "unmanaged")
+
+
+def _tug_drop(lease: Optional[dict[str, Any]]) -> None:
+    tl = _tugland() if lease and lease.get("store") else None
+    if tl is not None:
+        tl.peer_drop(common, lease)
+
+
+def _restack_recheck(slug: str, tok: str, n: int, ref: str, sha: str) -> Optional[tuple[int, str]]:
+    """Re-read the live PR immediately after acquiring the queue CAS lease (queue-root-cause S45)."""
+    p = gh_pull(slug, n, tok)
+    if p is None:
+        return 2, f"#{n} {ref}: not now — GitHub could not re-read the PR"
+    if p.get("state") != "open" or p.get("draft") is not False:
+        return 1, f"#{n} {ref}: PR is no longer open and ready: left alone"
+    head = p.get("head") or {}
+    if head.get("sha") != sha or head.get("ref") != ref:
+        return 0, f"#{n} {ref}: nothing to do (PR head moved)"
+    labels = p.get("labels")
+    if not isinstance(labels, list) or any(not isinstance(l, dict) or not l.get("name") for l in labels):
+        return 2, f"#{n} {ref}: not now — the PR's labels did not read"
+    lbl = held_label(p)
+    if lbl:
+        why = "the owner's tap" if lbl == common.HOLD["name"] else "a lander road"
+        return 1, f"#{n} {ref}: labelled `{lbl}`, it waits for {why}: left alone"
+    return None
+
+
+def _restack_guarded(slug: str, tok: str, primary: str, n: int, ref: str, sha: str, dry: bool,
+                     action: Callable[[Callable[[], bool]], tuple[int, str]]) -> tuple[int, str]:
+    """Run ACTION(still) under action-time tug CAS exclusion and a fresh live PR recheck for restack_one. STILL(), asked right
+    before the push, renews the claim and says whether it is still this one's."""
+    g_status, g_lease = _tug_guard(primary, n, "restack", branch=ref, dry=dry)
+    if g_status == "held":
+        return 0, f"#{n} {ref}: nothing to do (claimed by the tug)"
+    if g_status == "unread":
+        return 2, f"#{n} {ref}: not now — {g_lease.get('why', 'the tug claims store did not read')}"
+    try:
+        if not dry:
+            stop = _restack_recheck(slug, tok, n, ref, sha)
+            if stop is not None:
+                return stop
+        return action(lambda: _tug_renew(primary, n, g_lease, branch=ref))
+    finally:
+        _tug_drop(g_lease)
+
+
+def _restack_dirty(slug: str, tok: str, n: int, ref: str, sha: str, base: str, primary: str, dry: bool,
+                   again: bool, still: Optional[Callable[[], bool]] = None) -> tuple[int, str]:
+    posted = []
+
+    def mark(new, merged=""):
+        wf = run(primary, "show", f"origin/{base}:.github/workflows/check.yml").stdout
+        tail = (" The PR's own lines are unchanged bar the lists, so check.yml carries the last green (`pr carry`)."
+                if "pr carry" in wf else " This repo's check runs again on the new head.")
+        marks = f"{RESTACK_DONE % new} {RESTACK_FROM % sha}" + (f" {RESTACK_AGAIN % sha}" if again else "")
+        st, _ = common.api("POST", f"/repos/{slug}/issues/{n}/comments", {"body": (
+            f"{marks}\n**pr restack:** rebased onto `{base}` and pushing as {new[:12]}"
+            f"{' (its second try: the first push failed)' if again else ''}{f', {merged}' if merged else ''}.{tail}")},
+            tok=tok)
+        posted.append(st == 201)
+        return st == 201
+
+    def unpushed(why):
+        if posted and posted[-1] and not dry:
+            common.api("POST", f"/repos/{slug}/issues/{n}/comments", {"body": (
+                f"{RESTACK_UNPUSHED % sha}\n**pr restack:** the push of {sha[:12]}'s restack failed; "
+                + ("it was the second try, so no restack takes this tip again" if again else
+                   "the next pass tries it once more")
+                + f" ({' '.join(why.split())[:200]}).")}, tok=tok)
+
+    try:
+        code, text, new = restack_tree(primary, ref, sha, base, dry, before_push=mark, still=still)
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+        unpushed(f"{type(e).__name__}: {e}")
+        return 2, f"#{n} {ref}: not judged ({type(e).__name__}: {str(e)[:200]})"
+    if code == 2:
+        unpushed(text)
+    if code == 1:
+        leave(slug, n, sha, tok, f"**pr restack: not restacked.** GitHub marks this PR DIRTY, and {text}.\n\n"
+              f"Head {sha[:12]}; the next push to the branch is judged again.", dry)
+        return 1, f"#{n} {ref}: refused — {text}"
+    return code, f"#{n} {ref}: " + ("restacked — " if code == 0 else "not now — ") + text
+
+
+def restack_one(slug, tok, n, base, primary, dry=False, logins=None, skip=None):
     """(code, line) for PR n."""
+    if skip and n in skip:
+        return 0, f"#{n}: nothing to do (claimed by the tug)"
     p = gh_pull(slug, n, tok)
     if p is None:
         return 2, f"#{n}: GitHub could not be asked"
@@ -2373,10 +2513,12 @@ def restack_one(slug, tok, n, base, primary, dry=False, logins=None):
     if red is None:
         return 2, f"#{n} {ref}: not now — a red run's making could not be read from GitHub"
     if red:
-        try:
-            return red_road(slug, tok, n, ref, sha, base, primary, red, dry)
-        except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
-            return 2, f"#{n} {ref}: not judged ({type(e).__name__}: {str(e)[:200]})"
+        def _run_red(still: Callable[[], bool]) -> tuple[int, str]:
+            try:
+                return red_road(slug, tok, n, ref, sha, base, primary, red, dry, still=still)
+            except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+                return 2, f"#{n} {ref}: not judged ({type(e).__name__}: {str(e)[:200]})"
+        return _restack_guarded(slug, tok, primary, n, ref, sha, dry, _run_red)
     if state != "dirty":
         return 0, (f"#{n}: nothing to do (GitHub says {state}, and no required check ran and failed); "
                    "never-started jobs go to `pr merge`, which verifies a local pass")
@@ -2392,47 +2534,14 @@ def restack_one(slug, tok, n, base, primary, dry=False, logins=None):
         # mark whose run never said its push failed, left it on a head still here: never a comment a tick, as the red
         # road's; `pr stuck` reads the same marks and leaves the row dirty, so the tick raises it to the owner
         return 1, f"#{n} {ref}: DIRTY; a restack of this tip was tried already: its own push comes next"
-    again = tried == "retry"
-    posted = []
-
-    def mark(new, merged=""):
-        wf = run(primary, "show", f"origin/{base}:.github/workflows/check.yml").stdout
-        tail = (" The PR's own lines are unchanged bar the lists, so check.yml carries the last green (`pr carry`)."
-                if "pr carry" in wf else " This repo's check runs again on the new head.")
-        marks = f"{RESTACK_DONE % new} {RESTACK_FROM % sha}" + (f" {RESTACK_AGAIN % sha}" if again else "")
-        st, _ = common.api("POST", f"/repos/{slug}/issues/{n}/comments", {"body": (
-            f"{marks}\n**pr restack:** rebased onto `{base}` and pushing as {new[:12]}"
-            f"{' (its second try: the first push failed)' if again else ''}{f', {merged}' if merged else ''}.{tail}")},
-            tok=tok)
-        posted.append(st == 201)
-        return st == 201
-    def unpushed(why):
-        # the mark is up and the push failed (a network blip, a 5xx, a timeout, the guard): said, so one more try may
-        # come; a second failure leaves the tip tried. A push that timed out yet landed moved the head off SHA, so
-        # this mark on the old tip is never read again
-        if posted and posted[-1] and not dry:
-            common.api("POST", f"/repos/{slug}/issues/{n}/comments", {"body": (
-                f"{RESTACK_UNPUSHED % sha}\n**pr restack:** the push of {sha[:12]}'s restack failed; "
-                + ("it was the second try, so no restack takes this tip again" if again else
-                   "the next pass tries it once more")
-                + f" ({' '.join(why.split())[:200]}).")}, tok=tok)
-    try:
-        code, text, new = restack_tree(primary, ref, sha, base, dry, before_push=mark)
-    except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
-        unpushed(f"{type(e).__name__}: {e}")
-        return 2, f"#{n} {ref}: not judged ({type(e).__name__}: {str(e)[:200]})"
-    if code == 2:
-        unpushed(text)
-    if code == 1:
-        leave(slug, n, sha, tok, f"**pr restack: not restacked.** GitHub marks this PR DIRTY, and {text}.\n\n"
-              f"Head {sha[:12]}; the next push to the branch is judged again.", dry)
-        return 1, f"#{n} {ref}: refused — {text}"
-    return code, f"#{n} {ref}: " + ("restacked — " if code == 0 else "not now — ") + text
+    return _restack_guarded(slug, tok, primary, n, ref, sha, dry, lambda still: _restack_dirty(
+        slug, tok, n, ref, sha, base, primary, dry, tried == "retry", still=still))
 
 
 def restack(args, slug, tok, base):
-    dry = "--dry-run" in args
-    rest = [a for a in args[1:] if a != "--dry-run"]
+    skip, rest = _parse_skip(args[1:])
+    dry = "--dry-run" in rest
+    rest = [a for a in rest if a != "--dry-run"]
     primary = str(Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")).parent)
     if rest == ["--all"]:
         prs = gh_open_pulls(slug, tok)
@@ -2445,18 +2554,20 @@ def restack(args, slug, tok, base):
             return 2
         for p in prs:
             ref = (p.get("head") or {}).get("ref") or ""
+            if p["number"] in skip:
+                continue
             if not ref.startswith("claude/") or p.get("draft") or ((p.get("base") or {}).get("ref")) != base or held(p):
                 continue   # a held PR is the owner's to review: never rewritten, never logged each tick
             if not _own_author(p, logins)[1]:
                 continue   # a collaborator's PR: never judged, never logged each tick
-            code, line = restack_one(slug, tok, p["number"], base, primary, dry, logins=logins)
+            code, line = restack_one(slug, tok, p["number"], base, primary, dry, logins=logins, skip=skip)
             if "nothing to do" not in line:   # the sweep's log holds what happened, not every clean PR
                 print(f"pr restack {line}")
             worst = max(worst, 2 if code == 2 else 0)
         return worst
     if len(rest) != 1 or not rest[0].lstrip("#").isdigit():
-        sys.exit("pr restack: <N> or --all, then --dry-run if wanted")
-    code, line = restack_one(slug, tok, int(rest[0].lstrip("#")), base, primary, dry)
+        sys.exit("pr restack: <N> or --all, then --dry-run / --skip if wanted")
+    code, line = restack_one(slug, tok, int(rest[0].lstrip("#")), base, primary, dry, skip=skip)
     print(f"pr restack {line}")
     return code
 
@@ -3131,6 +3242,12 @@ def stuck_one(slug, tok, p, primary, base, required, dry=False, has_automerge=No
         raise StuckUnreadable("the PR's head or automerge state does not read")
     if not isinstance(labels, list) or any(not isinstance(l, dict) or not l.get("name") for l in labels):
         raise StuckUnreadable("the PR's labels do not read")
+    g_status, g_info = _tug_guard(primary, p["number"], "stuck", branch=ref, dry=True)
+    if g_status == "held":
+        row.update(kind="held", reason="claimed by the tug: no action")
+        return row
+    if g_status == "unread":
+        raise StuckUnreadable(g_info.get("why") or "the tug claims store did not read")
     names = [l["name"] for l in labels]
     if "lander-hold" in names and "hold" not in names:
         # stuck-ships S5: a road keeps its hold's record in the lander.json of the Mac that ran it, the one holding the
@@ -3197,8 +3314,19 @@ def stuck_one(slug, tok, p, primary, base, required, dry=False, has_automerge=No
             has_automerge = stuck_has_automerge(primary, base)
         if not has_automerge:
             row.update(kind="unarmed", reason=f"no .github/workflows/automerge.yml on origin/{base}: nothing to rerun")
-        else:
+        elif dry:
             row.update(kind="unarmed", reason=stuck_rerun(slug, tok, p, primary, dry))
+        else:
+            g_status, g_lease = _tug_guard(primary, p["number"], "stuck", branch=ref, dry=False)
+            if g_status == "held":
+                row.update(kind="held", reason="claimed by the tug: no action")
+                return row
+            if g_status == "unread":
+                raise StuckUnreadable(g_lease.get("why") or "the tug claims store did not read")
+            try:
+                row.update(kind="unarmed", reason=stuck_rerun(slug, tok, p, primary, dry))
+            finally:
+                _tug_drop(g_lease)
     elif state in (None, "unknown"):
         row["reason"] = "GitHub has not judged mergeability: read next tick"
     else:
@@ -3208,8 +3336,9 @@ def stuck_one(slug, tok, p, primary, base, required, dry=False, has_automerge=No
 
 def stuck(args, slug, tok, base):
     global _STUCK_MAIN_RED
-    if any(a not in ("--json", "--dry-run") for a in args[1:]):
-        raise SystemExit("pr stuck: [--json] [--dry-run]")
+    skip, rest = _parse_skip(args[1:])
+    if any(a not in ("--json", "--dry-run") for a in rest):
+        raise SystemExit("pr stuck: [--json] [--dry-run] [--skip N[,N...]]")
     gitdir = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir"))
     primary = str(gitdir.parent)
     result = {"repo": slug, "host": common.host_name().lower(), "owner": None, "prs": []}
@@ -3226,12 +3355,17 @@ def stuck(args, slug, tok, base):
                         or (head.get("repo") or {}).get("full_name") != slug
                         or (p.get("base") or {}).get("ref") != base):
                     continue
+                if p["number"] in skip:
+                    result["prs"].append({"number": p["number"], "branch": head.get("ref"), "head": head.get("sha"),
+                                          "kind": "held", "request": None, "reason": "claimed by the tug: no action",
+                                          "red": [], "pending": [], "worktree": None})
+                    continue
                 detail = gh_pull(slug, p["number"], tok)
                 if not detail or (detail.get("head") or {}).get("sha") != head.get("sha"):
                     raise StuckUnreadable("the PR changed or did not read: try next tick")
                 if detail.get("state") != "open" or detail.get("draft") is not False:
                     continue
-                result["prs"].append(stuck_one(slug, tok, detail, primary, base, required, "--dry-run" in args,
+                result["prs"].append(stuck_one(slug, tok, detail, primary, base, required, "--dry-run" in rest,
                                                     has_automerge=has_am))
     except (StuckUnreadable, OSError, RuntimeError, subprocess.TimeoutExpired) as e:
         result["error"] = str(e)

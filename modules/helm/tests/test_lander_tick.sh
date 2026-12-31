@@ -82,12 +82,25 @@ sys.exit(r["rc"])
 PY
 cat > "$T/pr" <<'PY'
 #!/usr/bin/env python3
-# wharf's pr's stand-in: `stuck --json [--dry-run]` only, in a git checkout; its answer from STUB_PR_DIR/<repo>.json
+# wharf's pr's stand-in: `stuck --json [--dry-run] [--skip N[,M]]` only, in a git checkout; its answer from STUB_PR_DIR/<repo>.json
 import json, os, subprocess, sys
 a = sys.argv[1:]
-if a not in (["stuck", "--json"], ["stuck", "--json", "--dry-run"]):
-    print("pr (stand-in): pr stuck: [--json] [--dry-run], got %r" % a, file=sys.stderr)
+if a[:2] != ["stuck", "--json"]:
+    print("pr (stand-in): pr stuck: [--json] [--dry-run] [--skip N], got %r" % a, file=sys.stderr)
     sys.exit(2)
+i = 2
+while i < len(a):
+    if a[i] == "--dry-run":
+        i += 1
+    elif a[i] == "--skip" or a[i].startswith("--skip="):
+        raw = a[i].split("=", 1)[1] if "=" in a[i] else (a[i + 1] if i + 1 < len(a) else "")
+        i += 1 if "=" in a[i] else 2
+        if not raw or any(not p.strip().lstrip("#").isdigit() or int(p.strip().lstrip("#")) <= 0 for p in raw.split(",")):
+            print("pr (stand-in): bad --skip in %r" % a, file=sys.stderr)
+            sys.exit(2)
+    else:
+        print("pr (stand-in): pr stuck: [--json] [--dry-run] [--skip N], got %r" % a, file=sys.stderr)
+        sys.exit(2)
 top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
 if not top:
     print("pr (stand-in): not in a checkout", file=sys.stderr)

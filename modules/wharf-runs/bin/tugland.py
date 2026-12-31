@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """tugland.py — the fence every write of the acting tug goes through (S44 of docs/queue-root-cause-2026-12-15.md).
 
-Python 3.9 stdlib. The rules: docs/queue-root-cause-2026-12-15/s6-redo.md. No verb calls it yet and no host says it can
-(S57 does both), so nothing here moves a landing today.
+Python 3.9 stdlib. The rules: docs/queue-root-cause-2026-12-15/s6-redo.md. No verb runs the acting `Pass` yet and no
+host says it can (S57 does both), so it moves no landing today. The exclusion around the others' actions is live: `tug
+claims`, the queue's sweep, `autofinish`, wharf's `pr` and helm's lander tick ask it, and it writes only where a scope is
+armed, a pass is live, or the entry holds the tug's words (S45).
 
 A write of a landing is one queue op and the landing's receipt in one revision of the scope's own ref, never the
 outbox's. Its moves-log line goes in the same revision; one git would not build follows with this host's next write, as
@@ -24,6 +26,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
 from typing import Any, Callable, NamedTuple, Optional
 
 OPS = 20   # the newest writes a receipt names; an older one tried again meets its own moved ground (tug_at), never a second effect
@@ -34,6 +41,10 @@ BOUND = ("id", "job_id", "step", "state", "lease_n", "head", "pr", "tug")
 # reducers read more off a `set` than its fields
 GIVES = ("tug",)
 GIVES_OP = ("op", "key", "fields", "cond", "actor", "op_id", "at", "tug_for", "tug_at", "tug_parts", "tug_base")
+PASS_MIN = 60
+PASS_MOST = 3600    # tugpublish.PASS_MOST
+PASS_SKEW = 300     # tugpublish.PASS_SKEW
+INCUMBENT_TTL = 300  # short exclusive claim an incumbent takes around one external PR action (S45)
 
 
 class Seen(NamedTuple):
@@ -109,7 +120,8 @@ class Ground:
         return Seen(key, entries[key], self._receipt(self.q.tug_doc(self.s), entries[key])[1])
 
     def write(self, seen: Seen, op: dict[str, Any], why: str, parts: Optional[dict[str, Any]] = None,
-              cleanup: bool = False) -> Wrote:
+              cleanup: bool = False,
+              check: Optional[Callable[[dict[str, Any], dict[str, Any]], Optional[str]]] = None) -> Wrote:
         """OP on SEEN's entry with PARTS laid over its receipt's, or nothing. OP is marked in place with its actor (`tick`,
         the pass's, where it names none), its op_id, its landing (`tug_for`) and its first SEEN's ground (`tug_at`): hand the
         same one in again after `uncertain`, with the same PARTS (`tug_parts`). Any SEEN finds it; it is written only while
@@ -150,9 +162,12 @@ class Ground:
             no = None if stood else "the op was tried for %s, which moved since" % first
             # the hosts are read over the network, so what this host alone can answer is asked after it (again)
             no = no or here(entries, doc) or (None if cleanup else self._behind() or here(entries, doc) or self._dry(doc, entries))
+            if not no and check is not None:
+                no = check(entries, doc)
             if no:
                 raise self.tp.Held(no)
-            return lambda after, said: tried.append(self._record(doc, name, row, after, op, said, parts or {}))
+            return lambda after, said: tried.append(
+                self._record(doc, name, row, after, op, said, _named_parts(parts or {}, seen.entry)))
         try:   # around the clauses too: one never sees what its sibling raises
             try:
                 said = self.s.do([op], why, defer=False, fence=fence)[0]
@@ -301,3 +316,764 @@ class Ground:
             return None
         cur["tug_receipt"] = {"key": name, "rev": new["rev"]}
         return Seen(op["key"], *json.loads(json.dumps([cur, new])))
+
+
+# ---- S45: one mover per PR — claim shape, exclusion predicate, Pass and incumbent CAS ------------------------------------
+
+def _state_open(v: Any, closed: tuple[str, ...]) -> bool:
+    """True when receipt field V marks an active/unresolved hold, effect or fix (malformed non-None fails closed)."""
+    if v is None or v is False or v == {}:
+        return False
+    return not (isinstance(v, dict) and v.get("state") in closed)
+
+
+def pending_effect(row: Any) -> bool:
+    """An external provider call recorded as in-flight/uncertain and not yet reconciled."""
+    return isinstance(row, dict) and _state_open(row.get("effect"), ("reconciled", "done"))
+
+
+def active_hold(row: Any) -> bool:
+    """A fix-hold acquisition, verified hold or in-flight release not yet retired."""
+    return isinstance(row, dict) and _state_open(row.get("hold"), ("released", "retired"))
+
+
+def active_fix(row: Any) -> bool:
+    """A tug-queued fix run not yet ended."""
+    return isinstance(row, dict) and _state_open(row.get("fix"), ("done", "ended"))
+
+
+def _named_parts(parts: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
+    """PARTS, where an open hold, fix or effect names the repo, PR and branch it excludes: what it leaves out is taken from
+    ENTRY, the one it is written on, so the receipt still holds the PR once that entry is gone."""
+    out = dict(parts)
+    for name, is_open in _BLOCKING_PARTS:
+        part = parts.get(name)
+        if isinstance(part, dict) and is_open(parts):
+            out[name] = dict({k: entry[k] for k in ("repo", "pr", "branch") if entry.get(k)},
+                             **{k: v for k, v in part.items() if v or k not in ("repo", "pr", "branch")})
+    return out
+
+
+def receipt_blocks(row: Any) -> bool:
+    """Whether receipt ROW alone excludes other movers even past a claim's expiry."""
+    return pending_effect(row) or active_hold(row) or active_fix(row)
+
+
+def claim_live(tug: Any, t: int, max_span: int = 2 * PASS_MOST + PASS_SKEW) -> bool:
+    """True while entry field TUG holds an unexpired claim (or is malformed: fail closed)."""
+    if tug is None:
+        return False
+    if not isinstance(tug, dict):
+        return True
+    until, by = _whole(tug.get("until")), tug.get("by")
+    if not until or not isinstance(by, str) or not by:
+        return True
+    return t < until <= t + max_span
+
+
+def receipt_of(doc: Any, e: dict[str, Any], word: Optional[str] = None) -> tuple[Optional[dict[str, Any]], bool]:
+    """(receipt row or {}, damaged). Damaged when DOC is unread/malformed or E's tug_receipt is gone/older."""
+    if not isinstance(doc, dict):
+        return None, True
+    table = doc.get("landings", {})
+    if not isinstance(table, dict):
+        return None, True
+    ref = e.get("tug_receipt")
+    if ref is not None and not (isinstance(ref, dict) and isinstance(ref.get("key"), str) and ref["key"]):
+        return None, True
+    name = ref["key"] if isinstance(ref, dict) else (_name(e) if e.get("job_id") else "")
+    pools = [table.get(word, {})] if word is not None else list(table.values())
+    if any(not isinstance(rows, dict) for rows in pools):
+        return None, True
+    row = next((rows[name] for rows in pools if name and name in rows), None)
+    if row is not None and not isinstance(row, dict):
+        return None, True
+    if isinstance(ref, dict):
+        if row is None or _whole(row.get("rev")) < (_whole(ref.get("rev")) or 1):
+            return None, True
+    return row or {}, False
+
+
+_UNSET = object()
+
+
+class _TornDoc(Exception):
+    """Internal fallback when _receipt_prs / _check_doc_maps is called with q=None."""
+
+
+def _torn_err(q: Any, msg: str) -> Exception:
+    return q.Torn(msg) if q is not None else _TornDoc(msg)
+
+
+def _norm_repo(q: Any, r: Any) -> str:
+    if not (isinstance(r, str) and r):
+        return ""
+    return os.path.realpath(str(q.repo_path(r) if q is not None else r))
+
+
+def held(e: Any, t: int, doc: Any = _UNSET, word: Optional[str] = None, *,
+         receipt: Optional[dict[str, Any]] = None, q: Any = None) -> bool:
+    """True when entry E is held by an active claim, hold acquisition, fix run, pending effect,
+    detached active receipt for the same repo/PR/branch, or unreadable/malformed tug.json."""
+    if not isinstance(e, dict):
+        return False
+    if claim_live(e.get("tug"), t) or e.get("tug_fix") or e.get("tug_hold"):
+        return True
+    if receipt is not None:
+        return receipt_blocks(receipt)
+    if doc is _UNSET:
+        return False
+    if doc is None or not isinstance(doc, dict):
+        return True
+    torn_cls = (q.Torn,) if q is not None else (_TornDoc,)
+    try:
+        _check_doc_maps(q, doc)
+        rprs = _receipt_prs(q, doc, e.get("repo") or "")
+    except torn_cls:
+        return True
+    row, bad = receipt_of(doc, e, word)
+    if bad or receipt_blocks(row):
+        return True
+    e_br = e.get("branch") if isinstance(e.get("branch"), str) and e.get("branch") else None
+    return _receipt_hit(rprs, _whole(e.get("pr")), e_br) is not None
+
+
+def _own_receipt_names(e: dict[str, Any]) -> set[str]:
+    names: set[str] = set()
+    if e.get("job_id"):
+        names.add(_name(e))
+    ref = e.get("tug_receipt")
+    if isinstance(ref, dict) and isinstance(ref.get("key"), str) and ref["key"]:
+        names.add(ref["key"])
+    return names
+
+
+def _sibling_receipt_why(q: Any, doc: dict[str, Any], cur: dict[str, Any], own_word: Optional[str] = None) -> Optional[str]:
+    """Why a sibling receipt in DOC (another job or step for the same repo and PR/branch) blocks CUR, or None.
+    Raises q.Torn on malformed landings rows/parts."""
+    rprs = _receipt_prs(q, doc, cur.get("repo") or "")
+    own = _own_receipt_names(cur)
+    pr_n = _whole(cur.get("pr"))
+    br = cur.get("branch") if isinstance(cur.get("branch"), str) and cur.get("branch") else None
+    sibs = [rp for rp in rprs if not (rp["receipt"] in own and (own_word is None or rp.get("word") == own_word))]
+    hit = _receipt_hit(sibs, pr_n, br)
+    if not hit:
+        return None
+    if hit["reason"] == "effect":
+        return "a pending external operation on %s must be reconciled first" % hit["receipt"]
+    return "another landing receipt (%s: %s) holds this PR" % (hit["receipt"], hit["reason"])
+
+
+class Pass(Ground):
+    """One acting tug pass (S45): claims a landing for at most two periods, rechecks authority/PR/time before any
+    external call, and releases by exact token (including on rollback)."""
+
+    def __init__(self, q: Any, project: str, gen: str, protocol: Optional[int] = None,
+                 count: Optional[Callable[[dict[str, Any], dict[str, Any]], Optional[int]]] = None,
+                 period: int = 600, deadline: Optional[float] = None, clock: Optional[Callable[[], float]] = None) -> None:
+        super().__init__(q, project, gen, protocol, count)
+        if not (PASS_MIN <= period <= self.tp.PASS_MOST):
+            raise self.tp.Held("pass period must be %d to %d seconds" % (PASS_MIN, self.tp.PASS_MOST))
+        self.period, self.deadline, self.clock = period, deadline, clock or time.monotonic
+        self.last_op: Optional[dict[str, Any]] = None
+
+    def left(self) -> Optional[float]:
+        return None if self.deadline is None else self.deadline - self.clock()
+
+    def _owns(self, tug: Any) -> bool:
+        """True when TUG is this host's and pass generation's own tug claim (not another host's or an incumbent's)."""
+        return (isinstance(tug, dict) and str(tug.get("by") or "").lower() == self.q.host_name().lower()
+                and tug.get("gen") == self.gen and not tug.get("mover")
+                and isinstance(tug.get("token"), str) and bool(tug["token"]))
+
+    def _mine(self, tug: Any, t: int) -> bool:
+        return self._owns(tug) and claim_live(tug, t)
+
+    def _claim_check(self, key: str, for_effect: bool) -> Callable[[dict[str, Any], dict[str, Any]], Optional[str]]:
+        def check(entries: dict[str, Any], doc: dict[str, Any]) -> Optional[str]:
+            cur = entries.get(key)
+            if not isinstance(cur, dict):
+                return "no ledger entry stands under its key"
+            try:
+                _check_doc_maps(self.q, doc)
+                why = _sibling_receipt_why(self.q, doc, cur, self.word)
+            except self.q.Torn as x:
+                return str(x)
+            if why:
+                return why
+            if not for_effect and pending_effect(self._receipt(doc, cur)[1]):
+                return "a pending external operation must be reconciled first"
+            return None
+        return check
+
+    def claim(self, seen: Seen, op: Optional[dict[str, Any]] = None, *, for_effect: bool = False) -> Wrote:
+        """Claim SEEN's landing for at most two periods. On `uncertain`, hand `self.last_op` back as OP."""
+        chk = self._claim_check(seen.key, for_effect)
+        if op is not None:
+            self.last_op = op
+            return self.write(seen, op, "tug %s: claim %s" % (self.word, seen.key), check=chk)
+        e, t = seen.entry, self.q.now()
+        if not (self.q.ledger_state(e) == self.q.LANDING and e.get("kind") == self.q.FINISH
+                and _whole(e.get("pr")) and e.get("head")):
+            return Wrote("refused", "not a claimable landing")
+        cur_tug = e.get("tug")
+        if cur_tug is not None and not self._mine(cur_tug, t) and claim_live(cur_tug, t):
+            who = cur_tug.get("by") if isinstance(cur_tug, dict) else "an unreadable claim"
+            return Wrote("refused", "already claimed by %s" % who)
+        if pending_effect(seen.receipt) and not for_effect:
+            return Wrote("refused", "a pending external operation must be reconciled first")
+        claim_val = {"by": self.q.host_name(), "gen": self.gen, "token": uuid.uuid4().hex, "at": t,
+                     "until": t + 2 * self.period}
+        op = {"op": "set", "fields": {"tug": claim_val},
+              "cond": {"id": e.get("id"), "state": e.get("state"), "lease_n": e.get("lease_n"), "tug": cur_tug}}
+        self.last_op = op
+        return self.write(seen, op, "tug %s: claim %s" % (self.word, seen.key), check=chk)
+
+    def still(self, seen: Seen, *, pr: Any = None, min_left: float = 0, allow_hold: bool = False,
+              allow_effect: bool = False) -> tuple[Optional[Seen], Optional[str]]:
+        """Recheck live authority on the queue, PR head/labels and remaining time right before an external call."""
+        need = max(0.0, float(min_left))
+        rem = self.left()
+        if rem is not None and rem < need:
+            return None, "no time left in this pass"
+        try:
+            entries = self.s.read(self.s.fetch())
+        except (self.q.Unreachable, self.q.Torn):
+            return None, "the queue ref does not read"
+        cur = entries.get(seen.key)
+        why = self._foreign(cur)
+        if why:
+            return None, why
+        try:
+            doc = self.q.tug_doc(self.s)
+            _check_doc_maps(self.q, doc)
+            row = self._receipt(doc, cur)[1]
+            sib_why = _sibling_receipt_why(self.q, doc, cur, self.word)
+        except (self.q.Torn, self.tp.Held) as x:
+            return None, str(x)
+        if sib_why:
+            return None, sib_why
+        why = (self._debt(seen.key) or self._moved(seen, entries, doc) or self._behind()
+               or self._debt(seen.key) or self._moved(seen, entries, doc) or self._dry(doc, entries))
+        if why:
+            return None, why
+        t = self.q.now()
+        if not self._mine(cur.get("tug"), t) or cur.get("tug") != seen.entry.get("tug"):
+            return None, "this pass no longer holds the claim"
+        passes = doc.get("passes")
+        prow = passes.get(self.word) if isinstance(passes, dict) else None
+        p_until = _whole(prow.get("until")) if isinstance(prow, dict) else 0
+        c_until = _whole((cur.get("tug") or {}).get("until"))
+        if not p_until or p_until <= t or p_until - t < need:
+            return None, "no time left on this pass lease"
+        if not c_until or c_until <= t or c_until - t < need:
+            return None, "no time left on this landing claim"
+        if not allow_effect and pending_effect(row):
+            return None, "a pending external operation must be reconciled first"
+        if pr is not None:
+            p = pr() if callable(pr) else pr
+            if not isinstance(p, dict):
+                return None, "the PR did not read"
+            head = p.get("head") if isinstance(p.get("head"), dict) else {}
+            labels = p.get("labels")
+            if not isinstance(labels, list) or any(not isinstance(l, dict) or not l.get("name") for l in labels):
+                return None, "the PR's labels do not read"
+            if p.get("state") != "open" or p.get("draft") is not False:
+                return None, "the PR is not open and ready"
+            if p.get("number") is not None and p.get("number") != cur.get("pr"):
+                return None, "the PR number does not match"
+            if head.get("sha") != cur.get("head") or (head.get("ref") and head.get("ref") != cur.get("branch")):
+                return None, "the PR head moved"
+            names = {l["name"] for l in labels}
+            if "hold" in names:
+                return None, "the PR carries hold"
+            if "lander-hold" in names and not allow_hold:
+                return None, "the PR carries lander-hold"
+        rem = self.left()
+        if rem is not None and rem < need:
+            return None, "no time left in this pass"
+        t2 = self.q.now()
+        if not p_until or p_until <= t2 or p_until - t2 < need or not c_until or c_until <= t2 or c_until - t2 < need:
+            return None, "no time left on this claim or pass lease"
+        return Seen(seen.key, cur, row), None
+
+    def release(self, seen: Seen, op: Optional[dict[str, Any]] = None) -> Wrote:
+        """Release SEEN's claim by exact token, even when dry, rolled back or past the pass lease.
+        Only this host and pass generation's own tug claim may be released (never another host's or an incumbent's).
+        On `uncertain`, hand `self.last_op` back as OP."""
+        if op is not None:
+            cond_tug = (op.get("cond") or {}).get("tug") if isinstance(op.get("cond"), dict) else None
+            if not self._owns(cond_tug):
+                return Wrote("refused", "claim does not belong to this pass")
+            self.last_op = op
+            return self.write(seen, op, "tug %s: release %s" % (self.word, seen.key), cleanup=True)
+        tug = seen.entry.get("tug")
+        if not isinstance(tug, dict) or not isinstance(tug.get("token"), str) or not tug["token"]:
+            return Wrote("refused", "no landing claim to release")
+        if not self._owns(tug):
+            return Wrote("refused", "claim does not belong to this pass")
+        op = {"op": "set", "fields": {"tug": None}, "cond": {"tug": tug}}
+        self.last_op = op
+        return self.write(seen, op, "tug %s: release %s" % (self.word, seen.key), cleanup=True)
+
+
+# ---- claims reader and incumbent action-time CAS exclusion ---------------------------------------------------------------
+
+_BLOCKING_PARTS: tuple[tuple[str, Callable[[Any], bool]], ...] = (
+    ("hold", active_hold),
+    ("effect", pending_effect),
+    ("fix", active_fix),
+)
+
+
+def same_repo(q: Any, a: Any, b: Any) -> bool:
+    na, nb = _norm_repo(q, a), _norm_repo(q, b)
+    return bool(na and nb and na == nb)
+
+
+def _check_doc_maps(q: Any, doc: dict[str, Any]) -> None:
+    """Validate optional top-level dicts in DOC; raise Torn when malformed."""
+    for field in ("scopes", "passes"):
+        val = doc.get(field)
+        if val is not None and not isinstance(val, dict):
+            raise _torn_err(q, "the tug's %s do not read" % field)
+
+
+def _receipt_prs(q: Any, doc: dict[str, Any], repo: Optional[str]) -> list[dict[str, Any]]:
+    """PRs excluded directly by an active hold, fix or pending effect receipt in DOC; raises Torn on malformed rows/parts."""
+    out: list[dict[str, Any]] = []
+    table = doc.get("landings")
+    if table is None:
+        return out
+    if not isinstance(table, dict):
+        raise _torn_err(q, "the tug's landings do not read")
+    for w, rows in table.items():
+        if not isinstance(rows, dict):
+            raise _torn_err(q, "the tug's landings do not read")
+        for name, row in rows.items():
+            if not isinstance(row, dict):
+                raise _torn_err(q, "a tug landing receipt does not read")
+            for part_name, is_open in _BLOCKING_PARTS:
+                if not is_open(row):
+                    continue
+                part = row.get(part_name)
+                if not isinstance(part, dict):
+                    raise _torn_err(q, "a tug landing %s receipt does not read" % part_name)
+                pr_n, r_repo = _whole(part.get("pr")), part.get("repo")
+                r_branch = part.get("branch") if isinstance(part.get("branch"), str) and part.get("branch") else ""
+                if (pr_n or r_branch) and (repo is None or (r_repo and same_repo(q, r_repo, repo))):
+                    out.append({"pr": pr_n, "branch": r_branch, "repo": r_repo or "", "receipt": name,
+                                "reason": part_name, "word": w})
+    return out
+
+
+def _receipt_hit(rprs: list[dict[str, Any]], pr_n: int, branch: Optional[str]) -> Optional[dict[str, Any]]:
+    """First active receipt in RPRS matching PR_N or BRANCH."""
+    for rp in rprs:
+        if (pr_n and rp["pr"] == pr_n) or (branch and rp.get("branch") == branch):
+            return rp
+    return None
+
+
+def _config_path_err(common: Any, key: str) -> Optional[str]:
+    """Fail closed when KEY (base or live layer) is a dangling/looping/unreadable symlink or under a broken parent link."""
+    live = common.CONFIG / common.LIVE / key
+    for path in (common.CONFIG / key, live):
+        tag = "its live layer: " if path == live else ""
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            if any(d.is_symlink() and not d.exists() for d in list(path.parents)[:3]):
+                return "%s (%sa folder on its way is a dangling link)" % (key, tag)
+            continue
+        except OSError as x:
+            return "%s (%s%s)" % (key, tag, x.strerror or type(x).__name__)
+        try:
+            path.stat()
+        except OSError as x:
+            return "%s (%s%s)" % (key, tag, x.strerror or type(x).__name__)
+    return None
+
+
+def stores_for_repo(q: Any, repo: Optional[str] = None) -> tuple[Optional[list[Any]], Optional[str]]:
+    """(shared stores that can hold REPO's entries, why-unread). Empty list means no shared queue is configured."""
+    reg, torn = q.common.read_registry()
+    if torn:
+        return None, "the registry does not read here"
+    reg = reg or {}
+    if repo:
+        rs, split = q.common.scope_resolver(reg).target(str(q.repo_path(repo)))
+        if split:
+            return None, split
+        if rs:
+            shared, conf, out = q.scope_stores(reg), q.common.confidential_scopes(reg=reg), []
+            for n in sorted(rs):
+                st, _ = shared.get(n, (None, ""))
+                if st is not None:
+                    out.append(st)
+                elif conf.get(n, {}).get("queue_repo") is not None:
+                    return None, "its scope's shared queue does not read here"
+            return out, None
+    link_why = _config_path_err(q.common, "wharf-runs/queue-repo")
+    if link_why:
+        return None, link_why
+    lines, why = q.common.config_read("wharf-runs/queue-repo")
+    if why:
+        return None, "wharf-runs/queue-repo does not read"
+    url = q.home_of(lines)
+    shared = q.scope_stores(reg)
+    if q._scope_stores_unread(reg, shared):   # the sweep's own rule: a scope not cloned on this host is no unread one
+        return None, "a scope's shared queue does not read here"
+    return ([q.Fleet(url)] if url else []) + [st for st, _ in shared.values() if st is not None], None
+
+
+def claims(q: Any, repo: Optional[str] = None) -> dict[str, Any]:
+    """Read-only list of PRs currently held by the tug (for REPO, or across all reachable stores)."""
+    stores, why = stores_for_repo(q, repo)
+    if stores is None:
+        return {"prs": [], "branches": [], "claims": [], "unreadable": True, "why": why or "unreadable"}
+    t, prs, branches, rows = q.now(), set(), set(), []
+    seen_pr: set[tuple[int, str, int]] = set()
+    seen_br: set[tuple[int, str, str]] = set()
+    for s in stores:
+        try:
+            entries = s.read(s.fetch())
+            doc = q.tug_doc(s)
+            _check_doc_maps(q, doc)
+            rprs = _receipt_prs(q, doc, repo)
+        except (q.Unreachable, q.Torn):
+            said = "a scope's queue ref does not read" if isinstance(s, q.Scope) else "the queue ref does not read"
+            return {"prs": [], "branches": [], "claims": [], "unreadable": True, "why": said}
+        sid, word, hidden = id(s), (q.scope_hex(s.scope) if isinstance(s, q.Scope) else None), (isinstance(s, q.Scope) and repo is None)
+        for k, e in entries.items():
+            if (repo and not same_repo(q, e.get("repo"), repo)) or not held(e, t, doc, word, q=q):
+                continue
+            pr_n = _whole(e.get("pr"))
+            nrepo = _norm_repo(q, e.get("repo"))
+            if pr_n:
+                prs.add(pr_n)
+                seen_pr.add((sid, nrepo, pr_n))
+            else:
+                row, bad = receipt_of(doc, e, word)
+                if bad:
+                    said = "a scope's queue ref does not read" if isinstance(s, q.Scope) else "the queue ref does not read"
+                    return {"prs": [], "branches": [], "claims": [], "unreadable": True, "why": said}
+                active_prs: list[int] = []
+                for part_name, is_open in _BLOCKING_PARTS:
+                    if not is_open(row):
+                        continue
+                    part = (row or {}).get(part_name)
+                    if not isinstance(part, dict):
+                        said = "a scope's queue ref does not read" if isinstance(s, q.Scope) else "the queue ref does not read"
+                        return {"prs": [], "branches": [], "claims": [], "unreadable": True, "why": said}
+                    p_val = _whole(part.get("pr"))
+                    if p_val:
+                        prs.add(p_val)
+                        seen_pr.add((sid, nrepo, p_val))
+                        active_prs.append(p_val)
+                pr_n = active_prs[0] if active_prs else 0
+            if e.get("branch"):
+                branches.add(e["branch"])
+                seen_br.add((sid, nrepo, e["branch"]))
+            rows.append({"pr": pr_n or None, "state": e.get("state"),
+                         **({} if hidden else {"repo": e.get("repo"), "branch": e.get("branch"), "key": k})})
+        for rp in rprs:
+            nrepo = _norm_repo(q, rp["repo"])
+            if rp["pr"]:
+                prs.add(rp["pr"])
+            if rp.get("branch"):
+                branches.add(rp["branch"])
+            if rp["pr"]:
+                if (sid, nrepo, rp["pr"]) in seen_pr:
+                    continue
+                seen_pr.add((sid, nrepo, rp["pr"]))
+            elif rp.get("branch"):
+                if (sid, nrepo, rp["branch"]) in seen_br:
+                    continue
+                seen_br.add((sid, nrepo, rp["branch"]))
+            else:
+                continue
+            rows.append({"pr": rp["pr"] or None, "reason": rp["reason"],
+                         **({} if hidden else {"repo": rp["repo"], **({"branch": rp["branch"]} if rp.get("branch") else {})})})
+    return {"prs": sorted(prs), "branches": sorted(branches) if repo else [], "claims": rows, "unreadable": False}
+
+
+def _scope_may_act(q: Any, s: Any, e: dict[str, Any], doc: dict[str, Any]) -> bool:
+    """True when an acting tug could claim E on store S (scope armed, live pass, or entry already has tug metadata)."""
+    _check_doc_maps(q, doc)
+    if e.get("tug") or e.get("tug_receipt") or e.get("tug_fix") or e.get("tug_hold"):
+        return True
+    reg, torn = q.common.read_registry()
+    if torn:
+        return True
+    words = ([q.scope_hex(s.scope)] if isinstance(s, q.Scope) else
+             [q.queue_blame().tug_word(q.common, n, reg or {})[0] for n in q.tug_scopes(e, reg or {})])
+    scopes, passes = doc.get("scopes") or {}, doc.get("passes") or {}
+    return any(isinstance(scopes.get(w), dict) and isinstance(scopes[w].get("armed"), dict)
+               or isinstance(passes.get(w), dict) and passes[w].get("live") is True for w in words if w)
+
+
+def incumbent_take(q: Any, repo: str, pr: Optional[int], mover: str, *, branch: Optional[str] = None,
+                   ttl: int = INCUMBENT_TTL, dry: bool = False) -> tuple[str, dict[str, Any]]:
+    """Acquire exclusive authority by CAS before an incumbent acts on a managed PR (read-only when DRY).
+    Returns ('taken', lease), ('unmanaged', {}), ('held', {why}), or ('unread', {why})."""
+    stores, why = stores_for_repo(q, repo)
+    if stores is None:
+        return "unread", {"why": why or "unreadable"}
+    t, pr_n, tp, target = q.now(), _whole(pr), q.tugpublish(), None
+    for s in stores:
+        try:
+            entries = s.read(s.fetch())
+            doc = q.tug_doc(s)
+            _check_doc_maps(q, doc)
+            rprs = _receipt_prs(q, doc, repo)
+        except (q.Unreachable, q.Torn):
+            return "unread", {"why": "the queue ref does not read"}
+        word = q.scope_hex(s.scope) if isinstance(s, q.Scope) else None
+        hit = _receipt_hit(rprs, pr_n, branch)
+        if hit:
+            why_hit = "PR #%d is held by a tug receipt" % hit["pr"] if hit["pr"] else "branch is held by a tug receipt"
+            return "held", {"why": why_hit}
+        for k, e in entries.items():
+            if not (isinstance(e, dict) and same_repo(q, e.get("repo"), repo)
+                    and ((pr_n and _whole(e.get("pr")) == pr_n) or (branch and e.get("branch") == branch))):
+                continue
+            e_pr, e_br = _whole(e.get("pr")), (e.get("branch") if isinstance(e.get("branch"), str) else None)
+            if held(e, t, doc, word, q=q) or _receipt_hit(rprs, e_pr, e_br):
+                return "held", {"why": "claimed or held by the tug"}
+            if not dry and target is None and q.ledger(e) and q.ledger_state(e) == q.LANDING and _scope_may_act(q, s, e, doc):
+                target = (s, k, e, word, pr_n or e_pr, branch or e_br)
+    if dry or target is None:
+        return "unmanaged", {}
+    s, k, e, word, check_pr, check_br = target
+    t = q.now()   # the reads above may have taken minutes: the claim runs from its write, not from the first of them
+    claim_val = {"by": q.host_name(), "mover": mover, "token": uuid.uuid4().hex, "at": t,
+                 "until": t + max(30, min(int(ttl), 2 * PASS_MOST))}
+    op = {"op": "set", "key": k, "fields": {"tug": claim_val}, "actor": "sweep" if mover == "restack" else "tick",
+          "cond": {"id": e.get("id"), "state": e.get("state"), "lease_n": e.get("lease_n"), "tug": e.get("tug"),
+                   "tug_receipt": e.get("tug_receipt")}}
+
+    def fence(cur_entries: dict[str, Any]) -> Any:
+        doc = q.tug_doc(s)
+        _check_doc_maps(q, doc)
+        rprs_now = _receipt_prs(q, doc, repo)
+        cur = cur_entries.get(k)
+        cur_pr = check_pr or (_whole(cur.get("pr")) if isinstance(cur, dict) else 0)
+        cur_br = check_br or (cur.get("branch") if isinstance(cur, dict) and isinstance(cur.get("branch"), str) else None)
+        if not isinstance(cur, dict) or held(cur, q.now(), doc, word, q=q) or _receipt_hit(rprs_now, cur_pr, cur_br):
+            raise tp.Held("claimed or held by the tug")
+        return None
+    try:
+        said = (s.do([op], "%s by %s: claim #%s" % (mover, q.host_name(), pr_n or k), defer=False, fence=fence) or [None])[0]
+    except tp.Held as x:
+        return "held", {"why": str(x)}
+    except (q.Unreachable, q.Torn):
+        if getattr(s, "pushed", False):
+            incumbent_drop(q, {"store": s, "key": k, "tug": claim_val})
+        return "unread", {"why": "the queue ref did not take the claim"}
+    if said != "set":
+        return "held", {"why": str(said or "moved")}
+    lease = {"store": s, "key": k, "tug": claim_val}
+    if not claim_live(claim_val, q.now()):
+        incumbent_drop(q, lease)
+        return "unread", {"why": "the queue ref took too long to take the claim"}
+    return "taken", lease
+
+
+def incumbent_check(q: Any, repo: str, pr: Optional[int], branch: Optional[str] = None) -> tuple[str, dict[str, Any]]:
+    """Read-only action-time check for an incumbent: 'held', 'unread' or 'unmanaged'."""
+    return incumbent_take(q, repo, pr, "check", branch=branch, dry=True)
+
+
+def incumbent_drop(q: Any, lease: dict[str, Any]) -> bool:
+    """Release an incumbent claim acquired by incumbent_take, by exact token."""
+    if not lease or not lease.get("store") or not lease.get("tug"):
+        return True
+    s, k, tug = lease["store"], lease["key"], lease["tug"]
+    op = {"op": "set", "key": k, "fields": {"tug": None}, "cond": {"tug": tug},
+          "actor": "sweep" if tug.get("mover") == "restack" else "tick"}
+    try:
+        return (s.do([op], "%s by %s: release" % (tug.get("mover") or "incumbent", q.host_name()), defer=False) or [None])[0] == "set"
+    except (q.Unreachable, q.Torn):
+        return False
+
+
+def incumbent_renew(q: Any, repo: str, pr: Optional[int], lease: dict[str, Any], *, branch: Optional[str] = None,
+                    ttl: int = INCUMBENT_TTL) -> bool:
+    """True when LEASE's exact token still stands on the ref, renewed by CAS for TTL more: asked right before an effect that
+    slow work came ahead of (a rebase before its push). False when another mover took the entry, a receipt holds the PR now,
+    or the ref does not say. A guard that took no claim has nothing to renew: its caller asks the guard again instead."""
+    if not lease or not lease.get("store") or not lease.get("tug"):
+        return True
+    s, k, tug, pr_n, t = lease["store"], lease["key"], lease["tug"], _whole(pr), q.now()
+    renewed = dict(tug, until=t + max(30, min(int(ttl), 2 * PASS_MOST)))
+
+    def fence(cur_entries: dict[str, Any]) -> Any:
+        doc = q.tug_doc(s)
+        _check_doc_maps(q, doc)
+        cur = cur_entries.get(k)
+        cur = cur if isinstance(cur, dict) else {}
+        if _receipt_hit(_receipt_prs(q, doc, repo), pr_n or _whole(cur.get("pr")), branch or cur.get("branch")):
+            raise q.tugpublish().Held("held by a tug receipt")
+        return None
+    op = {"op": "set", "key": k, "fields": {"tug": renewed}, "cond": {"tug": tug},
+          "actor": "sweep" if tug.get("mover") == "restack" else "tick"}
+    try:
+        said = (s.do([op], "%s by %s: renew" % (tug.get("mover") or "incumbent", q.host_name()), defer=False, fence=fence)
+                or [None])[0]
+    except (q.Unreachable, q.Torn, q.tugpublish().Held):
+        if getattr(s, "pushed", False):
+            incumbent_drop(q, dict(lease, tug=renewed))   # the push may have landed: the caller's drop holds the old value
+        return False
+    if said != "set":
+        return False
+    lease["tug"] = renewed
+    return True
+
+
+# ---- shared peer entrypoints for autofinish, pr and lander_tick ----------------------------------------------------------
+
+_TUG_KEYS = ("wharf-runs/tug-live", "wharf-runs/tug-s1", "wharf-runs/tug-s2")
+_TUG_HOLDS = ("off", "fail")
+_DQ: dict[str, Any] = {}
+
+
+def _dq(common: Any) -> Any:
+    exe = common.tool("dispatch-queue")
+    if not exe or not Path(exe).exists():
+        return None
+    key = str(exe)
+    if key not in _DQ:
+        _DQ[key] = common.load_source("tugland_dq", key)
+    return _DQ[key]
+
+
+def _tug_switch_err(common: Any) -> Optional[str]:
+    """Validate base and live-layer tug switches (matching queue_blame.tug_entries); return unread reason or None."""
+    for key in _TUG_KEYS:
+        live = common.CONFIG / common.LIVE / key
+        for path in (common.CONFIG / key, live):
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                if any(d.is_symlink() and not d.exists() for d in list(path.parents)[:3]):
+                    return "%s (%sa folder on its way is a dangling link)" % (
+                        key, "its live layer: " if path == live else "")
+                continue
+            except OSError as x:
+                return "%s (%s)" % (key, x.strerror or type(x).__name__)
+            try:
+                text = path.read_text(encoding="utf-8-sig")
+            except (OSError, UnicodeError) as x:
+                return "%s (%s%s)" % (key, "its live layer: " if path == live else "", type(x).__name__)
+            if path == live and not common.config_project_entries(text.splitlines()):
+                return "%s (its live layer: holds no line)" % key
+            if path == live and key not in common.live_keys():
+                return "%s (its live layer: this checkout does not declare the key)" % key
+            if any(t.lower() in _TUG_HOLDS for t in common.config_dropped(text.splitlines())):
+                return "%s (a value with no scope stands after a note)" % key
+        entries, why = common.config_read_project(key)
+        if why:
+            return "%s (%s)" % (key, why)
+        if any(w.lower() == common.SCOPE_MARK[:-1] and len(v) > 8 and v[8] == ":"
+               and all(c in "0123456789abcdef" for c in v[:8].lower()) for w, v in entries):
+            return "%s (a line stands under a whole marker, where the bare 8 hex belongs)" % key
+    return None
+
+
+def tug_configured(common: Any, repo: Any) -> tuple[bool, Optional[str]]:
+    """(configured, unread_why) for REPO: True whenever REPO has a shared queue store (even without host-local tug-*
+    files), failing closed when any tug switch (base or live layer), registry or queue-repo config does not read."""
+    why = _tug_switch_err(common)
+    if why:
+        return False, why
+    reg, torn = common.read_registry()
+    if torn:
+        return False, "the scope registry does not read"
+    rs, split = common.scope_resolver(reg or {}).target(str(repo))
+    if split:
+        return False, split
+    conf = common.confidential_scopes(reg=reg or {})
+    if rs:
+        return any(conf.get(n, {}).get("queue_repo") is not None for n in rs), None
+    link_why = _config_path_err(common, "wharf-runs/queue-repo")
+    if link_why:
+        return False, link_why
+    lines, why = common.config_read("wharf-runs/queue-repo")
+    if why:
+        return False, "wharf-runs/queue-repo does not read"
+    return (any(l.strip() and not l.strip().startswith("#") for l in (lines or []))
+            or any(sc.get("queue_repo") is not None for sc in conf.values())), None
+
+
+def skip_prs(common: Any, repo: Any, q_cmd: Optional[str] = None,
+             run_fn: Optional[Callable[[list[str], int], tuple[Optional[int], str, str]]] = None) -> tuple[set[int], Optional[str]]:
+    """(PR numbers to skip, unread_why) for REPO from `dispatch-queue tug claims`."""
+    exe = q_cmd
+    if exe:
+        why = _tug_switch_err(common)
+        if why:
+            return set(), why
+    else:
+        ok, unread = tug_configured(common, repo)
+        if unread:
+            return set(), unread
+        if not ok:
+            return set(), None
+        found = common.tool("dispatch-queue")
+        exe = str(found) if found else ""
+    if not exe or not Path(exe).exists():
+        return set(), "dispatch-queue is not installed"
+    argv = ([exe] if os.access(exe, os.X_OK) and not str(exe).endswith(".py") else [sys.executable, exe]) + [
+        "tug", "claims", "--repo", str(repo), "--json"]
+    if run_fn:
+        rc, out, err = run_fn(argv, 60)
+    else:
+        try:
+            r = subprocess.run(argv, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+            rc, out, err = r.returncode, r.stdout, r.stderr
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return set(), "tug claims did not run (%s)" % type(e).__name__
+    try:
+        d = json.loads(out) if out.strip() else None
+    except ValueError:
+        d = None
+    if rc != 0 or not isinstance(d, dict) or d.get("unreadable"):
+        why = d.get("why") if isinstance(d, dict) and d.get("why") else ((err or out or "").strip().splitlines()[:1] or ["tug claims exit %s" % rc])[0]
+        return set(), str(why)
+    return {int(n) for n in d.get("prs") or () if isinstance(n, int) and not isinstance(n, bool) and n > 0}, None
+
+
+def peer_guard(common: Any, repo: Any, pr: Optional[int], mover: str, *, branch: Optional[str] = None,
+               dry: bool = False, ttl: int = INCUMBENT_TTL) -> tuple[str, dict[str, Any]]:
+    """Peer-callable action-time CAS exclusion: returns ('taken', lease), ('unmanaged', {}), ('held', {why}), or ('unread', {why}).
+    A queue clone this login cannot open or write (an OSError) is unread too, so one PR's caller never ends on it."""
+    ok, unread = tug_configured(common, repo)
+    if unread:
+        return "unread", {"why": unread}
+    if not ok:
+        return "unmanaged", {}
+    q = _dq(common)
+    if q is None:
+        return "unread", {"why": "dispatch-queue is not installed"}
+    try:
+        return incumbent_take(q, str(repo), pr, mover, branch=branch, dry=dry, ttl=ttl)
+    except OSError as x:
+        return "unread", {"why": "the queue clone does not open here (%s)" % type(x).__name__}
+
+
+def peer_renew(common: Any, repo: Any, pr: Optional[int], lease: dict[str, Any], *, branch: Optional[str] = None) -> bool:
+    """incumbent_renew for a peer: True to go on with the effect."""
+    q = _dq(common) if lease and lease.get("store") else None
+    try:
+        return True if q is None else incumbent_renew(q, str(repo), pr, lease, branch=branch)
+    except OSError:
+        return False
+
+
+def peer_drop(common: Any, lease: dict[str, Any]) -> bool:
+    q = _dq(common) if lease and lease.get("store") else None
+    try:
+        return True if q is None else incumbent_drop(q, lease)
+    except OSError:
+        return False   # the claim ends by its own `until`

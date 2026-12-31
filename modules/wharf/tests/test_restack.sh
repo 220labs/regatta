@@ -10,7 +10,7 @@ unset CLAUDE_UNATTENDED REGATTA_UNATTENDED CLAUDE_CODE_SESSION_ID
 B="$(cd "$(dirname "$0")/.." && pwd)"
 PR="$B/libexec/pr"; LM="$B/bin/list-merge"
 T=$(mktemp -d); T=$(cd "$T" && pwd -P); trap 'rm -rf "$T"' EXIT
-export REGATTA_CONFIG="${REGATTA_CONFIG:-$T/regatta-config}"; unset REGATTA_HOME REGATTA_LEGACY
+export REGATTA_CONFIG="$T/regatta-config"; unset REGATTA_HOME REGATTA_LEGACY
 # git's identity in a file of the suite's own (a moved HOME or a bare runner has none; AGENTS.md's Traps)
 printf '[user]\n\tname = t\n\temail = t@t\n[init]\n\tdefaultBranch = main\n' > "$T/gitconfig"
 export GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1 PR_RESTACK_WAIT=0
@@ -1281,6 +1281,128 @@ has "$T/s9.out" "is on its pre-curation tip ${PRE:0:8}, whose change the head ho
 lacks "$T/s9.out" "reset --keep" "  no reset advice for a tip that holds commits"
 check "$(git -C "$O" show "$(tip claude/t/rw):TODO.md" | grep -c -e Beta -e Delta)" 2 "  the pushed head holds both TODO lines"
 check "$(git -C "$R" rev-parse refs/heads/claude/t/rw)" "$PRE" "  the local branch is untouched"
+
+echo "== queue-root-cause S45: --skip, action-time tug claim / r5-21 queued fix, and unread queue store"
+fresh tug
+branch claude/t/tug; printf '\n- [beta] **Beta** — b.\n' >> "$R/TODO.md"; git -C "$R" commit -qam "TODO: beta"; ship claude/t/tug
+git -C "$W" pull -q; printf '\n- [delta] **Delta** — d.\n' >> "$W/TODO.md"; main_commit "TODO: delta"
+OLD=$(tip claude/t/tug); pull 55 claude/t/tug "$OLD"
+prrun "$T/tug-skip.out" restack --all --skip 55
+has "$T/tug-skip.out" "EXIT 0" "S45: pr restack --all --skip 55 exits 0 and skips PR #55"
+lacks "$T/tug-skip.out" "restacked" "  nothing restacked under --all --skip"
+check "$(tip claude/t/tug)" "$OLD" "  origin untouched"
+prrun "$T/tug-skip-one.out" restack 55 --skip 55
+has "$T/tug-skip-one.out" "nothing to do (claimed by the tug)" "S45: pr restack 55 --skip 55 says claimed by the tug"
+check "$(tip claude/t/tug)" "$OLD" "  origin untouched"
+# Real scratch queue store with active tug claim / r5-21 queued fix blocks prelisted `pr restack 55`
+TQ="$T/tug-q.git"; git init -q --bare "$TQ"
+TCFG="$T/tug-cfg"; mkdir -p "$TCFG/wharf-runs"
+printf '%s\n' "$(cd "$B/../.." && pwd)" > "$TCFG/home"
+printf '%s\n' "$TQ" > "$TCFG/wharf-runs/queue-repo"
+printf 'off\n' > "$TCFG/wharf-runs/hosts-sample"
+printf 'shop:canary\n' > "$TCFG/wharf-runs/tug-live"
+TREG="$T/tug-repos.json"
+python3 - "$TREG" "$R" "$B/../.." "$TQ" "$TCFG" "$OLD" <<'PY'
+import json, os, sys
+reg_p, repo, home, qurl, cfg, head = sys.argv[1:]
+Path = __import__("pathlib").Path
+Path(reg_p).write_text(json.dumps({"repos": {}, "scopes": {"shop": {"repos": [repo]}}}))
+os.environ.update(REGATTA_CONFIG=cfg, CLAUDE_REPOS_JSON=reg_p, DISPATCH_HOST="laptop")
+sys.path.insert(0, os.path.join(home, "modules/regatta/hooks"))
+import common
+q = common.load_source("dq_restack_s45", os.path.join(home, "modules/wharf-runs/bin/dispatch-queue"))
+tp = q.tugpublish()
+s = q.tug_store(json.loads(Path(reg_p).read_text()), "shop")[1]
+now = q.now()
+e = {"id": "t55", "job_id": "j-t55", "step": 2, "branch": "claude/t/tug", "repo": repo, "from": "laptop",
+     "put_at": now, "lease_n": 1, "kind": "build", "tip": head, "actor": "person", "queued_since": now - 5,
+     "state": "queued", "head": head, "pr": 55, "tug_receipt": {"key": "j-t55#2", "rev": 1}}
+base = s.fetch()
+entries = s.read(base)
+entries["repo--t55"] = e
+assert s.push(s.write(entries, "fixture"), base)[0] == "ok"
+q.tug_change(s, lambda d: dict(tp.take_pass(d, "shop", "laptop", now, 600, "g1", True),
+                               landings={"shop": {"j-t55#2": {"rev": 1, "fix": {"state": "queued", "at": now}, "ops": []}}}), "fixture")
+PY
+REGATTA_CONFIG="$TCFG" CLAUDE_REPOS_JSON="$TREG" DISPATCH_HOST=laptop prrun "$T/tug-r521.out" restack 55
+has "$T/tug-r521.out" "nothing to do (claimed by the tug)" "S45 r5-21: prelisted pr restack 55 blocked by queued fix run in queue ref"
+check "$(tip claude/t/tug)" "$OLD" "  origin untouched"
+printf '%s\n' "$T/missing-queue.git" > "$TCFG/wharf-runs/queue-repo"
+REGATTA_CONFIG="$TCFG" CLAUDE_REPOS_JSON="$TREG" DISPATCH_HOST=laptop prrun "$T/tug-unread.out" restack 55
+has "$T/tug-unread.out" "EXIT 2" "S45: unreadable queue store on pr restack 55 exits 2 (not now)"
+has "$T/tug-unread.out" "not now" "  says not now"
+check "$(tip claude/t/tug)" "$OLD" "  origin untouched"
+# S45 review item 8: PR gains lander-hold or moves head between initial gh_pull and _restack_guarded re-read -> zero mutations
+cat > "$T/tug_recheck.py" <<'PY'
+import importlib.machinery, importlib.util, os, sys
+from unittest.mock import patch
+pr_path, repo, head = sys.argv[1:]
+loader = importlib.machinery.SourceFileLoader("pr_recheck_s45", pr_path)
+spec = importlib.util.spec_from_loader(loader.name, loader)
+pr_mod = importlib.util.module_from_spec(spec)
+loader.exec_module(pr_mod)
+for label, second_patch, want_code in (
+        ("lander-hold added", {"labels": [{"name": "lander-hold"}]}, 1),
+        ("head moved", {"head": {"ref": "claude/t/tug", "sha": "f" * 40, "repo": {"full_name": "o/r"}}}, 0)):
+    p1 = {"number": 55, "state": "open", "draft": False, "mergeable_state": "blocked",
+          "user": {"login": "me"}, "head": {"ref": "claude/t/tug", "sha": head, "repo": {"full_name": "o/r"}},
+          "base": {"ref": "main"}, "labels": []}
+    p2 = dict(p1, **second_patch)
+    pulls, posts = [p1, p2], []
+    def fake_pull(slug, n, tok):
+        return pulls.pop(0)
+    def fake_api(method, path, body=None, tok=None):
+        if method == "POST":
+            posts.append((method, path))
+        return 200, {}
+    with patch.object(pr_mod, "gh_pull", side_effect=fake_pull), \
+            patch.object(pr_mod, "own_logins", return_value={"me"}), \
+            patch.object(pr_mod, "red_checks", return_value=[("check", "failure", "555", "actions")]), \
+            patch.object(pr_mod, "_tug_guard", return_value=("taken", {"store": None})), \
+            patch.object(pr_mod, "_tug_drop"), \
+            patch.object(pr_mod.common, "api", side_effect=fake_api), \
+            patch.object(pr_mod.common, "required_contexts", return_value=["check"]):
+        code, line = pr_mod.restack_one("o/r", "tok", 55, "main", repo, dry=False)
+    assert code == want_code and not posts and not pulls, (label, code, line, posts, len(pulls))
+print("ok")
+PY
+check "$(python3 "$T/tug_recheck.py" "$PR" "$R" "$OLD" 2>&1)" "ok" \
+  "S45: _restack_guarded re-reads live PR after CAS lease and aborts on lander-hold or moved head with zero posts"
+# S45 landing review: the claim is asked again after the rebase, before the mark and the push
+cat > "$T/tug_still.py" <<'PY'
+import importlib.machinery, importlib.util, sys
+from unittest.mock import patch
+pr_path, repo, head = sys.argv[1:]
+loader = importlib.machinery.SourceFileLoader("pr_still_s45", pr_path)
+spec = importlib.util.spec_from_loader(loader.name, loader)
+pr_mod = importlib.util.module_from_spec(spec)
+loader.exec_module(pr_mod)
+marks, asked, lease = [], [], {"store": "s"}
+class TL:
+    def peer_guard(self, *a, **k): return "taken", lease
+    def peer_renew(self, common, primary, n, got, branch=None): asked.append((n, got is lease, branch)); return False
+    def peer_drop(self, common, got): asked.append("dropped")
+with patch.object(pr_mod, "_tugland", return_value=TL()), patch.object(pr_mod, "_restack_recheck", return_value=None):
+    code, line = pr_mod._restack_guarded("o/r", "tok", repo, 55, "claude/t/tug", head, False, lambda still: pr_mod.restack_tree(
+        repo, "claude/t/tug", head, "main", False, red=True, before_push=lambda *a: marks.append(a) or True, still=still)[:2])
+assert code == 2 and "the queue did not keep it" in line and not marks, (code, line, marks)
+assert asked == [(55, True, "claude/t/tug"), "dropped"], asked
+# a guard that had nothing to claim is asked again before the push, and what it takes then is dropped after
+for again, went in ((("held", {"why": "w"}), False), (("unread", {"why": "w"}), False), (("unmanaged", {}), True), (("taken", {"store": "s2"}), True)):
+    answers, dropped = [("unmanaged", {}), again], []
+    class TL2:
+        def peer_guard(self, *a, **k): return answers.pop(0)
+        def peer_drop(self, common, got): dropped.append(dict(got))
+    with patch.object(pr_mod, "_tugland", return_value=TL2()), patch.object(pr_mod, "_restack_recheck", return_value=None):
+        said = pr_mod._restack_guarded("o/r", "tok", repo, 55, "claude/t/tug", head, False, lambda still: (0, str(still())))
+    assert said == (0, str(went)) and not answers and dropped == ([{"store": "s2"}] if again[0] == "taken" else []), (again, said, dropped)
+from types import SimpleNamespace
+with patch.object(pr_mod, "_TUGLAND", []), patch.object(pr_mod.common, "load_source", return_value=SimpleNamespace()):
+    assert pr_mod._tug_guard(repo, 55, "restack") == ("unmanaged", {}), "an older tugland.py is as none"
+print("ok")
+PY
+check "$(python3 "$T/tug_still.py" "$PR" "$R" "$OLD" 2>&1)" "ok" "S45: a claim lost during the rebase stops before the mark and the push"
+check "$(tip claude/t/tug)" "$OLD" "  origin untouched"
 
 echo
 [ "$fails" = 0 ] && echo "restack: all passed" || echo "restack: $fails failed"

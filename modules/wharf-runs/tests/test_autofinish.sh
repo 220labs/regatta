@@ -3599,5 +3599,31 @@ $AF disarm > /dev/null
 echo "a fix branch's landing slice under ops_mode, and the run record's why (the issue loop's S6): tests/test_issue_fix.py"
 python3 "$B/../tests/test_issue_fix.py" || fails=$((fails+1))
 
+echo "queue-root-cause S45: restack_dirty passes --skip from tug_skip and skips unreadable repos"
+check "$(env -u AUTOFINISH_GITHUB -u AUTOFINISH_RESTACK python3 - "$B/autofinish" <<'EOF'
+import contextlib, importlib.util, io, sys
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+from unittest.mock import patch
+_l = SourceFileLoader("autofinish_s45", sys.argv[1])
+_s = importlib.util.spec_from_loader(_l.name, _l)
+m = importlib.util.module_from_spec(_s)
+_l.exec_module(m)
+seen, buf = [], io.StringIO()
+class R:
+    returncode, stdout, stderr = 0, "", ""
+def fake_run(cmd, **kw):
+    seen.append((cmd, kw.get("cwd")))
+    return R()
+with patch.object(m.common, "tool", return_value=Path("/stub/pr")), \
+        patch.object(m, "tug_skip", side_effect=[({7, 9}, None), (set(), "unreadable")]), \
+        patch.object(m.subprocess, "run", side_effect=fake_run), \
+        contextlib.redirect_stdout(buf):
+    m.restack_dirty([("a", Path("/tmp/a")), ("b", Path("/tmp/b"))])
+print(len(seen), seen[0][0], seen[0][1], "not run (unreadable)" in buf.getvalue())
+EOF
+)" "1 ['/stub/pr', 'restack', '--all', '--skip', '7,9'] /tmp/a True" \
+  "S45: restack_dirty passes --skip 7,9 for claimed PRs and skips repo whose claims store is unread"
+
 echo
 [ "$fails" -eq 0 ] && echo "all autofinish tests passed" || { echo "$fails autofinish test(s) failed"; exit 1; }

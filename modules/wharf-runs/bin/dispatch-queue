@@ -770,6 +770,8 @@ WAITING_TTL = 90         # s: an older signal counts for nothing, so a dead star
 GIVE_WAY_MAX = 5 * 60    # s: a host holds its background writes to a store no longer than this in a row
 SIGNAL_PUSH_S = 15       # s: the bound on a signal's push and on its clearing
 _SAID = {}               # url -> (store, ref, shas): the signals this process's start pushed, cleared as main() ends
+HELD_OWN = "held-since-undeferred"   # beside a clone: the first hold in a row of writes that never wait in the outbox
+HELD_OWN_MAX = 2 * 3600   # s: an older one is an earlier row's, left by a host whose next pass had nothing to write
 _PAST_BOUND = set()      # clones whose hold reached GIVE_WAY_MAX in this process: its later writes go on too
 NOT_QUEUED = 6           # enqueue's exit for a put the home refused every try: nothing queued, nothing scheduled
 REMOVALS_FILE = "removals.jsonl"   # S14: the queue ref's own log of departures, at its root (Fleet.write)
@@ -1929,25 +1931,28 @@ class Fleet:
         except Exception as x:  # noqa: BLE001  # cq: broad-except a signal never changes a start's verdict
             event("waiting-unsaid", store=self.name, why=str(x)[:300])
 
-    def give_way_to(self):
+    def give_way_to(self, defer=True):
         """The hosts whose waiting start this background write gives way to, [] to go on: a signal within WAITING_TTL,
         and less than GIVE_WAY_MAX since the first write held in a row (a file beside the clone, which speaks only
-        while the outbox still holds something: held ops another road wrote end the row). A file that does not read or
-        write holds nothing."""
+        while the outbox still holds something: held ops another road wrote end the row). An undeferred write (DEFER
+        False, nothing in the outbox) leaves no file there, so its row has a mark of its own, which stands until such a
+        write lands (_tug_fenced_do) or no start waits. A file that does not read or write holds nothing."""
         t = now()
         hosts = sorted(h for h, at in self.waiting.items() if abs(t - at) <= WAITING_TTL)
-        mark = self.clone.parent / "held-since"
+        own = not defer and not self.ob_files()
+        mark = self.clone.parent / (HELD_OWN if own else "held-since")
         try:
             if not hosts:
-                mark.unlink(missing_ok=True)
+                for name in ("held-since", HELD_OWN):
+                    (self.clone.parent / name).unlink(missing_ok=True)
                 return []
             if self.clone in _PAST_BOUND:
                 return []
             try:
-                since = int(mark.read_text()) if self.ob_files() else None
+                since = int(mark.read_text()) if own or self.ob_files() else None
             except (FileNotFoundError, ValueError):
                 since = None
-            if since is None or since > t:
+            if since is None or since > t or own and t - since > HELD_OWN_MAX:
                 mark.write_text("%d\n" % t)
             elif t - since >= GIVE_WAY_MAX:
                 _PAST_BOUND.add(self.clone)   # the mark stays: a write that loses its lease now is not held anew
@@ -2797,7 +2802,7 @@ class Fleet:
     def do(self, ops, why, defer=True, give_way=False, fence=None):
         """Apply OPS in one CAS round; [result per op]. Unreachable or contended thrice: the ops that change something go to
         the outbox (defer) and the results are the offline view's; with defer False, Unreachable instead — a claim never
-        rests on a write the home has not taken. GIVE_WAY, a background write whose ops are kept (deferred, or an outbox replay's): a
+        rests on a write the home has not taken. GIVE_WAY, a background write whose ops are kept or judged anew by the next pass: a
         waiting start (give_way_to) ends the round as an unreachable home does. Only where every op is the sweep's own, never a
         run's or a person's word, and none parks an entry (that card is this pass's alone to file). FENCE(entries) (tugland.py) judges
         each round's own read: it raises to refuse, or gives RECORD(entries, result), run before a commit that holds an op's
@@ -2829,7 +2834,7 @@ class Fleet:
             if idle is not None and not ships.moved:
                 _FRESH[self.url] = (time.monotonic(), json.dumps(entries), json.dumps(self.retirements))
                 return idle
-            waiting = self.give_way_to() if give_way and not parks(ops, res) else []
+            waiting = self.give_way_to(defer) if give_way and not parks(ops, res) else []
             if waiting and idle is not None:
                 return idle
             if waiting:
@@ -9323,6 +9328,7 @@ def tug_limit(qb: Any, key: str, a: Any) -> int:
 
 
 _TUGPUBLISH: list[Any] = []
+_TUGLAND: list[Any] = []
 
 
 def tugpublish() -> Any:
@@ -9330,6 +9336,18 @@ def tugpublish() -> Any:
     if not _TUGPUBLISH:
         _TUGPUBLISH.append(common.load_source("dq_tugpublish", str(HERE / "tugpublish.py")))
     return _TUGPUBLISH[0]
+
+
+def tugland() -> Any:
+    """bin/tugland.py, the acting tug's fence and claim rules, loaded once from beside this file."""
+    if not _TUGLAND:
+        _TUGLAND.append(common.load_source("dq_tugland", str(HERE / "tugland.py")))
+    return _TUGLAND[0]
+
+
+def _q_self() -> Any:
+    """This module for a peer helper: sys.modules when registered, else a namespace (unregistered SourceFileLoader)."""
+    return sys.modules.get(__name__) or SimpleNamespace(**globals())
 
 
 def protocol_hosts(s: Any, want: int, own: Any = None) -> tuple[list[str], list[tuple[str, str]]]:
@@ -9399,10 +9417,16 @@ TUG_STANDS = ("this call changed no verdict: what stood before it stands, a pass
 
 
 def cmd_tug(a: Any, ctx: Any) -> int:
-    """`tug publish KEY`, the one road that writes a verdict (step-report's tug-s1, `helm tug --report`'s tug-s2), and
-    `tug receipt`, whether the receipts let the scope act. A publication's exit says what stands: 2 changed no verdict,
-    so what stood before it stands, dry included; 3 was not verified, so the scope is dry; 4 could not tell. A receipt's
-    3 is dry or unread."""
+    """`tug publish KEY`, the one road that writes a verdict (step-report's tug-s1, `helm tug --report`'s tug-s2),
+    `tug claims` (read-only held PRs, S45) and `tug receipt`, whether the receipts let the scope act. A publication's exit
+    says what stands: 2 changed no verdict, so what stood before it stands, dry included; 3 was not verified, so the scope
+    is dry; 4 could not tell. A receipt's 3 is dry or unread."""
+    if a.action == "claims":
+        res = tugland().claims(_q_self(), repo=a.repo or None)
+        print(json.dumps(res, sort_keys=True))
+        return 4 if res.get("unreadable") else 0
+    if not a.project:
+        raise Refused("dispatch-queue tug %s: --project is required" % a.action, 2)
     if a.action in ("pass", "moves"):
         return tug_read(a)
     publishing = a.action == "publish"
@@ -10521,6 +10545,7 @@ def keep_needs(needs):
 
 def ledger_free(cur):
     cur.pop("land_end_session", None)
+    cur.pop("tug", None)
     for f in CLAIM_FIELDS:
         cur.pop(f, None)
     cur["session"] = ""
@@ -10551,7 +10576,7 @@ def ledger_restart(cur, person):
               "refused_until", "failed_on", "host_fails", "outcome", "died_n", "gate", "ended_at", "end_why",
               "vendor_snapshot", "vendor_snapshot_completion", "vendor_snapshot_behind",
               "head", "heads", "pr", "launched_at", "finish_session", "finish_result_session", "line", "ran_on",
-              "handbacks", "redrive_card", "wake_carded", *END_NOTES, *VENDOR_WAIT_FIELDS):   # the next run owns its end; a woken hand-back counts afresh (S4)
+              "handbacks", "redrive_card", "wake_carded", "tug", *END_NOTES, *VENDOR_WAIT_FIELDS):   # the next run owns its end; a woken hand-back counts afresh (S4)
         cur.pop(f, None)
     keep_behind(cur, was)
     if person:
@@ -11839,7 +11864,7 @@ def ledger_replace(entries, k, cur, live=None, keep_on=None, t=None, ran_on=None
     rep = dict(_as_dict(cur.get("replace")))
     pin_demoted = rep.pop("pin_demoted", False)   # the deferred put's word, consumed before it becomes an entry
     rep.update(state="queued", lease_n=_whole(cur.get("lease_n")), session="")
-    for f in CLAIM_FIELDS + ("next", "replace", "park", "proof", "not_before", "continue"):
+    for f in CLAIM_FIELDS + ("next", "replace", "park", "proof", "not_before", "continue", "tug"):
         rep.pop(f, None)
     if ledger(rep) and rep.get("job_id") == cur.get("job_id"):
         # the same job going on (a resume's answer held behind its run, S3): its attempts as they stand now, the settled
@@ -12297,11 +12322,63 @@ def lander_reach(e):
     return None
 
 
-def land_put_due(e, h, t, bound, again=None):
+_TUG_UNSET = object()
+
+
+def _tug_sweep_fence(s: Any, *keys: str) -> Any:
+    """CAS fence for sweep/lander writes on a Fleet store: refuse if any of KEYS is tug-held (the raised Held's `keys` names
+    them) or tug.json is torn."""
+    def fence(cur_entries: dict[str, Any]) -> Any:
+        doc = tug_doc(s)
+        q_mod = _q_self()
+        tl = tugland()
+        tl._check_doc_maps(q_mod, doc)
+        word, stand = scope_hex(s.scope) if isinstance(s, Scope) else None, []
+        for key in keys:
+            cur = cur_entries.get(key)
+            tl._receipt_prs(q_mod, doc, cur.get("repo") or "" if isinstance(cur, dict) else "")
+            if isinstance(cur, dict) and tl.held(cur, now(), doc, word, q=q_mod):
+                stand.append(key)
+        if stand:
+            x = tugpublish().Held("held by the tug")
+            x.keys = tuple(stand)
+            raise x
+        return None
+    return fence
+
+
+def _tug_fenced_do(s: Any, ops: list[dict[str, Any]], why: str, h: str) -> list[tuple[dict[str, Any], Any]]:
+    """[(op, result)] of the sweep's landing OPS on Fleet store S, in one round as the sweep's own batch is, giving way to a
+    waiting start, never kept in the outbox: a tug-held key is left out and the rest go again; what did not land is said,
+    and the next pass judges it anew. S.offline stands as it was where nothing landed."""
+    rest, was_off = list(ops), getattr(s, "offline", None)
+    while rest:
+        try:
+            res = s.do(rest, why, defer=False, give_way=True, fence=_tug_sweep_fence(s, *[o["key"] for o in rest])) or []
+        except (Unreachable, Torn, tugpublish().Held) as x:
+            s.offline = was_off
+            out = set(getattr(x, "keys", ()) or [o["key"] for o in rest])
+            for o in rest:
+                if o["key"] in out:
+                    event("tug-sweep-deferred", key="%s:%s" % (s.name, o["key"]), host=h, why=str(x)[:160])
+            rest = [o for o in rest if o["key"] not in out]
+            continue
+        s.offline = None
+        try:
+            (s.clone.parent / HELD_OWN).unlink(missing_ok=True)
+        except OSError:
+            pass   # the mark only shortens a later hold
+        return list(zip(rest, res))
+    return []
+
+
+def land_put_due(e, h, t, bound, again=None, doc=_TUG_UNSET):
     """True when the lander on host H puts the landing of built work E at T: a built park the lander reaches
-    (lander_reach) shown as built for BOUND since it began, the park this host's (its worktree is here) and its tries
-    not spent, a refused one tried again after AGAIN (BOUND where not given)."""
+    (lander_reach) shown as built for BOUND since it began, the park this host's (its worktree is here), unclaimed by
+    the tug, and its tries not spent, a refused one tried again after AGAIN (BOUND where not given)."""
     pat = _whole(park_of(e).get("at"))
+    if tugland().held(e, t, {} if doc is _TUG_UNSET else doc, q=_q_self()):
+        return False
     if not (shown_built(e) and not lander_reach(e) and pat and t - pat >= bound and land_park_host(e) == _low(h)):
         return False
     lp = land_put_of(e)
@@ -12331,7 +12408,8 @@ def land_record_op(k, e, owed=()):
     if not lander_takes(e) or (pk.get("cls"), pk.get("wake")) == land_words(e):
         return None
     return {"op": "set", "key": k, "fields": {"park": land_park(e)},
-            "cond": {"id": e.get("id"), "state": PARKED, "park": copy.deepcopy(pk)}}
+            "cond": {"id": e.get("id"), "state": PARKED, "park": copy.deepcopy(pk), "tug": e.get("tug"),
+                     "tug_receipt": e.get("tug_receipt")}}
 
 
 def land_park(e):
@@ -12869,7 +12947,8 @@ def land_wait_step(s, k, e, h, t, wait):
     if same_wait and not approve:
         return None   # said once a park for one reason; a try's own words stay in `why`
     new_lp = dict(lp or {"at": _whole(park_of(e).get("at")), "n": 0}, waited=t, wait_why=wait)
-    write_cond, astatus, awhy = {"id": e.get("id"), "state": PARKED, "park": e.get("park"), "land_put": e.get("land_put")}, None, ""
+    write_cond, astatus, awhy = {"id": e.get("id"), "state": PARKED, "park": e.get("park"), "land_put": e.get("land_put"),
+                                 "tug": e.get("tug"), "tug_receipt": e.get("tug_receipt")}, None, ""
 
     def dropped(why):
         if approve:   # a check that wrote nothing says so: silent, it reads as one never made
@@ -12888,7 +12967,7 @@ def land_wait_step(s, k, e, h, t, wait):
         write_cond = {f: e.get(f) for f in (
             "id", "job_id", "park", "park_gen", "lease_n", "tip", "land_end_session", "history",
             "host", "pin_kind", "pinned_why", "ran_on", "running_on", "claimed_by",
-            "vendor_snapshot", "vendor_snapshot_behind", "vendor_snapshot_completion", "land_put")}
+            "vendor_snapshot", "vendor_snapshot_behind", "vendor_snapshot_completion", "land_put", "tug", "tug_receipt")}
         write_cond["state"] = PARKED
     elif wait != LANDINGS_OFF_WAIT:
         new_lp.pop("reply_approval", None)
@@ -12897,8 +12976,12 @@ def land_wait_step(s, k, e, h, t, wait):
     if lander_takes(e) and (pk.get("cls"), pk.get("wake")) != land_words(e):
         fields["park"] = land_park(e)
     try:
+        kw = {"fence": _tug_sweep_fence(s, k)} if isinstance(s, Fleet) else {}
         res = s.do([{"op": "set", "key": k, "fields": fields, "cond": write_cond}],
-                   "sweep by %s: the lander waits" % h, defer=False)
+                   "sweep by %s: the lander waits" % h, defer=False, **kw)
+    except tugpublish().Held:
+        dropped("held by the tug")
+        return None
     except (Unreachable, Torn, OSError) as x:   # a local store's failed write is a plain OSError
         dropped("the queue did not take it (%s)" % type(x).__name__)
         return LAND_NOT_TAKEN
@@ -12923,15 +13006,19 @@ def land_put_step(s, k, e, h, t, ctx=None, redrive=None):
     if redrive is not None:
         return redrive_lib().park_starts.put_step(SimpleNamespace(**globals()), s, k, e, redrive)
     qid = "%s:%s" % (s.name, k)
-    cond = {"id": e.get("id"), "state": PARKED, "park": e.get("park"), "land_put": e.get("land_put")}
+    cond = {"id": e.get("id"), "state": PARKED, "park": e.get("park"), "land_put": e.get("land_put"),
+            "tug": e.get("tug"), "tug_receipt": e.get("tug_receipt")}
     lp = land_put_of(e)
     wait = lander_waits()
     if wait:
         return land_wait_step(s, k, e, h, t, wait)
     mark = {"at": _whole(park_of(e).get("at")), "n": _whole(lp.get("n")) + 1, "t": t, "by": h}
     try:
+        kw = {"fence": _tug_sweep_fence(s, k)} if isinstance(s, Fleet) else {}
         res = s.do([{"op": "set", "key": k, "fields": {"land_put": mark}, "cond": cond}],
-                   "sweep by %s: the lander's put" % h, defer=False)
+                   "sweep by %s: the lander's put" % h, defer=False, **kw)
+    except tugpublish().Held:
+        return None
     except (Unreachable, Torn, OSError):
         return LAND_NOT_TAKEN
     if (res or [None])[0] != "set":
@@ -29926,10 +30013,11 @@ def _land_pass(h, ctx, land):
                 unkept.setdefault(id(s), (s, []))[1].append(shape)
     for s, ops in unkept.values():
         try:
-            way = {"give_way": True} if isinstance(s, Fleet) else {}
-            if way:   # as the store's own batch: what a replay left held goes first
+            if isinstance(s, Fleet):   # as the store's own batch: what a replay left held goes first
                 flush(s, give_way=True)
-            s.do(ops, "sweep by %s: built park upkeep" % h, **way)
+                _tug_fenced_do(s, ops, "sweep by %s: built park upkeep" % h, h)
+            else:
+                s.do(ops, "sweep by %s: built park upkeep" % h)
         except Exception as x:  # noqa: BLE001  # cq: broad-except upkeep moves nothing and never ends the pass before its claim
             event("land-upkeep-skipped", store=s.name, host=h, why="%s: %s" % (type(x).__name__, str(x)[:200]))
 
@@ -29943,6 +30031,59 @@ def _sweep_landing(a, ctx, vendor_rescued=()):
     except Exception:   # noqa: BLE001  # cq: broad-except raised again below, once the found landings had their step
         _land_pass(host_name(), ctx, land)
         raise
+
+
+def _sweep_post(s: Any, batch: list[tuple[dict[str, Any], Any]], entries: dict[str, Any], h: str, t: int,
+                woken: dict[int, Any], no_commit_parks: dict[int, Any], died_ops: dict[int, Any],
+                offline: Any = None) -> None:
+    """Emit post-commit cards and events for BATCH (`[(op, result)]`) under its own OFFLINE state."""
+    if not batch:
+        return
+    post = None
+    for o, r in batch:
+        if o.get("said") and r == "set":   # a laptop's reroute, said once its write landed (laptop_prefer)
+            reroute_said(o["said"], o["fields"])
+        if o.get("op") == "expire-reservation" and r in ("queued", PARKED, "replaced") and not offline:
+            pe = entries.get(o["key"]) or {}
+            event("reservation-expired", key="%s:%s" % (s.name, o["key"]), host=h,
+                  job=pe.get("job"), of=pe.get("claimed_by"), lease_n=pe.get("lease_n"), result=r)
+            print("expired reservation %s:%s (%s)" % (s.name, o["key"], r))
+        if not offline and ((o.get("op") in ("settle", "expire-reservation", "finish-result") and r == PARKED and o.get("outcome") != "ended")
+                            or (o.get("op") in ("unland", "branch-gone", "prove") and r == PARKED)
+                            or (o.get("op") == "set" and r == "set" and o["fields"].get("state") == PARKED)):
+            if post is None:
+                try:
+                    post = s.view()[0] or {}
+                except (Unreachable, Torn):
+                    post = {}
+            pe = post.get(o["key"]) or entries.get(o["key"]) or {}
+            if not o.get("nocard") and not sweep_waked(o):   # park-prevention S2: a wake cards past its bound
+                park_card(s, o["key"], pe, h, _as_dict(pe.get("park")).get("reason") or o.get("why")
+                          or "its budget is spent", o.get("at") or t, code=o.get("code"))
+        if id(o) in woken and r == "queued" and not offline:
+            wq, ww, wv = woken[id(o)]
+            event("parked-woke", key=wq, host=h, wake=ww, verdict=wv[0], why=wv[1], **tip_said(o))
+        if o.get("unstranded") and r == "set" and not offline:   # an outboxed one: flush
+            event("stranded-cleared", key=o["qid"], host=h)
+        if id(o) in no_commit_parks and r == PARKED and not offline:
+            no_commit_park_launch(no_commit_parks[id(o)])
+        if id(o) in died_ops and settled(r) and not offline:
+            drec, djob, dqid = died_ops[id(o)]
+            event("run-died", key=dqid, host=h, job=djob, session=drec.get("session"), result=r, outcome="died", by=op_actor(o))
+        if o.get("held_released") and r == "set" and not offline:   # S12: once it landed
+            event("held-released", key="%s:%s" % (s.name, o["key"]), host=h)
+        if o.get("handback_woke") and r in ("queued", DONE) and not offline:
+            print("woke %s:%s (%s): %s" % (s.name, o["key"], o["handback_woke"][1], o.get("why")))
+            event("handback-woken", key="%s:%s" % (s.name, o["key"]), host=h, code=o["handback_woke"][0],
+                  wake=o["handback_woke"][1], why=o.get("why"), **tip_said(o))
+        if o.get("redraw") and r == "set":   # the re-draw, said once its write landed (another host's may have won)
+            to = o["fields"]["env"].get("DISPATCH_ARM") or "no arm, today's builder"
+            why_rd = o["fields"].get("redraw_why")
+            print("re-drew %s: %s %s %d min — %s%s%s" % (
+                o["qid"], o["redraw"], "owed a re-draw" if o.get("owed") else
+                "with its breakers open" if _as_dict(o.get("drawn")).get("cause") == "breakers" else "unclaimed", o["age"] // 60, to,
+                "" if o["fields"].get("arm_need") else ", for any host", " (%s)" % why_rd if why_rd else ""))
+            event("vendor-redraw", key=o["qid"], host=h, word=o["redraw"], to=to, **({"why": why_rd} if why_rd else {}))
 
 
 def _sweep(a, ctx, vendor_rescued=(), land=None):
@@ -30122,6 +30263,12 @@ def _sweep(a, ctx, vendor_rescued=(), land=None):
         land_bound = queue_limit("wharf-runs/land-park-bound")
         put_bound = queue_limit("wharf-runs/land-put-bound")   # queue-root-cause S5: built work's own bound
         owed = s.ob_ops() if isinstance(s, Fleet) else []
+        try:
+            tug_d: Optional[dict[str, Any]] = tug_doc(s) if isinstance(s, Fleet) else {}
+        except Torn:
+            tug_d = None
+        tug_w = scope_hex(s.scope) if isinstance(s, Scope) else None
+        q_mod = _q_self()
         for k, e in entries.items():
             qid = "%s:%s" % (s.name, k)
             st = e.get("state")
@@ -30129,6 +30276,8 @@ def _sweep(a, ctx, vendor_rescued=(), land=None):
             if ledger(e) and st in (LANDING, PARKED, RELAYED, "ended", "queued"):
                 tomb_line(e, h)
                 if st == "ended":
+                    if tugland().held(e, t, tug_d, tug_w, q=q_mod):
+                        continue
                     # S8's landing review: an outcome-less tombstone is the normal gap between a run's end word and
                     # its waiter's result, so it converts (and cards) only once a sweep has passed; a launched legacy
                     # one is first offered the hand-landing proof, so a merged landing is done, never carded
@@ -30136,16 +30285,19 @@ def _sweep(a, ctx, vendor_rescued=(), land=None):
                         continue
                     if e.get("outcome") in common.LAUNCHED_OUTCOMES and not e.get("running_on"):
                         # a launched finish is judged here once, before legacy_finish_op parks it: GitHub fresh
-                        proof = landing_sweep_op(k, dict(e, state=PARKED), t, h, fresh=True)
+                        proof = landing_sweep_op(k, dict(e, state=PARKED), t, h, fresh=True, doc=tug_d)
                         if proof and proof.get("op") == "prove":
                             proof["cond"] = dict(proof["cond"], state="ended")
-                            ops.append(proof)
+                            ops.append(dict(proof, _tug_fence=True))
                             continue
-                    ops.append(legacy_finish_op(k, e, t, h))
+                    lop = legacy_finish_op(k, e, t, h)
+                    if e.get("outcome") in common.LAUNCHED_OUTCOMES:
+                        lop["_tug_fence"] = True
+                    ops.append(lop)
                     continue
-                completion = landing_sweep_op(k, e, t, h)
+                completion = landing_sweep_op(k, e, t, h, doc=tug_d)
                 if completion:
-                    ops.append(completion)
+                    ops.append(dict(completion, _tug_fence=True))
                     continue
                 if st == LANDING:
                     continue
@@ -30241,7 +30393,7 @@ def _sweep(a, ctx, vendor_rescued=(), land=None):
                     ops.append(dict(wop, handback_woke=[pk.get("code") or "?", pk.get("wake") or "?"]))
                     continue
                 cand = False
-                if not land_owed(k, owed) and land_put_due(e, h, t, put_bound, land_bound):
+                if not land_owed(k, owed) and not tugland().held(e, t, tug_d, tug_w, q=q_mod) and land_put_due(e, h, t, put_bound, land_bound, doc=tug_d):
                     # D4-C: shown as built for the bound, then its landing is put by this host's lander (land_put_step).
                     # S16: with landings off and recovery on, share `land_approval_needed` (via `land_wait_select`) across
                     # all stores so unchanged switch waits refresh/retry approval without starving builds in later stores
@@ -30252,10 +30404,10 @@ def _sweep(a, ctx, vendor_rescued=(), land=None):
                         cand = True
                 # S5: a built park says who acts next; its own host's pass writes it (any host's, where none holds it),
                 # bar due candidates whose selection runs globally after all stores are scanned below
-                if not cand and (land_park_host(e) == h.lower() or land_orphan(e)):
+                if not cand and not tugland().held(e, t, tug_d, tug_w, q=q_mod) and (land_park_host(e) == h.lower() or land_orphan(e)):
                     shape = land_record_op(k, e, owed)
                     if shape:
-                        ops.append(shape)
+                        ops.append(dict(shape, _tug_fence=True))
                 if pk.get("wake") == BASE_WAKE and k in base_clean:
                     # any host's, as its own may have a git too old for a dry merge: the write is fenced to this park;
                     # base_wakes asked it above, an origin that hangs costing the sweep its budget and the one proof
@@ -30682,73 +30834,33 @@ def _sweep(a, ctx, vendor_rescued=(), land=None):
             ops.append(moved)
         # `firm`: a stranded re-draw is not undone, so it never waits in the outbox, where a builder may clone the repo
         # meanwhile: with no answer from the home it is dropped, and the next sweep judges again
-        firm, ops, done = [o for o in ops if o.get("firm")], [o for o in ops if not o.get("firm")], []
+        firm = [o for o in ops if o.get("firm")]
+        tug_fenced = [o for o in ops if o.get("_tug_fence") and not o.get("firm")] if isinstance(s, Fleet) else []
+        ops = [o for o in ops if not o.get("firm") and not (o.get("_tug_fence") and isinstance(s, Fleet))]
+        for o in ops:
+            o.pop("_tug_fence", None)
         if firm:
+            was_off = getattr(s, "offline", None)
             try:
-                done = list(zip(firm, s.do(firm, "sweep by %s" % h, defer=False) or []))
+                f_res = s.do(firm, "sweep by %s" % h, defer=False) or []
+                s.offline = None
+                _sweep_post(s, list(zip(firm, f_res)), entries, h, t, woken, no_commit_parks, died_ops, offline=False)
             except (Unreachable, Torn) as x:
+                s.offline = was_off
                 for o in firm:
                     event("arm-redraw-dropped" if o.get("drawn") else "arm-stamp-dropped" if "arm_busy_since" in o["fields"] else "no-carrier-dropped" if o.get("no_carrier") else "owed-redraw-dropped" if o.get("owed") else "stranded-op-dropped", key=o["qid"], host=h, redraw=bool(o.get("redraw")), why=str(x))
-        if ops or done:
-            if ops:
-                way = {"give_way": True} if isinstance(s, Fleet) else {}
-                if way:   # what this pass's replay left held goes first: replayed later, it would undo this batch
-                    flush(s, give_way=True)
-                done += zip(ops, s.do(ops, "sweep by %s" % h, **way) or [])
-            post = None
-            for o, r in done:
-                if o.get("said") and r == "set":   # a laptop's reroute, said once its write landed (laptop_prefer)
-                    reroute_said(o["said"], o["fields"])
-                if o.get("op") == "expire-reservation" and r in ("queued", PARKED, "replaced") and not getattr(s, "offline", None):
-                    pe = entries.get(o["key"]) or {}
-                    event("reservation-expired", key="%s:%s" % (s.name, o["key"]), host=h,
-                          job=pe.get("job"), of=pe.get("claimed_by"), lease_n=pe.get("lease_n"), result=r)
-                    print("expired reservation %s:%s (%s)" % (s.name, o["key"], r))
-                if not getattr(s, "offline", None) and ((o.get("op") in ("settle", "expire-reservation", "finish-result") and r == PARKED and o.get("outcome") != "ended")
-                                                        or (o.get("op") in ("unland", "branch-gone", "prove") and r == PARKED)
-                                                        or (o.get("op") == "set" and r == "set"
-                                                            and o["fields"].get("state") == PARKED)):
-                    # S3/S5: a park the sweep made (a dead run's budget spent, a relayed job past its time) files its one
-                    # logbook card, as R18 says; a host end queued again says nothing
-                    # S8's landing review, round 2: the card judges the park the op made, never the entry before it
-                    # (a branch-gone over a `land` park filed nothing), and says that park's own reason
-                    if post is None:
-                        try:
-                            post = s.view()[0] or {}
-                        except (Unreachable, Torn):
-                            post = {}
-                    pe = post.get(o["key"]) or entries.get(o["key"]) or {}
-                    if not o.get("nocard") and not sweep_waked(o):   # park-prevention S2: a wake cards past its bound
-                        park_card(s, o["key"], pe, h, _as_dict(pe.get("park")).get("reason") or o.get("why")
-                                  or "its budget is spent", o.get("at") or t, code=o.get("code"))
-                if id(o) in woken and r == "queued" and not getattr(s, "offline", None):
-                    # S2: said once the wake's write landed (another's may have won); an outboxed one says it at its
-                    # replay (flush)
-                    wq, ww, wv = woken[id(o)]
-                    event("parked-woke", key=wq, host=h, wake=ww, verdict=wv[0], why=wv[1], **tip_said(o))
-                if o.get("unstranded") and r == "set" and not getattr(s, "offline", None):   # an outboxed one: flush
-                    event("stranded-cleared", key=o["qid"], host=h)
-                if id(o) in no_commit_parks and r == PARKED and not getattr(s, "offline", None):
-                    no_commit_park_launch(no_commit_parks[id(o)])
-                if id(o) in died_ops and settled(r) and not getattr(s, "offline", None):
-                    drec, djob, dqid = died_ops[id(o)]
-                    event("run-died", key=dqid, host=h, job=djob, session=drec.get("session"), result=r, outcome="died", by=op_actor(o))
-                if o.get("held_released") and r == "set" and not getattr(s, "offline", None):   # S12: once it landed
-                    event("held-released", key="%s:%s" % (s.name, o["key"]), host=h)
-                if o.get("handback_woke") and r in ("queued", DONE) and not getattr(s, "offline", None):
-                    # park-prevention S4: a hand-back park's wake, said once its write landed (a put of another tip may
-                    # have taken the park meanwhile); an outboxed one says it at its replay (flush)
-                    print("woke %s:%s (%s): %s" % (s.name, o["key"], o["handback_woke"][1], o.get("why")))
-                    event("handback-woken", key="%s:%s" % (s.name, o["key"]), host=h, code=o["handback_woke"][0],
-                          wake=o["handback_woke"][1], why=o.get("why"), **tip_said(o))
-                if o.get("redraw") and r == "set":   # the re-draw, said once its write landed (another host's may have won)
-                    to = o["fields"]["env"].get("DISPATCH_ARM") or "no arm, today's builder"
-                    why_rd = o["fields"].get("redraw_why")
-                    print("re-drew %s: %s %s %d min — %s%s%s" % (
-                        o["qid"], o["redraw"], "owed a re-draw" if o.get("owed") else
-                        "with its breakers open" if _as_dict(o.get("drawn")).get("cause") == "breakers" else "unclaimed", o["age"] // 60, to,
-                        "" if o["fields"].get("arm_need") else ", for any host", " (%s)" % why_rd if why_rd else ""))
-                    event("vendor-redraw", key=o["qid"], host=h, word=o["redraw"], to=to, **({"why": why_rd} if why_rd else {}))
+        way = {"give_way": True} if isinstance(s, Fleet) else {}
+        if way and (tug_fenced or ops):   # what this pass's replay left held goes first: replayed later, it would undo this batch
+            flush(s, give_way=True)
+        if tug_fenced:
+            for fo in tug_fenced:
+                fo.pop("_tug_fence", None)
+            _sweep_post(s, _tug_fenced_do(s, tug_fenced, "sweep by %s" % h, h), entries, h, t, woken, no_commit_parks,
+                        died_ops, offline=False)
+        if ops:
+            ops_done = list(zip(ops, s.do(ops, "sweep by %s" % h, **way) or []))
+            _sweep_post(s, ops_done, entries, h, t, woken, no_commit_parks, died_ops,
+                        offline=getattr(s, "offline", None))
         for mark, cargs in wake_cards:
             # park-prevention S2: an unproved wake's card, once its mark's own write landed; a home that does not
             # answer leaves both for the next sweep
@@ -37967,7 +38079,7 @@ def _pending_card(e: dict[str, Any]) -> Optional[dict[str, Any]]:
 
 def legacy_finish_op(k, e, t, h):
     """Upgrade old finish tombstones without treating deletion or a closing line as merge proof."""
-    fields = {"state": PARKED, "finish_session": e.get("session"), **dict.fromkeys(END_NOTES)}
+    fields = {"state": PARKED, "finish_session": e.get("session"), "tug": None, **dict.fromkeys(END_NOTES)}
     out = e.get("outcome")
     why = ("its finish outcome has not arrived" if not out else "its legacy finish has no recorded ready head"
            if out in common.LAUNCHED_OUTCOMES else e.get("end_why") or "its finish ended %s" % out)
@@ -37995,8 +38107,9 @@ def legacy_finish_op(k, e, t, h):
                 nocard = True
                 if e.get("end_carded") == {"job": e.get("job_id"), "lease": e.get("lease_n")}:
                     fields["end_carded"] = True
-    # its job and lease too: a late copy (the outbox's) never parks a later lease's refusal under this one's words
-    return {"op": "set", "key": k, "cond": {f: "ended" if f == "state" else e.get(f) for f in ("id", "state", "session", "job_id", "lease_n")},
+    # its job, lease and tug claim too: a late copy never parks a later lease or overwrites a live tug claim
+    return {"op": "set", "key": k, "cond": {f: "ended" if f == "state" else e.get(f)
+                                            for f in ("id", "state", "session", "job_id", "lease_n", "tug", "tug_receipt")},
             "why": why, "fields": fields, "nocard": nocard,
             **finish_stop_tip(e, e.get("session"))}
 
@@ -38332,18 +38445,21 @@ def merged_when(pr: dict[str, Any], repo: str) -> dict[str, Any]:
     return {f: v for f, v in (("at", _gh_time(pr.get("merged_at"))), ("base", base)) if v}
 
 
-def landing_sweep_op(k, e, t, h, fresh=False):
+def landing_sweep_op(k, e, t, h, fresh=False, doc=_TUG_UNSET):
     """Read completion in the job's own repo/store. An API failure never proves a departure.
 
     A recorded PR must merge at a head its landing owns (R5: `head`, `heads`, or a `pr restack` of one, which the
     PR's comments record). Only jobs without that receipt use
     landed.judge's hand-landing proof. A missing branch alone parks, never proves completion.
     """
+    if tugland().held(e, t, {} if doc is _TUG_UNSET else doc, q=_q_self()):
+        return None
     repo = str(repo_path(e.get("repo") or "/nonexistent"))
     st = ledger_state(e)
     op = {"key": k, "job_id": e.get("job_id"), "by": h, "at": t,
           "cond": {"id": e.get("id"), "state": e.get("state"), "lease_n": e.get("lease_n"),
-                   "kind": e.get("kind"), "tip": e.get("tip"), "head": e.get("head"), "pr": e.get("pr")}}
+                   "kind": e.get("kind"), "tip": e.get("tip"), "head": e.get("head"), "pr": e.get("pr"),
+                   "tug": e.get("tug"), "tug_receipt": e.get("tug_receipt")}}
     if e.get("pr") and e.get("head"):
         rc, remote = git_in(repo, "config", "--get", "remote.origin.url")
         slug = common.repo_slug(remote.strip()) if rc == 0 else None
@@ -38376,7 +38492,7 @@ def landing_sweep_op(k, e, t, h, fresh=False):
                 if dirty and not e.get("dirty_since"):
                     # first seen conflicted: noted, so `pr restack` (each armed sweep) has its chance before any park
                     return {"op": "set", "key": k, "fields": {"dirty_since": t},
-                            "cond": {"id": e.get("id"), "state": e.get("state"), "lease_n": e.get("lease_n")}}
+                            "cond": {"id": e.get("id"), "state": e.get("state"), "lease_n": e.get("lease_n"), "tug": e.get("tug"), "tug_receipt": e.get("tug_receipt")}}
                 if dirty and t - _num(e.get("dirty_since")) >= DIRTY_WAIT:
                     # a landing still stopped at a conflict (the prototype's "stopped at a gate"): parked with the
                     # lander's wake, so its refinish road and a new tip's put take it, never a 48-hour busy (S8's
@@ -38385,7 +38501,7 @@ def landing_sweep_op(k, e, t, h, fresh=False):
                 judged = pr.get("mergeable_state") not in (None, "unknown")   # "unknown" right after main moved is no verdict
                 if not dirty and st == LANDING and e.get("dirty_since") and judged:
                     return {"op": "set", "key": k, "fields": {"dirty_since": None},
-                            "cond": {"id": e.get("id"), "state": e.get("state"), "lease_n": e.get("lease_n")}}
+                            "cond": {"id": e.get("id"), "state": e.get("state"), "lease_n": e.get("lease_n"), "tug": e.get("tug"), "tug_receipt": e.get("tug_receipt")}}
         if st == LANDING and t - _num(e.get("launched_at") or e.get("ended_at")) >= queue_limit("wharf-runs/landing-max"):
             return dict(op, op="unland", code="landing-timeout", why="its landing waited 48 hours without merge proof",
                         **said_tip(e.get("head")))
@@ -39385,9 +39501,10 @@ def main(argv=None):
     lm.add_argument("--effective", action="store_true")
     lm.add_argument("--json", action="store_true")
     tg = sub.add_parser("tug")
-    tg.add_argument("action", choices=("publish", "receipt", "pass", "moves"))
+    tg.add_argument("action", choices=("publish", "receipt", "pass", "moves", "claims"))
     tg.add_argument("key", nargs="?")
-    tg.add_argument("--project", required=True)   # the scope
+    tg.add_argument("--project", default="")   # the scope (required bar `claims`)
+    tg.add_argument("--repo", default="")      # claims: filter to one repo
     tg.add_argument("--result", default="")
     for name in ("--rollout", "--since", "--until"):   # UTC epochs
         tg.add_argument(name, type=int, default=0)

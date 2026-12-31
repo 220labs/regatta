@@ -67,6 +67,7 @@ import time
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
+from typing import Any, Optional
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -527,7 +528,26 @@ def road_decisions(stalls_in, mem, t, mode_now, write, deadline=0, brake=None):
                     firing = dict(stalls_tick.base_line(s, t), action="retry", what="lander round", why="firing")
                     stalls_tick.append(firing)
                     fired.append(firing)
-            line = drive(road, s, mode_now, t, deadline, brake, fire=fire)
+            if mode_now != "armed" or brake or not s.get("repo_path"):
+                g_status, g_lease = "unmanaged", {}
+            else:
+                pr_n = _resolve_pr(pr=s.get("pr"), wt=s.get("worktree"))
+                if pr_n is None and s.get("branch"):
+                    st_l = store()
+                    e_l = st_l.get(store_key(s["repo_path"], s["branch"]) or "") if isinstance(st_l, dict) else None
+                    pr_n = _resolve_pr(entry=e_l)
+                g_status, g_lease = tug_guard(s["repo_path"], pr_n, "lander-tick", branch=s.get("branch"))
+            if g_status == "held":
+                line = {"action": "wait", "pause": True, "why": "claimed by the tug: the %s road waits" % road}
+            elif g_status == "unread":
+                # an rc and no pause: a store that stays unread is raised past ROAD_WAIT_RAISE_S, as a tool's own wait
+                line = {"action": "wait", "rc": "tug-unread",
+                        "why": "tug claims unread (%s): the %s road waits" % (g_lease.get("why", "unread"), road)}
+            else:
+                try:
+                    line = drive(road, s, mode_now, t, deadline, brake, fire=fire)
+                finally:
+                    tug_drop(g_lease)
             if fired:
                 mem = stalls_tick.Memory(mem.lines + fired)
                 if line.get("action") != "retry":
@@ -622,12 +642,89 @@ def chain_stuck(s, line, capped, already, mode_now, write, mem=None):
 # ---------------------------------------------------------------------------- pr stuck (S4's rows)
 
 PR_RUN = "pr:"   # a pr stuck row's run id is `pr:<head>`: stalls_tick reads it as the escalation source `prs`
+TUG_ROW = "claimed by the tug"   # how `pr stuck` words the reason of a `held` row the tug holds; other holds are a label's
+_TUGLAND = []
 
 
-def pr_rows(repo, mode_now, brake=None):
+def _tugland() -> Any:
+    if not _TUGLAND:
+        path = helmlib.peer("tugland.py")
+        tl = _common().load_source("lt_tugland", str(path)) if path else None
+        # an older wharf-runs' has neither: as none
+        _TUGLAND.append(tl if hasattr(tl, "peer_guard") and hasattr(tl, "skip_prs") else None)
+    return _TUGLAND[0]
+
+
+def tug_skip(repo: Any, q_cmd: Optional[str] = None) -> tuple[set[int], Optional[str]]:
+    """(set of PR numbers to skip, unread_why) for REPO from `dispatch-queue tug claims` (queue-root-cause S45)."""
+    tl = _tugland()
+    if tl is None:
+        return set(), None
+    return tl.skip_prs(_common(), repo, q_cmd=q_cmd or os.environ.get("STALLS_DISPATCH_QUEUE"), run_fn=run)
+
+
+def _pos_pr(v: Any) -> Optional[int]:
+    """Positive integer PR number from V, else None."""
+    if isinstance(v, int) and not isinstance(v, bool) and v > 0:
+        return v
+    if isinstance(v, str):
+        s = v.strip().lstrip("#")
+        if s.isdigit() and int(s) > 0:
+            return int(s)
+    return None
+
+
+def _resolve_pr(pr: Any = None, wt: Any = None, entry: Any = None) -> Optional[int]:
+    """Resolve a positive PR number from an explicit PR, lander.json hold, worktree autofinish.json, or lander.json stop/verdict."""
+    got = _pos_pr(pr)
+    if got is not None:
+        return got
+    if isinstance(entry, dict) and isinstance(entry.get("hold"), dict):
+        got = _pos_pr(entry["hold"].get("pr"))
+        if got is not None:
+            return got
+    rec = stalls._run_record(wt) if wt else None
+    if isinstance(rec, dict):
+        for k in ("pr", "ready_pr"):
+            got = _pos_pr(rec.get(k))
+            if got is not None:
+                return got
+        ps = rec.get("prev_stop")
+        if isinstance(ps, dict):
+            got = _pos_pr(ps.get("pr"))
+            if got is not None:
+                return got
+    if isinstance(entry, dict):
+        for k in ("stop", "verdict"):
+            sub = entry.get(k)
+            if isinstance(sub, dict):
+                got = _pos_pr(sub.get("pr"))
+                if got is not None:
+                    return got
+    return None
+
+
+def tug_guard(repo: Any, pr: Optional[int], mover: str, branch: Optional[str] = None, dry: bool = False) -> tuple[str, dict[str, Any]]:
+    """Action-time CAS exclusion against the queue ref before driving a managed PR (queue-root-cause S45)."""
+    import stalls_tick
+    tl = _tugland()
+    # a road is up to two tool calls: the claim outlives both, since nothing in them can renew it
+    return ("unmanaged", {}) if tl is None else tl.peer_guard(_common(), repo, pr, mover, branch=branch, dry=dry,
+                                                              ttl=int(2 * stalls_tick.TOOL_TIMEOUT) + 120)
+
+
+def tug_drop(lease: Optional[dict[str, Any]]) -> None:
+    tl = _tugland() if lease and lease.get("store") else None
+    if tl is not None:
+        tl.peer_drop(_common(), lease)
+
+
+def pr_rows(repo, mode_now, brake=None, skip=None):
     """(rows, note) of `pr stuck --json` in REPO's checkout: rows only where this host owns the repo; `--dry-run`
     where the tick is not armed or the studio brake holds (pr stuck then reruns nothing)."""
     argv = [pr_exe(), "stuck", "--json"] + ([] if mode_now == "armed" and not brake else ["--dry-run"])
+    if skip:
+        argv += ["--skip", ",".join(str(n) for n in sorted(skip))]
     rc, out, err = run(argv, PR_TIMEOUT, cwd=str(repo))
     try:
         d = json.loads(out) if out.strip() else None
@@ -711,7 +808,96 @@ def raise_stands(mem, s, prun, open_keys):
     return (last.get("would") if last.get("action") == "dry" else last.get("action")) == "raise"
 
 
-def pr_decisions(repos, mem, t, mode_now, write, deadline=0, brake=None, named=None, held=None, open_keys=None):
+def _guarded_refinish(repo: Any, name: str, pr_n: Optional[int], branch: str, s: dict[str, Any], mem: Any, t: float,
+                      mode_now: str, deadline: float, brake: Any, unread: set[str], notes: list[str],
+                      tug_held: set[tuple[str, str]]) -> Optional[dict[str, Any]]:
+    """Run refinish under action-time tug CAS exclusion; returns decision line or None when skipped/unread."""
+    g_status, g_lease = (("unmanaged", {}) if mode_now != "armed" or brake
+                         else tug_guard(repo, pr_n, "lander-tick", branch=branch))
+    if g_status == "held":
+        tug_held.add((name, branch))
+        return None
+    if g_status == "unread":
+        unread.add(name)
+        notes.append("lander: tug claims unread in %s: %s" % (name, g_lease.get("why", "unread")))
+        return None
+    try:
+        return bound_wait(mem, s, drive("refinish", s, mode_now, t, deadline, brake), t, "refinish", floor=0)
+    finally:
+        tug_drop(g_lease)
+
+
+def _pr_row_decision(repo: Any, name: str, me: str, r: dict[str, Any], mem: Any, t: float, mode_now: str,
+                     deadline: float, brake: Any, held: Any, open_keys: Any, unread: set[str], notes: list[str],
+                     tug_held: set[tuple[str, str]]) -> Optional[tuple[dict[str, Any], dict[str, Any]]]:
+    """Classify one `pr stuck` row into (stall, decision_line) or None when skipped/held."""
+    kind, branch, head = r.get("kind"), r.get("branch"), r.get("head")
+    if kind == "unknown":
+        # pr stuck could not judge the row (this host's origin/main not yet GitHub's, a read it could not make):
+        # the repo reads as unread, so lander_gap keeps its keys as they stand and a raised DIRTY row's issue
+        # neither closes in the stale window nor reopens at the next fetch (the landing review's round 1)
+        unread.add(name)
+    if not branch or not head:
+        return None
+    prun = PR_RUN + head   # its own ident: a road stall at the same tip keeps its raised-once line (round 1)
+    base = {"repo": name, "branch": branch, "topic": re.sub(r"^claude/(?:[^/]+/)?(?:\d{4}-\d{2}-\d{2}-)?", "", branch),
+            "host": me, "tip": head, "repo_path": str(repo), "guarded": helmlib.guarded(name),
+            "evidence": ["pr stuck: #%s %s — %s" % (r.get("number"), kind, str(r.get("reason") or "")[:TEXT_LINE])],
+            "since": t, "title": "%s · PR #%s %s" % (branch, r.get("number"), kind),
+            "column": helmlib.columns()[0]}
+    import stucklib
+    if kind == "dirty" and stucklib.revision_holds(base, pr=True):
+        return None
+    req = r.get("request") if isinstance(r.get("request"), dict) else None
+    if kind == "dirty" and req and req.get("road") == "refinish" and req.get("worktree") and req.get("head") == head:
+        s = lander_stall(base, "a ready PR conflicting after main moved (DIRTY): the refinish road", run_id=prun,
+                         worktree=req["worktree"], pr=r.get("number"),
+                         af_rule=(stalls._run_record(req["worktree"]) or {}).get("rule"))
+        s.update(action="road", raise_to=None, suggested=stalls.SUGGESTED["road"])
+        prior = _raised_already(mem, s)
+        if prior:
+            line = {k: prior.get(k) for k in ("action", "why", "lander", "rc") if prior.get(k) is not None}
+        else:
+            line = _guarded_refinish(repo, name, r.get("number"), branch, s, mem, t, mode_now, deadline, brake, unread, notes,
+                                     tug_held)
+            if line is None:
+                return None
+    elif kind == "dirty" and (name, branch) in (held or ()):
+        return None   # a road or a landing stall of this pass drives the branch (a stop after a refinish's rebase)
+    elif kind == "dirty" and "outside S1's refinish predicate" not in str(r.get("reason") or ""):
+        # every DIRTY row no road takes: another host's worktree, or one here pr stuck made no request for (a
+        # stale worktree after another host launched it, its stop another host's, work the stop never saw). Raised
+        # past OTHER_DIRTY_S, as S3's line asks (the landing review, round 2: they fell through unraised). A stop
+        # outside S1's predicate stays judge_launches' own card, never a second one here
+        s, line = dirty_row(base, r, mem, prun, t, open_keys)
+    elif kind == "red":
+        s = lander_stall(base, "a required check red on a ready PR: the owner's, never rerun (%s)" % ", ".join(
+            "%s (%s)" % (x.get("context"), x.get("source")) for x in r.get("red") or [] if isinstance(x, dict)),
+            run_id=prun, pr=r.get("number"))
+        line = {"action": "raise", "why": "pr stuck lists a required check red: the owner's"}
+    elif kind == "never-started":
+        advice = ("required jobs never started: use `pr merge` with a verified local pass; a check run of the "
+                  "same name needs the owner's admin merge or a rerun that starts and passes")
+        s = lander_stall(base, advice, run_id=prun, pr=r.get("number"), suggested=advice)
+        line = {"action": "raise", "why": advice}
+    elif kind == "unarmed" and unarmed_raised(r.get("reason")):
+        s = lander_stall(base, "a ready PR with no automerge request and no rerun left: the owner's", run_id=prun,
+                         pr=r.get("number"))
+        line = {"action": "raise", "why": "pr stuck: %s" % str(r.get("reason"))[:160]}
+    elif kind == "orphan":
+        s = lander_stall(base, "a lander-hold label with no record here: the owner's (`autofinish-run lander lift`)",
+                         run_id=prun, pr=r.get("number"))
+        line = {"action": "raise", "why": "pr stuck lists an orphan lander-hold"}
+    else:
+        return None
+    if mode_now != "armed" and line.get("action") != "dry":
+        line = {"action": "dry", "would": line["action"] if line["action"] != "retry" else "road refinish",
+                "why": line.get("why"), "dirty_since": line.get("dirty_since"),
+                "carried": line.get("carried")}
+    return s, line
+
+
+def pr_decisions(repos, mem, t, mode_now, write, deadline=0, brake=None, named=None, held=None, open_keys=None, tug_held=None):
     """(decisions, mem, notes, unread) for every repo's pr stuck rows; unread: the names of repos whose rows did not read.
     NAMED, a dict, gains {repo name: the branches a row named this pass}: upkeep never resets those (the finish review:
     a branch only on GitHub, not fetched here, read as gone and its reruns were reset each pass). HELD, a set of (repo
@@ -719,18 +905,28 @@ def pr_decisions(repos, mem, t, mode_now, write, deadline=0, brake=None, named=N
     a landing judge_launches holds on purpose or one live on a host): a DIRTY row of one is theirs, never a second "no road
     here" raise (the landing review, round 3, and the follow-up's). A row with a refinish request is the refinish road's
     and is judged before HELD, as on main. OPEN_KEYS, the escalation keys whose issue is open, lets a DIRTY row keep a
-    raise already made at its head (raise_stands)."""
-    import stalls_tick
+    raise already made at its head (raise_stands). TUG_HELD, a set, gains the (repo name, branch) of each PR the tug
+    holds: no decision is made for one, which is no word that its issue's cause has cleared (lander_gap)."""
     me = helmlib.host()
     out, notes = [], []
+    tug_held = set() if tug_held is None else tug_held
     unread = set()   # repos pr stuck did not answer for (or skipped for time): their lander issues stay open
     for repo in repos:
         if deadline and time.time() + PR_TIMEOUT > deadline:
             notes.append("lander: no time left in this tick for pr stuck in %s" % Path(str(repo)).name)
             unread.add(stalls.repo_name(str(repo)))
             continue
-        rows, note = pr_rows(repo, mode_now, brake)
         name = stalls.repo_name(str(repo))
+        skip_prs, skip_err = tug_skip(repo)
+        if skip_err:
+            notes.append("lander: tug claims unread in %s: %s" % (name, skip_err))
+            unread.add(name)
+            continue
+        if deadline and time.time() + PR_TIMEOUT > deadline:   # the claims read may take a minute of its own
+            notes.append("lander: no time left in this tick for pr stuck in %s" % Path(str(repo)).name)
+            unread.add(name)
+            continue
+        rows, note = pr_rows(repo, mode_now, brake, skip=skip_prs)
         if note:
             notes.append("lander: " + note)
             if not note.endswith(NOT_GITHUB):
@@ -743,65 +939,13 @@ def pr_decisions(repos, mem, t, mode_now, write, deadline=0, brake=None, named=N
         if named is not None:
             named.setdefault(name, set()).update(r.get("branch") for r in rows if r.get("branch"))
         for r in rows:
-            kind, branch, head = r.get("kind"), r.get("branch"), r.get("head")
-            if kind == "unknown":
-                # pr stuck could not judge the row (this host's origin/main not yet GitHub's, a read it could not make):
-                # the repo reads as unread, so lander_gap keeps its keys as they stand and a raised DIRTY row's issue
-                # neither closes in the stale window nor reopens at the next fetch (the landing review's round 1)
-                unread.add(name)
-            if not branch or not head:
+            if r.get("number") in skip_prs or r.get("kind") == "held" and str(r.get("reason") or "").startswith(TUG_ROW):
+                if r.get("branch"):
+                    tug_held.add((name, r["branch"]))
                 continue
-            prun = PR_RUN + head   # its own ident: a road stall at the same tip keeps its raised-once line (round 1)
-            base = {"repo": name, "branch": branch, "topic": re.sub(r"^claude/(?:[^/]+/)?(?:\d{4}-\d{2}-\d{2}-)?", "", branch),
-                    "host": me, "tip": head, "repo_path": str(repo), "guarded": helmlib.guarded(name),
-                    "evidence": ["pr stuck: #%s %s — %s" % (r.get("number"), kind, str(r.get("reason") or "")[:TEXT_LINE])],
-                    "since": t, "title": "%s · PR #%s %s" % (branch, r.get("number"), kind),
-                    "column": helmlib.columns()[0]}
-            import stucklib
-            if kind == "dirty" and stucklib.revision_holds(base, pr=True):
-                continue
-            req = r.get("request") if isinstance(r.get("request"), dict) else None
-            if kind == "dirty" and req and req.get("road") == "refinish" and req.get("worktree") and req.get("head") == head:
-                s = lander_stall(base, "a ready PR conflicting after main moved (DIRTY): the refinish road", run_id=prun,
-                                 worktree=req["worktree"], pr=r.get("number"),
-                                 af_rule=(stalls._run_record(req["worktree"]) or {}).get("rule"))
-                s.update(action="road", raise_to=None, suggested=stalls.SUGGESTED["road"])
-                prior = _raised_already(mem, s)
-                line = ({k: prior.get(k) for k in ("action", "why", "lander", "rc") if prior.get(k) is not None}
-                        if prior else bound_wait(mem, s, drive("refinish", s, mode_now, t, deadline, brake), t, "refinish", floor=0))
-            elif kind == "dirty" and (name, branch) in (held or ()):
-                continue   # a road or a landing stall of this pass drives the branch (a stop after a refinish's rebase)
-            elif kind == "dirty" and "outside S1's refinish predicate" not in str(r.get("reason") or ""):
-                # every DIRTY row no road takes: another host's worktree, or one here pr stuck made no request for (a
-                # stale worktree after another host launched it, its stop another host's, work the stop never saw). Raised
-                # past OTHER_DIRTY_S, as S3's line asks (the landing review, round 2: they fell through unraised). A stop
-                # outside S1's predicate stays judge_launches' own card, never a second one here
-                s, line = dirty_row(base, r, mem, prun, t, open_keys)
-            elif kind == "red":
-                s = lander_stall(base, "a required check red on a ready PR: the owner's, never rerun (%s)" % ", ".join(
-                    "%s (%s)" % (x.get("context"), x.get("source")) for x in r.get("red") or [] if isinstance(x, dict)),
-                    run_id=prun, pr=r.get("number"))
-                line = {"action": "raise", "why": "pr stuck lists a required check red: the owner's"}
-            elif kind == "never-started":
-                advice = ("required jobs never started: use `pr merge` with a verified local pass; a check run of the "
-                          "same name needs the owner's admin merge or a rerun that starts and passes")
-                s = lander_stall(base, advice, run_id=prun, pr=r.get("number"), suggested=advice)
-                line = {"action": "raise", "why": advice}
-            elif kind == "unarmed" and unarmed_raised(r.get("reason")):
-                s = lander_stall(base, "a ready PR with no automerge request and no rerun left: the owner's", run_id=prun,
-                                 pr=r.get("number"))
-                line = {"action": "raise", "why": "pr stuck: %s" % str(r.get("reason"))[:160]}
-            elif kind == "orphan":
-                s = lander_stall(base, "a lander-hold label with no record here: the owner's (`autofinish-run lander lift`)",
-                                 run_id=prun, pr=r.get("number"))
-                line = {"action": "raise", "why": "pr stuck lists an orphan lander-hold"}
-            else:
-                continue
-            if mode_now != "armed" and line.get("action") != "dry":
-                line = {"action": "dry", "would": line["action"] if line["action"] != "retry" else "road refinish",
-                        "why": line.get("why"), "dirty_since": line.get("dirty_since"),
-                        "carried": line.get("carried")}
-            mem = _record(out, mem, s, line, t, write)
+            dec = _pr_row_decision(repo, name, me, r, mem, t, mode_now, deadline, brake, held, open_keys, unread, notes, tug_held)
+            if dec is not None:
+                mem = _record(out, mem, dec[0], dec[1], t, write)
     return out, mem, notes, unread
 
 
@@ -1387,8 +1531,9 @@ def origin_pass(road_stalls, res, decisions, mem, t, m, write, deadline=0, brake
     for row in stalls_tick.read_escalations():
         last_state[row["ekey"]] = row.get("state")
     pr_open = {k for k, v in last_state.items() if v in stalls_tick.OPEN_STATES}
+    tug_held = set()
     pd, mem, lander_notes, pr_unread = pr_decisions(repos, mem, t, m, write, deadline, brake,
-                                                    named=pr_named, held=pr_held, open_keys=pr_open)
+                                                    named=pr_named, held=pr_held, open_keys=pr_open, tug_held=tug_held)
     decisions += pd
     # a branch held only by a queue that did not read is no proof it is queued: its repo reads as unread for the
     # pass, so lander_gap keeps a raised DIRTY row's issue as it stands (the landing review's pick A)
@@ -1399,6 +1544,8 @@ def origin_pass(road_stalls, res, decisions, mem, t, m, write, deadline=0, brake
     if pr_unread:
         # repos pr stuck did not answer for: their lander keys' issues are not closed on an absence (lander_gap)
         unread["lander_repos"] = sorted(pr_unread)
+    if tug_held:
+        unread["lander_branches"] = sorted([list(x) for x in tug_held])
     lander_notes += upkeep(repos, m, write, deadline, brake, named=pr_named, unread=pr_unread)
     orphan_held = pr_held | {(s.get("repo"), s.get("branch")) for s, _, _ in decisions
                              if isinstance(s, dict) and s.get("key_kind") == KEY_KIND and s.get("branch")}
@@ -1478,7 +1625,23 @@ def upkeep(repos, mode_now, write, deadline=0, brake=None, named=None, unread=No
                     notes.append("lander: reset %s (its branch is gone): exit %s" % (branch, rc))
                 continue
             if isinstance(e.get("hold"), dict) and wts.get(branch):
-                rc, out, err = run([exe, "lander", "settle", "--worktree", wts[branch]], 90)
+                rname = stalls.repo_name(str(repo))
+                pr_n = _resolve_pr(wt=wts[branch], entry=e)
+                g_status, g_lease = tug_guard(repo, pr_n, "lander-tick", branch=branch)
+                if g_status == "held":
+                    continue
+                if g_status == "unread":
+                    notes.append("lander: tug claims unread in %s: %s — no settle for %s" % (
+                        rname, g_lease.get("why", "unread"), branch))
+                    continue
+                if deadline and time.time() + UPKEEP_CALL_S > deadline:   # the guard's own queue reads took the time
+                    tug_drop(g_lease)
+                    notes.append("lander: no time left in this tick for the store's upkeep")
+                    return notes
+                try:
+                    rc, out, err = run([exe, "lander", "settle", "--worktree", wts[branch]], 90)
+                finally:
+                    tug_drop(g_lease)
                 if rc == 0 and "lifted" in (out or ""):
                     notes.append("lander: settled %s — %s" % (branch, said(out, err)))
                 elif rc not in (0, 3):

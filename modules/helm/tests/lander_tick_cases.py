@@ -2273,5 +2273,173 @@ for road in lander_tick.SWEEP_ROADS:
     ld, _ = lander_tick.road_decisions([dict(by[BRANCHES["login"]], lander_road=road)], stalls_tick.Memory([]), NOW, "armed", True)
     check((ld[0][1]["action"], len(calls()) - n), ("wait", 0), "  nor for a stall tagged with it")
 
+print("one mover per PR (queue-root-cause S45): --skip to pr stuck, action-time CAS, and unread store")
+rcs()
+fresh_log()
+reset_calls()
+Path(os.environ["STUB_PR_DIR"], R.name + ".json").write_text(json.dumps({
+    "repo": "o/" + R.name, "host": "testhost", "owner": "testhost",
+    "prs": [
+        {"number": 7, "branch": "claude/laptop/2026-12-24-claimed", "kind": "dirty", "head": "a" * 40,
+         "worktree": WT["g11"], "request": {"road": "refinish", "worktree": WT["g11"], "head": "a" * 40}, "reason": "dirty"},
+        {"number": 8, "branch": "claude/laptop/2026-12-24-raced", "kind": "dirty", "head": "b" * 40,
+         "worktree": WT["g11"], "request": {"road": "refinish", "worktree": WT["g11"], "head": "b" * 40}, "reason": "dirty"},
+        {"number": 9, "branch": "claude/laptop/2026-12-24-free", "kind": "dirty", "head": "c" * 40,
+         "worktree": WT["g11"], "request": {"road": "refinish", "worktree": WT["g11"], "head": "c" * 40}, "reason": "dirty"},
+    ],
+}))
+seen_guards = []
+def _guard_side(repo_p, pr_n, mover, branch=None, dry=False):
+    seen_guards.append(pr_n)
+    return ("held", {}) if pr_n == 8 else ("unmanaged", {})
+with patch.object(lander_tick, "tug_skip", return_value=({7}, None)), \
+        patch.object(lander_tick, "tug_guard", side_effect=_guard_side):
+    tug_seen = set()
+    pd_r, _, _, pd_u = lander_tick.pr_decisions([R], stalls_tick.Memory([]), NOW, "armed", True, tug_held=tug_seen)
+check((tug_seen, pd_u), ({(R.name, "claude/laptop/2026-12-24-claimed"), (R.name, "claude/laptop/2026-12-24-raced")}, set()),
+      "S45: the branches the tug holds are said, listed or raced, and the repo stays read")
+tug_row = {"t": 1, "src": stalls_tick.PR_SRC, "key_kind": "lander", "key": ["lander", R.name, "claude/laptop/2026-12-24-claimed"]}
+check([stalls_tick.lander_gap(dict(tug_row, key=k), {"lander_branches": sorted(list(x) for x in tug_seen)})
+       for k in (tug_row["key"], ["lander", R.name, "claude/laptop/2026-12-24-free"])], [True, False],
+      "S45: an open issue of a PR the tug holds is not cleared by its absence; another branch's is judged as ever")
+pr_calls = [c for c in calls("pr") if c["repo"] == R.name]
+check(len(pr_calls) == 1 and "--skip" in pr_calls[0]["argv"] and "7" in pr_calls[0]["argv"], True,
+      "S45: tug_skip passes --skip 7 to pr stuck")
+check(seen_guards, [8, 9], "S45: claimed PR #7 filtered out before tug_guard; #8 and #9 checked at action time")
+check(([s["key"][2] for s, _, _ in pd_r], [c["key"] for c in calls("autofinish-run")]),
+      (["claude/laptop/2026-12-24-free"], ["road:refinish"]),
+      "S45: prelisted PR #8 raced against tug_guard(held) skipped; free PR #9 driven once")
+reset_calls()
+with patch.object(lander_tick, "tug_skip", return_value=(set(), "tug claims unreadable")):
+    pd_r2, _, _, pd_u2 = lander_tick.pr_decisions([R], stalls_tick.Memory([]), NOW, "armed", True)
+check((pd_r2, pd_u2, calls("pr"), calls("autofinish-run")), ([], {R.name}, [], []),
+      "S45: unread claims store marks repo unread, skips pr stuck, starts nothing")
+reset_calls()
+spent = []
+with patch.object(lander_tick, "tug_skip", side_effect=lambda repo: (spent.append(1), (set(), None))[1]), \
+        patch.object(lander_tick.time, "time", side_effect=lambda: 1000.0 + 50 * len(spent)):
+    _, _, pd_n3, pd_u3 = lander_tick.pr_decisions([R], stalls_tick.Memory([]), NOW, "armed", True,
+                                                  deadline=1000.0 + lander_tick.PR_TIMEOUT + 1)
+check((pd_u3, calls("pr"), len(spent), ["no time left" in n for n in pd_n3]), ({R.name}, [], 1, [True]),
+      "S45: a slow claims read leaves no time for pr stuck: not started past the deadline")
+reset_calls()
+login_af = Path(git("rev-parse", "--absolute-git-dir", cwd=WT["login"])) / "claude" / "autofinish.json"
+prev_login_af = login_af.read_text() if login_af.exists() else None
+try:
+    rec("login", {"session": "s-login", "ended": "2026-11-09T01:00:00+00:00", "rule": "E",
+                  "tip": git("rev-parse", "HEAD", cwd=WT["login"]), "ready_pr": 77})
+    with patch.object(lander_tick, "tug_guard", return_value=("held", {})) as mg_rd:
+        rd_h, _ = lander_tick.road_decisions([by[BRANCHES["login"]]], stalls_tick.Memory([]), NOW, "armed", True)
+    check(rd_h[0][1]["action"] == "wait" and "claimed by the tug" in (rd_h[0][1].get("why") or "") and not calls("autofinish-run"), True,
+          "S45: road_decisions respects action-time tug_guard(held), starts nothing")
+    check(rd_h[0][1].get("pause"), True, "S45: a held claim pauses the road, so a raise already made stands")
+    with patch.object(lander_tick, "tug_guard", return_value=("unread", {"why": "the queue ref does not read"})):
+        rd_mem, rd_acts = stalls_tick.Memory([]), []   # written: the bound counts from the lines a pass leaves
+        for step in range(0, int(lander_tick.ROAD_WAIT_RAISE_S) + 1201, 600):
+            rd_u, rd_mem = lander_tick.road_decisions([by[BRANCHES["login"]]], rd_mem, NOW + step, "armed", True)
+            rd_acts.append(rd_u[0][1]["action"])
+    fresh_log()
+    check((rd_acts[0], rd_acts[-1], calls("autofinish-run")), ("wait", "raise", []),
+          "S45: tug claims that stay unread are raised past the road's bound, and no road is driven")
+    old_tl = SimpleNamespace(claims=lambda *a: None)   # main's tugland.py before S45: neither entry point
+    with patch.object(lander_tick, "_TUGLAND", []), patch.object(lander_tick._common(), "load_source", return_value=old_tl):
+        check((lander_tick.tug_skip(R), lander_tick.tug_guard(R, 7, "lander-tick")), ((set(), None), ("unmanaged", {})),
+              "S45: beside an older wharf-runs the tick reads no claims, as with none installed")
+    check(mg_rd.call_args.args[1], 77,
+          "S45: road_decisions resolves ready_pr from autofinish.json for tug_guard")
+    # S45 review: upkeep resolves PR from autofinish.json / lander.json when real lander.json hold omits "pr"
+    lstore = Path(os.environ["AUTOFINISH_STATE_DIR"]) / "lander.json"
+    prev_lstore = lstore.read_text() if lstore.exists() else None
+    qr_cfg = Path(os.environ["REGATTA_CONFIG"]) / "wharf-runs" / "queue-repo"
+    prev_qr = qr_cfg.read_text() if qr_cfg.exists() else None
+    try:
+        lkey = lander_tick.store_key(R, BRANCHES["login"])
+        real_hold = {"label": "lander-hold", "head": "a" * 40, "reason": "refinish", "started": True,
+                     "at": "2026-12-30T00:00:00+00:00"}
+        rec("login", {"session": "s-login", "ended": "2026-11-09T01:00:00+00:00", "rule": "E",
+                      "tip": git("rev-parse", "HEAD", cwd=WT["login"]), "pr": 42})
+        lstore.write_text(json.dumps({lkey: {"hold": real_hold}}))
+        reset_calls()
+        un_notes = lander_tick.upkeep([R], "armed", True, unread={R.name})
+        check([c["argv"][:2] for c in calls("autofinish-run")], [["lander", "settle"]],
+              "S45: a repo unread for another reason still settles its holds (%s)" % un_notes)
+        reset_calls()
+        slow = []
+        with patch.object(lander_tick, "tug_guard", side_effect=lambda *a, **k: (slow.append(1), ("taken", {"store": "s"}))[1]), \
+                patch.object(lander_tick, "tug_drop", side_effect=lambda l: slow.append(l)), \
+                patch.object(lander_tick.time, "time", side_effect=lambda: 1000.0 + 60 * bool(slow)):
+            sl_notes = lander_tick.upkeep([R], "armed", True, deadline=1000.0 + lander_tick.UPKEEP_CALL_S + 1)
+        check((calls("autofinish-run"), slow[1:], ["no time left" in n for n in sl_notes]), ([], [{"store": "s"}], [True]),
+              "S45: a guard that used the time up starts no settle past the deadline, and drops its claim")
+        reset_calls()
+        with patch.object(lander_tick, "tug_guard", return_value=("held", {})) as mg:
+            uh_notes = lander_tick.upkeep([R], "armed", True)
+        check((calls("autofinish-run"), uh_notes, mg.call_count, mg.call_args.args[1], mg.call_args.kwargs.get("branch")),
+              ([], [], 1, 42, BRANCHES["login"]),
+              "S45: upkeep passes resolved autofinish.json pr=42 to tug_guard on real hold without pr")
+        reset_calls()
+        with patch.object(lander_tick, "tug_guard", return_value=("unread", {"why": "queue down"})) as mg_u:
+            uu_notes = lander_tick.upkeep([R], "armed", True)
+        check((calls("autofinish-run"), any("tug claims unread" in n for n in uu_notes), mg_u.call_args.args[1]),
+              ([], True, 42),
+              "S45: upkeep skips lander settle and notes unread when tug_guard returns unread")
+        reset_calls()
+        dropped = []
+        fake_lease = {"store": "s", "key": "k", "tug": {"token": "tok"}}
+        with patch.object(lander_tick, "tug_guard", return_value=("taken", fake_lease)) as mg_t, \
+                patch.object(lander_tick, "tug_drop", side_effect=lambda l: dropped.append(l)):
+            lander_tick.upkeep([R], "armed", True)
+        check((len(calls("autofinish-run")), dropped, mg_t.call_args.args[1]), (1, [fake_lease], 42),
+              "S45: upkeep runs lander settle under tug_guard(pr=42) and releases lease via tug_drop")
+        # Fallback chain: ready_pr, prev_stop.pr, lander.json stop.pr, lander.json verdict.pr (guarding non-dict values)
+        for label, af_d, le_d, want_pr in (
+            ("ready_pr", {"ready_pr": 43}, {"hold": real_hold}, 43),
+            ("prev_stop.pr", {"prev_stop": {"pr": 44}}, {"hold": real_hold}, 44),
+            ("lander stop.pr", {"prev_stop": "bad"}, {"hold": real_hold, "stop": {"pr": 45}}, 45),
+            ("lander verdict.pr", {}, {"hold": real_hold, "stop": "bad", "verdict": {"pr": 46}}, 46),
+        ):
+            rec("login", dict({"session": "s-login", "ended": "2026-11-09T01:00:00+00:00", "rule": "E",
+                               "tip": git("rev-parse", "HEAD", cwd=WT["login"])}, **af_d))
+            lstore.write_text(json.dumps({lkey: le_d}))
+            with patch.object(lander_tick, "tug_guard", return_value=("held", {})) as mg_fb:
+                lander_tick.upkeep([R], "armed", True)
+            check(mg_fb.call_args.args[1], want_pr,
+                  "S45: upkeep resolves PR from %s for tug_guard" % label)
+        # End-to-end: real tug_guard + real tugland.incumbent_take against a detached PR-only tug.json receipt
+        rec("login", {"session": "s-login", "ended": "2026-11-09T01:00:00+00:00", "rule": "E",
+                      "tip": git("rev-parse", "HEAD", cwd=WT["login"]), "pr": 42})
+        lstore.write_text(json.dumps({lkey: {"hold": real_hold}}))
+        qbare = T / "s45-upkeep-queue.git"
+        git("init", "-q", "--bare", str(qbare))
+        qr_cfg.parent.mkdir(parents=True, exist_ok=True)
+        qr_cfg.write_text(str(qbare) + "\n")
+        tl = lander_tick._tugland()
+        dq = tl._dq(lander_tick._common())
+        dq._FRESH.clear()
+        dq._DOWN.clear()
+        dq.tug_change(dq.Fleet(str(qbare)), lambda d: dict(d, landings={"open": {"j-det#1": {
+            "rev": 1, "ops": [], "hold": {"state": "held", "pr": 42, "repo": str(R)},
+        }}}), "detached pr-only receipt")
+        dq._FRESH.clear()
+        reset_calls()
+        e2e_notes = lander_tick.upkeep([R], "armed", True)
+        check((calls("autofinish-run"), e2e_notes), ([], []),
+              "S45: real tug_guard blocks lander settle on detached PR-only tug receipt via autofinish.json pr=42")
+    finally:
+        if prev_qr is None:
+            qr_cfg.unlink(missing_ok=True)
+        else:
+            qr_cfg.write_text(prev_qr)
+        if prev_lstore is None:
+            lstore.unlink(missing_ok=True)
+        else:
+            lstore.write_text(prev_lstore)
+finally:
+    if prev_login_af is None:
+        login_af.unlink(missing_ok=True)
+    else:
+        login_af.write_text(prev_login_af)
+(Path(os.environ["STUB_PR_DIR"]) / (R.name + ".json")).unlink()
+
 print("all passed" if fails == 0 else "%d failed" % fails)
 sys.exit(1 if fails else 0)

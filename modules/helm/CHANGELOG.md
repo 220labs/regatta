@@ -43,6 +43,10 @@
 
 
 
+- queue-root-cause S45 (2026-12-28): `lander_tick` reads `tug_skip`, passes `--skip` to `pr stuck`, filters PR rows by
+  `(repo, pr)`, marks repos unread when the claims store does not read, and acquires action-time CAS exclusion before
+  driving `refinish`, lander roads and `upkeep` (`lander settle`, resolving the PR number from `autofinish.json` and
+  `lander.json`) on tug-configured scopes (`tests/test_lander_tick.sh`).
 - answer-road-redo S6 (2026-12-29, `docs/answer-road-redo-2026-12-22.md`): `ask`'s `claude_question` now queries
   `build-review stands --vendor` (moved together with `dispatch`'s `claude_excepted` now that `Redesign? C` runs on
   vendors too), so resuming an answered `Redesign?` B or C no longer forces Claude (`tests/test_ask.sh`).

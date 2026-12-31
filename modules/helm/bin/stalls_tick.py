@@ -1424,8 +1424,9 @@ def lander_gap(row, unread, ek=None):
     """A `pr stuck` row's lander key (stuck-ships S3, src `prs`) of a repo whose `pr stuck` did not read this pass:
     its absence proves nothing. Scoped to that repo's pr rows (round 2: one repo's standing error kept every launches
     issue open; the S3 fix round's round 1: and every road stall's lander key of that repo, which judge_launches reads
-    whatever pr stuck says). A rung entry holds no key: it is read from its ekey, ["stall", key_kind, key]."""
-    return lander_tick.gap_holds(row, unread, PR_SRC, "lander_repos", ek=ek)
+    whatever pr stuck says); or of a branch whose PR the tug holds, which no row is judged for (queue-root-cause S45).
+    A rung entry holds no key: it is read from its ekey, ["stall", key_kind, key]."""
+    return lander_tick.gap_holds(row, unread, PR_SRC, "lander_repos", "lander_branches", ek=ek)
 
 
 def orphan_gap(row, unread, ek=None):

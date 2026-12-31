@@ -1207,5 +1207,121 @@ class Dirty(unittest.TestCase):
             self.assertIsNone(row["request"])
 
 
+class TugExclusion(unittest.TestCase):
+    """queue-root-cause S45: pr stuck --skip, unarmed green CAS exclusion, tug-owned lander-hold, and unread store."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.repo = self.root / "shop"
+        self.repo.mkdir()
+        subprocess.run(["git", "-C", str(self.repo), "init", "-q", "-b", "main"], check=True)
+        mp = self.repo / pr.common.MAIN_PROTECTION
+        mp.parent.mkdir(parents=True)
+        mp.write_text(json.dumps({"required_status_checks": {"contexts": ["check"]}}))
+        am = self.repo / pr.common.AUTOMERGE_YML
+        am.parent.mkdir(parents=True)
+        am.write_text("on: pull_request\n")
+        subprocess.run(["git", "-C", str(self.repo), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "commit", "-qm", "init"], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+        self.api = API()
+        self.qurl = self.root / "queue.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(self.qurl)], check=True)
+        self.cfg = self.root / "cfg"
+        (self.cfg / "wharf-runs").mkdir(parents=True)
+        (self.cfg / "home").write_text(str(M.parents[1]) + "\n")
+        (self.cfg / "wharf-runs" / "queue-repo").write_text(str(self.qurl) + "\n")
+        (self.cfg / "wharf-runs" / "hosts-sample").write_text("off\n")
+        (self.cfg / "wharf-runs" / "tug-live").write_text("shop:canary\n")
+        self.reg = self.root / "repos.json"
+        self.reg.write_text(json.dumps({"repos": {}, "scopes": {"shop": {"repos": [str(self.repo)]}}}))
+        self.env = {"REGATTA_CONFIG": str(self.cfg), "CLAUDE_REPOS_JSON": str(self.reg), "DISPATCH_HOST": "laptop"}
+
+    def _run_stuck(self, args, extra_env=None):
+        out = io.StringIO()
+        env = dict(self.env, **(extra_env or {}))
+        with patch.dict(os.environ, env), \
+                patch.object(pr.common, "CONFIG", self.cfg), \
+                patch.object(pr.common, "api", side_effect=self.api), \
+                patch.object(pr, "stuck_owner", return_value="yard"), \
+                patch.object(pr.common, "host_name", return_value="yard"), \
+                patch.object(pr, "git", return_value=str(self.repo / ".git")), \
+                patch.object(pr, "stuck_local", return_value=(None, None, None, False)), \
+                contextlib.redirect_stdout(out):
+            rc = pr.stuck(args, "o/r", "tok", "main")
+        return rc, json.loads(out.getvalue())
+
+    def _seed_queue(self, tug=None, receipt=None):
+        with patch.dict(os.environ, self.env), patch.object(pr.common, "CONFIG", self.cfg):
+            q = pr.common.load_source("dq_stuck_s45", str(M.parents[1] / "modules/wharf-runs/bin/dispatch-queue"))
+            tp = q.tugpublish()
+            q._FRESH.clear()
+            q._DOWN.clear()
+            s = q.tug_store(json.loads(self.reg.read_text()), "shop")[1]
+            now = q.now()
+            e = {"id": "s7", "job_id": "j-s7", "step": 2, "branch": REF, "repo": str(self.repo), "from": "laptop",
+                 "put_at": now, "lease_n": 1, "kind": "finish", "tip": SHA, "actor": "person", "queued_since": now - 5,
+                 "finish": {"by": "handed", "rule": "B"}, "state": "landing", "head": SHA, "pr": 7, "launched_at": now - 60}
+            if tug == "active":
+                e["tug"] = {"by": "laptop", "gen": "g1", "token": "t1", "at": now, "until": now + 1200}
+            elif tug is not None:
+                e["tug"] = tug
+            if receipt == "hold":
+                receipt = {"hold": {"state": "held", "at": now}}
+            if receipt is not None:
+                e["tug_receipt"] = {"key": "j-s7#2", "rev": 1}
+            base = s.fetch()
+            entries = s.read(base)
+            entries["repo--s7"] = e
+            assert s.push(s.write(entries, "fixture"), base)[0] == "ok"
+            def upd(d):
+                d = tp.take_pass(d, "shop", "laptop", now, 600, "g1", True)
+                d = tp.put(d, "shop", "armed", {"rollout": now - 99, "trial": "t1"})
+                if receipt is not None:
+                    d = dict(d, landings={"shop": {"j-s7#2": dict(receipt, rev=1, ops=[])}})
+                return d
+            q.tug_change(s, upd, "fixture")
+            return q, now
+
+    def test_skip_flag_marks_held_without_github_check_or_rerun(self):
+        rc, res = self._run_stuck(["stuck", "--json", "--skip", "7"])
+        self.assertEqual((rc, res.get("error")), (0, None), res)
+        self.assertEqual(res["prs"][0]["kind"], "held", res)
+        self.assertEqual(self.api.posts, [])
+        self.assertNotIn(f"commits/{SHA}/check-runs", self.api.gets)
+
+    def test_unarmed_green_blocked_by_tug_claim_then_runs_after_release(self):
+        q, _ = self._seed_queue(tug="active")
+        rc, res = self._run_stuck(["stuck", "--json"])
+        self.assertEqual((rc, res.get("error")), (0, None), res)
+        self.assertEqual(res["prs"][0]["kind"], "held", res)
+        self.assertEqual(self.api.posts, [])
+        # release claim -> stuck takes CAS incumbent lease, reruns automerge.yml once, drops lease
+        self._seed_queue(tug=None)
+        rc2, res2 = self._run_stuck(["stuck", "--json"])
+        self.assertEqual((rc2, res2.get("error")), (0, None), res2)
+        self.assertEqual(res2["prs"][0]["kind"], "unarmed", res2)
+        self.assertIn("rerun HTTP 201", res2["prs"][0]["reason"], res2)
+        self.assertEqual(len(self.api.posts), 1)
+        with patch.dict(os.environ, self.env), patch.object(pr.common, "CONFIG", self.cfg):
+            s = q.tug_store(json.loads(self.reg.read_text()), "shop")[1]
+            self.assertFalse((s.read(s.fetch()).get("repo--s7") or {}).get("tug"))
+
+    def test_tug_owned_lander_hold_is_held_not_orphan(self):
+        self._seed_queue(receipt="hold")
+        self.api.p = pull(labels=[{"name": "lander-hold"}])
+        rc, res = self._run_stuck(["stuck", "--json", "--dry-run"])
+        self.assertEqual((rc, res.get("error")), (0, None), res)
+        self.assertEqual(res["prs"][0]["kind"], "held", res)
+
+    def test_unread_queue_store_stops_unarmed_rerun(self):
+        (self.cfg / "wharf-runs" / "queue-repo").write_text(str(self.root / "missing.git") + "\n")
+        rc, res = self._run_stuck(["stuck", "--json"])
+        self.assertEqual(rc, 2, res)
+        self.assertIn("queue", (res.get("error") or "").lower(), res)
+        self.assertEqual(self.api.posts, [])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

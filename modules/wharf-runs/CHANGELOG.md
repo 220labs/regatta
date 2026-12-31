@@ -193,6 +193,15 @@
 
 - `message_peers.READ_S` (2026-12-28): how long the fleet ref's cached read may take, 5 s as before for `hail` and the Stop
   hook; a caller that is no hook sets its own copy longer (`tests/test_hail.sh`).
+- queue-root-cause S45 (2026-12-28): one mover per PR — `tugland.py` adds `held` (active claim, hold acquisition, fix
+  run, pending external effect or torn receipt), `Pass(Ground)` (`claim`, `still`, `release` by exact token with
+  `cleanup=True` for rollback), `claims` and incumbent CAS exclusion (`incumbent_take` / `incumbent_renew`, asked
+  right before a push / `incumbent_drop`). An open hold, fix or effect names its repo, PR and branch from its entry. The sweep's landing writes stay one round per store and give way to a
+  waiting start for 5 minutes at most, though the outbox never holds them.
+  `dispatch-queue` adds read-only `tug claims [--repo REPO]`, skips tug-held entries in `landing_sweep_op` and
+  `land_put_due`, and includes `tug` in sweep and S5 lander `cond`s (including `dirty_since`). `autofinish`'s
+  `restack_dirty` reads `tug_skip`, passes `--skip` to `pr restack --all` and skips unread stores. Off until S30/S57
+  (`tests/test_tug_claim.py`, `tests/test_autofinish.sh`).
 - answer-road-redo S6 (2026-12-29, `docs/answer-road-redo-2026-12-22.md`): a vendor run now acts on a validated
   `Redesign? C` (`land as is`) on a `road=ask` hit matching the committed brief's `work=`. `build-review hit --vendor`
   reports `vendor: land <doc> <D<n>>` (and `vendor: landed <session> <tip> <hit> <doc> <D<n>>` beside exit 3 when a
