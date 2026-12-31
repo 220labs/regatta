@@ -322,8 +322,11 @@ def job_held(name, ways, jobs):
     it loaded, or the clock's automation declared under that name; else None."""
     lc = os.environ.get("DISPATCH_LAUNCHCTL") or ("launchctl" if sys.platform == "darwin" else common.tool("systemd-launchctl"))
     for label, argv in jobs if lc else ():
-        # `weekly-run aurora --scope S` is that scope's pass, on its yard: not the night's job
-        if not any(tuple(argv[i:i + len(w)]) == w and argv[i + len(w):i + len(w) + 1] != ["--scope"]
+        # `weekly-run aurora --scope S` is that scope's pass, on its yard: not the night's job;
+        # `ops judge --read` (and any flagged `ops judge`) is not the desk's `ops judge` job
+        if not any(tuple(argv[i:i + len(w)]) == w
+                   and argv[i + len(w):i + len(w) + 1] != ["--scope"]
+                   and (w != ("ops", "judge") or not argv[i + len(w):])
                    for w in ways for i in range(len(argv))):
             continue
         try:

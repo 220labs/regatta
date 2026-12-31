@@ -8,6 +8,9 @@
   `sextant/bin/navigate` from `tests/overlay_refs.txt` along with their overlay-marker fallbacks.
 - Worktree owner writes share a stable lock with checkpoint claims and interrupted merge cleanup.
 
+- `regatta role desk --check` (`job_held`, issue-loop S43): narrows the `ops judge` match to plain `ops judge` so a
+  loaded Mac reader job (`ops judge --read`) or other flagged `ops judge` invocation never satisfies the desk's
+  `ops judge` job (`tests/check.sh`).
 - The open-berth missing-registry fixture places its overlay marker after core import, so the case reaches
   its refusal check without demanding unrelated overlay keys.
 

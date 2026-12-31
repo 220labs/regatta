@@ -1859,6 +1859,11 @@ job idle.pub /opt/x/helloworld nightly; RL publish --check > /dev/null; check "$
 job held.pub /opt/x/launcher /opt/x/helloworld nightly; out=$(RL publish --check); check "$?:$(echo "$out" | grep -c 'ok    helloworld nightly: held.pub')" "0:1" "  loaded, behind a launcher, under any label: exit 0"
 out=$(RL desk --check); check "$?:$(echo "$out" | grep -c '^  ..    ops sample: not loaded here')" "0:1" "  a standby with none: a note, exit 0"
 check "$(echo "$out" | grep -c '^  ..    ops judge: not loaded here')" 1 "  the weekly judge's job among the desk's (issue-loop S28)"
+roles "{\"desk\": [\"$H\"]}"; job held.jread /usr/bin/python3 /opt/x/ops judge --read; job held.jchk /usr/bin/python3 /opt/x/ops judge --check-read
+out=$(RL desk --check); check "$?:$(echo "$out" | grep -c '^  --    ops judge: not loaded here')" "1:1" "  a Mac reader job (--read) never satisfies desk's ops judge (issue-loop S43)"
+job held.judge /usr/bin/python3 /opt/x/ops judge; out=$(RL desk --check); check "$(echo "$out" | grep -c '^  ok    ops judge: held.judge')" "1" "  plain ops judge satisfies desk's ops judge"
+rm -f "$T/role-user/Library/LaunchAgents/held.jread.plist" "$T/role-user/Library/LaunchAgents/held.jchk.plist" "$T/role-user/Library/LaunchAgents/held.judge.plist"
+roles "{\"publish\": [\"$H\", \"host-b\"], \"desk\": [\"host-b\", \"$H\"], \"rc\": [\"host-b\"], \"intake\": []}"
 RL intake --check > /dev/null; check "$?" 1 "  a line that does not read: exit 1"
 roles "{\"night\": [\"$H\"]}"; mkdir -p "$WH/wharf-runs"; printf '%s:aurora\n%s:sextant\n' "$H" "$H" > "$WH/wharf-runs/clock-jobs"
 RL night --check > /dev/null; check "$?" 1 "  the night's sessions declared to the clock on this host, tidy's own job missing: exit 1"
