@@ -47,7 +47,7 @@ ok() { if [ "$1" = 0 ]; then echo "  ok   $2"; else echo "  FAIL $2"; rc=1; fi; 
 grep -q 'the step rule' "$D/agents/sounder.md" && ! grep -q 'the block rule' "$D/agents/sounder.md"
 ok $? "the shared sounder instructions name blueprint units steps"
 python3 "$D/bench/redaction/run.py" --help >/dev/null; ok $? "bench/redaction/run.py --help finds the core"
-python3 -c "import ast, sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]" "$D/bin/sparks" "$D/bin/redactions" "$D/lib/startword.py" "$D/lib/chainlib.py" "$D/lib/recsource.py" "$D/lib/recordingslib.py"; ok $? "bin/sparks, bin/redactions, lib/startword.py, lib/chainlib.py, lib/recsource.py and lib/recordingslib.py parse"
+python3 -c "import ast, sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]" "$D/bin/sparks" "$D/bin/redactions" "$D/lib/startword.py" "$D/lib/chainlib.py" "$D/lib/recsource.py" "$D/lib/recordingslib.py" "$D/lib/reccutlib.py"; ok $? "bin/sparks, bin/redactions, lib/startword.py, lib/chainlib.py, lib/recsource.py, lib/recordingslib.py and lib/reccutlib.py parse"
 python3 "$D/bin/sparks" --help | grep -q 'sparks --route'; ok $? "sparks --help prints its usage"
 python3 "$D/bin/sparks" --bogus >/dev/null 2>&1; [ $? = 2 ]; ok $? "sparks refuses an unknown argument, running nothing"
 # the employer-org filter: only the knowledge repo's GitHub owner routes; with none, no GitHub repo does

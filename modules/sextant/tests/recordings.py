@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Portable cases for `lib/recordingslib.py` and `navigate recordings plan|whose` (S1).
+"""Portable cases for `lib/recordingslib.py`, `lib/reccutlib.py` and `navigate recordings plan|whose|add` (S1, S2).
 
 Uses scratch directories and a loopback stub Google Calendar/OAuth server (any OS, no network).
 """
 import contextlib
 import datetime
+import errno
 import io
 import json
 import os
+import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -17,6 +20,7 @@ import types
 import unittest
 import unittest.mock
 import urllib.parse
+import wave
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -26,6 +30,7 @@ NAVIGATE = SEXTANT / "bin" / "navigate"
 
 sys.path.insert(0, str(SEXTANT / "lib"))
 import find_core  # noqa: E402
+import reccutlib  # noqa: E402
 import recordingslib  # noqa: E402
 
 AT = "@"
@@ -150,33 +155,52 @@ class _StubGoogle:
         self.server.server_close()
 
 
+_SUITE_TD = None
+_SUITE_SAVED_ENV = None
+_SUITE_SAVED_COMMON_CFG = None
+_SUITE_COMMON = None
+
+
+def setUpModule():
+    global _SUITE_TD, _SUITE_SAVED_ENV, _SUITE_SAVED_COMMON_CFG, _SUITE_COMMON
+    _SUITE_TD = tempfile.TemporaryDirectory()
+    suite_root = Path(_SUITE_TD.name)
+    _SUITE_SAVED_ENV = {k: os.environ.get(k) for k in ("REGATTA_CONFIG", "HOME")}
+    scratch_cfg = suite_root / "suite-cfg"
+    scratch_cfg.mkdir(parents=True, exist_ok=True)
+    os.environ["REGATTA_CONFIG"] = str(scratch_cfg)
+    os.environ["HOME"] = str(suite_root / "suite-u")
+    find_core.require()
+    import common as core_common
+    _SUITE_SAVED_COMMON_CFG = core_common.CONFIG
+    core_common.CONFIG = scratch_cfg
+    _SUITE_COMMON = core_common
+
+
+def tearDownModule():
+    global _SUITE_TD, _SUITE_SAVED_ENV, _SUITE_SAVED_COMMON_CFG, _SUITE_COMMON
+    if _SUITE_COMMON is not None:
+        _SUITE_COMMON.CONFIG = _SUITE_SAVED_COMMON_CFG
+    if _SUITE_SAVED_ENV is not None:
+        for k, v in _SUITE_SAVED_ENV.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    if _SUITE_TD is not None:
+        _SUITE_TD.cleanup()
+    _SUITE_TD = None
+    _SUITE_SAVED_ENV = None
+    _SUITE_SAVED_COMMON_CFG = None
+    _SUITE_COMMON = None
+
+
 class RecordingsUnitTests(unittest.TestCase):
     """Portable direct tests of `lib/recordingslib.py` (runs with or without bin/navigate)."""
 
     @classmethod
     def setUpClass(cls):
-        cls._suite_td = tempfile.TemporaryDirectory()
-        suite_root = Path(cls._suite_td.name)
-        cls._saved_env = {k: os.environ.get(k) for k in ("REGATTA_CONFIG", "HOME")}
-        scratch_cfg = suite_root / "suite-cfg"
-        scratch_cfg.mkdir(parents=True, exist_ok=True)
-        os.environ["REGATTA_CONFIG"] = str(scratch_cfg)
-        os.environ["HOME"] = str(suite_root / "suite-u")
-        find_core.require()
-        import common as core_common
-        cls._saved_common_cfg = core_common.CONFIG
-        core_common.CONFIG = scratch_cfg
-        cls.common = core_common
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.common.CONFIG = cls._saved_common_cfg
-        for k, v in cls._saved_env.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
-        cls._suite_td.cleanup()
+        cls.common = _SUITE_COMMON
 
     def setUp(self):
         self.td = tempfile.TemporaryDirectory()
@@ -1343,6 +1367,1386 @@ class NavigateRecordingsCLITests(unittest.TestCase):
             self.assertNotIn("Traceback", r.stderr)
             self.assertIn("torn_registry", json.loads(r.stdout)["meetings"][0]["ask_reasons"])
             refused(1, "core does not load", "whose", rid, "own")
+
+    def test_cli_recordings_add_end_to_end_and_refusals(self):
+        canary = "Quartz Lantern Board 9912"
+        ev_own = _ev("e1", "uid-add-own@cal", "Own call", CAL_A, end_ago_h=2)
+        ev_org = _ev("e2", "uid-add-org@cal", "Org call", CAL_A, end_ago_h=3,
+                     attendees=[{"email": CAL_A, "self": True}, {"email": ACME_A}])
+        ev_ask = _ev("e3", "uid-add-ask@cal", "Ask call", CAL_A, end_ago_h=4,
+                     attendees=[{"email": CAL_A, "self": True}, {"email": STRANGER_U}])
+        id_own = recordingslib.opaque_id(("uid-add-own@cal", ""))
+        id_org = recordingslib.opaque_id(("uid-add-org@cal", ""))
+        id_ask = recordingslib.opaque_id(("uid-add-ask@cal", ""))
+        ffprobe_exe, ffmpeg_exe, inv_log = _make_fake_media_tools(self.root / "tools")
+        media = self.root / (canary + ".mp4")
+        _write_fake_media(media, duration=5.0, subtitle="1\n00:00:01,000 --> 00:00:03,000\nRobin: I will send it.\n")
+        extra = {"NAVIGATE_FFPROBE": str(ffprobe_exe), "NAVIGATE_FFMPEG": str(ffmpeg_exe)}
+
+        with _StubGoogle({CAL_A: [ev_own, ev_org, ev_ask], CAL_B: []}) as stub:
+            rp = self._run(stub, "recordings", "plan", "--json")
+            self.assertEqual(rp.returncode, 0, rp.stderr)
+
+            # Non-own meetings refused before opening file; canary absent from every output/log
+            for bad_id in (id_org, id_ask, "rec-0000000000000000", "not-an-id"):
+                rr = self._run(stub, "recordings", "add", bad_id, str(media), **extra)
+                self.assertEqual((rr.returncode, rr.stdout), (1, ""), rr.stderr)
+                self.assertNotIn("Traceback", rr.stderr)
+                self.assertNotIn(canary, rr.stdout + rr.stderr + self.log.read_text(encoding="utf-8"))
+            self.assertFalse(inv_log.exists())
+
+            # An unquoted path's words are the recording's name: refused without a word of it; elsewhere argparse's own error
+            for rid_ in (id_own, id_ask):
+                r_split = self._run(stub, "recordings", "add", rid_, *str(media).split(" "), **extra)
+                self.assertEqual((r_split.returncode, r_split.stdout), (2, ""))
+                self.assertIn("quote a path that holds spaces", r_split.stderr)
+                for word in canary.split(" "):
+                    self.assertNotIn(word, r_split.stderr)
+            r_other = self._run(stub, "recordings", "whose", id_own, "own", "extra")
+            self.assertEqual(r_other.returncode, 2)
+            self.assertIn("unrecognized arguments: extra", r_other.stderr)
+
+            # Invalid CLI arguments exit 2 cleanly (including UTC-overflowing boundary --started)
+            r_bad_cs = self._run(stub, "recordings", "add", id_own, str(media), "--chunk-seconds", "0", **extra)
+            self.assertEqual(r_bad_cs.returncode, 2)
+            r_bad_st = self._run(stub, "recordings", "add", id_own, str(media), "--started", "not-a-date", **extra)
+            self.assertEqual(r_bad_st.returncode, 2)
+            r_ovf_st = self._run(
+                stub, "recordings", "add", id_own, str(media),
+                "--started", "0001-01-01T00:00:00+05:00", **extra,
+            )
+            self.assertEqual(r_ovf_st.returncode, 2)
+            self.assertNotIn("Traceback", r_ovf_st.stderr)
+
+            # Corrupt/non-executable ffprobe reports CutError, never a state-write error
+            bad_probe = self.root / "bad-ffprobe"
+            bad_probe.write_bytes(b"\x00\x01\x02not-a-binary")
+            bad_probe.chmod(0o755)
+            r_exec_wait = self._run(
+                stub, "recordings", "add", id_own, str(media), "--part-id", "drv-exec-err",
+                NAVIGATE_FFPROBE=str(bad_probe), NAVIGATE_FFMPEG=str(ffmpeg_exe),
+            )
+            self.assertEqual(r_exec_wait.returncode, 0, r_exec_wait.stderr)
+            rp_exec = self.state / "meetings" / (id_own + ".json")
+            row_exec = json.loads(rp_exec.read_text(encoding="utf-8"))
+            row_exec["pending_looks"][reccutlib.part_key_for("drv-exec-err")]["first_seen"] = recordingslib.rfc3339(
+                datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=601)
+            )
+            rp_exec.write_text(json.dumps(row_exec), encoding="utf-8")
+            r_exec_fail = self._run(
+                stub, "recordings", "add", id_own, str(media), "--part-id", "drv-exec-err",
+                NAVIGATE_FFPROBE=str(bad_probe), NAVIGATE_FFMPEG=str(ffmpeg_exe),
+            )
+            self.assertEqual(r_exec_fail.returncode, 1)
+            self.assertIn("ffprobe failed to start:", r_exec_fail.stderr)
+            self.assertNotIn("state cannot be written", r_exec_fail.stderr)
+            self.assertNotIn("Traceback", r_exec_fail.stderr)
+
+            # Look 1 waits (first_look); immediate Look 2 waits (settling)
+            r1 = self._run(stub, "recordings", "add", id_own, str(media), "--part-id", "drv-cli-1", "--json", **extra)
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            d1 = json.loads(r1.stdout)
+            self.assertEqual((d1["status"], d1["reason"]), ("wait", "first_look"))
+            r2 = self._run(stub, "recordings", "add", id_own, str(media), "--part-id", "drv-cli-1", **extra)
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            self.assertIn("wait  settling", r2.stdout)
+            self.assertFalse(inv_log.exists())
+
+            # Backdate first_seen by 601 s in scratch state so the real 10-minute check passes
+            row_path = self.state / "meetings" / (id_own + ".json")
+            row = json.loads(row_path.read_text(encoding="utf-8"))
+            pkey = reccutlib.part_key_for("drv-cli-1")
+            old_iso = recordingslib.rfc3339(
+                datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=601)
+            )
+            row["pending_looks"][pkey]["first_seen"] = old_iso
+            row_path.write_text(json.dumps(row), encoding="utf-8")
+
+            # Look 3 cuts sound chunks and captions through an opaque link
+            r3 = self._run(
+                stub, "recordings", "add", id_own, str(media),
+                "--part-id", "drv-cli-1", "--chunk-seconds", "3", "--json", **extra,
+            )
+            self.assertEqual(r3.returncode, 0, r3.stderr)
+            d3 = json.loads(r3.stdout)
+            self.assertEqual((d3["status"], d3["version"], d3["chunks"], d3["has_captions"]), ("cut", 1, 2, True))
+
+            # Look 4 unchanged file returns duplicate without invoking ffmpeg again
+            before_inv = len(inv_log.read_text(encoding="utf-8").splitlines())
+            r4 = self._run(stub, "recordings", "add", id_own, str(media), "--part-id", "drv-cli-1", **extra)
+            self.assertEqual(r4.returncode, 0, r4.stderr)
+            self.assertIn("duplicate", r4.stdout)
+            self.assertEqual(len(inv_log.read_text(encoding="utf-8").splitlines()), before_inv)
+
+            # Canary name absent from every output, log, state row, and tool argv
+            all_text = "\n".join([
+                r1.stdout, r1.stderr, r2.stdout, r2.stderr, r3.stdout, r3.stderr, r4.stdout, r4.stderr,
+                self.log.read_text(encoding="utf-8"),
+                row_path.read_text(encoding="utf-8"),
+                inv_log.read_text(encoding="utf-8"),
+            ])
+            self.assertNotIn(canary, all_text)
+
+    def test_cli_setup_installs_ffmpeg(self):
+        """`navigate setup` installs ffmpeg via brew when missing and stays idempotent once installed."""
+        import importlib.machinery
+        import importlib.util
+
+        bin_dir = self.root / "fake-bin"
+        bin_dir.mkdir(parents=True)
+        tap_home = self.root / "tap-home"
+        models_dir = self.root / "models"
+        models_dir.mkdir(parents=True)
+        (tap_home / "venv" / "bin").mkdir(parents=True)
+
+        fake_yap = bin_dir / "yap"
+        fake_yap.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_yap.chmod(0o755)
+
+        brew_log = self.root / "brew.log"
+        fake_brew = bin_dir / "brew"
+        fake_brew.write_text(
+            f"#!{sys.executable}\n"
+            "import pathlib, sys\n"
+            f"open({str(brew_log)!r}, 'a', encoding='utf-8').write(' '.join(sys.argv[1:]) + '\\n')\n"
+            "if sys.argv[1:3] == ['install', 'ffmpeg']:\n"
+            "    for n in ('ffmpeg', 'ffprobe'):\n"
+            f"        p = pathlib.Path({str(bin_dir)!r}) / n\n"
+            "        p.write_text('#!/bin/sh\\nexit 0\\n', encoding='utf-8')\n"
+            "        p.chmod(0o755)\n",
+            encoding="utf-8",
+        )
+        fake_brew.chmod(0o755)
+
+        # public-deps: optional — setUp skips this class unless bin/navigate is present
+        ld = importlib.machinery.SourceFileLoader("nav_setup_s2", str(NAVIGATE))
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("nav_setup_s2", ld))
+        ld.exec_module(mod)
+        mod.TAP_HOME = tap_home
+        mod.MODELS_DIR = models_dir
+        catap_ver = mod.TAP_PACKAGES[0].split("==")[1]
+        fake_py = tap_home / "venv" / "bin" / "python"
+        fake_py.write_text(f"#!{sys.executable}\nprint({catap_ver!r})\n", encoding="utf-8")
+        fake_py.chmod(0o755)
+        turbo_file = models_dir / mod.WHISPER_MODELS["turbo"][0]
+        turbo_file.write_bytes(b"fake-whisper-model")
+
+        # 1. Missing ffmpeg/ffprobe -> invokes `brew install ffmpeg` and reports ffmpeg + licence
+        lines = []
+        with unittest.mock.patch.dict(os.environ, {"PATH": str(bin_dir)}):
+            mod.setup(models=("turbo",), say=lines.append)
+        self.assertEqual(brew_log.read_text(encoding="utf-8").splitlines(), ["install ffmpeg"])
+        joined = "\n".join(lines)
+        self.assertIn("setup: brew install ffmpeg", joined)
+        self.assertIn(f"ffmpeg {bin_dir / 'ffmpeg'}", joined)
+        self.assertIn("FFmpeg/FFmpeg", joined)
+
+        # 2. Already present -> idempotent, does not invoke brew again
+        lines2 = []
+        with unittest.mock.patch.dict(os.environ, {"PATH": str(bin_dir)}):
+            mod.setup(models=("turbo",), say=lines2.append)
+        self.assertEqual(brew_log.read_text(encoding="utf-8").splitlines(), ["install ffmpeg"])
+        self.assertNotIn("brew install ffmpeg", "\n".join(lines2))
+
+        # 3. Missing ffmpeg and no brew -> clean DiarizeError naming brew install ffmpeg
+        empty_bin = self.root / "no-brew-bin"
+        empty_bin.mkdir()
+        (empty_bin / "yap").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (empty_bin / "yap").chmod(0o755)
+        with unittest.mock.patch.dict(os.environ, {"PATH": str(empty_bin)}):
+            with self.assertRaises(mod.DiarizeError) as ctx:
+                mod.setup(models=("turbo",), say=lambda _: None)
+        self.assertIn("brew install ffmpeg", str(ctx.exception))
+
+        # 4. TimeoutExpired from `brew install ffmpeg` becomes DiarizeError and cmd_setup dies cleanly
+        timeout_bin = self.root / "timeout-bin"
+        timeout_bin.mkdir()
+        (timeout_bin / "yap").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (timeout_bin / "yap").chmod(0o755)
+        (timeout_bin / "brew").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (timeout_bin / "brew").chmod(0o755)
+        real_run = mod.subprocess.run
+
+        def _timeout_brew(cmd, *args, **kwargs):
+            if len(cmd) >= 3 and cmd[1:3] == ["install", "ffmpeg"]:
+                raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout", 1800))
+            return real_run(cmd, *args, **kwargs)
+
+        with unittest.mock.patch.dict(os.environ, {"PATH": str(timeout_bin)}), \
+             unittest.mock.patch.object(mod.subprocess, "run", side_effect=_timeout_brew), \
+             contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err, \
+             self.assertRaises(SystemExit) as sysexit:
+            mod.cmd_setup(types.SimpleNamespace(whisper="turbo"))
+        self.assertEqual(sysexit.exception.code, 1)
+        self.assertIn("brew install ffmpeg timed out", err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
+
+    def test_cli_recordings_add_catches_state_busy_when_both_lib_names_loaded(self):
+        """`navigate_reccutlib._rec()` prefers `navigate_recordingslib` so `cmd_recordings` catches StateBusy."""
+        rid = recordingslib.opaque_id(("uid-busy-add@cal", ""))
+        media = self.root / "busy.mp4"
+        _write_fake_media(media, duration=3.0)
+        # Clear any cached navigate_* modules so _lib() loads fresh copies beside top-level recordingslib
+        for key in ("navigate_recordingslib", "navigate_reccutlib"):
+            sys.modules.pop(key, None)
+        # public-deps: optional — setUp skips this class unless bin/navigate is present
+        nav = _SUITE_COMMON.load_source("nav_busy_add_s2", str(NAVIGATE))
+        nav_rec = nav._lib("recordingslib", "recordingslib.py")
+        nav_cut = nav._lib("reccutlib", "reccutlib.py")
+        self.assertIs(nav_cut._rec(), nav_rec)
+        self.assertIsNot(nav_rec, recordingslib)
+        recordingslib.write_json_0600(self.state / "meetings" / (rid + ".json"), {
+            "id": rid, "kind": "event", "owner": "own", "owner_by": "rule", "ask_reasons": [],
+            "attachments": [], "start": "2026-12-30T10:00:00Z", "end": "2026-12-30T11:00:00Z",
+        })
+        with nav_rec._locked(self.state), unittest.mock.patch.object(nav_rec, "LOCK_WAIT_S", 0.1), \
+             unittest.mock.patch.dict(os.environ, {
+                 "NAVIGATE_RECORDINGS_STATE": str(self.state),
+                 "NAVIGATE_RECORDINGS_LOG": str(self.log),
+             }), contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as sysexit:
+            nav.cmd_recordings(types.SimpleNamespace(
+                recordings="add", id=rid, file=str(media), part_id=None,
+                started=None, chunk_seconds=300, add_replaced=False, json=False,
+            ))
+        self.assertEqual(sysexit.exception.code, 1)
+        self.assertIn("another recordings run has held the state", err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
+
+
+def _write_fake_media(path, duration=6.0, has_audio=True, subtitle=None, subtitle_codec="mov_text",
+                      creation_time=None, no_index=False, extra_pad="", mutate_on_cut=None,
+                      reown_on_cut=None, unlink_on_cut=None, chunk_durations=None, chunk_indices=None,
+                      unlink_on_probe=None, chmod0_on_probe=None, **more):
+    payload = {
+        **more,
+        "duration": duration,
+        "has_audio": has_audio,
+        "subtitle": subtitle,
+        "subtitle_codec": subtitle_codec,
+        "creation_time": creation_time,
+        "no_index": no_index,
+        "pad": extra_pad,
+        "mutate_on_cut": str(mutate_on_cut) if mutate_on_cut else None,
+        "reown_on_cut": str(reown_on_cut) if reown_on_cut else None,
+        "unlink_on_cut": str(unlink_on_cut) if unlink_on_cut else None,
+        "chunk_durations": list(chunk_durations) if chunk_durations is not None else None,
+        "chunk_indices": list(chunk_indices) if chunk_indices is not None else None,
+        "unlink_on_probe": str(unlink_on_probe) if unlink_on_probe else None,
+        "chmod0_on_probe": str(chmod0_on_probe) if chmod0_on_probe else None,
+    }
+    raw = json.dumps(payload, sort_keys=True).encode("utf-8")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(raw)
+
+
+def _make_fake_media_tools(tools_dir):
+    """Create portable Python stand-in ffprobe and ffmpeg scripts that log calls and build real WAV chunks."""
+    tools_dir.mkdir(parents=True, exist_ok=True)
+    inv_log = tools_dir / "invocations.jsonl"
+    ffprobe_exe = tools_dir / "ffprobe"
+    ffmpeg_exe = tools_dir / "ffmpeg"
+
+    ffprobe_exe.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "inp = sys.argv[-1]\n"
+        "rec = {'tool': 'ffprobe', 'argv': sys.argv[1:], 'input': inp, 'islink': os.path.islink(inp), "
+        "'parent_mode': os.stat(os.path.dirname(inp)).st_mode & 0o777}\n"
+        f"open({str(inv_log)!r}, 'a', encoding='utf-8').write(json.dumps(rec) + '\\n')\n"
+        "try:\n"
+        "    spec = json.loads(open(inp, 'rb').read().decode('utf-8'))\n"
+        "except Exception:\n"
+        "    sys.stderr.write('moov atom not found\\n')\n"
+        "    sys.exit(1)\n"
+        "if spec.get('unlink_on_probe'):\n"
+        "    os.unlink(spec['unlink_on_probe'])\n"
+        "    sys.stderr.write('input vanished\\n')\n"
+        "    sys.exit(1)\n"
+        "if spec.get('chmod0_on_probe'):\n"
+        "    os.chmod(spec['chmod0_on_probe'], 0)\n"
+        "    sys.stderr.write('permission denied\\n')\n"
+        "    sys.exit(1)\n"
+        "if spec.get('probe_signal'):\n"
+        "    os.kill(os.getpid(), spec['probe_signal'])\n"
+        "if spec.get('no_index'):\n"
+        "    sys.stderr.write('moov atom not found\\n')\n"
+        "    sys.exit(1)\n"
+        "streams = []\n"
+        "if spec.get('has_audio', True):\n"
+        "    streams.append({'index': len(streams), 'codec_type': 'audio', 'codec_name': 'aac', "
+        "**({'start_time': '0.0', 'duration': str(spec['audio_s'])} if spec.get('audio_s') else {})})\n"
+        "if spec.get('subtitle') is not None:\n"
+        "    streams.append({'index': len(streams), 'codec_type': 'subtitle', "
+        "'codec_name': spec.get('subtitle_codec', 'mov_text')})\n"
+        "fmt = {'duration': str(spec['duration']) if spec.get('duration') is not None else 'N/A'}\n"
+        "if spec.get('creation_time'):\n"
+        "    fmt['tags'] = {'creation_time': spec['creation_time']}\n"
+        "print(json.dumps({'format': fmt, 'streams': streams}))\n",
+        encoding="utf-8",
+    )
+    ffprobe_exe.chmod(0o755)
+
+    ffmpeg_exe.write_text(
+        f"#!{sys.executable}\n"
+        "import json, math, os, sys, wave\n"
+        "args = sys.argv[1:]\n"
+        "inp = args[args.index('-i') + 1]\n"
+        "out = args[-1]\n"
+        "rec = {'tool': 'ffmpeg', 'argv': args, 'input': inp, 'islink': os.path.islink(inp), "
+        "'parent_mode': os.stat(os.path.dirname(inp)).st_mode & 0o777}\n"
+        f"open({str(inv_log)!r}, 'a', encoding='utf-8').write(json.dumps(rec) + '\\n')\n"
+        "try:\n"
+        "    spec = json.loads(open(inp, 'rb').read().decode('utf-8'))\n"
+        "except OSError:\n"
+        "    sys.stderr.write('input unreadable\\n')\n"
+        "    sys.exit(1)\n"
+        "if spec.get('mutate_on_cut'):\n"
+        "    with open(spec['mutate_on_cut'], 'ab') as fh:\n"
+        "        fh.write(b' ')\n"
+        "if spec.get('unlink_on_cut'):\n"
+        "    os.unlink(spec['unlink_on_cut'])\n"
+        "if spec.get('reown_on_cut'):\n"
+        "    p = spec['reown_on_cut']\n"
+        "    row = json.loads(open(p, encoding='utf-8').read())\n"
+        "    row['owner'] = 'skipped'\n"
+        "    open(p, 'w', encoding='utf-8').write(json.dumps(row))\n"
+        "if '-f' in args and args[args.index('-f') + 1] == 'srt':\n"
+        "    open(out, 'w', encoding='utf-8').write(spec.get('subtitle') or '')\n"
+        "    if spec.get('sub_fail'):\n"
+        "        sys.exit(1)\n"
+        "    sys.exit(0)\n"
+        "sys.stderr.write(spec.get('cut_says') or '')\n"
+        "if spec.get('chunk_durations'):\n"
+        "    pieces = [float(x) for x in spec['chunk_durations']]\n"
+        "else:\n"
+        "    seg = int(args[args.index('-segment_time') + 1])\n"
+        "    dur = float(spec['duration'])\n"
+        "    rem = dur\n"
+        "    pieces = []\n"
+        "    while rem > 1e-6 or not pieces:\n"
+        "        piece = min(float(seg), rem) if rem > 0 else 0.1\n"
+        "        pieces.append(piece)\n"
+        "        rem = max(0.0, rem - piece)\n"
+        "indices = spec.get('chunk_indices') or list(range(len(pieces)))\n"
+        "for seg_idx, piece in zip(indices, pieces):\n"
+        "    path = out % int(seg_idx)\n"
+        "    frames = max(1, int(round(piece * 16000)))\n"
+        "    with wave.open(path, 'wb') as wf:\n"
+        "        wf.setnchannels(1)\n"
+        "        wf.setsampwidth(2)\n"
+        "        wf.setframerate(16000)\n"
+        "        wf.writeframes(b'\\x00\\x00' * frames)\n",
+        encoding="utf-8",
+    )
+    ffmpeg_exe.chmod(0o755)
+    return ffprobe_exe, ffmpeg_exe, inv_log
+
+
+class RecordingCutTests(unittest.TestCase):
+    """Portable cases for `lib/reccutlib.py` (S2): own-only gate, whole-file rule, sync waits, parts & versions."""
+
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+        self.root = Path(self.td.name)
+        self.state = self.root / "rec-state"
+        self.log = self.root / "logs" / "recordings.log"
+        self.ffprobe, self.ffmpeg, self.inv_log = _make_fake_media_tools(self.root / "tools")
+        self.t0 = datetime.datetime(2026, 12, 30, 12, 0, 0, tzinfo=datetime.timezone.utc)
+
+    def tearDown(self):
+        self.td.cleanup()
+
+    def _seed_row(self, rid, owner="own", **extra):
+        row = {
+            "id": rid,
+            "kind": "event",
+            "start": "2026-12-30T10:00:00Z",
+            "end": "2026-12-30T11:00:00Z",
+            "conference": True,
+            "recorded": True,
+            "owner": owner,
+            "owner_by": "rule",
+            "ask_reasons": [] if owner == "own" else ["unplaced_guest"],
+            "attachments": [],
+            "counts": {"recordings": 1, "notes": 0, "attendees": 1},
+            "first_seen": "2026-12-30T11:05:00Z",
+            "updated": "2026-12-30T11:05:00Z",
+        }
+        row.update(extra)
+        recordingslib.write_json_0600(self.state / "meetings" / (rid + ".json"), row)
+        return row
+
+    def _row(self, rid):
+        return json.loads((self.state / "meetings" / (rid + ".json")).read_text(encoding="utf-8"))
+
+    def _add(self, rid, path, now=None, **kw):
+        kw.setdefault("state_dir", self.state)
+        kw.setdefault("log_path", self.log)
+        kw.setdefault("ffmpeg_bin", str(self.ffmpeg))
+        kw.setdefault("ffprobe_bin", str(self.ffprobe))
+        return reccutlib.add_recording(rid, path, now=now or self.t0, **kw)
+
+    def _cut_whole(self, rid, path, t_start=None, **kw):
+        t = t_start or self.t0
+        r1 = self._add(rid, path, now=t, **kw)
+        self.assertEqual((r1["status"], r1["reason"]), ("wait", "first_look"))
+        return self._add(rid, path, now=t + datetime.timedelta(seconds=reccutlib.WHOLE_WAIT_S), **kw)
+
+    def test_refuses_non_own_before_opening_file_and_hides_canary(self):
+        canary = "Quartz Lantern Confidential 7412"
+        media = self.root / (canary + ".mp4")
+        _write_fake_media(media, duration=4.0)
+        for owner, rid in (("ask", "rec-1111111111111111"), ("acme", "rec-2222222222222222"),
+                           ("skipped", "rec-3333333333333333")):
+            self._seed_row(rid, owner=owner)
+            real_stat = os.stat
+            real_open = os.open
+
+            def _guard_stat(p, *a, **kw):
+                if canary in str(p):
+                    raise AssertionError("stat must not touch file for non-own meeting")
+                return real_stat(p, *a, **kw)
+
+            def _guard_open(p, *a, **kw):
+                if canary in str(p):
+                    raise AssertionError("open must not touch file for non-own meeting")
+                return real_open(p, *a, **kw)
+
+            with unittest.mock.patch("os.stat", side_effect=_guard_stat), \
+                 unittest.mock.patch("os.open", side_effect=_guard_open):
+                with self.assertRaises(reccutlib.CutRefused) as ctx:
+                    self._add(rid, media)
+            self.assertNotIn(canary, str(ctx.exception))
+        # Unknown and malformed ids are also refused before touching file
+        for bad in ("rec-9999999999999999", "bad-id"):
+            with self.assertRaises(reccutlib.CutRefused) as ctx:
+                self._add(bad, media)
+            self.assertNotIn(canary, str(ctx.exception))
+        self.assertFalse(self.inv_log.exists())
+        self.assertNotIn(canary, self.log.read_text(encoding="utf-8"))
+
+    def test_whole_file_two_looks_and_unfinished_sync_waits(self):
+        rid = "rec-aaaaaaaaaaaaaaaa"
+        self._seed_row(rid, owner="own")
+
+        # 1. Two-looks rule: first look -> settling at 599 s & backwards clock -> cut at 600 s
+        good = self.root / "good.mp4"
+        _write_fake_media(good, duration=7.5, subtitle="1\n00:00:00,500 --> 00:00:02,500\nRobin: Done.\n")
+        r1 = self._add(rid, good, part_id="p-good", now=self.t0, chunk_seconds=3)
+        self.assertEqual((r1["status"], r1["reason"]), ("wait", "first_look"))
+        r_back = self._add(rid, good, part_id="p-good", now=self.t0 - datetime.timedelta(seconds=5), chunk_seconds=3)
+        self.assertEqual((r_back["status"], r_back["reason"]), ("wait", "settling"))
+        r_early = self._add(rid, good, part_id="p-good", now=self.t0 + datetime.timedelta(seconds=599), chunk_seconds=3)
+        self.assertEqual((r_early["status"], r_early["reason"]), ("wait", "settling"))
+        self.assertFalse(self.inv_log.exists())
+        r_ok = self._add(rid, good, part_id="p-good", now=self.t0 + datetime.timedelta(seconds=600), chunk_seconds=3)
+        self.assertEqual((r_ok["status"], r_ok["chunks"], r_ok["has_captions"]), ("cut", 3, True))
+
+        # 2. Growing file resets the 10-minute timer and says growing
+        grow = self.root / "growing.mp4"
+        _write_fake_media(grow, duration=4.0, extra_pad="a")
+        self.assertEqual(self._add(rid, grow, part_id="p-grow", now=self.t0)["reason"], "first_look")
+        _write_fake_media(grow, duration=4.0, extra_pad="aaaa-more-bytes")
+        rg = self._add(rid, grow, part_id="p-grow", now=self.t0 + datetime.timedelta(seconds=600))
+        self.assertEqual((rg["status"], rg["reason"]), ("wait", "growing"))
+        self.assertIn("growing", rg["message"])
+        rs = self._add(rid, grow, part_id="p-grow", now=self.t0 + datetime.timedelta(seconds=1199))
+        self.assertEqual((rs["status"], rs["reason"]), ("wait", "settling"))
+        rd = self._add(rid, grow, part_id="p-grow", now=self.t0 + datetime.timedelta(seconds=1200))
+        self.assertEqual(rd["status"], "cut")
+
+        # 3. File without its index (moov atom missing / duration N/A) waits and says index
+        no_idx = self.root / "noindex.mp4"
+        _write_fake_media(no_idx, duration=4.0, no_index=True)
+        r_ni = self._cut_whole(rid, no_idx, part_id="p-noidx")
+        self.assertEqual((r_ni["status"], r_ni["reason"]), ("wait", "no_index"))
+        self.assertIn("index", r_ni["message"])
+        no_dur = self.root / "nodur.mp4"
+        _write_fake_media(no_dur, duration=None)
+        r_nd = self._cut_whole(rid, no_dur, part_id="p-nodur")
+        self.assertEqual((r_nd["status"], r_nd["reason"]), ("wait", "no_index"))
+
+        # 4. "not downloaded": 0-byte, sparse >= 4 KiB (st_blocks == 0), .icloud, macOS SF_DATALESS, ETIMEDOUT
+        empty = self.root / "empty.mp4"
+        empty.write_bytes(b"")
+        r_e = self._add(rid, empty, part_id="p-empty")
+        self.assertEqual((r_e["status"], r_e["reason"]), ("wait", "not_downloaded"))
+        self.assertIn("not downloaded", r_e["message"])
+
+        sparse = self.root / "sparse.mp4"
+        with open(sparse, "wb") as fh:
+            fh.truncate(8192)
+        if getattr(os.stat(sparse), "st_blocks", 1) == 0:
+            r_sp = self._add(rid, sparse, part_id="p-sparse")
+            self.assertEqual((r_sp["status"], r_sp["reason"]), ("wait", "not_downloaded"))
+
+        icloud = self.root / ".meeting.mp4.icloud"
+        icloud.write_bytes(b"placeholder")
+        r_ic = self._add(rid, icloud, part_id="p-icloud")
+        self.assertEqual((r_ic["status"], r_ic["reason"]), ("wait", "not_downloaded"))
+
+        # Missing target whose sibling `.meeting.mp4.icloud` exists waits as not_downloaded
+        evicted_target = self.root / "meeting.mp4"
+        self.assertFalse(evicted_target.exists())
+        r_ev = self._add(rid, evicted_target, part_id="p-evicted")
+        self.assertEqual((r_ev["status"], r_ev["reason"]), ("wait", "not_downloaded"))
+
+        # Nonexistent `.ghost.mp4.icloud` with no file on disk is refused, never waits forever
+        with self.assertRaises(reccutlib.CutRefused):
+            self._add(rid, self.root / ".ghost.mp4.icloud", part_id="p-ghost")
+
+        # Simulated macOS SF_DATALESS must wait BEFORE os.open is called
+        dl_st = types.SimpleNamespace(
+            st_mode=stat.S_IFREG | 0o644, st_size=4096, st_blocks=8,
+            st_mtime_ns=1, st_dev=1, st_ino=1, st_flags=reccutlib.SF_DATALESS,
+        )
+        real_stat = os.stat
+        real_open = os.open
+        good_names = {str(good), os.path.realpath(str(good))}
+
+        def _dl_stat(p, *a, **kw):
+            if str(p) in good_names:
+                return dl_st
+            return real_stat(p, *a, **kw)
+
+        def _no_open(p, *a, **kw):
+            if str(p) in good_names:
+                raise AssertionError("SF_DATALESS file must not be opened")
+            return real_open(p, *a, **kw)
+
+        with unittest.mock.patch("os.stat", side_effect=_dl_stat), \
+             unittest.mock.patch("os.open", side_effect=_no_open):
+            r_dl = self._add(rid, good, part_id="p-dl")
+        self.assertEqual((r_dl["status"], r_dl["reason"]), ("wait", "not_downloaded"))
+
+        def _to_open(p, *a, **kw):
+            if str(p) in good_names:
+                raise OSError(errno.ETIMEDOUT, "timed out")
+            return real_open(p, *a, **kw)
+
+        with unittest.mock.patch("os.open", side_effect=_to_open):
+            r_to = self._add(rid, good, part_id="p-to")
+        self.assertEqual((r_to["status"], r_to["reason"]), ("wait", "not_downloaded"))
+
+        # 5. "not permitted": PermissionError on open and stat waits and says not permitted
+        if os.geteuid() != 0:
+            unreadable = self.root / "unreadable.mp4"
+            _write_fake_media(unreadable, duration=4.0)
+            unreadable.chmod(0o000)
+            try:
+                r_np = self._add(rid, unreadable, part_id="p-np")
+                self.assertEqual((r_np["status"], r_np["reason"]), ("wait", "not_permitted"))
+                self.assertIn("not permitted", r_np["message"])
+            finally:
+                unreadable.chmod(0o600)
+
+        def _perm_stat(p, *a, **kw):
+            if str(p) in good_names:
+                raise PermissionError("denied")
+            return real_stat(p, *a, **kw)
+
+        with unittest.mock.patch("os.stat", side_effect=_perm_stat):
+            r_np2 = self._add(rid, good, part_id="p-np2")
+        self.assertEqual((r_np2["status"], r_np2["reason"]), ("wait", "not_permitted"))
+
+    def test_parts_ordering_dedup_new_version_late_captions_and_plan_preservation(self):
+        rid = "rec-bbbbbbbbbbbbbbbb"
+        self._seed_row(rid, owner="own", actions=[{"key": "act-keep-1", "what": "send deck"}])
+
+        # Part B starts later, added first; Part A starts earlier, added second -> ordered [A, B]
+        p_b = self.root / "part-b.mp4"
+        p_a = self.root / "part-a.mp4"
+        _write_fake_media(p_b, duration=4.0, creation_time="2026-12-30T10:30:00Z", subtitle=None, extra_pad="b")
+        _write_fake_media(p_a, duration=5.0, creation_time="2026-12-30T10:00:00Z", subtitle=None, extra_pad="a")
+
+        rb = self._cut_whole(rid, p_b, part_id="drv-b", chunk_seconds=3)
+        self.assertEqual((rb["status"], rb["version"], rb["has_captions"]), ("cut", 1, False))
+        ra = self._cut_whole(rid, p_a, part_id="drv-a", chunk_seconds=3)
+        self.assertEqual((ra["status"], ra["version"], ra["has_captions"], ra["parts_total"]), ("cut", 1, False, 2))
+
+        row = self._row(rid)
+        self.assertEqual([p["started"] for p in row["parts"]], ["2026-12-30T10:00:00Z", "2026-12-30T10:30:00Z"])
+        self.assertEqual([p["part_id"] for p in row["parts"]],
+                         [reccutlib.part_key_for("drv-a"), reccutlib.part_key_for("drv-b")])
+        self.assertIsNone(row["parts"][0]["captions_file"])
+
+        # Whole file with no caption stream never invokes subtitle ffmpeg
+        inv_before = [json.loads(l) for l in self.inv_log.read_text(encoding="utf-8").splitlines()]
+        self.assertFalse(any("-f" in rec["argv"] and "srt" in rec["argv"] for rec in inv_before))
+
+        # Equal bytes once: copy at another path & part_id returns duplicate and adds no part
+        p_a_copy = self.root / "copy-of-a.mp4"
+        p_a_copy.write_bytes(p_a.read_bytes())
+        r_dup = self._cut_whole(rid, p_a_copy, part_id="drv-a-copy", t_start=self.t0 + datetime.timedelta(hours=1))
+        self.assertEqual((r_dup["status"], r_dup["part_id"], r_dup["version"]),
+                         ("duplicate", reccutlib.part_key_for("drv-a"), 1))
+        self.assertEqual(len(self._row(rid)["parts"]), 2)
+        self.assertEqual(len(self.inv_log.read_text(encoding="utf-8").splitlines()), len(inv_before))
+
+        # New bytes under known id `drv-a` with late captions -> v2 replaces v1, keeps started & action keys
+        v1_dir = reccutlib.work_dir(self.state, rid) / "parts" / reccutlib.part_key_for("drv-a") / "v1"
+        self.assertTrue(v1_dir.is_dir())
+        p_a_v2 = self.root / "part-a-with-captions.mp4"
+        _write_fake_media(
+            p_a_v2, duration=5.0, creation_time=None, extra_pad="a-v2-captions",
+            subtitle="1\n00:00:01,000 --> 00:00:04,000\nRobin: I will share the deck.\n",
+        )
+        rv2 = self._cut_whole(rid, p_a_v2, part_id="drv-a", t_start=self.t0 + datetime.timedelta(hours=2), chunk_seconds=3)
+        self.assertEqual((rv2["status"], rv2["version"], rv2["replaced_version"], rv2["has_captions"]),
+                         ("cut", 2, 1, True))
+        self.assertFalse(v1_dir.exists())
+
+        row2 = self._row(rid)
+        self.assertEqual(len(row2["parts"]), 2)
+        self.assertEqual(row2["actions"], [{"key": "act-keep-1", "what": "send deck"}])
+        pa_entry = row2["parts"][0]
+        self.assertEqual((pa_entry["version"], pa_entry["started"], pa_entry["has_captions"]),
+                         (2, "2026-12-30T10:00:00Z", True))
+        self.assertEqual(len(pa_entry["prior_versions"]), 1)
+        self.assertEqual(pa_entry["prior_versions"][0]["version"], 1)
+        cap_path = reccutlib.work_dir(self.state, rid) / pa_entry["captions_file"]
+        self.assertIn("I will share the deck.", cap_path.read_text(encoding="utf-8"))
+
+        # Re-adding the superseded v1 bytes does not duplicate or downgrade v2
+        r_old = self._cut_whole(rid, p_a, part_id="drv-a-stale", t_start=self.t0 + datetime.timedelta(hours=3))
+        self.assertEqual((r_old["status"], r_old["part_id"], r_old["version"]),
+                         ("duplicate", reccutlib.part_key_for("drv-a"), 2))
+        self.assertEqual(len(self._row(rid)["parts"]), 2)
+
+        # Re-running recordingslib.plan() preserves cut `parts` and extra keys on the row
+        ev = _ev("e-keep", "uid-keep-parts@cal", "Own meeting", CAL_A, end_ago_h=2)
+        keep_id = recordingslib.opaque_id(recordingslib.invite_key(ev))
+        cfg = self.root / "plan-cfg"
+        own_f = cfg / "sextant" / "recordings-own"
+        repos_f = cfg / "wharf" / "repos.json"
+        own_f.parent.mkdir(parents=True, exist_ok=True)
+        repos_f.parent.mkdir(parents=True, exist_ok=True)
+        own_f.write_text(FRIEND + "\n", encoding="utf-8")
+        repos_f.write_text(json.dumps({"repos": {}, "scopes": {}}), encoding="utf-8")
+        recordingslib.plan({CAL_A: [ev], CAL_B: []}, CAL_SOURCES, [], [], common_mod=_SUITE_COMMON,
+                           now=NOW, state_dir=self.state, own_list_path=own_f, repos_path=repos_f)
+        self.assertEqual(self._cut_whole(keep_id, p_a, part_id="drv-keep")["status"], "cut")
+        recordingslib.plan({CAL_A: [ev], CAL_B: []}, CAL_SOURCES, [], [], common_mod=_SUITE_COMMON,
+                           now=NOW, state_dir=self.state, own_list_path=own_f, repos_path=repos_f)
+        self.assertEqual(len(self._row(keep_id)["parts"]), 1)
+
+    def test_a_given_start_corrects_the_order_and_outlives_a_new_version(self):
+        rid = "rec-5151515151515151"
+        self._seed_row(rid, owner="own")
+        first, second = self.root / "one.mp4", self.root / "two.mp4"
+        _write_fake_media(first, duration=4.0, extra_pad="one")
+        _write_fake_media(second, duration=4.0, extra_pad="two")
+        at = datetime.datetime(2026, 12, 30, 12, 0, tzinfo=datetime.timezone.utc).timestamp()
+        os.utime(first, (at, at))                 # downloaded last, so its guessed start is the later one
+        os.utime(second, (at - 3600, at - 3600))
+        for path, part in ((first, "p1"), (second, "p2")):
+            self.assertEqual(self._cut_whole(rid, path, part_id=part)["status"], "cut")
+        one, two = reccutlib.part_key_for("p1"), reccutlib.part_key_for("p2")
+
+        def order():
+            return [p["part_id"] for p in self._row(rid)["parts"]]
+
+        self.assertEqual(order(), [two, one])
+        # The same file again with its real start: nothing is cut twice, the order is put right and the line says so
+        res = self._add(rid, first, part_id="p1", started="2026-12-30T10:00:00Z")
+        self.assertEqual((res["status"], res["started"]), ("duplicate", "2026-12-30T10:00:00Z"))
+        self.assertIn("started=2026-12-30T10:00:00Z", reccutlib.format_add(res))
+        self.assertEqual(order(), [one, two])
+        # The same bytes under another id correct the part that holds them
+        copy = self.root / "copy.mp4"
+        copy.write_bytes(second.read_bytes())
+        self._cut_whole(rid, copy, part_id="p2-copy", started="2026-12-30T09:00:00Z")
+        self.assertEqual(order(), [two, one])
+        # ... but not a start already given for that part
+        self._add(rid, copy, part_id="p2-copy", started="2026-12-30T11:00:00Z")
+        self.assertEqual(order(), [two, one])
+        # With no start given a look changes nothing
+        before = self._row(rid)
+        self._add(rid, first, part_id="p1")
+        self.assertEqual(self._row(rid), before)
+        # A later version's own creation time does not undo the start a person gave; a new given one does
+        late = self.root / "one-late.mp4"
+        _write_fake_media(late, duration=4.0, extra_pad="one-late", creation_time="2026-12-30T08:00:00Z")
+        res = self._cut_whole(rid, late, part_id="p1", t_start=self.t0 + datetime.timedelta(hours=1))
+        self.assertEqual((res["status"], res["version"], res["started"]), ("cut", 2, "2026-12-30T10:00:00Z"))
+        self.assertIn("started=2026-12-30T10:00:00Z", reccutlib.format_add(res))
+        self._add(rid, late, part_id="p1", started="2026-12-30T08:30:00Z", now=self.t0 + datetime.timedelta(hours=2))
+        self.assertEqual(order(), [one, two])
+
+    def test_opaque_link_0700_permissions_midcut_changes_and_bitmap_subs(self):
+        rid = "rec-cccccccccccccccc"
+        self._seed_row(rid, owner="own")
+        canary = "Quartz Lantern Unlisted 8831"
+        media = self.root / (canary + ".canaryext")
+        _write_fake_media(media, duration=4.0, subtitle="1\n00:00:00,000 --> 00:00:02,000\nAlex: Hello.\n")
+
+        old_umask = os.umask(0o002)
+        try:
+            res = self._cut_whole(rid, media, chunk_seconds=2)
+        finally:
+            os.umask(old_umask)
+        self.assertEqual((res["status"], res["chunks"], res["has_captions"]), ("cut", 2, True))
+
+        # Every ffprobe/ffmpeg invocation used an opaque symlink inside a 0700 staging dir, never the canary
+        invs = [json.loads(l) for l in self.inv_log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(invs), 3)
+        for inv in invs:
+            self.assertTrue(inv["islink"])
+            self.assertEqual(inv["parent_mode"], 0o700)
+            self.assertRegex(Path(inv["input"]).name, r"^in-[0-9a-f]{16}\.media$")
+            self.assertNotIn(canary, json.dumps(inv))
+
+        # Work dirs are 0700, chunk & caption files are 0600, no staging dirs left behind
+        wdir = reccutlib.work_dir(self.state, rid)
+        self.assertEqual(list(wdir.glob(".staging-*")), [])
+        for d in (self.state, self.state / "work", wdir, wdir / "parts",
+                  wdir / "parts" / res["part_id"], wdir / "parts" / res["part_id"] / "v1"):
+            self.assertEqual(stat.S_IMODE(os.stat(d).st_mode), 0o700)
+        row = self._row(rid)
+        part = row["parts"][0]
+        for ch in part["chunks"]:
+            cf = wdir / ch["file"]
+            self.assertEqual(stat.S_IMODE(os.stat(cf).st_mode), 0o600)
+            with wave.open(str(cf), "rb") as wf:
+                self.assertEqual((wf.getnchannels(), wf.getsampwidth(), wf.getframerate()), (1, 2, 16000))
+        self.assertEqual(stat.S_IMODE(os.stat(wdir / part["captions_file"]).st_mode), 0o600)
+        self.assertNotIn(canary, json.dumps(row) + self.log.read_text(encoding="utf-8"))
+
+        # Bitmap subtitle codec is skipped cleanly without failing
+        bmp = self.root / "bitmap-sub.mp4"
+        _write_fake_media(bmp, duration=3.0, subtitle="bitmap", subtitle_codec="hdmv_pgs_subtitle", extra_pad="bmp")
+        rbmp = self._cut_whole(rid, bmp, part_id="p-bmp")
+        self.assertEqual((rbmp["status"], rbmp["has_captions"]), ("cut", False))
+
+        # File mutated during FFmpeg cut is discarded and waits as growing
+        mut = self.root / "mutating.mp4"
+        _write_fake_media(mut, duration=3.0, mutate_on_cut=mut, extra_pad="mut")
+        rmut = self._cut_whole(rid, mut, part_id="p-mut")
+        self.assertEqual((rmut["status"], rmut["reason"]), ("wait", "growing"))
+        self.assertEqual(list(wdir.glob(".staging-*")), [])
+
+        # Ownership turned skipped mid-cut is refused before committing
+        reown = self.root / "reown.mp4"
+        _write_fake_media(reown, duration=3.0, reown_on_cut=self.state / "meetings" / (rid + ".json"), extra_pad="reown")
+        with self.assertRaises(reccutlib.CutRefused):
+            self._cut_whole(rid, reown, part_id="p-reown")
+        self.assertEqual(list(wdir.glob(".staging-*")), [])
+
+    def test_intervening_waits_clear_pending_relative_paths_and_chunk_end_monotonic(self):
+        rid = "rec-eeeeeeeeeeeeeeee"
+        self._seed_row(rid, owner="own")
+
+        # 1. Intervening not_downloaded clears pending_looks so restored matching size/mtime restarts 10-min wait
+        flaky = self.root / "flaky.mp4"
+        _write_fake_media(flaky, duration=4.0, extra_pad="v1-data")
+        st1 = os.stat(flaky)
+        self.assertEqual(self._add(rid, flaky, part_id="p-flaky", now=self.t0)["reason"], "first_look")
+        flaky.write_bytes(b"")
+        r_down = self._add(rid, flaky, part_id="p-flaky", now=self.t0 + datetime.timedelta(seconds=300))
+        self.assertEqual((r_down["status"], r_down["reason"]), ("wait", "not_downloaded"))
+        self.assertNotIn(reccutlib.part_key_for("p-flaky"), self._row(rid).get("pending_looks") or {})
+        _write_fake_media(flaky, duration=4.0, extra_pad="v2-data")
+        self.assertEqual(os.stat(flaky).st_size, st1.st_size)
+        os.utime(flaky, ns=(st1.st_atime_ns, st1.st_mtime_ns))
+        r_restart = self._add(rid, flaky, part_id="p-flaky", now=self.t0 + datetime.timedelta(seconds=600))
+        self.assertEqual((r_restart["status"], r_restart["reason"]), ("wait", "first_look"))
+
+        # 2. Unlinked mid-cut clears pending_looks on disk so recreating with matching size/mtime waits fresh
+        vanish = self.root / "vanish.mp4"
+        _write_fake_media(vanish, duration=3.0, unlink_on_cut=vanish, extra_pad="vanish-a")
+        st_v = os.stat(vanish)
+        r_van = self._cut_whole(rid, vanish, part_id="p-vanish", t_start=self.t0)
+        self.assertEqual((r_van["status"], r_van["reason"]), ("wait", "growing"))
+        self.assertNotIn(reccutlib.part_key_for("p-vanish"), self._row(rid).get("pending_looks") or {})
+        _write_fake_media(vanish, duration=3.0, extra_pad="vanish-b")
+        os.utime(vanish, ns=(st_v.st_atime_ns, st_v.st_mtime_ns))
+        r_van2 = self._add(rid, vanish, part_id="p-vanish", now=self.t0 + datetime.timedelta(seconds=601))
+        self.assertEqual((r_van2["status"], r_van2["reason"]), ("wait", "first_look"))
+
+        # 3. Post-cut PermissionError clears pending_looks on disk
+        perm_f = self.root / "post-perm.mp4"
+        _write_fake_media(perm_f, duration=3.0, extra_pad="post-perm")
+        self.assertEqual(self._add(rid, perm_f, part_id="p-pperm", now=self.t0)["reason"], "first_look")
+        real_stat = os.stat
+        calls = [0]
+        perm_names = {str(perm_f), os.path.realpath(str(perm_f))}
+
+        def _deny_post_stat(p, *a, **kw):
+            if str(p) in perm_names:
+                calls[0] += 1
+                # Look 2 calls os.stat in _inspect_file (1), _hash_file (2), then post-cut (3)
+                if calls[0] >= 3:
+                    raise PermissionError("denied after cut")
+            return real_stat(p, *a, **kw)
+
+        with unittest.mock.patch("os.stat", side_effect=_deny_post_stat):
+            r_pp = self._add(rid, perm_f, part_id="p-pperm", now=self.t0 + datetime.timedelta(seconds=600))
+        self.assertEqual((r_pp["status"], r_pp["reason"]), ("wait", "not_permitted"))
+        self.assertNotIn(reccutlib.part_key_for("p-pperm"), self._row(rid).get("pending_looks") or {})
+
+        # 4. Relative state_dir and relative ffprobe/ffmpeg paths cut cleanly under staging cwd
+        rel_cwd = self.root / "rel-work"
+        rel_cwd.mkdir()
+        rel_state = rel_cwd / "rel-state"
+        _make_fake_media_tools(rel_cwd / "tools")
+        recordingslib.write_json_0600(rel_state / "meetings" / (rid + ".json"), {
+            "id": rid, "kind": "event", "owner": "own", "owner_by": "rule", "ask_reasons": [],
+            "attachments": [], "start": "2026-12-30T10:00:00Z", "end": "2026-12-30T11:00:00Z",
+        })
+        rel_media = rel_cwd / "clip.mp4"
+        _write_fake_media(rel_media, duration=4.0, subtitle="1\n00:00:00,000 --> 00:00:01,000\nRobin: Ok.\n")
+        prev_cwd = os.getcwd()
+        os.chdir(rel_cwd)
+        try:
+            r_rel1 = reccutlib.add_recording(
+                rid, Path("clip.mp4"), part_id="p-rel", now=self.t0,
+                state_dir=Path("rel-state"), log_path=self.log,
+                ffmpeg_bin="tools/ffmpeg", ffprobe_bin="tools/ffprobe",
+            )
+            self.assertEqual((r_rel1["status"], r_rel1["reason"]), ("wait", "first_look"))
+            r_rel2 = reccutlib.add_recording(
+                rid, Path("clip.mp4"), part_id="p-rel",
+                now=self.t0 + datetime.timedelta(seconds=reccutlib.WHOLE_WAIT_S),
+                state_dir=Path("rel-state"), log_path=self.log,
+                ffmpeg_bin="tools/ffmpeg", ffprobe_bin="tools/ffprobe",
+            )
+        finally:
+            os.chdir(prev_cwd)
+        self.assertEqual((r_rel2["status"], r_rel2["has_captions"]), ("cut", True))
+
+        # 5. Packet-boundary WAV chunks summing past container duration_s keep start_s <= end_s
+        over = self.root / "packet-overrun.mp4"
+        _write_fake_media(over, duration=6.0, chunk_durations=[3.008, 3.008, 0.064], extra_pad="overrun")
+        r_ov = self._cut_whole(rid, over, part_id="p-overrun", chunk_seconds=3)
+        self.assertEqual((r_ov["status"], r_ov["chunks"]), ("cut", 3))
+        over_part = next(p for p in self._row(rid)["parts"] if p["part_id"] == reccutlib.part_key_for("p-overrun"))
+        for ch in over_part["chunks"]:
+            self.assertLessEqual(ch["start_s"], ch["end_s"], ch)
+        self.assertEqual((over_part["chunks"][-1]["start_s"], over_part["chunks"][-1]["end_s"]), (6.016, 6.08))
+
+    def test_symlink_parent_resolution_numeric_chunks_and_duration_bounds(self):
+        rid = "rec-f1f1f1f1f1f1f1f1"
+        self._seed_row(rid, owner="own")
+
+        # 1. Numeric chunk sorting past chunk-9999 keeps order and monotonic timestamps
+        hi = self.root / "many-chunks.mp4"
+        _write_fake_media(
+            hi, duration=4.0, chunk_durations=[1.0, 1.0, 1.0, 1.0],
+            chunk_indices=[0, 1, 9999, 10000], extra_pad="hi-idx",
+        )
+        r_hi = self._cut_whole(rid, hi, part_id="p-hi", chunk_seconds=1)
+        self.assertEqual((r_hi["status"], r_hi["chunks"]), ("cut", 4))
+        hi_part = next(p for p in self._row(rid)["parts"] if p["part_id"] == reccutlib.part_key_for("p-hi"))
+        self.assertEqual(
+            [Path(c["file"]).name for c in hi_part["chunks"]],
+            ["chunk-0000.wav", "chunk-0001.wav", "chunk-9999.wav", "chunk-10000.wav"],
+        )
+        self.assertEqual([(c["index"], c["start_s"], c["end_s"]) for c in hi_part["chunks"]],
+                         [(0, 0.0, 1.0), (1, 1.0, 2.0), (2, 2.0, 3.0), (3, 3.0, 4.0)])
+
+        # 2. Unbounded container duration from ffprobe returns wait/no_index (no OverflowError)
+        huge = self.root / "huge-duration.mp4"
+        _write_fake_media(huge, duration=1e15, extra_pad="huge")
+        r_huge = self._cut_whole(rid, huge, part_id="p-huge")
+        self.assertEqual((r_huge["status"], r_huge["reason"]), ("wait", "no_index"))
+        fallback = reccutlib._resolve_part_started(
+            None, {"duration_s": 1e15, "creation_time": None}, None,
+            os.stat(huge), fallback_iso="2026-12-30T12:00:00Z",
+        )
+        self.assertEqual(fallback, "2026-12-30T12:00:00Z")
+
+        # 3. Kernel-order path resolution past directory symlink `u/link -> real/sub`
+        u_dir = self.root / "u"
+        real_dir = self.root / "real"
+        (real_dir / "sub").mkdir(parents=True)
+        u_dir.mkdir(parents=True)
+        os.symlink(str(real_dir / "sub"), str(u_dir / "link"))
+
+        # (a) Split-brain guard: `u/link/../meeting.mp4` must cut `real/meeting.mp4`, never `u/meeting.mp4`
+        real_m = real_dir / "meeting.mp4"
+        wrong_m = u_dir / "meeting.mp4"
+        _write_fake_media(real_m, duration=4.0, subtitle="1\n00:00:00,000 --> 00:00:02,000\nReal caption.\n", extra_pad="real")
+        _write_fake_media(wrong_m, duration=9.0, subtitle="1\n00:00:00,000 --> 00:00:02,000\nWRONG SECRET FILE\n", extra_pad="wrong")
+        via_link = u_dir / "link" / ".." / "meeting.mp4"
+        r_sym = self._cut_whole(rid, via_link, part_id="p-sym")
+        self.assertEqual((r_sym["status"], r_sym["duration_s"], r_sym["has_captions"]), ("cut", 4.0, True))
+        sym_part = next(p for p in self._row(rid)["parts"] if p["part_id"] == reccutlib.part_key_for("p-sym"))
+        cap_txt = (reccutlib.work_dir(self.state, rid) / sym_part["captions_file"]).read_text(encoding="utf-8")
+        self.assertIn("Real caption.", cap_txt)
+        self.assertNotIn("WRONG SECRET FILE", cap_txt)
+
+        # (b) Only `real/only_real.mp4` exists -> Look 2 cuts cleanly (not no_index) & part_key matches real
+        only_real = real_dir / "only_real.mp4"
+        _write_fake_media(only_real, duration=3.0, extra_pad="only-real")
+        via_only = u_dir / "link" / ".." / "only_real.mp4"
+        self.assertEqual(reccutlib.part_key_for(None, via_only), reccutlib.part_key_for(None, only_real))
+        self.assertNotEqual(reccutlib.part_key_for(None, via_only), reccutlib.part_key_for(None, u_dir / "only_real.mp4"))
+        r_only = self._cut_whole(rid, via_only)
+        self.assertEqual((r_only["status"], r_only["duration_s"]), ("cut", 3.0))
+
+        # (c) `state_dir` and `_resolve_tool` through `u/link/..` resolve in kernel order & keep leaf tool names
+        real_state = real_dir / "state"
+        recordingslib.write_json_0600(real_state / "meetings" / (rid + ".json"), {
+            "id": rid, "kind": "event", "owner": "own", "owner_by": "rule", "ask_reasons": [],
+            "attachments": [], "start": "2026-12-30T10:00:00Z", "end": "2026-12-30T11:00:00Z",
+        })
+        sym_ffprobe, _, _ = _make_fake_media_tools(real_dir / "tools")
+        alias_probe = real_dir / "tools" / "ffprobe-alias"
+        os.symlink(str(sym_ffprobe), str(alias_probe))
+        resolved_alias = reccutlib._resolve_tool(str(u_dir / "link" / ".." / "tools" / "ffprobe-alias"), "NAVIGATE_FFPROBE", "ffprobe")
+        self.assertEqual(resolved_alias, os.path.join(os.path.realpath(str(real_dir / "tools")), "ffprobe-alias"))
+        via_state = u_dir / "link" / ".." / "state"
+        via_probe = str(u_dir / "link" / ".." / "tools" / "ffprobe")
+        via_ffmpeg = str(u_dir / "link" / ".." / "tools" / "ffmpeg")
+        self.assertEqual(reccutlib.add_recording(
+            rid, only_real, part_id="p-st", now=self.t0,
+            state_dir=via_state, log_path=self.log, ffprobe_bin=via_probe, ffmpeg_bin=via_ffmpeg,
+        )["reason"], "first_look")
+        r_st = reccutlib.add_recording(
+            rid, only_real, part_id="p-st", now=self.t0 + datetime.timedelta(seconds=reccutlib.WHOLE_WAIT_S),
+            state_dir=via_state, log_path=self.log, ffprobe_bin=via_probe, ffmpeg_bin=via_ffmpeg,
+        )
+        self.assertEqual(r_st["status"], "cut")
+
+    def test_mid_hash_mid_probe_and_mid_cut_changes_preserve_whole_file_rule(self):
+        rid = "rec-f2f2f2f2f2f2f2f2"
+        self._seed_row(rid, owner="own")
+
+        # 1. Mid-hash unlink right before post-read os.stat() clears pending_looks and returns wait_s
+        unhash = self.root / "mid-hash-unlink.mp4"
+        _write_fake_media(unhash, duration=3.0, extra_pad="mh-u-1")
+        st_u = os.stat(unhash)
+        self.assertEqual(self._add(rid, unhash, part_id="p-mhu", now=self.t0)["reason"], "first_look")
+        real_stat = os.stat
+        u_names = {str(unhash), os.path.realpath(str(unhash))}
+        u_calls = [0]
+
+        def _unlink_on_post_hash_stat(p, *a, **kw):
+            if str(p) in u_names:
+                u_calls[0] += 1
+                if u_calls[0] == 2:
+                    unhash.unlink()
+            return real_stat(p, *a, **kw)
+
+        with unittest.mock.patch("os.stat", side_effect=_unlink_on_post_hash_stat):
+            r_mhu = self._add(rid, unhash, part_id="p-mhu", now=self.t0 + datetime.timedelta(seconds=600))
+        self.assertEqual((r_mhu["status"], r_mhu["reason"], r_mhu.get("wait_s")), ("wait", "growing", 600))
+        self.assertNotIn(reccutlib.part_key_for("p-mhu"), self._row(rid).get("pending_looks") or {})
+        _write_fake_media(unhash, duration=3.0, extra_pad="mh-u-2")
+        self.assertEqual(os.stat(unhash).st_size, st_u.st_size)
+        os.utime(unhash, ns=(st_u.st_atime_ns, st_u.st_mtime_ns))
+        r_mhu2 = self._add(rid, unhash, part_id="p-mhu", now=self.t0 + datetime.timedelta(seconds=1200))
+        self.assertEqual((r_mhu2["status"], r_mhu2["reason"]), ("wait", "first_look"))
+
+        # 2. Mid-hash growth records fresh post-growth stat so 600 s later it cuts without a second wait
+        grow_h = self.root / "mid-hash-grow.mp4"
+        _write_fake_media(grow_h, duration=3.0, extra_pad="g1")
+        self.assertEqual(self._add(rid, grow_h, part_id="p-mhg", now=self.t0)["reason"], "first_look")
+        g_names = {str(grow_h), os.path.realpath(str(grow_h))}
+        g_calls = [0]
+
+        def _grow_on_post_hash_stat(p, *a, **kw):
+            if str(p) in g_names:
+                g_calls[0] += 1
+                if g_calls[0] == 2:
+                    _write_fake_media(grow_h, duration=3.0, extra_pad="g1-grown-longer")
+            return real_stat(p, *a, **kw)
+
+        with unittest.mock.patch("os.stat", side_effect=_grow_on_post_hash_stat):
+            r_mhg = self._add(rid, grow_h, part_id="p-mhg", now=self.t0 + datetime.timedelta(seconds=600))
+        self.assertEqual((r_mhg["status"], r_mhg["reason"], r_mhg.get("wait_s")), ("wait", "growing", 600))
+        pend = (self._row(rid).get("pending_looks") or {})[reccutlib.part_key_for("p-mhg")]
+        self.assertEqual(pend["size"], os.stat(grow_h).st_size)
+        r_mhg2 = self._add(rid, grow_h, part_id="p-mhg", now=self.t0 + datetime.timedelta(seconds=1200))
+        self.assertEqual(r_mhg2["status"], "cut")
+
+        # 3. Mid-hash eviction to sibling .icloud placeholder returns not_downloaded and clears pending_looks
+        ev_h = self.root / "mid-hash-evict.mp4"
+        _write_fake_media(ev_h, duration=3.0, extra_pad="mhe")
+        self.assertEqual(self._add(rid, ev_h, part_id="p-mhe", now=self.t0)["reason"], "first_look")
+        ev_names = {str(ev_h), os.path.realpath(str(ev_h))}
+        ev_calls = [0]
+
+        def _evict_on_post_hash_stat(p, *a, **kw):
+            if str(p) in ev_names:
+                ev_calls[0] += 1
+                if ev_calls[0] == 2:
+                    ev_h.unlink()
+                    (self.root / ".mid-hash-evict.mp4.icloud").write_bytes(b"placeholder")
+            return real_stat(p, *a, **kw)
+
+        with unittest.mock.patch("os.stat", side_effect=_evict_on_post_hash_stat):
+            r_mhe = self._add(rid, ev_h, part_id="p-mhe", now=self.t0 + datetime.timedelta(seconds=600))
+        self.assertEqual((r_mhe["status"], r_mhe["reason"]), ("wait", "not_downloaded"))
+        self.assertNotIn(reccutlib.part_key_for("p-mhe"), self._row(rid).get("pending_looks") or {})
+
+        # 4. Mid-probe unlink clears pending_looks instead of keeping expired first_seen as no_index
+        mp_u = self.root / "mid-probe-unlink.mp4"
+        _write_fake_media(mp_u, duration=3.0, unlink_on_probe=mp_u, extra_pad="mp-u-1")
+        st_mpu = os.stat(mp_u)
+        r_mpu = self._cut_whole(rid, mp_u, part_id="p-mpu", t_start=self.t0)
+        self.assertEqual((r_mpu["status"], r_mpu["reason"], r_mpu.get("wait_s")), ("wait", "growing", 600))
+        self.assertNotIn(reccutlib.part_key_for("p-mpu"), self._row(rid).get("pending_looks") or {})
+        _write_fake_media(mp_u, duration=3.0, extra_pad="mp-u-2")
+        os.utime(mp_u, ns=(st_mpu.st_atime_ns, st_mpu.st_mtime_ns))
+        r_mpu2 = self._add(rid, mp_u, part_id="p-mpu", now=self.t0 + datetime.timedelta(seconds=601))
+        self.assertEqual((r_mpu2["status"], r_mpu2["reason"]), ("wait", "first_look"))
+
+        # 5. Mid-probe chmod 000 returns not_permitted and clears pending_looks (non-root)
+        if os.geteuid() != 0:
+            mp_p = self.root / "mid-probe-perm.mp4"
+            _write_fake_media(mp_p, duration=3.0, chmod0_on_probe=mp_p, extra_pad="mp-p")
+            try:
+                r_mpp = self._cut_whole(rid, mp_p, part_id="p-mpp", t_start=self.t0)
+                self.assertEqual((r_mpp["status"], r_mpp["reason"]), ("wait", "not_permitted"))
+                self.assertNotIn(reccutlib.part_key_for("p-mpp"), self._row(rid).get("pending_looks") or {})
+            finally:
+                mp_p.chmod(0o600)
+
+        # 6. Mid-cut unlink on captioned file causes subtitle ffmpeg failure -> wait/growing & clears pending
+        mc_u = self.root / "mid-cut-sub-unlink.mp4"
+        _write_fake_media(
+            mc_u, duration=3.0, subtitle="1\n00:00:00,000 --> 00:00:01,000\nRobin: Hi.\n",
+            unlink_on_cut=mc_u, extra_pad="mc-u-1",
+        )
+        st_mcu = os.stat(mc_u)
+        r_mcu = self._cut_whole(rid, mc_u, part_id="p-mcu", t_start=self.t0)
+        self.assertEqual((r_mcu["status"], r_mcu["reason"], r_mcu.get("wait_s")), ("wait", "growing", 600))
+        self.assertNotIn(reccutlib.part_key_for("p-mcu"), self._row(rid).get("pending_looks") or {})
+        _write_fake_media(mc_u, duration=3.0, extra_pad="mc-u-2")
+        os.utime(mc_u, ns=(st_mcu.st_atime_ns, st_mcu.st_mtime_ns))
+        r_mcu2 = self._add(rid, mc_u, part_id="p-mcu", now=self.t0 + datetime.timedelta(seconds=601))
+        self.assertEqual((r_mcu2["status"], r_mcu2["reason"]), ("wait", "first_look"))
+
+    def test_boundary_timestamps_percent_state_dir_fresh_clock_and_exec_oserror(self):
+        rid = "rec-f3f3f3f3f3f3f3f3"
+        self._seed_row(rid, owner="own")
+
+        # 1. Boundary UTC-overflowing creation_time tags are ignored cleanly; boundary --started raises ValueError
+        ovf_tag = self.root / "ovf-tag.mp4"
+        _write_fake_media(ovf_tag, duration=3.0, creation_time="0001-01-01T00:00:00+02:00", extra_pad="ovf-tag")
+        r_ovf = self._cut_whole(rid, ovf_tag, part_id="p-ovf-tag")
+        self.assertEqual(r_ovf["status"], "cut")
+        with self.assertRaises(ValueError):
+            self._add(rid, ovf_tag, part_id="p-ovf-started", started="0001-01-01T00:00:00+05:00")
+        with self.assertRaises(ValueError):
+            self._add(rid, ovf_tag, part_id="p-ovf-started2", started="9999-12-31T23:59:59-05:00")
+
+        # 2. Percent signs in state_dir (and direct _cut_media out_dir) do not break ffmpeg segment template
+        pct_state = self.root / "100%work" / "state"
+        recordingslib.write_json_0600(pct_state / "meetings" / (rid + ".json"), {
+            "id": rid, "kind": "event", "owner": "own", "owner_by": "rule", "ask_reasons": [],
+            "attachments": [], "start": "2026-12-30T10:00:00Z", "end": "2026-12-30T11:00:00Z",
+        })
+        pct_media = self.root / "pct.mp4"
+        _write_fake_media(pct_media, duration=4.0, subtitle="1\n00:00:00,000 --> 00:00:01,000\nOk.\n", extra_pad="pct")
+        self.assertEqual(reccutlib.add_recording(
+            rid, pct_media, part_id="p-pct", now=self.t0, state_dir=pct_state, log_path=self.log,
+            ffmpeg_bin=str(self.ffmpeg), ffprobe_bin=str(self.ffprobe),
+        )["reason"], "first_look")
+        r_pct = reccutlib.add_recording(
+            rid, pct_media, part_id="p-pct", now=self.t0 + datetime.timedelta(seconds=reccutlib.WHOLE_WAIT_S),
+            state_dir=pct_state, log_path=self.log, ffmpeg_bin=str(self.ffmpeg), ffprobe_bin=str(self.ffprobe),
+        )
+        self.assertEqual((r_pct["status"], r_pct["has_captions"]), ("cut", True))
+
+        # Direct _cut_media with out_dir in a separate `%`-bearing folder also escapes `%` cleanly
+        sep_stage = self.root / "sep-stage"
+        sep_out = self.root / "50%out"
+        sep_stage.mkdir()
+        sep_out.mkdir()
+        sep_link = sep_stage / "in.mp4"
+        os.symlink(str(pct_media), str(sep_link))
+        sep_chunks, sep_caps, _ = reccutlib._cut_media(sep_link, sep_out, 4.0, True, 1, 2, str(self.ffmpeg))
+        self.assertEqual((len(sep_chunks), sep_caps), (2, True))
+
+        # 3. Long cut with mid-cut growth and now=None stamps first_seen at post-cut observation time
+        slow_f = self.root / "slow-grow.mp4"
+        _write_fake_media(slow_f, duration=3.0, mutate_on_cut=slow_f, extra_pad="slow")
+        clock_val = [datetime.datetime(2026, 12, 30, 12, 0, 0, tzinfo=datetime.timezone.utc)]
+        real_dt = datetime.datetime
+
+        class _StepDatetime(real_dt):
+            @classmethod
+            def now(cls, tz=None):
+                return clock_val[0] if tz is None else clock_val[0].astimezone(tz)
+
+        real_cut_media = reccutlib._cut_media
+
+        def _advancing_cut(*args, **kwargs):
+            res = real_cut_media(*args, **kwargs)
+            clock_val[0] = clock_val[0] + datetime.timedelta(seconds=605)
+            return res
+
+        with unittest.mock.patch.object(reccutlib.datetime, "datetime", _StepDatetime), \
+             unittest.mock.patch.object(reccutlib, "_cut_media", side_effect=_advancing_cut):
+            r_s1 = reccutlib.add_recording(
+                rid, slow_f, part_id="p-slow", now=None, state_dir=self.state, log_path=self.log,
+                ffmpeg_bin=str(self.ffmpeg), ffprobe_bin=str(self.ffprobe),
+            )
+            self.assertEqual((r_s1["status"], r_s1["reason"]), ("wait", "first_look"))
+            clock_val[0] = datetime.datetime(2026, 12, 30, 12, 10, 0, tzinfo=datetime.timezone.utc)
+            r_s2 = reccutlib.add_recording(
+                rid, slow_f, part_id="p-slow", now=None, state_dir=self.state, log_path=self.log,
+                ffmpeg_bin=str(self.ffmpeg), ffprobe_bin=str(self.ffprobe),
+            )
+            self.assertEqual((r_s2["status"], r_s2["reason"], r_s2.get("wait_s")), ("wait", "growing", 600))
+            pend_slow = self._row(rid)["pending_looks"][reccutlib.part_key_for("p-slow")]
+            self.assertEqual(pend_slow["first_seen"], "2026-12-30T12:20:05Z")
+            clock_val[0] = datetime.datetime(2026, 12, 30, 12, 20, 6, tzinfo=datetime.timezone.utc)
+            r_s3 = reccutlib.add_recording(
+                rid, slow_f, part_id="p-slow", now=None, state_dir=self.state, log_path=self.log,
+                ffmpeg_bin=str(self.ffmpeg), ffprobe_bin=str(self.ffprobe),
+            )
+            self.assertEqual((r_s3["status"], r_s3["reason"], r_s3.get("wait_s")), ("wait", "settling", 599))
+
+        # 4. Non-FileNotFoundError OSError launching ffprobe or ffmpeg wraps into CutError (never raw OSError)
+        bad_bin = self.root / "bad-exec-bin"
+        bad_bin.write_bytes(b"\x00\x01\x02not-elf")
+        bad_bin.chmod(0o755)
+        exec_f = self.root / "exec-err.mp4"
+        _write_fake_media(exec_f, duration=3.0, extra_pad="exec-err")
+        self.assertEqual(self._add(rid, exec_f, part_id="p-ex1", now=self.t0)["reason"], "first_look")
+        with self.assertRaises(reccutlib.CutError) as ctx_p:
+            reccutlib.add_recording(
+                rid, exec_f, part_id="p-ex1", now=self.t0 + datetime.timedelta(seconds=600),
+                state_dir=self.state, log_path=self.log, ffprobe_bin=str(bad_bin), ffmpeg_bin=str(self.ffmpeg),
+            )
+        self.assertIn("ffprobe failed to start:", str(ctx_p.exception))
+        self.assertNotIn(str(bad_bin), str(ctx_p.exception))
+        with self.assertRaises(reccutlib.CutError) as ctx_f:
+            reccutlib.add_recording(
+                rid, exec_f, part_id="p-ex1", now=self.t0 + datetime.timedelta(seconds=600),
+                state_dir=self.state, log_path=self.log, ffprobe_bin=str(self.ffprobe), ffmpeg_bin=str(bad_bin),
+            )
+        self.assertIn("ffmpeg failed to start:", str(ctx_f.exception))
+        self.assertNotIn(str(bad_bin), str(ctx_f.exception))
+
+    def test_part_identity_replaced_bytes_and_leftover_versions(self):
+        rid = "rec-f4f4f4f4f4f4f4f4"
+        self._seed_row(rid, owner="own")
+        wdir = reccutlib.work_dir(self.state, rid)
+        hour = datetime.timedelta(hours=1)
+
+        # 1. Another recording saved under a used path is refused, and the first part keeps its sound
+        same = self.root / "Quartz Lantern Recording.mp4"
+        _write_fake_media(same, duration=4.0, extra_pad="one")
+        first = self._cut_whole(rid, same)
+        key = first["part_id"]
+        one = same.read_bytes()
+        _write_fake_media(same, duration=6.0, extra_pad="two-longer")
+        with self.assertRaises(reccutlib.CutRefused) as ctx:
+            self._cut_whole(rid, same, t_start=self.t0 + hour)
+        self.assertIn(f"--part-id {key} to replace it", str(ctx.exception))
+        self.assertNotIn("Quartz", str(ctx.exception))
+        self.assertTrue((wdir / "parts" / key / "v1" / "chunk-0000.wav").is_file())
+        self.assertEqual([p["duration_s"] for p in self._row(rid)["parts"]], [4.0])
+
+        # 2. The printed id is taken back as it stands: a new version, said on the line, with no second wait
+        stale = wdir / "parts" / key / "v0"
+        stale.mkdir()
+        (stale / "chunk-0000.wav").write_bytes(b"left by a killed run")
+        v2 = self._add(rid, same, now=self.t0 + 2 * hour, part_id=key)
+        self.assertEqual((v2["status"], v2["part_id"], v2["version"], v2["parts_total"]), ("cut", key, 2, 1))
+        self.assertIn("v2  replaces=v1", reccutlib.format_add(v2))
+        self.assertEqual([d.name for d in (wdir / "parts" / key).iterdir()], ["v2"])
+        # an id of that form which this meeting never printed is hashed like any other
+        self.assertNotEqual(reccutlib._part_key_in_row({}, "p-" + "0" * 16, "/x"), "p-" + "0" * 16)
+
+        # 3. Replaced bytes are told apart from a stored duplicate, and come back only on --add-replaced
+        back = self.root / "back.mp4"
+        back.write_bytes(one)
+        r_old = self._cut_whole(rid, back, t_start=self.t0 + 3 * hour)
+        self.assertEqual((r_old["status"], r_old["replaced"], r_old["version"]), ("duplicate", True, 2))
+        self.assertIn("--add-replaced", reccutlib.format_add(r_old))
+        r_add = self._add(rid, back, now=self.t0 + 4 * hour, add_replaced=True)
+        self.assertEqual((r_add["status"], r_add["version"], r_add["parts_total"]), ("cut", 1, 2))
+        r_now = self._add(rid, back, now=self.t0 + 5 * hour)
+        self.assertEqual((r_now["status"], r_now["replaced"]), ("duplicate", False))
+
+        # 4. A touched file and a copy answer duplicate at every look after the first two
+        os.utime(back, ns=(1, 1))
+        copy = self.root / "copy.mp4"
+        copy.write_bytes(one)
+        for path in (back, copy):
+            got = [self._add(rid, path, now=self.t0 + (6 + n) * hour) for n in range(4)]
+            self.assertEqual([g.get("reason") or g["status"] for g in got], ["first_look"] + ["duplicate"] * 3)
+
+    def test_short_sound_broken_tools_and_unreadable_captions(self):
+        rid = "rec-f5f5f5f5f5f5f5f5"
+        self._seed_row(rid, owner="own")
+        when = self.t0 + datetime.timedelta(seconds=1200)
+
+        # 1. ffmpeg's own word for missing bytes, or sound well short of the index, waits with the looks kept
+        for n, more in enumerate(({"cut_says": "stream 0, offset 0x1: partial file\n"},
+                                  {"cut_says": "File ended prematurely at pos. 9\n"},
+                                  {"audio_s": 60.0})):
+            path = self.root / f"short-{n}.mp4"
+            _write_fake_media(path, duration=60.0, chunk_durations=[20.0], extra_pad=str(n), **more)
+            got = self._cut_whole(rid, path, part_id=f"short-{n}")
+            self.assertEqual((got["status"], got["reason"]), ("wait", "incomplete"))
+            self.assertEqual(self._add(rid, path, part_id=f"short-{n}", now=when)["reason"], "incomplete")
+        self.assertNotIn("parts", self._row(rid))
+        # video that outlasts whole sound is no missing sound
+        longer = self.root / "longer.mp4"
+        _write_fake_media(longer, duration=60.0, chunk_durations=[20.0], audio_s=20.0)
+        self.assertEqual(self._cut_whole(rid, longer, part_id="longer")["status"], "cut")
+
+        # 2. No sound track and an ffprobe that died are said as such, never as a missing index
+        mute = self.root / "mute.mp4"
+        _write_fake_media(mute, duration=3.0, has_audio=False)
+        with self.assertRaisesRegex(reccutlib.CutRefused, "no sound track"):
+            self._cut_whole(rid, mute, part_id="mute")
+        dead = self.root / "dead.mp4"
+        _write_fake_media(dead, duration=3.0, probe_signal=int(signal.SIGUSR1))
+        with self.assertRaisesRegex(reccutlib.CutError, "stopped by a signal"):
+            self._cut_whole(rid, dead, part_id="dead")
+
+        # 3. Captions ffmpeg cannot read never cost the sound
+        subs = self.root / "subs.mp4"
+        _write_fake_media(subs, duration=3.0, subtitle="half", subtitle_codec="ttml", sub_fail=True)
+        got = self._cut_whole(rid, subs, part_id="subs")
+        self.assertEqual((got["status"], got["has_captions"], got["captions_error"]), ("cut", False, True))
+        self.assertIn("captions=unreadable", reccutlib.format_add(got))
+        self.assertEqual(list((reccutlib.work_dir(self.state, rid) / "parts").glob("*/v1/captions.srt")), [])
+
+    def test_real_ffmpeg_timeline_truncation_and_title(self):
+        """Late sound, a gap, a cut-off file and a titled one, on real FFmpeg; printed skip elsewhere."""
+        ffmpeg, ffprobe = shutil.which("ffmpeg"), shutil.which("ffprobe")
+        if not (ffmpeg and ffprobe):
+            print("  skipped: real ffmpeg timeline case (ffmpeg/ffprobe not installed)", flush=True)
+            self.skipTest("ffmpeg/ffprobe not installed")
+        rid = "rec-f6f6f6f6f6f6f6f6"
+        self._seed_row(rid, owner="own")
+        tone = ["-f", "lavfi", "-i", "sine=frequency=300:duration=20"]
+
+        def _make(name, *args):
+            out = self.root / name
+            r = subprocess.run([ffmpeg, "-nostdin", "-loglevel", "error", "-y", *args, str(out)],
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return out
+
+        def _cut(path):
+            return self._cut_whole(rid, path, part_id=path.name, chunk_seconds=10, ffmpeg_bin=ffmpeg, ffprobe_bin=ffprobe)
+
+        def _part(path):
+            return next(p for p in self._row(rid)["parts"] if p["part_id"] == reccutlib.part_key_for(path.name))
+
+        late = _make("late.mp4", "-f", "lavfi", "-i", "color=size=16x16:rate=5:duration=28", "-itsoffset", "8", *tone,
+                     "-map", "0:v", "-map", "1:a", "-c:v", "mpeg4", "-c:a", "aac")
+        gap = _make("gap.mkv", *tone, "-af", "aselect='lt(t,5)+gt(t,15)'", "-c:a", "aac")
+        # a file whose own clock starts late is whole too: ffmpeg cuts it from its first moment
+        shifted = _make("shifted.ts", *tone, "-c:a", "aac", "-output_ts_offset", "30")
+        for path, end in ((late, 28.0), (gap, 20.0), (shifted, 20.0)):
+            self.assertEqual(_cut(path)["status"], "cut")
+            self.assertAlmostEqual(_part(path)["chunks"][-1]["end_s"], end, delta=0.3)
+
+        for name, args in (("whole.mp4", ["-movflags", "+faststart"]), ("whole.mkv", [])):
+            data = _make(name, *tone, "-c:a", "aac", *args).read_bytes()
+            short = self.root / ("short-" + name)
+            short.write_bytes(data[:len(data) * 2 // 5])
+            got = _cut(short)
+            self.assertEqual((got["status"], got.get("reason")), ("wait", "incomplete"), name)
+
+        titled = _make("titled.m4a", *tone, "-c:a", "aac", "-metadata", "title=Quartz Lantern Tag")
+        self.assertEqual(_cut(titled)["status"], "cut")
+        for ch in _part(titled)["chunks"]:
+            self.assertNotIn(b"Quartz", (reccutlib.work_dir(self.state, rid) / ch["file"]).read_bytes())
+
+    def test_real_ffmpeg_subtitle_track_and_no_captions(self):
+        """Real MP4 subtitle track and no-caption cut where FFmpeg is installed; printed skip elsewhere."""
+        real_ffmpeg = shutil.which("ffmpeg")
+        real_ffprobe = shutil.which("ffprobe")
+        if not (real_ffmpeg and real_ffprobe):
+            print("  skipped: real ffmpeg subtitle track case (ffmpeg/ffprobe not installed)", flush=True)
+            self.skipTest("ffmpeg/ffprobe not installed")
+
+        rid = "rec-dddddddddddddddd"
+        self._seed_row(rid, owner="own")
+        srt_src = self.root / "caps.srt"
+        srt_src.write_text(
+            "1\n00:00:00,500 --> 00:00:02,000\nSpeaker One: I will send the revised plan.\n\n"
+            "2\n00:00:02,500 --> 00:00:03,800\nSpeaker Two: Thank you.\n",
+            encoding="utf-8",
+        )
+        mp4_with_sub = self.root / "Quartz Lantern Real 1234.mp4"
+        r_build = subprocess.run(
+            [
+                real_ffmpeg, "-nostdin", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono",
+                "-i", str(srt_src),
+                "-t", "4", "-c:a", "aac", "-c:s", "mov_text",
+                str(mp4_with_sub),
+            ],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(r_build.returncode, 0, r_build.stderr)
+
+        r1 = reccutlib.add_recording(
+            rid, mp4_with_sub, part_id="real-sub", chunk_seconds=2,
+            now=self.t0, state_dir=self.state, log_path=self.log,
+            ffmpeg_bin=real_ffmpeg, ffprobe_bin=real_ffprobe,
+        )
+        self.assertEqual((r1["status"], r1["reason"]), ("wait", "first_look"))
+        r2 = reccutlib.add_recording(
+            rid, mp4_with_sub, part_id="real-sub", chunk_seconds=2,
+            now=self.t0 + datetime.timedelta(seconds=reccutlib.WHOLE_WAIT_S),
+            state_dir=self.state, log_path=self.log,
+            ffmpeg_bin=real_ffmpeg, ffprobe_bin=real_ffprobe,
+        )
+        self.assertEqual((r2["status"], r2["has_captions"]), ("cut", True))
+        self.assertGreaterEqual(r2["chunks"], 2)
+        wdir = reccutlib.work_dir(self.state, rid)
+        row = self._row(rid)
+        part = row["parts"][0]
+        for ch in part["chunks"]:
+            with wave.open(str(wdir / ch["file"]), "rb") as wf:
+                self.assertEqual((wf.getnchannels(), wf.getsampwidth(), wf.getframerate()), (1, 2, 16000))
+                self.assertGreater(wf.getnframes(), 0)
+        cap_text = (wdir / part["captions_file"]).read_text(encoding="utf-8")
+        self.assertIn("I will send the revised plan.", cap_text)
+        self.assertNotIn("Quartz Lantern", json.dumps(row) + self.log.read_text(encoding="utf-8"))
+
+        # Real MP4 with no caption stream goes on without captions
+        mp4_no_sub = self.root / "plain.mp4"
+        r_build2 = subprocess.run(
+            [
+                real_ffmpeg, "-nostdin", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono",
+                "-t", "2", "-c:a", "aac", str(mp4_no_sub),
+            ],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(r_build2.returncode, 0, r_build2.stderr)
+        reccutlib.add_recording(
+            rid, mp4_no_sub, part_id="real-nosub",
+            now=self.t0, state_dir=self.state, log_path=self.log,
+            ffmpeg_bin=real_ffmpeg, ffprobe_bin=real_ffprobe,
+        )
+        r_ns = reccutlib.add_recording(
+            rid, mp4_no_sub, part_id="real-nosub",
+            now=self.t0 + datetime.timedelta(seconds=reccutlib.WHOLE_WAIT_S),
+            state_dir=self.state, log_path=self.log,
+            ffmpeg_bin=real_ffmpeg, ffprobe_bin=real_ffprobe,
+        )
+        self.assertEqual((r_ns["status"], r_ns["has_captions"]), ("cut", False))
+
+        # Truncated/indexless file waits with no_index
+        bad_mp4 = self.root / "truncated.mp4"
+        bad_mp4.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 4096)
+        reccutlib.add_recording(
+            rid, bad_mp4, part_id="real-bad",
+            now=self.t0, state_dir=self.state, log_path=self.log,
+            ffmpeg_bin=real_ffmpeg, ffprobe_bin=real_ffprobe,
+        )
+        r_bad = reccutlib.add_recording(
+            rid, bad_mp4, part_id="real-bad",
+            now=self.t0 + datetime.timedelta(seconds=reccutlib.WHOLE_WAIT_S),
+            state_dir=self.state, log_path=self.log,
+            ffmpeg_bin=real_ffmpeg, ffprobe_bin=real_ffprobe,
+        )
+        self.assertEqual((r_bad["status"], r_bad["reason"]), ("wait", "no_index"))
 
 
 if __name__ == "__main__":

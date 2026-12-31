@@ -134,6 +134,18 @@
   is `deck.generator-drift` whatever `builder.require_content_file` says. The skill tells the author to decide slide by
   slide, and no check counts visuals. The other kinds and SVG stay refused; the admiral and slides with neither key
   build byte for byte as before.
+- meeting-recordings S2 (2026-12-30): added `lib/reccutlib.py` and `navigate recordings add <id> <file>` to cut
+  16 kHz mono WAV sound chunks and any embedded caption stream from a local recording file. Refuses any meeting whose
+  state row is not `own` before touching the file, never prints or logs input filenames or paths, enforces the
+  two-looks 10-minute whole-file rule (`first_look`, `settling`, `growing`, `no_index`, `incomplete`, `not_downloaded`,
+  `not_permitted`), deduplicates equal bytes across parts and prior versions, orders parts by start time, versions new
+  bytes under a known part id (including late-arriving captions) while preserving meeting action keys, runs `ffprobe`
+  and `ffmpeg` only through an opaque symlink inside a mode-0700 folder, and teaches `navigate setup` to install
+  `ffmpeg` via Homebrew when missing. A cut-off file waits (`incomplete`), chunk times follow the container's clock
+  through a late start or a gap (MP4 and MKV), other bytes at a used path are refused, bytes a later version replaced come back only
+  with `--add-replaced`, and a caption stream ffmpeg cannot read never costs the sound. A `--started` given for a file
+  already cut corrects its start and the parts' order, and later versions keep it. Portable stand-in cases and guarded
+  real-FFmpeg cases live in `tests/recordings.py`.
 - meeting-recordings S4: `lib/promiselib.py` checks the promises a model finds in a meeting (`ASK`, `check`), holds the
   rule that makes two sources' candidates one action, and finds the owner's plainest promises when no model may run.
   `sparks acts` carries a pool note's `promise: plain|soft|accepted` and reads no promise from a note with `## Actions`.
