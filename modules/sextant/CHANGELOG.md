@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- coding-scope S9 (2026-12-30): `bin/navigate` (`orgs_dir()`) drops its S5 overlay-marker fallback now that S6's `links`
+  row provides `sextant/organizations` on every host (`tests/navigate.sh`).
 - imessage-rig S9 (2026-12-29): `sparks --chain` (`lib/chainlib.py`) now forwards SIGINT,
   SIGTERM, SIGHUP and SIGQUIT (preserving any signal inherited as ignored) to its active pass,
   waits boundedly for the pass to stop its intake group before releasing `chain.lock` and

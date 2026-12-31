@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- coding-scope S9 (2026-12-30): `hooks/contacts_scope.py` (`seats_file()`) drops its S5 overlay-marker fallback now
+  that S6's `links` row provides `comms/seats.json` on every host (`tests/contacts_scope.sh`).
 - suite-job-guard (2026-12-28): `tests/check.sh` runs under the shared launcher sentinel in `modules/regatta/tests/lib/suite.sh`.
 - `foreign_handles(book, caller, channel)` and `mail_hidden(…)`: the one judge of what a confidential scope hides outside it. whatsapp-rig,
   gmail-rig and outlook-rig ask it. `API` stays 1.

@@ -3,6 +3,8 @@
 ## Unreleased
 
 - `jev`: read the local non-Drive key copy (`regatta/jev.env`) ahead of a Drive-backed `regatta/.env` outside `claude-host`, keep `.env` first wherever it reads without Drive so rotated keys take effect, keep trying a Drive-backed `.env` while `jev.env` is absent, refuse symlinked or non-regular `jev.env`, and name `jev.env` on a 401/403 from the copy (jev-gates-split S8).
+- coding-scope S9 (2026-12-30): dropped the two temporary S5 `root` rows for `comms/hooks/contacts_scope.py` and
+  `sextant/bin/navigate` from `tests/overlay_refs.txt` along with their overlay-marker fallbacks.
 - Worktree owner writes share a stable lock with checkpoint claims and interrupted merge cleanup.
 
 - The open-berth missing-registry fixture places its overlay marker after core import, so the case reaches
