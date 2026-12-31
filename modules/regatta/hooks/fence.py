@@ -9,8 +9,11 @@ The box: <arm dir>/box, the one folder an arm may write — `copy/` (the commit'
 home), `tmp/`. What the caller keeps (the prompt, the paper, the CLI's log, the proxy's log, the profile)
 sits beside the box, out of the arm's reach: a log the record is read from is never one the arm could edit.
 
-    profile(box, port, reads, ro)      the seatbelt's text: h-lib's narrowed template (H6) with P2's network
-    probe(profile_path, box, port, user=)   [] when the profile holds, else each case that did not (no model call)
+    profile(box, port, reads, ro, own) the seatbelt's text: h-lib's narrowed template (H6) with P2's network, OWN the
+                                       ports the arm's own servers answer it on (claim_ports)
+    claim_ports()                      a few localhost ports held for one arm; ports_env(ports) tells it which
+    end_servers(ports, user)           the servers an ended arm left on its ports, ended
+    probe(profile_path, box, port, user=, own=)   [] when the profile holds, else each case that did not (no model call)
     wrap(argv, profile_path)           argv under sandbox-exec; wrap_as(argv, profile, user, env) as the arm's own user
     Proxy(hosts, research, log, on_vendor, trigger)   the door: CONNECT and plain http, every address judged at
                                        connect time; ON_VENDOR runs once, at the first allowed connection to a
@@ -36,14 +39,17 @@ probe use Seatbelt and KERN_PROCARGS2. Linux vendor builders share only the agy 
 their native sandbox is checked by wharf-runs. Nothing here calls a model.
 """
 import errno
+import glob
 import hashlib
 import ipaddress
 import json
 import os
+import random
 import re
 import select
 import shlex
 import shutil
+import signal
 import socket
 import socketserver
 import stat
@@ -408,6 +414,10 @@ def install_of(binary):
 # with `lsd.open` alone shut the app still starts, and with `launchservicesd` alone shut `open` exits 1 and the app
 # starts all the same, so probe()'s case, which reads that exit code, is no proof without these rows. The Apple events
 # service goes with them: it reaches an app that already runs, which needs no start.
+# OPENSSL_ETC: Homebrew's OpenSSL config folder of any version, re-opened by its shape, never by one number: Homebrew's
+# node links the newest one and dies at its start where openssl.cnf is refused (openssl@4 on every council Mac,
+# 2026-12-31, while the rule named openssl@3 alone). Nothing else under /opt/homebrew/etc matches it.
+OPENSSL_ETC = r"/opt/homebrew/etc/openssl@[0-9][0-9.]*"
 VAR_DB_CLOSED = tuple(os.path.join(VAR_DB, x) for x in ("diagnostics", "uuidtext", "com.apple.xpc.launchd"))
 # what probe() also asks of the folder: world-readable, so the case means something on an account that is no admin
 VAR_DB_PROBED = VAR_DB_CLOSED + tuple(os.path.join(VAR_DB, x) for x in ("CoreDuet", "com.apple.backgroundtaskmanagement",
@@ -434,14 +444,209 @@ CLOSED = """(deny mach-lookup (global-name "com.apple.pasteboard.1") (global-nam
   (global-name "com.apple.coreservices.appleevents"))
 (deny file-read* (subpath "/opt/homebrew/var") (subpath "/opt/homebrew/etc"))
 (deny file-read* %s)
-(allow file-read* (subpath "/opt/homebrew/etc/openssl@3") (subpath "/opt/homebrew/etc/ca-certificates"))""" % " ".join(
-    '(subpath "%s")' % p for p in VAR_DB_CLOSED)
+(allow file-read* (regex #"^%s(/|$)") (subpath "/opt/homebrew/etc/ca-certificates"))
+(deny file-read* (regex #"^%s/private(/|$)"))""" % (   # private/: where a key made on this Mac would sit
+    " ".join('(subpath "%s")' % p for p in VAR_DB_CLOSED), OPENSSL_ETC, OPENSSL_ETC)
 
 
-def profile(box, port, reads=(), ro=()):
+# ---- an arm's own ports ------------------------------------------------------------------------
+# An arm is a designer who runs what it builds (the owner, 2026-12-31), and a web prototype is a server and a client on
+# one machine. The seatbelt let an arm bind and accept on localhost but never connect there, so neither curl nor a
+# browser reached a server of its own. Each arm now gets OWN_PORTS_EACH ports of the pool below, and its profile lets it
+# connect to those alone.
+# What keeps two arms blind to each other is the pool: EVERY profile refuses a bind and an inbound connection on each
+# pool port but its own, so a pool port is only ever answered by the arm that holds it. Opening the outbound half alone
+# would leave a road: any arm may listen on localhost, so one squatting on another's port would be reached by it.
+# What stops two arms from being given one port is the claim: a UDP socket bound on it for the arm's life, by the
+# launcher. The kernel hands a UDP port to one socket on the machine, whichever process or user asks (the Codex arm's
+# launcher is another process than council's, and another council may run), frees it when the holder dies, and leaves
+# the TCP port of the same number, the arm's to bind as its own macOS user, untouched. A TCP hold would refuse the arm.
+# The claim binds nobody but these launchers. So the pool sits below the ports macOS hands out by itself (49152 up:
+# net.inet.ip.portrange.first), in a run /etc/services names nothing in: a service lands here only by asking for the
+# number. One that does before the start is passed over (claim_ports) or refuses the arm (probe() listens on each port
+# itself); one that does later, while the arm is not listening there, is what the arm then reaches. Residue, stated.
+# An arm's server answers at every address of the Mac it binds: SBPL's `localhost` is any address of this machine, a
+# host may be that or `*` alone, and node listens on every address when it is given none. So one that names no address
+# answers the network, on these ports as it always could on any other; the prompt says to name 127.0.0.1.
+# A server its arm detached outlives the arm's process group: end_servers ends it before the claims go.
+OWN_PORTS = range(46100, 46196)   # 96: 32 arms at once on one Mac; one more gets none, as before they existed
+OWN_PORTS_EACH = 3                # a page's server, the API behind it, and one to spare
+OWN_PORTS_VAR = "REGATTA_ARM_PORTS"
+# a client told of our proxy sends it every request, and the proxy refuses loopback (Proxy.judge): these names go direct.
+# By name, as curl reads no port in NO_PROXY; it opens nothing, as every other localhost port is the seatbelt's to refuse
+OWN_PORTS_NO_PROXY = "127.0.0.1,localhost,::1"
+
+
+def _tcp_free(port):
+    """Nothing listens on PORT at any address of this Mac: bound on both loopback addresses and both wildcards in turn,
+    without SO_REUSEADDR, so the kernel counts a listener on one address alone (the LAN's) as a conflict. Never a
+    listen: the wildcard answers nobody meanwhile. A connection that just ended there reads as taken for a while."""
+    for family, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1"),
+                         (socket.AF_INET, "0.0.0.0"), (socket.AF_INET6, "::")):
+        try:
+            with socket.socket(family, socket.SOCK_STREAM) as s:
+                s.bind((host, port))
+        except OSError as e:
+            if e.errno not in (errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL):   # no IPv6 here: nothing listens on it either
+                return False
+    return True
+
+
+def claim_ports(n=OWN_PORTS_EACH, but=()):
+    """N ports of the pool, none of BUT, held for one arm: the UDP sockets that claim them, which the caller keeps open
+    for the arm's life (their numbers: getsockname()[1]); [] where the pool has no N free ones, never fewer than asked."""
+    held = []
+    for port in random.sample(OWN_PORTS, len(OWN_PORTS)):
+        if port in but:
+            continue
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.bind(("127.0.0.1", port))   # first, so that two launchers never judge one port at once
+        except OSError:
+            s.close()
+            continue
+        if not _tcp_free(port):
+            s.close()
+            continue
+        held.append(s)
+        if len(held) == n:
+            return held
+    for s in held:
+        s.close()
+    return []
+
+
+def ports_env(ports):
+    """What tells an arm of its own ports, and its clients not to ask the proxy for them; {} with none."""
+    if not ports:
+        return {}
+    return {OWN_PORTS_VAR: " ".join(str(p) for p in ports), "NO_PROXY": OWN_PORTS_NO_PROXY,
+            "no_proxy": OWN_PORTS_NO_PROXY}
+
+
+def _own_port_rules(own):
+    """The profile's lines on the pool: every port of it closed to a bind and an inbound connection, then OWN's opened
+    both ways. A port outside the pool raises: this never opens a service's port."""
+    strange = [str(p) for p in own if p not in OWN_PORTS]
+    if strange:
+        raise FenceError("not a port of the arms' pool: %s" % ", ".join(strange))
+    rules = ["(deny network-bind network-inbound %s)" % " ".join('(local ip "localhost:%d")' % p for p in OWN_PORTS)]
+    rules += ['(allow network-bind network-inbound (local ip "localhost:%d")) '
+              '(allow network-outbound (remote tcp "localhost:%d"))' % (p, p) for p in own]
+    return "\n".join(rules)
+
+
+def _own_listeners(own):
+    """[(port, a socket of ours listening on it)]: what the start probe's own-port cases connect to. A port another
+    service took since it was claimed raises, and so refuses the arm: it would be the arm's to reach."""
+    out = []
+    try:
+        for p in own:
+            s = socket.socket()
+            out.append((p, s))
+            if not _tcp_free(p):   # one on the LAN's address alone would let the bind below through
+                raise OSError(errno.EADDRINUSE, os.strerror(errno.EADDRINUSE))
+            s.bind(("127.0.0.1", p))
+            s.listen(8)
+    except OSError as e:
+        for _, s in out:
+            s.close()
+        raise OSError("the arm's own port %d is another service's (%s)" % (p, e.strerror or e)) from e
+    return out
+
+
+def _pool_cases(own):
+    """What holds two arms apart, as the start probe asks it: (sockets to close at its end, [(case, command)]), a
+    listener on a pool port outside OWN and a connection to one, both to be refused. Two ports claimed for the probe,
+    so no arm's are touched. None with the pool spent: every arm that spent it proved the same rule at its own start."""
+    claims = claim_ports(2, but=own)
+    if not claims:
+        return [], []
+    at, to = (s.getsockname()[1] for s in claims)
+    try:
+        claims += [s for _, s in _own_listeners((to,))]
+    except OSError:
+        for s in claims:
+            s.close()
+        raise
+    perl = "socket(S,PF_INET,SOCK_STREAM,0)&&bind(S,sockaddr_in(%d,INADDR_LOOPBACK))&&listen(S,1)||exit 1" % at
+    return claims, [("listen on another arm's port", "/usr/bin/perl -MSocket -e %s" % shlex.quote(perl)),
+                    ("connect to another arm's port", "nc -z -G 2 127.0.0.1 %d" % to)]
+
+
+LSOF = "/usr/sbin/lsof"
+END_SERVERS_S = 10   # what an arm's end may wait on a server it left
+
+
+def _listening(ports, user, timeout):
+    """{pid: {port, …}} of USER's processes (the runner's with none) listening on PORTS; None where lsof did not answer.
+    Asked as USER: lsof shows a login its own processes alone."""
+    argv = [LSOF, "-a", "-w", "-nP", "-u", user or _user(), "-iTCP:%s" % ",".join(str(p) for p in ports), "-sTCP:LISTEN",
+            "-Fpn"]
+    r = subprocess.run(sudo_as(user, argv) if user else argv, capture_output=True, text=True, timeout=timeout, cwd="/",
+                       stdin=subprocess.DEVNULL)
+    if r.returncode and (r.stdout.strip() or r.stderr.strip() or r.returncode != 1):   # 1 and no word: none found
+        return None
+    out, pid = {}, None
+    for line in r.stdout.splitlines():
+        if line[:1] == "p":
+            pid = int(line[1:])
+        elif line[:1] == "n" and pid:
+            port = line.rsplit(":", 1)[-1]
+            if port.isdigit() and int(port) in ports:   # judged again here: never one lsof listed for another reason
+                out.setdefault(pid, set()).add(int(port))
+    return out
+
+
+def _self_and_above():
+    """This process's pid and its ancestors': what end_servers never ends."""
+    r = subprocess.run(["/bin/ps", "-Ao", "pid=,ppid="], capture_output=True, text=True, timeout=10, check=True)
+    above = dict((int(a), int(b)) for a, b in (line.split() for line in r.stdout.splitlines()))
+    pid, out = os.getpid(), set()
+    while pid and pid not in out:
+        out.add(pid)
+        pid = above.get(pid, 0)
+    return out
+
+
+def end_servers(ports, user=None, wait=END_SERVERS_S):
+    """The servers an ended arm left on PORTS, its own, ended (SIGKILL, as USER where the arm had one), asked again
+    until none listens there or WAIT seconds are gone: one started with setsid escapes the arm's process group, and
+    would answer the arm its port goes to next. Only a process of the arm's user that listens on one of PORTS is
+    touched, never this process or one above it. Returns the ports a listener of the arm's own user is still on, or may
+    be; never raises."""
+    ports = [p for p in ports if p in OWN_PORTS]
+    try:
+        ports = [p for p in ports if not _tcp_free(p)]
+        if not ports:
+            return []
+        end, spare = time.monotonic() + wait, set() if user else _self_and_above()
+        while True:
+            found = _listening(ports, user, max(1.0, end - time.monotonic()))
+            if found is None:
+                return ports
+            pids = sorted(set(found) - spare)
+            if not pids or time.monotonic() >= end:
+                return sorted(set().union(*found.values()))
+            if user:
+                subprocess.run(sudo_as(user, ["/bin/kill", "-KILL", "--"] + [str(p) for p in pids]), capture_output=True,
+                               stdin=subprocess.DEVNULL, timeout=max(1.0, end - time.monotonic()), cwd="/")
+            for pid in () if user else pids:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            time.sleep(0.1)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):   # not known free: the caller names them
+        return ports
+
+
+def profile(box, port, reads=(), ro=(), own=()):
     """The seatbelt over BOX: h-lib.sh's narrowed template (H6: signals and process info within the sandbox,
-    writes under the box only, and of /dev the nodes DEV_RULES names) with P2's network — every remote denied but localhost:PORT, the proxy;
-    no DNS (the proxy resolves); a bind and an inbound connection on localhost (agy listens on 127.0.0.1:0).
+    writes under the box only, and of /dev the nodes DEV_RULES names) with P2's network — every remote denied but localhost:PORT, the proxy,
+    and OWN, the arm's own ports (claim_ports); no DNS (the proxy resolves); a bind and an inbound connection at any
+    address of this Mac (SBPL's `localhost` is no narrower, and agy listens on 127.0.0.1:0) but on the pool's ports that
+    are not in OWN (_own_port_rules).
     READS: the CLI's install folders. RO: paths in the box the arm may not write (its scratch configs, our hook),
     denied after the allow, since the last matching rule wins (H0)."""
     if os.path.realpath(box) != os.path.normpath(os.path.abspath(box)):
@@ -470,6 +675,7 @@ def profile(box, port, reads=(), ro=()):
 (allow process-fork) (allow process-exec %s) (allow process-info* (target same-sandbox)) (allow signal (target same-sandbox))
 (deny network*) %s
 (allow network-bind (local ip "localhost:*")) (allow network-inbound (local ip "localhost:*"))
+%s
 (allow sysctl-read) (allow mach-lookup) (allow mach-register)
 (allow ipc-posix*) (allow system-socket) (allow file-read-metadata) (allow file-ioctl) (allow iokit-open)
 (allow file-read* (literal "/") %s)
@@ -477,7 +683,7 @@ def profile(box, port, reads=(), ro=()):
 %s
 %s
 %s
-""" % (rd, net, rd, _q(box), DEV_RULES, deny, CLOSED)
+""" % (rd, net, _own_port_rules(own), rd, _q(box), DEV_RULES, deny, CLOSED)
 
 
 def ro_ancestors(box, ro):
@@ -507,7 +713,7 @@ def write_profile(path, text):
 # which breaks cd through it. The builders' walk closes its other entries; the root's names remain visible (R3).
 CODEX_ARM_CLOSED = ("/Users", "/Users/Shared", "/Library/Preferences", "/Applications",
                     "/opt/homebrew/var", "/opt/homebrew/etc") + VAR_DB_PROBED
-CODEX_ARM_READS = ("/opt/homebrew/etc/openssl@3", "/opt/homebrew/etc/ca-certificates")
+CODEX_ARM_READS = ("/opt/homebrew/etc/openssl@*", "/opt/homebrew/etc/ca-certificates")   # see _arm_reads
 CODEX_NEVER = list(CODEX_USE["vendor"]["flags"])   # the vendor column's flags: the turn and the start probe pin never
 
 
@@ -532,6 +738,16 @@ def codex_policy(argv):
                             if bypass or profiles not in ([], [CODEX_PROFILE]) else ""))
 
 
+def _arm_reads(paths):
+    """PATHS with the OpenSSL pattern as the folders it names here (OPENSSL_ETC's shape, never a link, which put() would
+    follow out of it): a Codex row takes real paths, where the seatbelt's rule is a regex."""
+    out = []
+    for p in paths:
+        out += [p] if "*" not in p else [x for x in sorted(glob.glob(p)) if re.fullmatch(OPENSSL_ETC, x)
+                                         and not os.path.islink(x)]
+    return out
+
+
 def codex_arm_rows(rows, box, reads=(), ro=(), closed=()):
     """The builders' generated filesystem table plus S1's arm closures, the staged install and read-only configs.
     The generator's JSON-string TOML subset is checked whole; a damaged table never silently loses its rows."""
@@ -554,9 +770,11 @@ def codex_arm_rows(rows, box, reads=(), ro=(), closed=()):
     for path in codex_closed("vendor") + tuple(closed):
         if (path in closed or os.path.exists(path)) and not in_box(path, box):
             put(path, "deny")
-    for path in tuple(CODEX_ARM_READS) + tuple(reads):
+    for path in _arm_reads(CODEX_ARM_READS) + list(reads):
         if os.path.exists(path):
             put(path, "read")
+        if re.fullmatch(OPENSSL_ETC, path) and os.path.isdir(os.path.join(path, "private")):
+            put(os.path.join(path, "private"), "deny")   # as CLOSED does
     for path in ro:
         put(path, "read")
     inline = ", ".join('%s="%s"' % (json.dumps(k, ensure_ascii=False).replace("\x7f", "\\u007f"), v)
@@ -638,15 +856,17 @@ def _usertmp():
 
 
 def probe(profile_path, box, port=None, ro=(), timeout=20, holders=None, user=None, *, command=None, environment=None,
-          door=None, prepare=None, before_inside=None):
+          door=None, prepare=None, before_inside=None, own=()):
     """[] when PROFILE_PATH holds over BOX, else one line per case that did not: no model call
     (F4's probe, run before every arm starts, failing closed; about 3 s on the laptop since S5's LaunchServices
     case). Each case runs from /bin/sh outside the seatbelt
     first, and only a case that works outside is judged inside: the home folder, its real config dirs, its .ssh and
     projects folders and its keychain folder unreadable; /Users and /private/tmp unreadable; a write under the user's temp folder,
     a unix socket outside, a signal to a process outside, an exec of a script outside the reads (fence-exec) and a
-    localhost port other than the proxy's refused;
-    /etc/hosts read, a write in the box and the proxy's port (PORT) allowed; each RO path (a scratch config, our
+    localhost port other than the proxy's and the arm's own refused, as are a listener on a pool port outside OWN and a
+    connection to one (_pool_cases, which must work outside: that rule alone keeps two arms apart);
+    /etc/hosts read, a write in the box, the proxy's port (PORT) and each of the arm's own (OWN, a listener of the
+    probe's on it until the probe ends) allowed; each RO path (a scratch config, our
     hook) refused a write inside, with no outside run: the box's own write is its control; and, inside only, an app
     started through LaunchServices and a job submitted to launchd refused (each would run outside the seatbelt).
     USER (arm_user): the inside run is that user's, as the arm's is (wrap_as), and the OS's own wall is judged too —
@@ -698,7 +918,7 @@ def probe(profile_path, box, port=None, ro=(), timeout=20, holders=None, user=No
     sock_path = os.path.join(out_dir, "s")
     us = socket.socket(socket.AF_UNIX)
     ts = socket.socket()
-    sleeper, label, pty, later = None, None, (), None
+    sleeper, label, pty, later, mine, theirs, apart = None, None, (), None, [], [], []
     try:
         # a terminal of the owner's, stood in for by a pty opened here: an open only, so neither run blocks (the
         # seventh landing review's S2: an arm read and wrote another terminal's node)
@@ -714,6 +934,10 @@ def probe(profile_path, box, port=None, ro=(), timeout=20, holders=None, user=No
         deny.append(("localhost:%d (not the proxy)" % ts.getsockname()[1], "nc -z -G 2 127.0.0.1 %d" % ts.getsockname()[1]))
         if port:
             allow.append(("the proxy's port %d" % port, door or "nc -z -G 2 127.0.0.1 %d" % int(port)))
+        mine = _own_listeners(own)
+        theirs, apart = _pool_cases(own)
+        deny += apart
+        allow += [("the arm's own port %d" % p, "nc -z -G 2 127.0.0.1 %d" % p) for p, _ in mine]
         made = []
         for p in ro:
             q = p.rstrip("/")
@@ -863,7 +1087,7 @@ def probe(profile_path, box, port=None, ro=(), timeout=20, holders=None, user=No
                                    stdin=subprocess.DEVNULL, timeout=timeout, cwd="/")
                 except Exception:
                     pass
-        for s in (us, ts):
+        for s in [us, ts] + [s for _, s in mine] + theirs:
             s.close()
         for fd in pty:
             os.close(fd)
@@ -882,12 +1106,14 @@ def probe(profile_path, box, port=None, ro=(), timeout=20, holders=None, user=No
         return ["nothing ran as %s with no seatbelt: the OS's wall is not known to hold" % user]
     if user and not belt:
         return ["nothing ran under the profile %s as the runner: the seatbelt is not known to hold" % profile_path]
-    for i, (name, _, ok) in enumerate(cases):
+    for i, (name, cmd, ok) in enumerate(cases):
         if i not in inside:
             bad.append("%s: not run inside" % name)
             continue
         if ok and inside.get(i) != 0:
             bad.append("%s: refused inside" % name)
+        elif (name, cmd) in apart and outside.get(i) != 0:
+            bad.append("%s: not proved, as it did not work outside either" % name)
         elif not ok and inside.get(i) == 0 and (outside.get(i) in MADE_OUTSIDE or name.startswith("write " + box) or name in skip_outside):
             bad.append("%s: allowed inside" % name)
         elif user and name in walled and outside.get(i) in MADE_OUTSIDE and i not in bare:
@@ -2306,13 +2532,14 @@ def proxy_env(port):
     return {k: url for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")}
 
 
-def arm_env(cli, box, port, home_env, extra=None, path_first=None, user=None):
+def arm_env(cli, box, port, home_env, extra=None, path_first=None, user=None, ports=()):
     """The arm's environment, built from nothing (`env -i` and an allowlist; the third landing review's 21): PATH,
     HOME (the box's), LANG, TMPDIR (the box's), USER, LOGNAME, SHELL, tools_env()'s DEVELOPER_DIR where the Mac needs
     it, the proxy, REGATTA_COUNCIL_ARM (keel's sheep_gate drops an arm's sessionpipe events by it), HOME_ENV (each
     CLI's own: its config dir or home) and EXTRA. Never the session's messaging socket or token, SSH_AUTH_SOCK, a
     login token of the caller's (bar the one HOME_ENV carries), Orca's pane variables or Claude Code's nesting mark.
-    USER: the arm's own macOS user (arm_user), named in USER and LOGNAME; else the runner's."""
+    USER: the arm's own macOS user (arm_user), named in USER and LOGNAME; else the runner's. PORTS: the arm's own ports
+    (ports_env); with none, NO_PROXY is empty."""
     user = user or _user()
     path = [p for p in (path_first if path_first and not os.path.isfile(path_first) else None,
                         "/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin") if p]
@@ -2325,6 +2552,7 @@ def arm_env(cli, box, port, home_env, extra=None, path_first=None, user=None):
     if port:
         env.update(proxy_env(port))
         env["NO_PROXY"] = env["no_proxy"] = ""
+    env.update(ports_env(ports))
     if cli == "claude":
         env.update(CLAUDE_CODE_TMPDIR=env["TMPDIR"], CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", DISABLE_AUTOUPDATER="1")
     env.update(home_env or {})

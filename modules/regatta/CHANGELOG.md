@@ -956,6 +956,13 @@
   the Apple events one: on one macOS build (27.2.1, 26B131) the kernel's `lsopen` denial did not hold an arm on a user of
   its own, which could start an app as the user logged in at the screen, outside the seatbelt. The start probe asks for
   such a start on every road now, a runner with no GUI login included.
+- A council arm can run the prototype it builds. Its profile (`fence.profile(own=)`) opens three localhost ports of its
+  own, named in `$REGATTA_ARM_PORTS`, so its server answers its own `curl` or browser; every other port, another arm's
+  among them, stays refused both ways. `fence.claim_ports` holds them for the arm's life. The start probe asks each, and
+  refuses an arm that could listen on another arm's port or connect to it. A server the arm left running on its ports is
+  ended with the box (`fence.end_servers`), and `Box.ports_record` says which ports it had, or why none.
+  `node` starts there again: Homebrew's OpenSSL config folder reads whatever its version, never its `private/`, on the
+  seatbelt and on Codex's own wall, which has no way to open one port and so gives none.
 - fence: a probe run that does not end within its time says where its time ran out (`ProbeTimeout: the run's 20 s
   ran out at read <path>, 2 of its 18 cases answered before it`), read from the run's partial output, rather than the
   whole script, which a caller's 400-character cut left nameless. The time is the whole run's: the case named was

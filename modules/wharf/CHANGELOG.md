@@ -606,6 +606,11 @@
   `--runner remove` takes its image away under it. A host takes all
   of it at its next `--runner install`. The host's rebuild record leaves with its last runner's `--runner remove`.
 
+- council: an arm's paper prompt says how to run a prototype: a web server on 127.0.0.1 at the ports in
+  `$REGATTA_ARM_PORTS`, which the core now gives each arm, for `curl` and, where the arm has one, the relay's headless
+  Chrome. It says to name 127.0.0.1, as a server given no address answers the whole network, and to stop it when done.
+  An arm's record keeps its ports, or why it had none (`ports`). `council fences`' loopback command passes `--noproxy
+  ""`, so it still asks the proxy now that an arm's `NO_PROXY` names loopback; without it every arm would read broken.
 - agy-model-tiers (2026-12-22): the council's Gemini arm runs on Gemini 4 Neon XHigh (`gemini-4-neon-xhigh`, Carbon High
   before), the owner's word for every principal design: Neon is agy's model where Claude's is Fable or Opus. Its bound is 7,200 s, as the
   Claude arm's (3,000 s was measured on Carbon High). A host's own

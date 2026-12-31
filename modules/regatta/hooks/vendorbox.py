@@ -399,6 +399,8 @@ class Box:
         # the seatbelt's parts, once seatbelt() raised them: the CLI's real path, the proxy (kept past close(), so its
         # decisions still read), its port, the profile's path, and the arm's environment
         self.real = self.proxy = self.port = self.profile = self.arm_env = None
+        self.ports = ()   # the arm's own localhost ports (fence.claim_ports), on the seatbelt alone
+        self._no_ports, self._ports_left = "Codex's own wall opens localhost whole or not at all", []
         self.rows = []
         self.fallback = []
 
@@ -406,6 +408,16 @@ class Box:
     def relay_env(self) -> dict:
         """Render relay environment variables set for this box (empty when no relay runs)."""
         return dict(self._relay_env)
+
+    @property
+    def ports_env(self) -> dict:
+        """What names the arm's own ports to it (fence.ports_env), for a CLI whose shell drops arm_env (Codex's)."""
+        return self.fence.ports_env(self.ports)
+
+    def ports_record(self) -> dict:
+        """The arm's own ports as its record keeps them, read after close(): OWN; WHY it had none, else None; LEFT, those
+        a server of the arm's may still answer on, as it could not be ended."""
+        return {"own": list(self.ports), "why": None if self.ports else self._no_ports, "left": list(self._ports_left)}
 
     @property
     def fence(self):
@@ -550,6 +562,35 @@ class Box:
                         before_inside=lambda: inside_from.append(len(self.proxy.decisions)))
         return bad, probe_kw, inside_from
 
+    def _write_seatbelt(self, root, arm, reads, ro, user):
+        """The seatbelt's profile over ROOT, readable to USER, with the arm's own ports claimed for the box's life. A
+        review reads and answers, so it gets none; the vendor wall (Codex's own) cannot name one port of localhost, its
+        one switch, `allow_local_binding`, opening them all (codex-cli 0.170.0's `(remote ip "localhost:*")`), so a turn
+        there gets none either, and they are claimed here, where a turn that falls back from it arrives."""
+        f = self.fence
+        claims = [] if self.spec.review else f.claim_ports()
+        for s in claims:
+            self._stack.callback(s.close)
+        self._no_ports = "a review or a read builds nothing" if self.spec.review else "every port of the pool was taken"
+        self.ports = tuple(s.getsockname()[1] for s in claims)
+        self.profile = f.write_profile(os.path.join(arm, "arm.sb"), f.profile(root, self.port, reads=[reads], ro=ro,
+                                                                              own=self.ports))
+        if claims:
+            self._stack.callback(self._end_servers, user)   # after the claims' close, so it runs before them
+        if user:
+            f.let_read(self.profile, user)
+
+    def _end_servers(self, user):
+        """What the arm left listening on its own ports, ended while they are still claimed (fence.end_servers); only
+        once the wall held, as until then no arm ran and a listener there is another service's. A port that could not be
+        freed is said, and kept for the record."""
+        if self.arm_env is None:
+            return
+        self._ports_left = list(self.fence.end_servers(self.ports, user))
+        if self._ports_left:
+            sys.stderr.write("vendorbox: a server the arm left on port %s could not be ended: it answers whoever holds "
+                             "the port next\n" % ", ".join(str(p) for p in self._ports_left))
+
     def seatbelt(self, root: str, arm: str, binary: str, home_env: dict, *, ro: Sequence[str] = (),
                  extra: Optional[dict] = None, research: bool = False, on_vendor: Optional[Callable[..., Any]] = None,
                  trigger: Optional[Sequence[str]] = None, top: Optional[str] = None,
@@ -593,13 +634,13 @@ class Box:
         if vendor:
             bad, probe_kw, inside_from = self._vendor_probe(root, arm, reads, ro, user, home_env, extra, research,
                                                             vendor_rows)
+            if user and bad is None:
+                f.let_read(self.profile, user)
         else:
-            self.profile = f.write_profile(os.path.join(arm, "arm.sb"), f.profile(root, self.port, reads=[reads], ro=ro))
-        if user and bad is None:
-            f.let_read(self.profile, user)
+            self._write_seatbelt(root, arm, reads, ro, user)
         if bad is None:
             bad = f.probe(self.profile, root, self.port, ro=ro, holders=f.stand_in_holders(binary, cli), user=user,
-                          **probe_kw)
+                          own=self.ports, **probe_kw)
         if vendor and research and (not inside_from or not any(x.get("host") == "example.com" and x.get("ok") is False
                                           and "research opens only once" in (x.get("why") or "")
                                           for x in self.proxy.decisions[inside_from[0]:])):
@@ -610,10 +651,9 @@ class Box:
             self.fallback = list(bad)
             self.spec = dataclasses.replace(self.spec, wall="seatbelt")
             self.rows = []
-            self.profile = f.write_profile(os.path.join(arm, "arm.sb"), f.profile(root, self.port, reads=[reads], ro=ro))
-            if user:
-                f.let_read(self.profile, user)
-            bad = f.probe(self.profile, root, self.port, ro=ro, holders=f.stand_in_holders(binary, cli), user=user)
+            self._write_seatbelt(root, arm, reads, ro, user)
+            bad = f.probe(self.profile, root, self.port, ro=ro, holders=f.stand_in_holders(binary, cli), user=user,
+                          own=self.ports)
             vendor = False
         if bad:
             self.close()   # the door shut before the refusal reaches the caller, as Fenced shut it
@@ -624,10 +664,12 @@ class Box:
             raise e
         merged_extra = dict(extra or {})
         if broker_ctx is not None:
+            broker_ctx.ports = self.ports   # the relay's Chrome reaches these alone (ArmBroker); an older relay reads none
             self._broker = self._stack.enter_context(broker_ctx)
             self._relay_env = dict(self._broker.env())
             merged_extra.update(self._relay_env)
-        self.arm_env = f.arm_env(cli, root, self.port, home_env, extra=merged_extra, path_first=reads, user=user)
+        self.arm_env = f.arm_env(cli, root, self.port, home_env, extra=merged_extra, path_first=reads, user=user,
+                                 ports=self.ports)
         return dict(self.arm_env)
 
     def wrap(self, argv: Sequence[str], pipe: Optional[Tuple[str, bytes]] = None) -> List[str]:
@@ -726,7 +768,9 @@ class Box:
         return as_user
 
     def close_fds(self) -> List[int]:
-        """Parent sockets and broker pipes a forked research wrapper must close (never keep bound or hold EOF)."""
+        """Parent sockets and broker pipes a forked research wrapper must close (never keep bound or hold EOF). Not the
+        claims on the arm's own ports: the wrapper lives as long as the arm does, so a launcher that died leaves the
+        ports held while the arm may still answer on them."""
         fds: List[int] = []
         if self.proxy is not None and getattr(self.proxy, "server", None) is not None:
             try:
@@ -748,8 +792,9 @@ class Box:
         return fds
 
     def close(self):
-        """The seatbelt's proxy stopped (registered last, so first), the broker stopped (its renders killed, its
-        folder gone), then the temp folder removed: what a probe that does not hold ends too. Idempotent."""
+        """The broker stopped (its renders killed, its folder gone), what the arm left serving on its own ports ended and
+        their claims let go, the proxy stopped, then the temp folder removed: what a probe that does not hold ends too.
+        Idempotent."""
         stack, self._stack = self._stack, contextlib.ExitStack()
         self._relay_env = {}
         self._broker = None

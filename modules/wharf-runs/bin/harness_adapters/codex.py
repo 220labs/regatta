@@ -2716,8 +2716,8 @@ def research(ctx, req):
                  "read_only": read_only, "deadline": deadline, "unattended": bool(req.get("unattended")),
                  "waited": req.get("waited"), "web": bool(req.get("web")), "profile": vb.profile, "codex_home": home,
                  "arm_user": user, "wall": vb.spec.wall, "wall_fallback": getattr(vb, "fallback", [])}
-        argv = vb.wrap(research_argv(req, cwd, vb.real, port, extra_set=dict(git_safe, **dict(vb.relay_env, **ro_env)),
-                                     wall=vb.spec.wall, rows=vb.rows if vb.spec.wall == "vendor" else ()))
+        argv = vb.wrap(research_argv(req, cwd, vb.real, port, wall=vb.spec.wall, rows=vb.rows if vb.spec.wall == "vendor" else (),
+                                     extra_set={**git_safe, **vb.relay_env, **getattr(vb, "ports_env", {}), **ro_env}))
         if stop["sig"]:
             ctx.fail("stopped by signal %d before codex started" % stop["sig"], 1)
         try:
@@ -2749,7 +2749,7 @@ def research(ctx, req):
     out["native"]["net"] = net
     out["native"]["credential"] = credential
     out["native"].update({"commands": _lib("walled_run").commands(final.get("events"), COMMANDS_CAP)} if final.get("walled") else {})
-    out["native"].update(wall=vb.spec.wall, wall_fallback=getattr(vb, "fallback", []))
+    out["native"].update(wall=vb.spec.wall, wall_fallback=getattr(vb, "fallback", []), ports=getattr(vb, "ports_record", dict)())
     # what the turn wrote outside the arm's dir: council scans them for the login's strings (F7), a stopped turn's too
     out["native"]["files"] = [x for x in (path, final.get("events"), final.get("log"), final.get("reply")) if x]
     if ended_it:

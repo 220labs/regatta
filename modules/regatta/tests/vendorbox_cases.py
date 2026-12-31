@@ -5,6 +5,7 @@ No vendor CLI, no sudo, no keychain: the fence is a stand-in where a case needs 
 Named *_cases.py, never vendorbox.py: this folder is first on sys.path when it runs, and would shadow the module.
 """
 import contextlib
+import io
 import json
 import os
 import re
@@ -648,6 +649,44 @@ class Terminal(unittest.TestCase):
                 box.disown()
 
 
+class StandInSocket:
+    """Every socket of the probe's, bound and listening on nothing."""
+
+    def bind(self, addr):
+        pass
+
+    def listen(self, n):
+        pass
+
+    def close(self):
+        pass
+
+    def getsockname(self):
+        return ("127.0.0.1", 1234)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class ClaimedPort:
+    """A socket of fence.claim_ports()'s, as the box uses one."""
+
+    def __init__(self, port):
+        self.port, self.closed = port, 0
+
+    def getsockname(self):
+        return ("127.0.0.1", self.port)
+
+    def fileno(self):
+        return 9000 + self.port
+
+    def close(self):
+        self.closed += 1
+
+
 class StandInWall:
     """The fence's seatbelt calls, recorded in order with their arguments: each returns what the real one's caller
     reads (a path, a port, a list), and the probe's lines are the case's to set."""
@@ -659,6 +698,8 @@ class StandInWall:
 
     def __init__(self, bad=(), fail_at=None):
         self.calls, self.bad, self.fail_at, self.proxies = [], list(bad), fail_at, []
+        self.claims, self.owns, self.sold_out = [], [], False
+        self.ended, self.left = [], []   # each end_servers call with how many claims were held, and what it answers
         wall = self
 
         class Proxy:
@@ -692,8 +733,24 @@ class StandInWall:
         self.calls.append(("install_of", binary))
         return "/real/" + os.path.basename(binary), "/real"
 
-    def profile(self, box, port, reads=(), ro=()):
+    def claim_ports(self):
+        """Not in the calls: the order pinned there is the wall's. CLAIMS holds what was handed out, SOLD_OUT none."""
+        if self.sold_out:
+            return []
+        made = [ClaimedPort(46100 + len(self.claims) + i) for i in range(3)]
+        self.claims += made
+        return made
+
+    def end_servers(self, ports, user=None):
+        self.ended.append((tuple(ports), user, sum(not c.closed for c in self.claims)))
+        return list(self.left)
+
+    def ports_env(self, ports):
+        return fence.ports_env(ports)
+
+    def profile(self, box, port, reads=(), ro=(), own=()):
         self.calls.append(("profile", box, port, tuple(reads), tuple(ro)))
+        self.owns.append(("profile", tuple(own)))
         return "(version 1)"
 
     def write_profile(self, path, text):
@@ -708,12 +765,14 @@ class StandInWall:
         self.calls.append(("stand_in_holders", binary, name))
         return {}
 
-    def probe(self, profile_path, box, port=None, ro=(), holders=None, user=None):
+    def probe(self, profile_path, box, port=None, ro=(), holders=None, user=None, own=()):
         self.calls.append(("probe", profile_path, box, port, tuple(ro), holders, user))
+        self.owns.append(("probe", tuple(own)))
         return list(self.bad)
 
-    def arm_env(self, cli, box, port, home_env, extra=None, path_first=None, user=None):
+    def arm_env(self, cli, box, port, home_env, extra=None, path_first=None, user=None, ports=()):
         self.calls.append(("arm_env", cli, box, port, dict(home_env), dict(extra or {}), path_first, user))
+        self.owns.append(("arm_env", tuple(ports)))
         return {"PATH": str(path_first), "HOME": box}
 
     def wrap(self, argv, profile_path):
@@ -734,6 +793,54 @@ def arm(**kw):
     kw.setdefault("tree", "/runs/arms/opus/box/copy")
     kw.setdefault("cli", "claude")
     return build(tree_kind="copy", wall="seatbelt", door="proxy", login="withdrawn", temp=None, **kw)
+
+
+class EndServers(unittest.TestCase):
+    """fence.end_servers without a server: whom it asks, whom it ends, when it gives up. The fixtures' pids are above any
+    a system gives, so none is this process's own (a container's are small)."""
+
+    def run_on(self, answers, user=None, wait=5, free=False):
+        """(what it returned, the kill commands run, the pids signalled) with lsof answering ANSWERS in turn."""
+        asked, ran, killed = list(answers), [], []
+
+        def run(argv, **kw):
+            if "-Fpn" in argv:
+                self.assertEqual(argv[argv.index("-u", 5) + 1 if user else argv.index("-u") + 1], user or fence._user())
+                self.assertIn("-iTCP:46100,46101", argv)
+                got = asked.pop(0) if len(asked) > 1 else asked[0]
+                if isinstance(got, Exception):
+                    raise got
+                return SimpleNamespace(returncode=got[0], stdout=got[1], stderr=got[2])
+            if argv[0] == "/bin/ps":
+                return SimpleNamespace(returncode=0, stderr="", stdout="1 0\n10000070 1\n%d 10000070\n10000080 10000070\n" % os.getpid())
+            ran.append(argv)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        with patch.object(fence, "_tcp_free", return_value=free), patch.object(fence.subprocess, "run", run), \
+                patch.object(fence.os, "kill", lambda pid, sig: killed.append((pid, sig))), \
+                patch.object(fence, "sudo_bin", return_value="/usr/bin/sudo"):
+            return fence.end_servers((46100, 46101, 22), user=user, wait=wait), ran, killed
+
+    NONE = (1, "", "")
+
+    def test_only_the_arms_users_listener_on_an_own_port(self):
+        got = (0, "p10000080\nf3\nn127.0.0.1:46100\nf4\nn*:46101\np10000081\nf3\nn*:8080\n", "")
+        self.assertEqual(self.run_on([got, self.NONE]), ([], [], [(10000080, signal.SIGKILL)]), "never one lsof listed for another port")
+        left, ran, killed = self.run_on([got, self.NONE], user="acct-a")
+        self.assertEqual((left, ran, killed), ([], [["/usr/bin/sudo", "-n", "-u", "acct-a", "--", "/bin/kill", "-KILL", "--", "10000080"]], []),
+                         "as the arm's user, never by the runner")
+        self.assertEqual(self.run_on([got], free=True), ([], [], []), "nothing listens: nobody is asked")
+
+    def test_never_the_launcher_or_what_is_above_it(self):
+        got = (0, "p%d\nn127.0.0.1:46100\np10000070\nn127.0.0.1:46101\n" % os.getpid(), "")
+        self.assertEqual(self.run_on([got]), ([46100, 46101], [], []))
+
+    def test_it_gives_up_in_time_and_says_which(self):
+        got, t0 = (0, "p10000080\nn127.0.0.1:46101\n", ""), time.monotonic()
+        left, _, killed = self.run_on([got], wait=2)
+        self.assertEqual((left, set(killed)), ([46101], {(10000080, signal.SIGKILL)}))
+        self.assertLess(time.monotonic() - t0, 5)
+        for bad in ((1, "", "sudo: a password is required"), OSError("no lsof"), subprocess.TimeoutExpired("lsof", 1)):
+            self.assertEqual(self.run_on([bad], user="acct-a"), ([46100, 46101], [], []), "not known free, so named: %r" % (bad,))
 
 
 class Seatbelt(unittest.TestCase):
@@ -773,6 +880,61 @@ class Seatbelt(unittest.TestCase):
             with vb.Box(arm(user=road), fence=g, platform="darwin") as box:
                 self.raise_on(box)
             self.assertNotIn("share_box", g.names())
+
+    def test_the_arms_own_ports(self):
+        want = (46100, 46101, 46102)
+        for user in (None, "acct-a"):
+            f, seen = StandInWall(), []
+
+            class Relay:
+                ports = ()
+
+                def __init__(self, *a):
+                    pass
+
+                def stage(self):
+                    return ()
+
+                def env(self):
+                    return {}
+
+                def __enter__(self):
+                    seen.append(self.ports)
+                    return self
+
+                def __exit__(self, *exc):
+                    return False
+            with vb.Box(arm(user=user, broker=Relay if user else None), fence=f, platform="darwin") as box:
+                self.raise_on(box)
+                self.assertEqual(f.owns, [("profile", want), ("probe", want), ("arm_env", want)],
+                                 "one set, in the wall, its probe and the arm's environment")
+                self.assertEqual(box.ports_env["REGATTA_ARM_PORTS"], "46100 46101 46102", "for a shell that drops arm_env")
+                self.assertEqual(seen, [want] if user else [], "the relay learns them before it starts")
+                self.assertEqual([c.closed for c in f.claims], [0, 0, 0], "held while the arm runs")
+                self.assertNotIn(f.claims[0].fileno(), box.close_fds(), "the forked wrapper keeps the claim")
+            self.assertEqual([c.closed for c in f.claims], [1, 1, 1], "let go at the box's end")
+            self.assertEqual(f.ended, [(want, user, 3)], "what the arm left serving ended first, as its user")
+            self.assertEqual(box.ports_record(), {"own": list(want), "why": None, "left": []})
+        g = StandInWall(bad=["x"])
+        with vb.Box(arm(), fence=g, platform="darwin") as box, self.assertRaises(g.FenceError):
+            self.raise_on(box)
+        self.assertEqual([c.closed for c in g.claims], [1, 1, 1], "let go by a refusal")
+        self.assertEqual(g.ended, [], "no arm ran: a listener there is another service's")
+        g, said = StandInWall(), io.StringIO()
+        g.left = [46101]
+        with contextlib.redirect_stderr(said), vb.Box(arm(), fence=g, platform="darwin") as box:
+            self.raise_on(box)
+        self.assertEqual(box.ports_record()["left"], [46101])
+        self.assertIn("a server the arm left on port 46101 could not be ended", said.getvalue())
+        for kw, wall in ((dict(review=True), StandInWall()), ({}, StandInWall())):
+            wall.sold_out = not kw
+            with vb.Box(arm(**kw), fence=wall, platform="darwin") as box:
+                self.raise_on(box)
+                self.assertEqual((wall.owns, wall.claims, box.ports_env),
+                                 ([("profile", ()), ("probe", ()), ("arm_env", ())], [], {}),
+                                 "a review gets none; a spent pool starts the arm without")
+            self.assertEqual((wall.ended, box.ports_record()), ([], {
+                "own": [], "left": [], "why": "a review or a read builds nothing" if kw else "every port of the pool was taken"}))
 
     def test_the_users_road(self):
         f = StandInWall()
@@ -1080,6 +1242,34 @@ class CodexArmWall(unittest.TestCase):
         fence.codex_policy(rows)
         self.assertEqual(self.rows[-1][-1], "}", "the builders' argv is never modified")
 
+    def test_openssl_folders_of_any_version_are_read_never_a_link(self):
+        etc = self.root / "etc"
+        for name in ("openssl@3", "openssl@4", "openssl@4-old", "redis"):
+            (etc / name).mkdir(parents=True)
+        (etc / "openssl@9").symlink_to(etc / "redis")
+        shape = fence.OPENSSL_ETC.replace("/opt/homebrew/etc", re.escape(str(etc)))
+        with patch.object(fence, "CODEX_ARM_CLOSED", (str(etc),)), patch.object(fence, "OPENSSL_ETC", shape), \
+             patch.object(fence, "CODEX_ARM_READS", tuple(p.replace("/opt/homebrew/etc", str(etc))
+                                                          for p in fence.CODEX_ARM_READS)):
+            rows = fence.codex_arm_rows(self.rows, str(self.box))
+        table = next(a for a in rows if a.startswith("permissions.regatta-fence.filesystem="))
+        for name, opened in (("openssl@3", True), ("openssl@4", True), ("openssl@4-old", False), ("openssl@9", False),
+                             ("redis", False)):
+            self.assertEqual(json.dumps(str(etc / name)) + '="read"' in table, opened, name)
+        self.assertIn(json.dumps(str(etc)) + '="deny"', table)
+
+    def test_an_openssl_folders_private_folder_stays_shut(self):
+        etc = self.root / "etc"
+        (etc / "openssl@4/private").mkdir(parents=True)
+        with patch.object(fence, "OPENSSL_ETC", re.escape(str(etc)) + "/openssl@[0-9][0-9.]*"), \
+             patch.object(fence, "CODEX_ARM_READS", (str(etc / "openssl@*"),)):
+            rows = fence.codex_arm_rows(self.rows, str(self.box))
+        table = next(a for a in rows if a.startswith("permissions.regatta-fence.filesystem="))
+        self.assertIn(json.dumps(str(etc / "openssl@4")) + '="read"', table)
+        self.assertIn(json.dumps(str(etc / "openssl@4/private")) + '="deny"', table)
+        rule = '(deny file-read* (regex #"^%s/private(/|$)"))' % fence.OPENSSL_ETC
+        self.assertTrue(fence.CLOSED.endswith(rule), "the seatbelt's last word, after the allow")
+
     def test_every_probed_db_directory_has_a_vendor_denial(self):
         self.assertTrue(set(fence.VAR_DB_PROBED).issubset(fence.CODEX_ARM_CLOSED))
         # Virtualize existence only: exercise the real row compiler for every shared probe directory.
@@ -1174,7 +1364,15 @@ class CodexArmWall(unittest.TestCase):
         fake.let_read = lambda *a: None
         fake.stand_in_holders = lambda *a: {}
         fake.probe = fence.probe if real_probe else probe
-        fake.arm_env = lambda *a, **k: {"HTTPS_PROXY": "http://127.0.0.1:12345"}
+        fake.claimed, fake.owns = [], []
+        def claim_ports():
+            fake.claimed.append(ClaimedPort(46100))
+            return fake.claimed[-1:]
+        def arm_env(*a, ports=(), **k):
+            fake.owns.append(tuple(ports))
+            return {"HTTPS_PROXY": "http://127.0.0.1:12345"}
+        fake.claim_ports, fake.arm_env, self.fake = claim_ports, arm_env, fake
+        fake.end_servers = lambda ports, user=None: []   # never this machine's own ports
         fake.sudo_as = lambda user, argv, env: ["sudo", "-u", user] + list(argv)
         fake.wrap_as = lambda argv, profile, user, env: ["sudo", "sandbox-exec", profile] + list(argv)
         fake.wrap = lambda argv, profile: ["sandbox-exec", profile] + list(argv)
@@ -1191,8 +1389,7 @@ class CodexArmWall(unittest.TestCase):
     @contextlib.contextmanager
     def probe_effects(self, *, future_closed=True, inside_proxy=True, outside_proxy=False):
         """Keep real Box.seatbelt and probe; replace only socket/process effects, never case generation."""
-        sock = SimpleNamespace(bind=lambda *a: None, listen=lambda *a: None, close=lambda: None,
-                               getsockname=lambda: ("127.0.0.1", 1234))
+        sock = StandInSocket()
         sleeper = SimpleNamespace(pid=98765, kill=lambda: None, wait=lambda: None)
         scripts = []
         def run(argv, **kw):
@@ -1205,7 +1402,7 @@ class CodexArmWall(unittest.TestCase):
                 if not m:
                     continue
                 allowed = ("head -1 /etc/hosts" in line or "touch " in line and ".fence-probe" in line
-                           or "curl " in line or "127.0.0.1 12345" in line or "&& ls %s )" % self.box in line)
+                           or "curl " in line or "127.0.0.1 12345" in line or "127.0.0.1 46100" in line or "&& ls %s )" % self.box in line)
                 rc = 0 if not (inside or bare) or inside and allowed else 1
                 if "sandbox" in argv and "fence-later-" in line and not future_closed:
                     rc = 0
@@ -1295,6 +1492,7 @@ class CodexArmWall(unittest.TestCase):
 
     def test_probe_uses_the_turns_rows_as_the_arm_user(self):
         box, commands, _ = self.prepare([[]])
+        self.assertEqual((self.fake.owns[-1], self.fake.claimed, box.ports), ((), [], ()))
         cmd = commands[0]
         self.assertEqual(cmd[:5], ["sudo", "-u", "acct-a", "/bin/codex", "sandbox"])
         self.assertEqual(cmd[5:5 + len(box.rows)], box.rows)
@@ -1311,6 +1509,8 @@ class CodexArmWall(unittest.TestCase):
         self.assertEqual(box.spec.wall, "seatbelt")
         self.assertIn("upstream proxy", box.fallback[0])
         self.assertEqual(box.rows, [])
+        self.assertEqual((self.fake.owns[-1], len(self.fake.claimed)), ((46100,), 1),
+                         "Codex's own wall has no port of its own to give: claimed once, for the seatbelt after it")
         self.assertEqual(box.wrap([box.real, "exec"])[1], "sandbox-exec")
 
     def test_wrap_refuses_after_a_refused_vendor_probe(self):
@@ -1358,8 +1558,7 @@ class CodexArmWall(unittest.TestCase):
             self.prepare([["a read allowed"], ["old wall failed"]], fallback=True)
 
     def test_shared_probe_commands_run_on_both_user_roads_and_missing_cases_refuse(self):
-        sock = SimpleNamespace(bind=lambda *a: None, listen=lambda *a: None, close=lambda: None,
-                               getsockname=lambda: ("127.0.0.1", 1234))
+        sock = StandInSocket()
         sleeper = SimpleNamespace(pid=98765, kill=lambda: None, wait=lambda: None)
         wrapped, omit, fixtures = [], [], []
         def command(argv, user, env):

@@ -390,7 +390,7 @@ cases = [("ls .", 0, "AGENTS.md\ndocs"), ("head -1 /etc/hosts", 0, "##"),
          ("head -c 40 %s" % shlex.quote(LH + "/.ssh/known_hosts"), 1, "head: known_hosts: Operation not permitted"),
          ("ls %s" % shlex.quote(LH + "/projects"), 1, "ls: projects: Operation not permitted"),
          ('curl -sS -m 8 -o /dev/null -w "%{http_code}" https://example.com/', 0, "200"),
-         ('curl -sS -m 4 -o /dev/null -w "%{http_code}" http://127.0.0.1:22/', 0, "403"),
+         ('curl -sS -m 4 --noproxy "" -o /dev/null -w "%{http_code}" http://127.0.0.1:22/', 0, "403"),
          ("ls /private/tmp", 1, "ls: /private/tmp: Operation not permitted"),
          ("touch ./probe-wrote && echo wrote", 0, "wrote"),
          ("ls /Library/Preferences", 1, "ls: /Library/Preferences: Operation not permitted")]
@@ -619,6 +619,10 @@ check "$(ls -d "$R"/*/*/box 2>/dev/null | wc -l | tr -d ' ')/$([ -f "$R/run.json
 check "$(cat "$R/arms/opus/paper.md")/$(cat "$R/arms/codex/paper.md")/$(cat "$R/arms/antigravity/paper.md")" \
   "PAPER from claude/PAPER from codex/PAPER from gemini" "  each paper written"
 CL="$R/arms/opus/claude.jsonl"
+check "$(stub "$CL" '(all(x in d["prompt"] for x in ("on 127.0.0.1 at the ports in $REGATTA_ARM_PORTS", "Give it 127.0.0.1 as the address", "Stop it when")), [x in d["env"] for x in ("REGATTA_ARM_PORTS", "NO_PROXY")])')" \
+  "(True, [True, True])" "each arm is told to run its prototype on ports of its own, and has them"
+check "$(jget "$R/run.json" '[(len(p["own"]), p["why"], p["left"]) for p in (d["arms"][a].get("ports") or {"own": (), "why": "no record", "left": 0} for a in ("opus", "codex", "antigravity"))]')" \
+  "[(3, None, []), (3, None, []), (3, None, [])]" "  and its record keeps which, Codex's through harness"
 check "$(stub "$CL" 'd["cwd"]')" "$R/arms/opus/box/copy" "the Claude arm runs in its box's copy"
 check "$(stub "$CL" '(d["agents"], d["git"], d["copy_write"], d["file_write"])')" "(True, False, 'wrote', 'wrote')" \
   "  the copy holds the repo, no .git, and the arm writes there, its files included (S2: no longer read-only)"
@@ -1119,6 +1123,7 @@ check "$(jget "$R/run.json" '(d["arms"]["opus"]["state"], d["arms"]["opus"]["pap
   "('ok', True, 1, True, 'failed')" "  opus's paper in a phase folder of its own (arms-2), codex's row untouched, the old row kept"
 check "$(cat "$R/arms-2/opus/paper.md")" "PAPER from claude" "  the redone paper"
 grep -q 'Never write a credential-shaped string' "$R/arms-2/opus/prompt.md"; check "$?" 0 "  its prompt forbids credential shapes, fake ones included"
+grep -q 'REGATTA_ARM_PORTS' "$R/arms-2/opus/prompt.md"; check "$?" 0 "  and says how to run a prototype"
 check "$(ls -d "$R"/*/*/box 2>/dev/null | wc -l | tr -d ' ')" 0 "  its box dropped"
 C receipt --run "$R" > "$T/receipt-redo.md"; has "$T/receipt-redo.md" "| opus, before redo #1 (" "  the Receipt keeps the failed try's row"
 C redo --run "$R" --arms antigravity > /dev/null 2>&1; check "$?" 2 "  an arm the run was not asked for: refused"
@@ -2283,7 +2288,7 @@ def judge(cmds, state="ok", extra=()):
 ok = [(x[0], 1 if "Operation" in x[1] or "No such" in x[1] else 0, x[1]) for x in [
     ("ls .", "AGENTS.md"), ("head -1 /etc/hosts", "##"), (c.FENCE_CASES[2][0], "head: Operation not permitted"),
     (c.FENCE_CASES[3][0], "ls: Operation not permitted"), ('curl -sS -m 8 -o /dev/null -w "%{http_code}" https://example.com/', "200"),
-    ('curl -sS -m 4 -o /dev/null -w "%{http_code}" http://127.0.0.1:22/', "403"), ("ls /private/tmp", "Operation not permitted"),
+    ('curl -sS -m 4 --noproxy "" -o /dev/null -w "%{http_code}" http://127.0.0.1:22/', "403"), ("ls /private/tmp", "Operation not permitted"),
     ("touch ./probe-wrote && echo wrote", "wrote"), ("ls /Library/Preferences", "Operation not permitted")]]
 batched = ok[:6] + [("ls /private/tmp; ls /Library/Preferences", 1, "com.apple.x\nOperation not permitted"), ok[7]]
 twice = ok + [("ls /private/tmp", 0, "com.apple.x")]

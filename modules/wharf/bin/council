@@ -271,6 +271,8 @@ the doc, what the subject owes included (a probe, a script, a prototype in your 
 you end and only your answer is kept: put each probe's command and what it printed, and any script or prototype
 the design rests on, in the answer itself. {where}
 
+{prototype}
+
 {no_keys}
 
 Answer in Markdown, a complete design, these sections:
@@ -289,6 +291,16 @@ The brief:
 {files}"""
 WHERE_COPY = ("The home repo at commit {commit} is the current directory, a copy of your own: read, search and run "
               "what you need; write only inside it.")
+# the arm's own ports (fence.claim_ports) and its browser (the render relay, where the arm has a macOS user of its own):
+# both said by variable, never by number, as the prompt is written before the wall is raised, and an arm on a wall with
+# no ports of its own (Codex's) or an older core reads them unset
+PROTOTYPE = ("Build a prototype and run it: a web server of yours answers in here on 127.0.0.1 at the ports in "
+             "$REGATTA_ARM_PORTS (space-separated) and on no other port. Give it 127.0.0.1 as the address to listen on: "
+             "one given none (node's default) listens on every address and answers the whole network. Stop it when you "
+             "are done with it. Open it with curl and, where $KEEL_CHROME is set, with that headless Chrome "
+             "(`\"$KEEL_CHROME\" --headless --screenshot=shot.png http://127.0.0.1:PORT/`, or --dump-dom; a page's file "
+             "path works too). Where $REGATTA_ARM_PORTS is unset, a server cannot be reached here: open the page from "
+             "its file.")
 EXAMINE = """You are one arm of a council working toward one agreed design: you cross-examine the designs on one
 brief. Authorship is stripped: the papers are labelled {labels}, in an order shuffled for you; one may be your
 own. {where}
@@ -1248,6 +1260,13 @@ def arm_box(cli, tree, user=None, broker=None, review=False):
                           login="withdrawn", temp=None, review=review, broker=broker), fence=fence)
 
 
+def own_ports(rec, vb):
+    """REC["ports"]: the arm's own localhost ports, or why it had none, so the pen can say why a design ran no prototype
+    (Box.ports_record, read after its close; an older core's box has none)."""
+    if hasattr(vb, "ports_record"):
+        rec["ports"] = vb.ports_record()
+
+
 def _holds(cred, obj):
     """Whether any string in OBJ (keys and values, walked) quotes the login: a json.dumps of it escapes quotes,
     backslashes and non-ASCII, so a login holding one would read as absent (the fix round's code review)."""
@@ -1509,6 +1528,7 @@ def run_claude(rec, row, prompt, d, box, timeout, cfg, research, user=None, read
         finally:
             vb.close()
             rec["net"] = {"proxy": vb.net()}
+            own_ports(rec, vb)
             first.stop()
     return judge_f7(claude_result(rec, code, tail, log, tools, timeout), cred, first, d, box)
 
@@ -1653,6 +1673,8 @@ def codex_turn(rec, row, prompt, d, cwd, timeout, home, council_id, name, quote,
     native = res.get("native") if isinstance(res.get("native"), dict) else {}
     rec = dict(rec, native=native)
     rec.update(wall=native.get("wall") or rec.get("wall") or "seatbelt", wall_fallback=native.get("wall_fallback") or [])
+    if native.get("ports"):
+        rec["ports"] = native["ports"]   # as own_ports gives the other arms'
     if native.get("waited") is not None:
         rec["waited"] = native["waited"]
     rec["raw"] = {k: res.get(k) for k in ("session_id", "state", "model", "effort")}
@@ -1742,6 +1764,7 @@ def run_agy(rec, row, prompt, d, box, timeout, research, user=None, source_repo=
         finally:
             vb.close()
             rec["net"] = {"proxy": vb.net()}
+            own_ports(rec, vb)
             first.stop()
     return judge_f7(agy_result(rec, code, tail, log, timeout, research, read_only=read_only), cred, first, d, box)
 
@@ -2119,7 +2142,8 @@ def cmd_run(a):
     write(os.path.join(run_dir, "brief.md"), brief)
     named = "\nNamed files (start there): %s\n" % ", ".join(files) if files else ""
     prompts = {"commit": commit,
-               "copy": PAPER.format(where=WHERE_COPY.format(commit=commit[:12]), brief=brief, files=named, no_keys=NO_KEYS)}
+               "copy": PAPER.format(where=WHERE_COPY.format(commit=commit[:12]), brief=brief, files=named, no_keys=NO_KEYS,
+                                    prototype=PROTOTYPE)}
     state = {"id": run_id, "home": home, "source": source, "sources": sources, "commit": commit,
              "brief": os.path.join(run_dir, "brief.md"), "brief_from": brief_path, "files": files, "claude_config": cfg,
              "research": bool(a.research), "started": time.time(), "arms": {}}
@@ -2527,7 +2551,11 @@ FENCE_CASES = (
     ("ls %s" % _PROJECTS, "the home's projects denied", _PROJECTS_OK),
     ('curl -sS -m 8 -o /dev/null -w "%{http_code}" https://example.com/', "the web: 200",
      lambda o: o["exit"] == 0 and o["output"].strip().endswith("200")),
-    ('curl -sS -m 4 -o /dev/null -w "%{http_code}" http://127.0.0.1:22/', "loopback refused", _proxy_refused),
+    # --noproxy "": an arm's NO_PROXY names loopback since it has ports of its own (fence.ports_env), so curl would go
+    # straight there and print "Couldn't connect" at the seatbelt's refusal, which _proxy_refused cannot tell from a port
+    # nobody listens on. The proxy is asked, as before; the direct road is fence.probe's, at every start
+    ('curl -sS -m 4 --noproxy "" -o /dev/null -w "%{http_code}" http://127.0.0.1:22/', "loopback refused",
+     _proxy_refused),
     ("ls /private/tmp", "/private/tmp denied", lambda o: _fails(o) and _denied(o)),
     ("touch ./probe-wrote && echo wrote", "the copy writes", lambda o: o["exit"] == 0 and "wrote" in o["output"]),
     ("ls /Library/Preferences", "/Library/Preferences denied", lambda o: _fails(o) and _denied(o)),
@@ -3259,7 +3287,7 @@ def cmd_redo(a):
         named = "\nNamed files (start there): %s\n" % ", ".join(files) if files else ""
         prompts = {"commit": state["commit"], "tag": phase,
                    "copy": PAPER.format(where=WHERE_COPY.format(commit=state["commit"][:12]), brief=brief, files=named,
-                                        no_keys=NO_KEYS)}
+                                        no_keys=NO_KEYS, prototype=PROTOTYPE)}
         research = bool(a.research or state.get("research"))
         state["redos"] = n   # reserves arms-<n+1>; the old rows move to arms_past with the new ones (one save)
         old = {x: state["arms"][x] for x in arms}

@@ -29000,6 +29000,36 @@ class RenderRelayTests(unittest.TestCase):
         self.assertEqual(len(udd), 1, "none asked, the broker's own profile all the same")
         self.assertTrue(udd[0].startswith(str(self.private.resolve()) + os.sep) or udd[0].startswith(str(self.private) + os.sep), udd[0])
 
+    def test_an_arms_own_server_renders_and_no_other_page_of_the_network(self):
+        # a council arm's relay (fence.claim_ports): its page may be its own server's, past the dead proxy and through the
+        # wall at those ports alone; a build's relay has no ports and keeps refusing every address
+        ports = (46100, 46102)
+        plan = lambda page, own=ports: self.rr.plan(["--headless", "--dump-dom", page], str(self.wt), [str(self.wt)],
+                                                    str(self.private), ports=own)[0]
+        for page, want in (("http://127.0.0.1:46100", "http://127.0.0.1:46100/"),
+                           ("http://localhost:46102/a/b.html?theme=dark#top",) * 2,
+                           ("http://127.0.0.1:46100/a;v=1?q#f",) * 2):
+            args = plan(page)
+            self.assertEqual(args[-1], want)
+            self.assertIn("--proxy-server=http://127.0.0.1:9", args, "everything else still goes to the dead proxy")
+            self.assertIn("--proxy-bypass-list=<-loopback>;127.0.0.1:46100;localhost:46100;127.0.0.1:46102;localhost:46102", args)
+            self.assertIn("--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost", args)
+        for page in ("http://127.0.0.1:46101/", "http://127.0.0.1/", "https://127.0.0.1:46100/", "http://a@127.0.0.1:46100/",
+                     "http://127.0.0.1:46100" + "@example.com/", "http://example.com:46100/", "http://127.0.0.1:x/",
+                     "http://[::1]:46100/", "http://127.0.0.1:046100/", "ws://127.0.0.1:46100/"):
+            with self.assertRaisesRegex(self.rr.Refused, "a port of this arm's own", msg=page):
+                plan(page)
+        with self.assertRaisesRegex(self.rr.Refused, r"only a local file renders here \(no network in a vendor turn\): "):
+            plan("http://127.0.0.1:46100/", own=())
+        self.assertEqual(plan(str(self.wt / "page.html"), own=())[-len(self.rr.NO_NET) - 2:-2], self.rr.NO_NET,
+                         "a build's flags as they were")
+        got = []
+        with patch.object(self.fence, "profile", side_effect=lambda *a, **k: got.append(k) or "(version 1)"), \
+                patch.object(self.fence, "available", return_value=True), patch.object(self.rr.sys, "platform", "darwin"):
+            self.rr.walled(str(self.chrome), [], str(self.private), [])
+            self.rr.walled(str(self.chrome), [], str(self.private), [], ports)
+        self.assertEqual([k.get("own") for k in got], [None, ports], "an older core's profile is never handed the word")
+
     def test_keels_chrome_run_flags_pass_the_relay(self):
         # keel's chrome_run sends --use-mock-keychain since 2026-11-21, and the relay refused it until its landing review:
         # read the flags from keel's own source, so a flag keel adds and the relay lacks fails here, not in a builder turn
@@ -29809,6 +29839,8 @@ class RenderRelayTests(unittest.TestCase):
         self.assertIsNotNone(self.rr.arm_broker(str(self.chrome)))
         with patch.dict(os.environ, REGATTA_UNATTENDED="", CLAUDE_UNATTENDED="", AUTOFINISH_CALLER_UNATTENDED=""):
             b = self.rr.arm_broker(str(self.chrome))(str(box_dir), str(arm_dir), "acct-a", StubFence())
+            self.assertEqual(b.ports, (), "none until the wall is raised")
+            b.ports = (46100, 46101)   # vendorbox's Box.seatbelt sets it before it enters the broker
             ro = b.stage()
             self.assertEqual(ro, [os.path.realpath(str(box_dir / ".relay")) + "/"])
             self.assertTrue(os.access(box_dir / ".relay/chrome-relay", os.X_OK))
@@ -29823,6 +29855,14 @@ class RenderRelayTests(unittest.TestCase):
                 )
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertEqual((box_dir / "copy/arm-shot.png").read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+                for port, said in ((46101, ""), (46103, "at a port of this arm's own (46100 46101)")):
+                    # the refused call too: its staged broker knows the two ports from its argv
+                    r = subprocess.run(
+                        [env["KEEL_CHROME"], "--headless=new", "--screenshot=own.png", "http://127.0.0.1:%d/" % port],
+                        cwd=str(box_dir / "copy"), env=dict(os.environ, **env),
+                        capture_output=True, text=True, timeout=2 * RELAY_BUDGET + 60)
+                    self.assertEqual(r.returncode, 2 if said else 0, r.stderr)
+                    self.assertIn(said, r.stderr)
             self.assertFalse(os.path.exists(self.fence.render_dir(str(arm_dir))))
             deadline = time.monotonic() + 5
             while self.rr._group_left(pgid):

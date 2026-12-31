@@ -1765,7 +1765,9 @@ outside the seatbelt, as the same builder user, through a folder in the turn's
 own temp folder (`TMPDIR`), which no other turn is handed and the broker never
 reads or writes for a call. The broker runs only the flags it lists, headless, one local
 page under the worktree or that temp folder, the network off (a dead proxy, no
-name resolves). Chrome writes into a folder in the launcher's cache, and the
+name resolves). A council arm's broker alone is handed ports, the arm's own
+(`fence.claim_ports`): it also takes `http://127.0.0.1:<port>/…` at one of them,
+and its Chrome connects to those and nowhere else. Chrome writes into a folder in the launcher's cache, and the
 broker copies a plain file from there to a path under the same roots, walking
 each folder from the root's descriptor and following no link. Every call runs
 on a fresh profile of the broker's own, in place of any `--user-data-dir` asked

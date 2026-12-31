@@ -515,6 +515,75 @@ PY
 )" "['ALL_PROXY', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'CLAUDE_CODE_TMPDIR', 'CLAUDE_CONFIG_DIR', 'DISABLE_AUTOUPDATER', 'HOME', 'HTTPS_PROXY', 'HTTP_PROXY', 'LANG', 'LC_ALL', 'LOGNAME', 'NO_PROXY', 'PATH', 'REGATTA_COUNCIL_ARM', 'SHELL', 'TMPDIR', 'USER', 'all_proxy', 'http_proxy', 'https_proxy', 'no_proxy']
 /b/home /b/tmp http://127.0.0.1:4321 http://127.0.0.1:4321 /opt/cli 1" \
   "nothing of the caller's but its names: no ssh agent, login token, Orca pane, nesting mark, messaging socket or GitHub token"
+check "$(F <<'PY'
+none, own = fence.arm_env("codex", "/b", 4321, {}), fence.arm_env("codex", "/b", 4321, {}, ports=(46101, 46102))
+print("REGATTA_ARM_PORTS" in none, repr(none["NO_PROXY"]), own["REGATTA_ARM_PORTS"], own["NO_PROXY"], own["no_proxy"], own["http_proxy"])
+print(fence.ports_env(()))
+PY
+)" "False '' 46101 46102 127.0.0.1,localhost,::1 127.0.0.1,localhost,::1 http://127.0.0.1:4321
+{}" "an arm's own ports: named to it, and its clients go straight to them, never through the proxy; none, no change"
+echo "an arm's own ports: the claim, the profile's text"
+check "$(F <<'PY'
+import socket
+a, b = fence.claim_ports(), fence.claim_ports()
+n = lambda c: [s.getsockname()[1] for s in c]
+print(len(a), len(b), len(set(n(a) + n(b))), all(p in fence.OWN_PORTS for p in n(a) + n(b)), max(fence.OWN_PORTS) < 49152)
+t = socket.socket(); t.bind(("127.0.0.1", n(a)[0])); t.close(); print("the claim leaves the TCP port to the arm")
+for s in a + b: s.close()
+# a pool of four: a service on one, on every address, is passed over; then too few are left, and none is handed out
+w = socket.socket(); w.bind(("0.0.0.0", 0)); w.listen(1); taken = w.getsockname()[1]
+free = [socket.create_server(("127.0.0.1", 0)) for _ in range(3)]   # never of the real pool: an arm here may hold one
+fence.OWN_PORTS = [taken] + n(free)
+for s in free: s.close()
+c = fence.claim_ports(); print(taken in n(c), len(c), fence.claim_ports())
+for s in c: s.close()
+fence.OWN_PORTS = fence.OWN_PORTS[:3]; print(fence.claim_ports()); w.close()
+# one at a single address that is neither loopback nor the wildcard: a Mac has one on lo0, Linux 127.0.0.2
+import subprocess, sys
+at, family = ("127.0.0.2", 0), socket.AF_INET
+if sys.platform == "darwin":
+    lo0 = subprocess.run(["/sbin/ifconfig", "lo0"], capture_output=True, text=True).stdout.split()
+    at, family = (next(x for x in lo0 if x.endswith("%lo0")).split("%")[0], 0, 0, socket.if_nametoindex("lo0")), socket.AF_INET6
+w = socket.socket(family); w.bind(at); w.listen(1)
+print(fence._tcp_free(w.getsockname()[1]))
+try:
+    fence._own_listeners((w.getsockname()[1],)); print("listened")
+except OSError as e:
+    print("another service" in str(e))
+w.close()
+c = fence.claim_ports(n=2); print(len(c))
+for s in c: s.close()
+PY
+)" "3 3 6 True True
+the claim leaves the TCP port to the arm
+False 3 []
+[]
+False
+True
+2" "claim_ports(): three each, never one twice, below the ports the OS hands out; a port in use passed over, at one address of the machine alone too; too few left: none"
+check "$(F <<'PY'
+t = fence.profile("/x/box", 1, own=(46100, 46102))
+deny = next(l for l in t.splitlines() if l.startswith("(deny network-bind network-inbound "))
+print(all('(local ip "localhost:%d")' % p in deny for p in fence.OWN_PORTS), t.index(deny) > t.index('(allow network-inbound (local ip "localhost:*"))'))
+print([l for l in t.splitlines() if "4610" in l and l != deny])
+print("(deny network-bind network-inbound " in fence.profile("/x/box", None), "(remote tcp" in fence.profile("/x/box", None))
+for own in ((22,), (46100, 8080)):
+    try:
+        fence.profile("/x/box", 1, own=own); print("built")
+    except fence.FenceError as e:
+        print("refused:", e)
+PY
+)" "True True
+['(allow network-bind network-inbound (local ip \"localhost:46100\")) (allow network-outbound (remote tcp \"localhost:46100\"))', '(allow network-bind network-inbound (local ip \"localhost:46102\")) (allow network-outbound (remote tcp \"localhost:46102\"))']
+True False
+refused: not a port of the arms' pool: 22
+refused: not a port of the arms' pool: 8080" "profile(): every pool port closed to a listener, an arm with none included, then its own opened; no port outside the pool ever"
+check "$(F <<'PY'
+import re
+hit = lambda n: bool(re.fullmatch(fence.OPENSSL_ETC, "/opt/homebrew/etc/" + n))
+print([n for n in ("openssl@3", "openssl@4", "openssl@1.1", "openssl@12", "openssl", "openssl@", "openssl@4-old", "openssl@x", "xopenssl@4", "postgresql@17") if hit(n)])
+PY
+)" "['openssl@3', 'openssl@4', 'openssl@1.1', 'openssl@12']" "Homebrew's OpenSSL config folders: any version by shape, nothing beside them"
 # a Mac with a full Xcode selected (2026-12-22): its python3 and git shims die under the profile, so the arm's environment
 # names CommandLineTools. xcode-select and CommandLineTools are stand-ins: this host's own selection is never read
 mkdir -p "$T/clt/usr/bin" "$T/clt-bare/usr/bin" "$T/full/Xcode.app/Contents/Developer"
@@ -1233,9 +1302,132 @@ P.stop()
 PY
 )
   check "$out" "[]
-['a unix socket outside', 'localhost']
+['a unix socket outside', 'localhost', \"connect to another arm's port\"]
 ['read $HOME', 'read $HD/.ssh', 'read $HD/.claude']
 ['write $B/cfg.json: allowed inside']" "probe(): the template holds; an open network, a read of ~ and a writable read-only path are each named"
+  # an arm's own ports (2026-12-31): its server answers its own client; another localhost port, the other arm's port and
+  # a listener on the other arm's port are refused, and the start probe says when an own port does not answer or is taken
+  mkdir -p "$T/arm2/box" "$T/etc/openssl@4" "$T/etc/openssl@4-old" "$T/etc/redis"
+  mkdir "$T/etc/openssl@4/private"
+  for x in openssl@4 openssl@4/private openssl@4-old redis; do echo conf > "$T/etc/$x/f.cnf"; done
+  # its python in a file first: bash 3.2 counts the apostrophes of a heredoc inside "$( )"
+  cat > "$T/ports.py" <<PY
+import re, socket, subprocess, sys, time
+P = fence.Proxy([]); port = P.start(); mine, theirs = fence.claim_ports(), fence.claim_ports()
+n = lambda c: [s.getsockname()[1] for s in c]
+a, b = n(mine), n(theirs)
+prof = lambda d, own: fence.write_profile("$T/%s/own%d.sb" % (d, len(own)), fence.profile("$T/%s/box" % d, port, own=own))
+A, B = prof("arm", a), prof("arm2", b)
+print(fence.probe(A, "$T/arm/box", port, own=a))
+# the listeners the probe asks for are its own to make: a wall that opens none of them, and a port taken since the claim
+print([re.sub(r"\d+", "N", x) for x in fence.probe(prof("arm", ()), "$T/arm/box", port, own=a[:1])])
+t = socket.socket(); t.bind(("127.0.0.1", a[0])); t.listen(1)
+print(["is another service's" in x for x in fence.probe(A, "$T/arm/box", port, own=a)]); t.close()
+# a wall that lost the rule keeping two arms apart, its listening half and its connecting half: each named by the probe
+loose = fence.profile("$T/arm/box", port, own=a).replace("(deny network-bind network-inbound ", "(allow network-bind network-inbound ")
+print(fence.probe(fence.write_profile("$T/arm/loose.sb", loose), "$T/arm/box", port, own=a))
+loose = fence.profile("$T/arm/box", port, own=a) + '(allow network-outbound (remote tcp "localhost:*"))'
+print([x.split(" (")[0] for x in fence.probe(fence.write_profile("$T/arm/loose.sb", loose), "$T/arm/box", port, own=a)][1:])
+env = lambda box, own: dict(fence.arm_env("codex", box, port, {}, ports=own), HOME=box, TMPDIR=box)
+started = []
+def start(p, box, own, at):
+    started.append(subprocess.Popen(fence.wrap(["/usr/bin/python3", "-m", "http.server", str(at), "--bind", "127.0.0.1"], p), cwd=box,
+                            env=env(box, own), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+    return started[-1]
+def up(at, p):
+    end = time.time() + 60   # a loaded runner's python3; a server that ended is not waited for
+    while time.time() < end and p.poll() is None:
+        try:
+            socket.create_connection(("127.0.0.1", at), 1).close(); return True
+        except OSError:
+            time.sleep(0.1)
+    return False
+def sh(p, box, own, cmd):
+    r = subprocess.run(fence.wrap(["/bin/sh", "-c", cmd], p), cwd=box, env=env(box, own), stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, timeout=30)
+    return r.returncode, r.stdout.strip()
+open("$T/arm/box/page", "w").write("from a"); open("$T/arm2/box/page", "w").write("from b")
+try:
+    sa, sb = start(A, "$T/arm/box", a, a[0]), start(B, "$T/arm2/box", b, b[0])
+    print(up(a[0], sa), up(b[0], sb))
+    get = "curl -s -m 5 http://127.0.0.1:%d/page"
+    print(sh(A, "$T/arm/box", a, get % a[0]), sh(B, "$T/arm2/box", b, get % b[0]))
+    print(sh(A, "$T/arm/box", a, get % b[0]), sh(B, "$T/arm2/box", b, get % a[0]))
+    lst = "python3 -c 'import socket; s = socket.socket(); s.bind((%s, %d)); s.listen(1)' 2>/dev/null"
+    q = lambda h: '"%s"' % h
+    print([sh(A, "$T/arm/box", a, lst % (q(h), at))[0] for h in ("127.0.0.1", "0.0.0.0") for at in (b[1], a[1])])
+finally:
+    for s in started:
+        s.kill(); s.wait()
+    P.stop()
+etc = fence.write_profile("$T/arm/etc.sb", fence.profile("$T/arm/box", None).replace("/opt/homebrew/etc", "$T/etc"))
+print([sh(etc, "$T/arm/box", (), "cat $T/etc/%s/f.cnf" % x) for x in ("openssl@4", "openssl@4/private", "openssl@4-old", "redis")])
+PY
+  check "$(F < "$T/ports.py")" "[]
+[\"the arm's own port N: refused inside\"]
+[True]
+[\"listen on another arm's port: allowed inside\"]
+[\"connect to another arm's port: allowed inside\"]
+True True
+(0, 'from a') (0, 'from b')
+(7, '') (7, '')
+[1, 0, 1, 0]
+[(0, 'conf'), (1, ''), (1, ''), (1, '')]" "an arm reaches its own server, never another arm's port nor a listener there; probe() asks for each own port, refuses one that is taken, and names a wall that lost either half of what holds two arms apart; an OpenSSL folder of any version reads, not its private/, and its neighbours stay shut"
+  # a server its arm detached (setsid) outlives the arm's group: the box's end takes it, the claims still held; a listener
+  # on another port, one of the launcher's own and another user's on an own port stay
+  cat > "$T/detach.py" <<'PY'
+import http.server, os, signal, sys
+if os.fork():
+    os._exit(0)
+os.setsid()
+signal.alarm(300)   # its own end, should the case ever fail to end it
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), http.server.SimpleHTTPRequestHandler).serve_forever()
+PY
+  printf '#!/bin/sh\n# sudo, for a user who has nothing here: lsof runs as the runner and is asked for that user\nshift 4; exec "$@"\n' > "$T/sudo-as-is"; chmod +x "$T/sudo-as-is"
+  cat > "$T/left.py" <<PY
+import os, shutil, signal, socket, subprocess, sys, time
+import vendorbox
+def answers(at, want):
+    end = time.time() + 60
+    while time.time() < end:
+        try:
+            socket.create_connection(("127.0.0.1", at), 1).close(); got = True
+        except OSError:
+            got = False
+        if got == want:
+            return True
+        time.sleep(0.1)
+    return False
+os.makedirs("$T/arm3/box/copy", exist_ok=True)
+shutil.copy("$T/detach.py", "$T/arm3/box/detach.py")
+spec = vendorbox.Spec("claude", "$T/arm3/box/copy", tree_kind="copy", wall="seatbelt", door="proxy", login="withdrawn", temp=None)
+other = fence.claim_ports(1); keep = socket.socket(); keep.bind(("127.0.0.1", other[0].getsockname()[1])); keep.listen(1)
+box = vendorbox.Box(spec, fence=fence)
+try:
+    env = dict(box.seatbelt("$T/arm3/box", "$T/arm3", "/bin/sh", {}), HOME="$T/arm3/box", TMPDIR="$T/arm3/box")
+    mine = box.ports
+    p = subprocess.Popen(box.wrap(["/bin/sh", "-c", "python3 detach.py %d; python3 detach.py %d" % mine[:2]]), cwd="$T/arm3/box", env=env,
+                         start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    p.wait(timeout=90)
+    try:
+        os.killpg(p.pid, signal.SIGKILL)   # as run_cli ends an arm
+    except OSError:
+        pass
+    print("left:", [answers(x, True) for x in mine[:2]])
+    # as the arm's user, who owns neither server: nothing of theirs is found, so nothing is touched
+    print("another user's:", fence.end_servers(mine, user="nobody"), [answers(x, True) for x in mine[:2]])
+    ours = socket.socket(); ours.bind(("127.0.0.1", mine[2])); ours.listen(1)
+    print("the launcher's own:", fence.end_servers(mine[2:]) == [mine[2]], answers(mine[2], True)); ours.close()
+finally:
+    t0 = time.time(); box.close(); took = time.time() - t0
+print("after:", [answers(x, False) for x in mine[:2]], took < 20, dict(box.ports_record(), own=len(box.ports_record()["own"])))
+print("another port:", answers(keep.getsockname()[1], True))
+PY
+  check "$(REGATTA_FENCE_SUDO="$T/sudo-as-is" F < "$T/left.py")" "left: [True, True]
+another user's: [] [True, True]
+the launcher's own: True True
+after: [True, True] True {'own': 3, 'why': None, 'left': []}
+another port: True" "a server left running by an arm, detached from its group, is gone once the box closes; another user's, the launcher's and one on another port are not touched"
   # with what arm_env adds for the shims (tools_env): empty but on a Mac with a full Xcode selected, whose python3 and git
   # start no other way under a profile
   TOOLS=$(F <<PY

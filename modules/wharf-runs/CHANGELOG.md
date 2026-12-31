@@ -969,6 +969,9 @@
   <branch> --tip SHA` answers that last question and changes nothing (0 a source holds, 3 none does, 2 could not tell);
   it is asked again just before the write, and anything unread keeps the park. The closer's comment on that card says
   the 14 days passed. `wharf-runs/redrive` still decides whether anything moves; it stays `dry` (`tests/test_redrive_brief.py`).
+- A council arm's render relay (`renderrelay.py`) opens a page of the arm's own web server: `http://127.0.0.1:<port>/…` at
+  one of the ports the core claimed for that arm (`$REGATTA_ARM_PORTS`), and no other address. A build's relay is as it
+  was. Codex's shell in research mode is told those ports too, and its record keeps them.
 - The render relay refuses full Google Chrome under its file wall on a Mac, naming `builder-host make`: the wall now closes
   LaunchServices, so Chrome would abort with a crash report per call where before it exited 21 without rendering.
 - ev26-dead-waits (2026-12-27): a queued entry whose `--after` predecessor nothing is left to land (its job cancelled or

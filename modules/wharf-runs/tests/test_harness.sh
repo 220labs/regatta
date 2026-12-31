@@ -1572,6 +1572,7 @@ class Wall:
         def start(self): return 4242
         def stop(self): pass
     def share_box(self, *a, **k): pass
+    def claim_ports(self): return []
     def stage_install(self, b, d, u): return d + "/.s/codex", d + "/.s"
     def profile(self, *a, **k): return "(version 1)"
     def write_profile(self, p, t): return p
@@ -2108,6 +2109,8 @@ class FakeBox:
         self.proxy = types.SimpleNamespace(server=types.SimpleNamespace(fileno=lambda: 0))
         self.relay_env = {"KEEL_CHROME": "/b/.relay/chrome-relay", "CHROME": "/b/.relay/chrome-relay",
                           "REGATTA_RENDER_DIR": "/b/tmp/r", "REGATTA_RENDER_WAIT": "630"} if spec.broker else {}
+        if spec.broker:   # a box from an older core has no such property: read as none
+            self.ports_env = f.ports_env((46100, 46101))
         got.append((spec.user, spec.review, spec.broker is not None))
     def close_fds(self): return [0, 99] if self.spec.broker else [0]
     def __enter__(self): return self
@@ -2149,8 +2152,10 @@ with patch.object(rr, "arm_chrome", return_value=os.environ["REGATTA_RENDER_CHRO
 assert all("REGATTA_GH_RELAY_DIR" not in s and "GH_TOKEN" not in s for s, _ in started)
 keys = ("KEEL_CHROME=", "CHROME=", "REGATTA_RENDER_DIR=", "REGATTA_RENDER_WAIT=")
 print(got, [all(k in s for k in keys) for s, _ in started], [c for _, c in started])
-' "$CP")" "[(None, False, False), ('nobody', True, False), ('nobody', False, True)] [False, False, True] [[0], [0], [0, 99]]" \
-  "codex research mode: render broker enabled only for non-review arm on its own user (never runner road or --review), shell_environment_policy.set carries relay env, and close_fds() passes broker fds"
+print(["REGATTA_ARM_PORTS=\"46100 46101\"" in s and "NO_PROXY=\"127.0.0.1,localhost,::1\"" in s for s, _ in started])
+' "$CP")" "[(None, False, False), ('nobody', True, False), ('nobody', False, True)] [False, False, True] [[0], [0], [0, 99]]
+[False, False, True]" \
+  "codex research mode: render broker enabled only for non-review arm on its own user (never runner road or --review), shell_environment_policy.set carries relay env and the arm's own ports, and close_fds() passes broker fds"
 echo "codex research mode: F7, the login withdrawn at codex's first request to chatgpt.com"
 STUB_CODEX_VENDOR=1 STUB_CODEX_CMD=1 H run --harness codex --mode research --repo "$T/scratch" --cwd "$CP" --prompt x --json > "$T/r7.json" 2>"$T/err"
 check "$?" 0 "a turn whose codex asks chatgpt.com first, then runs a command"

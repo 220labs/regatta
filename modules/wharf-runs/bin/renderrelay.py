@@ -18,7 +18,9 @@ What the broker runs is narrower than what the turn asked for:
     asked path by a walk from the root's descriptor that follows no link (a link swapped in mid-walk fails it);
   - always a fresh profile of the broker's own, in place of any `--user-data-dir` asked for, whose downloads land in
     the call's own folder: without one, a page's scripted download reached the builder's Downloads folder (2026-11-08);
-  - the network off: every request through a dead proxy, loopback included, and no name resolves;
+  - the network off: every request through a dead proxy, loopback included, and no name resolves. A council arm's relay
+    alone is handed ports (the arm's own, fence.claim_ports): its page may be `http://127.0.0.1:<one of them>/…`, Chrome
+    goes straight to those, and the file wall's profile lets it connect to them and nowhere else on the machine;
   - on a Mac, a file wall around Chrome and its helpers (`sandbox-exec`, D2-A of the 2026-11-08 fix round): no data
     read under the builder's home or the launcher's temp folder, where the run's agy box keeps its sign-in token, but
     in the roots and the call's own folder. A worktree page read that token by XHR (`--allow-file-access-from-files`)
@@ -70,7 +72,7 @@ import threading
 import time
 import unicodedata
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, urlparse, urlsplit
 
 HERE = Path(__file__).resolve().parent
 CLIENT = HERE / "chrome-relay"
@@ -349,14 +351,42 @@ def _hidden(path, hidden):
     return any(p == f or p.startswith(f.rstrip(os.sep) + os.sep) for f in (_fold(h) for h in hidden))
 
 
-def _page(arg, cwd, roots, hidden=()):
+def no_net(ports=()):
+    """NO_NET, with PORTS (an arm's own) past the dead proxy: by address and by name, as a page may load either."""
+    if not ports:
+        return NO_NET
+    direct = ";".join("%s:%d" % (h, p) for p in ports for h in ("127.0.0.1", "localhost"))
+    return [f + ";" + direct if f.startswith("--proxy-bypass-list=")
+            else f + ", EXCLUDE localhost" if f.startswith("--host-resolver-rules=") else f for f in NO_NET]
+
+
+def _own_page(arg, ports):
+    """ARG as a page of the arm's own server, built from its parts: http on loopback at one of PORTS, no user name."""
+    try:
+        u = urlsplit(arg)   # not urlparse, which takes a last `;params` off the path
+        port = u.port
+    except ValueError:
+        return None
+    if u.scheme != "http" or port not in ports or u.netloc not in ("127.0.0.1:%d" % port, "localhost:%d" % port):
+        return None
+    return "http://%s%s" % (u.netloc, u.path or "/") + ("?" + u.query if u.query else "") + (
+        "#" + u.fragment if u.fragment else "")
+
+
+def _page(arg, cwd, roots, hidden=(), ports=()):
     """The page's file:// URI, built from its real path, refused unless a file under the roots; a file:// URL (its
-    query and fragment kept: a page may read its theme there) or a plain path."""
+    query and fragment kept: a page may read its theme there) or a plain path. With PORTS, a page of the arm's own
+    server too (_own_page)."""
     tail = ""
+    own = _own_page(arg, ports) if ports else None
+    if own:
+        return own
     if "://" in arg or arg.startswith("file:"):
         u = urlparse(arg)
         if u.scheme != "file" or u.netloc not in ("", "localhost"):
-            raise Refused("only a local file renders here (no network in a vendor turn): %s" % arg[:200])
+            raise Refused("only a local file renders here (no network in a vendor turn)%s: %s" % (
+                ", or http://127.0.0.1 at a port of this arm's own (%s)" % " ".join(str(p) for p in ports) if ports else "",
+                arg[:200]))
         arg = unquote(u.path)
         tail = ("?" + u.query if u.query else "") + ("#" + u.fragment if u.fragment else "")
     p = os.path.realpath(os.path.join(cwd, arg))
@@ -382,11 +412,11 @@ def _dest(value, cwd, roots, hidden=()):
     return got[0], got[1], name
 
 
-def plan(argv, cwd, roots, private, hidden=(), out_roots=None):
+def plan(argv, cwd, roots, private, hidden=(), out_roots=None, ports=()):
     """(the argv to run, [(chrome's own output path, root, parts, name)], dump) for a client's ARGV; Refused names the
     first argument that may not run. PRIVATE is the broker's own folder for this call; HIDDEN the broker's request
     folder, under a root yet neither read nor written. ROOTS are the read roots (pages); OUT_ROOTS (ROOTS by default)
-    are where written outputs may land."""
+    are where written outputs may land. PORTS: an arm's own, a page of whose server may be named."""
     if not os.path.isabs(cwd):
         raise Refused("the caller's folder is not absolute")
     out_roots = roots if out_roots is None else out_roots
@@ -425,12 +455,12 @@ def plan(argv, cwd, roots, private, hidden=(), out_roots=None):
         raise Refused("a headless call only (--headless): a windowed Chrome has no screen here")
     if len(pages) != 1:
         raise Refused("one page per call (%d given)" % len(pages))
-    page = _page(pages[0], cwd, roots, hidden)
+    page = _page(pages[0], cwd, roots, hidden, ports)
     # Always the broker's own profile, asked for or not: without one, a page's
     # scripted `<a download>` click is saved into the builder's Downloads folder, outside every root (probed with Google
     # Chrome on a Mac, --headless=new, 2026-11-08). The profile's download folder is in the call's own, which goes with it.
     out.append("--user-data-dir=" + _profile(private))
-    return out + NO_NET + NO_KEYCHAIN + [page], copies, "--dump-dom" in argv
+    return out + no_net(ports) + NO_KEYCHAIN + [page], copies, "--dump-dom" in argv
 
 
 def _profile(private):
@@ -468,8 +498,8 @@ def _install_reads(binary):
     return [real]
 
 
-def walled(binary, args, work, reads):
-    """The command that runs BINARY with ARGS: on a Mac under fence.profile(WORK, None, reads=READS + install),
+def walled(binary, args, work, reads, ports=()):
+    """The command that runs BINARY with ARGS: on a Mac under fence.profile(WORK, None, reads=READS + install, own=PORTS),
     with Chrome's own sandbox off (it cannot start inside another); on Linux with it off too (Ubuntu's AppArmor
     refuses it an unprivileged user namespace: the shell exits 133, "No usable sandbox", node-chrome's build review,
     reproduced on a node), as keel's chrome_run passes it; elsewhere as it is. Refused on a Mac with no fence or
@@ -489,7 +519,9 @@ def walled(binary, args, work, reads):
         # leave a crash report per call. It rendered nothing here before either (exit 21, no ProcessSingleton)
         raise Refused("full Chrome does not run under the relay's file wall: install %s (`builder-host make`), "
                       "and unset REGATTA_RENDER_CHROME or KEEL_CHROME where one names the app" % SHELL_NAME)
-    prof = f.profile(os.path.realpath(work), None, reads=list(reads) + _install_reads(binary))
+    # an older core's profile takes no own ports, and its launcher hands an arm none
+    prof = f.profile(os.path.realpath(work), None, reads=list(reads) + _install_reads(binary),
+                     **({"own": tuple(ports)} if ports else {}))
     return [SANDBOX_EXEC, "-p", prof, binary, "--no-sandbox"] + args
 
 
@@ -557,19 +589,19 @@ def _size(path):
 
 
 def run_one(argv, cwd, roots, binary, timeout, spawn=None, quit=None, private=None, release=None, root_fds=None,
-            hidden=(), out_roots=None):
+            hidden=(), out_roots=None, ports=()):
     """One call: {rc, stdout, stderr}, or None when nobody waits for it (QUIT() said so: the caller gone, the turn
     over). A refusal is rc 2 with the reason on stderr, Chrome never started. SPAWN(cmd, **kw) starts Chrome (None:
     the broker is stopping); RELEASE(p) once it is dead. ROOT_FDS: each root's descriptor, opened once. ROOTS: the read
-    roots (pages); OUT_ROOTS: where written outputs may land (ROOTS by default)."""
+    roots (pages); OUT_ROOTS: where written outputs may land (ROOTS by default). PORTS: an arm's own (no_net)."""
     spawn = spawn or (lambda cmd, **kw: subprocess.Popen(cmd, **kw))
     quit = quit or (lambda: False)
     release = release or (lambda p: None)
     work = os.path.realpath(tempfile.mkdtemp(prefix="render-", dir=private or private_root()))
     try:
         try:
-            args, copies, dump = plan(argv, cwd, roots, work, hidden, out_roots=out_roots)
-            cmd = walled(binary, args, work, roots)
+            args, copies, dump = plan(argv, cwd, roots, work, hidden, out_roots=out_roots, ports=ports)
+            cmd = walled(binary, args, work, roots, ports)
         except Refused as e:
             return {"rc": 2, "stdout": "", "stderr": "chrome-relay: refused: %s\n" % e}
         if quit():
@@ -696,8 +728,8 @@ class Broker:
     """The launcher's side for one turn: `with Broker(folder, roots, binary) as b:` — b.env() is what the turn adds to
     its environment. The folder is the caller's to make and remove; the broker only uses it."""
 
-    def __init__(self, folder, roots, binary, timeout=None, private=None, out_roots=None, client=None):
-        self.folder, self.binary = str(folder), binary
+    def __init__(self, folder, roots, binary, timeout=None, private=None, out_roots=None, client=None, ports=()):
+        self.folder, self.binary, self.ports = str(folder), binary, tuple(ports)
         self.client = str(client or CLIENT)
         self.roots = [os.path.realpath(r) for r in roots]
         self.out_roots = self.roots if out_roots is None else [os.path.realpath(r) for r in out_roots]
@@ -837,7 +869,7 @@ class Broker:
                 res = run_one(argv, cwd, self.roots, self.binary, self.timeout, spawn=self._spawn,
                               quit=lambda: self.stop.is_set() or self._gone(rid), private=self.private,
                               release=self._release, root_fds=self.root_fds,
-                              hidden=[os.path.realpath(self.folder)], out_roots=self.out_roots)
+                              hidden=[os.path.realpath(self.folder)], out_roots=self.out_roots, ports=self.ports)
             except (OSError, ValueError) as e:
                 res = {"rc": 2, "stdout": "", "stderr": "chrome-relay: refused: %s\n" % e}
             if res is not None and not self.stop.is_set():
@@ -901,6 +933,7 @@ class ArmBroker:
         self.client = None
         self.stage_dir = None
         self.proc = None
+        self.ports = ()   # the arm's own, which vendorbox sets once the wall is raised, before it enters this
 
     def stage(self):
         """Prepare the request folder inside box/tmp and stage chrome-relay read-only inside box/.relay; a failure is
@@ -962,7 +995,7 @@ class ArmBroker:
             "--private", os.path.join(self.stage_dir, "private"),
             "--binary", self.binary,
             "--timeout", str(int(self.timeout)),
-        ], env=serve_env)
+        ] + [a for p in self.ports for a in ("--port", str(p))], env=serve_env)
         try:
             self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                          start_new_session=True, text=True)
@@ -1034,6 +1067,7 @@ def serve(argv):
     ap.add_argument("--binary", default=None)
     ap.add_argument("--timeout", type=float, default=None)
     ap.add_argument("--arm", action="store_true")
+    ap.add_argument("--port", action="append", dest="ports", type=int, default=[])
     a = ap.parse_args(argv)
     binary = a.binary or (arm_chrome() if a.arm else broker_chrome())
     if not binary:
@@ -1053,7 +1087,7 @@ def serve(argv):
 
     threading.Thread(target=watch_stdin, daemon=True).start()
     with Broker(a.folder, a.reads, binary, timeout=a.timeout, private=a.private,
-                out_roots=a.outs or None):
+                out_roots=a.outs or None, ports=a.ports):
         sys.stdout.write("ready\n")
         sys.stdout.flush()
         done.wait()
