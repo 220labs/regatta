@@ -11,6 +11,15 @@
   record, run folder or calls folder that may prove a session confidential stands but does not open. They reuse the
   export's saved text verdicts. An export's holds are found by any spelling of its folder or of one host's in it, and a
   host folder that links to nothing refuses the report. The export's own rules are unchanged.
+- `lib/families.py` (work-sizing S16): replaces `project_start`'s six cross-source matchers with one stretch assembly
+  (`_assemble_stretches`, `_stretch_spans`, `_stretch_providers`) and one terminal timeline (`_project_terminal`,
+  `_clean_timeline`, `_resolve_tip`). Enforces strict interval overlap (a 0s touching stretch no longer absorbs or prices
+  an adjacent 1h stretch) and zero-work vendor pre-flight without dropping attached sources (preserving vendor `--end` logs
+  beside `limit` rotations), chooses a rotation's record by both ends or nearest start, ignores a log's requeue when the
+  same stretch's record states another end, judges `fallback` per stretch from its own rotation row, leaves minutes unknown
+  when a legacy `has_started=False` rotation sits beside another stretch, keeps prior stops across interactive `ended=None`
+  logs and `end_conflict` across later stretches, passes `clean is True` to `cut_short`, and returns `None` on tied
+  conflicting `build_tip`s (`tests/trim_families.py`).
 - `usage-report` (2026-12-30): reports rejudge exported `runs/*.json` and retain export session holds after source pruning.
   Export and report share hold-release rules; unread retained state refuses output, and reports never rewrite it.
 - `usage-report` (2026-12-30): report fences now include session taint from available usage CSVs, sharing the export's
