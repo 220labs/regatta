@@ -1404,6 +1404,90 @@ PY
 check "$(python3 "$T/tug_still.py" "$PR" "$R" "$OLD" 2>&1)" "ok" "S45: a claim lost during the rebase stops before the mark and the push"
 check "$(tip claude/t/tug)" "$OLD" "  origin untouched"
 
+# S46: restack_one takes contexts from caller; sweep's --all and bare restack_one keep common.required_contexts
+cat > "$T/tug_contexts.py" <<'PY'
+import importlib.machinery, importlib.util, sys
+from unittest.mock import patch
+pr_path, repo, head = sys.argv[1:]
+loader = importlib.machinery.SourceFileLoader("pr_ctx_s46", pr_path)
+spec = importlib.util.spec_from_loader(loader.name, loader)
+pr_mod = importlib.util.module_from_spec(spec)
+loader.exec_module(pr_mod)
+p_red = {"number": 66, "state": "open", "draft": False, "mergeable_state": "blocked",
+         "user": {"login": "me"}, "head": {"ref": "claude/t/tug", "sha": head, "repo": {"full_name": "o/r"}},
+         "base": {"ref": "main"}, "labels": []}
+linux = "ci/circleci: check-linux"
+seen_ctxs = []
+def fake_red(slug, sha, ctxs, tok, strict=False):
+    seen_ctxs.append(list(ctxs))
+    return [(linux, None, "777", True)] if linux in ctxs else []
+# 1) Default restack_one (contexts=None) with hidden protection shrinks to ["check"] as today (sweep unchanged)
+with patch.object(pr_mod, "gh_pull", return_value=p_red), \
+        patch.object(pr_mod, "own_logins", return_value={"me"}), \
+        patch.object(pr_mod.common, "required_contexts", return_value=[]), \
+        patch.object(pr_mod, "red_checks", side_effect=fake_red):
+    code, line = pr_mod.restack_one("o/r", "tok", 66, "main", repo, dry=True)
+assert code == 0 and "nothing to do" in line and seen_ctxs == [["check"]], (code, line, seen_ctxs)
+# 2) Caller passes landing_contexts (hidden protection -> branch_required has check-linux) -> reaches red_road
+seen_ctxs.clear()
+red_called = []
+with patch.object(pr_mod, "gh_pull", return_value=p_red), \
+        patch.object(pr_mod, "own_logins", return_value={"me"}), \
+        patch.object(pr_mod.common, "required_contexts", return_value=[]), \
+        patch.object(pr_mod, "branch_required", return_value=["check", linux]), \
+        patch.object(pr_mod, "red_checks", side_effect=fake_red), \
+        patch.object(pr_mod, "_restack_guarded", side_effect=lambda *a: a[-1](lambda: True)), \
+        patch.object(pr_mod, "red_road", side_effect=lambda *a, **k: red_called.append(a[7]) or (0, "restacked")):
+    ctxs = pr_mod.landing_contexts("o/r", "main", repo, "tok")
+    code, line = pr_mod.restack_one("o/r", "tok", 66, "main", repo, dry=True, contexts=ctxs)
+assert code == 0 and seen_ctxs == [["check", linux]] and len(red_called) == 1, (code, line, seen_ctxs, red_called)
+# 3) checks_settled honors explicit contexts without calling common.required_contexts, and fails closed on []
+req_called = []
+with patch.object(pr_mod.common, "required_contexts", side_effect=lambda *a: req_called.append(1) or ["check"]), \
+        patch.object(pr_mod, "unstarted_contexts", return_value={}), \
+        patch.object(pr_mod, "api_pages", return_value=[{"context": linux, "state": "pending"}]), \
+        patch.object(pr_mod.common, "check_state", return_value=("success", "")):
+    wait = pr_mod.checks_settled("o/r", head, "main", "tok", contexts=["check", linux])
+    empty_wait = pr_mod.checks_settled("o/r", head, "main", "tok", contexts=[])
+assert wait and linux in wait and empty_wait and not req_called, (wait, empty_wait, req_called)
+with patch.object(pr_mod, "gh_pull", return_value=p_red), \
+        patch.object(pr_mod, "own_logins", return_value={"me"}):
+    ec, el = pr_mod.restack_one("o/r", "tok", 66, "main", repo, dry=True, contexts=[])
+assert ec == 2 and "no required contexts" in el, (ec, el)
+# 3b) Iterator contexts on a DIRTY PR are materialized once and forwarded to checks_settled (never exhausted)
+p_dirty = dict(p_red, mergeable_state="dirty")
+settled_ctxs = []
+with patch.object(pr_mod, "gh_pull", return_value=p_dirty), \
+        patch.object(pr_mod, "own_logins", return_value={"me"}), \
+        patch.object(pr_mod, "red_checks", return_value=[]), \
+        patch.object(pr_mod, "checks_settled", side_effect=lambda *a, **k: settled_ctxs.append(k.get("contexts")) or "pending"):
+    ic, il = pr_mod.restack_one("o/r", "tok", 66, "main", repo, dry=True, contexts=iter(["check"]))
+assert ic == 2 and "pending" in il and settled_ctxs == [["check"]], (ic, il, settled_ctxs)
+# 4) CLI restack rejects --all --landing-contexts, and passes landing_contexts on single <N>
+import contextlib, io
+try:
+    pr_mod.restack(["restack", "--all", "--landing-contexts"], "o/r", "tok", "main")
+    raise AssertionError("--all --landing-contexts must exit")
+except SystemExit as ex:
+    assert "single" in str(ex), str(ex)
+got_cli = []
+with contextlib.redirect_stdout(io.StringIO()), \
+        patch.object(pr_mod, "live_contexts", return_value=["check", linux]) as lc_mock, \
+        patch.object(pr_mod, "restack_one", side_effect=lambda *a, **k: got_cli.append(k.get("contexts")) or (0, "ok")):
+    rc1 = pr_mod.restack(["restack", "66", "--landing-contexts", "--dry-run"], "o/r", "tok", "main")
+    rc2 = pr_mod.restack(["restack", "66", "--dry-run"], "o/r", "tok", "main")
+assert (rc1, rc2) == (0, 0) and got_cli == [["check", linux], None] and lc_mock.call_count == 1, (rc1, rc2, got_cli)
+# 5) neither live protection read answers: not now, whatever the committed file says
+got_cli.clear()
+with contextlib.redirect_stdout(io.StringIO()) as unread_out, \
+        patch.object(pr_mod.common, "api", return_value=(502, {})), \
+        patch.object(pr_mod, "restack_one", side_effect=lambda *a, **k: got_cli.append(1) or (0, "ok")):
+    rc3 = pr_mod.restack(["restack", "66", "--landing-contexts"], "o/r", "tok", "main")
+assert rc3 == 2 and not got_cli and "not now" in unread_out.getvalue(), (rc3, got_cli, unread_out.getvalue())
+print("ok")
+PY
+check "$(python3 "$T/tug_contexts.py" "$PR" "$R" "$OLD" 2>&1)" "ok" "S46: restack_one and checks_settled honor caller contexts; sweep default unchanged"
+
 echo
 [ "$fails" = 0 ] && echo "restack: all passed" || echo "restack: $fails failed"
 [ "$fails" = 0 ]

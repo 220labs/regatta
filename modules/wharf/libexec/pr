@@ -98,7 +98,7 @@
                                   Either way, with or without a carry, each open PR the merged one
                                   supersedes on a line of its own is closed as `pr close` would.
 
-  pr restack <N> | --all [--dry-run]
+  pr restack <N> [--landing-contexts] | --all [--dry-run]
                                   a ready claude/* PR GitHub marks DIRTY where git's plain merge
                                   conflicts in list files alone (TODO.md, CHANGELOG.md,
                                   .helloworld/allowlist.txt, .claude/rules/traps-*.md and
@@ -2113,15 +2113,18 @@ def _own_author(p: dict, logins: set) -> "tuple[str, bool]":
     return author, bool(norm and norm.lower() in {x.lower() for x in logins if isinstance(x, str)})
 
 
-def checks_settled(slug, sha, base, tok):
-    """None when the base's required checks (["check"] when the protection is hidden) passed or provably never
-    started on the head; else why
+def checks_settled(slug, sha, base, tok, contexts=None):
+    """None when the base's required checks (["check"] when the protection is hidden, or caller-supplied CONTEXTS)
+    passed or provably never started on the head; else why
     not now. Main's check_state reads the newest non-skipped run per context, then the statuses: a run still going
     would be cancelled by the push (check.yml's cancel-in-progress) and leave the carry no green (round 2's review);
     a genuine red required check gains nothing from a conflict restack. A proven never-started job does not block
     independent DIRTY list recovery. Only the required ones: a red or cancelled `automerge` run,
     or an advisory status, would hold a PR automerge lands for good (round 3's review, probed)."""
-    contexts = common.required_contexts(slug, base, tok) or ["check"]
+    contexts = ([c for c in contexts if isinstance(c, str) and c] if contexts is not None
+                else (common.required_contexts(slug, base, tok) or ["check"]))
+    if not contexts:
+        return "no required contexts were supplied"
     unstarted = unstarted_contexts(slug, sha, contexts, tok)
     contexts = [c for c in contexts if c not in unstarted]
     # A green check run cannot stand in for its same-name status, which may still be running.
@@ -2470,8 +2473,8 @@ def _restack_dirty(slug: str, tok: str, n: int, ref: str, sha: str, base: str, p
     return code, f"#{n} {ref}: " + ("restacked — " if code == 0 else "not now — ") + text
 
 
-def restack_one(slug, tok, n, base, primary, dry=False, logins=None, skip=None):
-    """(code, line) for PR n."""
+def restack_one(slug, tok, n, base, primary, dry=False, logins=None, skip=None, contexts=None):
+    """(code, line) for PR n. CONTEXTS lets the tug pass the landing's live contexts; None keeps today's read."""
     if skip and n in skip:
         return 0, f"#{n}: nothing to do (claimed by the tug)"
     p = gh_pull(slug, n, tok)
@@ -2508,8 +2511,11 @@ def restack_one(slug, tok, n, base, primary, dry=False, logins=None, skip=None):
     author, allowed = _own_author(p, logins)
     if not allowed:
         return 1, f"#{n} {ref}: opened by {author or 'an unknown login'}, not this token's login, the machine account or the owner account: left alone"
-    contexts = common.required_contexts(slug, base, tok) or ["check"]
-    red = red_checks(slug, sha, contexts, tok)
+    req = ([c for c in contexts if isinstance(c, str) and c] if contexts is not None
+           else (common.required_contexts(slug, base, tok) or ["check"]))
+    if not req:
+        return 2, f"#{n} {ref}: not now — no required contexts were supplied"
+    red = red_checks(slug, sha, req, tok)
     if red is None:
         return 2, f"#{n} {ref}: not now — a red run's making could not be read from GitHub"
     if red:
@@ -2522,7 +2528,7 @@ def restack_one(slug, tok, n, base, primary, dry=False, logins=None, skip=None):
     if state != "dirty":
         return 0, (f"#{n}: nothing to do (GitHub says {state}, and no required check ran and failed); "
                    "never-started jobs go to `pr merge`, which verifies a local pass")
-    wait = checks_settled(slug, sha, base, tok)
+    wait = checks_settled(slug, sha, base, tok, contexts=req if contexts is not None else None)
     if wait:
         return 2, f"#{n} {ref}: not now — {wait}"
     tried = restack_tried(slug, n, sha, tok)
@@ -2541,9 +2547,12 @@ def restack_one(slug, tok, n, base, primary, dry=False, logins=None, skip=None):
 def restack(args, slug, tok, base):
     skip, rest = _parse_skip(args[1:])
     dry = "--dry-run" in rest
-    rest = [a for a in rest if a != "--dry-run"]
+    use_landing = "--landing-contexts" in rest
+    rest = [a for a in rest if a not in ("--dry-run", "--landing-contexts")]
     primary = str(Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")).parent)
     if rest == ["--all"]:
+        if use_landing:
+            sys.exit("pr restack: --landing-contexts is for a single <N>, not --all")
         prs = gh_open_pulls(slug, tok)
         if prs is None:
             print("pr restack: GitHub could not be asked for the open pull requests")
@@ -2566,8 +2575,12 @@ def restack(args, slug, tok, base):
             worst = max(worst, 2 if code == 2 else 0)
         return worst
     if len(rest) != 1 or not rest[0].lstrip("#").isdigit():
-        sys.exit("pr restack: <N> or --all, then --dry-run / --skip if wanted")
-    code, line = restack_one(slug, tok, int(rest[0].lstrip("#")), base, primary, dry, skip=skip)
+        sys.exit("pr restack: <N> or --all, then --dry-run / --skip if wanted (--landing-contexts: a single <N> only)")
+    ctxs = live_contexts(slug, base, tok) if use_landing else None
+    if use_landing and not ctxs:
+        print(f"pr restack {rest[0]}: not now — neither live protection read names {base}'s required checks")
+        return 2
+    code, line = restack_one(slug, tok, int(rest[0].lstrip("#")), base, primary, dry, skip=skip, contexts=ctxs)
     print(f"pr restack {line}")
     return code
 
@@ -2598,11 +2611,17 @@ def run_attempt(slug: str, run_id: str, tok: str) -> tuple:
     return body.get("run_attempt"), body.get("status")
 
 
+def live_contexts(slug: str, base: str, tok: str) -> list:
+    """The base's required contexts as GitHub itself names them (the protection endpoint's, else the branch's own read), or
+    []: `pr restack --landing-contexts` pushes on these alone, never on the committed file or a bare `check`."""
+    return list(common.required_contexts(slug, base, tok) or branch_required(slug, base, tok) or [])
+
+
 def landing_contexts(slug: str, base: str, primary: str, tok: str) -> list:
     """The base's required contexts for rerun-red: the protection endpoint's, else the branch's own read (a token
     that endpoint answers 404, the machine account's), else origin/<base>'s .github/main-protection.json, else
     ["check"]. A hidden protection must not shrink the list to `check` and read a check-linux red as nothing red."""
-    names = common.required_contexts(slug, base, tok) or branch_required(slug, base, tok)
+    names = live_contexts(slug, base, tok)
     if not names:
         try:
             names = _stuck_protection(primary, base)

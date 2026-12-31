@@ -206,7 +206,7 @@ was still open.
 `regatta pr stuck [--json] [--dry-run] [--skip N[,N...]]` reads ready `claude/*` PRs on one host per repo: its scope's yard,
 else the configured laptop. It reports required reds by source, holds and live runs, and requests re-finish
 for a DIRTY PR restack refuses only at this host's worktree head under S1's stop predicate. List conflicts stay
-with `pr restack` (which also takes `--skip N[,N...]`, and both verbs recheck/acquire queue CAS exclusion on tug-configured
+with `pr restack` (which also takes `--skip N[,N...]`, and `--landing-contexts` on a single `<N>` for the tug while `--all` keeps today's read; both verbs recheck/acquire queue CAS exclusion on tug-configured
 scopes before mutating a managed PR, skipping on an unread store). An unarmed PR can rerun its newest non-skipped `automerge.yml` run at that head (when
 `.github/workflows/automerge.yml` is present), through `autofinish-run lander spend reruns` first (two per branch, the existing lander store). Required checks come
 from the base's `.github/main-protection.json`, both `checks[].context` and `contexts` (none when the file is absent;

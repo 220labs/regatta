@@ -105,6 +105,9 @@
   priority, stages `0700`/`0600` copies with source mtime kept, removes held/withdrawn multi-copy ids, and cleans up
   its temp folder; `--counts` never stages or locks. Login/stage collisions refuse before session reads. D2-C keeps
   guarded lines without word checks. The text fence factors shared literal prefixes and drops covered path descendants.
+- queue-root-cause S46 (2026-12-31): `pr`'s `restack_one` and `checks_settled` accept optional `contexts=None`, and
+  `pr restack <N> --landing-contexts` passes the required checks GitHub itself names for a single PR (refused with
+  `--all`; "not now" when neither live read names any) so the tug can supply its landing's contexts while `pr restack --all` keeps today's read unchanged (`tests/test_restack.sh`).
 - `sync.py`'s config on move also runs the overlay's `--config` when lighthouse's installer (`libexec/overlay`) changes: its
   hash joins the `regatta/.config-at` stamp. An installer edited in the core, a core's primary off its main branch, or git not answering there,
   holds the run and is said once, from a record of its own (`regatta/.config-run.held`) that ends with the hold. Each host runs `--config` once at the first start after this.
