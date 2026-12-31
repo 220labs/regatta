@@ -10,13 +10,14 @@ T="$(mktemp -d)" && [ -n "$T" ] && T="$(cd "$T" && pwd -P)" || exit 2
 trap 'rm -rf "$T"' EXIT
 unset TZ REGATTA_HOME WEEKLY_CLOCK WEEKLY_NOW AURORA_TODAY AURORA_HOUR CLAUDE_REPOS_JSON
 fails=0
-mkdir -p "$T/bin" "$T/tests" "$T/u" "$T/config/aurora"
+mkdir -p "$T/bin" "$T/m/aurora/tests" "$T/m/regatta/tests/lib" "$T/u" "$T/config/aurora"
 echo elsewhere > "$T/config/aurora/host"   # not this host: weekly-run writes its one line in the day's log and stops
 # `date` at the clock file's second: GNU takes it as -d @N, BSD as -r N. Its other words pass as they are.
 real=$(command -v date); if "$real" -d @0 +%s > /dev/null 2>&1; then at='-d @'; else at='-r '; fi
 printf '#!/bin/sh\nexec "%s" %s"$(cat "%s")" "$@"\n' "$real" "$at" "$T/clock" > "$T/bin/date"; chmod +x "$T/bin/date"
-cp "$D/tests/check.sh" "$T/tests/check.sh"
-cat > "$T/tests/aurora.sh" <<EOF
+cp "$D/tests/check.sh" "$T/m/aurora/tests/check.sh"
+cp "$_SL" "$T/m/regatta/tests/lib/suite.sh"
+cat > "$T/m/aurora/tests/aurora.sh" <<EOF
 day=\$(date +%F); week=\$(date +%G-W%V); cat "$T/later" > "$T/clock"
 [ -n "\${CLOCK_ONLY:-}" ] || HOME="$T/u" REGATTA_CONFIG="$T/config" WEEKLY_LOG_DIR="$T/logs" WEEKLY_CLAUDE=false "$D/bin/weekly-run" aurora "$T/u"
 [ "\$day" = "\$(date +%F)" ] && echo "one day" || echo "the day changed"
@@ -25,7 +26,7 @@ day=\$(date +%F); week=\$(date +%G-W%V); cat "$T/later" > "$T/clock"
 EOF
 across() {  # START LATER (epochs): what the stand-in suite says; the suites check.sh lists beside it are not in the copy
   rm -rf "$T/logs"; echo "$1" > "$T/clock"; echo "$2" > "$T/later"
-  PATH="$T/bin:$PATH" bash "$T/tests/check.sh" 2> /dev/null | grep -v '^== ' | paste -sd, -
+  PATH="$T/bin:$PATH" bash "$T/m/aurora/tests/check.sh" 2> /dev/null | grep -v '^== ' | paste -sd, -
 }
 TUE=1792540790 SUN=1792972790   # 2026-10-20 (a Tuesday) and 2026-10-25 (a Sunday), each 23:59:50 UTC
 check "$(TZ=UTC "$real" $at$TUE '+%a %F %T' | cut -d' ' -f2-) $(TZ=UTC "$real" $at$SUN '+%F %T %G-W%V') $(TZ=UTC "$real" $at$((SUN + 20)) +%G-W%V)" \

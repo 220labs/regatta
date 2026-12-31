@@ -272,6 +272,11 @@
 - agy-mac-user-site (2026-12-28): when a login moves HOME, the agy adapter pins the user base reported by PATH's
   `python3` under the original HOME, preserving macOS user packages and caller-supplied `PYTHONUSERBASE` values
   (`tests/test_agy.sh`).
+- suite-job-guard (2026-12-28): `bin/clock` (`schedule --launchd`, `load_plist`, and `fire_once`) now consults `bin/jobguard.py` before
+  writing or bootstrapping a plist with the real launcher, refusing a moved `HOME` or temp `CLOCK_LAUNCH_DIR` / `CLOCK_FIRE_DIR` with
+  jobguard's line; `bin/check` (local runs and `--only <file>`) and `tests/check.sh` now run under the shared launcher sentinel in
+  `modules/regatta/tests/lib/suite.sh`. What one command of a line leaves running stays for the next ones and is stopped after
+  the last, a late launcher call of its own failing the command that left it (`tests/test_clock.sh`, `tests/test_check.sh`).
 - early-redesign S26 review fix (2026-12-28): eligibility reads every branch copy's Cap park answer before reserving
   the judge. A newer owner stop on origin overrides a stale local fix answer; conflicting or unreadable copies refuse
   too. The read takes no answer and grants no review (`tests/approach_cases.py`).

@@ -18,6 +18,10 @@
 
 - `run_context`: a record holds `remote_only`, which a sandboxed vendor turn's launcher stamps and no later stamp takes
   back; the read gives `roots`, the folders such a call may read files under (vendor-github-parity-redo S6).
+- suite-job-guard (2026-12-28): moved the launcher sentinel into one shared home in `tests/lib/suite.sh` (`launcher_sentinel_init`,
+  `launcher_sentinel_report`, `launcher_sentinel_run`, `launcher_sentinel_wrap`) and wired every module's `tests/check.sh` (and
+  `tests/classes.sh`), `.github/ci/share.sh`, and `modules/wharf-runs/bin/check` (including `--only <file>`) to run under it;
+  `tests/check.sh` checks that every module's `tests/check.sh` uses the sentinel and verifies refusal without reaching the stand-in behind it.
 - Known open sources pass a confidential scope whose member list is absent, null or empty; null is a valid empty
   list, with vendor and allowlist exceptions preserved (jev-gates-split S5 review).
 - `common.shared_builders_refusal` (builders-by-scope, first slice, 2026-12-29): one placement rule for every builder on a

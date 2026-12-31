@@ -60,6 +60,7 @@
 - The beacon redirect fixture publishes its bound port like the page and status fixtures; status readiness watches
   its own process. Careen's managed-stop regression now drives the cloud stand-in through stop and start writes,
   checking the provider's changing running/stopped counts without replacing the fixture between calls.
+- suite-job-guard (2026-12-28): `tests/check.sh` runs under the shared launcher sentinel in `modules/regatta/tests/lib/suite.sh`.
 - `reef` never moves a run cap of 0, the owner's pause: neither back inside its bounds nor by load. It reads the
   cap again right before a write, and a 0 read there stands. `reef plan` names the key that paused the host. `reef seed` writes no line from a 0,
   and a new node's one seed waits for a positive cap. A builder's 0 that no key explains (its owner's cap does not read)

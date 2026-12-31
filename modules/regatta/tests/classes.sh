@@ -6,7 +6,9 @@
 # config dir's `regatta/overlay` marker; writes nothing. check.sh runs it.
 #   bash modules/regatta/tests/classes.sh
 set -u
-. "$(dirname "${BASH_SOURCE[0]}")/lib/suite.sh"
+_SL="$(dirname "${BASH_SOURCE[0]}")/lib/suite.sh"
+[ -n "$_SL" ] && [ -f "$_SL" ] && . "$_SL" || exit 2
+type launcher_sentinel_wrap >/dev/null 2>&1 && launcher_sentinel_wrap "regatta's classes" "$0" ${1+"$@"} || exit 2
 M="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT="$(cd "$M/../.." && pwd)"
 fails=0

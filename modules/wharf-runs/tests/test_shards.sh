@@ -51,6 +51,8 @@ require_tool probe no-such-tool-here "its window cases read it" > "$T/probe" 2>&
 check "$?" 2 "a missing host tool refuses a suite before its assertions"
 check "$(cat "$T/probe")" "  FAIL probe: no-such-tool-here is not on PATH; its window cases read it" "the refusal names the tool and why"
 check "$(grep -cE '^[[:space:]]*(FAIL|ERROR)([[:space:]:]|$)' "$T/probe")" 1 "the tool refusal reaches check.sh's failure summary"
+mkdir -p "$T/regatta/tests/lib"
+cp "$_SL" "$T/regatta/tests/lib/suite.sh"
 cp "$D/check.sh" "$T/tree/tests/check.sh"; cp "$D/suites" "$D/tier_skip.sh" "$T/tree/tests/"
 runner="$T/tree/tests/check.sh"
 bash "$runner" --list-shards > "$T/shards"
@@ -124,6 +126,13 @@ run; check "$?" 1 "a hidden shell error keeps the whole check red after later pa
 tail -30 "$T/out" > "$T/tail"
 check "$(grep -cF '[test_dispatch] helper: command not found' "$T/tail")" 1 "the tail names the suite with a hidden shell error"
 printf '#!/bin/sh\necho "ran:test_dispatch${TEST_DISPATCH_PART:+:$TEST_DISPATCH_PART}"\n' > "$T/tree/tests/test_dispatch.sh"
+touch "$T/tree/bin/check"
+run --shard core; check "$?" 0 "bin/check is not shadowed by suite.sh's check function"
+rm -f "$T/tree/bin/check"
+touch "$T/tree/bin/read"
+run --shard core; check "$?" 1 "a shell builtin collision still fails before the lanes"
+check "$(tail -30 "$T/out" | grep -cF 'FAIL bin/read is shadowed by read')" 1 "the tail names the shadowing builtin"
+rm -f "$T/tree/bin/read"
 touch "$T/tree/bin/sh"
 run --shard core; check "$?" 1 "a stock-PATH collision still fails before the lanes"
 check "$(tail -30 "$T/out" | grep -cF 'FAIL bin/sh is shadowed by')" 1 "the tail preserves a failure outside the lanes"
@@ -313,6 +322,8 @@ check "$?" 0 "the workflow and any root contract name wharf-runs once; its ids a
 # Restore the script used above to demonstrate hidden errors before replaying the whole partition.
 printf '#!/bin/sh\necho "ran:test_dispatch${TEST_DISPATCH_PART:+:$TEST_DISPATCH_PART}"\n' > "$T/tree/tests/test_dispatch.sh"
 cp -R "$T/tree/." "$T/share/modules/wharf-runs/"
+mkdir -p "$T/share/modules/regatta/tests/lib"
+cp "$_SL" "$T/share/modules/regatta/tests/lib/suite.sh"
 mkdir -p "$T/share/modules/extra/tests"
 printf '#!/bin/sh\necho ran:uncovered\n' > "$T/share/modules/extra/tests/check.sh"
 TEST_OS=Darwin bash "$T/share/.github/ci/share.sh" macos > "$T/out" 2>&1
@@ -394,6 +405,115 @@ PATH="$S/bin:$PATH" bash "$S/run.sh" > "$S/out" 2>&1
 check "$?" 143 "a stopped check exits 143"
 check "$(sort -u "$S/lived" 2>/dev/null)" lived "a second INT, TERM or HUP is ignored while it lists a tree"
 check "$(cat "$S/args")" "-TERM 99999991 99999992" "only whole numbers above 1 reach kill, never -1, 0, 1, 00, 01 or a log's words"
+
+# Standalone wharf-runs/tests/check.sh wraps itself via launcher_sentinel_wrap so surviving lane
+# grandchildren are drained on 3-lane normal exit, 1-lane --shard exit, and SIGTERM before removing
+# the sentinel directory (suite-job-guard).
+mkdir -p "$T/wr-behind"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/wr-behind.calls"\necho "standin $*"\n' "$T" > "$T/wr-behind/launchctl"
+chmod +x "$T/wr-behind/launchctl"
+wr_path=""; _oifs="$IFS"; IFS=:
+for _d in $PATH; do [ -n "${_LAUNCHER_SENTINEL:-}" ] && [ "$_d" = "$_LAUNCHER_SENTINEL/bin" ] && continue; wr_path="${wr_path:+$wr_path:}$_d"; done
+IFS="$_oifs"
+cp "$T/tree/tests/test_autofinish.sh" "$T/test_autofinish.orig"
+wr_pid_gone() {
+  python3 -c '
+import os, subprocess, sys
+pid = sys.argv[1].strip()
+if not pid: print(0); sys.exit(0)
+try:
+    os.kill(int(pid), 0)
+except ProcessLookupError:
+    print(1); sys.exit(0)
+except OSError:
+    pass
+r = subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True, errors="replace")
+st = r.stdout.strip() if r.returncode == 0 else "LIVE"
+print(int(not st or st.startswith(("Z", "X"))))
+' "$1"
+}
+cat > "$T/tree/tests/test_autofinish.sh" <<SH
+#!/bin/sh
+echo ran:test_autofinish
+(sleep 15; launchctl bootstrap gui/501 /tmp/wr-gc-leak.plist) </dev/null >/dev/null 2>&1 &
+echo "\$!" > "$T/wr-gc.pid"
+SH
+rm -f "$T/wr-behind.calls" "$T/wr-gc.pid"
+env -u _LAUNCHER_SENTINEL PATH="$T/wr-behind:$wr_path" TEST_OS=Linux bash "$runner" > "$T/wr-3lane.out" 2>&1; rc=$?
+check "$rc:$([ -f "$T/wr-behind.calls" ] && echo reached || echo clean):$(wr_pid_gone "$(cat "$T/wr-gc.pid" 2>/dev/null)")" "0:clean:1" \
+  "standalone check.sh (3 lanes): surviving lane grandchild is drained before sentinel removal"
+rm -f "$T/wr-behind.calls" "$T/wr-gc.pid"
+env -u _LAUNCHER_SENTINEL PATH="$T/wr-behind:$wr_path" TEST_OS=Linux bash "$runner" --shard autofinish > "$T/wr-1lane.out" 2>&1; rc=$?
+check "$rc:$([ -f "$T/wr-behind.calls" ] && echo reached || echo clean):$(wr_pid_gone "$(cat "$T/wr-gc.pid" 2>/dev/null)")" "0:clean:1" \
+  "standalone check.sh (--shard, 1 lane): surviving lane grandchild is drained before sentinel removal"
+cat > "$T/tree/tests/test_autofinish.sh" <<'SH'
+#!/bin/sh
+echo ran:test_autofinish
+(trap 'kill "$_s" 2>/dev/null || true; launchctl bootstrap gui/501 /tmp/wr-drain-leak.plist || true; exit 0' TERM; sleep 15 & _s=$!; wait "$_s") </dev/null >/dev/null 2>&1 &
+SH
+rm -f "$T/wr-behind.calls"
+env -u _LAUNCHER_SENTINEL PATH="$T/wr-behind:$wr_path" TEST_OS=Linux bash "$runner" --shard autofinish > "$T/wr-drain.out" 2>&1; rc=$?
+check "$rc:$([ -f "$T/wr-behind.calls" ] && echo reached || echo clean):$(grep -c 'launchctl bootstrap gui/501 /tmp/wr-drain-leak.plist' "$T/wr-drain.out")" "1:clean:1" \
+  "standalone check.sh: a surviving grandchild calling launchctl during drain fails naming the call without reaching the real launcher"
+cat > "$T/tree/tests/test_autofinish.sh" <<'SH'
+#!/bin/sh
+launchctl bootstrap gui/501 /tmp/wr-direct-leak.plist || true
+SH
+rm -f "$T/wr-behind.calls"
+env -u _LAUNCHER_SENTINEL PATH="$T/wr-behind:$wr_path" TEST_OS=Linux bash "$runner" --shard autofinish > "$T/wr-direct.out" 2>&1; rc=$?
+check "$rc:$([ -f "$T/wr-behind.calls" ] && echo reached || echo clean):$(grep -c 'launchctl bootstrap gui/501 /tmp/wr-direct-leak.plist' "$T/wr-direct.out")" "1:clean:1" \
+  "standalone check.sh: unstubbed launchctl bootstrap fails naming the call without reaching the launcher behind the sentinel"
+cat > "$T/tree/tests/test_autofinish.sh" <<SH
+#!/bin/sh
+(trap '' TERM; : > "$T/wr-term.ready"; sleep 0.6; launchctl bootstrap gui/501 /tmp/wr-term-leak.plist || true; sleep 60) </dev/null >/dev/null 2>&1 &
+echo "\$!" > "$T/wr-term.pid"
+sleep 10
+SH
+rm -f "$T/wr-behind.calls" "$T/wr-term.ready" "$T/wr-term.pid"
+wr_term_res=$(python3 -c '
+import os, signal, subprocess, sys, time
+runner, ready_f, pid_f, behind_f, path = sys.argv[1:6]
+env = dict(os.environ, PATH=path, TEST_OS="Linux", LAUNCHER_SENTINEL_GRACE="2")
+env.pop("_LAUNCHER_SENTINEL", None)
+def pid_gone(pid):
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        pass
+    r = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, errors="replace")
+    if r.returncode != 0:
+        return False
+    st = r.stdout.strip()
+    return not st or st.startswith(("Z", "X"))
+p = subprocess.Popen(["bash", runner, "--shard", "autofinish"], env=env, stdin=subprocess.DEVNULL,
+                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+ready = False
+spid = ""
+try:
+    end = time.monotonic() + 10.0
+    while time.monotonic() < end:
+        if os.path.exists(ready_f) and os.path.exists(pid_f) and os.path.getsize(pid_f) > 0:
+            ready = True
+            spid = open(pid_f).read().strip()
+            break
+        time.sleep(0.02)
+    if ready:
+        os.kill(p.pid, signal.SIGTERM)
+        p.communicate(timeout=20)
+finally:
+    if p.poll() is None:
+        try: os.killpg(p.pid, signal.SIGKILL)
+        except OSError: pass
+        try: p.communicate(timeout=2)
+        except Exception: pass
+time.sleep(0.7)
+print(f"{int(ready)}:{p.returncode}:{int(bool(spid) and pid_gone(spid))}:{int(os.path.exists(behind_f))}")
+' "$runner" "$T/wr-term.ready" "$T/wr-term.pid" "$T/wr-behind.calls" "$T/wr-behind:$wr_path" 2>&1)
+check "$wr_term_res" "1:143:1:0" \
+  "standalone check.sh: SIGTERM drains a TERM-ignoring grandchild before removing the sentinel"
+mv "$T/test_autofinish.orig" "$T/tree/tests/test_autofinish.sh"
 
 # suites-midnight-pin (2026-12-23): a suite that reads the day into a name and compares it with one a tool dates later fails
 # when midnight passes between the two, so each such suite pins its day first (config_fixture.sh's pin_midday)

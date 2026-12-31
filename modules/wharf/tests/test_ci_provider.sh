@@ -3145,6 +3145,35 @@ if [ -f "$SH" ]; then
   else
     echo "  skip no wharf-runs check_scope.py beside wharf: the scoped share case"
   fi
+  # CI road launcher sentinel (suite-job-guard): share.sh wraps every suite under modules/regatta/tests/lib/suite.sh's
+  # sentinel, so an unstubbed launchctl bootstrap fails naming the call and never reaches the launcher behind it.
+  if [ -f "$M/../regatta/tests/lib/suite.sh" ]; then
+    LS="$T/share-sent"; mkdir -p "$LS/.github/ci" "$LS/.github/workflows" "$LS/modules/regatta/tests/lib" "$LS/modules/leak/tests" "$LS/modules/rd/tests" "$T/sh-behind"
+    cp "$SH" "$LS/.github/ci/share.sh"; cp "$M/../regatta/tests/lib/suite.sh" "$LS/modules/regatta/tests/lib/suite.sh"
+    printf '%s\n' 'jobs:' '  check:' '    steps:' '      - name: check' '        run: |' \
+      '          bash modules/leak/tests/check.sh && bash modules/rd/tests/check.sh' > "$LS/.github/workflows/check.yml"
+    printf 'leak\n' > "$LS/.github/ci/linux-ids"
+    printf '%s\n' 'launchctl bootstrap gui/501 /tmp/ci-leak.plist || true' > "$LS/modules/leak/tests/check.sh"
+    printf '%s\n' 'launchctl print gui/501/ci-probe' > "$LS/modules/rd/tests/check.sh"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/sh-behind.calls"\necho "standin $*"\n' "$T" > "$T/sh-behind/launchctl"
+    chmod +x "$T/sh-behind/launchctl"
+    sh_path=""; _oifs="$IFS"; IFS=:
+    for _d in $PATH; do [ -n "${_LAUNCHER_SENTINEL:-}" ] && [ "$_d" = "$_LAUNCHER_SENTINEL/bin" ] && continue; sh_path="${sh_path:+$sh_path:}$_d"; done
+    IFS="$_oifs"
+    rm -f "$T/sh-behind.calls"
+    env -u _LAUNCHER_SENTINEL PATH="$T/sh-behind:$sh_path" bash "$LS/.github/ci/share.sh" linux leak > "$T/out" 2>&1; rc=$?
+    check "$rc:$([ -f "$T/sh-behind.calls" ] && echo reached || echo clean):$(grep -c 'launchctl bootstrap gui/501 /tmp/ci-leak.plist' "$T/out")" "1:clean:1" \
+      "share.sh linux: unstubbed launchctl bootstrap fails naming the call and never reaches the launcher behind the sentinel"
+    rm -f "$T/sh-behind.calls"
+    printf 'rd\n' > "$LS/.github/ci/linux-ids"
+    env -u _LAUNCHER_SENTINEL PATH="$T/sh-behind:$sh_path" bash "$LS/.github/ci/share.sh" macos > "$T/out" 2>&1; rc=$?
+    check "$rc:$([ -f "$T/sh-behind.calls" ] && echo reached || echo clean):$(grep -c 'launchctl bootstrap gui/501 /tmp/ci-leak.plist' "$T/out")" "1:clean:1" \
+      "share.sh macos: unstubbed launchctl bootstrap fails naming the call and never reaches the launcher behind the sentinel"
+    rm -f "$T/sh-behind.calls"
+    env -u _LAUNCHER_SENTINEL PATH="$T/sh-behind:$sh_path" bash "$LS/.github/ci/share.sh" linux rd > "$T/out" 2>&1; rc=$?
+    check "$rc:$(grep -c '^print gui/501/ci-probe$' "$T/sh-behind.calls" 2>/dev/null || echo 0)" "0:1" \
+      "share.sh linux: read verb (launchctl print) still reaches the launcher behind the sentinel"
+  fi
   # check.yml's two roads: the shares' jobs only where no runner variable is set, each behind check's own
   # condition, and their verdict under `check` only when every share passed (free CI's S2)
   cat > "$T/roads.py" <<'PY'

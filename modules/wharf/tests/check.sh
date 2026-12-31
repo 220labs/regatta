@@ -42,6 +42,8 @@ case "$#:${1:-}" in
   2:--shard) PARTS="$(shard_parts "$2")" || { echo "FAIL unknown shard: $2"; exit 2; } ;;
   *) echo "usage: $0 [--list-shards | --shard NAME]" >&2; exit 2 ;;
 esac
+_SL="$D/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$M/lib/core_path.py" --suite-lib)" || exit 2; [ -n "$_SL" ] && [ -f "$_SL" ] && . "$_SL" || exit 2
+type launcher_sentinel_wrap >/dev/null 2>&1 && launcher_sentinel_wrap "wharf's check" "$0" ${1+"$@"} || exit 2
 want() { case " $PARTS " in *" $1 "*) return 0 ;; esac; return 1; }
 
 # Validated here as well as by the marketplace check: the module's suite stands on its own.
@@ -59,9 +61,11 @@ fi
 if want names; then
 echo "== C1: every bin/ name is free on a stock PATH (pr sits in libexec/, reached as \`regatta pr\`)"
 for f in "$M"/bin/*; do
+  [ -f "$f" ] || continue
   n=$(basename "$f")
-  if PATH=/usr/bin:/bin:/usr/sbin:/sbin command -v "$n" >/dev/null 2>&1; then
-    echo "  FAIL bin/$n is shadowed by $(PATH=/usr/bin:/bin:/usr/sbin:/sbin command -v "$n")"; rc=1
+  # Clean bash so functions sourced from suite.sh (such as `check`) never shadow a bin/ name.
+  if shadow=$(env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin "${BASH:-/bin/bash}" --norc --noprofile -c 'command -v "$1"' _ "$n" 2>/dev/null); then
+    echo "  FAIL bin/$n is shadowed by $shadow"; rc=1
   else echo "  ok   bin/$n"; fi
 done
 p=$(python3 "$M/../regatta/bin/regatta" which pr)

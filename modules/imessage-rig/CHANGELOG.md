@@ -11,6 +11,7 @@
   and mixed callers, and follows the registry's `intake` role before `ideas.host` (`tests/ideas.py`). A direct `--to` that
   goes out unsigned now leaves a digest in `unsigned-sends.json`, by which `ideas` skips it.
 
+- suite-job-guard (2026-12-28): `tests/check.sh` runs under the shared launcher sentinel in `modules/regatta/tests/lib/suite.sh`.
 - The whole list suite on the contact book (imessage-book-split S12): `tests/book.py` runs `tests/imessage.py`'s full
   synthetic suite again after a real `comms migrate --rig imessage --apply` (scopes first, then the shared list),
   with a case of the book's own where it differs from the old lists; `README.md` now describes the

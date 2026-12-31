@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- suite-job-guard (2026-12-28): `tests/check.sh` runs under the shared launcher sentinel in `modules/regatta/tests/lib/suite.sh`.
 - What another scope hides is read through comms' `foreign_handles`; nothing changes in what shows. An older comms refuses.
 
 - Groups on the comms book list by id: a `kind: group` contact holding the digest of the group's id lists it

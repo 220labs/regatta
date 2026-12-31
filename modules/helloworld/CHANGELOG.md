@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- suite-job-guard (2026-12-28): `tests/check.sh` runs under the shared launcher sentinel in `modules/regatta/tests/lib/suite.sh`.
 - The replay keeps each commit's published files alone and drops a file's body when the commit being judged lacks it. With the twin 3,700
   commits behind, a nightly run held 12 GB; 150 commits now peak at 0.4 GB instead of 1.8, with the same plan.
 - `publish --pr` run again on a branch that is up with no open pull request opens it itself and pushes nothing;

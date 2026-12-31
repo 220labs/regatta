@@ -266,12 +266,28 @@ for i, v in zip(ids, vs):
 }
 
 run_one() {
-    # one command from the repo's root; stdin off, as twin-linux.sh's run
+    # one command from the repo's root; stdin off, as twin-linux.sh's run.
+    # Under the shared launcher sentinel (suite-job-guard): a command in a share that reaches the real
+    # launchctl, systemctl or systemd-run through PATH for a write verb is refused and fails naming the
+    # call (one called by its absolute path is not seen).
     local cmd="$1" t0 rc
     echo "=== $cmd"
     t0=$(date +%s)
-    (cd "$repo" && bash -c "$cmd") </dev/null
-    rc=$?
+    if [ -f "$repo/modules/regatta/tests/lib/suite.sh" ]; then
+        if . "$repo/modules/regatta/tests/lib/suite.sh" && type launcher_sentinel_run >/dev/null 2>&1; then
+            (cd "$repo" && launcher_sentinel_run "share.sh" bash -c "$cmd") </dev/null
+            rc=$?
+        else
+            echo "share.sh: modules/regatta/tests/lib/suite.sh does not define launcher_sentinel_run: cannot arm launcher sentinel" >&2
+            rc=2
+        fi
+    elif [ -d "$repo/modules/regatta" ]; then
+        echo "share.sh: modules/regatta/tests/lib/suite.sh is missing: cannot arm launcher sentinel" >&2
+        rc=2
+    else
+        (cd "$repo" && bash -c "$cmd") </dev/null
+        rc=$?
+    fi
     echo "=== rc=$rc $(( $(date +%s) - t0 ))s"
     return $rc
 }

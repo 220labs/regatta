@@ -732,7 +732,13 @@ sys.exit(int(os.environ.get("FAIL_NEW", "") == "yes" and sys.argv[1:] == ["test_
                 (tests / "check.sh").write_text(source.read_text())
                 lib = tree / "lib"
                 lib.mkdir()
-                (lib / "find_core.py").write_text("def hooks(): return %r\n" % str(ROOT / "modules/regatta/hooks"))
+                (lib / "find_core.py").write_text(
+                    "import sys\n"
+                    "def hooks(): return %r\n"
+                    "if __name__ == '__main__' and '--suite-lib' in sys.argv:\n"
+                    "    print(%r)\n"
+                    % (str(ROOT / "modules/regatta/hooks"), str(ROOT / "modules/regatta/tests/lib/suite.sh"))
+                )
                 (tree / "worker.py").write_text(worker)
                 shell = '#!/bin/sh\nexec python3 "$POOL_WORKER" "$(basename "$0" .sh)" "${HELM_NAMES:-all}"\n'
                 # Serial parts do nothing; side parts really compete for the shared worker budget.

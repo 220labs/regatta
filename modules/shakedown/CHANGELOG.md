@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- suite-job-guard (2026-12-28): `tests/check.sh` runs under the shared launcher sentinel in `modules/regatta/tests/lib/suite.sh`.
 - twin-green (2026-12-27): publish the synthetic canary pin-reason declaration its public live-target tests read.
 - vendor-github-parity-redo S4 (2026-12-28): the runner's git drops the gh gate's no-token value (`GH_TOKEN=gh-gate`), which
   gh's own helper would hand to git as the password.

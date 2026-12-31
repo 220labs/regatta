@@ -23,8 +23,6 @@ set -u
 D="$(cd "$(dirname "$0")" && pwd)"
 M="$(dirname "$D")"
 rc=0
-# shellcheck source=modules/wharf-runs/tests/tier_skip.sh
-. "$D/tier_skip.sh"   # the suites a round's shard leaves to the landing check (tier_why, tier_count); none unless the job says so
 failures=()
 fail() { echo "  FAIL $*"; failures+=("$*"); rc=1; }
 # The line names this script once (a Mac's whole line runs it in lanes); .github/ci/share.sh reads
@@ -105,13 +103,26 @@ case "$#:${1:-}" in
     SUITES="$(shard_suites "$selected")" || { echo "FAIL unknown shard: $selected"; exit 2; } ;;
   *) echo "usage: $0 [--list-shards | --shard NAME]" >&2; exit 2 ;;
 esac
+# The launcher sentinel (suite-job-guard; launchd-home-guard, 2026-11-14): shared in modules/regatta/tests/lib/suite.sh.
+# `launchctl` first on every suite's PATH and, where the host has them, `systemctl` and `systemd-run`. Wrapping the
+# whole check via launcher_sentinel_wrap keeps the sentinel alive until every lane descendant in this check's process
+# group is drained on exit or signal (one in a session of its own is out of reach), while the lanes themselves still
+# keep no `set -m` so they stay in that group.
+_SL="$D/../../regatta/tests/lib/suite.sh"
+[ -f "$_SL" ] || _SL="$(python3 "$M/lib/core_path.py" --suite-lib)" || exit 2
+[ -n "$_SL" ] && [ -f "$_SL" ] && . "$_SL" || exit 2
+type launcher_sentinel_wrap >/dev/null 2>&1 && launcher_sentinel_wrap "wharf-runs' check" "$0" ${1+"$@"} || exit 2
+# Sourced after launcher_sentinel_wrap because tier_skip.sh consumes and unsets TIER_LEFT.
+# shellcheck source=modules/wharf-runs/tests/tier_skip.sh
+. "$D/tier_skip.sh"   # the suites a round's shard leaves to the landing check (tier_why, tier_count); none unless the job says so
 echo "== C1: every bin/ name is free on a stock PATH (tidy sits in libexec/, reached as \`regatta tidy\`)"
 for f in "$M"/bin/*; do
   [ -f "$f" ] || continue
   n=$(basename "$f")
   case "$n" in *.py) continue;; esac
-  if PATH=/usr/bin:/bin:/usr/sbin:/sbin command -v "$n" >/dev/null 2>&1; then
-    fail "bin/$n is shadowed by $(PATH=/usr/bin:/bin:/usr/sbin:/sbin command -v "$n")"
+  # Clean bash so functions sourced from suite.sh (such as `check`) never shadow a bin/ name.
+  if shadow=$(env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin "${BASH:-/bin/bash}" --norc --noprofile -c 'command -v "$1"' _ "$n" 2>/dev/null); then
+    fail "bin/$n is shadowed by $shadow"
   fi
 done
 if [ -f "$M/libexec/tidy" ] && [ -f "$M/../regatta/bin/regatta" ]; then
@@ -217,7 +228,7 @@ case "$n" in
   3) lanes=("$LANE1" "$LANE2" "$(without "$SUITES" "$LANE1 $LANE2")") ;;
   *) echo "  FAIL WHARF_RUNS_CHECK_LANES must be 1, 2 or 3 (got $n)"; exit 2 ;;
 esac
-logs=$(mktemp -d "${TMPDIR:-/tmp}/wharf-runs-lanes.XXXXXX")
+logs=$(mktemp -d "${TMPDIR:-/tmp}/wharf-runs-lanes.XXXXXX") && [ -n "$logs" ] && logs="$(cd -- "$logs" && pwd -P)" || exit 2
 pids=()
 tree() {   # <pid>: it and every descendant, parents first
   local c
@@ -254,36 +265,6 @@ trap "$hush; stop_lanes 130" INT; trap "$hush; stop_lanes 143" TERM; trap "$hush
 # (docs/runner-interference-2026-11-02.md; check.yml's claude wrapper is the other half). Stderr is
 # cleared as fd 3, a copy of it: a plain 2>/dev/null would clear /dev/null's flag and leave the pipe's.
 python3 -c 'import fcntl, os; [fcntl.fcntl(f, fcntl.F_SETFL, fcntl.fcntl(f, fcntl.F_GETFL) & ~os.O_NONBLOCK) for f in (1, 3)]' 3>&2 2>/dev/null
-# The launcher sentinel (launchd-home-guard, 2026-11-14): `launchctl` first on every suite's PATH and, where the host has
-# them, `systemctl` and `systemd-run` (a name the host lacks stays absent, so `command -v` reads as before). Each refuses
-# a verb that would change a job — exit 1, the call recorded — and hands a read (print, show, is-system-running…) to the
-# real command. A suite stubs its launcher in front of it, so a call that reaches it would have reached this login's
-# launchd or user manager: the check fails naming it. A suite that sets PATH outright is not seen; bin/jobguard.py still
-# refuses its temp HOME's plist on the queue's and dispatch's roads.
-sentinel="$logs/sentinel"; mkdir -p "$sentinel"; : > "$logs/sentinel.calls"
-for name in launchctl systemctl systemd-run; do
-  real=$(command -v "$name" 2>/dev/null) || continue
-  case "$name" in
-    launchctl) writes="bootstrap bootout load unload kickstart enable disable submit remove start stop kill setenv unsetenv config" ;;
-    systemctl) writes="start stop restart try-restart reload reload-or-restart enable disable reenable daemon-reload reset-failed clean kill mask unmask link set-environment unset-environment edit" ;;
-    systemd-run) writes="*" ;;
-  esac
-  cat > "$sentinel/$name" <<SH
-#!/bin/sh
-verb=""; for a in "\$@"; do case "\$a" in -*) ;; *) verb=\$a; break;; esac; done
-case " $writes " in
-  " * "|*" \$verb "*)
-    { printf '%s %s\n' "$name" "\$*"; printf '    cwd %s, HOME %s\n' "\$PWD" "\$HOME"; p=\$\$
-      for i in 1 2 3 4 5 6; do p=\$(ps -o ppid= -p "\$p" 2>/dev/null | tr -d ' '); case "\$p" in ''|0|1) break;; esac
-        printf '    < %s\n' "\$(ps -o args= -p "\$p" 2>/dev/null | cut -c1-200)"; done; } >> "$logs/sentinel.calls"
-    echo "$name: refused by wharf-runs' check (its launcher sentinel): a suite reached the real $name" >&2
-    exit 1 ;;
-esac
-exec "$real" "\$@"
-SH
-  chmod +x "$sentinel/$name"
-done
-export PATH="$sentinel:$PATH"
 if [ "${#lanes[@]}" = 1 ]; then echo "== lanes: 1, printed as it runs"
 else echo "== lanes: ${#lanes[@]} at once, each printed whole, in order"; fi
 t0=$(date +%s)
@@ -331,10 +312,6 @@ for i in "${!lanes[@]}"; do
   fi
 done
 echo "== lanes: all ended in $(( $(date +%s) - t0 )) s"
-if [ -s "$logs/sentinel.calls" ]; then
-  fail "a suite reached the real launcher (check's sentinel refused each call; stub it, as bin/jobguard.py's header says):"
-  sed 's/^/    /' "$logs/sentinel.calls"
-fi
 if [ "$(uname)" != Darwin ] && [ -z "${WHARF_RUNS_LINUX_PROOF:-}" ]; then
   left=""
   for s in $SUITES; do [ -f "$D/$s.sh" ] && [ "${LINUX_OK#* $s }" = "$LINUX_OK" ] && left="$left $s"; done

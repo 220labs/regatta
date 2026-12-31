@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- suite-job-guard (2026-12-28): `tests/check.sh` runs under the shared launcher sentinel in `modules/regatta/tests/lib/suite.sh`.
 - A confidential scope's mail is hidden outside it in every mode, `read: all` and `--unlisted` included: messages from its contacts,
   and the owner's own mail to them. Replies, proposals, the watch and ideas leave it alone too. The README says what a quoted text still shows.
   Needs a comms with `mail_hidden`.

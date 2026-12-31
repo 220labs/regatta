@@ -101,6 +101,156 @@ echo 'echo "${GIT_AUTHOR_NAME:-none} ${GIT_COMMITTER_EMAIL:-none}"' > "$LCI/test
 who() { env GIT_AUTHOR_NAME="$1" GIT_COMMITTER_NAME="$1" GIT_AUTHOR_EMAIL="$2" GIT_COMMITTER_EMAIL="$2" "$B/check" "$LCI" --only tests/test_who.sh --out "$T/who-$1" > /dev/null; cat "$T/who-$1/"*.log; }
 check "$(who node node@node):$(who ann ann@b)" "none none:ann ann@b" "--only: a worn stand-in identity is not the test file's, a caller's own is"
 rm -f "$LCI/tests/test_who.sh"
+# check --only launcher sentinel (suite-job-guard): a targeted file that calls launchctl bootstrap without a stub
+# fails naming the call and never reaches the launcher standing behind the sentinel; a read verb still passes through.
+mkdir -p "$T/only-behind"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/only-behind.calls"\necho "standin $*"\n' "$T" > "$T/only-behind/launchctl"
+chmod +x "$T/only-behind/launchctl"
+printf '%s\n' 'launchctl bootstrap gui/501 /tmp/only-leak.plist || true' > "$LCI/tests/test_launch_leak.sh"
+printf '%s\n' 'launchctl print gui/501/only-probe' > "$LCI/tests/test_launch_read.sh"
+only_path=""; _oifs="$IFS"; IFS=:
+for _d in $PATH; do [ -n "${_LAUNCHER_SENTINEL:-}" ] && [ "$_d" = "$_LAUNCHER_SENTINEL/bin" ] && continue; only_path="${only_path:+$only_path:}$_d"; done
+IFS="$_oifs"
+rm -f "$T/only-behind.calls"
+env -u _LAUNCHER_SENTINEL PATH="$T/only-behind:$only_path" "$B/check" "$LCI" --only tests/test_launch_leak.sh --out "$T/only-leak" > "$T/only-leak.out" 2>&1; rc=$?
+check "$rc:$(tail -1 "$T/only-leak/summary"):$([ -f "$T/only-behind.calls" ] && echo reached || echo clean)" "1:DONE 0/1:clean" \
+  "--only: unstubbed launchctl bootstrap fails and never reaches the launcher behind the sentinel"
+check "$(grep -c 'launchctl bootstrap gui/501 /tmp/only-leak.plist' "$T/only-leak/summary"):$(grep -c 'launchctl bootstrap gui/501 /tmp/only-leak.plist' "$T/only-leak/"*.log)" "1:1" \
+  "…summary and log name the refused launchctl bootstrap call"
+rm -f "$T/only-behind.calls"
+printf 'export PATH="%s:$PATH"\n' "$T/only-behind" > "$T/only-bashenv"
+env -u _LAUNCHER_SENTINEL BASH_ENV="$T/only-bashenv" PATH="$T/only-behind:$only_path" "$B/check" "$LCI" --only tests/test_launch_leak.sh --out "$T/only-benv" > "$T/only-benv.out" 2>&1; rc=$?
+check "$rc:$([ -f "$T/only-behind.calls" ] && echo reached || echo clean)" "1:clean" "--only: a BASH_ENV file that prepends to PATH does not put the real launcher ahead of the sentinel"
+rm -f "$T/only-behind.calls"
+mkdir -p "$T/only-relcwd/reltmp"
+(cd "$T/only-relcwd" && env -u _LAUNCHER_SENTINEL TMPDIR=reltmp PATH="$T/only-behind:$only_path" "$B/check" "$LCI" --only tests/test_launch_leak.sh --out "$T/only-rel-leak") > "$T/only-rel-leak.out" 2>&1; rc=$?
+check "$rc:$(tail -1 "$T/only-rel-leak/summary"):$([ -f "$T/only-behind.calls" ] && echo reached || echo clean):$(grep -c 'launchctl bootstrap gui/501 /tmp/only-leak.plist' "$T/only-rel-leak/summary")" "1:DONE 0/1:clean:1" \
+  "--only: relative TMPDIR from a sibling cwd still refuses launchctl bootstrap without reaching the launcher behind the sentinel"
+rm -f "$T/only-behind.calls"
+env -u _LAUNCHER_SENTINEL PATH="$T/only-behind:$only_path" "$B/check" "$LCI" --only tests/test_launch_read.sh --out "$T/only-read" > "$T/only-read.out" 2>&1; rc=$?
+check "$rc:$(tail -1 "$T/only-read/summary"):$(grep -c '^print gui/501/only-probe$' "$T/only-behind.calls" 2>/dev/null || echo 0)" "0:DONE 1/1:1" \
+  "--only: read verb (launchctl print) passes through to the launcher behind the sentinel"
+# Surviving background grandchildren must be drained before reading/truncating sentinel calls or removing the sentinel dir.
+gc_pid_gone() {
+  python3 -c '
+import os, subprocess, sys
+pid = sys.argv[1].strip()
+if not pid: print(0); sys.exit(0)
+try:
+    os.kill(int(pid), 0)
+except ProcessLookupError:
+    print(1); sys.exit(0)
+except OSError:
+    pass
+r = subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True, errors="replace")
+st = r.stdout.strip() if r.returncode == 0 else "LIVE"
+print(int(not st or st.startswith(("Z", "X"))))
+' "$1"
+}
+cat > "$LCI/tests/test_gc_bg.sh" <<SH
+(sleep 15; launchctl bootstrap gui/501 /tmp/bg-leak.plist) </dev/null >/dev/null 2>&1 &
+echo "\$!" > "$T/gc-bg.pid"
+SH
+rm -f "$T/only-behind.calls" "$T/gc-bg.pid"
+env -u _LAUNCHER_SENTINEL PATH="$T/only-behind:$only_path" "$B/check" "$LCI" --only tests/test_gc_bg.sh --out "$T/only-gc-bg" > "$T/only-gc-bg.out" 2>&1; rc=$?
+check "$rc:$(tail -1 "$T/only-gc-bg/summary"):$([ -f "$T/only-behind.calls" ] && echo reached || echo clean):$(gc_pid_gone "$(cat "$T/gc-bg.pid" 2>/dev/null)")" "0:DONE 1/1:clean:1" \
+  "--only: surviving background grandchild is drained before sentinel removal so it never reaches the real launcher"
+cat > "$LCI/tests/test_gc_stubborn.sh" <<SH
+(trap '' TERM; sleep 0.25; launchctl bootstrap gui/501 /tmp/stubborn-bg-leak.plist || true; sleep 15) </dev/null >/dev/null 2>&1 &
+echo "\$!" > "$T/gc-stub.pid"
+SH
+rm -f "$T/only-behind.calls" "$T/gc-stub.pid"
+env -u _LAUNCHER_SENTINEL PATH="$T/only-behind:$only_path" "$B/check" "$LCI" --only tests/test_gc_stubborn.sh --out "$T/only-gc-stub" > "$T/only-gc-stub.out" 2>&1; rc=$?
+check "$rc:$(tail -1 "$T/only-gc-stub/summary"):$([ -f "$T/only-behind.calls" ] && echo reached || echo clean):$(gc_pid_gone "$(cat "$T/gc-stub.pid" 2>/dev/null)"):$(grep -c 'launchctl bootstrap gui/501 /tmp/stubborn-bg-leak.plist' "$T/only-gc-stub/summary")" "1:DONE 0/1:clean:1:1" \
+  "--only: TERM-ignoring grandchild hitting the sentinel during drain fails this command and is killed before sentinel removal"
+_SL_ABS="$(CDPATH= cd -- "$(dirname -- "$_SL")" && pwd -P)/$(basename -- "$_SL")"
+cat > "$LCI/tests/test_gc_wrapped.sh" <<EOF
+#!/usr/bin/env bash
+set -u
+. "$_SL_ABS" || exit 2
+type launcher_sentinel_wrap >/dev/null 2>&1 && launcher_sentinel_wrap "wrapped's check" "\$0" \${1+"\$@"} || exit 2
+(sleep 15; launchctl bootstrap gui/501 /tmp/mod-bg-leak.plist) </dev/null >/dev/null 2>&1 &
+echo "\$!" > "$T/gc-wrap.pid"
+EOF
+rm -f "$T/only-behind.calls" "$T/gc-wrap.pid"
+env -u _LAUNCHER_SENTINEL PATH="$T/only-behind:$only_path" "$B/check" "$LCI" --only tests/test_gc_wrapped.sh --out "$T/only-gc-wrap" > "$T/only-gc-wrap.out" 2>&1; rc=$?
+check "$rc:$(tail -1 "$T/only-gc-wrap/summary"):$([ -f "$T/only-behind.calls" ] && echo reached || echo clean):$(gc_pid_gone "$(cat "$T/gc-wrap.pid" 2>/dev/null)")" "0:DONE 1/1:clean:1" \
+  "--only: a launcher_sentinel_wrap script with a surviving grandchild is still drained by bin/check"
+GC2=$(mk gc2 'bash gc1.sh && bash gc2.sh')
+cat > "$GC2/gc1.sh" <<'EOF'
+(trap 'kill "$_s" 2>/dev/null || true; launchctl bootstrap gui/501 /tmp/gc1-blame.plist || true; exit 0' TERM; sleep 15 & _s=$!; wait "$_s") </dev/null >/dev/null 2>&1 &
+EOF
+echo 'echo innocent-ok' > "$GC2/gc2.sh"
+rm -f "$T/only-behind.calls"
+env -u _LAUNCHER_SENTINEL PATH="$T/only-behind:$only_path" "$B/check" --local "$GC2" --out "$T/gc-two" > "$T/gc-two.out" 2>&1; rc=$?
+check "$rc:$(tail -1 "$T/gc-two/summary"):$([ -f "$T/only-behind.calls" ] && echo reached || echo clean):$(grep -c 'rc=1 .*bash gc1.sh.*gc1-blame.plist' "$T/gc-two/summary"):$(grep -c 'rc=0 .*bash gc2.sh$' "$T/gc-two/summary")" "1:DONE 1/2:clean:1:1" \
+  "--local: a surviving grandchild from command 1 is drained and blamed on command 1, never innocent command 2"
+# …while a server the first command leaves for the second still answers it, and is ended with the last command
+SVC=$(mk svc 'bash up.sh && bash use.sh')
+cat > "$SVC/up.sh" <<SH
+sleep 60 </dev/null >/dev/null 2>&1 &
+echo "\$!" > "$T/svc.pid"
+SH
+printf 'kill -0 "$(cat "%s/svc.pid")"\n' "$T" > "$SVC/use.sh"
+env -u _LAUNCHER_SENTINEL PATH="$T/only-behind:$only_path" "$B/check" --local "$SVC" --out "$T/svc-out" > "$T/svc.out" 2>&1; rc=$?
+check "$rc:$(tail -1 "$T/svc-out/summary"):$(gc_pid_gone "$(cat "$T/svc.pid" 2>/dev/null)")" "0:DONE 2/2:1" \
+  "--local: what one command leaves running serves the next, and ends after the last"
+check "$(cut -f1,3 "$T/gc-two/.check-commands.tsv" | tr '\t\n' ' ;')" "1 bash gc1.sh;0 bash gc2.sh;" \
+  "…and a late launcher call turns its own command's recorded result to a failure"
+check "$(grep -c ' rc=' "$T/gc-two/summary")" "2" "…on that command's own summary line, never one more"
+# a late call too long to hand to a program as one argument (Linux: 128 KB) still leaves its refusal in the summary
+GC3=$(mk gc3 'bash gc1.sh && bash gc2.sh')
+sed 's/launchctl bootstrap gui.501 .tmp.gc1-blame.plist/a=$(printf "%070000d" 0); launchctl bootstrap "$a" "$a" "$a"/' "$GC2/gc1.sh" > "$GC3/gc1.sh"
+cp "$GC2/gc2.sh" "$GC3/gc2.sh"
+env -u _LAUNCHER_SENTINEL PATH="$T/only-behind:$only_path" "$B/check" --local "$GC3" --out "$T/gc-long" > "$T/gc-long.out" 2>&1
+for d in gc-two only-leak gc-long; do python3 -B - "$B" "$T/$d" <<'PY'
+import pathlib, sys
+sys.path.insert(0, sys.argv[1])
+import check_compare
+r = check_compare.Run.read(pathlib.Path(sys.argv[2]))
+print(r.red(), [(c, w.split(":")[0]) for c, w in r.no_verdict if c != "CI"])
+PY
+done > "$T/sentinel-read" 2>&1
+check "$(grep -c 'a launcher call was refused' "$T/sentinel-read"):$(grep -c 'not recorded' "$T/sentinel-read")" "3:0" \
+  "--main-red's reader names a refused launcher call, late, over-long or not, and never calls its log unrecorded"
+cat > "$LCI/tests/test_gc_term.sh" <<SH
+(sleep 0.35; launchctl bootstrap gui/501 /tmp/stop-all-leak.plist) </dev/null >/dev/null 2>&1 &
+: > "$T/gc-term.ready"
+sleep 10
+SH
+rm -f "$T/only-behind.calls" "$T/gc-term.ready"
+stop_res=$(python3 -c '
+import os, signal, subprocess, sys, time
+chk, lci, out_d, ready_f, behind_f, path = sys.argv[1:7]
+env = dict(os.environ, PATH=path)
+env.pop("_LAUNCHER_SENTINEL", None)
+p = subprocess.Popen([chk, lci, "--only", "tests/test_gc_term.sh", "--out", out_d], env=env,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+ready = False
+try:
+    end = time.monotonic() + 10.0
+    while time.monotonic() < end:
+        if os.path.exists(ready_f):
+            ready = True
+            break
+        time.sleep(0.02)
+    if ready:
+        os.kill(p.pid, signal.SIGTERM)
+        p.communicate(timeout=20)
+finally:
+    if p.poll() is None:
+        try: os.killpg(p.pid, signal.SIGKILL)
+        except OSError: pass
+        try: p.communicate(timeout=2)
+        except Exception: pass
+time.sleep(0.6)
+summ = open(out_d + "/summary").read() if os.path.exists(out_d + "/summary") else ""
+intr = "INTERRUPTED" in summ
+print(f"{int(ready)}:{p.returncode}:{int(intr)}:{int(os.path.exists(behind_f))}")
+' "$B/check" "$LCI" "$T/gc-term-out" "$T/gc-term.ready" "$T/only-behind.calls" "$T/only-behind:$only_path" 2>&1)
+check "$stop_res" "1:143:1:0" \
+  "--only: SIGTERM to bin/check drains surviving descendants before removing the sentinel"
+rm -f "$LCI/tests/test_launch_leak.sh" "$LCI/tests/test_launch_read.sh" "$LCI/tests/test_gc_bg.sh" "$LCI/tests/test_gc_stubborn.sh" "$LCI/tests/test_gc_wrapped.sh" "$LCI/tests/test_gc_term.sh"
 "$B/check" "$LCI" --local-why 'reproduce a runner-only failure' --full --fresh --out "$T/ci-local-why" > "$T/ci-local-why.out"
 check "$?:$(tail -1 "$T/ci-local-why/summary")" "0:DONE 2/2" "--local-why selects the local road, including --full --fresh"
 check "$(grep -c '^check: local — reproduce a runner-only failure$' "$T/ci-local-why/summary")" "1" "the reason is logged in the summary"
@@ -367,6 +517,20 @@ cp "$T/lci.md" "$LCI/AGENTS.md"
 echo 'sleep 3; echo "ok   whole"' > "$LCI/tests/test_slow.sh"
 rm -f "$LGD/MERGE_HEAD"; echo '{"seconds": "x"' > "$LGD/claude/merge-run-file-bound"; one b10
 check "$rc" "0" "a mark that does not read: no bound"
+# A descendant hitting the launcher sentinel during check_bound's SIGTERM->SIGKILL teardown grace must fail (rc=1,
+# DONE 0/1, launcher_sentinel_report logged), never turn into PENDING CI (rc=75).
+cat > "$LCI/tests/test_bound_leak.sh" <<'EOF'
+(trap '' TERM; sleep 1.4; launchctl bootstrap gui/501 /tmp/during-bound.plist || true) &
+sleep 30
+EOF
+rm -f "$T/only-behind.calls"
+mark "$$" 600 1
+env -u _LAUNCHER_SENTINEL PATH="$T/only-behind:$only_path" "$B/check" "$LCI" --only tests/test_bound_leak.sh --out "$T/b-sent" > "$T/b-sent.out" 2>&1; rc=$?
+check "$rc:$(tail -1 "$T/b-sent/summary"):$([ -f "$T/only-behind.calls" ] && echo reached || echo clean):$(grep -c 'PENDING CI' "$T/b-sent/summary")" "1:DONE 0/1:clean:0" \
+  "bounded --only: a descendant hitting the launcher sentinel during teardown grace fails instead of PENDING CI"
+check "$(grep -c 'launcher sentinel refused: launchctl bootstrap gui/501 /tmp/during-bound.plist' "$T/b-sent/summary"):$(grep -c 'launchctl bootstrap gui/501 /tmp/during-bound.plist' "$T/b-sent/"*.log)" "1:1" \
+  "…summary and log name the teardown sentinel hit"
+rm -f "$LCI/tests/test_bound_leak.sh"
 rm -f "$LGD/claude/merge-run-file-bound"; unset KIDS
 # who left the mark: a `ps` that says nothing for a live launcher, as the mark is left or as it is read, is no gone one
 mkdir -p "$T/mute" "$T/mark.git/claude"; printf '#!/bin/sh\nexit 0\n' > "$T/mute/ps"; chmod +x "$T/mute/ps"

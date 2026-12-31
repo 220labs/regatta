@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- suite-job-guard (2026-12-28): `tests/check.sh` runs under the shared launcher sentinel in `modules/regatta/tests/lib/suite.sh`.
 - Switching to the comms book (imessage-book-split S15): `comms migrate --rig telegram --check` previews it and `--rollback` the way back; the
   refusals on the book now name them. `install.sh --check` also says when the scheduled job would not find comms: `owed` on the old
   list, its exit kept, and a failure on the book.

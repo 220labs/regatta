@@ -74,6 +74,8 @@ case "$#:${1:-}" in
   2:--shard) PARTS="$(shard_parts "$2")" || { echo "FAIL unknown shard: $2"; exit 2; } ;;
   *) echo "usage: $0 [--list-shards | --shard NAME]" >&2; exit 2 ;;
 esac
+_SL="$D/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$M/lib/find_core.py" --suite-lib)" || exit 2; [ -n "$_SL" ] && [ -f "$_SL" ] && . "$_SL" || exit 2
+type launcher_sentinel_wrap >/dev/null 2>&1 && launcher_sentinel_wrap "helm's check" "$0" ${1+"$@"} || exit 2
 want() { case " $PARTS " in *" $1 "*) return 0 ;; esac; return 1; }
 jobs="${HELM_CHECK_JOBS:-}"
 if [ -z "$jobs" ]; then

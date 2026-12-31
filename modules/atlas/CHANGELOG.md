@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- suite-job-guard (2026-12-28): `tests/check.sh` runs under the shared launcher sentinel in `modules/regatta/tests/lib/suite.sh`.
 - `docs-index` finds a record's banner anywhere above its first section, so a page's note on the title adds no second one
   (keel-save-notes S1).
 - `knowledge-commit --in` holds a non-prose change for the pull request's CI where main's `.github/ci/line` lists any

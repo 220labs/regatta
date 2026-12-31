@@ -193,7 +193,7 @@ RAND = r"(?:(?=[a-z_]*[0-9])[a-z0-9_]{8}|%s)" % RAND6
 # Names our own suites make straight under the temp folder (their mktemp and tempfile calls), and a few probes and checks of our
 # tools that hold no repository's text: a closed list. A suite that leaves a new name adds it here.
 OURS = re.compile(r"(?:%s)" % "|".join((
-    r"(?:test-vendor|test-harness|node-test|dq-stand-in|queue-live|wharf-runs-lanes|shakedown-test|health-check|"
+    r"(?:test-vendor|test-harness|node-test|dq-stand-in|queue-live|wharf-runs-lanes|launcher-sentinel|shakedown-test|health-check|"
     r"lighthouse-check|helm-board|discord-rig-test|comms-test|gmail-rig-check|outlook-rig|"
     r"vendorbox-test|vendorbox-proc|vendorbox-listing|vendorbox-exec|writes-wall|walk-move|shared-node|shared-builders|scope-hosts|"
     r"agy-signin-test|agy-sandbox|agy-models|agy-quota|builder-probe|login-road|login-road-race|"
@@ -212,7 +212,7 @@ OURS = re.compile(r"(?:%s)" % "|".join((
 # finish-stuck-rebase's folder is on neither list: it is a backup its user is sent back to. Nor is check-main's: its own sweep
 # (check_compare) reads the `pid` file a trim would take, and clears the worktree beside it.
 AGENTS = re.compile(r"(?:%s)" % "|".join((
-    r"(?:merge-files|merge-run|base-merge|check-index|run-vendor|vendor-turn|agy-turn|agy-build|agy-tmp|codex-arm|oc-vendor|"
+    r"(?:merge-files|merge-run|base-merge|check-index|check-sentinel|run-vendor|vendor-turn|agy-turn|agy-build|agy-tmp|codex-arm|oc-vendor|"
     r"merge-judge|remedy|remedy-judge|remedy-judge-git|remedy-turn|regatta-render|builder-chrome|"
     r"dispatch-tier|dispatch-raise|dispatch-peer|seed-index|restore-index|remedy-size|intent-bundle|intent-import|pending-step|"
     r"queue-write|landing-bundle|landing-import|answerapply|dry-merge|judged-tree|screen-name)\." + RAND,

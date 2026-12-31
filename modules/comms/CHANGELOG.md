@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- suite-job-guard (2026-12-28): `tests/check.sh` runs under the shared launcher sentinel in `modules/regatta/tests/lib/suite.sh`.
 - `foreign_handles(book, caller, channel)` and `mail_hidden(…)`: the one judge of what a confidential scope hides outside it. whatsapp-rig,
   gmail-rig and outlook-rig ask it. `API` stays 1.
 

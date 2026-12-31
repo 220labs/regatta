@@ -1370,9 +1370,9 @@ decisions, warnings and unfinished waits hold. Every refusal records a `to land:
 `launch` field, which helm shows in one S6 card independently of the closing line.
 
 `bash modules/wharf-runs/tests/check.sh` — scratch paths only; no Orca, no network, no real launchd
-(macOS). A sentinel `launchctl` (and, off macOS, `systemctl` and `systemd-run` where the host has them) sits first
-on every suite's PATH: it refuses a verb that changes a job, records it, and the check fails naming the call and
-the suite that made it; a read goes to the real command. A case stubs its launcher with a path (`--launchctl`,
+(macOS). The core's shared launcher sentinel (`modules/regatta/tests/lib/suite.sh`: `launchctl`, and `systemctl` and
+`systemd-run` where the host has them) sits first on every suite's PATH: it passes the reads that file lists, and
+refuses and records anything else, so the check fails naming the call and the suite that made it. A case stubs its launcher with a path (`--launchctl`,
 `DISPATCH_LAUNCHCTL`, both `SYSTEMD_LAUNCHCTL_SYSTEMCTL` and `_RUN`): `bin/jobguard.py` judges a bare word real. The suites run in three lanes at once (test_dispatch heads lane 1), each lane printed whole, in lane order,
 when it ends; `WHARF_RUNS_CHECK_LANES=1` runs them one after another, and a one-lane run (that, or `--shard`)
 prints as it runs. A suite the checkout lacks is

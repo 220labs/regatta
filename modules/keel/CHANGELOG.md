@@ -29,6 +29,7 @@
 
 - A page's lone Mermaid diagram that does not parse is cached as its own failure. Its two themes failing alike read as a
   failed browser run, which held every diagram on the host off for ten minutes (`MERMAID_OWN`).
+- suite-job-guard (2026-12-28): `tests/check.sh` runs under the shared launcher sentinel in `modules/regatta/tests/lib/suite.sh`.
 - Internal `reader_project` carries the raw form's comment ids and exact private placement records through the
   reader's retained own lines, including hidden repeats and split table rows (reader-page S13). Validation and
   display allocate no ids; only the raw form walk numbers them. Options and requirements draw as ordinary lists,

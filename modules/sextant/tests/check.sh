@@ -15,6 +15,8 @@
 # The navigator's suite (tests/navigate.sh, coding-scope S5: fake recogniser, model, calendar and CLI) needs macOS too.
 #   bash modules/sextant/tests/check.sh            SPARKS_SUITE=0 skips Sparks' suite (about 6 min), NAVIGATE_SUITE=0 navigate's
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; [ -n "$_SL" ] && [ -f "$_SL" ] && . "$_SL" || exit 2
+type launcher_sentinel_wrap >/dev/null 2>&1 && launcher_sentinel_wrap "sextant's check" "$0" ${1+"$@"} || exit 2
 # One day for the whole suite: its cases read the day once and a tool names a log or a note by it later. A fixed zone in
 # which it is now 12:xx keeps midnight out between them: the same line as aurora's, whose tests/midnight.sh tests it there.
 # A fixture that clears the environment carries TZ through, or its process falls back to the host's zone.

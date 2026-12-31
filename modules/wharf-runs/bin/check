@@ -529,7 +529,16 @@ read_contract ${ask_road:+quiet}
 here="$(cd "$(dirname "$0")" && pwd)"
 # What runs now, and how it is stopped: by a signal to check, or by the end of whoever started it (check_owner.py's USR1).
 # A script runs in a group of its own (child), the CI helper beside check (cip; it stops its own local inputs on TERM).
-child=""; cip=""; passed=0; total=0; watch=""; bounder=""
+child=""; cip=""; passed=0; total=0; watch=""; bounder=""; sentinel_dir=""
+# What an earlier command left running (a server the next one uses) stays until the last command ends: each one's group,
+# its sentinel's calls, its command, its log, whether it passed, HEAD's key as it began and its summary line.
+left_pg=(); left_calls=(); left_cmd=(); left_log=(); left_ok=(); left_hk=(); left_line=()
+sweep_left() {   # end those groups. A live process whose pid is the group's own is a stranger's: the leader was reaped here.
+  local g
+  [ ${#left_pg[@]} -gt 0 ] || return 0
+  for g in "${left_pg[@]}"; do kill -0 "$g" 2>/dev/null || launcher_sentinel_drain "$g"; done
+  left_pg=()
+}
 stop_all() {   # <by what> <exit code>
   trap '' INT TERM HUP USR1
   local g what=""
@@ -538,15 +547,31 @@ stop_all() {   # <by what> <exit code>
   if [ -n "$what" ]; then
     kill -TERM -- "$what" 2>/dev/null
     # one that ignores TERM is stopped for good, never left running behind an INTERRUPTED
-    for g in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do kill -0 -- "$what" 2>/dev/null || break; sleep 1; done
+    for g in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+      if [ -n "$child" ] && type launcher_sentinel_pg_alive >/dev/null 2>&1; then
+        launcher_sentinel_pg_alive "$child" || break
+      else
+        kill -0 -- "$what" 2>/dev/null || break
+      fi
+      sleep 1
+    done
     kill -KILL -- "$what" 2>/dev/null
+    if [ -n "$child" ]; then
+      wait "$child" 2>/dev/null || true
+      if type launcher_sentinel_drain >/dev/null 2>&1; then
+        launcher_sentinel_drain "$child" --kill
+      fi
+      child=""
+    fi
   fi
   rm -f "$out/.check-running"
+  sweep_left
+  [ -z "$sentinel_dir" ] || rm -rf "$sentinel_dir"
   echo "INTERRUPTED $passed/$total by $1" >> "$out/summary"; echo "INTERRUPTED $passed/$total by $1"
   exit "$2"
 }
 owner_ended() { stop_all "its owner's end (pid $(cat "$out/.check-owner-ended" 2>/dev/null || echo '?'))" 143; }
-end_watch() { [ -z "$watch" ] || kill "$watch" 2>/dev/null; watch=""; [ -z "$bounder" ] || kill "$bounder" 2>/dev/null; bounder=""; }
+end_watch() { [ -z "$watch" ] || kill "$watch" 2>/dev/null; watch=""; [ -z "$bounder" ] || kill "$bounder" 2>/dev/null; bounder=""; if [ -n "$child" ] && type launcher_sentinel_drain >/dev/null 2>&1; then launcher_sentinel_drain "$child"; child=""; fi; sweep_left; [ -z "$sentinel_dir" ] || rm -rf "$sentinel_dir"; sentinel_dir=""; }
 # before anything long starts: the traps, then the watch, its output closed so a caller reading check's never waits on it
 watch_owner() {
   [ -z "$watch" ] || return 0
@@ -983,6 +1008,17 @@ run=("${todo[@]}")
 
 watch_owner
 echo "check: ${#run[@]} script(s) to run in $wt"
+# The shared launcher sentinel (suite-job-guard): every local or --only script runs with launchctl,
+# systemctl and systemd-run write verbs refused ahead of PATH so no test file can reach the login's real manager.
+_sl="$here/../../regatta/tests/lib/suite.sh"
+[ -f "$_sl" ] || _sl="$(python3 "$here/../lib/core_path.py" --suite-lib 2>/dev/null || true)"
+[ -n "$_sl" ] && [ -f "$_sl" ] && . "$_sl" \
+  || refuse "modules/regatta/tests/lib/suite.sh is missing: cannot arm the launcher sentinel"
+type launcher_sentinel_init >/dev/null 2>&1 \
+  || refuse "the regatta core's $_sl is older than this wharf-runs and has no launcher sentinel: update the regatta plugin"
+sentinel_dir="$(mktemp -d "${TMPDIR:-/tmp}/check-sentinel.XXXXXX")" && [ -n "$sentinel_dir" ] && [ -d "$sentinel_dir" ] \
+  || refuse "could not make launcher sentinel dir"
+sentinel_dir="$(CDPATH='' cd -- "$sentinel_dir" && pwd -P)" && [ -n "$sentinel_dir" ] || refuse "could not read launcher sentinel dir"
 # a merge run's bound on its one test file (the header), nothing where no merge run works
 bmark=""; pend=()   # pend: a line for each file left to CI
 if [ ${#extra[@]} -gt 0 ] && [ -z "$local_why" ]; then   # --local-why is a person's, whatever mark a killed run left
@@ -991,8 +1027,9 @@ if [ ${#extra[@]} -gt 0 ] && [ -z "$local_why" ]; then   # --local-why is a pers
 fi
 
 # --- the scripts, one at a time --------------------------------------------------------------------
-k=0
+k=0; seen=0
 for c in "${run[@]}"; do
+  seen=$((seen + 1))
   s="$(script_of "$c")"
   if [ -n "$unatt" ] && case "$s" in /*) true ;; *) false ;; esac && [ ! -e "$s" ]; then
     l="$(date +%H:%M) rc=127 0s $c — this Mac has no $s"
@@ -1029,7 +1066,11 @@ for c in "${run[@]}"; do
   if [ -n "$literal_file" ] && ! { : > "$log" && (cd "$wt" && "${launch[0]}" -c ''); } > /dev/null 2>&1 < /dev/null; then
     refuse "could not open the log or start command $k"
   fi
-  set -m; (cd "$wt" && { [ -z "$fb" ] || export PYTHONUNBUFFERED=1 CHECK_BOUND_RUN="$$-$t0"; } &&
+  # a sentinel of its own, so a late call of something it left running names this command, not the one running then
+  launcher_sentinel_init "$sentinel_dir/$k" "bin/check" || refuse "could not initialize launcher sentinel"
+  # BASH_ENV emptied as launcher_sentinel_run does: a file that prepends to PATH would put the real launcher first again
+  set -m; (cd "$wt" && export BASH_ENV="" PATH="$LAUNCHER_SENTINEL_BIN:$PATH" _LAUNCHER_SENTINEL="$LAUNCHER_SENTINEL_DIR" &&
+    { [ -z "$fb" ] || export PYTHONUNBUFFERED=1 CHECK_BOUND_RUN="$$-$t0"; } &&
     { [ -z "$worn" ] || unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL; } && exec "${launch[@]}") > "$log" 2>&1 < /dev/null &
   child=$!; set +m; echo "-$child" > "$out/.check-running"
   if [ -n "$fb" ]; then
@@ -1037,26 +1078,69 @@ for c in "${run[@]}"; do
     python3 "$here/check_bound.py" watch "$child" "$fb" "$log" "$out/.check-bounded" "$$-$t0" < /dev/null > /dev/null 2>&1 &
     bounder=$!
   fi
-  wait "$child"; rc=$?; why=""
+  wait "$child"; rc=$?; why=""; sent_hit=""; brc=0
   if [ -n "$fb" ]; then
     wait "$bounder" 2>/dev/null; brc=$?   # until it has stopped the file's children too, or seen the file end by itself
-    if [ "$brc" -eq 3 ] || [ "$brc" -eq 4 ]; then
-      if [ "$brc" -eq 4 ]; then   # the exit code, not the note: a full disk leaves none
-        rc=1; why=" — stopped after $fb s, a merge run's bound for one file, with a failing case printed before it: $(head -3 "$out/.check-bounded" 2>/dev/null | tr '\n' ';')"
-      else
-        rc=75; pend+=("PENDING CI — $c stopped after $fb s, a merge run's bound for one file, and left to the PR's CI: neither a pass nor a failure here; do not run it again")
-      fi
-      rm -f "$out/.check-bounded"
-    fi
     bounder=""
   fi
+  kept=""
+  if [ -z "$fb" ] && [ "$seen" -lt ${#run[@]} ]; then
+    ! launcher_sentinel_pg_alive "$child" || kept=1
+  else launcher_sentinel_drain "$child"; fi
+  [ ! -s "$LAUNCHER_SENTINEL_CALLS" ] || sent_hit="$(head -1 "$LAUNCHER_SENTINEL_CALLS")"
+  if [ -n "$fb" ] && { [ "$brc" -eq 3 ] || [ "$brc" -eq 4 ]; }; then
+    if [ "$brc" -eq 4 ]; then   # the exit code, not the note: a full disk leaves none
+      rc=1; why=" — stopped after $fb s, a merge run's bound for one file, with a failing case printed before it: $(head -3 "$out/.check-bounded" 2>/dev/null | tr '\n' ';')"
+    elif [ -z "$sent_hit" ]; then
+      rc=75; pend+=("PENDING CI — $c stopped after $fb s, a merge run's bound for one file, and left to the PR's CI: neither a pass nor a failure here; do not run it again")
+    fi
+    rm -f "$out/.check-bounded"
+  fi
+  if [ -n "$sent_hit" ]; then
+    launcher_sentinel_report "$LAUNCHER_SENTINEL_CALLS" "bin/check" >> "$log" || true
+    [ "$rc" -ne 0 ] || rc=1
+    why="${why} — launcher sentinel refused: $sent_hit"
+    brc=0
+  fi
   # a merge run's pass is not remembered: it may have run one part of the file, which this command does not say
-  [ "$rc" -ne 0 ] || { passed=$((passed + 1)); [ -n "$fb" ] || remember "$c" "$hk"; }
+  [ "$rc" -ne 0 ] || { passed=$((passed + 1)); [ -n "$fb" ] || [ -n "$kept" ] || remember "$c" "$hk"; }
+  if [ -n "$kept" ]; then
+    left_pg+=("$child"); left_calls+=("$LAUNCHER_SENTINEL_CALLS"); left_cmd+=("$c"); left_log+=("$log"); left_hk+=("$hk")
+    if [ "$rc" -eq 0 ]; then left_ok+=(1); else left_ok+=(0); fi
+  fi
   child=""; rm -f "$out/.check-running"
   [ -z "$fb" ] || [ "$brc" -ne 3 ] || continue   # left to CI: said below, once the rest has run
   printf '%s\t%s\t%s\n' "$rc" "$(basename "$log")" "$c" >> "$out/.check-commands.tsv"   # --main-red's map to the log
   l="$(date +%H:%M) rc=$rc $(( $(date +%s) - t0 ))s $c$why"
+  [ -z "$kept" ] || left_line+=("$l")
   echo "$l" >> "$out/summary"; echo "$l"
+done
+# what the commands left running ends now; a launcher call one of them made after its command passed fails that command
+sweep_left
+i=0
+while [ "$i" -lt ${#left_cmd[@]} ]; do
+  c="${left_cmd[$i]}"
+  if [ "${left_ok[$i]}" = 1 ]; then
+    if [ -s "${left_calls[$i]}" ]; then
+      launcher_sentinel_report "${left_calls[$i]}" "bin/check" >> "${left_log[$i]}" || true
+      passed=$((passed - 1))
+      # its own summary line and row are amended, never a second line: the readers count one line a command
+      l="${left_line[$i]/ rc=0 / rc=1 } — launcher sentinel refused, after the command had ended: $(head -1 "${left_calls[$i]}")"
+      python3 -I -B -c 'import sys
+for path, old, new in (sys.argv[1:4], sys.argv[4:7]):
+    with open(path, encoding="utf-8", errors="surrogateescape", newline="") as f:
+        rows = f.read().split("\n")
+    if old in rows:
+        rows[rows.index(old)] = new
+    with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
+        f.write("\n".join(rows))' \
+        "$out/.check-commands.tsv" "0"$'\t'"$(basename "${left_log[$i]}")"$'\t'"$c" "1"$'\t'"$(basename "${left_log[$i]}")"$'\t'"$c" \
+        "$out/summary" "${left_line[$i]}" "$l" \
+        || echo "$l" >> "$out/summary"   # a call too long for an argument: a line of its own, never a red left out
+      echo "$l"
+    else remember "$c" "${left_hk[$i]}"; fi
+  fi
+  i=$((i + 1))
 done
 for u in "${unrun[@]+"${unrun[@]}"}"; do echo "UNRUN $u" >> "$out/summary"; echo "UNRUN $u"; done
 for l in "${pend[@]+"${pend[@]}"}"; do echo "$l" >> "$out/summary"; echo "$l"; done

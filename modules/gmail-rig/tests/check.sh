@@ -3,6 +3,8 @@
 # token refresh/expiry/invalid_grant, berths/placement, seam guards, and R22 comms API gate.
 #   bash modules/gmail-rig/tests/check.sh
 set -eu
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; [ -n "$_SL" ] && [ -f "$_SL" ] && . "$_SL" || exit 2
+type launcher_sentinel_wrap >/dev/null 2>&1 && launcher_sentinel_wrap "gmail-rig's check" "$0" ${1+"$@"} || exit 2
 for v in $(env | sed -n 's/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(DISPATCH[A-Za-z0-9_]*\)=.*/\1/p; s/^\(REGATTA_[A-Za-z0-9_]*\)=.*/\1/p; s/^\(GMAIL_RIG_[A-Za-z0-9_]*\)=.*/\1/p'); do
   unset "$v"
 done

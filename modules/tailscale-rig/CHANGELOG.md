@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- suite-job-guard (2026-12-28): `tests/check.sh` runs under the shared launcher sentinel in `modules/regatta/tests/lib/suite.sh`.
 - Fleet drift resolves short and legacy builder rows through the core table, sharing their base host’s tailnet identity.
 
 - First release (2026-11-28, S1): `tailscale-rig check|self|drift|devices` with the merged OAuth

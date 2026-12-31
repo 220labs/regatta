@@ -15,6 +15,7 @@
   `tests/intake.py`. Out of reach of any handler: a SIGKILL sent to the pass itself (`kill -9`,
   jetsam), or the chain's own to a pass that does not stop, leaves its intake running in its own
   group, and a SIGKILL of the chain leaves its pass running with `chain.lock` free.
+- suite-job-guard (2026-12-28): `tests/check.sh` runs under the shared launcher sentinel in `modules/regatta/tests/lib/suite.sh`.
 - pitch-visuals-redo S2: a sent slide may draw checked `bars` from one outer body table, naming its first header as
   `table`, one later `metric`, and 2 to 8 exact `label` / string `value` rows. Plain headers and labels, whole rows and
   exact bounded decimal spelling are required; prose and `slides.json` supply no bar evidence. `commodore.evidence`

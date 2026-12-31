@@ -4,6 +4,9 @@
 # Scratch paths and stand-ins only; no VM, no model, no network; macOS and Linux.
 #   bash modules/shakedown/tests/check.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"
+[ -n "$_SL" ] && [ -f "$_SL" ] && . "$_SL" || { echo "shakedown: suite.sh missing at $_SL" >&2; exit 2; }
+type launcher_sentinel_wrap >/dev/null 2>&1 && launcher_sentinel_wrap "shakedown's check" "$0" ${1+"$@"} || exit 2
 D="$(cd "$(dirname "$0")" && pwd)"
 T="$(mktemp -d "${TMPDIR:-/tmp}/shakedown-test.XXXXXX")" && T="$(cd "$T" && pwd -P)" && [ -n "$T" ] \
   || { echo "shakedown: no temp root" >&2; exit 2; }

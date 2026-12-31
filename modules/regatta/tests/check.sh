@@ -8,7 +8,9 @@
 # and the two reads, the autofinish_exclude case's and overlay_refs', are the caller's config dir's `regatta/overlay` marker.
 #   bash modules/regatta/tests/check.sh
 set -u
-. "$(dirname "${BASH_SOURCE[0]}")/lib/suite.sh"
+_SL="$(dirname "${BASH_SOURCE[0]}")/lib/suite.sh"
+[ -n "$_SL" ] && [ -f "$_SL" ] && . "$_SL" || exit 2
+type launcher_sentinel_wrap >/dev/null 2>&1 && launcher_sentinel_wrap "regatta's check" "$0" ${1+"$@"} || exit 2
 M="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT="$(cd "$M/../.." && pwd)"
 # the caller's config dir, read before the scratch one replaces it: the autofinish_exclude case names the overlay by it
@@ -3350,6 +3352,302 @@ check "$(printf '%s\n' "$out" | grep -c '^  ok ') $(printf '%s\n' "$out" | grep 
 out=$(bash -c 'fails=0; . "$1"; mine() { broke --first check "$@" && { fails=$((fails+1)); return; }; [ "$2" = "$3" ] && echo "  ok   $1"; }; mine "label" a a; mine "" a a; mine label a; check --first x "--first is data"; echo "fails=$fails"' _ "$M/tests/lib/suite.sh" 2>&1)
 check "$(printf '%s\n' "$out" | grep -c '^  ok ') $(printf '%s\n' "$out" | grep -c '^  FAIL') $(printf '%s\n' "$out" | tail -1)" "1 3 fails=3" "  a suite's own copy through broke --first: an empty label and two words FAIL, counted its own way; a got of --first is data"
 check "$(printf '%s\n' "$out" | grep -c 'FAIL (check: no description)') $(printf '%s\n' "$out" | grep -c 'FAIL (check: got 2 arguments, wants 3)') $(printf '%s\n' "$out" | grep -c 'FAIL --first is data: expected')" "1 1 1" "  each broken call's line names its rule"
+echo "shared launcher sentinel: every module check runs under it and refuses real launcher writes (suite-job-guard)"
+miss=""
+for cs in "$ROOT"/modules/*/tests/check.sh; do
+  grep -qE 'type launcher_sentinel_wrap >/dev/null 2>&1 && launcher_sentinel_wrap .* \|\| exit 2' "$cs" || miss="$miss $(printf '%s' "$cs" | sed "s#$ROOT/##")"
+done
+check "$miss" "" "  every module's tests/check.sh fails closed under the shared launcher sentinel in modules/regatta/tests/lib/suite.sh"
+mkdir -p "$T/ls-behind" "$T/ls-mod/tests"
+for tool in launchctl systemctl systemd-run; do
+  printf '#!/bin/sh\nprintf "%%s %%s\\n" "%s" "$*" >> "%s/ls-behind.calls"\necho "standin %s $*"\n' "$tool" "$T" "$tool" > "$T/ls-behind/$tool"
+  chmod +x "$T/ls-behind/$tool"
+done
+cat > "$T/ls-mod/tests/check.sh" <<EOF
+#!/usr/bin/env bash
+set -u
+_SL="$M/tests/lib/suite.sh"
+[ -n "\$_SL" ] && [ -f "\$_SL" ] && . "\$_SL" || exit 2
+type launcher_sentinel_wrap >/dev/null 2>&1 && launcher_sentinel_wrap "synthetic's check" "\$0" \${1+"\$@"} || exit 2
+case "\${1:-}" in
+  read) launchctl print gui/501/probe; systemctl --user -p ActiveState --value show foo.service ;;
+  read-cd) cd /tmp && launchctl print gui/501/rel-probe ;;
+  leak-lc) launchctl bootstrap gui/501 /tmp/mod-leak.plist || true ;;
+  leak-asuser) launchctl asuser 501 /bin/launchctl bootstrap gui/501 /tmp/x.plist || true ;;
+  leak-sd) systemctl --user start mod-leak.service || true ;;
+  leak-sd-flags)
+    systemctl --user --kill-whom main kill foo.service || true
+    systemctl --user --what show clean foo.timer || true
+    systemctl --user daemon-reexec || true
+    ;;
+  leak-five) for _n in 1 2 3 4 5; do launchctl bootstrap gui/501 "/tmp/five-\$_n.plist" || true; done ;;
+  leak-run) systemd-run --user /bin/true || true ;;
+  leak-cd) cd /tmp && launchctl bootstrap gui/501 /tmp/rel-cd-leak.plist || true ;;
+  normal-gc)
+    (sleep 60; launchctl bootstrap gui/501 /tmp/after-normal.plist) </dev/null >/dev/null 2>&1 &
+    echo "\$!" > "$T/ls-normal.pid"
+    ;;
+  body) echo BODY ;;
+  tty-read) read -r _x || echo NO-TERMINAL ;;
+  slow-clean)
+    (trap 'trap "" TERM; sleep 4; : > "$T/ls-slow.done"; exit 0' TERM; : > "$T/ls-slow.ready"; while :; do sleep 0.1; done) &
+    trap 'kill -TERM "\$!"; exit 143' TERM
+    while :; do sleep 0.1; done
+    ;;
+  orphan)
+    echo "\$\$" > "$T/ls-orphan.pid"
+    sleep 60
+    ;;
+  gap)
+    echo "\$\$" > "$T/ls-gap.pid"
+    sleep 1; launchctl bootstrap gui/501 /tmp/gap.plist
+    sleep 60
+    ;;
+  term-double)
+    trap '' TERM
+    : > "$T/ls-double.ready"
+    sleep 30
+    ;;
+  trap-int)
+    trap 'kill "\${_sp:-}" 2>/dev/null || true; echo TRAPPED-INT > "$T/ls-int.log"; exit 130' INT
+    sleep 10 &
+    _sp=\$!
+    : > "$T/ls-int.ready"
+    wait "\$_sp"
+    ;;
+  term-gc)
+    (sleep 0.5; launchctl bootstrap gui/501 /tmp/after-term.plist) &
+    : > "$T/ls-term.ready"
+    sleep 10
+    ;;
+  term-stubborn)
+    (trap '' TERM; : > "$T/ls-stubborn.ready"; sleep 10; launchctl bootstrap gui/501 /tmp/after-stubborn.plist) &
+    echo "\$!" > "$T/ls-stubborn.pid"
+    sleep 10
+    ;;
+esac
+EOF
+ls_path=""; _oifs="$IFS"; IFS=:
+for _d in $PATH; do [ -n "${_LAUNCHER_SENTINEL:-}" ] && [ "$_d" = "$_LAUNCHER_SENTINEL/bin" ] && continue; ls_path="${ls_path:+$ls_path:}$_d"; done
+IFS="$_oifs"
+rm -f "$T/ls-behind.calls"
+out=$(env -u _LAUNCHER_SENTINEL PATH="$T/ls-behind:$ls_path" bash "$T/ls-mod/tests/check.sh" read 2>&1); rc=$?
+check "$rc:$(grep -c '^launchctl print gui/501/probe$' "$T/ls-behind.calls" 2>/dev/null || echo 0):$(grep -c '^systemctl --user -p ActiveState --value show foo.service$' "$T/ls-behind.calls" 2>/dev/null || echo 0)" "0:1:1" "  module check road: read verbs pass through to the launcher behind the sentinel"
+rm -f "$T/ls-behind.calls"
+out=$(env -u _LAUNCHER_SENTINEL PATH="$T/ls-behind:$ls_path" bash "$T/ls-mod/tests/check.sh" leak-lc 2>&1); rc=$?
+check "$rc:$([ -f "$T/ls-behind.calls" ] && echo reached || echo clean)" "1:clean" "  module check road: unstubbed launchctl bootstrap fails and never reaches the stand-in behind the sentinel"
+check "$(printf '%s\n' "$out" | grep -c 'launchctl bootstrap gui/501 /tmp/mod-leak.plist')" "1" "  …and names the refused launchctl bootstrap call"
+rm -f "$T/ls-behind.calls"
+out=$(env -u _LAUNCHER_SENTINEL PATH="$T/ls-behind:$ls_path" bash "$T/ls-mod/tests/check.sh" leak-asuser 2>&1); rc=$?
+check "$rc:$([ -f "$T/ls-behind.calls" ] && echo reached || echo clean):$(printf '%s\n' "$out" | grep -c 'launchctl asuser 501')" "1:clean:1" "  module check road: unlisted launchctl verb (asuser) fails closed without reaching the stand-in"
+rm -f "$T/ls-behind.calls"
+out=$(env -u _LAUNCHER_SENTINEL PATH="$T/ls-behind:$ls_path" bash "$T/ls-mod/tests/check.sh" leak-sd 2>&1); rc=$?
+check "$rc:$([ -f "$T/ls-behind.calls" ] && echo reached || echo clean):$(printf '%s\n' "$out" | grep -c 'systemctl --user start mod-leak.service')" "1:clean:1" "  module check road: unstubbed systemctl --user start fails naming the call without reaching the stand-in"
+rm -f "$T/ls-behind.calls"
+out=$(env -u _LAUNCHER_SENTINEL PATH="$T/ls-behind:$ls_path" bash "$T/ls-mod/tests/check.sh" leak-sd-flags 2>&1); rc=$?
+check "$rc:$([ -f "$T/ls-behind.calls" ] && echo reached || echo clean):$(printf '%s\n' "$out" | grep -c '^    systemctl --user ')" "1:clean:3" "  module check road: systemctl --kill-whom, --what and daemon-reexec all fail closed without reaching the stand-in"
+rm -f "$T/ls-behind.calls"
+out=$(env -u _LAUNCHER_SENTINEL PATH="$T/ls-behind:$ls_path" bash "$T/ls-mod/tests/check.sh" leak-run 2>&1); rc=$?
+check "$rc:$([ -f "$T/ls-behind.calls" ] && echo reached || echo clean):$(printf '%s\n' "$out" | grep -c 'systemd-run --user /bin/true')" "1:clean:1" "  module check road: unstubbed systemd-run fails naming the call without reaching the stand-in"
+rm -f "$T/ls-behind.calls"
+out=$(env -u _LAUNCHER_SENTINEL PATH="$T/ls-behind:$ls_path" bash "$T/ls-mod/tests/check.sh" leak-five 2>&1); rc=$?
+check "$rc:$([ -f "$T/ls-behind.calls" ] && echo reached || echo clean):$(printf '%s\n' "$out" | tail -1)" \
+  "1:clean:  FAIL synthetic's check: 5 calls to the real launcher refused, the first: launchctl bootstrap gui/501 /tmp/five-1.plist" \
+  "  several refused calls end on one line that counts them and names the first"
+mkdir -p "$T/ls-reltmp"
+rm -f "$T/ls-behind.calls"
+out=$(cd "$T" && env -u _LAUNCHER_SENTINEL TMPDIR=ls-reltmp PATH="$T/ls-behind:$ls_path" bash "$T/ls-mod/tests/check.sh" leak-cd 2>&1); rc=$?
+check "$rc:$([ -f "$T/ls-behind.calls" ] && echo reached || echo clean):$(printf '%s\n' "$out" | grep -c 'launchctl bootstrap gui/501 /tmp/rel-cd-leak.plist'):$(ls -A "$T/ls-reltmp" | wc -l | tr -d ' ')" "1:clean:1:0" \
+  "  relative TMPDIR canonicalizes sentinel dir so cd cannot bypass it and cleanup removes it"
+# Relative PATH entries canonicalize the wrapped real binary so read verbs survive cd;
+# caller-defined shell functions are skipped by type -P so the wrapper never self-exec loops.
+mkdir -p "$T/ls-relpath/relbin"
+cp "$T/ls-behind/launchctl" "$T/ls-relpath/relbin/launchctl"
+rm -f "$T/ls-behind.calls"
+out=$(cd "$T/ls-relpath" && env -u _LAUNCHER_SENTINEL CDPATH=/tmp PATH="relbin:$ls_path" bash "$T/ls-mod/tests/check.sh" read-cd 2>&1); rc=$?
+check "$rc:$(grep -c '^launchctl print gui/501/rel-probe$' "$T/ls-behind.calls" 2>/dev/null || echo 0)" "0:1" \
+  "  relative PATH entry is canonicalized so read verbs survive cd"
+rm -f "$T/ls-behind.calls"
+fn_res=$(python3 -c '
+import os, shutil, subprocess, sys
+suite_lib, tdir, behind, clean_path = sys.argv[1:5]
+bash_bin = shutil.which("bash", path=clean_path) or "/bin/bash"
+util_dir = os.path.join(tdir, "ls-fn-utils")
+os.makedirs(util_dir, exist_ok=True)
+for cmd in ("mkdir", "chmod", "dirname", "basename"):
+    p = shutil.which(cmd, path=clean_path)
+    if p and not os.path.exists(os.path.join(util_dir, cmd)):
+        os.symlink(p, os.path.join(util_dir, cmd))
+s1 = os.path.join(tdir, "ls-fn-none")
+r1 = subprocess.run(
+    [bash_bin, "-c", "set -u; . \"$1\"; launchctl() { echo fn; }; launcher_sentinel_init \"$2\" fn-none", "_", suite_lib, s1],
+    env=dict(os.environ, PATH=util_dir), capture_output=True, text=True, timeout=5,
+)
+none_ok = (r1.returncode == 0 and not os.path.exists(os.path.join(s1, "bin", "launchctl")))
+s2 = os.path.join(tdir, "ls-fn-real")
+r2 = subprocess.run(
+    [bash_bin, "-c", "set -u; . \"$1\"; launchctl() { echo fn; }; launcher_sentinel_init \"$2\" fn-real; PATH=\"$LAUNCHER_SENTINEL_BIN:$PATH\" \"$LAUNCHER_SENTINEL_BIN/launchctl\" print gui/501/fn-probe", "_", suite_lib, s2],
+    env=dict(os.environ, PATH=behind + ":" + clean_path), capture_output=True, text=True, timeout=5,
+)
+real_ok = (r2.returncode == 0 and "standin launchctl print gui/501/fn-probe" in r2.stdout)
+print(f"{int(none_ok)}:{int(real_ok)}")
+' "$M/tests/lib/suite.sh" "$T" "$T/ls-behind" "$ls_path" 2>&1)
+check "$fn_res:$(grep -c '^launchctl print gui/501/fn-probe$' "$T/ls-behind.calls" 2>/dev/null || echo 0)" "1:1:1" \
+  "  caller-defined launcher shell functions are skipped by type -P without self-exec loops"
+mkdir -p "$T/ls-tmp"
+printf '%s\n' "$M/tests/lib/suite.sh" > "$T/ls-lib"
+sig_res=$(python3 -c '
+import os, signal, subprocess, sys, time
+scr, tdir, tlog, blog, path, base, behind = sys.argv[1:8]
+env = dict(os.environ, TMPDIR=tdir, PATH=path)
+env.pop("_LAUNCHER_SENTINEL", None)
+def reset_sig():
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    signal.signal(signal.SIGQUIT, signal.SIG_DFL)
+def wait_file(f, non_empty=False, deadline=5.0):
+    end = time.monotonic() + deadline
+    while time.monotonic() < end:
+        if os.path.exists(f) and (not non_empty or os.path.getsize(f) > 0):
+            return True
+        time.sleep(0.02)
+    return False
+def pid_gone(pid):
+    r = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, errors="replace")
+    st = r.stdout.strip()
+    return not st or st.startswith(("Z", "X"))
+def live_matching(needle, exclude=()):
+    r = subprocess.run(["ps", "-A", "-o", "pid=,stat=,args="], capture_output=True, text=True, errors="replace")
+    out = []
+    for ln in r.stdout.splitlines():
+        parts = ln.strip().split(None, 2)
+        if len(parts) < 3: continue
+        pid, st, args = parts
+        if st.startswith(("Z", "X")) or pid in exclude: continue
+        if needle in args:
+            out.append(pid)
+    return out
+def stop_pg(proc):
+    if proc.poll() is None:
+        try: os.killpg(proc.pid, signal.SIGKILL)
+        except OSError: pass
+        try: proc.communicate(timeout=2)
+        except Exception: pass
+# 7, started first, read last: after a SIGTERM a cleanup longer than the 3 s of a normal end is let finish.
+os.makedirs(tdir + "7", exist_ok=True)
+p7 = subprocess.Popen(["bash", scr, "slow-clean"], env=dict(env, TMPDIR=tdir + "7"), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+ready7 = wait_file(base + "/ls-slow.ready", deadline=20.0)
+if ready7: os.kill(p7.pid, signal.SIGTERM)
+# 1. SIGINT trap preserved even when this test runs under a caller that ignored SIGINT.
+p = subprocess.Popen(["bash", scr, "trap-int"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, preexec_fn=reset_sig)
+ready1 = False
+try:
+    ready1 = wait_file(base + "/ls-int.ready")
+    if ready1:
+        os.killpg(p.pid, signal.SIGINT)
+        p.communicate(timeout=20)
+finally:
+    stop_pg(p)
+int_ok = (ready1 and p.returncode == 130 and os.path.exists(tlog) and open(tlog).read().strip() == "TRAPPED-INT" and not os.listdir(tdir))
+# 2. SIGTERM kills grandchildren before removing sentinel, without stalling on unreaped zombie descendants.
+if os.path.exists(blog): os.unlink(blog)
+p2 = subprocess.Popen(["bash", scr, "term-gc"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+ready2 = False
+term_dt = 99.0
+try:
+    ready2 = wait_file(base + "/ls-term.ready")
+    if ready2:
+        t_term = time.monotonic()
+        os.kill(p2.pid, signal.SIGTERM)
+        p2.communicate(timeout=20)
+        term_dt = time.monotonic() - t_term
+finally:
+    stop_pg(p2)
+time.sleep(0.7)
+term_ok = (ready2 and p2.returncode == 143 and term_dt < 15 and not os.path.exists(blog) and not os.listdir(tdir))
+# 3. SIGTERM leaves no watchdog or guard behind and still escalates to SIGKILL for a TERM-ignoring grandchild.
+if os.path.exists(blog): os.unlink(blog)
+p3 = subprocess.Popen(["bash", scr, "term-stubborn"], env=dict(env, LAUNCHER_SENTINEL_GRACE="2"), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+ready3 = False
+try:
+    ready3 = wait_file(base + "/ls-stubborn.ready") and wait_file(base + "/ls-stubborn.pid", non_empty=True)
+    spid = open(base + "/ls-stubborn.pid").read().strip() if ready3 else ""
+    if ready3:
+        os.kill(p3.pid, signal.SIGTERM)
+        p3.communicate(timeout=20)
+finally:
+    stop_pg(p3)
+stubborn_ok = (ready3 and not live_matching(scr + " term-stubborn") and p3.returncode == 143 and bool(spid) and pid_gone(spid) and not os.path.exists(blog) and not os.listdir(tdir))
+# 4. Second SIGTERM during shutdown terminates and reaps the watchdog subshell before exiting.
+p4 = subprocess.Popen(["bash", scr, "term-double"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+ready4 = False
+try:
+    ready4 = wait_file(base + "/ls-double.ready")
+    if ready4:
+        os.kill(p4.pid, signal.SIGTERM)
+        time.sleep(0.3)
+        os.kill(p4.pid, signal.SIGTERM)
+        p4.communicate(timeout=20)
+finally:
+    stop_pg(p4)
+double_ok = (ready4 and p4.returncode == 143 and not os.listdir(tdir) and not live_matching(scr + " term-double"))
+# 5. Normal exit drains surviving grandchildren before removing the sentinel directory.
+if os.path.exists(blog): os.unlink(blog)
+p5 = subprocess.Popen(["bash", scr, "normal-gc"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+try:
+    p5.communicate(timeout=20)
+finally:
+    stop_pg(p5)
+npid = open(base + "/ls-normal.pid").read().strip() if wait_file(base + "/ls-normal.pid", non_empty=True) else ""
+normal_gc_ok = (p5.returncode == 0 and bool(npid) and pid_gone(npid) and not os.path.exists(blog) and not os.listdir(tdir))
+def gone_soon(pid, deadline=20.0):
+    end = time.monotonic() + deadline
+    while time.monotonic() < end:
+        if pid_gone(pid): return True
+        time.sleep(0.1)
+    return False
+# 6. A SIGKILL to the wrapper and its whole group still ends the suite, which has a group of its own.
+p6 = subprocess.Popen(["bash", scr, "orphan"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+opid = open(base + "/ls-orphan.pid").read().strip() if wait_file(base + "/ls-orphan.pid", non_empty=True, deadline=20.0) else ""
+os.killpg(p6.pid, signal.SIGKILL)
+orphan_ok = bool(opid) and gone_soon(opid)   # looked at before the wrapper is reaped: a zombie is a dead wrapper
+p6.wait(timeout=20)
+# 8. A signal between the fork and the line that keeps its pid stops the suite, never the sentinel alone.
+lib = open(os.path.join(base, "ls-lib")).read().strip()
+text = open(lib).read()
+gap = text.replace("\n  child=$!\n", "\n  kill -TERM $$; child=$!\n")
+open(base + "/ls-gap-suite.sh", "w").write(gap)
+gscr = base + "/ls-gap-check.sh"
+open(gscr, "w").write(open(scr).read().replace(lib, base + "/ls-gap-suite.sh"))
+if os.path.exists(blog): os.unlink(blog)
+p8 = subprocess.Popen(["bash", gscr, "gap"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+try: p8.wait(timeout=30)
+finally: stop_pg(p8)
+time.sleep(1.5)
+gap_ok = (gap != text and p8.returncode == 143 and not live_matching(gscr) and not os.path.exists(blog))
+try: p7.wait(timeout=30)
+finally: stop_pg(p7)
+slow_ok = (ready7 and p7.returncode == 143 and os.path.exists(base + "/ls-slow.done") and not os.listdir(tdir + "7"))
+# 9. A BASH_ENV file that prepends to PATH neither starts the check again and again nor hides the sentinel.
+open(base + "/ls-bashenv", "w").write("export PATH=\"%s:$PATH\"\n" % behind)
+p9 = subprocess.Popen(["bash", scr, "body"], env=dict(env, BASH_ENV=base + "/ls-bashenv"), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True, text=True)
+try: body = p9.communicate(timeout=20)[0]
+except subprocess.TimeoutExpired: body = "looped"
+finally: stop_pg(p9)
+r9 = subprocess.run(["bash", scr, "leak-lc"], env=dict(env, BASH_ENV=base + "/ls-bashenv"), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+env_ok = (body == "BODY\n" and r9.returncode == 1 and not os.path.exists(blog))
+# 10. A suite that reads its stdin ends at once when the check was started in a terminal.
+import pty
+master, slave = pty.openpty()
+p10 = subprocess.Popen(["bash", scr, "tty-read"], env=env, stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True, text=True)
+os.close(slave)
+try: tty_ok = p10.communicate(timeout=20)[0] == "NO-TERMINAL\n"
+except subprocess.TimeoutExpired: tty_ok = False
+finally:
+    stop_pg(p10); os.close(master)
+print(f"{int(int_ok)}:{int(term_ok)}:{int(stubborn_ok)}:{int(double_ok)}:{int(normal_gc_ok)} {int(orphan_ok)}:{int(slow_ok)}:{int(gap_ok)}:{int(env_ok)}:{int(tty_ok)}")
+' "$T/ls-mod/tests/check.sh" "$T/ls-tmp" "$T/ls-int.log" "$T/ls-behind.calls" "$T/ls-behind:$ls_path" "$T" "$T/ls-behind" 2>&1)
+check "${sig_res#* }" "1:1:1:1:1" "  a killed wrapper's suite is ended, reaped or not, a suite has no terminal, a stopped suite's cleanup may take over 3 s, a signal as it starts still stops it, and a BASH_ENV that prepends to PATH neither loops nor hides the sentinel"
+check "${sig_res% *}" "1:1:1:1:1" "  launcher_sentinel_wrap preserves SIGINT traps, drains zombie/normal/stubborn grandchildren, and reaps its watchdog on single and double SIGTERM"
 echo "every suite's own check, has, hasnt or lacks starts with the shared guard, broke (issue [suite-local-helpers])"
 # (the lint's own fixtures below start each line with `|`, so this file's scan never reads them as copies)
 out=$(find "$ROOT/modules" \( -path '*/tests/*' -o -path '*/bench/*' \) -name '*.sh' -print0 | xargs -0 python3 "$M/tests/suite_helpers.py" 2>&1 | sed "s#$ROOT/##")   # 2>&1: a crash is no pass

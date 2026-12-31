@@ -77,8 +77,10 @@ class LinuxRouting(unittest.TestCase):
             module, commands, trace = t / "wharf", t / "commands", t / "trace"
             (module / "tests").mkdir(parents=True)
             (module / "bin").mkdir()
+            (t / "regatta" / "tests" / "lib").mkdir(parents=True)
             commands.mkdir()
             shutil.copyfile(script, module / "tests/check.sh")
+            shutil.copyfile(ROOT / "modules/regatta/tests/lib/suite.sh", t / "regatta/tests/lib/suite.sh")
             for source in script.parent.glob("*.sh"):
                 if source.name != "check.sh":
                     (module / "tests" / source.name).touch()

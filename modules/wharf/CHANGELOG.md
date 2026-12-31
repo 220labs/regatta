@@ -30,6 +30,8 @@
   tug-configured scopes, verify and acquire queue CAS exclusion (`tugland.incumbent_take` / `incumbent_drop`) before
   restacking, rerunning or arming an unarmed green PR, skipping affected writes on an unread store and never flagging a
   tug-held `lander-hold` as an orphan (`tests/test_restack.sh`, `tests/test_stuck.sh`).
+- suite-job-guard (2026-12-28): `tests/check.sh` runs under the shared launcher sentinel in `modules/regatta/tests/lib/suite.sh`, and
+  `tests/test_ci_provider.sh` covers `.github/ci/share.sh`'s CI-road sentinel refusal on `linux` and `macos` shares.
 - `scopes set SCOPE --shared-builders none` keeps every builder, Claude included, off shared nodes for a confidential scope;
   `--no-shared-builders` removes the key. `scopes check` names a value it does not know, and an installed core too old to
   judge the key refuses only where the key is set (builders-by-scope, 2026-12-29).

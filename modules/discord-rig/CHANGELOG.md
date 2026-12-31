@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- suite-job-guard (2026-12-28): `tests/check.sh` runs under the shared launcher sentinel in `modules/regatta/tests/lib/suite.sh`.
 - S7, the scheduled intake on a book in a cloud drive (2026-12-28, logbook #1773, #1603 [discord-ideas-lastrun]): the job never read a `comms/book.json` linked into a cloud drive, while `check` said only "no run here yet" and `install --check` said ok from the session's own access. The job now starts through `claude-host` and `rc-hosts --job discord-ideas` there (a plain book keeps the plain job); a scheduled run refused before its lock is recorded in `last-run.json`, bar another host's watch and a busy lock; `check` and `install --check` fail on a recorded failure and on a job two intervals old with no finished run.
 
 - `bot set --from-vault`: the rig reads `DISCORD_BOT_TOKEN` from the vault file in its own process, so an attended session sets the credential with nothing typed or printed; `bot pair` runs from an attended session too (a typed `--id` still needs a terminal). An unattended caller is refused both: a marker, a `claude -p` (`CLAUDE_CODE_SESSION_ATTENDED=0`), or no session and no tty; `DISCORD_RIG_VAULT_FILE`, the tests' seam, holds only on a loopback API (the owner, 2026-12-13: "stop asking me to do busywork").

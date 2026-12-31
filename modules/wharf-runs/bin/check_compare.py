@@ -101,6 +101,7 @@ REPORT = "main-red.md"
 STATE = "main-red.json"   # the copy in the worktree's <git dir>/claude/, which autofinish-run's rotation row reads
 LATEST = "check-latest.json"   # pointer only: a build freezes the run before restoring its brief
 RC_RE = re.compile(r"^\d{2}:\d{2} rc=(-?\d+) \d+s (.*)$")   # a negative rc: check_ci's input killed from outside
+SENTINEL = " \u2014 launcher sentinel refused"   # what bin/check adds to the line of a command that reached the real launcher
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 # the house helpers' detail after a case's label (`check`, `has`, `hasnt`, `lacks`): the label is the case
 DETAIL = re.compile(r": (?:expected \[|missing \[|unexpected \[|found \[|\[|no line matching \[)")
@@ -363,6 +364,12 @@ class Run:
                 self.ci_seen = True
                 if rc:
                     self.ci_red.append(rest[3:].split(" \u2014 ")[0])
+                return
+            command, refused, call = rest.partition(SENTINEL)
+            if refused:   # no verdict on purpose: the FAIL line is the same for any call, so main's would excuse another
+                if rows.get(command):
+                    rows[command].pop(0)
+                self.no_verdict.append((command, "a launcher call was refused%s" % call))
                 return
             row = rows[rest].pop(0) if rows.get(rest) else None
             if rc < 0:
@@ -920,7 +927,7 @@ def said_command(line):
     an rc line's command, `SKIP|ABSENT <command> — <why>`, `UNRUN <command>`, `PASSED <date> <time> <command>`."""
     m = RC_RE.match(line)
     if m:
-        return m.group(2)
+        return m.group(2).partition(SENTINEL)[0]
     for lead in ("SKIP ", "ABSENT "):
         if line.startswith(lead):
             return line[len(lead):].split(" \u2014 ")[0]
