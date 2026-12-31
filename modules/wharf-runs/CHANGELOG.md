@@ -60,6 +60,17 @@
   the build it is for, and a new run clears them. A login with only the old window keys in every layer keeps its
   flat bar.
 
+- early-redesign S31 (2026-12-30): `build-review compare --ab` exact-links build loops across retries and parts
+  (round/split/approach trailer replay aliases, unique `(project, branch, session, reviewed)` reservation matches,
+  unambiguous loop targets, `fix-link` `(fix_kind, fix_blob)` chains and the standalone/Course unnamed-loop owner
+  rules), deduplicates reopened logs by canonical round identity without double-counting prefixes, checks `split_ref`
+  against its split trailer, holds `verdict` to `vendorredesign.VERDICTS` (`APPROACH_VERDICTS`), preserves displaced
+  pilots once with `pilot.at_bar` labelled a lower bound, counts identified loops ended before the reservation, and
+  adds the control contrast table (`PATCH`, `REDESIGN_IN_PLACE`, `SPLIT_AND_REDO`, `invalid`, `lost` — including an
+  earlier lost reservation before a ruled retry — versus overlapping `cap`/`divergence`/`split`/`rule_continue`/
+  `owner_continue`, union `stuck`, `fast`, `open`, `missing_build` and G2 fast redesign controls against 1/10).
+  An arm's rounds and findings are of landed steps, the open ones' so far printed apart (`*_open`)
+  (`tests/test_arm_score.py`).
 - coding-scope S9 (2026-12-30): `tests/test_builder_host.sh` proves flipping the owner's overlay marker and links to a
   data-only overlay root leaves every builder `KEYS` row byte-for-byte unchanged and leaks no overlay key or link (R7).
 - dead-vendor-dirty-tree (2026-12-30, logbook #8160): an `--after` start clears a dead vendor run's edits before it

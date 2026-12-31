@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""armscore.py — the early redesign's half-and-half, read through the original requirement (S28–S30 of
+"""armscore.py — the early redesign's half-and-half, read through the original requirement (S28–S31 of
 docs/early-redesign-2026-12-16.md, whose readout.md is the contract). `build-review compare --ab` runs it. A read only:
 it writes and fetches nothing, and GitHub is asked bounded GETs alone. It reads the supplied checkout and selected
 projects under the configured projects folder, never a checkout a log line names. Git calls are bounded and cannot
 download missing objects.
 
-This version resolves whole landings and the land-rate stop. A *decision* is one reservation, an `early-redesign` line
+This version resolves whole landings, the land-rate stop, exact-linked build rounds and findings, and the control
+contrast table. A *decision* is one reservation, an `early-redesign` line
 of build-review.jsonl (approach_row); its copies on several hosts, or one written again later, are one. A *root* is one
 whole `step` identity, the project with every doc and id of the group, or the standalone branch; a step's decision on
 another branch is a retry of the same root, and the one thing `retried` counts, while a build of no step made again on
@@ -25,12 +26,24 @@ after its branch merged leave the root out; status prose creates no edges.
                  branches require a verified work-sizing link (`original_id` and `build_tip` matching a fenced
                  finisher-rotation.jsonl record's `pr_ref` and `landed_head`, whose own `arm` never enters here). All
                  attempts and parts are read before counting; a failed read on any retry or part excludes the whole root
+  build rounds   exact-linked across retries and parts (including loops ended before the reservation) by round/split/
+                 approach trailer aliases, unique reservation `(project, branch, session, reviewed)`, unambiguous loop
+                 targets, `fix-link` `(fix_kind, fix_blob)`, and the unnamed-loop owner rule (standalone owns all
+                 non-Course loops on its branch; Course owns unnamed loops only when no other step is named on that
+                 branch). Reopened logs deduplicate by round identity; pending loops have no final count; an arm's
+                 `rounds` and `found` are of landed roots, the open ones' so far stand apart (`*_open`); a displaced
+                 pilot on a `replaced` row counts once with `pilot.at_bar` labelled a lower bound
+  contrast       first assigned control ruling (`PATCH`, `REDESIGN_IN_PLACE`, `SPLIT_AND_REDO`, `invalid`, `lost`,
+                 including an earlier lost reservation before a ruled retry) versus whole-root outcome (`cap`,
+                 `divergence`, `split`, `rule_continue`, `owner_continue` overlapping with union `stuck`, `fast` when
+                 landed with complete build evidence and no trouble, `open`, `missing_build`), plus G2 fast redesign
+                 controls over scored redesign controls (<= 1/10)
   land-rate stop fixed switch clock 2026-12-27 20:56 UTC, due 2027-01-03 20:56 UTC or 20 signalled roots per arm. Stop
                  check compares integer cross-products (3T < 2C) on roots aged at least 2 days (equality passes; zero
                  denominator is unknown; below 5 per arm is thin while still reporting whether 3T < 2C breaches)
   not followed   copies of one reservation that disagree, a field that does not read, two arms drawn, or any failed
-                 landing/ownership check: the root is named once with every reason, and its whole family is in no other
-                 figure
+                 landing/ownership/loop check: the root is named once with every reason, and its whole family is in no
+                 other figure
   no arm         decisions the draw did not decide (another mode, or a gated path whose dial is off), by reservation
   unjudged       signals no judge ruled on, by project, branch and reviewed commit; a decision on that commit removes one,
                  a decision of a root not followed too
@@ -46,19 +59,25 @@ from __future__ import annotations
 
 import collections
 import datetime
+import hashlib
 import json
 import math
 import os
+import posixpath
 import re
 import stat
+import statistics
 import subprocess
 import time
 from pathlib import Path
 from typing import Any, Dict, Iterator
 from urllib.parse import quote, unquote
 
-LOG, FINISHER, KIND, UNJUDGED = "build-review.jsonl", "finisher-rotation.jsonl", "early-redesign", "early-unjudged"
+LOG, FINISHER, KIND, UNJUDGED, FIX_LINK = "build-review.jsonl", "finisher-rotation.jsonl", "early-redesign", "early-unjudged", "fix-link"
 ARMS = ("treatment", "control")
+VERDICTS = ("PATCH", "REDESIGN_IN_PLACE", "SPLIT_AND_REDO")
+CONTRAST_BINS = ("PATCH", "REDESIGN_IN_PLACE", "SPLIT_AND_REDO", "invalid", "lost")
+TROUBLE_FLAGS = ("cap", "divergence", "split", "rule_continue", "owner_continue")
 DAY, DAYS, LAND_AGE, FLOOR, READY = 86400, 7, 2, 5, 20
 SWITCH_AT = int(datetime.datetime(2026, 12, 27, 20, 56, tzinfo=datetime.timezone.utc).timestamp())
 DUE_AT = SWITCH_AT + DAYS * DAY
@@ -72,13 +91,23 @@ NUMBER_RE = re.compile(r"-?\d[\d.eE+-]*")
 SHA_RE = re.compile(r"[0-9a-f]{40,64}")
 SLUG_RE = re.compile(r"^(?:https?://(?:[^@/]+@)?github\.com/|(?:ssh://)?git@github\.com[:/])([\w.-]+)/([\w.-]+?)(?:\.git)?/?$", re.I)
 PR_REF_RE = re.compile(r"^([\w.-]+/[\w.-]+)#([1-9]\d*)$")
+DOC_SHAPE_RE = re.compile(r"(?:[\w.-]{1,100}:)?[\w.@+-][\w./@+-]{0,199}\.md|doc:[0-9a-f]{24}", re.A)
 RTOKEN_RE = re.compile(r'"(?:[^"\\]|\\.)*"|true|false|null|[{}\[\]:,]')
 SHAPE_OK_RE = re.compile(r'^(?:""|true|false|null|NaN|-?Infinity|0|[{}\[\]:,\s])*$')
 ISO_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|z|[+-]\d{2}:?\d{2})$")
 # what this version does not read yet, by the step that brings it: named in every answer, so no figure's absence reads as zero
-LATER = {"build rounds and findings": "S31", "landing reviews, audits and their stop": "S32",
+LATER = {"landing reviews, audits and their stop": "S32",
          "time, cost and size": "S33", "the week after a landing": "S34"}
+_OTHER_STEP = object()
 Row = Dict[str, Any]
+
+
+def safe_stage(d: Row, rs: Any) -> str | None:
+    """Return rs.stage_of(d) when `phase` is absent/None or a printable string; None if unreadable."""
+    phase = d.get("phase")
+    if phase is not None and not said(phase):
+        return None
+    return rs.stage_of(d)
 
 
 # ---------- the logs ----------
@@ -294,13 +323,29 @@ def whole_step(row: Row) -> bool:
     return said(row.get("step")) and bool(STEP_RE.fullmatch(row["step"]))
 
 
+def nonneg_int(x: Any) -> bool:
+    return isinstance(x, int) and not isinstance(x, bool) and x >= 0
+
+
+def pilot_ok(val: Any) -> bool:
+    if val is None:
+        return True
+    if not isinstance(val, dict):
+        return False
+    return all(val[k] is None or nonneg_int(val[k]) for k in ("code", "support", "at_bar") if k in val)
+
+
 def faults(row: Row, peer: Any) -> list[str]:
     """The fields of an early-redesign ROW that do not read as approach_row writes them."""
+    verdicts = getattr(peer, "verdicts", VERDICTS)
     good = {"project": said(row.get("project")) and unquote(row["step"].partition(":")[0]).lower() == row["project"].lower(),
             **{k: said(row.get(k)) for k in ("branch", "session", "reviewed", "reservation")},
             "at": peer.rs.number(row.get("at")) is not None, "arm": "arm" in row and row["arm"] in (*ARMS, None),
             "gated": isinstance(row.get("gated"), bool), "signal": row.get("signal") in ("", *SIGNALS), "outcome": row.get("outcome") in peer.ends,
-            "valid": row.get("valid") is None or isinstance(row["valid"], bool), **{k: row.get(k) is None or said(row[k]) for k in ("verdict", "provider", "judge_agent", "fallback")}}
+            "valid": row.get("valid") is None or isinstance(row["valid"], bool),
+            "verdict": row.get("verdict") is None or row["verdict"] in verdicts,
+            "pilot": pilot_ok(row.get("pilot")),
+            **{k: row.get(k) is None or said(row[k]) for k in ("provider", "judge_agent", "fallback")}}
     return [k for k, fine in good.items() if not fine]
 
 
@@ -313,8 +358,20 @@ def decision(row: Row, rs: Any) -> Row:
     lacks = [w for w, gone in (
         ("no ruling", not text("verdict")), ("the ruling was not valid", text("verdict") and row.get("valid") is not True),
         ("no judge named", not (text("provider") or text("judge_agent")))) if gone]
+    raw_pilot = row.get("pilot")
+    pilot = {k: raw_pilot[k] for k in ("code", "support", "at_bar") if k in raw_pilot and nonneg_int(raw_pilot[k])} if isinstance(raw_pilot, dict) else None
     return {"reservation": text("reservation"), "step": text("step"), "settled": rs.number(row.get("at")), "arm": arm if arm in (*ARMS, None) else UNREAD, "missing": lacks,
+            "valid": row.get("valid") if isinstance(row.get("valid"), bool) else None, "pilot": pilot,
             "gated": row.get("gated") is True, "signal": "" if row.get("signal") == "" else text("signal"), **{k: text(k) for k in ("branch", "session", "reviewed", "verdict", "outcome", "provider", "judge_agent", "fallback")}}
+
+
+def ruling_bin(d: Row) -> str:
+    """Control-contrast verdict bin for one decision: PATCH, REDESIGN_IN_PLACE, SPLIT_AND_REDO, invalid or lost."""
+    if d.get("verdict") is None:
+        return "lost"
+    if d.get("valid") is not True:
+        return "invalid"
+    return d["verdict"]
 
 
 def order(d: Row) -> tuple[float, str, str]:
@@ -374,14 +431,23 @@ def retried(root: Row) -> bool:
     return any(len(branches) > 1 for branches in tried.values())
 
 
-def told(roots: list[Row]) -> dict[str, int]:
+def told(roots: list[Row]) -> dict[str, Any]:
     """An arm's row. Its decisions are those the draw made; a root's others stay in its own list, and in `no_arm`."""
     drawn = [d for r in roots for d in r["decisions"] if d["arm"] is not None]
+    # a build still open may yet be fixed: its rounds so far stand apart, or the arm with the younger steps reads cheaper
+    scored = [r for r in roots if r["build_complete"] and r["landed"]]
+    so_far = [r for r in roots if r["build_complete"] and not r["landed"]]
     return {"roots": len(roots), "signalled": sum(r["signalled"] for r in roots), "proposal alone": sum(not r["signalled"] for r in roots),
             "gated": sum(r["gated"] for r in roots), "retried": sum(map(retried, roots)), "decisions": len(drawn),
             "landed": sum(r["landed"] for r in roots), "aged": sum(r["aged"] for r in roots),
             "aged_landed": sum(r["landed"] and r["aged"] for r in roots), "young": sum(not r["aged"] for r in roots),
             "prs": len({(pr["repo"], pr["number"]) for r in roots for pr in r["prs"]}),
+            "build_loops": sum(r["build_loops"] for r in roots), "build_scored": len(scored),
+            "rounds": sum(r["rounds"] for r in scored),
+            "rounds_median": round(statistics.median([r["rounds"] for r in scored]), 2) if scored else None,
+            "found": sum(r["found"] for r in scored), "found_lower_bound": sum(r["found_lower_bound"] for r in scored),
+            "build_open": len(so_far), "rounds_open": sum(r["rounds"] for r in so_far), "found_open": sum(r["found"] for r in so_far),
+            "stuck": sum(r["stuck"] for r in roots), "fast": sum(r["fast"] for r in roots),
             **{w: sum(w in d["missing"] for d in drawn) for w in ("no ruling", "the ruling was not valid", "no judge named")}}
 
 
@@ -481,12 +547,38 @@ def targets(t: Row, peer: Any) -> set[str]:
         return peer.units(t["step"])
     if t.get("built"):
         return {unit(*x.rsplit(":", 1)) for x in t["built"].split(",") if ":" in x} if isinstance(t["built"], str) else set()
+    if t.get("_group"):
+        return peer.units(t["_group"])
     doc, ids = t.get("doc"), t.get("from") if t.get("kind") == "split" else t.get("steps")
     if isinstance(ids, str) and "=" in ids:
         fields = dict(x.split("=", 1) for x in ids.split() if "=" in x)
         doc, ids = fields.get("doc", doc), fields.get("steps", "")
     ids = ids.split(",") if isinstance(ids, str) else ids
     return {unit(doc, s) for s in ids if isinstance(s, str) and re.fullmatch(r"S\d+", s)} if said(doc) and isinstance(ids, list) else set()
+
+
+def name_groups(marks: list[tuple[str, Row]], work: list[Row], peer: Any) -> None:
+    """Mark as `_group` each trailer and loop that names a group over two docs by its ids and one doc. A Claude build's
+    trailers name a single `doc=` beside every id (clean_steps), so the other doc's step reads as one of the first's.
+    Only the one group reserved on that branch, with the same ids, and never where the words already name its units."""
+    groups: dict[tuple[str, str], set[str]] = collections.defaultdict(set)
+    for p, m in marks:
+        if m["kind"] == "approach" and whole_step(m) and len({u.partition("#")[0] for u in peer.units(m["step"])}) > 1:
+            for b in m["branches"]:
+                groups[(p, b)].add(m["step"])
+    if not groups:
+        return
+    named = [(p, m["branches"], m) for p, m in marks if original_kind(m["kind"]) not in ("split", "approach")]
+    for p, branches, t in [*named, *((d["project"].lower(), {d["branch"]}, d) for d in work)]:
+        here = set().union(*(groups.get((p, b), set()) for b in branches))
+        if not here or t.get("built") or whole_step(t):
+            continue
+        us = targets(t, peer)
+        docs, ids = ({u.partition("#")[i] for u in us} for i in (0, 2))
+        fit = [g for g in here for own in [peer.units(g)] if us and not us <= own and
+               ids == {u.partition("#")[2] for u in own} and docs <= {u.partition("#")[0] for u in own}]
+        if len(fit) == 1:
+            t["_group"] = fit[0]
 
 
 def loop_refs(d: Row) -> set[str]:
@@ -506,7 +598,7 @@ def ended_reservations(marks: list[tuple[str, Row]], work: list[Row], peer: Any)
     A zero-round end names its unchanged head in `tip`; other loops name reviewed heads in their rounds. No clock join."""
     ended, ambiguous = set(), set()
     for d in work:
-        if peer.rs.number(d.get("ended")) is None or d.get("phase", "build") != "build" or d.get("review") == "landing":
+        if peer.rs.number(d.get("ended")) is None or safe_stage(d, peer.rs) != "build":
             continue
         rounds = d.get("rounds")
         heads = {r["reviewed"] for r in rounds if isinstance(r, dict) and said(r.get("reviewed"))} if isinstance(rounds, list) else set()
@@ -861,51 +953,83 @@ def finisher_matches_repo(r: Row, repo: Repo, project: str) -> bool:
     return said(label) and os.path.basename(label.rstrip("/")).lower() == project
 
 
+def loop_links(d: Row, proj: str, branch: str, repo: Repo | None, peer: Any) -> Row:
+    """Exact trailer, reservation and target links for one build loop D on (PROJ, BRANCH); shared by S30 and S31."""
+    prefix = quote(proj, safe="._-") + ":"
+    rounds = d.get("rounds")
+    heads = {r["reviewed"] for r in rounds if isinstance(r, dict) and said(r.get("reviewed"))} if isinstance(rounds, list) else set()
+    if rounds == [] and said(d.get("tip")):
+        heads.add(d["tip"])
+    heads |= {t for t in d.get("_prior_tips", ()) if said(t)}
+    marks = repo.marks if repo else []
+    redesigns = d.get("redesigns")
+    redo_refs = {x for x in redesigns if said(x)} if isinstance(redesigns, list) else set()
+    if redo_refs and said(d.get("session")):
+        for m in marks:
+            if (branch in m["branches"] and original_kind(m["kind"]) == "redesign-auto" and
+                    redo_refs & m["aliases"] and d["session"] == m.get("session") and said(m.get("pre"))):
+                heads.add(m["pre"])
+    sp = d.get("split")
+    refs = {r["trailer"] for r in rounds if isinstance(r, dict) and said(r.get("trailer"))} if isinstance(rounds, list) else set()
+    if isinstance(sp, dict) and said(sp.get("trailer")):
+        refs.add(sp["trailer"])
+    cont = d.get("continue_trailer")
+    if said(cont):
+        for m in marks:
+            if branch in m["branches"] and original_kind(m["kind"]) == "continue" and cont in m["aliases"] and said(m.get("hit")):
+                refs.add(m["hit"])
+    linked: list[tuple[Row, set[str]]] = []
+    linked_shas: set[str] = set()
+    linked_res: set[str] = set()
+    ambiguous_res: set[str] = set()
+    for m in marks:
+        if branch not in m["branches"]:
+            continue
+        kind = original_kind(m["kind"])
+        if kind in ("round", "split", "approach") and refs & m["aliases"]:
+            mt = peer.units(m["step"]) if m["kind"] == "approach" and whole_step(m) else targets({**m, "kind": kind}, peer)
+            linked.append((m, {prefix + u for u in mt}))
+            linked_shas.add(m["sha"])
+            if m["kind"] == "approach":
+                linked_res.add(m["sha"])
+    if said(d.get("session")):
+        for head in sorted(heads):
+            matched = [m for m in marks if m["kind"] == "approach" and whole_step(m) and branch in m["branches"] and
+                       d["session"] == m.get("session") and m.get("reviewed") == head]
+            if len(matched) == 1:
+                m = matched[0]
+                linked_res.add(m["sha"])
+                if m["sha"] not in linked_shas:
+                    linked.append((m, {prefix + u for u in peer.units(m["step"])}))
+                    linked_shas.add(m["sha"])
+            elif len(matched) > 1:
+                ambiguous_res |= {m["sha"] for m in matched}
+    dt_raw = targets(d, peer)
+    if isinstance(sp, dict):
+        dt_raw |= targets({**sp, "kind": "split"}, peer)
+    dt = {prefix + u for u in dt_raw}
+    has_untargeted_built = any(m.get("built") and not mt for m, mt in linked)
+    bad_built = any(m.get("built") and m.get("built") != "-" and not mt for m, mt in linked)
+    return {"heads": heads, "refs": refs, "linked": linked, "linked_res": linked_res, "ambiguous_res": ambiguous_res,
+            "dt": dt, "has_untargeted_built": has_untargeted_built, "bad_built": bad_built}
+
+
 def part_loops_on(proj: str, branch: str, part: str, allowed_units: set[str], repo: Repo,
                   branch_work: list[Row], peer: Any,
                   branch_units: dict[tuple[str, str], set[str]]) -> list[Row]:
     """Round-linked build loops in BRANCH_WORK for PART on (PROJ, BRANCH); target agreement required where both speak."""
     explicit, unnamed = [], []
+    part_full = quote(proj, safe="._-") + ":" + part
     branch_ok = branch_units[(proj, branch)] <= allowed_units
     for d in branch_work:
-        dt = targets(d, peer)
-        if dt and part not in dt:
+        dt_own = {quote(proj, safe="._-") + ":" + u for u in targets(d, peer)}
+        if dt_own and part_full not in dt_own:
             continue
-        rounds = d.get("rounds")
-        heads = {r["reviewed"] for r in rounds if isinstance(r, dict) and said(r.get("reviewed"))} if isinstance(rounds, list) else set()
-        if rounds == [] and said(d.get("tip")):
-            heads.add(d["tip"])
-        redesigns = d.get("redesigns")
-        redo_refs = {x for x in redesigns if said(x)} if isinstance(redesigns, list) else set()
-        if redo_refs and said(d.get("session")):
-            for m in repo.marks:
-                if (branch in m["branches"] and original_kind(m["kind"]) == "redesign-auto" and
-                        redo_refs & m["aliases"] and d["session"] == m.get("session") and said(m.get("pre"))):
-                    heads.add(m["pre"])
-        sp = d.get("split")
-        refs = {r["trailer"] for r in rounds if isinstance(r, dict) and said(r.get("trailer"))} if isinstance(rounds, list) else set()
-        if isinstance(sp, dict) and said(sp.get("trailer")):
-            refs.add(sp["trailer"])
-        cont = d.get("continue_trailer")
-        if said(cont):
-            for m in repo.marks:
-                if branch in m["branches"] and original_kind(m["kind"]) == "continue" and cont in m["aliases"] and said(m.get("hit")):
-                    refs.add(m["hit"])
-        linked = []
-        for m in repo.marks:
-            if branch not in m["branches"]:
-                continue
-            kind = original_kind(m["kind"])
-            if kind in ("round", "split", "approach") and refs & m["aliases"]:
-                mt = peer.units(m["step"]) if m["kind"] == "approach" and whole_step(m) else targets({**m, "kind": kind}, peer)
-                linked.append((m, mt))
-            elif (m["kind"] == "approach" and whole_step(m) and said(d.get("session")) and
-                  d["session"] == m.get("session") and m.get("reviewed") in heads):
-                linked.append((m, peer.units(m["step"])))
-        if not linked or any(mt and part not in mt for _, mt in linked):
+        info = loop_links(d, proj, branch, repo, peer)
+        linked = info["linked"]
+        if not linked or any(mt and part_full not in mt for _, mt in linked):
             continue
-        has_untargeted_built = any(m.get("built") and not mt for m, mt in linked)
-        if any(part in mt for _, mt in linked) or (part in dt and not has_untargeted_built):
+        if any(part_full in mt for _, mt in linked) or (part_full in dt_own and not info["has_untargeted_built"]):
             explicit.append(d)
         elif branch_ok:
             unnamed.append(d)
@@ -1001,7 +1125,7 @@ def branch_landing(k: str, part: str, proj: str, branch: str, repo: Repo | None,
     part_full = prefix + part
     allowed_units = initial[k] if part_full in initial[k] else {part_full}
     branch_work = [d for d in work if d["project"].lower() == proj and d["branch"] == branch and
-                   d.get("phase", "build") == "build" and d.get("review") != "landing"]
+                   safe_stage(d, peer.rs) == "build"]
     expected = ("%s/%s" % repo.slug).lower() if repo.slug else ""
     repo_finishes = [r for r in finishes if finisher_matches_repo(r, repo, proj)]
     branch_finishes = [r for r in repo_finishes if r.get("branch") == branch]
@@ -1047,11 +1171,213 @@ def branch_landing(k: str, part: str, proj: str, branch: str, repo: Repo | None,
     return [] if early(info["merged"]) else [info["merged"][0]]
 
 
-def resolve_landings(roots: set[str], families_: dict[str, Row], initial: dict[str, set[str]],
-                     reached: dict[str, set[str]], splits: set[tuple[frozenset[str], str]],
-                     repos: dict[str, Repo], marks: list[tuple[str, Row]], work: list[Row],
-                     finishes: list[Row], peer: Any) -> None:
-    """Resolve all attempts and parts for every assigned root before score() partitions once."""
+def expected_split_ref(doc: str, sid: str) -> str:
+    """runwhy.split_ref's spelling for a split trailer's child (plain doc#sid, or hashed doc:<24hex>#sid)."""
+    name = posixpath.normpath(unquote(doc))
+    if not DOC_SHAPE_RE.fullmatch(name) or ".." in name:
+        name = "doc:" + hashlib.sha256(name.encode("utf-8", "replace")).hexdigest()[:24]
+    return "%s#%s" % (name, sid)
+
+
+def loop_malformed(d: Row, rs: Any) -> bool:
+    """Whether build loop record D has an unreadable shape or invalid round/fix-link fields."""
+    if d.get("phase") is not None and not said(d["phase"]):
+        return True
+    rounds = d.get("rounds", [])
+    if not isinstance(rounds, list) or not all(isinstance(r, dict) for r in rounds):
+        return True
+    if d.get("ended") is not None and rs.number(d["ended"]) is None:
+        return True
+    if d.get("started") is not None and rs.number(d["started"]) is None:
+        return True
+    if d.get("reviewed_at") is not None and rs.number(d["reviewed_at"]) is None:
+        return True
+    if d.get("reopened") is not None and not nonneg_int(d["reopened"]):
+        return True
+    if d.get("checked") is not None and not isinstance(d["checked"], dict):
+        return True
+    # build-review writes `tip` as "" where git did not answer at the loop's end: absent, not damaged
+    if any(d.get(k) is not None and not said(d[k]) and (k, d[k]) != ("tip", "") for k in ("outcome", "session", "continue_trailer", "continued_by", "original_id", "tip")):
+        return True
+    if d.get("steps") is not None and not isinstance(d["steps"], str):
+        return True
+    if d.get("redesigns") is not None and (not isinstance(d["redesigns"], list) or not all(said(x) for x in d["redesigns"])):
+        return True
+    if d.get("fix_kind") is not None or d.get("fix_blob") is not None:
+        if d.get("fix_kind") not in ("build", "landing") or not isinstance(d.get("fix_blob"), str) or not SHA_RE.fullmatch(d["fix_blob"]):
+            return True
+    for r in rounds:
+        if r.get("found") is not None and not nonneg_int(r["found"]):
+            return True
+        if r.get("trailer") is not None and (not isinstance(r["trailer"], str) or (r["trailer"] and not r["trailer"].isprintable())):
+            return True
+        if r.get("reviewed") is not None and not said(r["reviewed"]):
+            return True
+    return False
+
+
+def round_ids(d: Row, aliases: dict[str, str]) -> list[tuple[Any, ...]]:
+    """Stable per-round identities for D, canonicalizing trailer SHAs through replay aliases."""
+    out = []
+    for r in d.get("rounds", []):
+        tr = r.get("trailer")
+        if said(tr):
+            out.append(("t", aliases.get(tr, tr)))
+        else:
+            out.append(("r", r.get("round"), r.get("reviewed"), r.get("at"), r.get("tip")))
+    return out
+
+
+def round_prefix_agrees(short: Row, full: Row) -> bool:
+    """Whether SHORT's rounds agree with FULL's leading rounds on reviewed commit, finding count and diverge metadata."""
+    return all(a.get(k) == b.get(k) for a, b in zip(short.get("rounds", []), full.get("rounds", []))
+               for k in ("reviewed", "found", "diverge"))
+
+
+def is_checked_completion(short: Row, full: Row, rs: Any) -> bool:
+    """Whether FULL is build-review's `checked` completion of SHORT (`reviewed` -> `clean` at equal `ended`)."""
+    end_f = rs.number(full.get("ended"))
+    return (short.get("outcome") == "reviewed" and full.get("outcome") == "clean" and
+            isinstance(full.get("checked"), dict) and short.get("checked") is None and
+            end_f is not None and rs.number(full.get("reviewed_at")) == end_f and rs.number(short.get("ended")) == end_f and
+            (short.get("reopened") or 0) == (full.get("reopened") or 0) and
+            (short.get("steps") is None or short.get("steps") == full.get("steps")) and
+            all(short.get(k) == full.get(k) for k in ("continued", "continued_by", "continue_trailer", "split_ref", "redesigns", "split")))
+
+
+def continue_tuple(d: Row) -> tuple[Any, Any, Any] | None:
+    if d.get("continued") is not None or said(d.get("continued_by")) or said(d.get("continue_trailer")):
+        return d.get("continued"), d.get("continued_by"), d.get("continue_trailer")
+    return None
+
+
+def fold_prefix(short: Row, full: Row) -> bool:
+    """Retain SHORT's prior outcomes, continues, split_refs and 0-round tips on FULL; False on metadata conflict."""
+    for k in ("original_id", "fix_kind", "fix_blob"):
+        if short.get(k) is not None and full.get(k) is not None and short[k] != full[k]:
+            return False
+    for k in ("original_id", "fix_kind", "fix_blob"):
+        if full.get(k) is None and short.get(k) is not None:
+            full[k] = short[k]
+    if not short.get("rounds") and said(short.get("tip")):
+        full["_prior_tips"].add(short["tip"])
+    full["_prior_tips"] |= short["_prior_tips"]
+    if said(short.get("outcome")):
+        full["_prior_outcomes"].add(short["outcome"])
+    full["_prior_outcomes"] |= short["_prior_outcomes"]
+    ct = continue_tuple(short)
+    if ct:
+        full["_prior_continues"].append(ct)
+    full["_prior_continues"].extend(short["_prior_continues"])
+    if short.get("split_ref") is not None:
+        full["_prior_split_refs"].append(short["split_ref"])
+    full["_prior_split_refs"].extend(short["_prior_split_refs"])
+    return True
+
+
+def loop_sort_key(x: Row, rs: Any) -> tuple[Any, ...]:
+    end_n = rs.number(x.get("ended"))
+    is_chk = x.get("outcome") == "clean" and isinstance(x.get("checked"), dict) and end_n is not None and rs.number(x.get("reviewed_at")) == end_n
+    return (-len(x["_rids"]), -(x.get("reopened") or 0), end_n is None, -(end_n or 0), not is_chk,
+            json.dumps({k: v for k, v in x.items() if not k.startswith("_")}, sort_keys=True))
+
+
+def merge_loop_pair(d: Row, c: Row, rs: Any) -> bool:
+    """Attempt to fold earlier/prefix loop D into chosen loop C; sets `_conflict` on disagreement and returns merged."""
+    rids, crids = d["_rids"], c["_rids"]
+    d_end, c_end = rs.number(d.get("ended")), rs.number(c.get("ended"))
+    d_start, c_start = rs.number(d.get("started")), rs.number(c.get("started"))
+    d_reop, c_reop = d.get("reopened") or 0, c.get("reopened") or 0
+    if rids:
+        if crids[:len(rids)] == rids:
+            same_end_ok = is_checked_completion(d, c, rs) or d_reop < c_reop or all(
+                d.get(k) == c.get(k) for k in ("outcome", "continued", "continued_by", "continue_trailer",
+                                               "split_ref", "steps", "redesigns", "split"))
+            if ((d_start is not None and c_start is not None and d_start != c_start) or
+                    not round_prefix_agrees(d, c) or
+                    (d_end is not None and c_end is not None and d_end > c_end) or
+                    (len(rids) == len(crids) and d_end is not None and c_end is not None and d_end == c_end and not same_end_ok) or
+                    not fold_prefix(d, c)):
+                c["_conflict"] = d["_conflict"] = "conflicting reopened loop logs"
+                return False
+            return True
+        shared_t = {x for x in rids if x[0] == "t"} & {x for x in crids if x[0] == "t"}
+        shared_r = d_start is not None and c_start == d_start and any(x == y for x in rids for y in crids)
+        if shared_t or shared_r:
+            c["_conflict"] = d["_conflict"] = "conflicting reopened loop logs"
+        return False
+    if crids:
+        if d_start is not None and c_start == d_start:
+            if (d_end is not None and c_end is not None and d_end > c_end) or not fold_prefix(d, c):
+                c["_conflict"] = d["_conflict"] = "conflicting reopened loop logs"
+                return False
+            return True
+        return False
+    same_zero = (d_start == c_start and d_end == c_end and d_reop == c_reop and
+                 all(d.get(k) == c.get(k) for k in ("outcome", "tip", "steps", "split_ref", "original_id", "build_tip")))
+    if same_zero:
+        return True
+    if d_start is not None and c_start == d_start:
+        valid_step = ((d_end is None and c_end is not None) or
+                      (d_end is not None and c_end is not None and d_end < c_end) or
+                      (d_end is not None and c_end is not None and d_end == c_end and (is_checked_completion(d, c, rs) or d_reop < c_reop)) or
+                      (c_end is None and d_end is not None and d_reop < c_reop))
+        if not valid_step or not fold_prefix(d, c):
+            c["_conflict"] = d["_conflict"] = "conflicting reopened loop logs"
+            return False
+        return True
+    return False
+
+
+def dedup_build_loops(work: list[Row], repos: dict[str, Repo], peer: Any) -> list[Row]:
+    """Deduplicate reopened and copied build loops by round identity in order-independent fashion."""
+    rs = peer.rs
+    alias_map: dict[tuple[str, str], dict[str, str]] = collections.defaultdict(dict)
+    for proj, repo in repos.items():
+        for m in repo.marks:
+            for b in m["branches"]:
+                for a in m["aliases"]:
+                    alias_map[(proj, b)][a] = m["sha"]
+    groups: dict[tuple[str, str, Any], list[Row]] = collections.defaultdict(list)
+    bad: list[Row] = []
+    for raw in work:
+        stage = safe_stage(raw, rs)
+        if stage is not None and stage != "build":
+            continue
+        d = {**raw, "_prior_outcomes": set(), "_prior_continues": [], "_prior_split_refs": [], "_prior_tips": set(),
+             "_malformed": False, "_conflict": None}
+        if stage is None or loop_malformed(d, rs):
+            d["_malformed"] = True
+            bad.append(d)
+            continue
+        proj, branch = d["project"].lower(), d["branch"]
+        d["_rids"] = round_ids(d, alias_map.get((proj, branch), {}))
+        groups[(proj, branch, d.get("session"))].append(d)
+    kept: list[Row] = []
+    for items in groups.values():
+        items.sort(key=lambda x: loop_sort_key(x, rs))
+        chosen: list[Row] = []
+        for d in items:
+            if not any(merge_loop_pair(d, c, rs) for c in chosen):
+                chosen.append(d)
+        kept.extend(chosen)
+    # Two different sessions claiming the same canonical round trailer on one branch conflict.
+    by_trailer: dict[tuple[str, str, str], list[Row]] = collections.defaultdict(list)
+    for d in kept:
+        for rid in d["_rids"]:
+            if rid[0] == "t":
+                by_trailer[(d["project"].lower(), d["branch"], rid[1])].append(d)
+    for claimers in by_trailer.values():
+        if len(claimers) > 1:
+            for d in claimers:
+                d["_conflict"] = "conflicting reopened loop logs"
+    return kept + bad
+
+
+def build_branch_maps(roots: set[str], families_: dict[str, Row], splits: set[tuple[frozenset[str], str]],
+                      marks: list[tuple[str, Row]], work: list[Row], repos: dict[str, Repo], peer: Any
+                      ) -> tuple[dict[tuple[str, str], set[str]], dict[tuple[str, str], set[str]], dict[str, set[tuple[str, str]]], dict[str, set[str]]]:
+    """Shared (proj, branch) -> roots/units indices used by both landing and build-loop resolution."""
     branch_roots: dict[tuple[str, str], set[str]] = collections.defaultdict(set)
     branch_units: dict[tuple[str, str], set[str]] = collections.defaultdict(set)
     split_branches: dict[str, set[tuple[str, str]]] = collections.defaultdict(set)
@@ -1071,14 +1397,24 @@ def resolve_landings(roots: set[str], families_: dict[str, Row], initial: dict[s
                 child = prefix + unit(edge[0], edge[2])
                 split_branches[child] |= {(proj, b) for b in m["branches"]}
     for d in work:
-        if d.get("phase", "build") == "build" and d.get("review") != "landing":
-            proj = d["project"].lower()
-            branch_units[(proj, d["branch"])] |= {quote(proj, safe="._-") + ":" + u for u in targets(d, peer)}
+        if safe_stage(d, peer.rs) == "build":
+            proj, branch = d["project"].lower(), d["branch"]
+            if not loop_links(d, proj, branch, repos.get(proj), peer)["has_untargeted_built"]:
+                branch_units[(proj, branch)] |= {quote(proj, safe="._-") + ":" + u for u in targets(d, peer)}
     for k in roots:
         proj = unquote(k.partition(":")[0]).lower()
         for p in families_[k]["parts"]:
             for b in p["branches"]:
                 branch_roots[(proj, b)].add(k)
+    return branch_roots, branch_units, split_branches, split_sources
+
+
+def resolve_landings(roots: set[str], families_: dict[str, Row], initial: dict[str, set[str]],
+                     reached: dict[str, set[str]], repos: dict[str, Repo], work: list[Row],
+                     finishes: list[Row], peer: Any, branch_roots: dict[tuple[str, str], set[str]],
+                     branch_units: dict[tuple[str, str], set[str]], split_branches: dict[str, set[tuple[str, str]]],
+                     split_sources: dict[str, set[str]]) -> None:
+    """Resolve all attempts and parts for every assigned root before score() partitions once."""
     for k in sorted(roots):
         f = families_[k]
         if not any(d["arm"] is not None for d in f["decisions"]):
@@ -1109,6 +1445,422 @@ def resolve_landings(roots: set[str], families_: dict[str, Row], initial: dict[s
                 p["pending"] = None if p["landed"] else "landing evidence" if p["status"] == "done" else "outstanding" if p["status"] else "not on main"
             else:
                 p["pending"] = None if p["landed"] else "open"
+
+
+def link_explicit_loops(loops: list[Row], families_: dict[str, Row], reached: dict[str, set[str]],
+                        owners: dict[str, set[str]], res_root: dict[str, set[str]], repos: dict[str, Repo],
+                        branch_roots: dict[tuple[str, str], set[str]], standalone: set[str], peer: Any
+                        ) -> tuple[dict[int, Row], dict[int, str], set[int], dict[int, set[str]]]:
+    """Pass 1: link loops by round/split/approach trailers, unique reservations and unambiguous loop targets."""
+    infos: dict[int, Row] = {}
+    assigned: dict[int, str] = {}
+    other_step: set[int] = set()
+    spoken_by_loop: dict[int, set[str]] = {}
+    for d in loops:
+        proj, branch = d["project"].lower(), d["branch"]
+        info = loop_links(d, proj, branch, repos.get(proj), peer)
+        infos[id(d)] = info
+        trailer_sets = [mt for _, mt in info["linked"] if mt]
+        dt = info["dt"]
+        spoken_sets = list(trailer_sets) + ([dt] if dt and not info["has_untargeted_built"] else [])
+        all_spoken = set().union(*spoken_sets) if spoken_sets else set()
+        spoken_by_loop[id(d)] = all_spoken | dt
+        cands: set[str] = set()
+        for rsha in info["linked_res"]:
+            cands |= res_root.get(rsha, set())
+        for u in all_spoken:
+            cands |= owners.get(u, set())
+        if d["_malformed"] or d["_conflict"]:
+            why = "a build loop record does not read" if d["_malformed"] else d["_conflict"]
+            for k in cands or branch_roots.get((proj, branch), set()):
+                families_[k]["why"].add(why)
+            continue
+        if info["ambiguous_res"]:
+            for rsha in info["ambiguous_res"]:
+                for k in res_root.get(rsha, set()):
+                    families_[k]["why"].add("a loop matches multiple reservations")
+        if info["bad_built"]:
+            for k in cands or branch_roots.get((proj, branch), set()):
+                families_[k]["why"].add("a round trailer's target does not read")
+        if len(cands) > 1:
+            for k in cands:
+                families_[k]["why"].add("a build loop matches multiple roots")
+        elif len(cands) == 1:
+            k = next(iter(cands))
+            t_union = set().union(*trailer_sets) if trailer_sets else set()
+            disagree = (not (all_spoken | dt) <= reached[k]) or (bool(t_union) and bool(dt) and not info["has_untargeted_built"] and not (t_union & dt))
+            if disagree:
+                families_[k]["why"].add("a build loop's targets disagree")
+            else:
+                assigned[id(d)] = k
+        elif all_spoken or (dt and branch_roots.get((proj, branch), set()) <= standalone):
+            other_step.add(id(d))
+    return infos, assigned, other_step, spoken_by_loop
+
+
+def link_fix_loops(loops: list[Row], fix_links: list[Row], families_: dict[str, Row],
+                   reached: dict[str, set[str]], spoken_by_loop: dict[int, set[str]],
+                   assigned: dict[int, str], other_step: set[int],
+                   branch_roots: dict[tuple[str, str], set[str]], rs: Any) -> None:
+    """Pass 2: follow recorded fix-link rows by exact (fix_kind, fix_blob) from identified attempts and other steps."""
+    valid_fl: list[Row] = []
+    for fl in fix_links:
+        proj = fl["project"].lower() if said(fl.get("project")) else ""
+        branch = fl["branch"] if said(fl.get("branch")) else ""
+        bad_fl = (not proj or not branch or not said(fl.get("session")) or fl.get("fix_kind") not in ("build", "landing") or
+                  not isinstance(fl.get("fix_blob"), str) or not SHA_RE.fullmatch(fl["fix_blob"]) or
+                  (fl.get("started") is not None and rs.number(fl["started"]) is None) or
+                  (fl.get("original_id") is not None and not said(fl["original_id"])))
+        if bad_fl:
+            for k in branch_roots.get((proj, branch), set()):
+                families_[k]["why"].add("a fix-link record does not read")
+        else:
+            valid_fl.append(fl)
+    changed = True
+    while changed:
+        changed = False
+        fix_owners: dict[tuple[str, str, str], set[Any]] = collections.defaultdict(set)
+        fix_oids: dict[tuple[str, str, str], set[str]] = collections.defaultdict(set)
+        for d in loops:
+            if d["_malformed"] or d["_conflict"] or not said(d.get("session")):
+                continue
+            owner: Any = assigned.get(id(d)) or (_OTHER_STEP if id(d) in other_step else None)
+            if owner is None:
+                continue
+            proj, branch, sess = d["project"].lower(), d["branch"], d["session"]
+            d_start, d_oid = rs.number(d.get("started")), d.get("original_id")
+            for fl in valid_fl:
+                if fl["project"].lower() != proj or fl["branch"] != branch:
+                    continue
+                fl_start, fl_oid = rs.number(fl.get("started")), fl.get("original_id")
+                same_sess = fl["session"] == sess and (fl_start is None or d_start is None or fl_start == d_start) and (
+                    fl_oid is None or d_oid is None or fl_oid == d_oid)
+                landing_oid = fl["fix_kind"] == "landing" and fl_oid is not None and d_oid == fl_oid
+                if not (same_sess or landing_oid):
+                    continue
+                key = (proj, fl["fix_kind"], fl["fix_blob"])
+                fix_owners[key].add(owner)
+                if fl_oid is not None:
+                    fix_oids[key].add(fl_oid)
+        for key, ks in fix_owners.items():
+            if len(ks) > 1:
+                for k in ks:
+                    if k is not _OTHER_STEP:
+                        families_[k]["why"].add("a fix-link matches multiple roots")
+        for d in loops:
+            if d["_malformed"] or d["_conflict"] or not d.get("fix_kind"):
+                continue
+            key = (d["project"].lower(), d["fix_kind"], d["fix_blob"])
+            ks = fix_owners.get(key, set())
+            if len(ks) != 1:
+                continue
+            owner = next(iter(ks))
+            oid_mismatch = d.get("original_id") is not None and bool(fix_oids[key]) and d["original_id"] not in fix_oids[key]
+            if owner is _OTHER_STEP:
+                if oid_mismatch:
+                    continue
+                prev = assigned.get(id(d))
+                if prev:
+                    families_[prev]["why"].add("a build loop matches multiple roots")
+                elif id(d) not in other_step:
+                    other_step.add(id(d))
+                    changed = True
+                continue
+            k = owner
+            if oid_mismatch:
+                families_[k]["why"].add("a fix-link's work identity disagrees")
+                continue
+            prev = assigned.get(id(d))
+            if prev and prev != k:
+                families_[prev]["why"].add("a build loop matches multiple roots")
+                families_[k]["why"].add("a build loop matches multiple roots")
+            elif id(d) in other_step or not (spoken_by_loop.get(id(d), set()) <= reached[k]):
+                families_[k]["why"].add("a build loop's targets disagree")
+            elif not prev:
+                assigned[id(d)] = k
+                changed = True
+
+
+def link_unnamed_loops(loops: list[Row], families_: dict[str, Row], reached: dict[str, set[str]],
+                       owners: dict[str, set[str]], standalone: set[str], spoken_by_loop: dict[int, set[str]],
+                       assigned: dict[int, str], other_step: set[int], branch_roots: dict[tuple[str, str], set[str]],
+                       branch_units: dict[tuple[str, str], set[str]]) -> None:
+    """Pass 3: apply the unnamed-loop owner rule for standalone and Course branches."""
+    assigned_on: dict[tuple[str, str], set[str]] = collections.defaultdict(set)
+    for d in loops:
+        k = assigned.get(id(d))
+        if k:
+            assigned_on[(d["project"].lower(), d["branch"])].add(k)
+    for d in loops:
+        if d["_malformed"] or d["_conflict"] or id(d) in assigned or id(d) in other_step:
+            continue
+        proj, branch = d["project"].lower(), d["branch"]
+        here = set(branch_roots.get((proj, branch), set())) | assigned_on.get((proj, branch), set())
+        for u in branch_units.get((proj, branch), set()):
+            here |= owners.get(u, set())
+        if not here:
+            continue
+        if len(here) > 1:
+            for k in here:
+                families_[k]["why"].add("an unnamed build loop has no unique owner")
+            continue
+        k = next(iter(here))
+        dt_loop = spoken_by_loop.get(id(d), set())
+        if k in standalone and ("@" + branch) in {unquote(u.partition(":")[2]) for u in reached[k]}:
+            if any("#" in u.partition(":")[2] for u in dt_loop):
+                other_step.add(id(d))
+            else:
+                assigned[id(d)] = k
+        elif branch_units[(proj, branch)] <= reached[k] and dt_loop <= reached[k]:
+            assigned[id(d)] = k
+        else:
+            families_[k]["why"].add("an unnamed build loop has no unique owner")
+
+
+def landing_cap(cap: Row, branch: str, marks: list[Row]) -> bool:
+    """Whether CAP ends a vendor landing review: its trailer carries no `review=`, so its session's last round says."""
+    before = [r for r in marks if r["kind"] == "round" and branch in r["branches"] and r["sha"] in cap["after"] and
+              said(cap.get("session")) and r.get("session") == cap["session"]]
+    return any(r.get("review") == "landing" and not any(r["sha"] in x["after"] for x in before) for r in before)
+
+
+def by_divergence(rules: Any) -> bool:
+    """Whether a divergence rule armed the round; `J` alone is the early judge's own split."""
+    return (rules.split(",") if isinstance(rules, str) else rules) != ["J"]
+
+
+def mark_troubles(repo: Repo, root_branches: set[str], clean_b: Any, owned_rounds: dict[str, set[str]],
+                  other_rounds: dict[str, set[str]], all_round_aliases: set[str],
+                  armed_by_b: dict[str, set[str]]) -> tuple[bool, bool, bool]:
+    """Check root-owned `cap` and `continue` trailers on ROOT_BRANCHES (including hit-less Claude `answer_road`)."""
+    extra_cap, extra_rule, extra_owner = False, False, False
+    cap_by_b: dict[str, set[str]] = collections.defaultdict(set)
+    for m in repo.marks:
+        bs = m["branches"] & root_branches
+        if not bs or m["kind"] != "cap" or m.get("source", "build") != "build":
+            continue
+        for b in bs:
+            if landing_cap(m, b, repo.marks):
+                continue
+            if clean_b(b) or any(rsha in m["after"] and not any(
+                    rsha in mid["after"] and mid["sha"] in m["after"] and
+                    (mid["kind"] in ("clean", "land", "split") or mid["sha"] in other_rounds[b])
+                    for mid in repo.marks if b in mid["branches"]) for rsha in owned_rounds[b]):
+                extra_cap = True
+                cap_by_b[b].add(m["sha"])
+    for m in repo.marks:
+        bs = m["branches"] & root_branches
+        if not bs or m["kind"] != "continue":
+            continue
+        if said(m.get("hit")):
+            if m["hit"] in all_round_aliases:
+                extra_rule |= m.get("by") == "rule"
+                extra_owner |= m.get("by") != "rule"
+        elif m.get("by") != "rule":
+            for b in bs:
+                if any(hsha in m["after"] and not any(
+                        hsha in mid["after"] and mid["sha"] in m["after"] and
+                        (mid["kind"] in ("clean", "land", "split", "continue") or mid["sha"] in other_rounds[b])
+                        for mid in repo.marks if b in mid["branches"]) for hsha in armed_by_b[b] | cap_by_b[b]):
+                    extra_owner = True
+    return extra_cap, extra_rule, extra_owner
+
+
+def mark_build_state(k: str, f: Row, mine: list[Row], ended: list[Row], loops: list[Row], infos: dict[int, Row],
+                     assigned: dict[int, str], other_step: set[int], reached: dict[str, set[str]], standalone: set[str],
+                     repo: Repo | None, branch_roots: dict[tuple[str, str], set[str]],
+                     branch_units: dict[tuple[str, str], set[str]], peer: Any, seen_pilots: set[str],
+                     mine_aliases: set[str], armed_loop_refs: set[str]) -> tuple[bool, bool, bool, bool, bool, bool]:
+    """Check round-ref trailers on root K's branches for unlogged build rounds, missing part loops and mark troubles."""
+    proj = unquote(k.partition(":")[0]).lower()
+    prefix = quote(proj, safe="._-") + ":"
+    root_branches = {b for p in f["parts"] for b in p["branches"]} | {d["branch"] for d in mine}
+    ended_branches = {d["branch"] for d in ended}
+    missing_part_loop = any(p["landed"] and not any(pr["branch"] in ended_branches for pr in p["prs"]) for p in f["parts"])
+    if not repo or not root_branches:
+        return False, missing_part_loop, False, False, False, False
+    own_standalone = {unquote(u.partition(":")[2])[1:] for u in reached[k] if unquote(u.partition(":")[2]).startswith("@")} if k in standalone else set()
+    ended_trailers = {r["trailer"] for d in ended for r in d.get("rounds", []) if said(r.get("trailer"))}
+    ended_aliases = set(ended_trailers)
+    other_loops = [d for d in loops if not d["_malformed"] and not d["_conflict"] and
+                   (id(d) in other_step or (id(d) in assigned and assigned[id(d)] != k)) and
+                   d["project"].lower() == proj and d["branch"] in root_branches]
+    other_trailers = {r["trailer"] for d in other_loops for r in d.get("rounds", []) if said(r.get("trailer"))}
+    other_aliases = set(other_trailers)
+    for m in repo.marks:
+        if m["branches"] & root_branches:
+            if ended_trailers & m["aliases"]:
+                ended_aliases |= m["aliases"]
+            if other_trailers & m["aliases"]:
+                other_aliases |= m["aliases"]
+    ended_keys = {(d["branch"], d["session"], h) for d in ended if said(d.get("session")) for h in infos[id(d)]["heads"]} | {
+        (dec["branch"], dec["session"], dec["reviewed"]) for dec in f["decisions"]
+        if dec.get("outcome") == "replaced" and dec.get("reviewed") in seen_pilots and said(dec.get("branch")) and said(dec.get("session"))}
+    other_keys = {(d["branch"], d["session"], h) for d in other_loops if said(d.get("session")) for h in infos[id(d)]["heads"]}
+
+    def clean_b(b: str) -> bool:
+        return branch_roots.get((proj, b), set()) <= {k} and branch_units.get((proj, b), set()) <= reached[k]
+
+    def sole_b(b: str) -> bool:
+        return (k in standalone and b in own_standalone) or clean_b(b)
+
+    unlogged_round, extra_div, all_round_aliases = False, False, set(mine_aliases)
+    owned_rounds: dict[str, set[str]] = collections.defaultdict(set)
+    other_rounds: dict[str, set[str]] = collections.defaultdict(set)
+    armed_by_b: dict[str, set[str]] = collections.defaultdict(set)
+    for m in repo.marks:
+        bs = m["branches"] & root_branches
+        if not bs:
+            continue
+        if armed_loop_refs & m["aliases"]:
+            for b in bs:
+                armed_by_b[b].add(m["sha"])
+        if m["kind"] == "round" and m.get("source", "build") == "build" and m.get("review") != "landing":
+            m_units = {prefix + u for u in targets(m, peer)}
+            claimed_other = bool(m["aliases"] & other_aliases) or (
+                said(m.get("session")) and said(m.get("reviewed")) and any((b, m["session"], m["reviewed"]) in other_keys for b in bs))
+            owned = (bool(m["aliases"] & mine_aliases) or (bool(m_units) and m_units <= reached[k]) or
+                     (not m_units and not claimed_other and any(sole_b(b) for b in bs)))
+            if owned:
+                all_round_aliases |= m["aliases"]
+                for b in bs:
+                    owned_rounds[b].add(m["sha"])
+                matched = bool(m["aliases"] & ended_aliases) or (
+                    said(m.get("session")) and said(m.get("reviewed")) and any((b, m["session"], m["reviewed"]) in ended_keys for b in bs))
+                unlogged_round |= not matched
+                if said(m.get("armed")) and m.get("road") != "continue":
+                    extra_div |= by_divergence(m["armed"])
+                    for b in bs:
+                        armed_by_b[b].add(m["sha"])
+            else:
+                for b in bs:
+                    other_rounds[b].add(m["sha"])
+    extra_cap, extra_rule, extra_owner = mark_troubles(repo, root_branches, clean_b, owned_rounds, other_rounds, all_round_aliases, armed_by_b)
+    return unlogged_round, missing_part_loop, extra_cap, extra_div, extra_rule, extra_owner
+
+
+def tally_root_build(k: str, f: Row, mine: list[Row], loops: list[Row], infos: dict[int, Row],
+                     assigned: dict[int, str], other_step: set[int], spoken_by_loop: dict[int, set[str]],
+                     reached: dict[str, set[str]], standalone: set[str], repo: Repo | None,
+                     branch_roots: dict[tuple[str, str], set[str]], branch_units: dict[tuple[str, str], set[str]],
+                     peer: Any) -> Row:
+    """Compute build rounds, verified findings, displaced pilot lower-bound and trouble flags for root K."""
+    rs, proj = peer.rs, unquote(k.partition(":")[0]).lower()
+    ended = [d for d in mine if rs.number(d.get("ended")) is not None]
+    pending_l = [d for d in mine if rs.number(d.get("ended")) is None]
+    rounds_ended = [r for d in ended for r in d.get("rounds", [])]
+    rounds_any = [r for d in mine for r in d.get("rounds", [])]
+    reviewed_heads = {r["reviewed"] for r in rounds_ended if said(r.get("reviewed"))}
+    displaced, pilot_found, seen_pilots = 0, 0, set()
+    if ended:
+        for dec in f["decisions"]:
+            rev = dec.get("reviewed")
+            if dec.get("outcome") == "replaced" and said(rev) and rev not in reviewed_heads and rev not in seen_pilots:
+                seen_pilots.add(rev)
+                displaced += 1
+                if isinstance(dec.get("pilot"), dict) and nonneg_int(dec["pilot"].get("at_bar")):
+                    pilot_found += dec["pilot"]["at_bar"]
+    missing_res = sum(
+        not any(d["branch"] == dec["branch"] and d.get("session") == dec["session"] and (
+            dec["reviewed"] in infos[id(d)]["heads"] or
+            (dec.get("outcome") == "replaced" and dec["reviewed"] not in reviewed_heads and bool(d.get("redesigns"))))
+            for d in ended)
+        for dec in f["decisions"] if dec["arm"] is not None)
+    outcomes: set[str] = set()
+    conts: list[tuple[str, tuple[Any, Any, Any]]] = []
+    loop_branches = {d["branch"] for d in mine}
+    round_trailers = {r["trailer"] for r in rounds_any if said(r.get("trailer"))}
+    armed_loop_refs: set[str] = set()
+    round_aliases = set(round_trailers)
+    if repo:
+        for m in repo.marks:
+            if m["branches"] & loop_branches and round_trailers & m["aliases"]:
+                round_aliases |= m["aliases"]
+    for d in mine:
+        d_outs = ({d["outcome"]} if said(d.get("outcome")) else set()) | d["_prior_outcomes"]
+        outcomes |= d_outs
+        ct = continue_tuple(d)
+        if ct:
+            conts.append((d["branch"], ct))
+        conts.extend((d["branch"], pct) for pct in d["_prior_continues"])
+        for r in d.get("rounds", []):
+            is_arm = isinstance(r.get("diverge"), dict) and r["diverge"].get("mode") == "arm" and r["diverge"].get("road") != "continue"
+            if said(r.get("trailer")) and (is_arm or "diverging" in d_outs):
+                armed_loop_refs.add(r["trailer"])
+    unlogged_round, missing_part_loop, extra_cap, extra_div, extra_rule, extra_owner = mark_build_state(
+        k, f, mine, ended, loops, infos, assigned, other_step, reached, standalone, repo,
+        branch_roots, branch_units, peer, seen_pilots, round_aliases, armed_loop_refs)
+    # a reservation with no decision row is an attempt that was lost or is still at work: its rounds are not all here
+    build_complete = (bool(ended) and not pending_l and missing_res == 0 and not f.get("pending") and
+                      not unlogged_round and not missing_part_loop)
+    cap = "cap" in outcomes or extra_cap
+    divergence = "diverging" in outcomes or extra_div or any(
+        isinstance(r.get("diverge"), dict) and r["diverge"].get("mode") == "arm" and r["diverge"].get("road") != "continue" and
+        by_divergence(r["diverge"].get("rules")) for r in rounds_any)
+    split_flag = f["splits"] > 0 or "land-split" in outcomes
+    rule_cont, owner_cont = extra_rule, extra_owner
+    for b, (cval, by_val, csha) in conts:
+        cmark = next((m for m in (repo.marks if repo else []) if b in m["branches"] and
+                      original_kind(m["kind"]) == "continue" and said(csha) and csha in m["aliases"]), None)
+        if by_val == "rule" or (cmark is not None and cmark.get("by") == "rule"):
+            rule_cont = True
+        elif cval is not None or said(by_val) or said(csha):
+            owner_cont = True
+    troubles = [name for name, on in (("cap", cap), ("divergence", divergence), ("split", split_flag),
+                                      ("rule_continue", rule_cont), ("owner_continue", owner_cont)) if on]
+    other_course = 0
+    if k in standalone:
+        own_branches = {unquote(u.partition(":")[2])[1:] for u in reached[k] if unquote(u.partition(":")[2]).startswith("@")}
+        other_course = sum(
+            d["project"].lower() == proj and d["branch"] in own_branches and assigned.get(id(d)) != k and
+            (id(d) in other_step or any("#" in u.partition(":")[2] for u in spoken_by_loop.get(id(d), set())))
+            for d in loops if not d["_malformed"] and not d["_conflict"])
+    else:   # on a Course root's branches another step's loop is not its own, and is never dropped unsaid
+        own_branches = {b for p in f["parts"] for b in p["branches"]}
+        other_course = sum(id(d) in other_step and d["project"].lower() == proj and d["branch"] in own_branches for d in loops)
+    return {
+        "build_loops": len(ended), "pending_loops": len(pending_l), "build_complete": build_complete,
+        "rounds": (len(rounds_ended) + displaced) if build_complete else None,
+        "found": (sum(r.get("found") or 0 for r in rounds_ended) + pilot_found) if build_complete else None,
+        "found_lower_bound": bool(displaced) if build_complete else False,
+        "troubles": troubles, "stuck": bool(troubles), "other_step_loops": other_course,
+    }
+
+
+def resolve_loops(roots: set[str], families_: dict[str, Row], reached: dict[str, set[str]],
+                  owners: dict[str, set[str]], repos: dict[str, Repo], work: list[Row],
+                  fix_links: list[Row], peer: Any, branch_roots: dict[tuple[str, str], set[str]],
+                  branch_units: dict[tuple[str, str], set[str]]) -> None:
+    """Exact-link build loops, follow fix-link, check split_ref, apply unnamed-loop rules and tally rounds/troubles."""
+    res_root: dict[str, set[str]] = collections.defaultdict(set)
+    for k in roots:
+        for d in [*families_[k]["decisions"], *families_[k].get("pending", [])]:
+            if said(d.get("reservation")):
+                res_root[d["reservation"]].add(k)
+    standalone = {k for k in roots if all("#" not in u.partition(":")[2] for u in reached[k])}
+    loops = dedup_build_loops(work, repos, peer)
+    infos, assigned, other_step, spoken_by_loop = link_explicit_loops(loops, families_, reached, owners, res_root, repos, branch_roots, standalone, peer)
+    link_fix_loops(loops, fix_links, families_, reached, spoken_by_loop, assigned, other_step, branch_roots, peer.rs)
+    link_unnamed_loops(loops, families_, reached, owners, standalone, spoken_by_loop, assigned, other_step, branch_roots, branch_units)
+    root_loops: dict[str, list[Row]] = collections.defaultdict(list)
+    for d in loops:
+        k = assigned.get(id(d))
+        if not k:
+            continue
+        root_loops[k].append(d)
+        split_refs = ([d["split_ref"]] if d.get("split_ref") is not None else []) + d["_prior_split_refs"]
+        for sref in split_refs:
+            if not said(sref):
+                families_[k]["why"].add("a reported split's split_ref does not read")
+            else:
+                linked_splits = [m for m, _ in infos[id(d)]["linked"] if m["kind"] == "split"]
+                if not any((edge := split_edge(m)) is not None and expected_split_ref(edge[0], edge[2]) == sref for m in linked_splits):
+                    families_[k]["why"].add("a reported split's split_ref disagrees with its trailer")
+    for k in sorted(roots):
+        proj = unquote(k.partition(":")[0]).lower()
+        families_[k]["build"] = tally_root_build(k, families_[k], root_loops.get(k, []), loops, infos, assigned,
+                                                 other_step, spoken_by_loop, reached, standalone, repos.get(proj),
+                                                 branch_roots, branch_units, peer)
 
 
 def walk(units: set[str], edges: dict[str, set[str]]) -> tuple[set[str], bool]:
@@ -1191,10 +1943,23 @@ def evidence(k: str, f: Row, own: list[Row], units: set[str], peer: Any, repos: 
     f["first"] = None if f["order_conflict"] else min(tied, key=order, default=None)
     if f["order_conflict"]:
         f["why"].add("conflicting reservation ancestry")
-    if len({(d["arm"], d["signal"], d["gated"]) for d in tied}) > 1:
+    if len({(d["arm"], d["signal"], d["gated"], ruling_bin(d) if d["arm"] == "control" else None) for d in tied}) > 1:
         f["why"].add("conflicting first assignments without an order")
     if set(ARMS) <= {d["arm"] for d in f["decisions"]}:
         f["why"].add("its decisions drew both arms")
+    f["first_lost"] = False
+    if f["first"] is not None:
+        fm = reservations.get(f["first"]["reservation"])
+        f_at = order(f["first"])[0]
+        for p in f["original_pending"]:
+            pm = reservations.get(p["reservation"])
+            if pm and fm and p["reservation"] in fm[1]["after"]:
+                f["first_lost"] = True
+            elif not (pm and fm and f["first"]["reservation"] in pm[1]["after"]):
+                if p["at"] < f_at:
+                    f["first_lost"] = True
+                elif p["at"] == f_at and f["first"]["arm"] == "control" and ruling_bin(f["first"]) != "lost":
+                    f["why"].add("conflicting first assignments without an order")
     f["decisions"].sort(key=order)
 
 
@@ -1291,10 +2056,12 @@ def split_graph(marks: list[tuple[str, Row]], families_: dict[str, Row], work: l
     return initial, reached, roots, owners, splits
 
 
-def ownership(rows: list[Row], crossed: set[Any], peer: Any, fence: Any, work: list[Row], finishes: list[Row]) -> tuple[dict[str, Row], list[Row]]:
+def ownership(rows: list[Row], crossed: set[Any], peer: Any, fence: Any, work: list[Row],
+              finishes: list[Row], fix_links: list[Row]) -> tuple[dict[str, Row], list[Row]]:
     """Index every original and descendant globally; attach reasons here, partition only in score."""
     repos = selected_repos(rows, peer, fence)
     marks = [(p, m) for p, repo in repos.items() for m in repo.marks]
+    name_groups(marks, work, peer)
     reservations = {alias: (p, m) for p, m in marks if m["kind"] == "approach" for alias in m["aliases"]}
     rows = [{**r, "reservation": reservations[r["reservation"]][1]["sha"]} if said(r.get("reservation")) and r["reservation"] in reservations else r for r in rows]
     crossed = {reservations[x][1]["sha"] if x in reservations else x for x in crossed}
@@ -1349,7 +2116,9 @@ def ownership(rows: list[Row], crossed: set[Any], peer: Any, fence: Any, work: l
                 if not f["first"] and any(d["arm"] is not None for d in families_[child]["decisions"]):
                     f["why"].add("a descendant has no recorded parent assignment")
         evidence(k, f, own, reached[k], peer, repos, marks, reservations, work)
-    resolve_landings(roots, families_, initial, reached, splits, repos, marks, work, finishes, peer)
+    branch_roots, branch_units, split_branches, split_sources = build_branch_maps(roots, families_, splits, marks, work, repos, peer)
+    resolve_landings(roots, families_, initial, reached, repos, work, finishes, peer, branch_roots, branch_units, split_branches, split_sources)
+    resolve_loops(roots, families_, reached, owners, repos, work, fix_links, peer, branch_roots, branch_units)
     coverage = [{"project": p, "supplied": bool(repo.top) and repo.top == peer.repo, "main": repo.main, "base": repo.base,
                  "slug": "/".join(repo.slug) if repo.slug else None, "refs": repo.refs, "fenced_refs": repo.fenced_refs,
                  "approaches": sum(m["kind"] == "approach" for m in repo.marks),
@@ -1370,17 +2139,37 @@ def stops_of(roots: list[Row]) -> list[Row]:
              "young": {"treatment": tna - tn, "control": cna - cn}, "worse": worse, "verdict": verdict}]
 
 
+def contrast_of(roots: list[Row]) -> Row:
+    """Control contrast table by first assigned decision bin, plus G2 fast redesign controls (<= 1/10)."""
+    controls = [r for r in roots if r["arm"] == "control"]
+    bins: dict[str, Row] = {}
+    for b in CONTRAST_BINS:
+        mine = [r for r in controls if r["first_verdict"] == b]
+        bins[b] = {
+            "roots": len(mine),
+            **{flag: sum(flag in r["troubles"] for r in mine) for flag in TROUBLE_FLAGS},
+            "stuck": sum(r["stuck"] for r in mine),
+            "fast": sum(r["fast"] for r in mine),
+            "open": sum(not r["landed"] and not r["stuck"] for r in mine),
+            "missing_build": sum(r["landed"] and not r["build_complete"] and not r["stuck"] for r in mine),
+            "scored": sum(r["stuck"] or r["fast"] for r in mine),
+        }
+    fast_r = bins["REDESIGN_IN_PLACE"]["fast"] + bins["SPLIT_AND_REDO"]["fast"]
+    scored_r = bins["REDESIGN_IN_PLACE"]["scored"] + bins["SPLIT_AND_REDO"]["scored"]
+    exceeds = None if not scored_r else (10 * fast_r > scored_r)
+    return {
+        "bins": bins,
+        "redesign_g2": {"fast": fast_r, "scored": scored_r, "target": "1/10", "exceeds": exceeds,
+                        "verdict": "unknown" if exceeds is None else ("exceeds" if exceeds else "within")},
+    }
+
+
 def score(folder: Path, peer: Any, since: float, only: Path | None = None, now: float | None = None) -> Row:
     """The read as a dict. The partition into followed and not is made here, once, after the last read: every figure is of
     what it kept."""
     rs, clock = peer.rs, time.time() if now is None else now
     fence, count = rs.Fence(peer.core()), {"torn": 0, "damaged": 0}
-    rows: list[Row] = []
-    work: list[Row] = []
-    finishes: list[Row] = []
-    crossed: set[Any] = set()
-    events: dict[tuple[str, ...], Row] = {}
-    read, finisher_read = [], []
+    rows, work, fix_links, finishes, crossed, events, read, finisher_read = [], [], [], [], set(), {}, [], []
     for f in logs(folder, rs, only):
         newest = None
         for d in lines_of(f, fence, rs, count):
@@ -1398,6 +2187,11 @@ def score(folder: Path, peer: Any, since: float, only: Path | None = None, now: 
                     events[key] = min(d, events.get(key, d), key=lambda x: (x["at"], json.dumps(x, sort_keys=True)))
                 else:
                     count["damaged"] += 1
+            elif d.get("kind") == FIX_LINK:
+                if said(d.get("project")) and said(d.get("branch")):
+                    fix_links.append(d)
+                else:
+                    count["damaged"] += 1
             elif not d.get("kind") and said(d.get("project")) and said(d.get("branch")):
                 work.append(d)
         read.append({"from": "." if f.parent == folder or only else f.parent.name, "newest": newest})
@@ -1406,7 +2200,7 @@ def score(folder: Path, peer: Any, since: float, only: Path | None = None, now: 
         finisher_read.append("export/" + f.parent.name if f.parent.parent == folder / "export" else "." if f.parent == folder else f.parent.name)
 
     fenced_lines = fence.left
-    families_, inventories = ownership(rows, crossed, peer, fence, work, finishes)
+    families_, inventories = ownership(rows, crossed, peer, fence, work, finishes, fix_links)
     event_units = {key: {d["step"].partition(":")[0] + ":" + u for u in peer.units(d["step"])} if whole_step(d) else set() for key, d in events.items()}
     roots, out, bare, gone, pending = [], [], [], set(), []
     for step, family in families_.items():
@@ -1427,10 +2221,15 @@ def score(folder: Path, peer: Any, since: float, only: Path | None = None, now: 
             prs = sorted({(pr["repo"], pr["number"]): pr for p in family["parts"] for pr in p["prs"]}.values(),
                          key=lambda x: (x["merged_at"], x["number"]))
             aged = clock - at >= LAND_AGE * DAY
+            landed = bool(family["parts"]) and all(p["landed"] for p in family["parts"])
+            binfo = family["build"]
+            fv = "lost" if family.get("first_lost") else ruling_bin(first)
             # S28's field name is kept as an alias; both clocks now use the original reservation, not its delayed row.
             roots.append({"step": step, "arm": first["arm"], "signal": first["signal"], "signalled": first["signal"] in SIGNALS, "gated": first["gated"],
-                          "first_settled": at, "first_assignment": at, "branches": sorted({b for p in family["parts"] for b in p["branches"]}),
-                          "landed": bool(family["parts"]) and all(p["landed"] for p in family["parts"]), "aged": aged, "young": not aged, "prs": prs,
+                          "first_verdict": fv, "first_settled": at, "first_assignment": at,
+                          "branches": sorted({b for p in family["parts"] for b in p["branches"]}),
+                          "landed": landed, "aged": aged, "young": not aged, "prs": prs,
+                          **binfo, "fast": landed and binfo["build_complete"] and not binfo["stuck"],
                           "parts": family["parts"], "splits": family["splits"], "decisions": some})
             bare += [d for d in some if d["arm"] is None]
         else:
@@ -1442,6 +2241,7 @@ def score(folder: Path, peer: Any, since: float, only: Path | None = None, now: 
     waiting = [d for key, d in events.items() if key not in ruled and str(d.get("step")) not in gone and not event_units[key] & gone and
                (d["at"] >= since or str(d.get("step")) in kept or event_units[key] & kept)]
     arm_rows = {a: told([r for r in roots if r["arm"] == a]) for a in ARMS}
+    contrast = contrast_of(roots)
     by_count, by_date = all(arm_rows[a]["signalled"] >= READY for a in ARMS), clock >= DUE_AT
     readiness = {"switch_at": SWITCH_AT, "due_at": DUE_AT, "target": READY,
                  "signalled": {a: arm_rows[a]["signalled"] for a in ARMS},
@@ -1452,7 +2252,7 @@ def score(folder: Path, peer: Any, since: float, only: Path | None = None, now: 
                              ("%d damaged open lines" % count["damaged"], count["damaged"]),
                              ("the supplied checkout was not read", not any(x["supplied"] and x["main"] for x in inventories)),
                              ("the land-rate stop tripped", any(s["verdict"] == "stop" for s in stops))) if bad]
-    return {"identities": "explicit ownership", "since": since, "readiness": readiness, "arms": arm_rows, "stops": stops, "roots": roots,
+    return {"identities": "explicit ownership", "since": since, "readiness": readiness, "arms": arm_rows, "contrast": contrast, "stops": stops, "roots": roots,
             "not_followed": {"count": len(out), "arms": dict(sorted(collections.Counter(r["arm"] for r in out).items())), "roots": out},
             "unassigned": {"no_arm": len(bare), "unjudged": len(waiting)}, "pending_reservations": pending, "lines": {"fenced": fenced_lines, **count},
             "coverage": {"logs": read, "finisher_logs": finisher_read, "newest": max((x["newest"] for x in read if x["newest"] is not None), default=None),
@@ -1473,6 +2273,10 @@ def frac(k: int, n: int) -> str:
     return "%d/%d%s" % (k, n, " (%d%%)" % round(100 * k / n) if n else "")
 
 
+def cell(v: Any) -> str:
+    return "-" if v is None else "%d" % v if isinstance(v, int) else "%g" % v
+
+
 def render(got: Row) -> str:
     arms, apart, lines, seen, rd = got["arms"], got["not_followed"], got["lines"], got["coverage"], got["readiness"]
     out = ["early redesign, half and half: %s; %d not followed; explicit ownership" % (" and ".join("%d %s" % (arms[a]["roots"], a) for a in ARMS), apart["count"]),
@@ -1482,7 +2286,15 @@ def render(got: Row) -> str:
                "ready to read" if rd["ready"] else "not ready to read"),
            "read: %d log(s), %d finisher log(s), newest line %s; since %s" % (len(seen["logs"]), len(seen["finisher_logs"]), day(seen["newest"]), day(got["since"])),
            *("  %-24s newest line %s" % (x["from"], day(x["newest"])) for x in seen["logs"]), "", "%-28s %-12s %s" % ("", *ARMS)]
-    out += ["%-28s %-12d %d" % (k, *(arms[a][k] for a in ARMS)) for k in arms[ARMS[0]]]
+    out += ["%-28s %-12s %s" % (k, *(cell(arms[a][k]) for a in ARMS)) for k in arms[ARMS[0]]]
+    out += ["", "the judge's first ruling on controls, and what became of them:"]
+    ct = got["contrast"]
+    for b in CONTRAST_BINS:
+        row = ct["bins"][b]
+        bits = [("%s %d" % (k, row[k])) for k in ("roots", *TROUBLE_FLAGS, "stuck", "fast", "open", "missing_build") if row[k]]
+        out.append("  %-18s %s" % (b, ", ".join(bits) if bits else "-"))
+    g2 = ct["redesign_g2"]
+    out.append("  G2 fast redesign controls: %s — target <= %s (%s)" % (frac(g2["fast"], g2["scored"]), g2["target"], g2["verdict"]))
     out += ["", "stop early where treatment is worse by more than a third:"]
     for s in got["stops"]:
         note = " — breaches 3T < 2C, inspect individually" if s["verdict"] == "thin" and s["worse"] else " — inspect individually" if s["verdict"] == "thin" else ""
@@ -1501,6 +2313,15 @@ def render(got: Row) -> str:
         out += ["", "%s  %s, %s%s, %s%s, first assignment %s; %d splits" % (
             r["step"], r["arm"], r["signal"] or "proposal alone", ", gated" if r["gated"] else "",
             state, ", young" if r["young"] else "", day(r["first_assignment"]), r["splits"])]
+        other_note = ", %d other-step loop(s) left out" % r["other_step_loops"] if r["other_step_loops"] else ""
+        trouble_note = ", trouble: %s" % ", ".join(r["troubles"]) if r["troubles"] else ", fast" if r["fast"] else ""
+        if r["build_complete"]:
+            lb = " (>= lower bound from pilot.at_bar)" if r["found_lower_bound"] else ""
+            out.append("  build: %d loop(s), %d round(s), %d finding(s)%s%s%s%s" % (
+                r["build_loops"], r["rounds"], r["found"], "" if r["landed"] else " so far", lb, trouble_note, other_note))
+        else:
+            out.append("  build: %d ended loop(s), %d pending loop(s), build evidence incomplete%s%s" % (
+                r["build_loops"], r["pending_loops"], trouble_note, other_note))
         out += ["  %s  %s  %s on %s: %s, %s%s" % (day(d["settled"]), d["reservation"][:9], d["arm"] or "no arm", d["branch"], d["verdict"] or "-", d["outcome"],
                                                   " (%s)" % ", ".join(d["missing"]) if d["missing"] else "") for d in r["decisions"]]
         out += ["  %s: %s; %s; %s" % (

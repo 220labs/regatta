@@ -220,8 +220,9 @@ previous round's fix hunks of `git diff -U0 <prev> <head>` in `--repo` or the re
 landing round 1 by build outcome). `--readers` (docs/review-quality-2026-12-18.md S4) scores each review reader from the
 rounds' `ledger` and says keep, drop, swap or thin under `wharf-runs/reader-rule`: bin/readerscore.py's header has the
 terms. It reads no confidential scope's line; exit 3 where the registry, the core or a log does not read. `--ab`
-(docs/early-redesign-2026-12-16.md S28–S30) follows explicit split trailers to the original step and arm, proves whole
-landings against GitHub PRs and main, and reports readiness and the land-rate stop: bin/armscore.py's header has the
+(docs/early-redesign-2026-12-16.md S28–S31) follows explicit split trailers to the original step and arm, proves whole
+landings against GitHub PRs and main, counts build rounds and findings, contrasts control verdicts against outcomes,
+and reports readiness and the land-rate stop: bin/armscore.py's header has the
 terms. The same fence and exit 3; `--repo` selects a checkout, whose main and local round refs are read even without
 decision rows. Read-only: bounded GETs alone, no fetch or ref write.
 
@@ -986,6 +987,7 @@ APPROACH = "approach"
 # control step, triage, a gated path); a replacement was promoted, or dropped; the split road took it; no judge answered, or origin
 # never said whether the replacement sent to it stands
 APPROACH_ENDS = ("patched", "withheld", "replaced", "discarded", "split", "lost")
+APPROACH_VERDICTS = ("PATCH", "REDESIGN_IN_PLACE", "SPLIT_AND_REDO")   # vendorredesign.VERDICTS
 UNJUDGED = "early-unjudged"   # the log's line of a round whose signal stands and whose step no judge may rule on (log_unjudged)
 EARLY_FINDINGS = 3   # the confirmed, tagged findings of the round's own readers a judge is asked on, vendorredesign.MIN_FINDINGS
 TRAILER_RE = re.compile(r"^Build-review:\s*(round|cap|clean|continue|land|split|redesign-auto|approach|park-taken|park|stop|road|dispatched|landing-held|replayed-[a-z-]+)(?=\s|$)(.*)$")
@@ -8137,8 +8139,8 @@ def compare_ab(folder: Path, since: str, br_only: "Path | None" = None, repo: st
     """`compare --ab`'s read as a dict (armscore.score). Raises readerscore's Refused."""
     weekly = (Path(os.environ["USAGE_WEEKLY"]) if os.environ["USAGE_WEEKLY"] else None) if "USAGE_WEEKLY" in os.environ \
         else Path.home() / "Library" / "Logs" / "claude-weekly"
-    peer = types.SimpleNamespace(rs=reader_scores(), core=core, units=approach_units, ends=APPROACH_ENDS, repo=repo,
-                                 checkout=checkout_of, keel=keel, weekly=weekly)
+    peer = types.SimpleNamespace(rs=reader_scores(), core=core, units=approach_units, ends=APPROACH_ENDS,
+                                 verdicts=APPROACH_VERDICTS, repo=repo, checkout=checkout_of, keel=keel, weekly=weekly)
     return arm_scores().score(Path(folder), peer, _date_ts(since, "2026-10-30"), br_only, now=now)
 
 

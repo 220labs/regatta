@@ -1,6 +1,6 @@
-"""`build-review compare --ab` (S28–S30 of docs/early-redesign-2026-12-16.md): the half-and-half's decisions,
-explicit split ownership, whole landings and land-rate stop, from synthetic logs and stubbed GETs through the verb.
-No network. Run by test_build_review.sh, or alone."""
+"""`build-review compare --ab` (S28–S31 of docs/early-redesign-2026-12-16.md): the half-and-half's decisions,
+explicit split ownership, whole landings, land-rate stop, exact-linked build rounds/findings and control contrast,
+from synthetic logs and stubbed GETs through the verb. No network. Run by test_build_review.sh, or alone."""
 import contextlib
 import datetime
 import importlib.machinery
@@ -678,9 +678,13 @@ class Arms(unittest.TestCase):
             loop["split"] = sp
             after = self.read()
             self.assertEqual(after["not_followed"]["count"], 0)
-            before.pop("coverage", None)
-            after.pop("coverage")
-            self.assertEqual(before, after)
+            self.assertEqual(after["roots"][0], before["roots"][0])   # S1 on the shared branch is untouched
+            self.assertEqual(after["roots"][1]["build_loops"], 1)   # S2 gains its corroborated land-split loop
+            self.assertEqual(after["arms"]["control"]["build_loops"], 1)
+            for one in (before, after):
+                one.pop("coverage", None)
+            self.assertEqual({k: v for k, v in after["roots"][1].items() if k != "build_loops"},
+                             {k: v for k, v in before["roots"][1].items() if k != "build_loops"})
         loop["step"] = S2
         loop["split"]["trailer"] = []
         self.graph_out({S2}, "a reported split's reference does not read")
@@ -1955,6 +1959,884 @@ class Arms(unittest.TestCase):
                                 "branch": branch, **fin_row}) + "\n")
                 self.graph_out({S1}, "a landing link names another pull request")
         (self.weekly / "finisher-rotation.jsonl").unlink()
+
+    def _loop(self, branch, session, rounds, *, ended=T0 + 20, outcome="clean", started=T0, **more):
+        return {"project": "shop", "branch": branch, "session": session, "phase": "build",
+                "started": started, "ended": ended, "outcome": outcome, "rounds": rounds, **more}
+
+    def test_s31_control_contrast_fast_troubles_and_g2(self):
+        # Fast PATCH, fast REDESIGN_IN_PLACE, fast SPLIT_AND_REDO, cap, divergence, split, D11-B rule continue
+        # (both continued_by=rule and trailer-only), owner continue, overlapping trouble union, open, missing_build, pending.
+        def add_ctrl(idx, verdict, outcome_loop="clean", *, land=True, found=2, extra_loop=None, with_loop=True, **row_kw):
+            b, step = "claude/h/c%d" % idx, "shop:docs/plan.md#S%d" % idx
+            r = self.row(b, "control", step=step, verdict=verdict, outcome="withheld", **row_kw)
+            if land:
+                self.merge_pr(b)
+            if with_loop:
+                self.trailer(b, "round 1 session=%s source=build built=docs/plan.md:S%d reviewed=%s" % (r["session"], idx, r["reviewed"]))
+                self.read()
+                tsha = self.git("rev-parse", "refs/build-review/" + b)
+                lp = self._loop(b, r["session"], [{"round": 1, "trailer": tsha, "reviewed": r["reviewed"], "found": found}],
+                                outcome=outcome_loop, **(extra_loop or {}))
+                self.rows.append(lp)
+                return r, tsha
+            return r, None
+
+        add_ctrl(1, "PATCH", "clean", found=3)                                                  # fast PATCH
+        add_ctrl(2, "REDESIGN_IN_PLACE", "clean", found=4)                                      # fast REDESIGN_IN_PLACE
+        add_ctrl(3, "SPLIT_AND_REDO", "clean", found=5)                                         # fast SPLIT_AND_REDO
+        add_ctrl(4, "REDESIGN_IN_PLACE", "cap", land=False, found=6)                            # cap (open -> stuck, scored)
+        add_ctrl(5, "REDESIGN_IN_PLACE", "diverging", land=False, found=5)                      # divergence
+        r6, t6 = add_ctrl(6, "SPLIT_AND_REDO", "land-split", land=True, found=7)                # split (with trailer)
+        self.split("S6", "S19", branch="claude/h/c6")
+        self.read()
+        sp6 = self.git("rev-parse", "refs/build-review/claude/h/c6")
+        self.rows[-1]["split"] = {"trailer": sp6, "doc": "docs/plan.md", "from": ["S6"], "step": "S19"}
+        self.merge_pr("claude/h/c6-rest")
+        self.trailer("claude/h/c6-rest", "round 1 session=s-rest source=build built=docs/plan.md:S19 reviewed=" + "9" * 40)
+        self.rows.append(self._loop("claude/h/c6-rest", "s-rest", [{"round": 1, "reviewed": "9" * 40, "found": 1}],
+                                    steps="doc=docs/plan.md steps=S19"))
+        add_ctrl(7, "REDESIGN_IN_PLACE", "clean", found=3, extra_loop={"continued": T0 + 10, "continued_by": "rule"})
+        _, t8 = add_ctrl(8, "REDESIGN_IN_PLACE", "clean", found=2)                              # rule continue by trailer alone
+        self.trailer("claude/h/c8", "continue session=s-claude/h/c8 by=rule hit=%s cap=1 window=2/1" % t8)
+        add_ctrl(9, "PATCH", "clean", found=2, extra_loop={"continued": T0 + 10, "continued_by": "s-owner"})
+        # Overlapping trouble flags on one root (cap + divergence + rule_continue + owner_continue): union counts once!
+        r10, t10 = add_ctrl(10, "REDESIGN_IN_PLACE", "cap", found=4,
+                            extra_loop={"continued": T0 + 10, "continued_by": "s-owner"})
+        self.trailer("claude/h/c10", "continue session=%s by=rule hit=%s cap=1 window=4/1" % (r10["session"], t10))
+        self.rows[-1]["rounds"][0]["diverge"] = {"mode": "arm", "road": "ask", "rules": ["A"]}
+        add_ctrl(11, "REDESIGN_IN_PLACE", "clean", land=False, found=1)                         # still open, no trouble
+        add_ctrl(12, "REDESIGN_IN_PLACE", with_loop=False, land=True)                           # landed, missing build -> not fast
+        add_ctrl(13, "PATCH", "clean", land=False, extra_loop={"ended": None})                  # pending loop -> no final count
+
+        got = self.read()
+        self.assertEqual(got["not_followed"]["count"], 0)
+        by_step = {r["step"]: r for r in got["roots"]}
+        self.assertTrue(by_step["shop:docs/plan.md#S1"]["fast"])
+        self.assertTrue(by_step["shop:docs/plan.md#S2"]["fast"])
+        self.assertTrue(by_step["shop:docs/plan.md#S3"]["fast"])
+        self.assertEqual(by_step["shop:docs/plan.md#S10"]["troubles"], ["cap", "divergence", "rule_continue", "owner_continue"])
+        self.assertEqual((by_step["shop:docs/plan.md#S12"]["build_complete"], by_step["shop:docs/plan.md#S12"]["fast"],
+                          by_step["shop:docs/plan.md#S12"]["rounds"]), (False, False, None))
+        self.assertEqual((by_step["shop:docs/plan.md#S13"]["pending_loops"], by_step["shop:docs/plan.md#S13"]["rounds"],
+                          by_step["shop:docs/plan.md#S13"]["found"], by_step["shop:docs/plan.md#S13"]["build_complete"]), (1, None, None, False))
+        # S6 + S19 split root: counts rounds & findings across both parts (7 + 1 = 8, 2 rounds)
+        self.assertEqual((by_step["shop:docs/plan.md#S6"]["rounds"], by_step["shop:docs/plan.md#S6"]["found"]), (2, 8))
+        bins = got["contrast"]["bins"]
+        self.assertEqual((bins["PATCH"]["roots"], bins["PATCH"]["fast"], bins["PATCH"]["owner_continue"],
+                          bins["PATCH"]["stuck"], bins["PATCH"]["open"], bins["PATCH"]["scored"]), (3, 1, 1, 1, 1, 2))
+        self.assertEqual((bins["REDESIGN_IN_PLACE"]["roots"], bins["REDESIGN_IN_PLACE"]["fast"], bins["REDESIGN_IN_PLACE"]["cap"],
+                          bins["REDESIGN_IN_PLACE"]["divergence"], bins["REDESIGN_IN_PLACE"]["rule_continue"],
+                          bins["REDESIGN_IN_PLACE"]["owner_continue"], bins["REDESIGN_IN_PLACE"]["stuck"],
+                          bins["REDESIGN_IN_PLACE"]["open"], bins["REDESIGN_IN_PLACE"]["missing_build"],
+                          bins["REDESIGN_IN_PLACE"]["scored"]), (8, 1, 2, 2, 3, 1, 5, 1, 1, 6))
+        self.assertEqual((bins["SPLIT_AND_REDO"]["roots"], bins["SPLIT_AND_REDO"]["fast"], bins["SPLIT_AND_REDO"]["split"],
+                          bins["SPLIT_AND_REDO"]["stuck"], bins["SPLIT_AND_REDO"]["scored"]), (2, 1, 1, 1, 2))
+        # G2: 2 fast redesign controls over 8 scored redesign controls -> 20 > 8 -> exceeds 1/10.
+        self.assertEqual(got["contrast"]["redesign_g2"],
+                         {"fast": 2, "scored": 8, "target": "1/10", "exceeds": True, "verdict": "exceeds"})
+        text = self.call()
+        self.assertIn("the judge's first ruling on controls, and what became of them:", text)
+        self.assertIn("G2 fast redesign controls: 2/8 (25%) — target <= 1/10 (exceeds)", text)
+        self.assertNotIn("build rounds and findings", got["unavailable"])
+        # Direct unit check of G2 boundary: 0/0 unknown, 1/10 within (10 == 10), 1/9 exceeds (10 > 9).
+        arm = br.arm_scores()
+        def mk_ctrl(v, fast, stuck):
+            return {"arm": "control", "first_verdict": v, "troubles": ["cap"] if stuck else [],
+                    "stuck": stuck, "fast": fast, "landed": fast, "build_complete": True}
+        self.assertEqual(arm.contrast_of([])["redesign_g2"]["verdict"], "unknown")
+        self.assertEqual(arm.contrast_of([mk_ctrl("REDESIGN_IN_PLACE", True, False)] +
+                                         [mk_ctrl("REDESIGN_IN_PLACE", False, True)] * 9)["redesign_g2"]["verdict"], "within")
+        self.assertEqual(arm.contrast_of([mk_ctrl("SPLIT_AND_REDO", True, False)] +
+                                         [mk_ctrl("REDESIGN_IN_PLACE", False, True)] * 8)["redesign_g2"]["verdict"], "exceeds")
+
+    def test_s31_invalid_and_lost_first_decisions_and_f8_f18(self):
+        # Verify build-review's APPROACH_VERDICTS matches vendorredesign.VERDICTS.
+        vr_text = (ROOT / "modules/wharf-runs/bin/vendorredesign.py").read_text()
+        self.assertIn('VERDICTS = ("PATCH", "REDESIGN_IN_PLACE", "SPLIT_AND_REDO")', vr_text)
+        self.assertEqual(br.APPROACH_VERDICTS, ("PATCH", "REDESIGN_IN_PLACE", "SPLIT_AND_REDO"))
+        # 1. Invalid first ruling (valid=False) stays in invalid bin even after a valid retry.
+        r1a = self.row("claude/h/inv1", "control", at=T0, step=S1, verdict="PATCH", outcome="patched")
+        r1a["valid"] = False
+        r1b = self.row("claude/h/inv2", "control", at=T0 + 60, step=S1, verdict="REDESIGN_IN_PLACE", outcome="withheld")
+        self.merge_pr("claude/h/inv2")
+        self.rows.extend([
+            self._loop("claude/h/inv1", r1a["session"], [{"round": 1, "reviewed": r1a["reviewed"], "found": 3}], outcome="held"),
+            self._loop("claude/h/inv2", r1b["session"], [{"round": 1, "reviewed": r1b["reviewed"], "found": 0}], outcome="clean"),
+        ])
+        # 2. Lost first ruling (verdict=None) stays in lost bin even after a valid retry.
+        r2a = self.row("claude/h/lost1", "control", at=T0, step=S2, verdict=None, outcome="lost")
+        r2b = self.row("claude/h/lost2", "control", at=T0 + 60, step=S2, verdict="PATCH", outcome="patched")
+        self.merge_pr("claude/h/lost2")
+        self.rows.extend([
+            self._loop("claude/h/lost1", r2a["session"], [{"round": 1, "reviewed": r2a["reviewed"], "found": 4}], outcome="cap"),
+            self._loop("claude/h/lost2", r2b["session"], [{"round": 1, "reviewed": r2b["reviewed"], "found": 0}], outcome="clean"),
+        ])
+        # 3. Earlier reservation with no row in pending_reservations + ruled retry -> binned as lost (S29 carry note).
+        s3 = "shop:docs/plan.md#S3"
+        self.trailer("claude/h/earl0", "approach step=%s reviewed=%s arm=control gated=no signal=E1 session=s-e0" % (s3, "a" * 40), at=T0 - 60)
+        r3 = self.row("claude/h/earl1", "control", at=T0, step=s3, verdict="PATCH", outcome="patched")
+        self.merge_pr("claude/h/earl1")
+        self.rows.append(self._loop("claude/h/earl1", r3["session"], [{"round": 1, "reviewed": r3["reviewed"], "found": 1}], outcome="clean"))
+        got = self.read()
+        self.assertEqual(got["not_followed"]["count"], 0)
+        bins = got["contrast"]["bins"]
+        self.assertEqual((bins["invalid"]["roots"], bins["invalid"]["fast"]), (1, 1))
+        self.assertEqual((bins["lost"]["roots"], bins["lost"]["cap"], bins["lost"]["stuck"], bins["lost"]["fast"],
+                          bins["lost"]["missing_build"]), (2, 1, 1, 0, 1))   # S3's lost attempt left no evidence: never fast
+        self.assertEqual((bins["PATCH"]["roots"], bins["REDESIGN_IN_PLACE"]["roots"]), (0, 0))
+        # 4. Unknown verdict word (outside vendorredesign.VERDICTS) excludes root (S28 carry note).
+        self.rows, self.extra, self.pulls = [], [], {}
+        self.row("claude/h/ok", "control", step=S2, verdict="PATCH", outcome="patched")
+        self.row("claude/h/badv", "control", step=S1, verdict="PATCH", outcome="patched")["verdict"] = "REWRITE"
+        self.left_out(S1, "a decision's verdict does not read", arm="control")
+        # 5. Unordered tied first assignments with differing rulings exclude root (S29 carry note).
+        self.rows, self.extra, self.pulls = [], [], {}
+        self.row("claude/h/ok", "control", step=S2, verdict="PATCH", outcome="patched")
+        self.row("claude/h/tie1", "control", at=T0, step=S1, verdict="PATCH", outcome="patched")
+        self.row("claude/h/tie2", "control", at=T0, step=S1, verdict="REDESIGN_IN_PLACE", outcome="withheld")
+        self.left_out(S1, "conflicting first assignments without an order", arm="control")
+        # ... and a treatment root stays: its ruling enters no contrast.
+        self.rows, self.extra, self.pulls = [], [], {}
+        for branch, verdict in (("claude/h/tie3", "REDESIGN_IN_PLACE"), ("claude/h/tie4", "SPLIT_AND_REDO")):
+            self.row(branch, "treatment", at=T0, step=S1, verdict=verdict)
+        got = self.read()
+        self.assertEqual((got["not_followed"]["count"], got["arms"]["treatment"]["roots"]), (0, 1))
+        # 6. F8: unread control with cap trouble contributes nothing to contrast table (common partition).
+        self.rows, self.extra, self.pulls = [], [], {}
+        ok_r = self.row("claude/h/ok", "control", step=S2, verdict="PATCH", outcome="patched")
+        self.merge_pr("claude/h/ok")
+        self.rows.append(self._loop("claude/h/ok", ok_r["session"], [{"round": 1, "reviewed": ok_r["reviewed"], "found": 1}], outcome="clean"))
+        bad_r = self.row("claude/h/f8", "control", step=S1, verdict="REDESIGN_IN_PLACE", outcome="withheld")
+        self.pulls["claude/h/f8"] = (500, None)
+        self.rows.append({**self._loop("claude/h/f8", bad_r["session"], [{"round": 1, "reviewed": bad_r["reviewed"], "found": 5}], outcome="cap"), "step": S1})
+        self.graph_out({S1}, "a branch's pull requests do not read")
+        # 7. F18: superseded control with clean loop and merge is excluded, never fast and never in contrast.
+        self.rows, self.extra, self.pulls = [], [], {}
+        ok_r = self.row("claude/h/ok", "control", step=S2, verdict="PATCH", outcome="patched")
+        self.merge_pr("claude/h/ok")
+        self.rows.append(self._loop("claude/h/ok", ok_r["session"], [{"round": 1, "reviewed": ok_r["reviewed"], "found": 1}], outcome="clean"))
+        sup_r = self.row("claude/h/f18", "control", step=S1, verdict="REDESIGN_IN_PLACE", outcome="withheld")
+        self.merge_pr("claude/h/f18")
+        self.status("S1", "superseded — split by hand")
+        self.rows.append({**self._loop("claude/h/f18", sup_r["session"], [{"round": 1, "reviewed": sup_r["reviewed"], "found": 2}], outcome="clean"), "step": S1})
+        self.graph_out({S1}, "a required member is superseded")
+
+    def test_s31_pilot_present_or_displaced_and_malformed_pilot(self):
+        # Case 2a: displaced pilot on a replaced row -> +1 round, +pilot.at_bar found, labelled lower bound.
+        b1 = "claude/h/disp"
+        r1 = self.row(b1, "treatment", step=S1, outcome="replaced")
+        r1["pilot"] = {"code": 120, "support": 30, "at_bar": 7}
+        self.merge_pr(b1)
+        self.trailer(b1, "redesign-auto session=%s pre=%s pre_added=120" % (r1["session"], r1["reviewed"]))
+        self.read()
+        redo_sha = self.git("rev-parse", "refs/build-review/" + b1)
+        self.rows.append(self._loop(b1, r1["session"], [{"round": 1, "reviewed": "d" * 40, "found": 1}],
+                                    outcome="clean", redesigns=[redo_sha]))
+        # Case 2b: pilot review STILL survives in rounds -> counted once (NOT +1 round, NOT +pilot.at_bar, not lower bound).
+        b2 = "claude/h/pres"
+        r2 = self.row(b2, "treatment", step=S2, outcome="replaced")
+        r2["pilot"] = {"code": 100, "support": 20, "at_bar": 7}
+        self.merge_pr(b2)
+        self.rows.append(self._loop(b2, r2["session"], [
+            {"round": 1, "reviewed": r2["reviewed"], "found": 9},
+            {"round": 2, "reviewed": "e" * 40, "found": 0},
+        ], outcome="clean"))
+        got = self.read()
+        self.assertEqual(got["not_followed"]["count"], 0)
+        by_step = {r["step"]: r for r in got["roots"]}
+        self.assertEqual((by_step[S1]["rounds"], by_step[S1]["found"], by_step[S1]["found_lower_bound"], by_step[S1]["fast"]),
+                         (2, 8, True, True))
+        self.assertEqual((by_step[S2]["rounds"], by_step[S2]["found"], by_step[S2]["found_lower_bound"], by_step[S2]["fast"]),
+                         (2, 9, False, True))
+        self.assertEqual((got["arms"]["treatment"]["rounds"], got["arms"]["treatment"]["found"],
+                          got["arms"]["treatment"]["found_lower_bound"]), (4, 17, 1))
+        text = self.call()
+        self.assertIn("(>= lower bound from pilot.at_bar)", text)
+        # Malformed pilot excludes the root.
+        for bad_pilot in ("bad", {"at_bar": -1}, {"at_bar": True}):
+            with self.subTest(bad_pilot=bad_pilot):
+                self.rows, self.extra, self.pulls = [], [], {}
+                self.row("claude/h/ok", "control", step=S2)
+                self.row("claude/h/bp", "treatment", step=S1)["pilot"] = bad_pilot
+                self.left_out(S1, "a decision's pilot does not read", arm="treatment")
+
+    def test_s31_reopened_logs_two_steps_one_session_and_case9(self):
+        # 1. Reopened log deduplicated by canonical round trailer (including replay alias), retaining prior cap & owner_continue.
+        b1 = "claude/h/reopen"
+        r1 = self.row(b1, "control", step=S1, verdict="PATCH", outcome="patched")
+        self.merge_pr(b1)
+        self.trailer(b1, "round 1 session=%s source=build built=docs/plan.md:S1 reviewed=%s" % (r1["session"], r1["reviewed"]))
+        self.read()
+        t1 = self.git("rev-parse", "refs/build-review/" + b1)
+        self.trailer(b1, "round 1 session=%s source=build built=docs/plan.md:S1 reviewed=%s\nReplayed-From: %s" % (r1["session"], r1["reviewed"], t1),
+                     namespace="build-review-origin")
+        self.read()
+        t1_replay = self.git("rev-parse", "refs/build-review-origin/" + b1)
+        self.trailer(b1, "round 2 session=%s source=build built=docs/plan.md:S1 reviewed=%s" % (r1["session"], "b" * 40))
+        self.read()
+        t2 = self.git("rev-parse", "refs/build-review/" + b1)
+        prefix_loop = self._loop(b1, r1["session"], [{"round": 1, "trailer": t1, "reviewed": r1["reviewed"], "found": 3}],
+                                 ended=T0 + 10, outcome="cap")
+        full_loop = self._loop(b1, r1["session"], [
+            {"round": 1, "trailer": t1_replay, "reviewed": r1["reviewed"], "found": 3},
+            {"round": 2, "trailer": t2, "reviewed": "b" * 40, "found": 1},
+        ], ended=T0 + 50, outcome="clean", continued=T0 + 10, continued_by="s-owner")
+        for pair in ([prefix_loop, full_loop], [full_loop, prefix_loop]):
+            got = self.read(rows=[r1, *pair])
+            root = got["roots"][0]
+            self.assertEqual((got["not_followed"]["count"], root["build_loops"], root["rounds"], root["found"],
+                              root["troubles"], root["fast"]), (0, 1, 2, 4, ["cap", "owner_continue"], False))
+        # Conflicting reopened logs (same round trailer with different found) exclude the root.
+        bad_full = self._loop(b1, r1["session"], [
+            {"round": 1, "trailer": t1_replay, "reviewed": r1["reviewed"], "found": 9},
+            {"round": 2, "trailer": t2, "reviewed": "b" * 40, "found": 1},
+        ], ended=T0 + 50, outcome="clean")
+        self.rows = [self.row("claude/h/other", "control", step="shop:docs/plan.md#S9"), r1,
+                     {**prefix_loop, "step": S1}, {**bad_full, "step": S1}]
+        self.graph_out({S1}, "conflicting reopened loop logs")
+        # 2. Two steps in one session + Case 9 (delayed row settled after merge, straddling another loop of same session).
+        self.rows, self.extra, self.pulls = [], [], {}
+        sess = "shared-session-1"
+        c1 = self.row("claude/h/s1", "control", at=T0 + 3 * DAY, step=S1, session=sess, verdict="PATCH", outcome="patched")
+        c2 = self.row("claude/h/s2", "control", at=T0 + DAY, step=S2, session=sess, verdict="REDESIGN_IN_PLACE", outcome="withheld")
+        # Reservation on ref happened at T0, merge at T0 + DAY, row settled late at T0 + 3*DAY (reversed clock vs merge).
+        self.reserved[c1["reservation"]] = (self.reserved[c1["reservation"]][0], T0)
+        self.merge_pr("claude/h/s1", merged_at="2026-12-24T10:00:00Z")
+        self.merge_pr("claude/h/s2", merged_at="2026-12-25T10:00:00Z")
+        self.trailer("claude/h/s1", "round 1 session=%s source=build built=docs/plan.md:S1 reviewed=%s" % (sess, c1["reviewed"]), at=T0)
+        self.trailer("claude/h/s2", "round 1 session=%s source=build built=docs/plan.md:S2 reviewed=%s" % (sess, c2["reviewed"]), at=T0 + 2 * DAY)
+        self.read()
+        ts1 = self.git("rev-parse", "refs/build-review/claude/h/s1")
+        ts2 = self.git("rev-parse", "refs/build-review/claude/h/s2")
+        self.rows.extend([
+            self._loop("claude/h/s1", sess, [{"round": 1, "trailer": ts1, "reviewed": c1["reviewed"], "found": 2}],
+                       started=T0 - 10, ended=T0 + 20, outcome="clean"),
+            self._loop("claude/h/s2", sess, [
+                {"round": 1, "trailer": ts2, "reviewed": c2["reviewed"], "found": 5},
+                {"round": 2, "reviewed": "c" * 40, "found": 1},
+            ], started=T0 + 2 * DAY - 10, ended=T0 + 2 * DAY + 30, outcome="cap"),
+        ])
+        got = self.read()
+        self.assertEqual(got["not_followed"]["count"], 0)
+        by_step = {r["step"]: r for r in got["roots"]}
+        self.assertEqual((by_step[S1]["rounds"], by_step[S1]["found"], by_step[S1]["fast"]), (1, 2, True))
+        self.assertEqual((by_step[S2]["rounds"], by_step[S2]["found"], by_step[S2]["troubles"]), (2, 6, ["cap"]))
+
+    def test_s31_unnamed_loops_f4_f5_f7_case1_case10_fix_link_and_split_ref(self):
+        # Case 1: standalone branch passes through clean, cap, clean with no named step (built=- included);
+        # a loop naming a Course step stays out and is counted in other_step_loops.
+        solo_b = "claude/h/solo"
+        solo_step = "shop:@" + solo_b
+        rs = self.row(solo_b, "control", step=solo_step, verdict="PATCH", outcome="patched")
+        self.trailer(solo_b, "round 1 session=fix1 source=build built=- reviewed=" + "1" * 40)
+        self.read()
+        t_dash = self.git("rev-parse", "refs/build-review/" + solo_b)
+        self.rows.extend([
+            self._loop(solo_b, rs["session"], [{"round": 1, "reviewed": rs["reviewed"], "found": 2}], ended=T0 + 10, outcome="clean"),
+            self._loop(solo_b, "fix1", [{"round": 1, "trailer": t_dash, "reviewed": "1" * 40, "found": 3}], ended=T0 + 20, outcome="cap"),
+            self._loop(solo_b, "fix2", [{"round": 1, "reviewed": "2" * 40, "found": 0}], ended=T0 + 30, outcome="clean"),
+            self._loop(solo_b, "course", [{"round": 1, "reviewed": "3" * 40, "found": 9}],
+                       ended=T0 + 40, outcome="clean", steps="doc=docs/plan.md steps=S9"),
+        ])
+        got = self.read()
+        self.assertEqual(got["not_followed"]["count"], 0)
+        r_solo = got["roots"][0]
+        self.assertEqual((r_solo["build_loops"], r_solo["rounds"], r_solo["found"], r_solo["troubles"], r_solo["other_step_loops"]),
+                         (3, 3, 5, ["cap"], 1))
+        self.assertIn("1 other-step loop(s) left out", self.call())
+        # F4 + F7: Course root with earlier loops before reservation (reviewed, fixed-at-cap) and a built=- fix round on its sole branch.
+        self.rows, self.extra, self.pulls = [], [], {}
+        b_f4 = "claude/h/f4f7"
+        rf4 = self.row(b_f4, "control", at=T0, step=S1, verdict="PATCH", outcome="patched")
+        self.merge_pr(b_f4)
+        self.trailer(b_f4, "round 1 session=early1 source=build built=docs/plan.md:S1 reviewed=" + "4" * 40, at=T0 - 7200)
+        self.read()
+        t_e1 = self.git("rev-parse", "refs/build-review/" + b_f4)
+        self.trailer(b_f4, "round 1 session=f4fix source=build built=- reviewed=" + "5" * 40, at=T0 + 30)
+        self.read()
+        t_f4 = self.git("rev-parse", "refs/build-review/" + b_f4)
+        self.rows.extend([
+            self._loop(b_f4, "early1", [{"round": 1, "trailer": t_e1, "reviewed": "4" * 40, "found": 2}],
+                       started=T0 - 7300, ended=T0 - 7200, outcome="reviewed"),
+            self._loop(b_f4, "early2", [{"round": 1, "reviewed": "6" * 40, "found": 1}],
+                       started=T0 - 3700, ended=T0 - 3600, outcome="fixed-at-cap", steps="doc=docs/plan.md steps=S1"),
+            self._loop(b_f4, rf4["session"], [{"round": 1, "reviewed": rf4["reviewed"], "found": 3}],
+                       started=T0 - 10, ended=T0 + 10, outcome="clean"),
+            self._loop(b_f4, "f4fix", [{"round": 1, "trailer": t_f4, "reviewed": "5" * 40, "found": 0}],
+                       started=T0 + 20, ended=T0 + 40, outcome="clean"),
+        ])
+        got = self.read()
+        self.assertEqual(got["not_followed"]["count"], 0)
+        r_f4 = got["roots"][0]
+        self.assertEqual((r_f4["build_loops"], r_f4["rounds"], r_f4["found"], r_f4["troubles"], r_f4["fast"]),
+                         (4, 4, 6, [], True))
+        # F5: reserving loop left no line, only another step S9's loop on branch -> S9 never charged; S1 missing build evidence.
+        self.rows, self.extra, self.pulls = [], [], {}
+        b_f5 = "claude/h/f5"
+        self.row(b_f5, "control", step=S1, verdict="PATCH", outcome="patched")
+        self.rows.append(self._loop(b_f5, "s9-sess", [{"round": 1, "reviewed": "7" * 40, "found": 8}],
+                                    outcome="cap", steps="doc=docs/plan.md steps=S9"))
+        got = self.read()
+        r_f5 = got["roots"][0]
+        self.assertEqual((got["not_followed"]["count"], r_f5["build_loops"], r_f5["build_complete"], r_f5["rounds"], r_f5["stuck"],
+                          r_f5["other_step_loops"]), (0, 0, False, None, False, 1))
+        # Case 10: capped rest, anonymous fix (built=-) and later step S9 share a branch -> excluded as unnamed loop without unique owner.
+        self.rows, self.extra, self.pulls = [], [], {}
+        b_c10 = "claude/h/c10"
+        self.row("claude/h/ok", "control", step=S2)
+        rc10 = self.row(b_c10, "control", step=S1)
+        self.trailer(b_c10, "round 1 session=s9 source=build built=docs/plan.md:S9 reviewed=" + "8" * 40)
+        self.rows.extend([
+            self._loop(b_c10, rc10["session"], [{"round": 1, "reviewed": rc10["reviewed"], "found": 4}], outcome="cap"),
+            self._loop(b_c10, "anon-fix", [{"round": 1, "reviewed": "9" * 40, "found": 1}], outcome="clean"),
+        ])
+        self.graph_out({S1}, "an unnamed build loop has no unique owner")
+        # fix-link: linking the anonymous fix round via exact (fix_kind, fix_blob) resolves it cleanly even with S9 on the branch!
+        blob = "a" * 40
+        oid = "b" * 24
+        self.rows = [rc10]
+        self.row("claude/h/ok2", "control", step=S2)
+        self.rows.extend([
+            self._loop(b_c10, rc10["session"], [{"round": 1, "reviewed": rc10["reviewed"], "found": 4}],
+                       outcome="cap", original_id=oid),
+            {"kind": "fix-link", "project": "shop", "branch": b_c10, "session": rc10["session"], "started": T0,
+             "original_id": oid, "relation": "retry", "fix_kind": "build", "fix_blob": blob, "at": T0 + 25},
+            self._loop(b_c10, "anon-fix", [{"round": 1, "reviewed": "9" * 40, "found": 1}],
+                       outcome="clean", original_id=oid, fix_kind="build", fix_blob=blob),
+        ])
+        got = self.read()
+        by_step = {r["step"]: r for r in got["roots"]}
+        self.assertEqual((got["not_followed"]["count"], by_step[S1]["build_loops"], by_step[S1]["rounds"], by_step[S1]["found"]),
+                         (0, 2, 2, 5))
+        # split_ref check: exact match passes (plain doc#step and hashed doc:<24hex>#step); mismatch excludes root.
+        self.rows, self.extra, self.pulls = [], [], {}
+        b_sp = "claude/h/spref"
+        rsp = self.row(b_sp, "treatment", step=S1, outcome="split")
+        self.split("S1", "S2", branch=b_sp)
+        self.read()
+        sp_sha = self.git("rev-parse", "refs/build-review/" + b_sp)
+        sp_loop = self._loop(b_sp, rsp["session"], [{"round": 1, "reviewed": rsp["reviewed"], "found": 4}],
+                             outcome="land-split", split={"trailer": sp_sha, "doc": "docs/plan.md", "from": ["S1"], "step": "S2"},
+                             split_ref="docs/plan.md#S2")
+        self.rows.append(sp_loop)
+        self.assertEqual(self.read()["not_followed"]["count"], 0)
+        # Hashed split_ref for doc with spaces ("docs/a b.md").
+        self.rows, self.extra, self.pulls = [], [], {}
+        b_sp2 = "claude/h/spref2"
+        s_space = "shop:docs/a%20b.md#S1"
+        rsp2 = self.row(b_sp2, "treatment", step=s_space, outcome="split")
+        self.split("S1", "S2", doc="docs/a b.md", branch=b_sp2)
+        self.read()
+        sp2_sha = self.git("rev-parse", "refs/build-review/" + b_sp2)
+        hashed = br.arm_scores().expected_split_ref("docs/a%20b.md", "S2")
+        self.assertTrue(hashed.startswith("doc:") and hashed.endswith("#S2"))
+        self.rows.append(self._loop(b_sp2, rsp2["session"], [{"round": 1, "reviewed": rsp2["reviewed"], "found": 2}],
+                                    outcome="land-split", split={"trailer": sp2_sha, "doc": "docs/a b.md", "from": ["S1"], "step": "S2"},
+                                    split_ref=hashed))
+        self.assertEqual(self.read()["not_followed"]["count"], 0)
+        # Mismatched split_ref excludes only that family.
+        self.rows.append(self.row("claude/h/other", "control", step="shop:docs/plan.md#S9"))
+        self.rows[1]["split_ref"] = "docs/plan.md#S9"
+        self.rows[1]["step"] = s_space
+        self.graph_out({s_space}, "a reported split's split_ref disagrees with its trailer")
+        # Target disagreement between round trailer and loop steps excludes root.
+        self.rows, self.extra, self.pulls = [], [], {}
+        b_dis = "claude/h/dis"
+        self.row("claude/h/other", "control", step=S2)
+        r_dis = self.row(b_dis, "control", step=S1)
+        self.trailer(b_dis, "round 1 session=%s source=build built=docs/plan.md:S1 reviewed=%s" % (r_dis["session"], r_dis["reviewed"]))
+        self.read()
+        t_dis = self.git("rev-parse", "refs/build-review/" + b_dis)
+        self.rows.append(self._loop(b_dis, r_dis["session"], [{"round": 1, "trailer": t_dis, "reviewed": r_dis["reviewed"], "found": 3}],
+                                    steps="doc=docs/plan.md steps=S9"))
+        self.graph_out({S1}, "a build loop's targets disagree")
+
+    def test_s31_open_builds_stand_apart_and_a_waiting_retry_has_no_count(self):
+        """An arm's rounds are of landed roots; an attempt with no decision row leaves no final count."""
+        for branch, step, found, outcome in (("claude/h/in", S1, 3, "clean"), ("claude/h/open", S2, 8, "cap")):
+            r = self.row(branch, "control", step=step)
+            self.rows.append(self._loop(branch, r["session"], [{"round": 1, "reviewed": r["reviewed"], "found": found}],
+                                        outcome=outcome, tip=""))   # git did not answer at the loop's end
+        self.merge_pr("claude/h/in")
+        got = self.read()
+        arm = got["arms"]["control"]
+        self.assertEqual((got["not_followed"]["count"], *(arm[k] for k in (
+            "build_scored", "rounds", "rounds_median", "found", "build_open", "rounds_open", "found_open"))), (0, 1, 1, 1, 3, 1, 1, 8))
+        text = self.call()
+        self.assertIn("1 round(s), 8 finding(s) so far, trouble: cap", text)
+        self.assertIn("1 round(s), 3 finding(s), fast", text)
+        self.trailer("claude/h/retry", "approach step=%s reviewed=%s arm=control gated=no signal=E1 session=s-r" % (S2, "a" * 40), at=T0 + DAY)
+        got = self.read()
+        root = next(r for r in got["roots"] if r["step"] == S2)
+        self.assertEqual((root["build_complete"], root["rounds"], got["arms"]["control"]["build_open"]), (False, None, 0))
+
+    def test_s31_a_landing_reviews_cap_and_the_judges_split_are_no_build_trouble(self):
+        b = "claude/h/landcap"
+        r = self.row(b, "control", step=S1)
+        self.merge_pr(b)
+        self.trailer(b, "round 1 session=%s source=build built=docs/plan.md:S1 reviewed=%s" % (r["session"], r["reviewed"]))
+        self.trailer(b, "clean session=%s source=build built=docs/plan.md:S1" % r["session"])
+        self.trailer(b, "round 1 session=s-land source=build review=landing reviewed=" + "7" * 40)
+        self.trailer(b, "cap session=s-land source=build found=2 left=1")
+        self.rows.append(self._loop(b, r["session"], [{"round": 1, "reviewed": r["reviewed"], "found": 1}]))
+        root = self.read()["roots"][0]
+        self.assertEqual((root["troubles"], root["fast"]), ([], True))
+        self.trailer(b, "round 1 session=s-more source=build built=docs/plan.md:S1 reviewed=" + "8" * 40)
+        self.trailer(b, "cap session=s-more source=build found=2 left=1")   # the build's own still counts
+        self.assertEqual(self.read()["roots"][0]["troubles"], ["cap"])
+        for armed, want in (("J", ["split"]), ("A,J", ["divergence", "split"])):
+            self.rows, self.extra, self.pulls = [], [], {}
+            r = self.row(b, "treatment", step=S1, outcome="split")
+            self.trailer(b, "round 1 session=%s source=build built=docs/plan.md:S1 reviewed=%s armed=%s road=split" % (r["session"], r["reviewed"], armed))
+            self.rows.append(self._loop(b, r["session"], [{"round": 1, "reviewed": r["reviewed"], "found": 4,
+                                                           "diverge": {"mode": "arm", "road": "split", "rules": armed.split(",")}}], outcome="land-split"))
+            self.split("S1", "S2", branch=b)
+            self.read()
+            self.rows[-1]["split"] = {"trailer": self.git("rev-parse", "refs/build-review/" + b), "doc": "docs/plan.md", "from": ["S1"], "step": "S2"}
+            got = self.read()
+            self.assertEqual((got["not_followed"]["count"], got["roots"][0]["troubles"]), (0, want))
+
+    def test_s31_a_group_over_two_docs_named_by_one(self):
+        """A Claude build's trailers and loops name one doc beside every id of the group."""
+        group, b = "shop:docs/a%20b.md#S1+docs/plan.md#S9", "claude/h/group"
+        r = self.row(b, "control", step=group)
+        self.trailer(b, "round 1 session=%s source=build doc=docs/a%%20b.md steps=S1,S9 reviewed=%s" % (r["session"], r["reviewed"]))
+        self.read()
+        self.rows.append(self._loop(b, r["session"], [{"round": 1, "trailer": self.git("rev-parse", "refs/build-review/" + b),
+                                                       "reviewed": r["reviewed"], "found": 2}], steps="doc=docs/a%20b.md steps=S1,S9"))
+        got = self.read()
+        self.assertEqual((got["not_followed"]["roots"], got["roots"][0]["landed"], got["roots"][0]["rounds"]), ([], False, 1))
+        self.merge_pr(b)
+        got = self.read()
+        self.assertEqual((got["not_followed"]["roots"], got["roots"][0]["fast"], got["roots"][0]["found"]), ([], True, 2))
+        # ids the group does not hold are another step's, and still disagree
+        self.rows[-1]["steps"] = "doc=docs/a%20b.md steps=S1,S8"
+        self.assertIn("a build loop's targets disagree", self.read()["not_followed"]["roots"][0]["why"])
+
+    def test_s31_landing_fix_link_built_dash_other_step_and_pending_tie(self):
+        # 1. Landing fix-link: autofinish-run writes fix_kind="landing" with the finish session (not the build loop's)
+        #    and the build's original_id; exact (fix_kind, fix_blob) still links the anonymous fix round on a shared branch.
+        b_lf = "claude/h/landfix"
+        oid, blob = "c" * 24, "e" * 40
+        r_lf = self.row(b_lf, "control", step=S1)
+        self.trailer(b_lf, "round 1 session=s9 source=build built=docs/plan.md:S9 reviewed=" + "8" * 40)
+        self.rows.extend([
+            self._loop(b_lf, r_lf["session"], [{"round": 1, "reviewed": r_lf["reviewed"], "found": 4}],
+                       outcome="clean", original_id=oid),
+            {"kind": "fix-link", "project": "shop", "branch": b_lf, "session": "finish-session-99", "started": T0 + 100,
+             "original_id": oid, "relation": "retry", "fix_kind": "landing", "fix_blob": blob, "at": T0 + 120},
+            self._loop(b_lf, "anon-landing-fix", [{"round": 1, "reviewed": "9" * 40, "found": 2}],
+                       started=T0 + 200, ended=T0 + 230, outcome="clean", original_id=oid, fix_kind="landing", fix_blob=blob),
+        ])
+        got = self.read()
+        self.assertEqual((got["not_followed"]["count"], got["roots"][0]["build_loops"], got["roots"][0]["rounds"],
+                          got["roots"][0]["found"]), (0, 2, 2, 6))
+        # 2. Standalone branch: a loop whose round trailer has built=- but whose d["steps"] names a Course step S9
+        #    must NOT be claimed by the standalone root; it is counted in other_step_loops instead.
+        self.rows, self.extra, self.pulls = [], [], {}
+        solo_b = "claude/h/solo-dash"
+        r_solo = self.row(solo_b, "control", step="shop:@" + solo_b, verdict="PATCH", outcome="patched")
+        self.trailer(solo_b, "round 1 session=s9-dash source=build built=- reviewed=" + "1" * 40)
+        self.read()
+        t_dash = self.git("rev-parse", "refs/build-review/" + solo_b)
+        self.rows.extend([
+            self._loop(solo_b, r_solo["session"], [{"round": 1, "reviewed": r_solo["reviewed"], "found": 2}], outcome="clean"),
+            self._loop(solo_b, "s9-dash", [{"round": 1, "trailer": t_dash, "reviewed": "1" * 40, "found": 9}],
+                       outcome="clean", steps="doc=docs/plan.md steps=S9"),
+        ])
+        got = self.read()
+        self.assertEqual((got["not_followed"]["count"], got["roots"][0]["build_loops"], got["roots"][0]["found"],
+                          got["roots"][0]["other_step_loops"]), (0, 1, 2, 1))
+        # 3. Unnamed loop on a branch where a second tracked root S2 appears only via a build loop's steps excludes BOTH roots.
+        self.rows, self.extra, self.pulls = [], [], {}
+        b_sh = "claude/h/shared-work"
+        self.row("claude/h/ok", "control", step="shop:docs/plan.md#S9")
+        r_s1 = self.row(b_sh, "control", step=S1)
+        self.row("claude/h/s2-own", "control", step=S2)
+        self.rows.extend([
+            self._loop(b_sh, r_s1["session"], [{"round": 1, "reviewed": r_s1["reviewed"], "found": 3}], outcome="cap"),
+            self._loop(b_sh, "s2-here", [{"round": 1, "reviewed": "2" * 40, "found": 1}], outcome="clean",
+                       steps="doc=docs/plan.md steps=S2"),
+            self._loop(b_sh, "anon-both", [{"round": 1, "reviewed": "3" * 40, "found": 1}], outcome="clean"),
+        ])
+        self.graph_out({S1, S2}, "an unnamed build loop has no unique owner")
+        # 4. Unordered tie at the exact same timestamp between a ruled PATCH decision and an unruled reservation excludes root.
+        self.rows, self.extra, self.pulls = [], [], {}
+        self.row("claude/h/ok", "control", step=S2)
+        self.trailer("claude/h/tie-p0", "approach step=%s reviewed=%s arm=control gated=no signal=E1 session=s-tp0" % (S1, "4" * 40), at=T0)
+        self.row("claude/h/tie-p1", "control", at=T0, step=S1, verdict="PATCH", outcome="patched")
+        self.graph_out({S1}, "conflicting first assignments without an order")
+        # 5. Zero-round loop copies at identical (started, ended) with conflicting outcomes exclude the root.
+        self.rows, self.extra, self.pulls = [], [], {}
+        b_z = "claude/h/zero-conf"
+        self.row("claude/h/ok", "control", step=S2)
+        r_z = self.row(b_z, "control", step=S1)
+        self.rows.extend([
+            {**self._loop(b_z, r_z["session"], [], started=T0, ended=T0 + 5, outcome="clean", tip=r_z["reviewed"]), "step": S1},
+            {**self._loop(b_z, r_z["session"], [], started=T0, ended=T0 + 5, outcome="held", tip=r_z["reviewed"]), "step": S1},
+        ])
+        self.graph_out({S1}, "conflicting reopened loop logs")
+
+    def test_s31_fix_unhashable_fields_and_malformed_fix_link(self):
+        # Items 1 & 11: unhashable `phase` or `original_id` on build loops fail closed on their root instead of TypeError.
+        b1 = "claude/h/bad-phase"
+        self.row("claude/h/ok", "control", step=S2)
+        r1 = self.row(b1, "control", step=S1)
+        self.rows.append({**self._loop(b1, r1["session"], [{"round": 1, "reviewed": r1["reviewed"], "found": 1}],
+                                       phase=["bad"]), "step": S1})
+        self.graph_out({S1}, "a build loop record does not read")
+        self.rows, self.extra, self.pulls = [], [], {}
+        b2, blob = "claude/h/bad-oid", "a" * 40
+        self.row("claude/h/ok", "control", step=S2)
+        r2 = self.row(b2, "control", step=S1)
+        self.rows.extend([
+            self._loop(b2, r2["session"], [{"round": 1, "reviewed": r2["reviewed"], "found": 2}], original_id="oid-1"),
+            {"kind": "fix-link", "project": "shop", "branch": b2, "session": r2["session"], "started": T0,
+             "original_id": "oid-1", "relation": "retry", "fix_kind": "build", "fix_blob": blob, "at": T0 + 25},
+            {**self._loop(b2, "fix-bad", [{"round": 1, "reviewed": "b" * 40, "found": 1}],
+                          original_id=["bad"], fix_kind="build", fix_blob=blob), "step": S1},
+        ])
+        self.graph_out({S1}, "a build loop record does not read")
+        # Item 5: open-scope fix-link missing readable branch counts as a damaged open line and bars a go;
+        # one with an unreadable/empty project is held by the scope fence (never silently dropped into fix_links).
+        for bad_fl in ({"kind": "fix-link", "project": "shop", "branch": None, "session": "s1", "fix_kind": "build", "fix_blob": blob},
+                       {"kind": "fix-link", "project": "shop", "branch": "", "session": "s1", "fix_kind": "build", "fix_blob": blob}):
+            with self.subTest(bad_fl=bad_fl):
+                self.rows, self.extra, self.pulls = [], [], {}
+                self.row("claude/h/ok", "control", step=S2)
+                self.rows.append(bad_fl)
+                got = self.read()
+                self.assertEqual(got["lines"]["damaged"], 1)
+                self.assertIn("1 damaged open lines", got["bars_a_go"])
+        self.rows, self.extra, self.pulls = [], [], {}
+        self.row("claude/h/ok", "control", step=S2)
+        self.rows.append({"kind": "fix-link", "project": "", "branch": "claude/h/x", "session": "s1", "fix_kind": "build", "fix_blob": blob})
+        self.assertEqual(self.read()["lines"]["fenced"], 1)
+
+    def test_s31_fix_checked_zero_round_reopened_and_prefix_none(self):
+        # Items 2 & 12: build-review `checked` (`reviewed` -> `clean` at equal `ended`) folds cleanly in both orders.
+        b1 = "claude/h/chk"
+        r1 = self.row(b1, "control", step=S1, verdict="PATCH", outcome="patched")
+        self.merge_pr(b1)
+        self.trailer(b1, "round 1 session=%s source=build built=docs/plan.md:S1 reviewed=%s" % (r1["session"], r1["reviewed"]))
+        self.read()
+        t1 = self.git("rev-parse", "refs/build-review/" + b1)
+        rev_row = self._loop(b1, r1["session"], [{"round": 1, "trailer": t1, "reviewed": r1["reviewed"], "found": 2}],
+                             started=T0, ended=T0 + 20, outcome="reviewed")
+        chk_row = self._loop(b1, r1["session"], [{"round": 1, "trailer": t1, "reviewed": r1["reviewed"], "found": 2}],
+                             started=T0, ended=T0 + 20, outcome="clean", reviewed_at=T0 + 20,
+                             checked={"at": T0 + 90, "tip": r1["reviewed"], "by": "s-chk"}, steps="doc=docs/plan.md steps=S1")
+        for pair in ([rev_row, chk_row], [chk_row, rev_row]):
+            got = self.read(rows=[r1, *pair])
+            root = got["roots"][0]
+            self.assertEqual((got["not_followed"]["count"], root["build_loops"], root["rounds"], root["found"], root["fast"]),
+                             (0, 1, 1, 2, True))
+        # Same-second reopened bump (`reopened=1`) also folds cleanly without conflict.
+        reop_a = self._loop(b1, r1["session"], [{"round": 1, "trailer": t1, "reviewed": r1["reviewed"], "found": 2}],
+                            started=T0, ended=T0 + 20, outcome="held")
+        reop_b = self._loop(b1, r1["session"], [{"round": 1, "trailer": t1, "reviewed": r1["reviewed"], "found": 2}],
+                            started=T0, ended=T0 + 20, outcome="cap", reopened=1)
+        got = self.read(rows=[r1, reop_a, reop_b])
+        self.assertEqual((got["not_followed"]["count"], got["roots"][0]["build_loops"], got["roots"][0]["troubles"]), (0, 1, ["cap"]))
+        # Items 3 & 13a: zero-round pending->ended and reopened zero-round loops deduplicate cleanly.
+        self.rows, self.extra, self.pulls = [], [], {}
+        b_z1 = "claude/h/z-pend"
+        rz1 = self.row(b_z1, "treatment", step=S1, outcome="split")
+        self.split("S1", "S2", branch=b_z1)
+        self.read()
+        sp_z = self.git("rev-parse", "refs/build-review/" + b_z1)
+        z_pend = self._loop(b_z1, rz1["session"], [], started=T0, ended=None, outcome=None, tip=rz1["reviewed"])
+        z_done = self._loop(b_z1, rz1["session"], [], started=T0, ended=T0 + 20, outcome="land-split", tip=rz1["reviewed"],
+                            split={"trailer": sp_z, "doc": "docs/plan.md", "from": ["S1"], "step": "S2"})
+        for pair in ([z_pend, z_done], [z_done, z_pend]):
+            got = self.read(rows=[rz1, *pair])
+            root = got["roots"][0]
+            self.assertEqual((got["not_followed"]["count"], root["build_loops"], root["pending_loops"], root["build_complete"]),
+                             (0, 1, 0, True))
+        self.rows, self.extra, self.pulls = [], [], {}
+        b_z2 = "claude/h/z-reop"
+        rz2 = self.row(b_z2, "control", step=S1, verdict="PATCH", outcome="patched")
+        z_h = self._loop(b_z2, rz2["session"], [], started=T0, ended=T0 + 5, outcome="held", tip=rz2["reviewed"])
+        z_c = self._loop(b_z2, rz2["session"], [], started=T0, ended=T0 + 20, outcome="cap", tip=rz2["reviewed"])
+        for pair in ([z_h, z_c], [z_c, z_h]):
+            got = self.read(rows=[rz2, *pair])
+            root = got["roots"][0]
+            self.assertEqual((got["not_followed"]["count"], root["build_loops"], root["troubles"]), (0, 1, ["cap"]))
+        # Item 13b: 0-round held prefix folded into 1-round extension retains its tip for reservation matching.
+        self.rows, self.extra, self.pulls = [], [], {}
+        b_z3 = "claude/h/z-tip"
+        rz3 = self.row(b_z3, "control", step=S1, verdict="PATCH", outcome="patched")
+        self.merge_pr(b_z3)
+        z_pre = self._loop(b_z3, rz3["session"], [], started=T0, ended=T0 + 5, outcome="held", tip=rz3["reviewed"])
+        z_ext = self._loop(b_z3, rz3["session"], [{"round": 1, "reviewed": "d" * 40, "found": 2}],
+                           started=T0, ended=T0 + 30, outcome="clean")
+        for pair in ([z_pre, z_ext], [z_ext, z_pre]):
+            got = self.read(rows=[rz3, *pair])
+            root = got["roots"][0]
+            self.assertEqual((got["not_followed"]["count"], root["build_loops"], root["build_complete"], root["rounds"], root["found"]),
+                             (0, 1, True, 1, 2))
+        # Item 13c: non-trailer loops of same (session, started) sharing round 1 and diverging at round 2 conflict.
+        self.rows, self.extra, self.pulls = [], [], {}
+        b_div = "claude/h/nt-div"
+        self.row("claude/h/ok", "control", step=S2)
+        r_div = self.row(b_div, "control", step=S1)
+        self.rows.extend([
+            {**self._loop(b_div, r_div["session"], [
+                {"round": 1, "reviewed": r_div["reviewed"], "found": 3},
+                {"round": 2, "reviewed": "a" * 40, "found": 2},
+            ], started=T0, ended=T0 + 20, outcome="clean"), "step": S1},
+            {**self._loop(b_div, r_div["session"], [
+                {"round": 1, "reviewed": r_div["reviewed"], "found": 3},
+                {"round": 2, "reviewed": "b" * 40, "found": 3},
+            ], started=T0, ended=T0 + 30, outcome="cap"), "step": S1},
+        ])
+        self.graph_out({S1}, "conflicting reopened loop logs")
+        # Item 10: one-sided omission of `found` or `diverge` in a reopened extension's leading round conflicts.
+        self.rows, self.extra, self.pulls = [], [], {}
+        b_om = "claude/h/omit"
+        self.row("claude/h/ok", "control", step=S2)
+        r_om = self.row(b_om, "control", step=S1)
+        self.trailer(b_om, "round 1 session=%s source=build built=docs/plan.md:S1 reviewed=%s" % (r_om["session"], r_om["reviewed"]))
+        self.read()
+        t_om = self.git("rev-parse", "refs/build-review/" + b_om)
+        self.rows.extend([
+            {**self._loop(b_om, r_om["session"], [
+                {"round": 1, "trailer": t_om, "reviewed": r_om["reviewed"], "found": 5, "diverge": {"mode": "arm", "road": "ask", "rules": ["A"]}},
+            ], started=T0, ended=T0 + 10, outcome="diverging"), "step": S1},
+            {**self._loop(b_om, r_om["session"], [
+                {"round": 1, "trailer": t_om, "reviewed": r_om["reviewed"]},
+                {"round": 2, "reviewed": "c" * 40, "found": 0},
+            ], started=T0, ended=T0 + 40, outcome="clean"), "step": S1},
+        ])
+        self.graph_out({S1}, "conflicting reopened loop logs")
+
+    def test_s31_fix_built_dash_tracked_and_other_step_fix_link(self):
+        # Item 4a: unrelated branch's `built=-` cap loop naming tracked S9 never steals into fast root S9.
+        s9 = "shop:docs/plan.md#S9"
+        r9 = self.row("claude/h/s9-fast", "control", step=s9, verdict="PATCH", outcome="patched")
+        self.merge_pr("claude/h/s9-fast")
+        self.rows.append(self._loop("claude/h/s9-fast", r9["session"], [{"round": 1, "reviewed": r9["reviewed"], "found": 2}], outcome="clean"))
+        self.trailer("claude/h/unrelated", "round 1 session=u1 source=build built=- reviewed=" + "1" * 40)
+        self.read()
+        tu = self.git("rev-parse", "refs/build-review/claude/h/unrelated")
+        self.rows.append(self._loop("claude/h/unrelated", "u1", [{"round": 1, "trailer": tu, "reviewed": "1" * 40, "found": 6}],
+                                    outcome="cap", steps="doc=docs/plan.md steps=S9"))
+        got = self.read()
+        self.assertEqual(got["not_followed"]["count"], 0)
+        r_s9 = got["roots"][0]
+        self.assertEqual((r_s9["build_loops"], r_s9["rounds"], r_s9["found"], r_s9["troubles"], r_s9["fast"]), (1, 1, 2, [], True))
+        # Item 4b: standalone branch `built=-` loop with steps=S9 (where S9 IS tracked) excludes neither root.
+        solo_b = "claude/h/solo-dash-tracked"
+        r_solo = self.row(solo_b, "control", step="shop:@" + solo_b, verdict="PATCH", outcome="patched")
+        self.trailer(solo_b, "round 1 session=s9-dash source=build built=- reviewed=" + "2" * 40)
+        self.read()
+        td = self.git("rev-parse", "refs/build-review/" + solo_b)
+        self.rows.extend([
+            self._loop(solo_b, r_solo["session"], [{"round": 1, "reviewed": r_solo["reviewed"], "found": 1}], outcome="clean"),
+            self._loop(solo_b, "s9-dash", [{"round": 1, "trailer": td, "reviewed": "2" * 40, "found": 9}],
+                       outcome="cap", steps="doc=docs/plan.md steps=S9"),
+        ])
+        got = self.read()
+        self.assertEqual(got["not_followed"]["count"], 0)
+        by_step = {r["step"]: r for r in got["roots"]}
+        self.assertEqual((by_step["shop:@" + solo_b]["build_loops"], by_step["shop:@" + solo_b]["other_step_loops"],
+                          by_step["shop:@" + solo_b]["troubles"]), (1, 1, []))
+        self.assertEqual((by_step[s9]["build_loops"], by_step[s9]["troubles"]), (1, []))
+        # Items 6 & 14a: standalone branch never absorbs an anonymous fix round fix-linked to untracked S9.
+        self.rows, self.extra, self.pulls = [], [], {}
+        solo_fl, oid9, blob9 = "claude/h/solo-fl", "d" * 24, "e" * 40
+        r_sf = self.row(solo_fl, "control", step="shop:@" + solo_fl, verdict="PATCH", outcome="patched")
+        self.rows.extend([
+            self._loop(solo_fl, r_sf["session"], [{"round": 1, "reviewed": r_sf["reviewed"], "found": 1}], outcome="clean"),
+            self._loop(solo_fl, "s9-main", [{"round": 1, "reviewed": "3" * 40, "found": 2}],
+                       started=T0 + 5, ended=T0 + 15, outcome="cap", steps="doc=docs/plan.md steps=S9", original_id=oid9),
+            {"kind": "fix-link", "project": "shop", "branch": solo_fl, "session": "s9-main", "started": T0 + 5,
+             "original_id": oid9, "relation": "retry", "fix_kind": "build", "fix_blob": blob9, "at": T0 + 16},
+            self._loop(solo_fl, "s9-fix", [{"round": 1, "reviewed": "4" * 40, "found": 5}],
+                       started=T0 + 20, ended=T0 + 30, outcome="cap", original_id=oid9, fix_kind="build", fix_blob=blob9),
+        ])
+        got = self.read()
+        self.assertEqual(got["not_followed"]["count"], 0)
+        root = got["roots"][0]
+        self.assertEqual((root["build_loops"], root["rounds"], root["found"], root["troubles"], root["other_step_loops"]),
+                         (1, 1, 1, [], 2))
+        # Items 6 & 14b: on Course root S1's shared branch with S9, S9's fix-linked anonymous fix round does not exclude S1.
+        self.rows, self.extra, self.pulls = [], [], {}
+        b_sh = "claude/h/s1-s9-fl"
+        r_s1 = self.row(b_sh, "control", step=S1, verdict="PATCH", outcome="patched")
+        self.rows.extend([
+            self._loop(b_sh, r_s1["session"], [{"round": 1, "reviewed": r_s1["reviewed"], "found": 2}], outcome="clean"),
+            self._loop(b_sh, "s9-main", [{"round": 1, "reviewed": "3" * 40, "found": 2}],
+                       started=T0 + 5, ended=T0 + 15, outcome="cap", steps="doc=docs/plan.md steps=S9", original_id=oid9),
+            {"kind": "fix-link", "project": "shop", "branch": b_sh, "session": "s9-main", "started": T0 + 5,
+             "original_id": oid9, "relation": "retry", "fix_kind": "build", "fix_blob": blob9, "at": T0 + 16},
+            self._loop(b_sh, "s9-fix", [{"round": 1, "reviewed": "4" * 40, "found": 5}],
+                       started=T0 + 20, ended=T0 + 30, outcome="cap", original_id=oid9, fix_kind="build", fix_blob=blob9),
+        ])
+        got = self.read()
+        self.assertEqual((got["not_followed"]["count"], got["roots"][0]["build_loops"], got["roots"][0]["found"]), (0, 1, 2))
+        # Collision between tracked S1 and other-step S9 on the same (project, fix_kind, fix_blob) excludes S1.
+        self.rows.append(self.row("claude/h/ok", "control", step=S2))
+        self.rows.append({"kind": "fix-link", "project": "shop", "branch": b_sh, "session": r_s1["session"], "started": T0,
+                          "original_id": "oid-s1", "relation": "retry", "fix_kind": "build", "fix_blob": blob9, "at": T0 + 17})
+        self.rows[0]["original_id"] = "oid-s1"
+        self.rows[1]["step"] = S1
+        self.graph_out({S1}, "a fix-link matches multiple roots")
+
+    def test_s31_fix_unlogged_marks_pending_troubles_and_hitless_continue(self):
+        # Items 7 & 16a: unlogged retry branch with round/cap/clean trailers marks build_complete=False, troubles=["cap"], fast=False.
+        r1 = self.row("claude/h/try1", "control", step=S1, verdict="REDESIGN_IN_PLACE", outcome="withheld")
+        self.rows.append(self._loop("claude/h/try1", r1["session"], [{"round": 1, "reviewed": r1["reviewed"], "found": 2}], outcome="held"))
+        self.merge_pr("claude/h/try2")
+        self.trailer("claude/h/try2", "round 1 session=s-try2 source=build built=docs/plan.md:S1 reviewed=" + "1" * 40)
+        self.trailer("claude/h/try2", "cap session=s-try2 source=build found=3 left=1")
+        self.trailer("claude/h/try2", "round 2 session=s-try2 source=build built=docs/plan.md:S1 reviewed=" + "2" * 40)
+        self.trailer("claude/h/try2", "clean session=s-try2 source=build doc=docs/plan.md steps=S1")
+        got = self.read()
+        self.assertEqual(got["not_followed"]["count"], 0)
+        root = got["roots"][0]
+        self.assertEqual((root["landed"], root["build_complete"], root["rounds"], root["found"], root["troubles"], root["fast"]),
+                         (True, False, None, None, ["cap"], False))
+        self.assertEqual(got["contrast"]["redesign_g2"]["fast"], 0)
+        # Items 7 & 16b: merged split root S1->S2 with unlogged round trailers on S2's branch sets build_complete=False.
+        self.rows, self.extra, self.pulls = [], [], {}
+        rs1 = self.row("claude/h/sp1", "treatment", step=S1, outcome="split")
+        self.merge_pr("claude/h/sp1")
+        self.split("S1", "S2", branch="claude/h/sp1")
+        self.read()
+        sp_sha = self.git("rev-parse", "refs/build-review/claude/h/sp1")
+        self.rows.append(self._loop("claude/h/sp1", rs1["session"], [{"round": 1, "reviewed": rs1["reviewed"], "found": 5}],
+                                    outcome="land-split", split={"trailer": sp_sha, "doc": "docs/plan.md", "from": ["S1"], "step": "S2"}))
+        self.merge_pr("claude/h/sp2")
+        self.trailer("claude/h/sp2", "round 1 session=s-sp2 source=build built=docs/plan.md:S2 reviewed=" + "3" * 40)
+        self.trailer("claude/h/sp2", "round 2 session=s-sp2 source=build built=docs/plan.md:S2 reviewed=" + "4" * 40)
+        got = self.read()
+        self.assertEqual(got["not_followed"]["count"], 0)
+        root = got["roots"][0]
+        self.assertEqual((root["landed"], root["build_complete"], root["rounds"], root["found"]), (True, False, None, None))
+        # Items 8 & 17: Claude `answer_road` hit-less `continue session=s-new` sets owner_continue; intervening clean blocks it.
+        self.rows, self.extra, self.pulls = [], [], {}
+        b_hc = "claude/h/hitless"
+        rhc = self.row(b_hc, "control", step=S1, verdict="REDESIGN_IN_PLACE", outcome="withheld")
+        self.merge_pr(b_hc)
+        self.trailer(b_hc, "round 1 session=%s source=build built=docs/plan.md:S1 reviewed=%s armed=A road=ask" % (rhc["session"], rhc["reviewed"]))
+        self.read()
+        t_arm = self.git("rev-parse", "refs/build-review/" + b_hc)
+        self.trailer(b_hc, "continue session=s-new")
+        self.trailer(b_hc, "round 1 session=s-new source=build built=docs/plan.md:S1 reviewed=" + "5" * 40)
+        self.read()
+        t_new = self.git("rev-parse", "refs/build-review/" + b_hc)
+        self.rows.extend([
+            self._loop(b_hc, rhc["session"], [
+                {"round": 1, "trailer": t_arm, "reviewed": rhc["reviewed"], "found": 4, "diverge": {"mode": "arm", "road": "ask", "rules": ["A"]}},
+            ], started=T0, ended=T0 + 10, outcome="diverging"),
+            self._loop(b_hc, "s-new", [
+                {"round": 1, "trailer": t_new, "reviewed": "5" * 40, "found": 0},
+            ], started=T0 + 20, ended=T0 + 30, outcome="clean"),
+        ])
+        got = self.read()
+        self.assertEqual(got["not_followed"]["count"], 0)
+        self.assertEqual(got["roots"][0]["troubles"], ["divergence", "owner_continue"])
+        self.assertEqual(got["contrast"]["bins"]["REDESIGN_IN_PLACE"]["owner_continue"], 1)
+        # Negative case: intervening `clean` between armed round and later hit-less continue does not set owner_continue.
+        self.rows, self.extra, self.pulls = [], [], {}
+        b_neg = "claude/h/hitless-neg"
+        rneg = self.row(b_neg, "control", step=S1, verdict="REDESIGN_IN_PLACE", outcome="withheld")
+        self.trailer(b_neg, "round 1 session=%s source=build built=docs/plan.md:S1 reviewed=%s armed=A road=ask" % (rneg["session"], rneg["reviewed"]))
+        self.read()
+        t_n1 = self.git("rev-parse", "refs/build-review/" + b_neg)
+        self.trailer(b_neg, "clean session=%s source=build doc=docs/plan.md steps=S1" % rneg["session"])
+        self.trailer(b_neg, "continue session=later-other")
+        self.rows.append(self._loop(b_neg, rneg["session"], [
+            {"round": 1, "trailer": t_n1, "reviewed": rneg["reviewed"], "found": 4, "diverge": {"mode": "arm", "road": "ask", "rules": ["A"]}},
+        ], started=T0, ended=T0 + 10, outcome="diverging"))
+        got = self.read()
+        self.assertEqual(got["roots"][0]["troubles"], ["divergence"])
+        # Item 15: reopened pending loop retains prior cap & owner_continue troubles while keeping build_complete=False.
+        self.rows, self.extra, self.pulls = [], [], {}
+        b_pt = "claude/h/pend-trouble"
+        rpt = self.row(b_pt, "control", step=S1, verdict="PATCH", outcome="patched")
+        self.trailer(b_pt, "round 1 session=%s source=build built=docs/plan.md:S1 reviewed=%s" % (rpt["session"], rpt["reviewed"]))
+        self.read()
+        t_pt = self.git("rev-parse", "refs/build-review/" + b_pt)
+        self.rows.extend([
+            self._loop(b_pt, rpt["session"], [{"round": 1, "trailer": t_pt, "reviewed": rpt["reviewed"], "found": 3}],
+                       started=T0, ended=T0 + 10, outcome="cap"),
+            self._loop(b_pt, rpt["session"], [
+                {"round": 1, "trailer": t_pt, "reviewed": rpt["reviewed"], "found": 3},
+                {"round": 2, "reviewed": "6" * 40, "found": 1},
+            ], started=T0, ended=None, outcome=None, continued=T0 + 10, continued_by="s-owner"),
+        ])
+        got = self.read()
+        self.assertEqual(got["not_followed"]["count"], 0)
+        root = got["roots"][0]
+        self.assertEqual((root["build_complete"], root["rounds"], root["found"], root["troubles"], root["stuck"]),
+                         (False, None, None, ["cap", "owner_continue"], True))
+        pbin = got["contrast"]["bins"]["PATCH"]
+        self.assertEqual((pbin["cap"], pbin["owner_continue"], pbin["stuck"], pbin["scored"], pbin["open"]),
+                         (1, 1, 1, 1, 0))
+
+    def test_s31_built_dash_course_steps_shared_hitless_continue_and_null_phase(self):
+        # 1. Course root S1 on its sole branch: a `built=-` fix round whose log also carries `steps=S1` is counted
+        #    on S1 (never dropped as other_step), and `"phase": None` reads as a build loop consistently.
+        b_sole = "claude/h/dash-sole"
+        r1 = self.row(b_sole, "control", step=S1, verdict="PATCH", outcome="patched")
+        self.merge_pr(b_sole)
+        self.trailer(b_sole, "round 1 session=fix-sole source=build built=- reviewed=" + "1" * 40)
+        self.read()
+        t_dash = self.git("rev-parse", "refs/build-review/" + b_sole)
+        self.rows.extend([
+            self._loop(b_sole, r1["session"], [{"round": 1, "reviewed": r1["reviewed"], "found": 2}], phase=None, outcome="clean"),
+            self._loop(b_sole, "fix-sole", [{"round": 1, "trailer": t_dash, "reviewed": "1" * 40, "found": 3}],
+                       started=T0 + 30, ended=T0 + 50, outcome="cap", steps="doc=docs/plan.md steps=S1"),
+        ])
+        got = self.read()
+        self.assertEqual(got["not_followed"]["count"], 0)
+        root = got["roots"][0]
+        self.assertEqual((root["build_loops"], root["rounds"], root["found"], root["troubles"], root["fast"]),
+                         (2, 2, 5, ["cap"], False))
+        # 2. Course root S1 on a shared branch with S9: a `built=-` fix round carrying `steps=S1` links cleanly via
+        #    `fix-link`, and WITHOUT `fix-link` excludes S1 as an unnamed loop (never silently dropped).
+        self.rows, self.extra, self.pulls = [], [], {}
+        b_sh, oid, blob = "claude/h/dash-shared", "e" * 24, "f" * 40
+        self.row("claude/h/ok", "control", step=S2)
+        r_sh = self.row(b_sh, "control", step=S1, verdict="PATCH", outcome="patched")
+        self.trailer(b_sh, "round 1 session=s9 source=build built=docs/plan.md:S9 reviewed=" + "2" * 40)
+        self.trailer(b_sh, "round 1 session=fix-sh source=build built=- reviewed=" + "3" * 40)
+        self.read()
+        t_sh = self.git("rev-parse", "refs/build-review/" + b_sh)
+        self.rows.extend([
+            self._loop(b_sh, r_sh["session"], [{"round": 1, "reviewed": r_sh["reviewed"], "found": 2}],
+                       outcome="cap", original_id=oid),
+            {"kind": "fix-link", "project": "shop", "branch": b_sh, "session": r_sh["session"], "started": T0,
+             "original_id": oid, "relation": "retry", "fix_kind": "build", "fix_blob": blob, "at": T0 + 25},
+            self._loop(b_sh, "fix-sh", [{"round": 1, "trailer": t_sh, "reviewed": "3" * 40, "found": 1}],
+                       started=T0 + 30, ended=T0 + 50, outcome="clean", steps="doc=docs/plan.md steps=S1",
+                       original_id=oid, fix_kind="build", fix_blob=blob),
+        ])
+        got = self.read()
+        by_step = {r["step"]: r for r in got["roots"]}
+        self.assertEqual((got["not_followed"]["count"], by_step[S1]["build_loops"], by_step[S1]["rounds"], by_step[S1]["found"]),
+                         (0, 2, 2, 3))
+        # Drop the fix-link: on a shared branch with S9, the `built=-` + `steps=S1` loop cannot steal S1 or vanish.
+        self.rows = [r for r in self.rows if r.get("kind") != "fix-link"]
+        self.rows[-1]["step"] = S1
+        self.graph_out({S1}, "an unnamed build loop has no unique owner")
+        # 3. Shared branch hit-less continue after another step S9's round is S9's, not S1's owner_continue.
+        self.rows, self.extra, self.pulls = [], [], {}
+        b_hc = "claude/h/shared-hc"
+        r_hc = self.row(b_hc, "control", step=S1, verdict="REDESIGN_IN_PLACE", outcome="withheld")
+        self.trailer(b_hc, "round 1 session=%s source=build built=docs/plan.md:S1 reviewed=%s armed=A road=ask" % (r_hc["session"], r_hc["reviewed"]))
+        self.read()
+        t_s1 = self.git("rev-parse", "refs/build-review/" + b_hc)
+        self.trailer(b_hc, "round 1 session=s9 source=build built=docs/plan.md:S9 reviewed=" + "4" * 40)
+        self.trailer(b_hc, "continue session=s9-cont")
+        self.rows.append(self._loop(b_hc, r_hc["session"], [
+            {"round": 1, "trailer": t_s1, "reviewed": r_hc["reviewed"], "found": 4, "diverge": {"mode": "arm", "road": "ask", "rules": ["A"]}},
+        ], started=T0, ended=T0 + 10, outcome="diverging"))
+        got = self.read()
+        self.assertEqual((got["not_followed"]["count"], got["roots"][0]["troubles"]), (0, ["divergence"]))
 
 
 if __name__ == "__main__":
