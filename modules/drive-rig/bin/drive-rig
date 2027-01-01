@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""drive-rig — share, read and take back access to a Google Drive file, through Drive's API alone.
+
+    drive-rig find NAME|PATH                 the file's id, by how a word in its name starts, or by its synced path
+    drive-rig access FILE                    every person, group, domain and link on it, inherited ones marked
+    drive-rig share FILE --to ADDRESS... [--role viewer|commenter] [--quiet] [--dry-run]
+                                             give named people access (viewer), with Google's mail unless --quiet;
+                                             read back from Drive after
+    drive-rig unshare FILE --from ADDRESS... [--dry-run]
+                                             take it back, read back the same way
+    drive-rig download FILE PATH             its bytes, or a Google Doc's text, to a new file
+    drive-rig check                          the login: whose, until when, or the one command that mends it
+    drive-rig login [--client FILE]          sign in once with an OAuth client of your own (FILE the first time)
+
+FILE is an id, a Drive or Docs link, or a synced path. Named people only: a link, a whole domain, a group, a folder
+or an editor role is refused, and somebody who already has more stops the share. share, unshare and login refuse an
+unattended caller. Exit: 0 done, 1 check failed, 2 refused and nothing changed, 3 done in part or not proved, 4 no
+working login. The login is lighthouse's `drive-limits`'. Stdlib, Python 3.9.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import signal
+import sys
+from pathlib import Path
+from typing import TextIO
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))  # cq: path-load drive-rig's own library
+import drivelib  # noqa: E402
+
+
+def parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="drive-rig", description="Share, read and take back a Google Drive file's access.")
+    vs = p.add_subparsers(dest="verb", required=True)
+    vs.add_parser("find", help="a file's id, by name or synced path").add_argument("name")
+    vs.add_parser("access", help="who has a file").add_argument("file")
+    sh = vs.add_parser("share", help="give named people access")
+    sh.add_argument("file")
+    sh.add_argument("--to", nargs="+", action="extend", required=True, metavar="ADDRESS")
+    sh.add_argument("--role", default="viewer", metavar="viewer|commenter")
+    sh.add_argument("--quiet", action="store_true", help="no mail from Google")
+    sh.add_argument("--dry-run", action="store_true")
+    un = vs.add_parser("unshare", help="take access back")
+    un.add_argument("file")
+    un.add_argument("--from", dest="people", nargs="+", action="extend", required=True, metavar="ADDRESS")
+    un.add_argument("--dry-run", action="store_true")
+    dn = vs.add_parser("download", help="a file's bytes, or a Google Doc's text")
+    dn.add_argument("file")
+    dn.add_argument("path")
+    vs.add_parser("check", help="the login, whose and until when")
+    vs.add_parser("login", help="sign in with an OAuth client of your own").add_argument("--client", default="", metavar="FILE")
+    return p
+
+
+def run(rig: drivelib.Rig, a: argparse.Namespace) -> int:
+    if a.verb == "find":
+        return drivelib.cmd_find(rig, a.name)
+    if a.verb == "access":
+        return drivelib.cmd_access(rig, a.file)
+    if a.verb == "share":
+        return drivelib.cmd_share(rig, a.file, a.to, a.role, quiet=a.quiet, dry_run=a.dry_run)
+    if a.verb == "unshare":
+        return drivelib.cmd_unshare(rig, a.file, a.people, dry_run=a.dry_run)
+    if a.verb == "download":
+        return drivelib.cmd_download(rig, a.file, a.path)
+    if a.verb == "login":
+        return drivelib.cmd_login(rig, a.client)
+    return drivelib.cmd_check(rig)
+
+
+def put(stream: TextIO, text: str) -> str:
+    """Write TEXT and flush. → why it failed; the stream is then the null device, so that the flush at exit, which would
+    make the code 120, has somewhere to go."""
+    try:
+        stream.write(text)
+        stream.flush()
+        return ""
+    except OSError as e:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), stream.fileno())
+        return e.strerror or type(e).__name__
+
+
+def main() -> int:
+    for name in ("stdout", "stderr"):
+        if getattr(sys, name) is None:   # started with it closed
+            setattr(sys, name, open(os.devnull, "w", encoding="utf-8"))
+        getattr(sys, name).reconfigure(errors="backslashreplace")   # a name the terminal cannot spell
+    a = parser().parse_args()
+    rig, code, said, broke = None, 0, "", ""
+    try:
+        rig = drivelib.Rig()
+        code = run(rig, a)
+    except drivelib.Refused as e:
+        code, said = 1 if a.verb == "check" else e.code, f"drive-rig: {e}\n"
+    except OSError as e:   # a full disk, a folder that may not be written, a reader that has gone: Drive's own errors are Refused
+        broke = e.strerror or type(e).__name__
+    broke = put(sys.stdout, "") or broke
+    if broke:
+        wrote = rig is not None and rig.wrote
+        code = drivelib.NOT_PROVED if wrote else code or drivelib.REFUSED
+        said += f"drive-rig: {broke}" + (", after a change was sent or a file saved" if wrote else "") + "\n"
+    put(sys.stderr, said)
+    if rig is not None and signal.SIGINT in rig.stops:   # all is said: end by the signal, or a shell's loop goes on
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+        os.kill(os.getpid(), signal.SIGINT)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

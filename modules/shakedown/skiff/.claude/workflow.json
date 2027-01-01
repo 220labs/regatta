@@ -1,0 +1,6 @@
+{
+  "checkpoint": true,
+  "main": "main",
+  "autofinish": "all",
+  "merge": "auto"
+}

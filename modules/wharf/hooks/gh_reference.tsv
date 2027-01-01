@@ -1,0 +1,268 @@
+# gh 2.108.0's `gh help reference`, by gh_policy.py snapshot: kind b bool, v value, f a file or folder, o a value only with `=`
+verb	agent-task create	base,b,v custom-agent,a,v follow,,b from-file,F,f help,,b repo,R,v
+verb	agent-task list	help,,b jq,q,v json,,v limit,L,v template,t,v web,w,b
+verb	agent-task view	follow,,b help,,b jq,q,v json,,v log,,b repo,R,v template,t,v web,w,b
+verb	alias delete	all,,b help,,b
+verb	alias import	clobber,,b help,,b
+verb	alias list	help,,b
+verb	alias set	clobber,,b help,,b shell,s,b
+verb	api	allow-escape-sequences,,b cache,,v field,F,v header,H,v help,,b hostname,,v include,i,b input,,f jq,q,v method,X,v paginate,,b preview,p,v raw-field,f,v silent,,b slurp,,b template,t,v verbose,,b
+verb	attestation download	digest-alg,d,v help,,b hostname,,v limit,L,v owner,o,v predicate-type,,v repo,R,v
+verb	attestation trusted-root	help,,b hostname,,v tuf-root,,v tuf-url,,v verify-only,,b
+verb	attestation verify	bundle,b,v bundle-from-oci,,b cert-identity,,v cert-identity-regex,i,v cert-oidc-issuer,,v custom-trusted-root,,v deny-self-hosted-runners,,b digest-alg,d,v format,,v help,,b hostname,,v jq,q,v limit,L,v no-public-good,,b owner,o,v predicate-type,,v repo,R,v signer-digest,,v signer-repo,,v signer-workflow,,v source-digest,,v source-ref,,v template,t,v
+verb	auth login	clipboard,c,b git-protocol,p,v help,,b hostname,h,v insecure-storage,,b no-expiring,,b scopes,s,v skip-ssh-key,,b web,w,b with-token,,b
+verb	auth logout	help,,b hostname,h,v no-revoke,,b user,u,v
+verb	auth refresh	clipboard,c,b expiring,,b help,,b hostname,h,v insecure-storage,,b remove-scopes,r,v reset-scopes,,b scopes,s,v
+verb	auth setup-git	force,f,b help,,b hostname,h,v
+verb	auth status	active,a,b help,,b hostname,h,v jq,,v json,,v no-refresh,,b show-token,t,b template,,v
+verb	auth switch	help,,b hostname,h,v user,u,v
+verb	auth token	help,,b hostname,h,v no-refresh,,b user,u,v
+verb	browse	actions,a,b blame,,b branch,b,v commit,c,o help,,b no-browser,n,b projects,p,b releases,r,b repo,R,v settings,s,b wiki,w,b
+verb	cache delete	all,a,b help,,b ref,r,v repo,R,v succeed-on-no-caches,,b
+verb	cache list	help,,b jq,q,v json,,v key,k,v limit,L,v order,O,v ref,r,v repo,R,v sort,S,v template,t,v
+verb	codespace code	codespace,c,v help,,b insiders,,b repo,R,v repo-owner,,v web,w,b
+verb	codespace cp	codespace,c,v expand,e,b help,,b profile,p,v recursive,r,b repo,R,v repo-owner,,v
+verb	codespace create	branch,b,v default-permissions,,b devcontainer-path,,v display-name,d,v help,,b idle-timeout,,v location,l,v machine,m,v repo,R,v retention-period,,v status,s,b web,w,b
+verb	codespace delete	all,,b codespace,c,v days,,v force,f,b help,,b org,o,v repo,R,v repo-owner,,v user,u,v
+verb	codespace edit	codespace,c,v display-name,d,v help,,b machine,m,v repo,R,v repo-owner,,v
+verb	codespace jupyter	codespace,c,v help,,b repo,R,v repo-owner,,v
+verb	codespace list	help,,b jq,q,v json,,v limit,L,v org,o,v repo,R,v template,t,v user,u,v web,w,b
+verb	codespace logs	codespace,c,v follow,f,b help,,b repo,R,v repo-owner,,v
+verb	codespace ports	codespace,c,v help,,b jq,q,v json,,v repo,R,v repo-owner,,v template,t,v
+verb	codespace ports forward	all-interfaces,,b codespace,c,v help,,b repo,R,v repo-owner,,v
+verb	codespace ports visibility	codespace,c,v help,,b repo,R,v repo-owner,,v
+verb	codespace rebuild	codespace,c,v full,,b help,,b repo,R,v repo-owner,,v
+verb	codespace ssh	codespace,c,v config,,b debug,d,b debug-file,,v help,,b profile,,v repo,R,v repo-owner,,v server-port,,v
+verb	codespace stop	codespace,c,v help,,b org,o,v repo,R,v repo-owner,,v user,u,v
+verb	codespace view	codespace,c,v help,,b jq,q,v json,,v repo,R,v repo-owner,,v template,t,v
+verb	completion	help,,b shell,s,v
+verb	config clear-cache	help,,b
+verb	config get	help,,b host,h,v
+verb	config list	help,,b host,h,v
+verb	config set	help,,b host,h,v
+verb	copilot	help,,b remove,,b
+verb	discussion comment	body,b,v body-file,F,v delete,,b edit,,b help,,b repo,R,v yes,,b
+verb	discussion create	body,b,v body-file,F,v category,c,v help,,b label,l,v repo,R,v title,t,v
+verb	discussion edit	add-label,,v body,b,v body-file,F,v category,c,v help,,b remove-label,,v repo,R,v title,t,v
+verb	discussion list	after,,v answered,,b author,A,v category,c,v help,,b jq,q,v json,,v label,l,v limit,L,v order,,v repo,R,v search,S,v sort,,v state,s,v template,t,v web,w,b
+verb	discussion view	after,,v comments,c,b help,,b jq,q,v json,,v limit,L,v order,,v repo,R,v template,t,v web,w,b
+verb	event listen	count,,v event,,v follow,,b help,,b jq,q,v resource,,v subscription,,v template,t,v timeout,,v
+verb	event subscription create	event,,v help,,b jq,q,v json,,v resource,,v template,t,v
+verb	event subscription delete	help,,b
+verb	event subscription list	help,,b jq,q,v json,,v limit,L,v template,t,v
+verb	event subscription view	help,,b jq,q,v json,,v template,t,v
+verb	extension browse	debug,,b help,,b single-column,s,b
+verb	extension create	hash-algorithm,,v help,,b precompiled,,v
+verb	extension exec	help,,b
+verb	extension install	force,,b help,,b pin,,v
+verb	extension list	help,,b
+verb	extension remove	help,,b
+verb	extension search	help,,b jq,q,v json,,v license,,v limit,L,v order,,v owner,,v sort,,v template,t,v web,w,b
+verb	extension upgrade	all,,b dry-run,,b force,,b help,,b
+verb	gist clone	help,,b
+verb	gist create	desc,d,v filename,f,v help,,b public,p,b web,w,b
+verb	gist delete	help,,b yes,,b
+verb	gist edit	add,a,v desc,d,v filename,f,v help,,b remove,r,v
+verb	gist list	filter,,v help,,b include-content,,b limit,L,v public,,b secret,,b
+verb	gist rename	help,,b
+verb	gist view	allow-escape-sequences,,b filename,f,v files,,b help,,b raw,r,b web,w,b
+verb	gpg-key add	help,,b title,t,v
+verb	gpg-key delete	help,,b yes,y,b
+verb	gpg-key list	help,,b
+verb	issue artifact create	attach,,f body,b,v body-file,F,f help,,b name,,v repo,R,v type,,v
+verb	issue artifact delete	help,,b repo,R,v yes,,b
+verb	issue artifact download	clobber,,b dir,D,f help,,b output,O,f repo,R,v skip-existing,,b version,,v
+verb	issue artifact edit	attach,,f body,b,v body-file,F,f help,,b name,,v repo,R,v restore-version,,v
+verb	issue artifact list	help,,b jq,q,v json,,v limit,L,v repo,R,v template,t,v type,,v
+verb	issue artifact view	help,,b jq,q,v json,,v repo,R,v template,t,v version,,v web,w,b
+verb	issue close	comment,c,v duplicate-of,,v help,,b reason,r,v repo,R,v
+verb	issue comment	attach,,f body,b,v body-file,F,f create-if-none,,b delete-last,,b edit-last,,b editor,e,b help,,b repo,R,v web,w,b yes,,b
+verb	issue create	assignee,a,v attach,,f blocked-by,,v blocking,,v body,b,v body-file,F,f editor,e,b help,,b label,l,v milestone,m,v parent,,v project,p,v recover,,v repo,R,v template,T,v title,t,v type,,v web,w,b
+verb	issue delete	help,,b repo,R,v yes,,b
+verb	issue develop	base,b,v branch-repo,,v checkout,c,b help,,b list,l,b name,n,v repo,R,v worktree,,f
+verb	issue edit	add-assignee,,v add-blocked-by,,v add-blocking,,v add-label,,v add-project,,v add-sub-issue,,v attach,,f body,b,v body-file,F,f help,,b milestone,m,v parent,,v remove-assignee,,v remove-blocked-by,,v remove-blocking,,v remove-label,,v remove-milestone,,b remove-parent,,b remove-project,,v remove-sub-issue,,v remove-type,,b repo,R,v title,t,v type,,v
+verb	issue list	app,,v assignee,a,v author,A,v help,,b jq,q,v json,,v label,l,v limit,L,v mention,,v milestone,m,v repo,R,v search,S,v state,s,v template,t,v type,,v web,w,b
+verb	issue lock	help,,b reason,r,v repo,R,v
+verb	issue pin	help,,b repo,R,v
+verb	issue reopen	comment,c,v help,,b repo,R,v
+verb	issue status	help,,b jq,q,v json,,v repo,R,v template,t,v
+verb	issue transfer	help,,b repo,R,v
+verb	issue unlock	help,,b repo,R,v
+verb	issue unpin	help,,b repo,R,v
+verb	issue view	comments,c,b help,,b jq,q,v json,,v repo,R,v template,t,v web,w,b
+verb	label clone	force,f,b help,,b repo,R,v
+verb	label create	color,c,v description,d,v force,f,b help,,b repo,R,v
+verb	label delete	help,,b repo,R,v yes,,b
+verb	label edit	color,c,v description,d,v help,,b name,n,v repo,R,v
+verb	label list	help,,b jq,q,v json,,v limit,L,v order,,v repo,R,v search,S,v sort,,v template,t,v web,w,b
+verb	licenses	help,,b
+verb	org list	help,,b limit,L,v
+verb	pr checkout	branch,b,v detach,,b force,f,b help,,b recurse-submodules,,b repo,R,v worktree,,f
+verb	pr checks	fail-fast,,b help,,b interval,i,v jq,q,v json,,v repo,R,v required,,b template,t,v watch,,b web,w,b
+verb	pr close	comment,c,v delete-branch,d,b help,,b repo,R,v
+verb	pr comment	attach,,f body,b,v body-file,F,f create-if-none,,b delete-last,,b edit-last,,b editor,e,b help,,b repo,R,v web,w,b yes,,b
+verb	pr create	assignee,a,v attach,,f base,B,v body,b,v body-file,F,f draft,d,b dry-run,,b editor,e,b fill,f,b fill-first,,b fill-verbose,,b head,H,v help,,b label,l,v milestone,m,v no-maintainer-edit,,b project,p,v recover,,v repo,R,v reviewer,r,v template,T,f title,t,v web,w,b
+verb	pr diff	allow-escape-sequences,,b color,,v exclude,e,v help,,b name-only,,b patch,,b repo,R,v web,w,b
+verb	pr edit	add-assignee,,v add-label,,v add-project,,v add-reviewer,,v attach,,f base,B,v body,b,v body-file,F,f help,,b milestone,m,v remove-assignee,,v remove-label,,v remove-milestone,,b remove-project,,v remove-reviewer,,v repo,R,v title,t,v
+verb	pr list	app,,v assignee,a,v author,A,v base,B,v draft,d,b head,H,v help,,b jq,q,v json,,v label,l,v limit,L,v repo,R,v search,S,v state,s,v template,t,v web,w,b
+verb	pr lock	help,,b reason,r,v repo,R,v
+verb	pr merge	admin,,b author-email,A,v auto,,b body,b,v body-file,F,f delete-branch,d,b disable-auto,,b help,,b match-head-commit,,v merge,m,b rebase,r,b repo,R,v squash,s,b subject,t,v
+verb	pr ready	help,,b repo,R,v undo,,b
+verb	pr reopen	comment,c,v help,,b repo,R,v
+verb	pr revert	body,b,v body-file,F,f draft,d,b help,,b repo,R,v title,t,v
+verb	pr review	approve,a,b attach,,f body,b,v body-file,F,f comment,c,b help,,b repo,R,v request-changes,r,b
+verb	pr status	conflict-status,c,b help,,b jq,q,v json,,v repo,R,v template,t,v
+verb	pr unlock	help,,b repo,R,v
+verb	pr update-branch	help,,b rebase,,b repo,R,v
+verb	pr view	comments,c,b help,,b jq,q,v json,,v repo,R,v template,t,v web,w,b
+verb	preview prompter	help,,b
+verb	project close	format,,v help,,b jq,q,v owner,,v template,t,v undo,,b
+verb	project copy	drafts,,b format,,v help,,b jq,q,v source-owner,,v target-owner,,v template,t,v title,,v
+verb	project create	format,,v help,,b jq,q,v owner,,v template,t,v title,,v
+verb	project delete	format,,v help,,b jq,q,v owner,,v template,t,v
+verb	project edit	description,d,v format,,v help,,b jq,q,v owner,,v readme,,v template,t,v title,,v visibility,,v
+verb	project field-create	data-type,,v format,,v help,,b jq,q,v name,,v owner,,v single-select-options,,v template,t,v
+verb	project field-delete	format,,v help,,b id,,v jq,q,v template,t,v
+verb	project field-list	format,,v help,,b jq,q,v limit,L,v owner,,v template,t,v
+verb	project item-add	format,,v help,,b jq,q,v owner,,v template,t,v url,,v
+verb	project item-archive	format,,v help,,b id,,v jq,q,v owner,,v template,t,v undo,,b
+verb	project item-create	body,,v format,,v help,,b jq,q,v owner,,v template,t,v title,,v
+verb	project item-delete	format,,v help,,b id,,v jq,q,v owner,,v template,t,v
+verb	project item-edit	body,,v clear,,b date,,v field,,v field-id,,v format,,v help,,b id,,v iteration-id,,v jq,q,v number,,v owner,,v project-id,,v single-select-option-id,,v template,t,v text,,v title,,v url,,v value,,v
+verb	project item-list	field,,v field-id,,v format,,v help,,b jq,q,v limit,L,v owner,,v query,,v template,t,v
+verb	project link	help,,b owner,,v repo,R,v team,T,v
+verb	project list	closed,,b format,,v help,,b jq,q,v limit,L,v owner,,v template,t,v web,w,b
+verb	project mark-template	format,,v help,,b jq,q,v owner,,v template,t,v undo,,b
+verb	project unlink	help,,b owner,,v repo,R,v team,T,v
+verb	project view	format,,v help,,b jq,q,v owner,,v template,t,v web,w,b
+verb	release create	discussion-category,,v draft,d,b fail-on-no-commits,,b generate-notes,,b help,,b latest,,b notes,n,v notes-file,F,f notes-from-tag,,b notes-start-tag,,v prerelease,p,b repo,R,v target,,v title,t,v verify-tag,,b
+verb	release delete	cleanup-tag,,b help,,b repo,R,v yes,y,b
+verb	release delete-asset	help,,b repo,R,v yes,y,b
+verb	release download	allow-escape-sequences,,b archive,A,v clobber,,b dir,D,f help,,b output,O,f pattern,p,v repo,R,v skip-existing,,b
+verb	release edit	discussion-category,,v draft,,b help,,b latest,,b notes,n,v notes-file,F,f prerelease,,b repo,R,v tag,,v target,,v title,t,v verify-tag,,b
+verb	release list	exclude-drafts,,b exclude-pre-releases,,b help,,b jq,q,v json,,v limit,L,v order,O,v repo,R,v template,t,v
+verb	release upload	clobber,,b help,,b repo,R,v
+verb	release verify	format,,v help,,b jq,q,v repo,R,v template,t,v
+verb	release verify-asset	format,,v help,,b jq,q,v repo,R,v template,t,v
+verb	release view	help,,b jq,q,v json,,v repo,R,v template,t,v web,w,b
+verb	repo archive	help,,b yes,y,b
+verb	repo autolink create	help,,b numeric,n,b repo,R,v
+verb	repo autolink delete	help,,b repo,R,v yes,,b
+verb	repo autolink list	help,,b jq,q,v json,,v repo,R,v template,t,v web,w,b
+verb	repo autolink view	help,,b jq,q,v json,,v repo,R,v template,t,v
+verb	repo clone	help,,b no-upstream,,b upstream-remote-name,u,v
+verb	repo create	add-readme,,b clone,c,b description,d,v disable-issues,,b disable-wiki,,b gitignore,g,v hash-algorithm,,v help,,b homepage,h,v include-all-branches,,b internal,,b license,l,v private,,b public,,b push,,b remote,r,v source,s,v team,t,v template,p,v
+verb	repo delete	accept-cascading-deletion-of-private-forks,,b help,,b yes,,b
+verb	repo deploy-key add	allow-write,w,b help,,b repo,R,v title,t,v
+verb	repo deploy-key delete	help,,b repo,R,v
+verb	repo deploy-key list	help,,b jq,q,v json,,v repo,R,v template,t,v
+verb	repo edit	accept-visibility-change-consequences,,b add-topic,,v allow-forking,,b allow-update-branch,,b default-branch,,v delete-branch-on-merge,,b description,d,v enable-advanced-security,,b enable-auto-merge,,b enable-discussions,,b enable-issues,,b enable-merge-commit,,b enable-projects,,b enable-rebase-merge,,b enable-secret-scanning,,b enable-secret-scanning-push-protection,,b enable-squash-merge,,b enable-wiki,,b help,,b homepage,h,v remove-topic,,v squash-merge-commit-message,,v template,,b visibility,,v
+verb	repo fork	clone,,b default-branch-only,,b fork-name,,v help,,b org,,v remote,,b remote-name,,v
+verb	repo gitignore list	help,,b
+verb	repo gitignore view	help,,b
+verb	repo license list	help,,b
+verb	repo license view	help,,b web,w,b
+verb	repo list	archived,,b fork,,b help,,b jq,q,v json,,v language,l,v limit,L,v no-archived,,b source,,b template,t,v topic,,v visibility,,v
+verb	repo read-dir	help,,b jq,q,v json,,v ref,,v repo,R,v template,t,v
+verb	repo read-file	allow-escape-sequences,,b clobber,,b help,,b jq,q,v json,,v output,o,f ref,,v repo,R,v template,t,v
+verb	repo rename	help,,b repo,R,v yes,y,b
+verb	repo set-default	help,,b unset,u,b view,v,b
+verb	repo sync	branch,b,v force,,b help,,b source,s,v
+verb	repo unarchive	help,,b yes,y,b
+verb	repo view	branch,b,v help,,b jq,q,v json,,v template,t,v web,w,b
+verb	ruleset check	default,,b help,,b repo,R,v web,w,b
+verb	ruleset list	help,,b limit,L,v org,o,v parents,p,b repo,R,v web,w,b
+verb	ruleset view	help,,b org,o,v parents,p,b repo,R,v web,w,b
+verb	run cancel	force,,b help,,b repo,R,v
+verb	run delete	help,,b repo,R,v
+verb	run download	dir,D,v help,,b name,n,v pattern,p,v repo,R,v
+verb	run list	all,a,b branch,b,v commit,c,v created,,v event,e,v help,,b jq,q,v json,,v limit,L,v repo,R,v status,s,v template,t,v user,u,v workflow,w,v
+verb	run rerun	debug,d,b failed,,b help,,b job,j,v repo,R,v
+verb	run view	attempt,a,v exit-status,,b help,,b job,j,v jq,q,v json,,v log,,b log-failed,,b repo,R,v template,t,v verbose,v,b web,w,b
+verb	run watch	compact,,b exit-status,,b help,,b interval,i,v repo,R,v
+verb	search code	extension,,v filename,,v help,,b jq,q,v json,,v language,,v limit,L,v match,,v owner,,v repo,R,v size,,v template,t,v web,w,b
+verb	search commits	author,,v author-date,,v author-email,,v author-name,,v committer,,v committer-date,,v committer-email,,v committer-name,,v hash,,v help,,b jq,q,v json,,v limit,L,v merge,,b order,,v owner,,v parent,,v repo,R,v sort,,v template,t,v tree,,v visibility,,v web,w,b
+verb	search issues	app,,v archived,,b assignee,,v author,,v closed,,v commenter,,v comments,,v created,,v help,,b include-prs,,b interactions,,v involves,,v jq,q,v json,,v label,,v language,,v limit,L,v locked,,b match,,v mentions,,v milestone,,v no-assignee,,b no-label,,b no-milestone,,b no-project,,b order,,v owner,,v project,,v reactions,,v repo,R,v search-type,,v sort,,v state,,v team-mentions,,v template,t,v updated,,v visibility,,v web,w,b
+verb	search prs	app,,v archived,,b assignee,,v author,,v base,B,v checks,,v closed,,v commenter,,v comments,,v created,,v draft,,b head,H,v help,,b interactions,,v involves,,v jq,q,v json,,v label,,v language,,v limit,L,v locked,,b match,,v mentions,,v merged,,b merged-at,,v milestone,,v no-assignee,,b no-label,,b no-milestone,,b no-project,,b order,,v owner,,v project,,v reactions,,v repo,R,v review,,v review-requested,,v reviewed-by,,v sort,,v state,,v team-mentions,,v template,t,v updated,,v visibility,,v web,w,b
+verb	search repos	archived,,b created,,v followers,,v forks,,v good-first-issues,,v help,,b help-wanted-issues,,v include-forks,,v jq,q,v json,,v language,,v license,,v limit,L,v match,,v number-topics,,v order,,v owner,,v size,,v sort,,v stars,,v template,t,v topic,,v updated,,v visibility,,v web,w,b
+verb	secret delete	app,a,v env,e,v help,,b org,o,v repo,R,v user,u,b
+verb	secret list	app,a,v env,e,v help,,b jq,q,v json,,v org,o,v repo,R,v template,t,v user,u,b
+verb	secret set	app,a,v body,b,v env,e,v env-file,f,f help,,b no-repos-selected,,b no-store,,b org,o,v repo,R,v repos,r,v user,u,b visibility,v,v
+verb	skill install	agent,,v all,,b allow-hidden-dirs,,b dir,,v force,f,b from-local,,b help,,b pin,,v scope,,v upstream,,b
+verb	skill list	agent,,v dir,,v help,,b jq,q,v json,,v scope,,v template,t,v
+verb	skill preview	allow-hidden-dirs,,b help,,b
+verb	skill publish	dry-run,,b fix,,b help,,b tag,,v
+verb	skill search	help,,b jq,q,v json,,v limit,L,v owner,,v page,,v template,t,v
+verb	skill update	all,,b dir,,v dry-run,,b force,,b help,,b unpin,,b
+verb	ssh-key add	help,,b title,t,v type,,v
+verb	ssh-key delete	help,,b yes,y,b
+verb	ssh-key list	help,,b
+verb	status	exclude,e,v help,,b org,o,v
+verb	variable delete	env,e,v help,,b org,o,v repo,R,v
+verb	variable get	env,e,v help,,b jq,q,v json,,v org,o,v repo,R,v template,t,v
+verb	variable list	env,e,v help,,b jq,q,v json,,v org,o,v repo,R,v template,t,v
+verb	variable set	body,b,v env,e,v env-file,f,f help,,b org,o,v repo,R,v repos,r,v visibility,v,v
+verb	workflow disable	help,,b repo,R,v
+verb	workflow enable	help,,b repo,R,v
+verb	workflow list	all,a,b help,,b jq,q,v json,,v limit,L,v repo,R,v template,t,v
+verb	workflow run	field,F,v help,,b json,,b raw-field,f,v ref,r,v repo,R,v
+verb	workflow view	help,,b ref,r,v repo,R,v web,w,b yaml,y,b
+alias	agent	agent-task
+alias	agent-tasks	agent-task
+alias	agents	agent-task
+alias	alias ls	alias list
+alias	at	attestation
+alias	cache ls	cache list
+alias	codespace ls	codespace list
+alias	config ls	config list
+alias	cs	codespace
+alias	cs ls	codespace list
+alias	discussion ls	discussion list
+alias	event subscription ls	event subscription list
+alias	ext	extension
+alias	ext ls	extension list
+alias	ext uninstall	extension remove
+alias	extension ls	extension list
+alias	extension uninstall	extension remove
+alias	extensions	extension
+alias	extensions ls	extension list
+alias	extensions uninstall	extension remove
+alias	gist ls	gist list
+alias	gist new	gist create
+alias	gpg-key ls	gpg-key list
+alias	issue artifact ls	issue artifact list
+alias	issue artifact new	issue artifact create
+alias	issue ls	issue list
+alias	issue new	issue create
+alias	label ls	label list
+alias	org ls	org list
+alias	pr co	pr checkout
+alias	pr ls	pr list
+alias	pr new	pr create
+alias	project ls	project list
+alias	release ls	release list
+alias	release new	release create
+alias	repo autolink ls	repo autolink list
+alias	repo autolink new	repo autolink create
+alias	repo deploy-key ls	repo deploy-key list
+alias	repo gitignore ls	repo gitignore list
+alias	repo license ls	repo license list
+alias	repo ls	repo list
+alias	repo new	repo create
+alias	rs	ruleset
+alias	rs ls	ruleset list
+alias	ruleset ls	ruleset list
+alias	run ls	run list
+alias	secret ls	secret list
+alias	secret remove	secret delete
+alias	skill add	skill install
+alias	skill ls	skill list
+alias	skill show	skill preview
+alias	skills	skill
+alias	skills add	skill install
+alias	skills ls	skill list
+alias	skills show	skill preview
+alias	ssh-key ls	ssh-key list
+alias	variable ls	variable list
+alias	variable remove	variable delete
+alias	workflow ls	workflow list

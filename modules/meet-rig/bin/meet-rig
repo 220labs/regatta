@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""meet-rig — Google Meet recording rig (CLI surface: `check` only).
+
+    meet-rig check [--json]
+        check that meet-rig loads at API 1, resolves the regatta core, and whether drive-rig is installed
+
+`listed`, `look`, `fetch`, `captions` and `notes` are in-process calls for navigator (`lib/meetlib.py`),
+never CLI verbs: unplaced recording metadata may belong to a confidential scope. Exit 0 ok, 1 check fail, 2 refused.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+LIB_DIR = Path(__file__).resolve().parent.parent / "lib"
+sys.path.insert(0, str(LIB_DIR))  # cq: path-load loads meet-rig's own library directory
+
+import meetlib  # noqa: E402  path setup for meet-rig library
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="meet-rig", description=__doc__.split("\n", maxsplit=1)[0])
+    vs = p.add_subparsers(dest="verb", required=True)
+    ck = vs.add_parser("check", help="check module, API version, core and drive-rig presence (no token, no files)")
+    ck.add_argument("--json", action="store_true", help="emit JSON report")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+    if args.verb != "check":
+        return 2
+    report = meetlib.check_rig()
+    if args.json:
+        print(json.dumps(report, sort_keys=True))
+    else:
+        print(f"ok    meet-rig: platform={report['platform']} api={report['api']}")
+        if report["core"]:
+            print("ok    core: regatta core loaded")
+        else:
+            print(f"FAIL  core: {report['core_error'] or 'regatta core unavailable'}")
+        if report["drive_rig"]:
+            print("ok    drive-rig: installed")
+        else:
+            print("note  drive-rig: not installed (needed for Drive listed/look/fetch)")
+    return 0 if report["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

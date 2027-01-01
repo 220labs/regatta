@@ -1,3 +1,5 @@
 # sextant's private values (aurora's README, "Config of its own"): its own runner reads aurora/host,
 # the one host the weekly jobs run on (the core's common.weekly_host), with aurora absent too.
 aurora/host
+# Not listed: sextant/recordings-own (optional list of the owner's own contact email addresses for
+# `navigate recordings plan`; absent fails closed so every unprofiled guest asks).

@@ -3,12 +3,14 @@
 set -u
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 export HOME="$T/home" REGATTA_CONFIG="$T/config" PYTHONDONTWRITEBYTECODE=1
-mkdir -p "$HOME" "$REGATTA_CONFIG"
+mkdir -p "$HOME" "$(cfg_own)"
 . "$B/../tests/config_fixture.sh"; fixture_config "$REGATTA_CONFIG"
 python3 - "$B" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1])
+import helmlib
 import stalls
 count = 0
 st = dict(topic="build-demo", repo="/repo/demo", branch="claude/buildbox/2026-10-02-demo",
@@ -91,6 +93,25 @@ for reply in ("SAM, THIS SESSION IS WAITING FOR NOTHING — built", "✅ SAM, TH
     cards = judge()
     check(len(cards) == 1 and cards[0]["class"] == "S6" and "run /finish" in stalls.evidence_line(cards[0]),
           "a done build with no hand-over is carded for /finish: " + reply[-12:])
+# logbook #3427: a build told to end on the hand-over line, then parked with no hand-over (prepared on a host whose
+# landing switch is off): the same card, its action kept, and a guarded repo's too
+f["status"]["last_message"] = "Built.\n" + helmlib._common().HANDOVER_LINE
+cards = judge()
+check(len(cards) == 1 and cards[0]["rule"] == "done, no hand-over: it waits for /finish"
+      and "run /finish" in stalls.evidence_line(cards[0]), "a hand-over line parked with no hand-over: the /finish card")
+plain_repo, st["repo"] = st["repo"], "/repo/transcripts"
+cards = judge()
+check(len(cards) == 1 and cards[0]["rule"] == "done, no hand-over: it waits for /finish"
+      and any("guarded — open it" in e for e in cards[0]["evidence"]), "  a guarded repo's is carded too, its text private")
+st["repo"] = plain_repo
+f["status"]["last_message"] = "SAM, THIS SESSION IS WAITING FOR SOMETHING — Stamp owed: docs/c.md S3"
+st["handed"] = 1
+cards = judge()
+check(len(cards) == 1 and cards[0]["rule"] == "done, no hand-over: it waits for /finish",
+      "  a handed run that ended on its stamp-owed line, then parked: the same card, never a retry")
+del st["handed"]
+cards = judge()
+check(cards and cards[0]["class"] == "S1", "  the same line on a run never told to hand over keeps the retry")
 f["status"]["last_message"] = "SAM, THIS SESSION IS WAITING FOR YOU — D2 of docs/d.md"
 check(not judge(asked=mine), "no hand-over on a real ask: the ask's own card, as before")
 f["status"]["last_message"] = "SAM, THIS SESSION IS WAITING FOR SOMETHING — the integration check"

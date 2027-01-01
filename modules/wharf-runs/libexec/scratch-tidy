@@ -1,0 +1,2603 @@
+#!/usr/bin/env python3
+"""scratch-tidy — clears the temp folders a Linux node's ended sessions and tools left (node-scratch-tidy-redo S4 to S6, 2026-12-29).
+
+    regatta scratch-tidy                  what would go, nothing removed: the open pass, then the own pass of each confidential scope that runs here
+    regatta scratch-tidy --scope NAME     that scope's own pass alone, on a host the registry gives it
+    regatta scratch-tidy --json           the same, as one list with an object a pass
+    regatta scratch-tidy --apply          remove it; refused at 2 to an unattended caller or one with no mark and no terminal (over
+                                          ssh, `-t`), and one at a time a login
+    regatta scratch-tidy --scheduled      the queue sweep's call, at the end of every pass of it: --apply where one is due, else nothing; stands alone
+    regatta scratch-tidy --limit KEY      the value the pass reads (the limits file's trial read)
+
+Why: a node refused every claim for hours, its disk under headroom's floor, with 50 GB of 117 in the temp folders of
+sessions that had ended. Live processes and sessions, strict queue stores (including pending and kept operations), run
+records and job files protect work that may resume (docs/node-scratch-tidy-redo-2026-12-25.md).
+
+When: a pass is due where no whole one began in the last 20 hours, at most once an hour, and an hour after the last where free disk is
+under 1.5 times headroom's floor (on a node whose temp folder is on HOME's disk). Each login's own sweep starts its own, a builder user's too.
+--scheduled is refused at 2 in any agent session, attended or not, and at 5 where there is no scope registry at all; its line ends in why it ran.
+
+The record: `scratch-tidy.json` beside the sweep's log, of every removal but a `--scope` one or one on a trial folder, by hand too; `node-up --check` reads it and says FAIL after 48 hours
+with no whole pass. It is written as a pass starts and again as it ends (Ctrl-C, SIGTERM and SIGHUP too), so one that was killed reads "it runs still, or it ended without a
+word". It holds counts and bytes of all the run's passes, when it began, how long it took, the free GB before it, `why` it was not whole, and `days`: 14 rows, one a
+day, the lowest free GB read before a pass that day and the GB of the git roots in the folders the day's last whole pass walked (a live or held session's are not in it).
+A whole pass read all it had to: a folder counted as `failed` leaves it whole, while an input that did not read, its time running out, a folder above the
+sessions' that does not list, or a git root around all of them does not.
+
+What it looks at, each login its own files only: Claude Code's session folders under `<tmp>/claude-<uid>/`, in both layouts,
+`<project slug>/<session id>` and `s/<n>`, n being the first 16 hex digits of sha256(session id) mod 10**12, 12 digits
+(scratch_allow's formula), and loose entries straight under `<tmp>` on two closed lists with random ends — `OURS` (names our
+suites make) and `AGENTS` (names our tools make, which may hold any repository's text, so fenced as nameless where a
+confidential scope runs or ran). Nothing else in `<tmp>` is opened: this login's unlisted entries straight under `<tmp>` are
+counted by one `lstat` alone.
+
+The rule: in a session's or loose folder that nothing below keeps, everything outside a git root goes and every git root stands whole. A
+git root is a folder with an entry named `.git`, or with HEAD, objects and refs in it, and all below it. Whether one holds work
+is never judged: no git runs in, and no git file is read of, anything under `<tmp>`. A listed loose plain file (`backlog-brief-*.md`,
+`board-land-*.json`, `screen-name.*`) of this login's own goes by one unlink (`clear` opens folders alone); a link by that name stays.
+
+Age: `wharf-runs/scratch-age`, whole hours, 12 where the key is absent or blank. A value that does not read ends the run. An entry's age is the later
+of its mtime and ctime, since a copy may carry old mtimes; a hard-linked file's is its mtime alone, since another name made or
+removed moves its ctime; and a time later than now says nothing, so the ctime stands in for it.
+Roots' age: `wharf-runs/scratch-root-age`, a line per host (`<host>:<hours>`, 0 to 720; 0 where absent, blank or unreadable: takes no root).
+When positive, a session folder's git roots go together once nothing inside any root of that folder changed within the roots' age
+(and nothing in the folder changed within `scratch-age`); a loose folder's git roots stand to systemd's 30 days or a boot.
+
+A removal: each folder is walked, then asked about again right before it goes: the held work where its reading is old, the folder
+by a second walk, git roots included, then every process and session record anew. What did not read then keeps that folder and the rest. Inside, a folder is cleared from one
+listing of it, and a listing that shows a git root ends there (unless the folder's roots all aged out); each entry is looked at once more as it goes. One changed since the
+walk ends that folder's removal, and the rest of it stands, as where the folder is moved away; one that is another user's or will not go stands, and the pass goes
+on. No link is followed.
+
+One line a pass, counts alone, never a folder's or a scope's name:
+  open      session folders of an open repo and listed loose entries, the open pass's to judge; in a scope's own pass `own`, that scope's
+  fenced    a confidential scope's, never opened, sized or named. The scope's own pass takes them, on a host the registry
+            gives the scope (its yard, its own node or its berths)
+  unplaced  on a host a confidential scope uses, or left a trace on, those the open pass cannot place: a project slug that is
+            no open repo's of the registry, a session started in another temp folder, an `s/<n>` no open repo's transcript
+            places, or a tool's loose working name (`AGENTS`). On the scope's own host these are the scope's, so fenced, unless another scope may be there too; where no
+            scope was, each is open. A checkout here that leads into <tmp>, or whose repository does, is a trace too, where the
+            registry has a scope. A slug two scopes claim is unplaced everywhere. A scope's own pass counts again, as `own`,
+            the `s/<n>` its transcripts place
+  unlisted  this login's entries straight under `<tmp>` on neither closed list (counted by lstat, never opened)
+  clear     folders (and listed plain files) with no standing git root in them, which would go whole, and their GB; with --apply `cleared`, those that went
+  trim      folders with a standing git root, and the GB beside it that would go; with --apply `trimmed`
+  freed     with --apply alone: every GB that went, of a folder counted as failed or fresh too
+  stand     the git roots in every session folder walked that stay, a kept one's too, and their GB, bar one the time ran out in
+  roots aged  session folders whose git roots all passed `scratch-root-age` and went (or would go), and those roots' GB
+  kept      folders that would stay as they are, by reason: `live`, its session is in a login's or Orca profile's
+            registry with a live pid, or a process has its cwd, root, program, an open or mapped file, a socket, a mount,
+            an argument or an environment value in it, or names its session ID, 12-digit number or listed loose name anywhere
+            in its command line (and any process of this login standing in `<tmp>` keeps every listed loose entry); `held`, a session
+            or queued work may return to it, or an input did not read (every remaining session and tool's loose folder not live is kept and the pass
+            is not whole; an unread queue alone still lets `OURS`, our suites' own names, go first to free a full disk). Live registries read before the first walk, and before each removal; held work refreshes at most every 120 seconds;
+            `fresh`, something in it changed within the age or went as it was read, or a git root was made around it as it went; `failed`, an entry did not go, or something else took it first, or the walk broke;
+            `roots`, nothing but git roots in it, or one of the three folders above it is one; `link`, `foreign` (another user's, or it holds something that is), `mount` (it
+            holds another filesystem), `unreadable` (a folder in it does not list), `file` (no folder at all), `time` (the
+            run's 45 minutes ran out; a folder it was clearing then is `fresh` for one age more), `interrupted`
+            (Ctrl-C came first, the one it was clearing among them). A folder above the sessions' that is a link, another user's or does not list counts
+            once, by the same words
+A project folder that is fenced or unplaced counts once, whatever is in it, since it is not listed. No registry file means no
+scope, where no overlay is installed. A session's folder is opened with its access time left alone, since systemd's 30-day rule for <tmp>
+goes by it.
+
+Limits: a work tree no `.git` entry marks, one only `core.worktree` or a `--work-tree` flag names, counts as plain files; so does a folder
+of git objects alone, which a clone borrows by its alternates or a link. When a file's other names are removed, its last one reads as changed then, so its folder stands one age more. A session's 12-digit
+number held only in a script file's text, read by a process standing elsewhere, is not seen. Private fields (`cwd`, `root`,
+`exe`, `fd`, `environ`, `maps`, `ns`) refused with EACCES or EPERM on a live process of this login are skipped while its
+`cmdline` is still read: a folder only such a process uses, and its command line does not name, is not seen (the age still
+keeps a fresh one). Another user's process commonly shows its command line, mounts and sockets alone, and never what
+its threads hold. A Unix socket is known by the last name it was bound by too, since that path may be relative or go through a link, so any
+socket file of the name in a folder keeps it, and one renamed since is not seen. A folder that passes from process to process through
+all of a reading's five listings of the table may be missed. In a sandbox with a process table of its own, only the
+sandbox's processes are seen, so --apply is refused there at 3. An Orca started with an XDG_CONFIG_HOME this run does not have keeps its
+session records where this run does not look, and a session under a CLAUDE_CONFIG_DIR that is no `.claude*` folder of the home and no login's row is
+known by its process alone. GB are blocks on disk,
+a hard-linked file's shared among its names. Only this host's configured stores and visible records are read; unconfigured
+peers, disabled stores without pending work, names only inside scripts and valid-looking edits that silently drop information
+are invisible. No atomic snapshot spans the sources: work arriving within the two-minute allowance or after the final live
+check can be missed. Kept operations hold their sessions until a person replays or deletes them. Advisory logs and work
+history are not queue input. An unread input can prevent whole passes indefinitely (a masked user unit, a link to /dev/null,
+is one); a hold cannot undo earlier removals.
+Where a scope's one trace here is a worktree whose repository is gone, it is looked for beside the checkouts, one folder further down (in a checkout
+or behind a link too) and in the worktrees' home of an open repo: one that stands deeper, or outside the projects folder, is found by its session's slug under the
+projects folder alone, so an `s/<n>` no transcript places, and any session of one outside, reads as open. So does one in a submodule two folders or more down in a
+checkout outside the projects folder.
+An `s/<n>` whose session has a transcript under a scope's slug and an open repo's is the open pass's, since the open pass may not
+list the scope's. Between an entry's last look and its removal, a moment, it can still change. A git root made during a removal more than
+60 folders above what goes is not seen, nor is a folder moved away where its way up is too long to ask, over a thousand folders. Where
+one folder's walk, the held reading and the process table take over 120 seconds together, that walk may be older than the reading.
+
+A slug is a path with its other characters made `-`, so `shop-x` is a folder beside the open repo `shop` or one in it. On a host
+a scope may use, a slug is an open repo's only as its checkout, a path under its `.claude` (its worktrees' home), or a session's
+folder of either; the rest is unplaced, a scope's worktree that git no longer lists or a glob takes unlisted among it, one that
+stands at an open repo's path or under its `.claude` too. So is an open slug on whose path a checkout stands that is not the open
+repo's own, or a folder that does not list; every nameless folder is unplaced then too. A slug on whose path a repository's submodule stands
+in its place is unplaced alone, whatever the submodule is (the scope's on its own node, where it is the one scope there is), and its sessions' `s/<n>`
+with it; one no transcript places is as any folder that names nothing. Under the temp folder that is a checkout whose
+`.git` is a file or a link, since none is read there; a clone made in a session's folder is that session's. A worktree that is gone, folder and record both, is known by neither. A record left for
+a path that is gone takes every slug that goes on from it, until git prunes it. A scope's folder inside an open repo is that
+repo's in its worktrees, but for a submodule, a checkout of its own.
+
+A scope's checkout named by its path that stands in <tmp>, or whose repository does, ends the run at exit 4: its worktrees are
+not to be known without reading git's files there.
+
+Exit: 0 (a Mac too: it does nothing there) · 2 usage, the age does not read, or a removal unattended · 3 not a HOME, a config, a process table or a host this may judge · 4 what says whose a folder is, or the process table (or a live process of this login whose `cmdline` or non-permission-refused entry does not read),
+does not read as a pass begins (right before a removal it keeps the rest as `held`, and the run ends at 0, `whole` false and `unread` set), a checkout an entry names by its path among it · 5 the scope registry does not read, or an overlay's (with --apply a builder user's too, with --scheduled any) is not
+there; at 2 to 5 nothing was removed (except where the process table stops a later pass, which says stopped; --json then prints the passes before it) · 130 interrupted, once (or, removing, stopped by SIGTERM or SIGHUP), once the line of each pass that had begun
+on its folders has said what went (one that comes in the moment between a pass's last folder and its line loses that line). Another removal
+running is a line and 0. A scheduled pass that breaks is 1, said by the error's kind alone.
+Python 3.9+, stdlib only.
+"""
+import sys
+
+sys.dont_write_bytecode = True
+
+import argparse  # noqa: E402
+import collections  # noqa: E402
+import contextlib  # noqa: E402
+import errno  # noqa: E402
+import fcntl  # noqa: E402
+import fnmatch  # noqa: E402
+import hashlib  # noqa: E402
+import json  # noqa: E402
+import os  # noqa: E402
+import platform  # noqa: E402
+import pwd  # noqa: E402
+import re  # noqa: E402
+import signal  # noqa: E402
+import stat  # noqa: E402
+import subprocess  # noqa: E402
+import time  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+MOD = Path(__file__).resolve().parent.parent
+BIN = MOD / "bin"
+sys.path.insert(0, str(MOD / "lib"))  # cq: path-load core_path, the finder every tool here starts with
+import core_path  # noqa: E402
+
+core_path.require()
+import common  # noqa: E402
+
+AGE_KEY = "wharf-runs/scratch-age"
+AGE_DEFAULT, AGE_MIN, AGE_MAX = 12, 2, 720   # hours
+ROOT_AGE_KEY = "wharf-runs/scratch-root-age"
+ROOT_AGE_DEFAULT, ROOT_AGE_MIN, ROOT_AGE_MAX = 0, 0, 720   # hours; 0 means no age (roots stand)
+PASS_S = 45 * 60   # one run's time
+DAILY_S = 20 * 3600   # under a day, so a pass never slips past one
+RETRY_S = 3600   # a pass near the floor, or after one that was not whole, at most this often
+NEAR = 1.5   # near the floor: 30 GB free at headroom's 20
+DAYS = 14   # rows the record keeps, one a day
+RUNNING = "it runs still, or it ended without a word"   # the record's from a pass's start on: a kill leaves it standing
+UNLISTED = "unlisted"
+UNLISTED_ENTRY = "_unlisted_entry"
+SUBMODULE = "submodule"   # astray()'s third answer: never open, and yet no sign of a scope that would hide what names nothing
+# what an agent session's environment carries, attended or not: as dispatch-queue's primary_ff_in_session
+SESSION_MARKS = ("CLAUDE_CODE_SESSION_ATTENDED", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "CODEX_SESSION_ID",
+                 "CODEX_THREAD_ID", "CODEX_CI", "AGY_SESSION_ID", "AGY_CLI", "GEMINI_SESSION_ID", "GEMINI_CLI")
+HELD_S = 120   # refresh interval; tests may force a miss independently of the hard age bound
+HELD_MAX_S = 120   # a replacement already this old cannot authorize a walk
+GIT_S = 120   # one git call's
+INTERRUPTED = "interrupted"   # what a pass ended by Ctrl-C says it did not read
+LOOK_S = 0.2   # before the second look at a session record that did not read
+SLUG_MAX = 200   # Claude Code cuts a longer slug here and ends it in a hash
+UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+NUMBER = re.compile(r"[0-9]{12}")
+NUM_PATH = re.compile(r"claude-[0-9]+/s/([0-9]{12})")   # a numbered session's folder, under the temp root
+NUM_WORD = re.compile(r"(?<![0-9])[0-9]{12}(?![0-9])")
+# A random end no plain word has, so a name a person or an agent chose after a listed prefix stays (R4, D2 A): mktemp's six hold a
+# digit, or both cases with a capital past the first (never `README` or `Review`); tempfile's eight hold a digit. About 2% of
+# mktemp's names and 8% of tempfile's have neither, and wait for systemd's 30 days.
+RAND6 = r"(?=[A-Za-z]*[0-9]|(?=[A-Z]*[a-z])[A-Za-z][a-z]*[A-Z]|[A-Z]{2,}[a-z])[A-Za-z0-9]{6}"
+RAND = r"(?:(?=[a-z_]*[0-9])[a-z0-9_]{8}|%s)" % RAND6
+# Names our own suites make straight under the temp folder (their mktemp and tempfile calls), and a few probes and checks of our
+# tools that hold no repository's text: a closed list. A suite that leaves a new name adds it here.
+OURS = re.compile(r"(?:%s)" % "|".join((
+    r"(?:test-vendor|test-harness|node-test|dq-stand-in|queue-live|wharf-runs-lanes|launcher-sentinel|shakedown-test|health-check|"
+    r"lighthouse-check|helm-board|discord-rig-test|comms-test|gmail-rig-check|outlook-rig|"
+    r"vendorbox-test|vendorbox-proc|vendorbox-listing|vendorbox-exec|writes-wall|walk-move|shared-node|shared-builders|scope-hosts|"
+    r"agy-signin-test|agy-sandbox|agy-models|agy-quota|builder-probe|login-road|login-road-race|"
+    r"answerapply-test|queue-trial|test-claude-road|test-remedy-compact|test-vendor-promote|third-reader|"
+    r"wr-af|wr-aft|wr-coin|wr-disp|wr-pri|wr-ship|wr-ts)\." + RAND,
+    r"node\." + RAND6,   # node.sh's before it was node-test; never a `node.config`
+    r"(?:agy-proof|agy-build\.relaycase|linked-notes|scratch-tidy-case|test-remedy|voidgate)\." + RAND,
+    r"(?:council-test|fence-test|principal-test|comms-test|helm-issues-test|approach-cases|check-ci|ci-wait-budget|idle-wait|"
+    r"landing-case|core-finder|load-source|clone-drivers|ci-line|backlog-(?:bug-start|case|course|else|env|import|pass|plist|"
+    r"road|size|snap|start|torn)|bug-writer|builder-star|comms-board|comms-board-import|comms-switch|doc-pages|doc-watch|gh-etag|ghgate|"
+    r"idea-admission|imessage-(?:keys|rig|view)|issues-import|issues-writer|launched-by|machine-voice|memory-diff|pass-keep|pass-reads|"
+    r"image-bake|render-stages|repo-name-guard|rl-test|run-context|runner-add|shakedown-py|skipper-token|skipper-wake|telegram-book|telegram-rig|token-children|"
+    r"topic-notes)-" + RAND)))
+# Working files our tools make straight under the temp folder that may hold any repository's text: fenced as nameless
+# where a confidential scope runs or ran (D2 A: agents' own `review-*`/`verify-*`/`reviewer-*` names stay off the list).
+# finish-stuck-rebase's folder is on neither list: it is a backup its user is sent back to. Nor is check-main's: its own sweep
+# (check_compare) reads the `pid` file a trim would take, and clears the worktree beside it.
+AGENTS = re.compile(r"(?:%s)" % "|".join((
+    r"(?:merge-files|merge-run|base-merge|check-index|check-sentinel|run-vendor|vendor-turn|agy-turn|agy-build|agy-tmp|codex-arm|oc-vendor|"
+    r"merge-judge|remedy|remedy-judge|remedy-judge-git|remedy-turn|regatta-render|builder-chrome|"
+    r"dispatch-tier|dispatch-raise|dispatch-peer|seed-index|restore-index|remedy-size|intent-bundle|intent-import|pending-step|"
+    r"queue-write|landing-bundle|landing-import|answerapply|dry-merge|judged-tree|screen-name)\." + RAND,
+    r"(?:build-review-land|landing-replay|quality-sc|quality-ruff)-" + RAND,
+    r"(?:harness-research|vendor-links|vendor-index|sync-wt|sync-idx|pr-round|pr-restack|stalecopy|codex-worker|"
+    r"tidy-apply|tidy-sort|boardsign|held-base|held-main|held-park|redesign-index)-" + RAND,
+    r"(?:backlog-index|ci-seed|crew-report|crew-report-drain|decisions-bench|evolve-(?:meta|meta-dry|probes|rec)|fence-probe|"
+    r"gate-claude|keel-(?:conflict|merge|mermaid|projection|render)|pr-carry|pr-scope|pr-settle|records-fetch|regatta-limit|reply-lint|"
+    r"scope-pass|sd-qread|sessions-bench|todo-sort|usage-(?:export|pull|push)|whatsapp-rig)-" + RAND,
+    r"vscode-claude\." + RAND, r"(?:backlog-brief|helm-send|pr-fix)-" + RAND + r"\.md", r"board-land-" + RAND + r"\.json",
+    r"codex-run-[A-Za-z0-9]+-" + RAND,
+    r"council-[0-9]{8}-[0-9]{6}-[0-9]{4}")))
+# anywhere in a command line, glued to an option letter too (`-Cmerge-run.…`): a longer name that ends in a listed one only keeps more
+LOOSE_WORD = re.compile(r"(?:%s|%s)(?![A-Za-z0-9_-])" % (OURS.pattern, AGENTS.pattern))
+OPEN_PLAIN = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+OPEN = OPEN_PLAIN | getattr(os, "O_NOATIME", 0)
+UP = 61   # the open folder and those above it that are asked before each removal whether a git root was made there
+STEP = 1000   # characters of a path one open takes: four bytes each at most, and Linux stops at 4096
+PID_READS = 5   # listings of the process table one reading takes at most: a busy node always has a new process
+PERM_ERR = (errno.EACCES, errno.EPERM)
+GONE_ERR = (errno.ENOENT, errno.ESRCH)
+FIRST_PIDS = "pid:[4026531836]"   # the kernel's own number for the first process table: a sandbox's has another
+
+
+class Unread(Exception):
+    """Something a verdict rests on did not read: the run stops."""
+
+
+class QueueUnread(Unread):
+    """Only the queue read failed: our suites' own loose names may still go first to free a full disk."""
+
+    def __init__(self, why, paths=frozenset()):
+        super().__init__(why)
+        self.why, self.paths = why, paths
+
+
+class Stopped(Exception):
+    """The run ended before it could judge: (exit code, why)."""
+
+
+def temp_root():
+    return os.path.realpath(os.environ.get("SCRATCH_TIDY_TMP") or "/tmp")
+
+
+def on_trial():
+    """Whether SCRATCH_TIDY_TMP names a scratch folder of a case's, never the real temp folder under any spelling: that one is judged by the
+    login's own HOME and config and the real process table alone."""
+    if not os.environ.get("SCRATCH_TIDY_TMP"):
+        return False
+    try:
+        return not os.path.samefile(temp_root(), "/tmp")
+    except OSError:
+        return temp_root() != os.path.realpath("/tmp")
+
+
+def proc_root():
+    return on_trial() and os.environ.get("SCRATCH_TIDY_PROC") or "/proc"
+
+
+def pid_space():
+    """This process table's name, None where it does not read."""
+    try:
+        return os.readlink(os.path.join(proc_root(), "self", "ns", "pid"))
+    except OSError:
+        return None
+
+
+def pid_domain():
+    """This host's process table as a session record names it (`pidDomain`), None where that cannot be said."""
+    try:
+        with open("/etc/machine-id", encoding="ascii") as f:
+            host, space = f.read().strip(), pid_space()
+    except (OSError, ValueError):
+        return None
+    return "linux:%s:%s" % (host, space) if host and space else None   # a container's file may be empty: it names no host
+
+
+def logdir():
+    return Path.home() / "Library" / "Logs" / "claude-weekly"   # dispatch-queue's logdir()
+
+
+def state_path():
+    return logdir() / "scratch-tidy.json"
+
+
+def say(fd, line):
+    """LINE on the descriptor FD, past Python's buffer: a log on a full disk refuses it, and that stops no pass that may free the disk."""
+    try:
+        os.write(fd, (line + "\n").encode("utf-8", "replace"))
+    except OSError:
+        pass
+
+
+def deaf():
+    """From here on nothing interrupts: what is left is to say, and to record, what went."""
+    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(s, signal.SIG_IGN)
+
+
+def within(path, top):
+    return path == top or path.startswith(top.rstrip("/") + "/")
+
+
+def read_age():
+    """(hours, why): the default where the key is absent or blank; None and why where it is there and does not read."""
+    try:
+        rows, why = common.config_read(AGE_KEY)
+    except Exception as x:  # noqa: BLE001  # cq: broad-except a core that will not read the key: no age, said
+        rows, why = None, "does not read (%s)" % type(x).__name__
+    if not rows and not why:
+        return AGE_DEFAULT, None
+    words = re.split("[#(]", " ".join(rows or []), maxsplit=1)[0].split()
+    if not why and len(words) == 1 and words[0].isascii() and words[0].isdecimal() and len(words[0]) < 5 and AGE_MIN <= int(words[0]) <= AGE_MAX:
+        return int(words[0]), None
+    return None, "%s %s" % (AGE_KEY, why or "is no whole number from %d to %d" % (AGE_MIN, AGE_MAX))
+
+
+def read_root_age(host):
+    """(hours, why) of HOST's `wharf-runs/scratch-root-age`: 0 (no age) where absent, blank, no line for HOST or unreadable;
+    a positive whole number up to 720 only for a `<host>:<hours>` line of HOST's own. A `*:` line with a positive age, a bare
+    line, an out-of-range value or conflicting lines for HOST return (0, why)."""
+    h = (host or "").strip().lower()
+    try:
+        lines, bad = common.config_read(ROOT_AGE_KEY)
+    except Exception as x:  # noqa: BLE001  # cq: broad-except a core that will not read the key: takes no root, said
+        return ROOT_AGE_DEFAULT, "%s does not read (%s)" % (ROOT_AGE_KEY, type(x).__name__)
+    if bad:
+        return ROOT_AGE_DEFAULT, "%s does not read (%s)" % (ROOT_AGE_KEY, bad)
+    if not lines:
+        return ROOT_AGE_DEFAULT, None
+    got, why = set(), None
+    for word, value in common.config_entries(lines):
+        if word is None:
+            return ROOT_AGE_DEFAULT, "%s holds a line with no <host>:" % ROOT_AGE_KEY
+        if word == "*":
+            if re.split("[#(]", value, maxsplit=1)[0].split() != ["0"]:
+                why = "%s's `*:` line is no host's own age: only a `<host>:<hours>` line ages git roots" % ROOT_AGE_KEY
+            continue
+        if word == h:
+            parts = re.split("[#(]", value, maxsplit=1)[0].split()
+            if len(parts) != 1 or not (parts[0].isascii() and parts[0].isdecimal() and len(parts[0]) < 5) or not (ROOT_AGE_MIN <= int(parts[0]) <= ROOT_AGE_MAX):
+                return ROOT_AGE_DEFAULT, "%s is no whole number from %d to %d" % (ROOT_AGE_KEY, ROOT_AGE_MIN, ROOT_AGE_MAX)
+            got.add(int(parts[0]))
+    if len(got) > 1:
+        return ROOT_AGE_DEFAULT, "%s holds conflicting lines for this host" % ROOT_AGE_KEY
+    return (got.pop(), None) if got else (ROOT_AGE_DEFAULT, why)
+
+
+def number_of(sid):
+    return "%012d" % (int(hashlib.sha256(sid.encode()).hexdigest()[:16], 16) % 10 ** 12)
+
+
+# ---- when a pass is due, and its record --------------------------------------------------------------------------
+
+def last_run():
+    try:
+        d = json.loads(state_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def disk():
+    """(free GB, headroom's floor in GB) of the disk HOME is on, None for one that does not read."""
+    free = floor = None
+    try:
+        hr = common.load_source("headroom_for_scratch", str(BIN / "headroom"))
+        free = hr.read_disk().get("disk")
+        floor = float(hr.floors(hr.limits(hr.here())[0], hr.here()).get("disk") or 0)
+    except (Exception, SystemExit) as x:  # noqa: BLE001  # cq: broad-except no reading is no reason to run early; the daily pass stands
+        say(2, "scratch-tidy: the disk%s does not read (%s)" % ("" if free is None else "'s floor", type(x).__name__))
+    return free, floor
+
+
+def disk_near(root):
+    """(free GB, floor GB) where the disk is near headroom's floor, else None; only where the temp folder is on it, since clearing another
+    disk frees nothing there."""
+    free, floor = disk()
+    try:
+        same = os.stat(root).st_dev == os.stat(str(Path.home())).st_dev
+    except OSError:
+        return None
+    return (free, floor) if same and free is not None and floor and free < floor * NEAR else None
+
+
+def due(root, now):
+    """Why a scheduled pass runs now, or None. A stamp later than now is stale (a clock stepped back)."""
+    st = last_run()
+
+    def since(key):
+        at = st.get(key)
+        return now - at if isinstance(at, (int, float)) and 0 <= now - at else None
+    try:   # when it was last written, or could not be: a full disk leaves `at` as it was
+        st["wrote"] = int(os.stat(state_path()).st_mtime)
+    except OSError:
+        pass
+    whole, tried = since("whole_at"), [t for t in (since("at"), since("wrote")) if t is not None]
+    if tried and min(tried) < RETRY_S:
+        return None
+    if whole is None or whole >= DAILY_S:
+        return "daily"
+    near = disk_near(root)
+    return "%.1f GB free, the floor is %g" % near if near else None
+
+
+def day_rows(st, began, free, roots_gb):
+    """The record ST's rows with this pass's day: the lowest free GB read before a pass that day, and the git roots' GB after its last whole
+    one (ROOTS_GB, None where this pass is not whole)."""
+    day, rows = time.strftime("%Y-%m-%d", time.localtime(began)), st.get("days")
+    rows = {r["date"]: r for r in (rows if isinstance(rows, list) else []) if isinstance(r, dict) and isinstance(r.get("date"), str) and r["date"] <= day}
+    was = rows.get(day, {})
+    seen = [f for f in (was.get("free_gb"), free) if isinstance(f, (int, float))]
+    rows[day] = {"date": day, "free_gb": min(seen, default=None), "roots_gb": was.get("roots_gb") if roots_gb is None else roots_gb}
+    return [rows[d] for d in sorted(rows)][-DAYS:]
+
+
+def keep_state(began, free, out=(), took=None, stop=None):
+    """What `node-up --check` and the next --scheduled read, of a run that BEGAN with FREE GB on the disk: the passes OUT together, and STOP, why
+    it ended before it was through. One with `failed` folders is whole: each was judged, and the count says how many stand."""
+    st, kept, sums = last_run(), collections.Counter(), collections.Counter()
+    st = {k: v for k, v in st.items() if k not in ("at", "whole_at", "first_at") or isinstance(v, (int, float)) and v <= began}   # nor a clock's that ran ahead
+    for res in out:
+        kept.update(res["kept"])
+        sums.update({k: res[k] for k in ("cleared", "trimmed", "freed_bytes", "failed_entries", "roots", "roots_bytes", "roots_aged", "roots_aged_bytes")})
+    whole = bool(out) and stop is None and all(res["whole"] for res in out)
+    why = list(dict.fromkeys([w for res in out for w in shorts(res)] + [stop] * (stop is not None)))
+    write_state(dict({k: sums[k] for k in ("cleared", "trimmed", "freed_bytes", "failed_entries", "roots", "roots_bytes", "roots_aged", "roots_aged_bytes")}, **{
+        "at": began, "whole_at": began if whole else st.get("whole_at"), "first_at": st.get("first_at") or st.get("at") or began,
+        "age_h": read_age()[0], "root_age_h": read_root_age(common.host_name())[0], "took_s": took, "free_gb": free, "kept": dict(sorted(kept.items())), "why": "; ".join(why) or None,
+        "days": day_rows(st, began, free, round(sums["roots_bytes"] / 1024 ** 3, 2) if whole else None)}))
+
+
+def write_state(new):
+    """A full disk may refuse the record: said, and the pass stands."""
+    tmp = "%s.%d" % (state_path(), os.getpid())
+    try:
+        state_path().parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(new, f, sort_keys=True)
+            os.replace(tmp, str(state_path()))
+        finally:
+            if os.path.lexists(tmp):
+                os.unlink(tmp)
+    except OSError as x:
+        say(2, "scratch-tidy: the pass's record was not written (%s)" % x.strerror)
+        with contextlib.suppress(OSError):   # neither takes room for data: due() reads the try from it
+            os.close(os.open(state_path(), os.O_WRONLY | os.O_CREAT, 0o644))
+            os.utime(state_path(), (time.time(),) * 2)
+
+
+# ---- whose a folder is ------------------------------------------------------------------------------------------
+
+def slug_pattern(path):
+    """The regex of a path's slug, a glob's stars kept: Claude Code writes every other character as `-`."""
+    return re.sub(r"\[[^\]]*\]|.", lambda m: ".*" if m.group() == "*" else "." if m.group() == "?" or len(m.group()) > 1
+                  else m.group() if re.match(r"[A-Za-z0-9]", m.group()) else "-", path)
+
+
+def git_env():
+    """git with no config but the repository's own, no prompt and no lock it need not take."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0",
+               GIT_NO_LAZY_FETCH="1", LC_ALL="C")
+    return env
+
+
+def listing(path):
+    """The names in a folder, none where it is gone. One that does not list raises."""
+    try:
+        return os.listdir(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+
+
+def close_once(fd):
+    """Close FD, which an interrupt may have caught just closed: the error of a second close must not stand in for the interrupt."""
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+
+
+def open_folder(path, noatime=True):
+    """A descriptor of the folder PATH, in steps where the path is longer than the kernel takes at once."""
+    fd, flags = None, OPEN if noatime else OPEN_PLAIN
+    while path:
+        cut = len(path) if len(path) <= STEP else path.rindex("/", 0, STEP)
+        step = flags if len(path) <= STEP else OPEN_PLAIN
+        try:
+            at = os.open(path[:cut], step, dir_fd=fd)
+        finally:
+            if fd is not None:
+                os.close(fd)
+        fd, path = at, path[cut + 1:]
+    return fd
+
+
+def ours(path, seen=None, read=os.listdir):
+    """READ of a folder of ours, through no link and with its access time left alone. SEEN: the lstat of the folder it has to be."""
+    fd = open_folder(path)
+    try:
+        if seen is not None and not os.path.samestat(os.fstat(fd), seen):
+            raise FileNotFoundError(errno.ENOENT, "another took its place")
+        return read(fd)
+    finally:
+        os.close(fd)
+
+
+def git_out(top, *args):
+    """git's stdout for a checkout, or None for any failure."""
+    try:
+        r = subprocess.run(["git", "-C", str(top)] + list(args), stdin=subprocess.DEVNULL, capture_output=True, timeout=GIT_S, env=git_env())
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def read_records(folder):
+    """Raises where a repository's `worktrees` folder, or a record in it, does not read: git and worktree_records both leave
+    such a worktree out without a word."""
+    for n in listing(folder):
+        try:
+            open(os.path.join(folder, n, "gitdir"), "rb").close()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+
+
+def git_file(tree):
+    """The git folder a checkout's `.git` file names, from where the checkout stands; "" where it has none, or has it in the temp folder."""
+    tree = os.path.realpath(tree)
+    dot = os.path.join(tree, ".git")
+    if within(os.path.realpath(dot), temp_root()) or not os.path.isfile(dot):
+        return ""
+    try:
+        with open(dot, "rb") as f:
+            named = os.fsdecode(f.read(65536).split(b"\0")[0]).rstrip("\r\n")
+    except FileNotFoundError:   # removed since the look
+        return ""
+    return os.path.normpath(os.path.join(tree, named[8:])) if named.startswith("gitdir: ") else ""
+
+
+def linked_to(named):
+    """The git folder NAMED, a `.git` file's, is a linked worktree's record in; "" where it is none: a submodule's may be under one, or be
+    kept as `modules/worktrees/<name>`."""
+    repo, _, last = named.rpartition("/worktrees/")
+    return "" if "/" in last or repo.endswith("/modules") else repo
+
+
+def is_bare(p):
+    """Whether P is a git folder by its names."""
+    return all(os.path.lexists(os.path.join(p, n)) for n in ("HEAD", "objects", "refs"))
+
+
+def in_git_folder(p):
+    """Whether a folder above P is a git folder."""
+    while p != os.path.dirname(p):
+        p = os.path.dirname(p)
+        if is_bare(p):
+            return True
+    return False
+
+
+def git_home(tree):
+    """The git folder the checkout TREE works in, a linked worktree's its repository's and a submodule's its own, one in a linked worktree too;
+    None where it has no `.git`, "" where that leads into the temp folder or names none. Raises where it does not read."""
+    dot = os.path.join(tree, ".git")
+    if not os.path.lexists(dot):
+        return None
+    real = os.path.realpath(dot)
+    if os.path.isdir(real):
+        return "" if within(real, temp_root()) else real
+    named = git_file(tree)
+    named = os.path.realpath(linked_to(named) or named) if named else ""
+    return "" if within(named, temp_root()) else named
+
+
+def taken_by(p, opened):
+    """The folder P and the git folder it works in, by their real paths: its own, or that of the repository it lies in, unless one of the OPENED."""
+    real = at = os.path.realpath(p)
+    while not os.path.lexists(os.path.join(at, ".git")) and at != os.path.dirname(at):
+        at = os.path.dirname(at)
+    try:
+        return {real, (git_home(at) if at == real or at not in opened else "") or real}
+    except OSError:   # what reads its records says so
+        return {real}
+
+
+def in_temp(top):
+    """Whether TOP, or the repository it is in, stands in the temp folder, where no git runs and no git file is read."""
+    at = os.path.realpath(top)
+    while not os.path.lexists(os.path.join(at, ".git")) and at != os.path.dirname(at):
+        at = os.path.dirname(at)
+    return any(within(os.path.realpath(p), temp_root()) for p in (top, os.path.join(at, ".git"), git_file(at) or top))
+
+
+def trees_of(top, opened=()):
+    """TOP and every worktree git lists for it, or git's own records name where git does not answer: one torn checkout is no
+    reason to judge nothing here. Raises, Unread or an OSError, where a repository is there and neither says. One of OPENED, the
+    open repos' checkouts, is not asked: its trees are its own."""
+    try:
+        os.stat(top)
+    except (FileNotFoundError, NotADirectoryError):
+        return [top]
+    if os.path.realpath(top) in opened:
+        return [top]
+    if in_temp(top):
+        raise Unread("a scope's repository stands in the temp folder")
+    trees = git_out(top, "worktree", "list", "--porcelain")
+    common_dir = None if trees is None else git_out(top, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if trees is not None and common_dir is not None:
+        read_records(os.path.join(os.fsdecode(common_dir[:-1]), "worktrees"))
+        return [top] + [os.fsdecode(l[9:]) for l in trees.splitlines() if l.startswith(b"worktree ")]
+    names, trees = listing(top), common.worktree_records(top)
+    for repo in [top] + trees[:1]:   # the repository it climbed to may be another, and a bare one keeps them at its top
+        for at in (".git", "."):
+            read_records(os.path.join(repo, at, "worktrees"))
+    if not trees and (".git" in names or {"HEAD", "objects", "refs"} <= set(names)):
+        raise Unread("a scope's worktrees do not list")
+    up = os.path.dirname(top)   # nor may a repository this folder lies in go unsaid
+    while not trees and up.startswith(os.path.join(str(common.PROJECTS), "")) and os.path.realpath(up) not in opened:
+        if os.path.lexists(os.path.join(up, ".git")):
+            raise Unread("a scope's worktrees do not list")
+        up = os.path.dirname(up)
+    return [top] + trees
+
+
+def stands(at, parts, but):
+    """Whether a path of PARTS, each a glob, stands under the folder AT: no plain file, and one that does not say counts. An
+    open repo's own checkout, in BUT, is none; a link or a linked worktree there may be a scope's. No folder in the temp folder is listed."""
+    part, rest, real = parts[0], parts[1:], os.path.realpath(at)
+    if common.is_glob(part) and within(real, temp_root()):   # below it, what is not listed may be there, and in it where a link leads to it
+        return (real != temp_root() or os.path.normpath(at) != real) and (os.path.isdir(real) or walled(real))
+    try:
+        names = listing(at) if common.is_glob(part) else [part]
+        for path in [os.path.join(at, n) for n in names if n == part or fnmatch.fnmatchcase(n.lower(), part.lower())]:
+            try:
+                if not rest and path in but and not os.path.islink(path) and not os.path.isfile(os.path.join(path, ".git")):
+                    continue
+                if stands(path, rest, but) if rest else not stat.S_ISREG(os.lstat(path).st_mode):
+                    return True
+            except (FileNotFoundError, NotADirectoryError):   # gone since the listing: another name may stand
+                continue
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    return False
+
+
+def taken(at, parts):
+    """The folders under AT that a glob entry's PARTS match, each part a folder's name. One that does not list is stands()'s to say."""
+    try:
+        names = [parts[0]] if not common.is_glob(parts[0]) else [] if within(os.path.realpath(at), temp_root()) else listing(at)
+    except OSError:
+        return
+    for path in [os.path.join(at, n) for n in names if n == parts[0] or fnmatch.fnmatchcase(n.lower(), parts[0].lower())]:
+        if parts[1:]:
+            yield from taken(path, parts[1:])
+        elif os.path.isdir(path):
+            yield path
+
+
+def lender(tree):
+    """The repository a linked worktree's `.git` file names, there or gone; "" for any other folder."""
+    at = git_file(tree).rpartition("/worktrees/")[0]
+    return at[:-5] if at.endswith("/.git") else at
+
+
+def checkouts_in(path, root):
+    """The checkouts straight in PATH, a checkout itself or a link too, or None where it does not list. Not looked for in the temp folder ROOT."""
+    if not os.path.isdir(path) or is_bare(path) or within(os.path.realpath(path), root):
+        return []
+    try:
+        found = [p for p in (os.path.join(path, n) for n in listing(path)) if os.path.lexists(os.path.join(p, ".git"))]
+        for p in found:   # one whose `.git` does not read is as one not seen
+            git_file(p)
+        return found
+    except OSError:
+        return None
+
+
+def left_here(top, entry, but):
+    """Whether a folder stands here named like what a scope's ENTRY names, or going on from it (a copy, a worktree beside it)."""
+    return stands("/" if entry.startswith("/") else top, (entry.strip("/") + "*").split("/"), but)
+
+
+def walled(path):
+    """Whether this login cannot say that PATH is there or not."""
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    return False
+
+
+def path_parts(path):
+    s = str(path)
+    parts = [n for n in reversed(s.split("/")) if n not in ("", ".")]
+    if s == "." or s.endswith("/") or s.endswith("/."):
+        parts.insert(0, ".")
+    return parts
+
+
+def check_chain(path, kind, what, optional=True):
+    """(real path, lstat) of PATH, or None where an optional path is genuinely absent. Walks from `/` through every
+    component with lstat, following valid links to KIND ('dir', 'file', or None for any). Dangling links, loops,
+    wrong types and unreadable ancestors raise Unread."""
+    s = str(path)
+    if not s or "\0" in s:
+        raise Unread("%s is no path" % what)
+    if kind == "file" and (s == "." or s.endswith("/") or s.endswith("/.")):
+        raise Unread("%s is no file" % what)
+    try:
+        os.fsencode(s)
+        whole = s if os.path.isabs(s) else os.path.join(os.getcwd(), s)
+    except (OSError, ValueError):
+        raise Unread("%s is no path" % what)
+    at, left, linked, hops = "/", path_parts(whole), None, 0
+    try:
+        st = os.lstat(at)
+        while left:
+            name = left.pop()
+            if name == ".":
+                st = os.lstat(os.path.join(at, "."))
+                continue
+            if name == "..":
+                st = os.lstat(os.path.join(at, ".."))
+                at = os.path.dirname(at)
+                continue
+            new = os.path.join(at, name)
+            try:
+                st = os.lstat(new)
+            except FileNotFoundError:
+                if linked is not None and len(left) >= linked:
+                    raise Unread("%s is behind a link that leads nowhere" % what)
+                if optional:
+                    return None
+                raise Unread("%s disappeared" % what)
+            if stat.S_ISLNK(st.st_mode):
+                hops += 1
+                if hops > 40:
+                    raise Unread("%s is behind links that go round" % what)
+                to = os.readlink(new)
+                if not to or "\0" in to:
+                    raise Unread("%s is behind a bad link" % what)
+                os.fsencode(to)
+                linked = len(left) if linked is None else min(linked, len(left))
+                left += path_parts(to)
+                at = "/" if to.startswith("/") else at
+                st = os.lstat(at)
+                continue
+            if left and not stat.S_ISDIR(st.st_mode):
+                raise Unread("%s lies below what is no folder" % what)
+            at = new
+    except Unread:
+        raise
+    except (OSError, ValueError):
+        raise Unread("%s does not read" % what)
+    if kind == "dir" and not stat.S_ISDIR(st.st_mode):
+        raise Unread("%s is no folder" % what)
+    if kind == "file" and not stat.S_ISREG(st.st_mode):
+        raise Unread("%s is no file" % what)
+    return at, st
+
+
+def _read_reg_file(path, what):
+    """Read a checked regular file's bytes, never following a link that replaced it."""
+    fd = None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise Unread("%s is no file" % what)
+        with os.fdopen(fd, "rb") as f:
+            fd = None
+            return f.read()
+    except Unread:
+        raise
+    except OSError:
+        raise Unread("%s does not read" % what)
+    finally:
+        if fd is not None:
+            close_once(fd)
+
+
+def _path_ok(v):
+    if not isinstance(v, str) or "\0" in v:
+        return False
+    try:
+        os.fsencode(v)
+    except ValueError:
+        return False
+    return True
+
+
+def _login_row_ok(r):
+    if not isinstance(r, dict):
+        return False
+    if "home" in r and r["home"] is not None and not _path_ok(r["home"]):
+        return False
+    if "label" in r and r["label"] is not None and not isinstance(r["label"], str):
+        return False
+    if "provider" in r and not (isinstance(r["provider"], str) and r["provider"]):
+        return False
+    if "via" in r and not isinstance(r["via"], str):
+        return False
+    if "enabled" in r and not isinstance(r["enabled"], bool):
+        return False
+    return True
+
+
+def read_scope_registry():
+    """Checked scope registry: dict when present, None when genuinely absent without an overlay; raises Unread otherwise."""
+    env_path = os.environ.get("CLAUDE_REPOS_JSON")
+    reg_path = env_path if env_path else Path(common.CONFIG) / "wharf" / "repos.json"
+    got = check_chain(reg_path, "file", "the scope registry", optional=True)
+    if got is None:
+        folder = check_chain(Path(common.CONFIG) / "regatta", "dir", "the core's config", optional=True)
+        try:
+            if folder is not None:
+                os.lstat(os.path.join(folder[0], "overlay"))   # the overlay's marker, a dangling link too
+                raise Unread("the scope registry does not read")
+        except FileNotFoundError:
+            pass
+        except OSError:
+            raise Unread("the core's config does not read")
+        return None
+    try:
+        reg, torn = common.read_registry(got[0])
+    except RecursionError:
+        reg, torn = None, True
+    if torn or reg is None or torn_registry(reg):
+        raise Unread("the scope registry does not read")
+    return reg
+
+
+def login_like(d):
+    """Whether the folder D may be a login's: it holds sessions or transcripts, or does not say. A lock's folder beside them is none."""
+    for n in ("sessions", "projects"):
+        try:
+            os.lstat(d / n)
+            return True
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            return True
+    return os.path.islink(d) and not os.path.exists(d)
+
+
+def guessed(d, home, logins):
+    """Whether the folder D of LOGINS is one the scan of HOME alone found: no registry row names it, so another tool's it may be."""
+    return d.parent == home and d.name.startswith(".claude") and d.name != ".claude" and logins.count(d) < 2 and login_like(d)
+
+
+def read_login_state(home=None):
+    """(dedup login dirs, checked raw login dirs, snapshot) from one checked read of accounts.json and
+    account-orca.json, passing the checked Orca snapshot to common.account_rows and common.account_home."""
+    home = Path(home) if home is not None else Path.home()
+    files = (os.environ.get("ACCOUNTS_FILE") or Path(common.CONFIG) / "lighthouse" / "accounts.json",
+             os.environ.get("ACCOUNT_ORCA_FILE") or common.orca_file(home))
+    parsed = []
+    for path, orca in zip(files, (False, True)):
+        got = check_chain(path, "file", "the login registry", optional=True)
+        if got is None:
+            parsed.append(None)
+            continue
+        raw = _read_reg_file(got[0], "the login registry")
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (ValueError, RecursionError):
+            raise Unread("the login registry is torn")
+        if not isinstance(data, dict):
+            raise Unread("the login registry is torn")
+        rows = [r for k, r in data.items() if not k.startswith("_")] if orca else data.get("accounts")
+        if not (orca or isinstance(rows, list)) or not all(_login_row_ok(r) for r in rows):
+            raise Unread("the login registry is torn")
+        parsed.append(data)
+    acc_data, orca_data = parsed
+    orca_dict = orca_data or {}
+    acc_rows = acc_data["accounts"] if acc_data is not None else []
+    raw_cands = [home / ".claude"]
+    try:   # a login's folder no row names has its sessions and transcripts all the same, as bin/hail reads them
+        raw_cands += [home / n for n in sorted(os.listdir(home)) if n.startswith(".claude") and n != ".claude" and login_like(home / n)]
+    except OSError:
+        raise Unread("the home folder does not list")
+    for a in common.account_rows(acc_rows, home, orca=orca_dict):
+        if a.get("provider", "claude") == "claude":
+            if a.get("via") == "orca":
+                entry = orca_dict.get(a.get("label"))
+                raw_home = entry.get("home") if isinstance(entry, dict) else None
+            else:
+                raw_home = a.get("home")
+            d = common.account_home(a, home, orca=orca_dict)
+            if a.get("via") != "orca" and raw_home and raw_home.startswith("~") and not raw_home.startswith("~/"):
+                raw_home = os.path.expanduser(raw_home)   # `~user/…`, which the core leaves as it is and `account` expands
+                d = None if raw_home.startswith("~") else Path(raw_home)
+            if raw_home and d is None:
+                raise Unread("a login's folder is no path")
+            if d is not None:
+                raw_cands.append(d)
+    checked_raw, dedup, seen, reals = [], [], set(), []
+    for d in raw_cands:
+        got = check_chain(d, "dir", "a .claude* entry of the home folder" if guessed(d, home, raw_cands) else "a login's folder", optional=True)
+        if got is None:
+            continue
+        checked_raw.append(d)
+        reals.append(got[0])
+        if got[0] not in seen:
+            seen.add(got[0])
+            dedup.append(d)
+    return dedup, checked_raw, (acc_data, orca_data, tuple(reals))
+
+
+def host_words(v):
+    return {w.strip().lower() for w in (v if isinstance(v, list) else [v]) if isinstance(w, str) and w.strip()}
+
+
+class Scopes:
+    """Which scope a session folder belongs to, from one registry read. A confidential scope claims every slug that holds
+    one of its repos' slugs anywhere, so a sibling name and a session started inside its scratch folder fall to it too: the
+    safe side. Built from the registry's own entries as well as the checkouts here, so a repo that is not cloned, or an
+    entry that is a glob, is claimed all the same. What no scope claims is open only where it is an open repo's, or where no
+    scope was: a worktree that is gone, or a checkout the registry does not name, may have been a scope's."""
+
+    def __init__(self, reg, here, root):
+        # own: this is the scope's own host. runs: the registry gives it this host, so its own pass runs here. may: its
+        # folders may stand here all the same (a checkout, a folder named like one, a repo's own `hosts`, no berths named, a node
+        # nobody reaches), so a nameless one is not judged open
+        self.marks, self.runs, self.own, self.may, self._nameless = {}, set(), set(), set(), None
+        self.reg = reg
+        reg = reg or {}
+        self.logins, _, self.login_snap = read_login_state()
+        self.root, temp = root, re.escape(common.project_slug(root))
+        base, builder = common.split_builder_row(here)
+        me = {here.lower(), str(base or here).lower()}
+        conf, repos, shared, bound = common.confidential_scopes(reg=reg), reg.get("repos") or {}, set(), {}
+        nodes, torn, unreached = common.nodes_here(reg, shared=shared, scoped=bound)
+        if torn or {bound[m] for m in me if m in bound} - set(reg.get("scopes") or {}) or common.config_read("wharf-runs/host")[1]:
+            raise Unread("which scope's node this is does not read")
+        tops = {str(common.PROJECTS), os.path.realpath(common.PROJECTS)}
+
+        def names_one(q):
+            """Not the projects folder or one above it, as a link or the repository git climbs to may be: that is in every slug."""
+            return not any(os.path.join(t, "").startswith(os.path.join(q, "")) for t in tops)
+        free = [k for k in repos if not any(common.scope_of_repo(k, reg={"scopes": {n: sc}})[0] for n, sc in conf.items())]
+        spelled = {os.path.join(t, k) for k in free for t in tops}
+        opened = set(map(os.path.realpath, spelled))
+        own = opened & {os.path.join(os.path.realpath(t), k) for k in free for t in tops}   # those that stand at an open key's own place
+        self.tops, self.opened, self.takes = tops, opened, set()   # takes: the folders the scopes' entries take, and the git folders they work in, by their real paths
+        named = opened | {os.path.realpath(os.path.join(t, k)) for sc in conf.values() for t in tops
+                          for k in list(repos) + (sc.get("repos") or []) if not common.is_glob(k)}
+        # a shared node, or an open scope's, is no scope's own; a builder's config dir holds no word on its node, so it cannot tell
+        shared |= {m for m, sc in nodes.items() if sc is None and bound.get(m) not in conf}
+        lent = set()   # the slugs of a scope's worktrees that no mark claims
+        alone = not me & shared and (not builder or any(m in nodes for m in me))
+        for name, sc in conf.items():
+            # scope_members reads a glob against bare keys alone, so an absolute one's keys are asked for by scope_of_repo
+            members = common.scope_members(sc, repos) + [k for k in repos if common.scope_of_repo(k, reg={"scopes": {name: sc}})[0]]
+            entries = [os.path.normpath(e) for e in sc.get("repos") or []]
+            texts = set()
+            for p in {os.path.normpath(os.path.join(t, k)) for t in tops for k in members + [e for e in entries if not common.is_glob(e)]}:
+                self.takes |= taken_by(p, opened)
+                at, others = p, opened - {os.path.realpath(p)}   # the open repos' checkouts
+                while not os.path.lexists(at) and any(os.path.dirname(at).startswith(os.path.join(t, "")) for t in tops):
+                    at = os.path.dirname(at)   # a folder not here now may be in the worktrees of the repository it lies in
+                got = [p] + trees_of(at, others)[1:]
+                above = [t for t in map(os.path.realpath, got[1:]) if os.path.realpath(p).startswith(os.path.join(t, ""))]
+                if len(got) > 1 and os.path.realpath(got[1]) in others or any(t in named or not names_one(t) for t in above):
+                    got = [p]   # git climbed to an open repo, or to what another entry names
+                # nor is a repository no entry names the scope's where it holds an open repo's checkout
+                got = [t for t in got if os.path.realpath(t) not in above
+                       or not any(o.startswith(os.path.join(os.path.realpath(t), "")) for o in others)]
+                # a stale record may name where an open repo's own clone stands now
+                got = [t for t in got if os.path.realpath(t) not in others or os.path.isfile(os.path.join(t, ".git")) or t != p and not os.path.lexists(t)]
+                # a session started in a checkout that is a link is named by the real path
+                texts |= {common.project_slug(q) for t in got for q in (t, os.path.realpath(t)) if names_one(q)}
+                texts |= {common.project_slug(os.path.join(t, "transcripts", os.path.basename(p))) for t in tops}
+            texts |= {t[:SLUG_MAX] + "-" for t in texts if len(t) > SLUG_MAX}
+            # the core mirrors a repo's transcripts by its last name alone
+            mirrored = {e.rsplit("/", 1)[-1] for e in entries}
+            mirrors = [os.path.join("transcripts", m) for m in mirrored if common.is_glob(m) and m.strip("*")]
+            pats = {re.escape(t) for t in texts if t.strip("-")} | {slug_pattern(os.path.join(t, e)) for t in tops for e in entries + mirrors}
+            self.marks[name] = re.compile("|".join(sorted(pats)), re.I) if pats else None
+            yard, berths = host_words(sc.get("yard")) & me, sc.get("berths")
+            if name in {nodes.get(m) for m in me} or yard and alone:
+                self.own.add(name)
+            if name in self.own or yard or isinstance(berths, list) and host_words(berths) & me:
+                self.runs.add(name)
+            if name in self.runs or not isinstance(berths, list) or name in (unreached or {}) \
+                    or any(common.repo_clones_on(k, reg, m) for k in members for m in me) \
+                    or any(left_here(t, e, spelled) for t in tops for e in members + entries) \
+                    or any(c in e.rstrip("*") for e in entries for c in "*?["):   # it takes a repo below the parts left_here reads
+                self.may.add(name)
+            for q in [q for t in tops for e in entries if common.is_glob(e) for q in taken("/" if e.startswith("/") else t, e.strip("/").split("/"))]:
+                lent |= {common.project_slug(x)[:SLUG_MAX] for x in self.lends(q, own, spelled) if names_one(x)}
+        # nor is one that stands beside the checkouts or in an open repo's place, its repository gone
+        homes = dict.fromkeys(tops, None)
+        homes.update({os.path.join(o, ".claude", "worktrees"): o for o in opened if not within(o, root)})   # the temp folder's are not listed
+        plain = [checkouts_in(os.path.join(t, n), root) for t in tops for n in listing(t)] if self.marks else []   # what stands deeper still, a slug says
+        deeper = [(p, None) for found in plain for p in found or []]
+        base, self.hidden = os.path.join(root, "claude-%d" % os.getuid()), None in plain   # hidden: whose some path here is cannot be known
+        self._base, self._names, self._strays = base, {}, {}
+        above = common.project_slug(base) + "-"
+        for tree, of in [(t, None) for t in sorted(spelled)] + deeper + [(os.path.join(h, n), o) for h, o in homes.items() for n in listing(h)]:
+            whose, real = self.claims(common.project_slug(lender(tree))), os.path.realpath(tree)
+            # what stands in the temp folder, or whose own repository does, may be anyone's: a path that is absent has none of its own
+            hidden = within(real, root) and not os.path.isfile(real) or os.path.lexists(os.path.join(tree, ".git")) and in_temp(tree) or self.astray(tree, of) not in (False, SUBMODULE)
+            if whose or hidden and self.marks:
+                self.may |= set(whose)
+                # a link to all of the login's sessions, or to a folder above them, hides none and is not their slug's, bar where a repository stands there
+                over = lambda q: within(base, q) and not os.path.lexists(os.path.join(q, ".git"))
+                self.hidden = self.hidden or not whose and not over(real)
+                lent |= {common.project_slug(q)[:SLUG_MAX] for q in (tree, real) if not over(q)}
+        # a slug the login's own folder in the temp folder goes on from is no name for the sessions there
+        self.lent = re.compile("(?:%s)(?:-|$)" % ("|".join(re.escape(l) + ("(?!%s)" % re.escape(above[len(l):]) if above.startswith(l + "-") else "")
+                                                           for l in sorted(lent)) or "(?!)"))
+        # an open key that links to a scope's checkout is none of the open repos
+        paths = {q for k in free for t in tops for q in (os.path.join(t, k), os.path.realpath(os.path.join(t, k))) if names_one(q)
+                 and not self.claims(common.project_slug(os.path.realpath(os.path.join(t, k))))}
+        # a session started inside another's folder by project still names the project
+        self.open = re.compile("(?:%s-claude-[0-9]+-)*(?:%s)(?:--claude-|-%s(?:-|$)|$)" % (temp, "|".join(
+            sorted(re.escape(common.project_slug(p)) for p in paths)) or "(?!)", UUID.pattern))
+        self.numbered_in = re.compile(temp + "-claude-[0-9]+-s-([0-9]{12})(?![0-9])")
+        self.keyed, self.places = paths, [(p, common.project_slug(p)) for p in sorted(paths) + [base]]
+
+    def lends(self, q, own, spelled):
+        """The paths of the scope's that no mark claims, for the folder Q a glob entry takes: Q's own and its worktrees'. OWN: the open repos'
+        checkouts that stand at a key's own place; SPELLED: each key's path."""
+        real = os.path.realpath(q)
+        self.takes |= taken_by(q, self.opened)
+        if real in own and not self.claims(common.project_slug(real)) or in_temp(q):   # an open key may link to a scope's checkout
+            return []
+        trees, rel = common.worktree_records(q), ""
+        for repo in [q] + trees[:1]:
+            for at in (".git", "."):
+                read_records(os.path.join(repo, at, "worktrees"))
+        first = os.path.realpath(trees[0]) if trees else ""
+        if first in self.opened and first != real:   # an open repo's worktree, or a folder in one: that repo's
+            return []
+        if first != real and not os.path.lexists(os.path.join(q, ".git")):   # a folder of a repository no key names: so in each of its worktrees
+            up = next((t for t in map(os.path.realpath, trees) if within(real, t)), None)
+            trees, rel = (trees, os.path.relpath(real, up)) if up else ([], "")
+        trees = [os.path.join(t, rel) for t in trees if os.path.realpath(t) not in own or not os.path.isdir(os.path.join(t, ".git"))]
+        return [x for t in trees for x in (os.path.normpath(t), os.path.realpath(t))] + [real] + [o for o in spelled if os.path.realpath(o) == real]
+
+    def own_homes(self):
+        """The git folders of the open repos' own checkouts, wherever each is kept: a linked worktree's is its repository's, so none. Raises
+        where one does not read."""
+        own = set()
+        for o in self.opened:
+            if not self.claims(common.project_slug(o)) and not linked_to(git_file(o)):
+                own |= {git_home(o) or (o if is_bare(o) else "")} - {""}
+        return own
+
+    def strange(self, tree):
+        """Whether TREE is a worktree whose repository is not surely one no scope's entry reaches: gone, elsewhere, or round what an entry takes.
+        SUBMODULE for one in its place: whose it is only its own sessions' folders ask, as the checkout round it is judged by itself."""
+        if os.path.isdir(os.path.join(tree, ".git")) and not os.path.islink(os.path.join(tree, ".git")):
+            return False
+        try:
+            home = git_home(tree)
+            if home is None:
+                return False
+            if self.in_its_place(tree, home):
+                return SUBMODULE
+            own = self.own_homes()
+        except OSError:
+            return True
+        repo, _, rest = (home + "/").rpartition("/.git/")
+        repo = repo or home   # or a bare one
+        # a git folder in another one, or in a checkout, is a submodule's: an open repo's only as an open key's own, with nothing of a scope's in or round it
+        if (repo != home and rest or in_git_folder(home) or self.inside_one(repo)) and (
+                home not in own or any(within(home, t) or within(t, home) for t in self.takes)):
+            return True
+        if repo in self.opened and not self.claims(common.project_slug(repo)):
+            return False
+        return not (repo and os.path.isdir(home) and any(within(repo, t) for t in self.tops)) \
+            or bool(self.claims(common.project_slug(repo))) or any(within(repo, t) or within(t, repo) for t in self.takes)
+
+    def in_its_place(self, tree, home):
+        """Whether TREE, its git folder HOME, is a submodule that stands in a checkout of the repository it belongs to, one that is judged by itself:
+        in the projects folder, or an open key's. A worktree made from one may stand anywhere, and so may a copy."""
+        whole, p, up = home, home, os.path.realpath(tree)
+        while p != os.path.dirname(p):   # a submodule's own may hold more of them
+            p = os.path.dirname(p)
+            whole = p if is_bare(p) else whole
+        if "/modules/" not in home[len(whole):] or not os.path.isdir(home) or linked_to(git_file(tree)):
+            return False
+        while up != os.path.dirname(up):
+            up = os.path.dirname(up)
+            if git_home(up) == whole:
+                return any(up.startswith(os.path.join(t, "")) for t in self.tops) or any(within(up, o) for o in self.opened)
+        return False
+
+    def inside_one(self, repo):
+        """Whether the repository REPO stands in another's checkout, as a submodule that kept its `.git` folder does."""
+        up = os.path.dirname(repo)
+        while any(up.startswith(os.path.join(t, "")) for t in self.tops):
+            if os.path.lexists(os.path.join(up, ".git")) or is_bare(up):
+                return True
+            up = os.path.dirname(up)
+        return False
+
+    def claims(self, slug):
+        return [n for n, m in self.marks.items() if m is not None and m.search(slug)]
+
+    def of_slug(self, slug):
+        """None: no scope's. A scope's name. False: two scopes claim it, so nobody's pass takes it."""
+        hits = self.claims(slug)
+        return None if not hits else hits[0] if len(hits) == 1 else False
+
+    def of_session(self, slug):
+        """Whose the sessions of a project slug are: the scope's that claims it, open where it is an open repo's, else a
+        nameless folder's."""
+        whose = self.of_slug(slug)
+        if whose is not None or self.open.match(slug) and not self.lent.search(slug):
+            return self.settled(whose, slug)
+        return self.of_submodule() if whose is None and self.marks and self.stray(slug) == SUBMODULE else self.nameless()
+
+    def of_submodule(self):
+        """Whose a session started in a submodule is: a scope's on its own node where the registry has no other, else nobody's."""
+        return self.nameless() or False if len(self.marks) == 1 else False
+
+    def settled(self, whose, slug):
+        """WHOSE, but for an open slug on whose path a checkout stands that is not the open repo's own: a nameless folder's, and never open."""
+        if whose is not None or not self.marks or not self.stray(slug):
+            return whose
+        if self.stray(slug) == SUBMODULE:
+            return self.of_submodule()
+        if not self.hidden:   # nor is it known whose what says nothing of itself is
+            self.hidden, self._nameless = True, None
+        return self.nameless() or False
+
+    def astray(self, tree, of):
+        """Whether TREE, a folder under the open repo's checkout OF or the temp folder's sessions, is a checkout of anything but OF's own repository,
+        SUBMODULE for one in its place.
+        For None, a folder under the projects folder alone: whether it is a worktree that may be a scope's, as strange() says it."""
+        if of is None:
+            return os.path.lexists(os.path.join(tree, ".git")) and self.strange(tree)
+        if os.path.islink(tree) and within(os.path.realpath(tree), self.root):
+            return True
+        if not os.path.lexists(os.path.join(tree, ".git")):   # a bare repository is one too, bar a session's own and a checkout's `.git`
+            return of != self._base and os.path.basename(tree) != ".git" and is_bare(tree)
+        try:
+            if of == self._base:   # no git file is read there: a clone's folder is the session's own, a file or a link may lead anywhere
+                return not stat.S_ISDIR(os.lstat(os.path.join(tree, ".git")).st_mode)
+            home = git_home(tree)
+            return not home or home != git_home(of) and (self.in_its_place(tree, home) and SUBMODULE or True)
+        except OSError:
+            return True
+
+    def stray(self, slug):
+        """astray_on()'s answer, asked once: names that go on from each other for ever ask it of themselves."""
+        if slug not in self._strays:
+            self._strays[slug] = False
+            self._strays[slug] = self.astray_on(slug)
+        return self._strays[slug]
+
+    def astray_on(self, slug):
+        """Whether such a checkout stands where a session of the open SLUG may have started: on SLUG's path from an open repo's checkout, or
+        in a session's folder; for a slug that is no open repo's, on its path from the projects folder. A slug names many paths, and one the CLI cut
+        names no end: each that stands counts. What is gone says nothing. SUBMODULE where one in its place is all that does."""
+        cut, start, named = len(slug) > SLUG_MAX, self.places, self.open.match(slug)
+        if not named:   # an open key's checkout that is kept elsewhere is a start too
+            start = [(p, s) for p, s in start if not any(p.startswith(os.path.join(t, "")) for t in self.tops)] + [(t, common.project_slug(t)) for t in sorted(self.tops)]
+        slug, found = slug[:SLUG_MAX], False
+        todo = [(at, slug[len(s):], at if at == self._base or named and at not in self.tops else None) for at, s in start if slug.startswith(s + "-")]
+        while todo:
+            at, rest, of = todo.pop()
+            if at not in self._names:
+                try:
+                    self._names[at] = [(n, "-" + common.project_slug(n)) for n in (ours(at) if within(at, self.root) else listing(at))]
+                except (FileNotFoundError, NotADirectoryError):
+                    self._names[at] = []
+                except OSError as x:
+                    self._names[at] = [] if x.errno == errno.ELOOP else None   # a link in the temp folder leads to another path's slug
+            if self._names[at] is None:
+                return True
+            for n, s in self._names[at]:
+                if at == self._base and n != "s" and (self.lent.search(n) or not self.open.match(n) or self.of_slug(n) is not None):
+                    if cut and s.startswith(rest):   # the cut may have left out what says it goes on from this one
+                        return True
+                    if (rest == s or rest.startswith(s + "-")) and self.of_slug(n) is None and self.stray(n) == SUBMODULE:   # started inside such a session
+                        found = SUBMODULE
+                    continue   # not the open pass's to look into
+                if rest == s or rest.startswith(s + "-") or cut and s.startswith(rest):
+                    # an open key's own checkout is a start of its own; and past the cut no link is a place, as a session is named by the real path
+                    own = os.path.join(at, n) in self.keyed
+                    if len(rest) >= len(s) and own and of is not None or len(rest) < len(s) and os.path.islink(os.path.join(at, n)):
+                        continue
+                    stray = at == self._base and n != "s" and self.stray(n) or not (own and of is None) and self.astray(os.path.join(at, n), of)   # nor inside a session that is not open
+                    if stray and stray != SUBMODULE:
+                        return True
+                    found = found or stray
+                    if len(rest) > len(s):
+                        todo.append((os.path.join(at, n), rest[len(s):], of))
+                    elif cut and n != ".git" and not os.path.islink(os.path.join(at, n)):   # it goes on below, who knows where
+                        todo.append((os.path.join(at, n), "", of))
+        return found
+
+    def parent(self, slug):
+        """The number of the session whose `s/<n>` folder a session was started in: it is whose that one is, bar in a worktree
+        there that may be a scope's."""
+        got = self.numbered_in.match(slug)
+        return got.group(1) if got and self.of_slug(slug) is None and not self.lent.search(slug) else None
+
+    def nameless(self):
+        """Whose a folder is here that says nothing of its session's project (a tool's loose working name, or an `s/<n>` with no
+        transcript, as a headless call leaves): open where the registry runs no confidential scope and none has left a slug in the
+        temp folder or a login, the scope's on its own host, else nobody can say (False), as where a path here leads to a repository not to be read."""
+        if self._nameless is None:
+            here = set(self.may)
+            for names, d in [(ours, os.path.join(self.root, "claude-%d" % os.getuid()))] + [(listing, os.path.join(str(d), "projects")) for d in self.logins]:
+                try:
+                    said = names(d)
+                    here |= {self.of_slug(n) for n in said} - {None}
+                    self.hidden = self.hidden or bool(self.marks) and any(
+                        not self.numbered_in.match(n) and not self.lent.search(n) and self.of_slug(n) is None and self.stray(n) not in (False, SUBMODULE)
+                        for n in said)
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    here.add(False)   # whose sessions left what is not known
+            its = len(here) == 1 and here == self.own and not (self.hidden and len(self.marks) > 1)   # hidden: another scope's, it may be
+            self._nameless = ((False if self.hidden else None) if not here else next(iter(here)) if its else False,)
+        return self._nameless[0]
+
+
+def same_owner(whose, scope):
+    """WHOSE (None open, a scope's name, False nobody's) is this pass's: False equals neither."""
+    return whose is not False and whose == scope
+
+
+def numbered(scopes, scope):
+    """(the `n` of every session a login's transcripts place in this pass, whether every folder asked listed). The pass is
+    SCOPE's, or the open one for None, and only folders of its own slugs are listed. For False: the sessions that are nobody's."""
+    out, whole, mine, inner = set(), True, [], []
+    for d in scopes.logins:
+        top = os.path.join(str(d), "projects")
+        try:
+            names = listing(top)
+        except OSError:
+            whole = False
+            continue
+        for slug in names:
+            if scopes.parent(slug):
+                inner.append((scopes.parent(slug), os.path.join(top, slug)))
+            elif scopes.of_session(slug) == scope:
+                mine.append(os.path.join(top, slug))
+    while mine:
+        for p in mine:
+            try:   # a Remote Control session's transcript lies in a folder of its id
+                ids = {n[:-6] if n.endswith(".jsonl") else n for n in listing(p)}
+            except OSError:
+                whole = False
+                continue
+            out |= {number_of(i) for i in ids if UUID.fullmatch(i)}
+        mine = [p for n, p in inner if n in out and scopes.settled(scope, os.path.basename(p)) == scope]   # then the sessions started inside a placed one's folder
+        inner = [(n, p) for n, p in inner if n not in out]
+    return out, whole
+
+
+# ---- what is in use ---------------------------------------------------------------------------------------------
+
+def _read_proc_file(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file")
+        with os.fdopen(fd, "rb") as f:
+            fd = None
+            return f.read()
+    finally:
+        if fd is not None:
+            close_once(fd)
+
+
+def _started(d):
+    """When the process or thread of the folder D started, by the kernel's count; None where it does not say."""
+    try:
+        return _read_proc_file(os.path.join(d, "stat")).rpartition(b")")[2].split()[19]
+    except (OSError, IndexError):
+        return None
+
+
+def _vanished(d, was):
+    """Whether the process of folder D is gone, or another has its number since it started at WAS. Never by the folder's inode, which the
+    kernel may make anew for a process that runs on."""
+    try:
+        os.stat(d)
+    except OSError as x:
+        return x.errno in GONE_ERR
+    now = _started(d)
+    return was is not None and now is not None and now != was
+
+
+class Uses:
+    """One reading of every process: the temp paths they hold, to three parts under the root, the sessions named,
+    the 12-digit numbers and listed loose names standing anywhere in what was read, and whether a process of this login
+    stands in the temp root itself."""
+
+    def __init__(self, root):
+        self.paths, self.sids, self.nums, self.loose, self._seen, self.socks = set(), set(), set(), set(), set(), set()   # socks: the last names of the sockets bound
+        self.in_root = False
+        roots = {root, "/tmp"} if root == os.path.realpath("/tmp") else {root}
+        self._roots = roots
+        part = r"/+([A-Za-z0-9._-]+)"
+        self.find = re.compile("(?:%s)%s(?:%s(?:%s)?)?" % ("|".join(re.escape(r) for r in sorted(roots)), part, part, part))
+        self.root, uid, proc = root, os.getuid(), proc_root()
+        pids = self._pids(proc)
+        try:
+            raw = _read_proc_file(os.path.join(proc, "self", "mountinfo"))
+        except OSError:
+            raise Unread("the process table's mounts do not read")
+        self.mounts = self._mounts(raw)
+        if not self.mounts:
+            raise Unread("the process table's mounts are empty")
+        self._base = max((m for m in reversed(self.mounts) if within(self.root, m[2])), key=lambda m: len(m[2]), default=None)
+        if self._base is None:
+            raise Unread("the process table's mounts hold no temp folder")   # a chroot: what is mounted there shows under other paths
+        self.mount_points = set()
+        self._binds(raw)
+        try:
+            self._sockets(_read_proc_file(os.path.join(proc, "net", "unix")))
+        except OSError:
+            raise Unread("the process table's sockets do not read")
+        spaces, missed = set(), []
+        for kind in ("mnt", "net"):
+            try:
+                space = os.readlink(os.path.join(proc, "self", "ns", kind))
+            except OSError:
+                space = None
+            if space is not None:
+                spaces.add(space)
+        done = set()
+        for _ in range(PID_READS):   # again for what started meanwhile: a parent may hand its folder to a child and end
+            for pid in pids:
+                self._scan_pid(os.path.join(proc, pid), uid, spaces, missed)
+            done.update(pids)
+            pids = [p for p in self._pids(proc) if p not in done]
+            if not pids:
+                break
+        for space, kind, d, st0 in missed:
+            if space in spaces or _vanished(d, st0):
+                continue
+            try:
+                os.readlink(os.path.join(d, "ns", kind))
+            except OSError as x:
+                if x.errno in GONE_ERR or x.errno in PERM_ERR:
+                    continue
+            raise Unread("a live process's %s do not read" % ("mounts" if kind == "mnt" else "sockets"))
+
+    @staticmethod
+    def _pids(proc):
+        try:
+            pids = [p for p in os.listdir(proc) if p.isdigit()]
+        except OSError as x:
+            raise Unread("the process table does not list (%s)" % x.strerror)
+        if not pids:
+            raise Unread("the process table lists no process")
+        return pids
+
+    def _scan_pid(self, d, uid, spaces, missed):
+        try:
+            st0 = os.stat(d)
+        except OSError as x:
+            if x.errno in GONE_ERR:
+                return   # it ended
+            raise Unread("a process entry does not read")
+        if not stat.S_ISDIR(st0.st_mode):
+            return
+        mine, st0 = st0.st_uid == uid, _started(d)
+        hollow = self._scan_task(d, st0, mine, spaces, missed)
+        if not mine:
+            return
+        try:   # where its main thread ended, what its other threads hold shows under them alone; each may have a working folder and descriptors of its own
+            tids = [t for t in os.listdir(os.path.join(d, "task")) if t != os.path.basename(d)]
+        except OSError as x:
+            self._check(d, st0, mine, x, "a live process's threads do not list", PERM_ERR)
+            return
+        for tid in tids:
+            t = os.path.join(d, "task", tid)
+            try:
+                os.stat(t)
+            except OSError as x:
+                if x.errno in GONE_ERR:
+                    continue
+                raise Unread("a live process's thread does not read")
+            if hollow:
+                self._scan_task(t, _started(t), mine, spaces, missed)
+            else:
+                self._links(t, _started(t), mine)
+
+    def _scan_task(self, d, st0, mine, spaces, missed):
+        """Read the process or thread folder D. True where it is this login's and shows no memory or no working folder: its main
+        thread may have ended while others run."""
+        cmd_text, hollow = None, False
+        for name in ("cmdline", "environ", "maps") if mine else ("cmdline",):
+            try:
+                text = os.fsdecode(_read_proc_file(os.path.join(d, name)))
+            except OSError as x:
+                why = "a live process's %s does not read" % ("command line" if name == "cmdline" else "entry")
+                if self._check(d, st0, mine, x, why, () if name == "cmdline" else PERM_ERR):
+                    return False
+                continue
+            self.take(text)
+            if name == "cmdline":
+                cmd_text, hollow = text, mine and not text
+        links = self._links(d, st0, mine)
+        if links is None:
+            return False
+        cwd, at_root = links
+        hollow = hollow or mine and cwd is None
+        if cwd and cmd_text is not None and within(cwd, self.root):
+            self._relative(cmd_text, cwd)
+        for kind in ("mnt", "net"):   # a sandbox's bind mounts show under other paths inside it, its sockets there alone
+            try:
+                space = os.readlink(os.path.join(d, "ns", kind))
+            except OSError as x:
+                if self._check(d, st0, mine, x, "a live process's namespace does not read", PERM_ERR + (errno.ENOENT,)):
+                    return False
+                if x.errno not in PERM_ERR:
+                    continue
+                space = None   # the link alone is refused: the tables behind it may read
+            if space in spaces:
+                continue
+            try:
+                raw = _read_proc_file(os.path.join(d, "mountinfo" if kind == "mnt" else "net/unix"))
+            except OSError as x:
+                why = "a live process's %s do not read" % ("mounts" if kind == "mnt" else "sockets")
+                if self._check(d, st0, mine, x, why, PERM_ERR + (errno.ENOENT, errno.EINVAL)):
+                    return False
+                if mine and space is not None and x.errno in GONE_ERR + (errno.EINVAL,):
+                    missed.append((space, kind, d, st0))
+                continue
+            if raw not in self._seen:
+                self._seen.add(raw)
+                if kind == "mnt":
+                    self._binds(raw)
+                else:   # the bound sockets' paths: a process's own link to one names no path
+                    self._sockets(raw)
+            # a process in a chroot sees only the mounts under its own root, so its table answers for no sibling
+            if space is not None and (kind == "net" or at_root and raw):
+                spaces.add(space)
+        return hollow
+
+    def _links(self, d, st0, mine):
+        """Take where the links of the process or thread folder D lead: (its working folder, "" where that is refused, None where it shows
+        none; whether its root is `/`), or None where it went."""
+        fds, at_root, cwd = [], False, ""
+        try:
+            fds = ["fd/" + n for n in os.listdir(os.path.join(d, "fd"))]
+        except OSError as x:
+            if self._check(d, st0, mine, x, "a live process's descriptors do not list", PERM_ERR):
+                return None
+        for link in ["cwd", "root", "exe"] + fds:
+            try:
+                to = os.readlink(os.path.join(d, link))
+            except OSError as x:
+                if self._check(d, st0, mine, x, "a live process's link does not read", PERM_ERR + (errno.ENOENT,)):
+                    return None
+                cwd = None if link == "cwd" and x.errno == errno.ENOENT else cwd
+                continue
+            at_root = at_root or link == "root" and to == "/"
+            if link == "cwd":
+                cwd = to
+                if mine and os.path.normpath(to) in self._roots:
+                    self.in_root = True
+            self.take(to)
+        return cwd, at_root
+
+    @staticmethod
+    def _check(d, st0, mine, x, why, allow):
+        """Handle OSError X on D: True if vanished, False to skip, else raise Unread(WHY)."""
+        if not mine:
+            return False
+        if _vanished(d, st0):
+            return True
+        if x.errno in allow or allow and x.errno == errno.ESRCH:   # a main thread that ended has no memory to read: go on
+            return False
+        raise Unread(why)
+
+    def _relative(self, cmd_text, cwd):
+        """What the arguments of a process that stands in the temp root name from there (`s/012345678901/serve.py`, `--at=x`)."""
+        for w in cmd_text.split("\0"):
+            for to in {w, w.partition("=")[2]} - {""}:
+                self.take(os.path.normpath(os.path.join(cwd, to)))
+
+    def _sockets(self, raw):
+        """A socket table's paths, and the last name of each: the kernel lists a path as it was given, relative or through a link."""
+        self.take(os.fsdecode(raw))
+        rows = re.split(rb"(?m)^[0-9A-Fa-f]+:(?: +[^ \n]+){6}(?: |$)", raw)[1:]   # by the row's head: a name may hold a line's end
+        self.socks |= {os.path.basename(os.fsdecode(r[:-1])) for r in rows}
+
+    @staticmethod
+    def _mounts(raw):
+        """[(device, root inside it, mount point)] of a mountinfo file's bytes."""
+        rows = [os.fsdecode(l).split(" ") for l in raw.splitlines()]
+        return [(r[2], unescaped(r[3]), unescaped(r[4])) for r in rows if len(r) > 5]
+
+    def _binds(self, raw):
+        """What a mountinfo file's bytes name: each mount whose source lies under the temp root, as this host names it, each mount
+        point under it, and whatever stands in a row's own text (an overlay's folders, a session's id in a source)."""
+        self.take(unescaped(os.fsdecode(raw)))
+        base = self._base
+        for dev, inner, target in self._mounts(raw):
+            if within(target, self.root):
+                self.mount_points.add(target)
+            if base is not None and dev == base[0] and within(inner, base[1]):
+                self.take(os.path.normpath(os.path.join(base[2], os.path.relpath(inner, base[1]))))
+
+    def take(self, text):
+        self.paths |= named_paths(self.find, text)
+        self.sids |= set(UUID.findall(text))
+        self.nums |= set(NUM_WORD.findall(text))
+        self.loose |= set(LOOSE_WORD.findall(text))
+
+    def mounted(self, path):
+        return any(within(mp, path) for mp in self.mount_points)
+
+
+def named_paths(find, text):
+    """Every path under the temp root that TEXT names, to three parts, with each folder above it."""
+    out = set()
+    for m in find.finditer(text):
+        got = [g for g in m.groups() if g]
+        for n in range(1, len(got) + 1):
+            p = "/".join(got[:n])
+            out |= {p, p.rstrip(".-_")}   # a path that ends a sentence in a prompt
+    return out
+
+
+def unescaped(s):
+    """A mountinfo field as the path it names: the kernel writes a space as \\040."""
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), s)
+
+
+def words_of(sids):
+    """Every word a session's folder may be named by: its id, and its number."""
+    return set(sids) | {number_of(s) for s in sids}
+
+
+def named(word, words):
+    """Whether a folder's WORD, its session's id or number, is one of WORDS, the number of an id included."""
+    return bool(word) and (word in words or bool(UUID.fullmatch(word)) and number_of(word) in words)
+
+
+def pid_alive(pid):
+    if isinstance(pid, bool) or not (isinstance(pid, int) or isinstance(pid, str) and pid.isascii() and pid.isdigit()):
+        return True   # no pid to judge: the safe side
+    try:
+        n = int(pid)
+        if n <= 0 or n > 0x7fffffff:
+            return True
+        os.kill(n, 0)
+    except (ValueError, TypeError, OverflowError):
+        return True
+    except OSError as x:
+        return x.errno != errno.ESRCH
+    return True
+
+
+def read_texts(folder, suffix, what, utf8=True, optional=True, but=None):
+    """Each file in FOLDER whose name ends SUFFIX, and not BUT, strictly checked. A genuinely absent optional folder is empty; a bad
+    ancestor, unreadable folder, non-regular match, dangling link or disappeared entry raises Unread."""
+    got = check_chain(folder, "dir", "%s's folder" % what, optional=optional)
+    if got is None:
+        return
+    real_dir = got[0]
+    try:
+        names = sorted(os.listdir(real_dir))
+    except OSError:
+        raise Unread("%s's folder does not list" % what)
+    for n in names:
+        if not n.endswith(suffix) or but and n.endswith(but):
+            continue
+        entry = check_chain(os.path.join(real_dir, n), "file", what, optional=False)
+        raw = _read_reg_file(entry[0], what)
+        if utf8:
+            try:
+                yield raw.decode("utf-8")
+            except UnicodeDecodeError:
+                raise Unread("%s is torn" % what)
+        else:
+            yield os.fsdecode(raw)
+
+
+def orca_session_dirs(home):
+    """Every Orca profile's `sessions/` folder under HOME: in Orca's data folder on Linux, by the default and by this
+    environment's XDG_CONFIG_HOME (the app may have run without it), and in the Mac's."""
+    config = [os.path.join(str(home), ".config")] + [d for d in (os.environ.get("XDG_CONFIG_HOME"),) if d]
+    return [d for data in config + [os.path.join(str(home), "Library", "Application Support")]
+            for d in _profile_sessions(os.path.join(data, "orca", "claude-profiles"))]
+
+
+def _profile_sessions(root):
+    """Each `sessions/` folder of the profiles in ROOT, checked from `/` through each profile, home and sessions."""
+    got = check_chain(root, "dir", "the Orca profiles folder", optional=True)
+    if got is None:
+        return []
+    real_root = got[0]
+    try:
+        names = sorted(os.listdir(real_root))
+    except OSError:
+        raise Unread("the Orca profiles folder does not list")
+    out = []
+    for n in names:
+        prof = os.path.join(real_root, n)
+        try:
+            st = os.lstat(prof)
+        except OSError:
+            raise Unread("an Orca profile does not read")
+        if stat.S_ISREG(st.st_mode):
+            continue   # ignore ordinary non-profile files
+        p_got = check_chain(prof, "dir", "an Orca profile", optional=False)
+        h_got = check_chain(os.path.join(p_got[0], "home"), "dir", "an Orca profile's home", optional=True)
+        if h_got is None:
+            continue
+        s_got = check_chain(os.path.join(h_got[0], "sessions"), "dir", "an Orca profile's sessions folder", optional=True)
+        if s_got is not None:
+            out.append(s_got[0])
+    return out
+
+
+def live_session_dirs(scopes=None, home=None):
+    """[(folder, whether it is but guessed to be a login's: no row names it, and no transcripts lie beside it)]: every checked `sessions/` folder for this login, deduplicated after every
+    candidate path is checked. When SCOPES is given, rechecks the scope and login registries against the selection snapshots."""
+    home = Path(home) if home is not None else Path.home()
+    if scopes is not None and read_scope_registry() != scopes.reg:
+        raise Unread("the scope registry changed")
+    _, checked_raw, snap = read_login_state(home)
+    if scopes is not None and snap != scopes.login_snap:
+        raise Unread("the login inventory changed")
+    cands, guess = [], set()
+    own = os.environ.get("CLAUDE_CONFIG_DIR")
+    if own:
+        own_got = check_chain(own, "dir", "the session config folder", optional=True)
+        if own_got is not None:
+            s_got = check_chain(os.path.join(own_got[0], "sessions"), "dir", "a session record's folder", optional=True)
+            if s_got is not None:
+                cands.append(s_got[0])
+    for d in checked_raw:
+        s_got = check_chain(os.path.join(str(d), "sessions"), "dir", "a session record's folder", optional=True)
+        if s_got is not None:
+            another = guessed(d, home, checked_raw) and not os.path.lexists(d / "projects")   # one with transcripts too is a login's
+            (guess.add if another else cands.append)(s_got[0])
+    cands += orca_session_dirs(home)
+    return [(p, False) for p in dict.fromkeys(cands)] + [(p, True) for p in sorted(guess - set(cands))]
+
+
+def live_sessions(scopes=None):
+    """recorded_live()'s answer. What does not read is read once more: a record may be caught as it is written, or as it goes."""
+    try:
+        return recorded_live(scopes)
+    except Unread:
+        time.sleep(LOOK_S)   # one that is being replaced is back by then
+        return recorded_live(scopes)
+
+
+def recorded_live(scopes=None):
+    """Every session a login's or Orca profile's registry records with a live pid, or with one of another process table, which this
+    one cannot ask (fork_claude_session.py's own `linux` names none). Any unreadable folder/file, torn JSON, missing or invalid sessionId, or mid-pass login/scope inventory
+    change raises Unread, bar a record with neither `pid` nor `sessionId` in a folder but guessed to be a login's: another tool's file."""
+    out, here = set(), pid_domain()
+    for d, guess in live_session_dirs(scopes):
+        for text in read_texts(d, ".json", "a session record", optional=False):
+            try:
+                rec = json.loads(text)
+            except (ValueError, RecursionError):
+                raise Unread("a session record is torn")
+            if not isinstance(rec, dict):
+                raise Unread("a session record is torn")
+            if guess and not {"pid", "sessionId"} & set(rec):   # another tool's file; in a login's own folder it may be a new CLI's record
+                continue
+            sid_val = rec.get("sessionId")
+            if not isinstance(sid_val, str) or not UUID.fullmatch(sid_val):
+                raise Unread("a session record is torn")
+            forked = rec.get("pidDomain") == "linux" and rec.get("version") == "fork_claude_session.py"
+            if rec.get("pidDomain") not in (None, here) and not forked or pid_alive(rec.get("pid")):
+                out.add(sid_val)
+    return out
+
+
+def queue_entries(root, registry):
+    """(unfinished entries, pending texts), or Unread for any failed store, loader or classification. No partial holds."""
+    try:
+        dq = common.load_source("dispatch_queue_for_scratch", str(BIN / "dispatch-queue"))
+        rows, texts, bad = dq.strict_rows(root, expected_registry=registry)
+        if bad:
+            raise Unread("%d of the queue's stores did not read" % len(bad))
+        entries = [e for _, _, e in rows if not dq.entry_done(e)]
+        for text in texts:
+            try:
+                value = json.loads(text)
+            except (ValueError, RecursionError):   # torn kept text still gets the UUID/path scan below
+                continue
+            if not isinstance(value, dict):
+                continue
+            entry = value
+            if value.get("op") == "put":
+                entry = value.get("entry")
+            elif value.get("op") == "resume":
+                entry = value.get("fallback") or value   # a resume without a fallback still names its branch
+            elif value.get("op") == "requeue":   # its branch is in its hold alone, and its session may be named nowhere
+                hold = value.get("hold")
+                entry = {"branch": hold.get("branch")} if isinstance(hold, dict) else None
+            if isinstance(entry, dict) and isinstance(entry.get("branch"), str) and entry["branch"] and not dq.entry_done(entry):
+                entries.append(entry)   # an ended run may hold the only UUID for a pending-only branch
+        return entries, texts
+    except Unread:
+        raise
+    except (Exception, SystemExit) as x:  # noqa: BLE001  # cq: broad-except any loader or classification failure forbids walking
+        raise Unread("the queue does not read (%s)" % type(x).__name__)
+
+
+def _local_held():
+    """(job/service texts, parsed run records) from this login's own files, read before the queue."""
+    usr = str(Path.home())
+    # The job files, then the run records, then the queue: a job that fires puts its step on the queue, then drops its file, and a
+    # requeue puts a run's work there, then ends the run, so work that moves in between is read twice, never missed. The way back,
+    # a claim, leaves its entry on the queue.
+    texts = list(read_texts(os.path.join(usr, ".local", "state", "wharf-runs", "jobs"), "", "a run's job file", utf8=False))
+    texts += read_texts(os.path.join(usr, ".config", "systemd", "user"), ".service", "a user unit (one that is masked?)", utf8=False)
+    # dispatch writes a landing's finish spec beside its record, empty while it is judged: no record
+    runs = list(read_texts(str(logdir() / "run-seed-runs"), ".json", "a run record", but=".json.spec.json"))
+    parsed = []
+    for text in runs:
+        try:
+            rec = json.loads(text)
+        except (ValueError, RecursionError):
+            raise Unread("a run record is torn")
+        if not isinstance(rec, dict) or not isinstance(rec.get("branch"), str) or not rec["branch"]:
+            raise Unread("a run record has no branch")
+        ended = rec.get("ended")
+        if ended is not None and (type(ended) is not int or ended < 0):
+            raise Unread("a run record has no valid end")
+        parsed.append(rec)
+    return texts, parsed
+
+
+def _local_paths(find, texts, parsed):
+    """Temp paths named by local jobs, user units and unfinished run records."""
+    local = texts + [json.dumps(rec, ensure_ascii=False) for rec in parsed if not rec.get("ended")]
+    return frozenset(p for t in local for p in named_paths(find, t))
+
+
+def held_work(find, scopes):
+    """(words, paths) of resumable work, including nested history, raw outboxes, strict run records and job text."""
+    texts, parsed = _local_held()
+    try:
+        entries, pending = queue_entries(scopes.root, scopes.reg)
+    except Unread as x:
+        raise QueueUnread(str(x), _local_paths(find, texts, parsed)) from x
+    texts += [json.dumps(e, ensure_ascii=False) for e in entries]
+    branches = {e["branch"] for e in entries}
+    for text in pending:
+        try:
+            text = json.dumps(json.loads(text), ensure_ascii=False)
+        except (ValueError, RecursionError):   # kept files are deliberately allowed to be torn text
+            pass
+        texts.append(text)
+    for rec in parsed:   # an ended one counts where its branch has unfinished work
+        if not rec.get("ended") or rec["branch"] in branches:
+            texts.append(json.dumps(rec, ensure_ascii=False))
+    paths = {p for t in texts for p in named_paths(find, t)}
+    nums = {m.group(1) for m in map(NUM_PATH.fullmatch, paths) if m}   # the session's other folder has the same number
+    return words_of({s for t in texts for s in UUID.findall(t)}) | nums, paths
+
+
+# ---- what is in a folder ----------------------------------------------------------------------------------------
+
+# why it stays, or None and the bytes that would go; its git roots and theirs; the names of the sockets in it;
+# newest change inside a root (0 with none); whether PATH itself is a listed loose regular file; bytes of dirs leading to a root
+Verdict = collections.namedtuple("Verdict", "why bytes roots inside socks root_newest is_file lead_bytes",
+                                 defaults=(frozenset(), 0, False, 0))
+
+
+def barred(st, file_ok=False):
+    """Why what an lstat says is nothing of ours to look into, or None."""
+    if stat.S_ISLNK(st.st_mode):
+        return "link"
+    if st.st_uid != os.getuid():
+        return "foreign"
+    return None if stat.S_ISDIR(st.st_mode) or file_ok and stat.S_ISREG(st.st_mode) else "file"
+
+
+def is_root(names):
+    return ".git" in names or {"HEAD", "objects", "refs"} <= names
+
+
+def stamp(st, now):
+    """When an entry last changed (the header's Age)."""
+    m = st.st_mtime if st.st_mtime <= now else st.st_ctime
+    return m if st.st_nlink > 1 and not stat.S_ISDIR(st.st_mode) else max(m, st.st_ctime)
+
+
+def _is_root_dir(path):
+    return is_root({n for n in (".git", "HEAD", "objects", "refs") if os.path.lexists(os.path.join(path, n))})
+
+
+def rooted_above(path):
+    """Whether a git root stands in one of the three folders above the session's folder PATH: all below it is the root's."""
+    for _ in range(3):
+        path = os.path.dirname(path)
+        if _is_root_dir(path):
+            return True
+    return False
+
+
+def _rooted(fd, up=1, start=0):
+    """Whether one of the folders from START to UP - 1 above the open folder FD is a git root by now."""
+    return any(is_root({n for n in (".git", "HEAD", "objects", "refs") if _there("../" * k + n, fd)}) for k in range(start, min(up, UP)))
+
+
+def stats(fd):
+    """[(name, its lstat, or the error that came in its place)]"""
+    out = []
+    with os.scandir(fd) as it:
+        for e in it:
+            try:
+                out.append((e.name, e.stat(follow_symlinks=False)))
+            except OSError as x:
+                out.append((e.name, x))
+    return out
+
+
+def unread(x):
+    """The reason an OSError gives: what went, or was replaced, since it was listed is a change like any other."""
+    return "fresh" if x.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP) else "unreadable"
+
+
+def walk(path, cutoff, now, deadline, file_ok=False):
+    """The Verdict on a session's folder (or a listed loose entry when FILE_OK), from one stat an entry. A reason to keep it
+    does not end the walk, so its git roots count all the same: a trim makes its own folder fresh."""
+    try:
+        top = os.lstat(path)
+    except OSError as x:
+        return Verdict(unread(x), 0, 0, 0)
+    if barred(top, file_ok):
+        return Verdict(barred(top, file_ok), 0, 0, 0)
+    if not stat.S_ISDIR(top.st_mode):
+        why = "fresh" if stamp(top, now) > cutoff else None
+        return Verdict(why, top.st_blocks * 512 // max(1, top.st_nlink), 0, 0, frozenset(), 0, True, 0)
+    whys, goes, size, roots, inside, root_newest = {}, 0, 0, 0, 0, 0   # whys: a dict for its order
+    todo, dirs, leads, socks = [(path, top, False)], {}, set(), set()   # dirs: each outside a root; leads: those that stand with one
+    while todo:
+        if time.monotonic() > deadline:
+            return Verdict("time", 0, 0, 0)
+        p, st, rooted = todo.pop()
+        if isinstance(st, OSError):
+            whys[unread(st)] = True
+            continue
+        if st.st_dev != top.st_dev or st.st_uid != top.st_uid:
+            whys["mount" if st.st_dev != top.st_dev else "foreign"] = True
+            continue
+        at = stamp(st, now)
+        if at > cutoff:
+            whys["fresh"] = True
+        folder = stat.S_ISDIR(st.st_mode)
+        held = st.st_blocks * 512 // (1 if folder else max(1, st.st_nlink))
+        if folder:
+            try:
+                kids = ours(p, st, stats)
+            except OSError as x:
+                whys[unread(x)] = True
+                continue
+            if not rooted and is_root({n for n, _ in kids}):
+                rooted, roots, up = True, roots + 1, p
+                while up not in leads:
+                    leads.add(up)
+                    up = os.path.dirname(up) if up != path else up
+            todo += [(os.path.join(p, n), s, rooted) for n, s in kids]
+        if stat.S_ISSOCK(st.st_mode):   # in a git root too
+            socks.add(os.path.basename(p))
+        if rooted:
+            inside += held
+            if at > root_newest:
+                root_newest = at
+        elif folder:
+            dirs[p] = held
+        else:
+            goes, size = goes + 1, size + held
+    gone = [held for d, held in dirs.items() if d not in leads]
+    lead_bytes = sum(held for d, held in dirs.items() if d in leads)
+    why = next((w for w in whys if w != "fresh"), "fresh" if whys else None if goes or gone else "roots")   # `fresh` passes by itself
+    return Verdict(why, size + sum(gone), roots, inside, frozenset(socks), root_newest, False, lead_bytes)
+
+
+def roots_aged(got, word, root_cutoff):
+    """Whether GOT's git roots in a session folder (WORD truthy) have all passed ROOT_CUTOFF and go with the folder."""
+    return bool(word) and root_cutoff is not None and got.roots > 0 and got.why in (None, "roots") and got.root_newest <= root_cutoff
+
+
+def _take(fn, name, fd):
+    """Remove NAME by FN from the open folder FD, one its maker closed to writing too: it is ours, and judged."""
+    try:
+        fn(name, dir_fd=fd)
+    except PermissionError:
+        st = os.fstat(fd)
+        if st.st_uid != os.getuid():
+            raise
+        mode = stat.S_IMODE(st.st_mode)
+        os.fchmod(fd, 0o700)
+        try:
+            fn(name, dir_fd=fd)
+        finally:
+            os.fchmod(fd, mode)
+
+
+def unlink_file(path, cutoff, now, done, above_n=1):
+    """Remove a listed loose regular file PATH of this login's own by one unlink: `gone`, `fresh`, or `stands` (failed)."""
+    at, name = os.path.split(path)
+    uid = os.getuid()
+    fd = open_folder(at, False)
+    try:
+        now_st = os.lstat(name, dir_fd=fd)
+        if not stat.S_ISREG(now_st.st_mode) or now_st.st_uid != uid:
+            raise OSError(errno.EPERM, "not a regular file of ours")
+        if stamp(now_st, now) > cutoff:
+            return "fresh"
+        if _rooted(fd, above_n):
+            return "fresh"
+        os.unlink(name, dir_fd=fd)
+        done["bytes"] += now_st.st_blocks * 512 // max(1, now_st.st_nlink)
+        return "gone"
+    except OSError:
+        done["failed"] += 1
+        return "stands"
+    finally:
+        close_once(fd)
+
+
+def clear(path, cutoff, now, done, deadline, take_roots=False, root_cutoff=None, loose=False):
+    """Remove what stands outside a git root in the folder PATH (and its git roots too when TAKE_ROOTS), and PATH itself
+    where nothing is left in it: `gone`; `stands`, where something is; `fresh`, where an entry changed since the walk or a
+    git root was made around it, and `time`, past DEADLINE. Opens folders alone: a non-directory PATH fails. DONE counts
+    the `bytes` freed, and as `failed` each entry that had to go and did not. One descriptor at a time, no link followed."""
+    at, name = os.path.split(path)
+    uid, links, above, above_n = os.getuid(), {}, [], 1 if loose else 3
+    root_limit = min(cutoff, root_cutoff) if root_cutoff is not None else cutoff
+    fd = open_folder(at, not loose)
+    try:
+        top_st = os.lstat(name, dir_fd=fd)
+        if not stat.S_ISDIR(top_st.st_mode):
+            raise OSError(errno.ENOTDIR, "clear opens folders alone")
+        dev = top_st.st_dev
+        me, st, names, empty, root_at = None, os.fstat(fd), [name], True, None
+        while True:
+            if names and time.monotonic() > deadline:   # with none left, only the folders already empty go
+                return "time"
+            if above and not _in_place(fd, len(above) - 1, path, above[1][1] if above[1:] else st):
+                raise OSError(errno.ESTALE, "the folder was moved")
+            if names:
+                n = names.pop()
+                try:
+                    now_st = os.lstat(n, dir_fd=fd)
+                    if now_st.st_uid != uid or now_st.st_dev != dev:
+                        raise OSError(errno.EPERM, "another user's, or another filesystem's")
+                    age, many = stamp(now_st, now), 1
+                    if not stat.S_ISDIR(now_st.st_mode):   # a folder's number may be a new file's once it is gone
+                        many, mtime, was = links.setdefault((now_st.st_dev, now_st.st_ino), (now_st.st_nlink, now_st.st_mtime_ns, age))
+                        age = was if now_st.st_nlink < many and now_st.st_mtime_ns == mtime else age
+                    if age > (root_limit if root_at is not None else cutoff):
+                        return "fresh"
+                    if stat.S_ISDIR(now_st.st_mode):
+                        sub = os.open(n, OPEN, dir_fd=fd)   # refused where a link took the folder's place
+                        inside, is_git = None, False
+                        try:
+                            if not os.path.samestat(os.fstat(sub), now_st):
+                                raise OSError(errno.ENOENT, "another took its place")
+                            inside = os.listdir(sub)
+                            is_git = is_root(set(inside))
+                        finally:
+                            if inside is None or is_git and (not take_roots or age > root_limit):
+                                os.close(sub)
+                        if is_git and not take_roots:
+                            empty = False
+                            continue
+                        if is_git and age > root_limit:
+                            return "fresh"
+                        above.append((me, st, names, empty, root_at))
+                        os.close(fd)
+                        fd, me, st, names, empty = sub, n, now_st, inside, True
+                        root_at = root_at if root_at is not None else (len(above) if is_git else None)
+                        continue
+                    if _rooted(fd, len(above) + above_n, len(above) - root_at + 1 if root_at is not None else 0):
+                        return "fresh"
+                    _take(os.unlink, n, fd)
+                    done["bytes"] += now_st.st_blocks * 512 // max(1, many)
+                    if now_st.st_nlink < 2:   # its last name: another file may get the number
+                        del links[now_st.st_dev, now_st.st_ino]
+                except OSError:
+                    done["failed"] += 1
+                    empty = False
+            elif above:
+                up_flags = OPEN_PLAIN if loose and len(above) == 1 else OPEN
+                try:
+                    up = os.open("..", up_flags, dir_fd=fd)
+                except PermissionError:   # an empty folder its maker closed to searching
+                    os.fchmod(fd, 0o700)
+                    up = os.open("..", up_flags, dir_fd=fd)
+                os.close(fd)
+                fd, gone, went, held = up, me, empty, st.st_blocks * 512
+                me, st, names, empty, root_at = above.pop()
+                if not os.path.samestat(os.fstat(fd), st):
+                    raise OSError(errno.ESTALE, "the folder was moved")
+                if went:
+                    if _rooted(fd, len(above) + above_n, len(above) - root_at + 1 if root_at is not None else 0):
+                        return "fresh"
+                    try:
+                        _take(os.rmdir, gone, fd)
+                        done["bytes"] += held
+                    except OSError:   # something was written in it since it was listed
+                        done["failed"] += 1
+                        went = False
+                empty = empty and went
+                if not take_roots and me is not None and _rooted(fd):   # it became one meanwhile
+                    names, empty = [], False
+            else:
+                return "gone" if empty else "stands"
+    finally:
+        close_once(fd)
+
+
+def _in_place(fd, deep, path, was):
+    """Whether PATH is still the session's folder whose lstat was WAS, and the open folder FD still stands DEEP folders below it: one moved away, into
+    another session's folder too, is no more ours to clear. Where the way up is too long to ask, or closed, it counts as in place."""
+    try:
+        return os.path.samestat(os.lstat(path), was) and os.path.samestat(os.stat("../" * deep or ".", dir_fd=fd), was)
+    except OSError as x:
+        return x.errno in (errno.ENAMETOOLONG, errno.EACCES)
+
+
+def _there(name, fd):
+    try:
+        os.lstat(name, dir_fd=fd)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+# ---- one pass ---------------------------------------------------------------------------------------------------
+
+def listed(path, kept, every=False):
+    """The names in a folder of ours that holds session folders. One that is there and is not to be read counts in KEPT, and as UNLISTED where it
+    does not list, or holds EVERY session of a layout: such a pass is not whole."""
+    try:
+        st = os.lstat(path)
+        why = barred(st)
+        if not why:
+            return sorted(ours(path, st))
+    except FileNotFoundError:
+        return []
+    except OSError:
+        why = "unreadable"
+    kept.update([why] + [UNLISTED] * (every or why == "unreadable"))
+    return []
+
+
+def list_root(root):
+    """List the temp root ROOT without moving its access time when this login owns it (falling back for root's `/tmp`)."""
+    try:
+        fd = os.open(root, OPEN)
+    except PermissionError:
+        fd = os.open(root, OPEN_PLAIN)
+    try:
+        return sorted(os.listdir(fd))
+    finally:
+        os.close(fd)
+
+
+def candidates(scopes, scope, kept, first):
+    """[(path under the temp root, its session's id or number, or None for our suites' names, or "" for a tool's working name)]
+    of the entries that are this pass's (SCOPE's, or None for the open one), our suites' own names first; the rest is counted in KEPT, unopened."""
+    root, base, out, places = scopes.root, "claude-%d" % os.getuid(), [], {}
+    shared = kept if first else collections.Counter()   # what stands above every pass's folders is said once, by the run's FIRST
+
+    def of_number(n):
+        """Whose session `s/<n>` is: placed by a transcript of this pass's or the open one's, else a nameless folder's,
+        and nobody's where a transcript folder that did not list may hold its name."""
+        for who in dict.fromkeys((scope, None)):
+            if who not in places:
+                places[who] = numbered(scopes, who)
+            if n in places[who][0]:
+                return who
+        whose = scopes.nameless()
+        if whose is None or whose and len(scopes.marks) > 1:   # but for a session a transcript says began in a submodule, or one that may say so
+            if False not in places:
+                places[False] = numbered(scopes, False)
+            if n in places[False][0] or not places[False][1]:
+                return False
+        return whose if whose is None or all(whole for _, whole in places.values()) else False
+
+    def mine(whose):
+        if scope is None and whose is not None:   # said once, by the open pass
+            kept["unplaced" if whose is False else "fenced"] += 1
+        return same_owner(whose, scope)
+    for slug in listed(os.path.join(root, base), shared, True):
+        if slug == "s":
+            out += [("%s/s/%s" % (base, n), n) for n in listed(os.path.join(root, base, "s"), shared, True)
+                    if NUMBER.fullmatch(n) and mine(of_number(n))]
+        elif slug.startswith("-"):
+            n = scopes.parent(slug)
+            if mine(scopes.settled(of_number(n), slug) if n else scopes.of_session(slug)):
+                out += [("%s/%s/%s" % (base, slug, sid), sid) for sid in listed(os.path.join(root, base, slug), kept)
+                        if UUID.fullmatch(sid)]
+    try:
+        top_names = list_root(root)
+    except FileNotFoundError:
+        top_names = []
+    except OSError:
+        shared.update(["unreadable", UNLISTED])
+        top_names = []
+    uid = os.getuid()
+    for name in top_names:
+        if name == base:
+            continue
+        if OURS.fullmatch(name):
+            whose, word = None, None
+        elif AGENTS.fullmatch(name):
+            whose, word = scopes.nameless(), ""
+        else:
+            if scope is None:
+                with contextlib.suppress(OSError):
+                    if os.lstat(os.path.join(root, name)).st_uid == uid:
+                        kept[UNLISTED_ENTRY] += 1
+            continue
+        if mine(whose):
+            out.append((name, word))
+    return sorted(out, key=lambda c: c[1] is not None)
+
+
+def looked(path, cutoff, now, deadline, file_ok=False):
+    """walk()'s Verdict; a fault in it is one more reason the folder stays."""
+    try:
+        return walk(path, cutoff, now, deadline, file_ok) if file_ok else walk(path, cutoff, now, deadline)
+    except Exception:  # noqa: BLE001  # cq: broad-except one folder's fault ends no pass: it stays, and counts as failed
+        return Verdict("failed", 0, 0, 0)
+
+
+def take_away(path, cutoff, now, deadline, res, is_file=False, take_roots=False, root_cutoff=None, loose=False):
+    """Clear the entry PATH, RES counting what it freed and what failed: (why it stays, or None; `cleared` or `trimmed`; its bytes)."""
+    done, how = collections.Counter(), None
+    try:
+        if is_file:
+            how = unlink_file(path, cutoff, now, done)
+        elif take_roots or loose:
+            how = clear(path, cutoff, now, done, deadline, take_roots, root_cutoff, loose)
+        else:
+            how = clear(path, cutoff, now, done, deadline)
+    except Exception:  # noqa: BLE001  # cq: broad-except one folder's fault ends no pass, and DONE says what went before it
+        done["failed"] += 1
+    finally:   # an interrupt's too
+        res.update(freed_bytes=done["bytes"], failed_entries=done["failed"])
+    why = "time" if how == "time" else "failed" if done["failed"] else "fresh" if how == "fresh" else None
+    return why, "cleared" if how == "gone" else "trimmed", done["bytes"]
+
+
+def settled(scopes, scope, kept, first):
+    """candidates(), asked again where a folder judged late says whose the nameless ones before it may be."""
+    hid = scopes.hidden
+    found = candidates(scopes, scope, kept, first)
+    if scopes.hidden and not hid:
+        kept.clear()
+        found = candidates(scopes, scope, kept, first)
+    return found
+
+
+def result(root, res, scope, found, apply, kept, unread_why):
+    """A pass's object, as `--json` prints it: `gaps`, what keeps it from being whole beside an input that did not read and its time."""
+    unlisted = kept.pop(UNLISTED_ENTRY, 0)
+    gaps = ["a folder above the sessions' does not list"] if kept.pop(UNLISTED, 0) else []
+    has_sess = any(w for _, w in found)
+    if has_sess and rooted_above(os.path.join(root, "claude-%d" % os.getuid(), "s", "0")) or not has_sess and found and _is_root_dir(root):
+        gaps.append("a git root stands round the sessions' folders")
+    keys = ("cleared", "cleared_bytes", "trimmed", "trimmed_bytes", "roots", "roots_bytes",
+            "roots_aged", "roots_aged_bytes", "freed_bytes", "failed_entries", "walked")
+    return dict({k: res[k] for k in keys}, **{"pass": "open" if scope is None else "a scope's own", "folders": len(found),
+                                             "unlisted": unlisted, "applied": apply,
+                                             "kept": dict(sorted(kept.items())), "whole": not kept["time"] and unread_why is None and not gaps, "gaps": gaps,
+                                             "unread": unread_why})
+
+
+class _PassGate:
+    """Live and held gates for one pass: reads live sessions, latches held failures, and lets OURS (`word is None`) go first on an unread queue."""
+
+    def __init__(self, scopes, root, cutoff, root_cutoff, now, deadline):
+        self.scopes, self.root, self.cutoff, self.root_cutoff, self.now, self.deadline = scopes, root, cutoff, root_cutoff, now, deadline
+        self.uses = Uses(root)
+        self.unread_why, self.all_live = None, words_of(self.uses.sids) | self.uses.nums
+        try:
+            self.all_live = self.all_live | words_of(live_sessions(scopes))
+        except Unread as x:
+            self.unread_why = str(x)
+        self.held, self.held_at, self.queue_skip, self.local_paths, self.local_at = None, None, False, frozenset(), None
+        self.known = frozenset()   # the paths the last good held reading named: they hold OURS still once the queue stops reading
+
+    def used(self, rel, word, socks=frozenset()):
+        if not word and (self.uses.in_root or rel in self.uses.loose):
+            return True
+        return named(word, self.all_live) or rel in self.uses.paths or self.uses.mounted(os.path.join(self.root, rel)) or bool(socks & self.uses.socks)
+
+    def is_held(self, rel, word):
+        if self.unread_why is not None:
+            return True
+        if word is None and self.queue_skip:
+            if time.monotonic() - self.local_at > min(HELD_S, HELD_MAX_S):
+                began = time.monotonic()
+                try:
+                    texts, parsed = _local_held()
+                    self.local_paths = _local_paths(self.uses.find, texts, parsed)
+                    if time.monotonic() - began > HELD_MAX_S:
+                        raise Unread("the held-work reading expired")
+                    self.local_at = began
+                except Unread as x:
+                    self.unread_why = str(x)
+                    return True
+            return rel in self.local_paths or rel in self.known
+        if self.held_at is None or time.monotonic() - self.held_at > min(HELD_S, HELD_MAX_S):
+            began = time.monotonic()   # the entire read belongs to the snapshot's age
+            try:
+                got = held_work(self.uses.find, self.scopes)
+                if time.monotonic() - began > HELD_MAX_S:
+                    raise Unread("the held-work reading expired")
+                self.held, self.held_at, self.queue_skip, self.known = got, began, False, frozenset(got[1])
+            except QueueUnread as x:
+                if word is None:
+                    if time.monotonic() - began > HELD_MAX_S:
+                        self.unread_why = "the held-work reading expired"
+                        return True
+                    self.held, self.held_at, self.queue_skip, self.local_paths, self.local_at = None, None, True, x.paths, began
+                    return rel in self.local_paths or rel in self.known
+                self.held, self.held_at, self.unread_why = None, began, x.why
+                return True
+            except Unread as x:
+                self.held, self.held_at, self.unread_why = None, began, str(x)
+                return True
+        return named(word, self.held[0]) or rel in self.held[1]
+
+    def came_back(self, rel, word):
+        """(why or None, Verdict) right before removal: slow held refresh first, then second walk, then live processes and sessions."""
+        got, path = None, os.path.join(self.root, rel)
+        while True:
+            was = self.local_at if word is None and self.queue_skip else self.held_at
+            if self.is_held(rel, word):
+                return "held", got
+            at = self.local_at if word is None and self.queue_skip else self.held_at
+            stale = at == was
+            began = time.monotonic()
+            got = got or looked(path, self.cutoff, self.now, self.deadline, not word)
+            spent = time.monotonic() - began
+            aged = roots_aged(got, word, self.root_cutoff)
+            if got.why and not aged:
+                return got.why, got
+            try:
+                self.uses = Uses(self.root)
+                self.all_live = words_of(self.uses.sids | live_sessions(self.scopes)) | self.uses.nums
+            except Unread as x:
+                self.unread_why = str(x)
+                return "held", got
+            if self.used(rel, word, got.socks):
+                return "live", got
+            if time.monotonic() > self.deadline:
+                return "time", got
+            if time.monotonic() - at <= HELD_MAX_S:
+                up = _is_root_dir(self.root) if not word else rooted_above(path)
+                return ("roots", got) if up else (None, got)
+            if stale or time.monotonic() - at - spent > HELD_MAX_S:
+                got = None
+
+
+def one_pass(scopes, scope, age, deadline, first, apply=False, root_age=0):
+    """One pass over the open folders, or over SCOPE's: its counts. FIRST: of its run. APPLY: what would go goes."""
+    root, kept, now, res = scopes.root, collections.Counter(), time.time(), collections.Counter()
+    cutoff, found = now - age * 3600, settled(scopes, scope, kept, first)
+    root_cutoff = now - root_age * 3600 if root_age else None
+    gate = _PassGate(scopes, root, cutoff, root_cutoff, now, deadline)
+
+    def count_roots(got, word):
+        if word:   # the roots' figure is session folders' alone (S5)
+            res.update(roots=got.roots, roots_bytes=got.inside)
+
+    def judge(rel, word):
+        """Why the folder stays, or None: it goes, or would."""
+        path = os.path.join(root, rel)
+        if time.monotonic() > deadline:
+            return "time"
+        if gate.used(rel, word):
+            return "live"
+        if gate.is_held(rel, word):
+            return "held"
+        if time.monotonic() > deadline:   # a slow refresh may have spent the rest of this pass
+            return "time"
+        res["walked"] += 1
+        if _is_root_dir(root) if not word else rooted_above(path):
+            return "roots"
+        got = looked(path, cutoff, now, deadline, not word)
+        aged = roots_aged(got, word, root_cutoff)
+        why = (None if aged else got.why) or ("live" if gate.used(rel, word, got.socks) else None)
+        if why or not apply:
+            if not why and aged:
+                res.update(cleared=1, cleared_bytes=got.bytes + got.lead_bytes + got.inside, roots_aged=1, roots_aged_bytes=got.inside)
+            else:
+                count_roots(got, word)
+                if not why:
+                    did = "trimmed" if got.roots else "cleared"
+                    res.update({did: 1, did + "_bytes": got.bytes})
+            return why
+        why, got2 = gate.came_back(rel, word)
+        show = got2 or got
+        if why:
+            count_roots(show, word)
+            return why
+        aged2 = roots_aged(show, word, root_cutoff)
+        why, did, size = take_away(path, cutoff, now, deadline, res, show.is_file, aged2, root_cutoff, not word)
+        if why:
+            count_roots(show, word)
+            return why
+        res.update({did: 1, did + "_bytes": size})
+        if aged2:
+            res.update(roots_aged=1, roots_aged_bytes=show.inside)
+        else:
+            count_roots(show, word)
+        return None
+
+    ours_part = [item for item in found if item[1] is None]
+    rest_part = [item for item in found if item[1] is not None]
+    left = len(found)
+    try:
+        for rel, word in ours_part:
+            why = judge(rel, word)
+            if why:
+                kept[why] += 1
+            left -= 1
+        gate.is_held("", "")   # both gates must read even when every candidate is live (or there are none)
+        for rel, word in rest_part:
+            why = judge(rel, word)
+            if why:
+                kept[why] += 1
+            left -= 1
+    except KeyboardInterrupt:   # the line still says what went, and what it did not come to
+        deaf()   # a second one would lose it, and the run ends here
+        gate.unread_why = INTERRUPTED
+        kept.update([INTERRUPTED] * left)
+    return result(root, res, scope, found, apply, kept, gate.unread_why)
+
+
+def shorts(res):
+    """Why a pass is not whole, each reason in words that name nothing."""
+    lead = "remaining sessions kept: " if res["walked"] else "every session kept: "
+    return ([lead + res["unread"]] if res.get("unread") else []) + (["its time ran out"] if res["kept"].get("time") else []) + list(res.get("gaps", ()))
+
+
+def line_of(res):
+    """The pass's one line: counts alone, never a folder's name or a scope's."""
+    whose = {w: res["kept"].get(w, 0) for w in ("fenced", "unplaced")}
+    stay = {w: n for w, n in res["kept"].items() if w not in whose}
+    said = "open pass: open %d, fenced %d, unplaced %d, unlisted %d" % (res["folders"], whose["fenced"], whose["unplaced"], res.get("unlisted", 0)) \
+        if res["pass"] == "open" else "a scope's own pass: own %d" % res["folders"]
+    gb = {k: res[k] / 1024 ** 3 for k in res if k.endswith("_bytes")}
+    short = shorts(res)
+    went = "%s; cleared %d, %.2f GB, and trimmed %d, %.2f GB" if res["applied"] else "%s; would clear %d, %.2f GB, and trim %d, %.2f GB"
+    return (went + "%s; git roots that stand %d, %.2f GB; roots aged %d, %.2f GB; kept %d%s%s") % (
+        said, res["cleared"], gb["cleared_bytes"], res["trimmed"], gb["trimmed_bytes"],
+        "; freed %.2f GB in all" % gb["freed_bytes"] if res["applied"] else "", res["roots"], gb["roots_bytes"],
+        res.get("roots_aged", 0), gb.get("roots_aged_bytes", 0.0), sum(stay.values()),
+        " (%s)" % ", ".join("%s %d" % kv for kv in stay.items()) if stay else "", "; not whole: " + "; ".join(short) if short else "")
+
+
+def torn_registry(reg):
+    """Whether a scope's row is one no fence can be read from, as tidy judges it: no object, a flag that is no boolean, a
+    repos list that is none."""
+    for sc in ((reg or {}).get("scopes") or {}).values():
+        if not isinstance(sc, dict) or not isinstance(sc.get("confidential", False), bool):
+            return True
+        repos = sc.get("repos")
+        if repos is not None and not (isinstance(repos, list) and all(isinstance(r, str) for r in repos)):
+            return True
+    return False
+
+
+def run(root, only, as_json, apply=False, why=None, out=None):
+    """The passes of one run, each added to OUT as it ends. WHY: a scheduled one's."""
+    out = [] if out is None else out
+    try:
+        reg = read_scope_registry()
+    except Unread:
+        raise Stopped(5, "the scope registry does not read: nothing looked at")
+    age, bad = read_age()
+    if bad:
+        raise Stopped(2, "%s: nothing looked at" % bad)
+    deadline, host = time.monotonic() + PASS_S, common.host_name()
+    root_age, root_bad = read_root_age(host)
+    if root_bad:
+        say(2, "scratch-tidy: %s — taking no git roots" % root_bad)
+    blind = reg is None and common.split_builder_row(host)[1]   # its host's scopes are in the owner's registry alone
+    if apply and blind:
+        raise Stopped(5, "a builder user has no scope registry: nothing looked at")
+    if why and reg is None:   # nobody is there to know that no scope is meant
+        raise Stopped(5, "no scope registry is here, so no pass runs by itself: nothing looked at")
+    try:
+        scopes = Scopes(reg, host, root)
+    except Unread as x:
+        raise Stopped(4, "%s: nothing looked at" % x)
+    except ValueError:   # a NUL, or a character no path can hold
+        raise Stopped(4, "a scope's entry is no path: nothing looked at")
+    except OSError as x:   # its words alone: the path may be a scope's
+        raise Stopped(4, "a checkout does not read (%s): nothing looked at" % x.strerror)
+    if only is not None and only not in scopes.runs:
+        raise Stopped(3, "no such confidential scope runs here")
+    try:
+        for scope in [only] if only is not None else [None] + sorted(scopes.runs):
+            out.append(one_pass(scopes, scope, age, deadline, not out, apply, root_age))
+            if not as_json:
+                dry = " (dry: nothing is removed%s)" % ("; --apply is refused here, a builder user with no scope registry" if blind else "")
+                line = "%s %s%s" % (time.strftime("%Y-%m-%d %H:%M:%S %Z"), line_of(out[-1]), " [%s]" % why if why else "" if apply else dry)
+                if why:
+                    say(1, line)
+                else:
+                    print(line, flush=True)
+            if out[-1]["unread"] == INTERRUPTED:
+                break
+    except Unread as x:
+        if as_json and out:   # what the passes before did is said all the same
+            print(json.dumps(out, sort_keys=True))
+        raise Stopped(4, "%s: %s" % (x, "stopped" if out else "nothing was removed"))
+    except KeyboardInterrupt:   # as a pass sets up
+        if as_json and out:
+            print(json.dumps(out, sort_keys=True))
+        raise
+    if as_json:
+        deaf()   # the list is all that says what went
+        print(json.dumps(out, sort_keys=True))
+    if out[-1]["unread"] == INTERRUPTED:
+        raise Stopped(130, "interrupted: stopped")
+
+
+def at_home():
+    """HOME is the login's own folder. A suite's run under a scratch HOME would read that home's empty registries beside the
+    machine's real temp folder."""
+    try:
+        return os.path.realpath(str(Path.home())) == os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+    except KeyError:
+        return False
+
+
+def other_config():
+    """The variable that hands this run a config which is not the login's own, or another host's name, or None: the real temp folder would be
+    judged by a registry that is not this host's, or by the queues that host uses (dispatch-queue takes DISPATCH_HOST for this one's name)."""
+    own = Path.home() / ".config" / "regatta"
+    for name, at in (("REGATTA_CONFIG", own), ("CLAUDE_REPOS_JSON", own / "wharf" / "repos.json"), ("ACCOUNTS_FILE", own / "lighthouse" / "accounts.json"),
+                     ("ACCOUNT_ORCA_FILE", Path.home() / ".claude" / "account-orca.json")):
+        got = os.environ.get(name)
+        got = os.path.expanduser(got) if got and name == "REGATTA_CONFIG" else got   # as each one's reader takes it: the others raw, a `~` and all
+        if got and os.path.realpath(got) != os.path.realpath(at):
+            return name
+    host = os.environ.get("DISPATCH_HOST")
+    return "DISPATCH_HOST" if host and host.lower() != common.host_name().lower() else None
+
+
+def nobody_there(scheduled):
+    """Why no person may be watching this run, or None: no mark at all proves nothing, so then it takes a terminal, but for a SCHEDULED one: the
+    queue sweep carries none."""
+    env = os.environ
+    if scheduled:
+        mark = next((n for n in SESSION_MARKS if env.get(n)), None)
+        if mark:
+            return "an agent session's: %s" % mark
+    run = common.unattended_caller() or next((n for n in ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "WEEKLY_RUN") if env.get(n)), None)
+    flag = env.get("CLAUDE_CODE_SESSION_ATTENDED")
+    if run or flag == "1":
+        return run
+    if flag:
+        return "CLAUDE_CODE_SESSION_ATTENDED=%s" % flag
+    return None if scheduled or sys.stdin and sys.stdin.isatty() else "no terminal"
+
+
+def alone():
+    """The login's lock, held until the run ends, or None where another removal has it."""
+    fd = os.open(str(Path.home()), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as x:
+        os.close(fd)
+        if isinstance(x, BlockingIOError):
+            return None
+        raise Stopped(3, "the home folder does not lock (%s): nothing looked at" % x.strerror)
+    return fd
+
+
+def removal(a, why):
+    """One run with --apply, alone, and its record where no scope was named: the exit code. WHY: a scheduled one's."""
+    lock = alone()
+    if lock is None:
+        print("scratch-tidy: another pass is running here", file=sys.stderr if a.json else sys.stdout)
+        if a.json:
+            print("[]")
+        return 0
+    began, start, out, stop, code = int(time.time()), time.monotonic(), [], None, 0
+    keeps = a.scope is None and not (on_trial() and at_home())   # a trial folder's pass says nothing of the login's own
+    try:
+        why = why and due(temp_root(), began)   # another's may have ended since the first look
+        if a.scheduled and not why:
+            return 0
+        free = disk()[0]
+        if keeps:
+            keep_state(began, free, stop=RUNNING)
+        for s in (signal.SIGTERM, signal.SIGHUP):   # a unit's stop, a lost terminal: as Ctrl-C, so the line and the record say what went
+            if signal.getsignal(s) != signal.SIG_IGN:
+                signal.signal(s, signal.default_int_handler)
+        try:
+            run(temp_root(), a.scope, a.json, True, why, out)
+        except Stopped as x:
+            code, stop = x.args
+        except KeyboardInterrupt:   # before the first pass too, as the registries read
+            code, stop = 130, "interrupted: stopped"
+        except Exception as x:  # noqa: BLE001  # cq: broad-except recorded, then raised, or said without the names a traceback may hold
+            code, stop = 1, "the pass broke (%s)" % type(x).__name__
+            if not a.scheduled:
+                raise
+        finally:
+            deaf()
+            if keeps:
+                keep_state(began, free, out, round(time.monotonic() - start, 1), stop)
+        if stop:
+            say(2, "scratch-tidy: %s" % stop)
+        return code
+    finally:
+        os.close(lock)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="scratch-tidy", allow_abbrev=False, description=__doc__.split("\n\n")[0])
+    ap.add_argument("--apply", action="store_true", help="remove what the dry run says would go; an attended caller's alone")
+    ap.add_argument("--scheduled", action="store_true", help="the queue sweep's call: --apply where a pass is due")
+    ap.add_argument("--scope", help="one confidential scope's folders alone, on a host the registry gives it")
+    ap.add_argument("--json", action="store_true", help="the counts as JSON, bytes for GB")
+    ap.add_argument("--limit", metavar="KEY", help="print the value of %s or %s as the pass reads it" % (AGE_KEY, ROOT_AGE_KEY))
+    a = ap.parse_args(argv)
+    if a.limit is not None:
+        if a.limit in (AGE_KEY, AGE_KEY.split("/")[1]):
+            val, why = read_age()
+        elif a.limit in (ROOT_AGE_KEY, ROOT_AGE_KEY.split("/")[1]):
+            val, why = read_root_age(os.environ.get("SCRATCH_TIDY_HOST") or common.host_name())
+        else:
+            val, why = None, "--limit takes %s or %s" % (AGE_KEY, ROOT_AGE_KEY)
+        print("scratch-tidy: %s" % why if why else val, file=sys.stderr if why else sys.stdout)
+        return 2 if why else 0
+    if (os.environ.get("SCRATCH_TIDY_OS") or platform.system()) != "Linux":
+        print("scratch-tidy: Linux nodes only (a Mac's temp folders are not its to clear)", file=sys.stderr if a.json else sys.stdout)
+        if a.json:
+            print("[]")
+        return 0
+    if a.scheduled and (a.apply or a.json or a.scope is not None):
+        ap.error("--scheduled stands alone")
+    a.apply = a.apply or a.scheduled
+    if a.apply and nobody_there(a.scheduled):
+        print("scratch-tidy: an unattended run removes nothing: --apply is a person's, --scheduled the queue sweep's (%s)" % nobody_there(a.scheduled), file=sys.stderr)
+        return 2
+    alien = None if on_trial() else other_config() if at_home() else "HOME"
+    if alien:
+        print("scratch-tidy: %s is not this login's own, or not this host's, so what is in use here is not in sight: nothing looked at" % alien, file=sys.stderr)
+        return 3
+    if a.apply and pid_space() != FIRST_PIDS:
+        print("scratch-tidy: a sandbox's process table shows no process outside it: nothing looked at", file=sys.stderr)
+        return 3
+    why = due(temp_root(), time.time()) if a.scheduled else None
+    if a.scheduled:
+        if why is None:
+            return 0
+        os.nice(15)
+    try:
+        if a.apply:
+            return removal(a, why)
+        run(temp_root(), a.scope, a.json)
+    except Stopped as x:
+        print("scratch-tidy: %s" % x.args[1], file=sys.stderr)
+        return x.args[0]
+    except KeyboardInterrupt:
+        print("scratch-tidy: interrupted: stopped", file=sys.stderr)
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -4,7 +4,10 @@ an expect.json naming the rule and anything that must fire beside it; and <out>/
 shared config each root finds above itself (a root that changes one setting extends it). The rules
 that need a captain review, a generated page or a deck fence (renders S3) mutate a copy of review/
 instead, which carries its own config, into <out>/<name>/; so do the commodore's (renders S6), whose
-deck the review's fence builds beside its admiral deck.
+deck the review's fence builds beside its admiral deck. The plan's rules and the captain page's
+contrast (renders-plan S1) mutate a copy of plan/, a plan-first review with its own config, and so do
+the decks' plan rule's (renders-plan S2). A drawing's (pitch-visuals-redo S8) mutate a copy of rich/, whose
+sent deck holds every kind of visual.
 
     python3 -I make_failing.py <out>          # tests/pitch.sh: <out> is a temp dir, never committed
 
@@ -27,6 +30,10 @@ PASSING = HERE / "passing"
 REVIEW = HERE / "review"
 STEM = "evening-hours-2026-01-12"
 REVIEW_STEM = "thursday-evenings-2026-02-02"
+PLAN = HERE / "plan"
+PLAN_STEM = "tool-library-2026-03-02"
+RICH = HERE / "rich"
+RICH_STEM = "acme-gate-2026-12-18"
 DRIFT = ["deck.generator-drift"]
 CFG = rf.Config.load(HERE / rf.CONFIG_NAME)
 
@@ -473,10 +480,131 @@ def c_only_pin(r):
     regenerate(r)
 
 
+def c_evidence(r):
+    # An uncited chart is refused even when an earlier deck remains on disk.
+    edit(review_doc(r), '{"id": "crew",', '{"id": "crew", "visual": {"kind": "bars"},')
+
+
+def c_image(r):
+    # An image built from the project's asset host, which then moved: the slide still loads from the old one.
+    review_config(r, "publish", {"asset_host": "assets.example.org"})
+    shot = {"kind": "image", "wide": True, "alt": "The benches in the hall", "url": "https://assets.example.org/benches.png"}
+    fence_rebuilt(r, '{"id": "crew",', '{"id": "crew", "visual": ' + json.dumps(shot) + ",")
+    review_config(r, "publish", {"asset_host": "media.example.org"})
+
+
 def m_fence_only_pin(r):
     # The admiral's pinned phrase gone from the body and kept in the fence (and so on the slide).
     edit(review_doc(r), "run by the Thursday crew of 5 fixers", "run by a crew of 5 fixers")
     regenerate(r)
+
+
+# --- on a copy of plan/: a plan-first review, its page, its admiral deck in a fence -----------------
+
+def plan_doc(r):
+    return r / f"{PLAN_STEM}.md"
+
+
+def plan_rebuilt(r):
+    """The page and the admiral deck written again after the mutation, as a careful person would: what
+    is left is the one thing the mutation broke."""
+    cfg = rf.Config.load(r / rf.CONFIG_NAME)
+    page, unplaced = rf.memo_page(plan_doc(r), cfg)
+    assert not unplaced, unplaced
+    (r / f"{PLAN_STEM}-memo.html").write_text(page, encoding="utf-8")
+    deck_dir = r / f"{PLAN_STEM}-admiral-deck"
+    for sid, html, _ in rf.build_all(deck_dir, cfg):
+        (deck_dir / "project" / "slides" / f"{sid}.html").write_text(html, encoding="utf-8")
+
+
+def p_no_stop(r):
+    text = plan_doc(r).read_text(encoding="utf-8")
+    stop = text[text.index("**If it fails:**"):text.index("**Not in this plan:**")]
+    edit(plan_doc(r), stop, "")
+    plan_rebuilt(r)
+
+
+def p_undated(r):
+    # one step's date vague, the total wrong, no date to know by: three plan.dated findings
+    edit(plan_doc(r), "| 28 March | $2.4K |", "| end of March | $2.4K |")
+    edit(plan_doc(r), "**It costs:** $3.6K of the $9K grant", "**It costs:** $3.4K of the $9K grant")
+    edit(plan_doc(r), "**We will know by 27 April:**", "**We will know:**")
+    plan_rebuilt(r)
+
+
+def p_backwards(r):
+    # the third step done before the second: the row and the deck's steps slide both move
+    edit(plan_doc(r), "25 April", "20 March", count=2)
+    plan_rebuilt(r)
+
+
+# A pitch's fence under a plan's body: the deck argues the options and never walks the plan. Admiral
+# slides alone, so the one deck the root builds is the one that fails.
+PITCH_FENCE = [
+    {"id": "cover", "headline": "Replace the paper ledger",
+     "statements": ["A booking page for the 140 tools members borrow most."],
+     "note": "The detail is in the review and its page, handed to the board."},
+    {"id": "standing", "headline": "The ledger loses tools",
+     "statements": ["26 late returns in February", "14 tools unaccounted for since October"],
+     "note": "The ledger says out, the shelf says nothing."},
+    {"id": "page", "headline": "A booking page ends both problems",
+     "statements": ["140 tools tagged and bookable", "$3.6K of the $9K grant"],
+     "note": "It needs a yes and two of you at the tagging day on 14 March."},
+    {"id": "software", "headline": "Lending software costs every year",
+     "statements": ["$1.9K a year, for all 412 tools", "Every member must make an account"],
+     "note": "It works. It needs a signature on a yearly contract."},
+    {"id": "close", "headline": "The board decides by 9 March",
+     "statements": ["Recommended: build the booking page"],
+     "note": "Recommended: A. It ends the late returns and costs the grant once."},
+]
+
+
+def p_mixed(r):
+    # a plan in the body, a pitch on the slides: the first step's date and the date we will know by
+    # are on no slide's screen (14 March is in a note only); the deck rebuilt from its new fence
+    text = plan_doc(r).read_text(encoding="utf-8")
+    a, b = text.index("```deck\n") + len("```deck\n"), text.rindex("```")
+    plan_doc(r).write_text(text[:a] + json.dumps(PITCH_FENCE, indent=1, ensure_ascii=False) + "\n" + text[b:],
+                           encoding="utf-8")
+    deck_dir = r / f"{PLAN_STEM}-admiral-deck"
+    for old in (deck_dir / "project" / "slides").glob("*.html"):
+        old.unlink()
+    index = deck_dir / "project" / "deck.json"
+    data = json.loads(index.read_text(encoding="utf-8"))
+    data["order"] = [s["id"] for s in PITCH_FENCE]
+    index.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    plan_rebuilt(r)
+
+
+def p_stale(r):
+    # the second step moved from 28 March to 4 April in the body, the fence left as it was: the root trap
+    text = plan_doc(r).read_text(encoding="utf-8")
+    at = text.index("```deck\n")
+    assert text[:at].count("28 March") == 2 and "28 March" in text[at:]
+    plan_doc(r).write_text(text[:at].replace("28 March", "4 April") + text[at:], encoding="utf-8")
+    plan_rebuilt(r)
+
+
+def p_contrast(r):
+    # the dark theme's accent just under 4.5:1 on its paper; the deck never reads `memo.dark`
+    path = r / rf.CONFIG_NAME
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    cfg["memo"] = {"dark": dict(rf.DEFAULTS["memo"]["dark"], accent="#4A78C8")}
+    path.write_text(json.dumps(cfg, indent=1) + "\n", encoding="utf-8")
+    plan_rebuilt(r)
+
+
+PLAN_CASES = [
+    # named as the design's S1 and S2 name them (`no-stop`, `undated`, `backwards`)
+    ("no-stop", "plan.block", p_no_stop, []),
+    # the total `It costs` names moves to $3.4K, which no slide shows: plan.carried's anchor
+    ("undated", "plan.dated", p_undated, ["plan.carried"]),
+    ("backwards", "plan.dated", p_backwards, []),
+    ("captain.contrast", "captain.contrast", p_contrast, []),
+    ("mixed", "plan.carried", p_mixed, []),
+    # the cover and steps slides still say 28, which today's number rule reads too
+    ("stale", "plan.carried", p_stale, ["admiral.invented-number"]),
+]
 
 
 REVIEW_CASES = [
@@ -508,7 +636,73 @@ REVIEW_CASES = [
     ("commodore.detail-number", "commodore.invented-number", c_detail_number, []),
     ("commodore.link-unnamed", "commodore.links", c_link_unnamed, []),
     ("commodore.line-at-floor", None, c_line_at_floor, []),
+    ("commodore.evidence", "commodore.evidence", c_evidence, DRIFT),
+    # deck.external passes an image on the asset host alone; the rebuild is refused, so the deck is drift too.
+    ("commodore.image", "commodore.image", c_image, ["deck.external", *DRIFT]),
     ("fence.commodore-pin", "claims.must-appear", c_only_pin, []),
+]
+
+
+# --- on a copy of rich/: a sent deck whose slides carry visuals ---------------------------------------
+
+def rich_tiles(r):
+    return r / f"{RICH_STEM}-commodore-deck" / "project" / "slides" / "speed.html"
+
+
+def rich_rebuilt(r):
+    """The page and both decks written again after a valid mutation."""
+    cfg = rf.Config.load(r / rf.CONFIG_NAME)
+    doc = r / f"{RICH_STEM}.md"
+    page, unplaced = rf.memo_page(doc, cfg)
+    assert not unplaced, unplaced
+    (r / f"{RICH_STEM}-memo.html").write_text(page, encoding="utf-8")
+    for kind in ("admiral", "commodore"):
+        deck_dir = r / f"{RICH_STEM}-{kind}-deck"
+        for sid, markup, _ in rf.build_all(deck_dir, cfg):
+            (deck_dir / "project" / "slides" / f"{sid}.html").write_text(markup, encoding="utf-8")
+
+
+def r_evidence(r):
+    # Every number remains in the body, but two bars now name the other team's value. A rebuild must refuse it.
+    rich_rebuilt(r)
+    edit(r / f"{RICH_STEM}.md", '{"label": "Payments", "value": "38"}, {"label": "Search", "value": "27"}',
+         '{"label": "Payments", "value": "27"}, {"label": "Search", "value": "38"}')
+
+
+def r_figure(r):
+    # The body no longer shows the figure the cover draws, and its page was written again without it.
+    doc = r / f"{RICH_STEM}.md"
+    edit(doc, f"![How a request passes the gate]({RICH_STEM}/flow.svg)\n\n", "")
+    (r / f"{RICH_STEM}-memo.html").write_text(rf.memo_page(doc, rf.Config.load(r / rf.CONFIG_NAME))[0], encoding="utf-8")
+
+
+def r_transcript(r):
+    # The recording a screen card prints is gone: nothing can draw the card, so its slides are no rebuild's.
+    (r / RICH_STEM / "check.txt").unlink()
+
+
+def r_svg_palette(r):
+    # A tile's fill moved off the palette by hand.
+    edit(rich_tiles(r), 'fill="#0A6F66"></rect>', 'fill="#1A2B3C"></rect>')
+
+
+def r_svg_floor(r):
+    # A tile's label set under the label floor (28px) by hand.
+    edit(rich_tiles(r), 'font-size="32"', 'font-size="20"')
+
+
+def r_svg_markup(r):
+    # A shape the closed SVG grammar does not take.
+    edit(rich_tiles(r), "</svg>", '<path d="M0 0h9"></path></svg>')
+
+
+RICH_CASES = [
+    ("commodore.evidence.swapped", "commodore.evidence", r_evidence, DRIFT),
+    ("commodore.figure", "commodore.figure", r_figure, DRIFT),
+    ("commodore.figure.recording", "commodore.figure", r_transcript, DRIFT),
+    ("commodore.svg-palette", "commodore.palette", r_svg_palette, DRIFT),
+    ("commodore.svg-floor", "commodore.type-floor", r_svg_floor, DRIFT),
+    ("commodore.svg-markup", "commodore.markup", r_svg_markup, DRIFT),
 ]
 
 
@@ -584,7 +778,17 @@ def main():
         shutil.copytree(REVIEW, root)
         mutate(root)
         (root / "expect.json").write_text(json.dumps({"rule": rule, "also": also}) + "\n", encoding="utf-8")
-    print(f"{len(CASES) + len(MORE_CASES) + len(REVIEW_CASES)} failing fixtures written under {out}")
+    for name, rule, mutate, also in RICH_CASES:
+        root = out / name
+        shutil.copytree(RICH, root)
+        mutate(root)
+        (root / "expect.json").write_text(json.dumps({"rule": rule, "also": also}) + "\n", encoding="utf-8")
+    for name, rule, mutate, also in PLAN_CASES:
+        root = out / name
+        shutil.copytree(PLAN, root)
+        mutate(root)
+        (root / "expect.json").write_text(json.dumps({"rule": rule, "also": also}) + "\n", encoding="utf-8")
+    print(f"{len(CASES) + len(MORE_CASES) + len(REVIEW_CASES) + len(RICH_CASES) + len(PLAN_CASES)} failing fixtures written under {out}")
 
 
 if __name__ == "__main__":

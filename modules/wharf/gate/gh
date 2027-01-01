@@ -1,0 +1,5 @@
+#!/bin/sh
+# The gh gate (docs/vendor-github-parity-redo-2026-12-21.md S13): first on a run's PATH, so a `gh` started by name is
+# judged by gh.py beside this file. -I: neither PYTHON* nor the call's folder decides what python loads. -X utf8: nor
+# does the caller's locale decide which branch a name's bytes read as.
+exec python3 -I -X utf8 "${0%/*}/gh.py" "$@"

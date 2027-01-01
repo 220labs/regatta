@@ -1,0 +1,5 @@
+$ acme gate check --replay pilot.log
+replaying 412 requests from the pilot
+  blocked 9 (all known bad)
+  passed 403
+done in 41 s

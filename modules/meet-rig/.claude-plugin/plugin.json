@@ -1,0 +1,11 @@
+{
+  "name": "meet-rig",
+  "version": "0.1.0",
+  "description": "Google Meet recording rig: the shared recording-source interface (API 1) and Meet's caption and Gemini notes readers.",
+  "author": {
+    "name": "220 Labs"
+  },
+  "dependencies": [
+    "regatta"
+  ]
+}

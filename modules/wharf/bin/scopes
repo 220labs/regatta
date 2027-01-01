@@ -9,7 +9,7 @@
   scopes workspace REPO   the absolute path of REPO's scope's workspace file, when it exists;
                           exit 1 otherwise
   scopes write [--dry-run] [--from PATH]
-                          write every scope's workspace file where repos.json says it lives,
+                          write every scope's workspace file (and every window's, below) where repos.json says it lives,
                           keeping the worktree folders VS Code added; move a retired file into
                           ~/projects/.scopes-retired/ (one tracked in git is named, never moved).
                           A file a VS Code window has open is never moved, nor rewritten with a
@@ -19,24 +19,83 @@
                           a confidential one only when PATH is under one of its own folders, no
                           retired file moved; it waits up to LOCK_WAIT for another write's lock
                           and exits 3, writing nothing, if it never frees; a fault naming a
-                          confidential scope PATH is outside reads as one line naming none of it
+                          confidential scope's yard/login/sheep/council, glob, custom file, or a
+                          descendant path outside PATH reads as one line naming none of it (outside
+                          confidential scope names and member repos stay visible; names-open S19).
+                          Each member of a confidential scope this run may write gets a rules file too,
+                          `.claude/settings.local.json`: a deny on file writes to each other entry of the
+                          projects folder (lib/scope_wall.py), kept out of git as a scope file is, and four keys
+                          beside it: remote control off at startup and three of the vendor's off-values in
+                          `env`, one set otherwise left with a ⚠. A file git
+                          tracks or still sees, or that does not read, is a ✗ and left as it was. None is
+                          written, with a ⚠, where CLAUDE_REPOS_JSON names another registry than the configured
+                          one: a branch's copy would wall live checkouts for a flag that never landed.
+                          A repo no confidential scope takes any more loses that wall and keeps the rest of
+                          the file; with --from, the session's own checkout alone.
+                          `.regatta/edit-deny` in the scope's anchor, this host's own file, adds one path a
+                          line to the wall of each of its members, `#` a comment, `~/` the login's home
   scopes check            exit 1, naming each fault, when a repo is in no scope or two, a scope
                           names a repo the registry lacks, two scopes share a file, an anchor
                           is a glob or a twin, a flag is not true/false, a login no label or a
                           yard no host, a confidential scope's anchor is on this Mac without a
                           `memory/` folder, or a confidential scope's yard is a host its anchor
-                          is not on (the check runs this through bin/test_scopes.sh)
+                          is not on, or a scope carrying a sheep block has a member that is
+                          guarded, shares its folder with another registry name, or lies inside
+                          another confidential scope's paths (a guarded member never gets the
+                          Team; the other two the hook cannot judge and may grant, so check
+                          fails them; a guarded name with no folder here is a note), or a line of
+                          a guard list (`regatta/guarded`, repos.json's `guarded`) is an address
+                          and no registry key (said by its place, never its text; a path that names
+                          no key is a note), or a window
+                          (below) has a bad anchor, file, folder or setting, or holds a
+                          confidential scope's repo (the check runs this through tests/test_scopes.sh)
   scopes set SCOPE [--confidential | --open] [--login LABEL | --no-login] [--yard HOST|none] [--dry-run]
                           flag SCOPE confidential (a node nothing outside it reads) or open, name
                           the account label its runs start on, and the host its ships are driven
-                          from (its yard: a host lighthouse/hosts lists, a confidential scope's
-                          own node — the core's scope_yard_hosts — or none, written as
+                          from (its yard: any host with access to SCOPE — confidential or not,
+                          Mac or node, per the core's scope_yard_allowed — or none, written as
                           null); each flag optional, at least one given; writes repos.json in
                           place, its layout kept, and proves the file then parses to exactly that
                           change
   scopes configure        the checklist: every scope, its flag and login; at a terminal, toggle
                           by number and save through `set`
   scopes paths SCOPE      the paths the fence keeps out for SCOPE (the core's scope_paths)
+  scopes border           what still leaves a confidential scope on this machine, as three counts with no name
+                          or path (confidential-reach S2's G5): attention rows that keep the scope's words,
+                          commands the fence refused on the way out (`out`) or could not read (`out?`) in 7
+                          days, and sessionpipe outbox files written in 7 days that name the scope in more than
+                          status. A row or a file from a folder now gone, outside the projects folder, is said
+                          beside its count: whose it was cannot be told. Exit 1, in one line, with no registry or
+                          one that does not read; 1 too when a log does not, said as not counted, never as 0. A
+                          command only: no session start runs it
+  scopes set SCOPE --sheep-publish pages|status|all --sheep-team SLUG | --no-sheep
+                          name a confidential scope's publishing policy and Team on the owner's
+                          account, or remove the block (no Team; sessions send status); both values required together
+  scopes set SCOPE [--fence logins|hosts] [--berth HOST [--berth-repos GLOB,…]] [--dry-run]
+                          `logins` writes `"fence": "logins"` on a confidential scope with no `login` (the
+                          core's scope_fence: its runs held to its tenant's logins, its infrastructure
+                          anywhere), `hosts` removes it; --berth adds HOST to the scope's `berths` and to
+                          the own `hosts` list of each repo it takes that has one (bar `hosts: []`), each
+                          repo said (--berth-repos: only those its globs match); a repo with no list is
+                          named, never given one
+  scopes set SCOPE --shared-builders none | --no-shared-builders [--dry-run]
+                          refuse every builder, Claude included, on shared nodes for a confidential
+                          scope; remove the key to restore legacy placement. Other values fail closed
+  scopes set SCOPE --ops-mode dnd|yolo
+                          how far a fix branch of SCOPE lands by itself (the issue loop's S6, R7;
+                          lighthouse-ops-sense D4-B): `dnd` stops it at a ready PR on the held slice,
+                          `yolo` on the gated paths alone; absent reads `dnd` (wharf-runs' autofinish
+                          ops_mode). The key's one writer, and the owner's alone: refused to every
+                          unattended marker, to the desk's job (LIGHTHOUSE_DESK) and wherever helm's
+                          raise_refusal refuses the step
+  scopes set SCOPE --council-arm PROVIDER=LOGIN… | --no-council
+                          the council allowlist of a confidential scope: wharf's council lets
+                          PROVIDER's arm (codex, antigravity) read the scope's repos, on LOGIN
+                          alone (what `account pick --provider PROVIDER --repo` must name); each
+                          flag adds or replaces one provider, the others kept; --no-council
+                          removes the key, and the scope is refused to every arm again. The
+                          Claude arm needs no entry (the owner, 2026-11-16, revising the
+                          principal tier's D2-B)
 
 Confidential (knowledge-layers design D3, 2026-10-20: "base it on scopes. And make a scope
 configurator on regatta that lets me set which ones are confidential"): `"confidential": true` on a
@@ -47,24 +106,31 @@ to, `"yard"` the host whose tick drives its ships and where `wharf apply --yard`
 writes them and checks them. A flagged scope's anchor is its knowledge repo, which holds
 `memory/<repo>/` for the scope's repos (D1), so `check` fails one that is here without it.
 
+Windows: a repo's own window that is not a scope (a repo is in one scope only, so it cannot be one) is
+`"windows"` in repos.json — `{"<path of the file under the projects folder>": {"folders": [<repo or guarded
+name>, ...], "settings": {...}}}`, the first folder the anchor the file sits in. `write` deploys it as it does a
+scope file (same in-place write, content compare, exclude, kept worktree folders and lock); a folder not
+cloned here is left out with a note. A window holding a confidential scope's repo is refused: that file is
+the scope's own.
+
 The list is `scopes` in repos.json (the owner, 2026-10-14: "create reasonable groups of projects that
 I might work on together. Connect [the layer] in each of them ... Let's call this 'scope'"); the
-reasoning sits beside it as `_scopes`, the answers in docs/scopes-2026-10-14.md.
+reasoning sits beside it as `_scopes`, the answers in docs/record/scopes-2026-10-14.md.
 
 One file per scope, where the owner keeps it (D1-B, D2-A): the list is what is canonical, the files are
 VS Code's to write into — each time a session enters a worktree, VS Code adds it as a folder, so a
 file in git would dirty its repo at every entry. `write` owns the folders it lists and the
 settings repos.json declares (D4); it keeps any folder under `.claude/worktrees/` that still exists
-and every other top-level key, and drops a setting nobody declared — except OWNED_ELSEWHERE.
+and every other top-level key, and drops a setting nobody declared, bar the owner's own
+`git.branchProtection` entries (owner_locks).
 `check` checks the list only.
 
-Two other tools write a scope file, and `write` keeps the peace with both (review 2026-10-15):
+Another tool writes a scope file, and `write` keeps the peace with it (review 2026-10-15):
 The home repo's scripts/sync_vscode_workspace.py rebuilds its own .code-workspace's folders on every commit
-(the root, then its worktrees, then whatever else is there), and hooks/sync.py keeps
-`git.branchProtection` in it. Both parse it as strict JSON — a `//` header made the home repo's script
-rebuild the file from nothing — so `write` writes plain JSON, puts the anchor's worktree folders
-straight after the anchor (the order the home repo's script makes), leaves `git.branchProtection` as it
-finds it, and compares content, not text, so neither tool's formatting starts a rewrite. It writes
+(the root, then its worktrees, then whatever else is there). It parses the file as strict JSON — a `//`
+header made the home repo's script rebuild the file from nothing — so `write` writes plain JSON, puts the
+anchor's worktree folders straight after the anchor (the order the home repo's script makes), and compares
+content, not text, so another tool's formatting never starts a rewrite. It writes
 in place, never by rename: a rename over a watched workspace file is the deleted-path event that
 crashed a window on 2026-10-15, and an in-place rewrite crashed none.
 
@@ -82,22 +148,30 @@ both Macs; a folder missing on this Mac is left out of the file, with a note.
 
 Python 3.9, stdlib only.
 """
+import collections
+import concurrent.futures
 import datetime
+import errno
 import fcntl
+import fnmatch
 import json
 import os
+import posixpath
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 from pathlib import Path
+from typing import Mapping, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import core_path  # noqa: E402 — the regatta core (C2); none: one line, exit 2
 core_path.require()
 import common  # noqa: E402
+import scope_wall  # noqa: E402
 
 # The registry through the core's one reader (C3); the checkout it really sits in (an overlay links
 # it into the config dir) is the one whose primary's parent holds every repo and scope file.
@@ -107,6 +181,7 @@ HERE = REGISTRY.resolve().parent if REGISTRY else None
 # scope's file lists it last. Read from where the file really sits, never named (as github-repo).
 LAYER = HERE.name if HERE else None
 WORKTREES = "/.claude/worktrees/"
+OPS_MODES = ("dnd", "yolo")   # scopes.<name>.ops_mode: wharf-runs' autofinish LAND_MODES, which reads it
 RETIRED = ".scopes-retired"
 EXT = ".code-workspace"
 def _lock_wait():
@@ -124,7 +199,6 @@ LOCK_WAIT = _lock_wait()
 # this tool by its own path: a start note reaches every repo's session, where `bin/scopes` resolves nowhere
 # (the second finish review, 2026-11-03)
 SELF = str(Path(__file__).resolve())
-OWNED_ELSEWHERE = ("git.branchProtection",)  # hooks/sync.py's landed-branch locks: never declared, never dropped
 
 
 def registry_data(root=None):
@@ -157,7 +231,7 @@ def primary(root=None):
     """The primary checkout of the registry's repo (the git common dir's parent)."""
     root = root or HERE
     r = subprocess.run(["git", "-C", str(root), "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, env=common._git_clean_env())   # never a hook's GIT_DIR
     return Path(r.stdout.strip()).parent if r.returncode == 0 and r.stdout.strip() else root
 
 
@@ -172,15 +246,112 @@ is_glob = common.is_glob
 members = common.scope_members   # the scope's repos, in its order, globs matched (the core's one rule)
 
 
-def faults(repos, scopes):
+def window_faults(repos, scopes, windows, known=()):
+    """Faults of the registry's `windows` (see the header): each a file `<anchor>/…code-workspace` of its
+    own, spelt plainly (no `..`, `.` or empty part, not absolute: a string compare is all that keeps it in its
+    anchor) and lying there on disk too, never a scope's file; folders registry keys or KNOWN names (the core's
+    guarded_raw: a name in no `repos` a window may still hold); settings an object;
+    and no folder a confidential scope's entry takes — the core's entry_takes, the hook's own
+    rule — nor one whose real folder lies inside such a scope's paths (a guarded name below its checkout, an alias
+    link), since a window mixes its folders into one VS Code session, which only that scope's own file may do."""
+    out = []
+    if not isinstance(windows, dict):
+        return [f"windows is {type(windows).__name__}, not an object keyed by file path"]
+    scope_files = {posixpath.normpath(sc["file"]): n for n, sc in scopes.items()
+                   if isinstance(sc, dict) and isinstance(sc.get("file"), str) and sc.get("file")}
+    conf = common.confidential_scopes(reg={"scopes": scopes})
+    base = common.PROJECTS
+    paths = None   # each confidential scope's real paths, read once a window names a folder
+
+    def real(k):
+        return os.path.realpath(k if k.startswith("/") else str(base / k))
+
+    for path, w in windows.items():
+        if not path.endswith(EXT):
+            out.append(f"window {path} is not a {EXT} file")
+        plain = not path.startswith("/") and posixpath.normpath(path) == path \
+            and not any(part in ("", ".", "..") for part in path.split("/"))
+        if not plain:
+            out.append(f"window {path} is not a plain path under the projects folder (no `..`, `.` or empty part)")
+        if posixpath.normpath(path) in scope_files:
+            out.append(f"window {path} is also scope {scope_files[posixpath.normpath(path)]}'s file")
+        fs = w.get("folders") if isinstance(w, dict) else None
+        if not (isinstance(fs, list) and fs and all(isinstance(f, str) and f for f in fs)):
+            out.append(f"window {path} has no folders list of names")
+            continue
+        anchor = fs[0]
+        if anchor not in repos:
+            out.append(f"window {path}'s anchor {anchor} is not a repo repos.json lists")
+        else:
+            if repos[anchor].get("twin_of"):
+                out.append(f"window {path}'s anchor {anchor} is a twin; a twin is never worked in")
+            if not path.startswith(anchor + "/"):
+                out.append(f"window {path} does not sit inside its anchor {anchor}")
+            elif plain and not common._under(real(path), real(anchor)):
+                out.append(f"window {path} lies outside its anchor {anchor} on disk (a link on its way)")
+        for i, f in enumerate(fs):
+            if f in fs[:i]:
+                out.append(f"window {path} names {f} twice")
+            if is_glob(f):
+                out.append(f"window {path} names {f}, a glob: a window names its folders outright")
+            elif f not in repos and f not in known:
+                out.append(f"window {path} names {f}, which is neither in repos.json nor guarded")
+            for n, sc in conf.items():
+                if any(common.entry_takes(m, f) for m in (sc.get("repos") if isinstance(sc.get("repos"), list) else [])):
+                    out.append(f"window {path} holds {f}, a repo of confidential scope {n}: only that scope's own"
+                               " file may group it with others")
+                    break
+            else:
+                if conf and not is_glob(f):
+                    if paths is None:
+                        reg = {"repos": repos, "scopes": scopes}
+                        paths = {n: [os.path.realpath(p) for p in common.scope_paths(n, reg=reg)] for n in conf}
+                    # both ways: a folder inside the scope's paths, or one holding them (`transcripts`, always
+                    # guarded, holds every scope's transcripts; a guarded parent of a confidential checkout)
+                    hit = next((n for n, ps in paths.items()
+                                if any(common._under(real(f), p) or common._under(p, real(f)) for p in ps)), None)
+                    if hit:
+                        out.append(f"window {path} holds {f}, whose folder lies inside or holds confidential scope"
+                                   f" {hit}'s paths: only that scope's own file may group it with others")
+        st = w.get("settings")
+        if st is not None and not isinstance(st, dict):
+            out.append(f"window {path}'s settings is {st!r}, not an object")
+    return out
+
+
+def shared_builders_problem(scope):
+    judge = getattr(common, "shared_builders_problem", None)
+    if judge is not None:
+        return judge(scope)
+    if "shared_builders" in scope:
+        return "shared_builders cannot be judged by the installed regatta core; update the core"
+    return None
+
+
+def sheep_repo_problems(name: str, scope: dict, reg: dict) -> list:
+    judge = getattr(common, "sheep_repo_problems", None)
+    if judge is not None:
+        return judge(name, scope, reg)
+    sheep = scope.get("sheep") if isinstance(scope, dict) else None
+    if isinstance(scope, dict) and scope.get("confidential") is True and isinstance(sheep, dict) \
+            and set(sheep) - {"publish", "team"}:
+        return ["sheep has repo_teams or an unknown field that the installed regatta core cannot judge; update the core"]
+    return []
+
+
+def faults(repos, scopes, windows=None, known=()):
     out, seen, files = [], {}, {}
+    reg_d = {"repos": repos, "scopes": scopes}
+    # the core's host policy raises on a confidential scope whose repos is no list of strings: such a registry is
+    # named here, and no yard is judged against it (scope-hosts-readers' finish review)
+    torn = common.registry_malformed({"scopes": scopes})
     for name, scope in scopes.items():
+        ms = scope.get("repos")
+        if ms is not None and not (isinstance(ms, list) and all(isinstance(m, str) for m in ms)):
+            out.append(f"scope {name}'s repos is {ms!r}, not a list of repo keys")
         first = (scope.get("repos") or [None])[0]
         if not first or is_glob(first):
             out.append(f"scope {name}'s first entry must name its anchor outright, not {first!r}")
-        for k in OWNED_ELSEWHERE:
-            if k in (scope.get("settings") or {}):
-                out.append(f"scope {name} declares {k}, which hooks/sync.py owns")
         if not scope.get("file"):
             out.append(f"scope {name} has no file")
         elif scope["file"] in files:
@@ -197,28 +368,84 @@ def faults(repos, scopes):
             out.append(f"scope {name}'s anchor {first} is a twin; a twin is never worked in")
         if "confidential" in scope and not isinstance(scope["confidential"], bool):
             out.append(f"scope {name}'s confidential is {scope['confidential']!r}, not true or false")
+        if "ops_mode" in scope and scope["ops_mode"] not in OPS_MODES:
+            out.append(f"scope {name}'s ops_mode is {scope['ops_mode']!r}, not dnd or yolo (a fix lands under dnd)")
+        builders_problem = shared_builders_problem(scope)
+        if builders_problem:
+            out.append(f"scope {name}'s {builders_problem}")
         if "login" in scope and not (isinstance(scope["login"], str) and scope["login"]):
             out.append(f"scope {name}'s login is {scope['login']!r}, not an account label")
+        sheep_problem = common.scope_sheep_problem(scope)
+        if sheep_problem:
+            out.append(f"scope {name}'s {sheep_problem}")
+        for repo_problem in sheep_repo_problems(name, scope, reg_d):
+            out.append(f"scope {name}'s {repo_problem}")
+        council_problem = common.council_problem(scope)
+        if council_problem:
+            out.append(f"scope {name}'s {council_problem}")
+        misnamed = common.guarded_scope_problem(name, scope)
+        if misnamed:
+            out.append(f"scope {name}: {misnamed}")
         yard = scope.get("yard")
-        if "yard" in scope and yard is not None and not (isinstance(yard, str) and yard):
+        if "yard" in scope and yard is not None and not (isinstance(yard, str) and yard.strip()):
             out.append(f"scope {name}'s yard is {yard!r}, not a host or null")
-        elif yard and scope.get("confidential") is True and first and not is_glob(first):
-            # the yard keeps the ship's plan, its pinned blueprint and its workers' worktrees: a
-            # confidential scope's yard is a host its anchor (the knowledge repo) is on, so the
-            # node's text stays on the Macs the registry already says hold it
-            hosts = (repos.get(first) or {}).get("hosts")
-            if not (isinstance(hosts, list) and yard in hosts):
-                out.append(f"confidential scope {name}'s yard {yard} is not a host its anchor {first} is on"
-                           f" ({first}'s hosts: {', '.join(hosts) if isinstance(hosts, list) and hosts else 'none listed'})")
+        elif yard and not torn:
+            # Confidential scope: its yard must hold the anchor checkout (explicit hosts list or inherited berths).
+            anchor_bad = False
+            if scope.get("confidential") is True and first and not is_glob(first):
+                spec = repos.get(first) if isinstance(repos.get(first), dict) else {}
+                if not common.repo_clones_on(first, reg_d, yard):
+                    inherited = "hosts" not in spec and isinstance(scope.get("berths"), list)
+                    hosts = scope["berths"] if inherited else spec.get("hosts")
+                    said = ", ".join(h for h in hosts if isinstance(h, str)) if isinstance(hosts, list) else ""
+                    out.append(f"confidential scope {name}'s yard {yard} is not a host its anchor {first} is on"
+                               f" ({first}'s {'inherited berths' if inherited else 'hosts'}: {said or 'none listed'})")
+                    anchor_bad = True
+            if not anchor_bad:
+                # Registry-only check (empty local nodes snapshot): faults() is shared with `scopes write --from`
+                # at open session starts, so it must never read host-local node folders (which regatta check
+                # and scopes set diagnose).
+                ok, why = common.scope_yard_allowed(name, yard, reg=reg_d, require_known=False,
+                                                    nodes=({}, None, {}, set(), {}, {}, {}))
+                if not ok:
+                    out.append(f"scope {name}'s yard {yard}: {why}")
     for key in repos:
         if key not in seen:
             out.append(f"{key} is in no scope — add it to \"scopes\" in repos.json")
+    if windows:
+        out += window_faults(repos, scopes, windows, known)
     return out
+
+
+def committed_ignores(top, path):
+    """True when the root .gitignore committed at top's HEAD ignores path, judged in a scratch repo holding
+    only that file (never this Mac's info/exclude or global excludes); a git that cannot answer reads as
+    not ignored, so the fault stands; so does a top that is not its own checkout's top, where git would read
+    an enclosing repo's .gitignore. Twin of atlas's knowledge-home own_ignores."""
+    try:
+        t = subprocess.run(["git", "-C", str(top), "rev-parse", "--show-toplevel"], capture_output=True,
+                           text=True, timeout=30)
+        if t.returncode != 0 or os.path.realpath(t.stdout.strip()) != os.path.realpath(str(top)):
+            return False
+        r = subprocess.run(["git", "-C", str(top), "show", "HEAD:.gitignore"], capture_output=True, text=True,
+                           timeout=30)
+        if r.returncode != 0 or not r.stdout.strip():
+            return False
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(["git", "init", "-q", "--template=", d], capture_output=True, timeout=30)
+            Path(d, ".gitignore").write_text(r.stdout, encoding="utf-8")
+            return subprocess.run(["git", "-C", d, "-c", "core.excludesFile=/dev/null", "check-ignore", "-q",
+                                   "--no-index", path], capture_output=True, timeout=30).returncode == 0
+    except (OSError, UnicodeDecodeError, subprocess.TimeoutExpired):
+        return False
 
 
 def confidential_faults(repos, scopes, base):
     """(faults, notes) for the flagged scopes: an anchor here with no memory/ is a fault (D1: the
-    node's memory lives in its knowledge repo); an anchor not cloned on this Mac is a note."""
+    node's memory lives in its knowledge repo); an anchor not cloned on this Mac is a note, and so is
+    one whose memory/ is absent but git-ignored — a fresh clone of a home atlas's knowledge-home init
+    made, which tracks nothing under memory/ (knowledge-home adopt or init makes it; the landing review,
+    2026-11-23)."""
     out, notes = [], []
     for name, scope in scopes.items():
         if scope.get("confidential") is not True:
@@ -228,9 +455,126 @@ def confidential_faults(repos, scopes, base):
             continue   # faults() names it
         if not (base / first).is_dir():
             notes.append(f"confidential scope {name}'s anchor {first} is not on this Mac — its memory/ unchecked here")
+        elif (not (base / first / "memory").exists() and not (base / first / "memory").is_symlink()
+              and committed_ignores(base / first, "memory/x")):
+            notes.append(f"confidential scope {name}'s anchor {first} has no memory/ yet (git-ignored: a fresh clone)"
+                         f" — atlas's knowledge-home init {name}, or adopt <a member>, makes it")
         elif not (base / first / "memory").is_dir():
             out.append(f"confidential scope {name}'s anchor {first} has no memory/ — its repos' memory has no home"
                        f" in the node (make {base / first / 'memory'}, or atlas's knowledge-home init {name})")
+    return out, notes
+
+
+def guard_faults(data: dict) -> tuple:
+    """(faults, notes) for the lines of the two guard lists (names-open S14, S19), each by its place and never its text: an
+    address fences no contents (bar `github.com/…` with no scheme: a clone's under that very path), and one no registry
+    entry's `github` gives causes guarded operations to refuse every repo on this host."""
+    judge = getattr(common, "guard_kinds", None)   # an unpinned plugin install may hold an older core
+    if judge is None:
+        return [], ["the regatta core here is too old to say which lines of the guard lists are addresses: update it"]
+    lines, _why = common.config_read("regatta/guarded")
+    g = data.get("guarded")
+    kinds, out, notes = judge(data, lines), [], []
+    for where, listed in (("line %d of regatta/guarded (blank lines not counted)", lines or []),
+                          ("entry %d of repos.json's guarded", g if isinstance(g, list) else [])):
+        for n, raw in enumerate(listed, 1):
+            kind, at = kinds.get(raw.strip()) if isinstance(raw, str) else None, where % n
+            if kind in ("tied", "untied"):
+                # with no scheme it is a path too: swapped for another key, a clone standing there would lose its fence
+                path = re.match(r"(?:www\.)?github\.com/", raw.strip(), re.I)
+                out.append(f"{at} is an address, which fences no contents" + (
+                    " but a clone's under that very path" if path else "") + (
+                    ", and no registry entry's github gives it, so guarded operations refuse every repo here"
+                    if kind == "untied" else "") + (
+                    ": register that path as the repo's registry key, or, with no clone there, write the key it has"
+                    if path else ": write the repo's registry key there"))
+            elif kind == "unknown":
+                notes.append(f"{at} names no registry key and no folder above one, so it reads as a folder:"
+                             " if it is a GitHub owner/name, write the repo's registry key there")
+    return out, notes
+
+
+def sheep_faults(repos, scopes, guarded=None, home=None, data=None):
+    """(faults, notes): configuration said at check time rather than judged by the hook
+    (docs/sheep-scope-rule-2026-11-07.md, S2). Only scopes carrying a valid sheep block are judged: a member
+    guarded by name or folder (the core's scope_sheep never gives it the Team); two registry names (keys or
+    a confidential scope's literal entries) for one folder, and a member inside another confidential scope's
+    paths (the hook cannot judge these, and grants when the registry places them alike); and a
+    note per guarded name with no folder in the projects folder here (a case-sensitive disk spelling it
+    otherwise is fenced by key only; an address is guard_faults' to say). GUARDED: the guarded names (the core's guarded_raw over DATA, the registry's
+    one parse, when None)."""
+    out, notes = [], []
+    carrying = {n: sc for n, sc in scopes.items() if isinstance(sc, dict) and isinstance(sc.get("sheep"), dict)
+                and not common.scope_sheep_problem(sc)}
+    if not carrying:
+        return out, notes
+    g = (data or {}).get("guarded")
+    if g is not None and not (isinstance(g, list) and all(isinstance(x, str) for x in g)):
+        out.append(f"repos.json's guarded is {g!r}, not a list of names: scope_sheep grants no Team until it is")
+    base = common.PROJECTS
+    if guarded is None:
+        lines, why = common.config_read("regatta/guarded")
+        if why:
+            notes.append(f"regatta/guarded does not read ({why}): scope_sheep grants no Team until it does")
+        guarded = common.guarded_raw(data or {}, lines)
+
+    def folder(k):
+        return os.path.realpath(k if k.startswith("/") else str(base / k))
+
+    under = common._under   # the hook's own compare, folded as the disk folds names
+    gdirs = {g: folder(g) for g in guarded}
+    gfold = {common._fold(g): g for g in guarded}
+    judge = getattr(common, "guard_kinds", None)   # as guard_faults
+    kinds = judge({"repos": repos, "scopes": scopes}, guarded) if judge else {}
+    for g in guarded:
+        if kinds.get(g) not in ("tied", "untied") and not os.path.lexists(base / g):   # an address: guard_faults' line
+            notes.append(f"guarded {g} has no folder in {base} here: a checkout spelt otherwise is fenced by its key only")
+    conf = {n: sc for n, sc in scopes.items() if isinstance(sc, dict) and sc.get("confidential") is True}
+    named = set(repos) | {e for sc in conf.values() for e in (sc.get("repos") or [])
+                          if isinstance(e, str) and e and not is_glob(e)}
+    by_folder = {}
+    for k in sorted(named):
+        by_folder.setdefault(folder(k), []).append(k)
+    reg = {"repos": repos, "scopes": scopes}
+    paths = {n: [os.path.realpath(p) for p in common.scope_paths(n, reg=reg, home=home)] for n in conf}
+
+    def misplaced(key: str) -> bool:
+        f = folder(key)
+        if not os.path.isdir(f):
+            return False
+        for other in by_folder:
+            try:
+                if other != f and os.path.samefile(other, f):
+                    return True
+            except OSError:
+                continue
+        git = common._git_out(f, "rev-parse", "--path-format=absolute", "--git-common-dir", binary=True,
+                              env=common._git_clean_env())
+        main = os.fsdecode(git or b"")[:-1]
+        return main.endswith("/.git") and os.path.realpath(main[:-len("/.git")]) != f
+    for name, sc in carrying.items():
+        # the hook's own membership rule (entry_takes, absolute globs included), never members(): an
+        # absolute glob took a key the hook granted and this check never judged (finish review, 2026-11-09)
+        for key in sorted(k for k in named if common.scope_of_repo(k, reg={"scopes": {name: sc}})[0]):
+            f = folder(key)
+            hit = next((gfold[common._fold(p)] for p in key.split("/") if common._fold(p) in gfold), None) \
+                or next((g for g, d in gdirs.items() if under(f, d)), None)
+            if hit:
+                out.append(f"scope {name} carries a sheep block, but its member {key} is guarded ({hit}): it never gets the Team")
+            if len(by_folder.get(f, [])) > 1:
+                out.append(f"scope {name}'s member {key} shares its folder with {', '.join(k for k in by_folder[f] if k != key)}:"
+                           " name one folder once, or scope_sheep reads the two as one repository")
+            for other, ps in paths.items():
+                if other != name and any(under(f, p) for p in ps):
+                    out.append(f"scope {name}'s member {key} lies inside confidential scope {other}'s paths:"
+                               " move it, or it is that scope's content too")
+                    break
+        # a registered repo_teams key the core's grant holds rather than follows (_sheep_misplaced): fixed words,
+        # as sheep_repo_problems', with no key
+        teams = sc["sheep"].get("repo_teams")
+        if any(misplaced(k) for k in (teams if isinstance(teams, dict) else ()) if k in named):
+            out.append(f"scope {name}'s sheep.repo_teams names a key whose folder is no repository of its own (a linked"
+                       " worktree, a folder inside another repository or a second spelling of one): its pages are held")
     return out, notes
 
 
@@ -331,18 +675,138 @@ def set_key(text, name, key, value):
     return out
 
 
+def set_repo_hosts(text, key, hosts):
+    """repos.json's text with repos.<key>.hosts replaced by the list HOSTS, written on one line as json.dumps
+    writes it, the rest of the file byte for byte. Only an existing `hosts` list is replaced (berth_edit's rule:
+    a repo with none inherits its scope's berths). Raises ValueError when the edit would not parse to exactly that."""
+    want = json.loads(text)
+    entry = (want.get("repos") or {}).get(key)
+    if not isinstance(entry, dict) or not isinstance(entry.get("hosts"), list):
+        raise ValueError(f"repo {key} has no hosts list to write")
+    entry["hosts"] = list(hosts)
+    k0, v0, v1, _ = spans(text)[2]["repos"][3][key][3]["hosts"]
+    out = text[:v0] + json.dumps(list(hosts)) + text[v1:]
+    if json.loads(out) != want:
+        raise ValueError(f"the edit of repo {key}'s hosts did not parse back to the change alone — nothing written")
+    return out
+
+
+def berth_edit(text, name, host, only=None):
+    """(text, notes): scope NAME's `berths` with HOST added (case-blind, at the end; a scope with no berths is
+    refused: its missing list inherits the fleet, which [HOST] would narrow to HOST alone), and HOST added to the own `hosts` list of each repo the scope takes that has one, bar `hosts: []`
+    (GitHub-only); ONLY, a list of globs, narrows that to the repos one matches (a host whose GitHub login cannot
+    read the rest: `--berth-repos`). A repo with no list inherits the berths, which is no clone on a shared node
+    (yard-node's hosted_fenced): said in NOTES, never given a list here. logins-fenced-yard, 2026-12-03."""
+    data = json.loads(text)
+    scope = data["scopes"][name]
+    berths = scope.get("berths")
+    if berths is None:
+        raise ValueError(f"scope {name} has no berths: it inherits every host, and --berth would narrow it to {host} "
+                         f"alone — write its whole list by hand first — nothing written")
+    if not isinstance(berths, list):
+        raise ValueError(f"scope {name}'s berths is no list — fix it by hand first")
+    berths = list(berths)
+    new, notes = text, []
+    if host.lower() not in {b.lower() for b in berths if isinstance(b, str)}:
+        new = set_key(new, name, "berths", berths + [host])
+    repos = data.get("repos") or {}
+    for key in members(scope, repos):
+        hosts = repos[key].get("hosts") if isinstance(repos.get(key), dict) else None
+        if only is not None and not any(fnmatch.fnmatchcase(key, g) for g in only):
+            notes.append(f"  repo {key}: not in --berth-repos, left as it is")
+        elif hosts == []:
+            notes.append(f"  repo {key}: hosts [] (GitHub-only), left as it is")
+        elif not isinstance(hosts, list):
+            notes.append(f"  repo {key}: no hosts list (it inherits the berths; a shared node clones it only once its own list names {host})")
+        elif host.lower() not in {h.lower() for h in hosts if isinstance(h, str)}:
+            new = set_repo_hosts(new, key, hosts + [host])
+            notes.append(f"  repo {key}: hosts + {host}")
+    return new, notes
+
+
+def yard_refusal(name, yard, want=None, berth=None, require_known=True, path=None):
+    """Enforce the core's one yard rule (common.scope_yard_allowed) for `scopes set` and `configure`:
+    HOST must have access to NAME after this call's `--berth` and `--confidential`/`--open` flags
+    take effect (passing WANT via `confidential=` alone so `nodes_here()` keeps pre-edit `flagged`
+    separate on older-render `node/clones` hosts).
+    Returns None when allowed, else the refusal text."""
+    reg_path = Path(path).resolve() if path is not None else REGISTRY.resolve()
+    reg, torn = common.read_registry(reg_path)
+    if torn:
+        return f"the registry {reg_path} does not read: no scope's yard can be told"
+    reg = reg or {}
+    sc = (reg.get("scopes") or {}).get(name)
+    if not isinstance(sc, dict):
+        return None
+    after = dict(sc)
+    if berth is not None and isinstance(after.get("berths"), list):
+        bs = list(after["berths"])
+        if berth.lower() not in {x.lower() for x in bs if isinstance(x, str)}:
+            bs.append(berth)
+        after["berths"] = bs
+    after_reg = dict(reg, scopes=dict(reg.get("scopes") or {}, **{name: after}))
+    ok, why = common.scope_yard_allowed(name, yard, reg=after_reg, confidential=want, require_known=require_known)
+    return None if ok else f"{why} — a yard must have access to {name}, or none"
+
+
+def name_refusal(name, scopes):
+    """Why NAME may not turn confidential, or None: another of SCOPES has `<name>-agent` as its yard, which the one
+    yard rule then reads as NAME's own node, so that scope's ships would stop with no word from this write."""
+    node = f"{name}-{common.NODE_ROLE}".lower()
+    held = sorted(n for n, sc in scopes.items() if n != name and isinstance(sc, dict)
+                  and isinstance(sc.get("yard"), str) and sc["yard"].strip().lower() == node)
+    return (f"scope {', '.join(held)} has the yard {node}, which would become {name}'s own node: move that yard first"
+            if held else None)
+
+
+def flip_refusal(name, yard, want, berth=None, path=None):
+    """(refusal, note) for the yard NAME already has when its confidential flag turns to WANT. A node's peer no
+    folder here tells is a note, as in `regatta check`: only a host with that folder can judge it."""
+    refused = yard_refusal(name, yard, want=want, berth=berth, require_known=(want is True), path=path)
+    if refused and want is True and berth is None:
+        reg, torn = common.read_registry(Path(path).resolve() if path is not None else REGISTRY.resolve())
+        if not torn and common.untold_node_yard(name, yard, reg or {}, confidential=True):
+            return None, f"{name}'s yard {yard}: a node no folder here gives (judged where its node folder is)"
+    return refused, None
+
+
 def flag_line(name, scope):
     on = scope.get("confidential") is True
     login = scope.get("login")
     yard = (f" — yard {scope['yard'] or 'none'}" if "yard" in scope else "")   # said only where the key is
-    return f"{'[x]' if on else '[ ]'} {name}" + (f" — login {login}" if login else "") + yard
+    sheep = scope.get("sheep")
+    publishing = f" — sheep {sheep.get('publish')} on {sheep.get('team')}" if isinstance(sheep, dict) else ""
+    arms = common.council_key(scope)
+    council = (" — council " + ", ".join(f"{p} on {l}" for p, l in sorted(arms.items()))) if arms else ""
+    ops = f" — ops_mode {scope['ops_mode']}" if "ops_mode" in scope else ""
+    fence = f" — fence {scope['fence']}" if "fence" in scope else ""
+    builders = f" — shared_builders {scope['shared_builders']}" if "shared_builders" in scope else ""
+    b = scope.get("berths")
+    berths = (" — berths " + ", ".join(str(x) for x in b)) if isinstance(b, list) and b else ""
+    return f"{'[x]' if on else '[ ]'} {name}" + (f" — login {login}" if login else "") + yard + publishing + council + ops + fence + builders + berths
 
 
-def set_flags(path, name, confidential=None, login=None, drop_login=False, dry=False, yard=None):
-    """Write scope `name`'s flags into the registry file at `path`. → the lines to print. `yard`:
-    a host, `none` (written as null), or None to leave the key as it is."""
-    text = path.read_text(encoding="utf-8")
+def flag_edit(text, name, confidential=None, login=None, drop_login=False, yard=None,
+              sheep_publish=None, sheep_team=None, drop_sheep=False, hint=None, council=None, drop_council=False,
+              ops_mode=None, fence=None, berth=None, notes=None, only=None, shared_builders=None, drop_shared_builders=False):
+    """The registry text with one scope's flags changed and validated, before any write. HINT:
+    the fix to name when the block needs a confidential scope (configure takes no flags). COUNCIL:
+    {provider: login} merged into the scope's `council` key; DROP_COUNCIL removes it. FENCE: `logins` writes
+    `"fence": "logins"` (the core's scope_fence), `hosts` removes the key (the default). BERTH: a host added by
+    berth_edit, its lines appended to NOTES."""
     new = text
+    if shared_builders is not None or drop_shared_builders:
+        if shared_builders is not None and (shared_builders != "none" or drop_shared_builders):
+            raise ValueError("give --shared-builders none or --no-shared-builders alone")
+        new = set_key(new, name, "shared_builders", None if drop_shared_builders else shared_builders)
+    if fence is not None:
+        if fence not in ("logins", "hosts"):
+            raise ValueError(f"--fence takes logins or hosts, not {fence!r}")
+        new = set_key(new, name, "fence", "logins" if fence == "logins" else None)
+    if berth is not None:
+        new, lines = berth_edit(new, name, berth, only)
+        if notes is not None:
+            notes.extend(lines)
     if confidential is not None:
         new = set_key(new, name, "confidential", True if confidential else None)
     if login:
@@ -350,13 +814,221 @@ def set_flags(path, name, confidential=None, login=None, drop_login=False, dry=F
     elif drop_login:
         new = set_key(new, name, "login", None)
     if yard is not None:
-        new = set_key(new, name, "yard", NULL if yard == "none" else yard)
+        new = set_key(new, name, "yard", NULL if yard == "none" else yard.lower())
+    if ops_mode is not None:
+        if ops_mode not in OPS_MODES:
+            raise ValueError(f"--ops-mode takes dnd or yolo, not {ops_mode!r}")
+        new = set_key(new, name, "ops_mode", ops_mode)
+    if sheep_publish is not None or sheep_team is not None:
+        if drop_sheep or sheep_publish is None or sheep_team is None:
+            raise ValueError("give --sheep-publish and --sheep-team together, or --no-sheep alone")
+        new = set_key(new, name, "sheep", {"publish": sheep_publish, "team": sheep_team})
+    elif drop_sheep:
+        new = set_key(new, name, "sheep", None)
+    if council and drop_council:
+        raise ValueError("give --council-arm or --no-council, not both")
+    if council:
+        was = json.loads(new)["scopes"][name].get("council")
+        merged = dict(was) if isinstance(was, dict) else {}
+        merged.update(council)
+        new = set_key(new, name, "council", merged)
+    elif drop_council:
+        new = set_key(new, name, "council", None)
     scope = json.loads(new)["scopes"][name]
+    if shared_builders is not None or confidential is False:
+        problem = shared_builders_problem(scope)
+        if problem:
+            raise ValueError(f"scope {name}'s {problem}; --no-shared-builders removes the key")
+    if fence == "logins" and scope.get("confidential") is not True:
+        raise ValueError(f"scope {name} is open: `\"fence\": \"logins\"` holds a confidential scope only — nothing written")
+    if scope.get("fence") == "logins" and scope.get("login") and (fence == "logins" or login):
+        # yard-node's shared-node fence refuses that login, and account tenancy admits it alone: every claim refuses
+        raise ValueError(f"scope {name} names a login ({scope['login']}): a scope fenced by its logins sets none — "
+                         f"`--no-login` first — nothing written")
+    misnamed = common.guarded_scope_problem(name, scope)
+    if misnamed and (confidential or council):
+        # said where this edit makes it or arms it; an --open, a --no-council or any other flag still goes through
+        raise ValueError(f"scope {name}: {misnamed} — nothing written")
+    council_bad = common.council_problem(scope)
+    if council_bad and (council or confidential is False):
+        # said where this edit made it: an --open of an allowlisted scope, or an arm that does not read
+        raise ValueError(f"scope {name}'s {council_bad}" + (f"; `scopes set {name} --no-council` removes the key" if confidential is False else ""))
+    problem = common.scope_sheep_problem(scope)
+    if problem:
+        if problem.startswith("sheep requires") and hint:
+            raise ValueError(f"scope {name}'s {problem}; {hint.format(name=name)}")
+        if problem.startswith("sheep requires") and sheep_publish is not None:
+            # adding a block to an open scope: the fix is the flag, not dropping what is being added
+            if confidential is False:
+                raise ValueError(f"scope {name}'s {problem}; drop --open, or --no-sheep to drop the block")
+            raise ValueError(f"scope {name}'s {problem}; add --confidential, or --no-sheep to drop the block")
+        raise ValueError(f"scope {name}'s {problem}; --no-sheep removes the block")
+    return new, scope
+
+
+def ops_mode_refusal(old, new, environ=None):
+    """None when this caller may write scopes.<name>.ops_mode from OLD to NEW, else the refusal's words. The key is the
+    owner's yes for a fix branch to land (wharf-runs' autofinish ops_mode), so any unattended caller is refused
+    outright, a lowering included (the core's unattended_caller: every marker a launcher sets, a peer's job's too), and
+    so is the desk's own job (LIGHTHOUSE_DESK, lighthouse's ops), which judges the fixes it would then land; and helm's
+    raise_refusal is asked besides, the rule every mode writer asks (absent helm, the two refusals above stand)."""
+    e = os.environ if environ is None else environ
+    who = common.unattended_caller(e)
+    if who:
+        return f"ops_mode is the owner's to write, never an unattended run's ({who})"
+    if e.get("LIGHTHOUSE_DESK"):
+        return "ops_mode is the owner's to write, never the desk's job (LIGHTHOUSE_DESK is set)"
+    found = common.tool("helmlib.py")
+    if not found:
+        return None
+    try:
+        helmlib = common.load_source("helmlib", str(found))
+        return helmlib.raise_refusal(old if old in OPS_MODES else None, new, environ=e)
+    except Exception as ex:  # noqa: BLE001  # cq: broad-except a rule that will not load refuses, never passes
+        return f"helm's raise_refusal could not be asked ({type(ex).__name__})"
+
+
+CONFIG_FREEZE_EXEMPTION = "s10-carry"
+
+
+def _workflow_config_frozen(folder: Path) -> Optional[str]:
+    """Fallback: None if off/absent, a reason if frozen, ValueError if policy cannot be read."""
+    try:
+        top = subprocess.run(["git", "-C", str(folder), "rev-parse", "--show-toplevel"],
+                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
+                             env={**os.environ, "LC_ALL": "C"})
+        # Either of git's non-repository forms: "(or any of the parent directories)", or "(or any parent up to
+        # mount point …)" where discovery stops at a filesystem boundary (layer-check's not_a_repository); never
+        # "not a git repository: <gitdir>", a worktree whose repository moved, which stays a discovery failure.
+        non_repo = top.returncode == 128 and top.stderr.strip().startswith("fatal: not a git repository (or any ")
+        if not non_repo and (top.returncode != 0 or not top.stdout.strip()):
+            detail = top.stderr.strip() or repr(top.stdout)
+            raise ValueError(f"git worktree discovery failed (exit {top.returncode}): {detail}")
+        if top.returncode == 0 and top.stdout.strip():
+            repo = Path(top.stdout.strip())
+            ref = None
+            def sha_of(cand: str) -> Optional[str]:
+                r = subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", f"{cand}^{{commit}}"],
+                                   stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+                return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
+
+            def named_trunk(at: str) -> str:
+                w = subprocess.run(["git", "-C", str(repo), "show", f"{at}:.claude/workflow.json"],
+                                   stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+                try:
+                    n = json.loads(w.stdout).get("main") if w.returncode == 0 else None
+                except (ValueError, AttributeError, RecursionError):
+                    n = None
+                return n if isinstance(n, str) and n and not n.startswith("-") else "main"
+            # layer-check's trunk_candidates: origin/main and main first; where neither resolves, a ref whose own
+            # workflow.json names it and which is not HEAD's tip (HEAD's "main" key only orders them), so a
+            # branch cannot name itself or an older branch the trunk.
+            ref = next((c for c in ("origin/main", "main") if sha_of(c)), None)
+            if not ref:
+                head, named = sha_of("HEAD"), named_trunk("HEAD")
+                fr = subprocess.run(["git", "-C", str(repo), "for-each-ref", "--format=%(objectname) %(refname)",
+                                     "refs/remotes/origin", "refs/heads"],
+                                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+                if fr.returncode != 0:
+                    raise ValueError("the repository's refs could not be listed")
+                found = []
+                for line in fr.stdout.splitlines():
+                    sha, _, full = line.partition(" ")
+                    if sha == head or full.endswith("/HEAD"):
+                        continue
+                    short = full.split("/", 2)[2] if full.startswith("refs/remotes/") else full[len("refs/heads/"):]
+                    name = short[len("origin/"):] if short.startswith("origin/") else short
+                    if name != "main" and named_trunk(full) == name:
+                        found.append(short)
+                found.sort(key=lambda c: (c.split("/", 1)[-1] != named, not c.startswith("origin/"), c))
+                ref = found[0] if found else None
+            if not ref:
+                ref = "HEAD"  # no trunk to read: HEAD's committed policy (layer-check's --config-frozen alike)
+            ex = subprocess.run(["git", "-C", str(repo), "ls-tree", "-z", "--name-only", ref,
+                                 "--", ".claude/workflow.json"],
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+            if ex.returncode != 0:
+                raise ValueError(f"{ref}:.claude/workflow.json presence could not be checked")
+            if not ex.stdout:
+                return None
+            sh = subprocess.run(["git", "-C", str(repo), "show", f"{ref}:.claude/workflow.json"],
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+            if sh.returncode != 0:
+                raise ValueError(f"{ref}:.claude/workflow.json could not be read")
+            raw, src = sh.stdout, f"{ref}:.claude/workflow.json"
+        else:
+            wf = Path(folder) / ".claude" / "workflow.json"
+            if not wf.exists() and not wf.is_symlink():
+                return None
+            raw, src = wf.read_text(encoding="utf-8"), str(wf)
+    except (OSError, UnicodeDecodeError, subprocess.SubprocessError) as exc:
+        raise ValueError(f"config freeze status could not be checked ({exc})") from exc
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise ValueError(f"{src} does not parse ({exc})") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"{src} is not a JSON object")
+    val = data.get("config_freeze")
+    if val is not None and not isinstance(val, bool):
+        raise ValueError(f"{src}: config_freeze must be true or false")
+    return f"config_freeze is true in {src}" if val is True else None
+
+
+def config_freeze_refusal(path: Path, exempt: Optional[str] = None,
+                          environ: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    """None when PATH's repository is not config-frozen or an attended caller passes the named exemption,
+    else the refusal's words (coding-scope S1)."""
+    e = os.environ if environ is None else environ
+    folder = Path(path).parent
+    tool = common.tool("layer-check")
+    why = None
+    if tool:
+        try:
+            r = subprocess.run([sys.executable, str(tool), "--config-frozen", str(folder)],
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.SubprocessError) as exc:
+            return f"config freeze status could not be checked ({exc})"
+        if r.returncode == 3:
+            why = r.stdout.strip() or r.stderr.strip() or "config freeze is active"
+        elif r.returncode != 0:
+            detail = r.stderr.strip() or r.stdout.strip() or f"exit {r.returncode}"
+            return f"config freeze status could not be checked ({detail})"
+    else:
+        try:
+            why = _workflow_config_frozen(folder)
+        except ValueError as exc:
+            return f"config freeze status could not be checked ({exc})"
+    if not why:
+        return None
+    ex = exempt if exempt is not None else (e.get("REGATTA_CONFIG_FREEZE_EXEMPT") or "")
+    if ex == CONFIG_FREEZE_EXEMPTION:
+        who = common.unattended_caller(e)
+        if who:
+            return (f"config freeze exemption {CONFIG_FREEZE_EXEMPTION} is for an attended carry only, "
+                    f"never an unattended run ({who})")
+        return None
+    if ex:
+        return f"config freeze is active ({why}); unknown exemption {ex!r} (expected {CONFIG_FREEZE_EXEMPTION})"
+    return f"config freeze is active ({why}) — pass --config-freeze-exempt {CONFIG_FREEZE_EXEMPTION} for S10's carry"
+
+
+def set_flags(path, name, confidential=None, login=None, drop_login=False, dry=False, yard=None,
+              sheep_publish=None, sheep_team=None, drop_sheep=False, council=None, drop_council=False, ops_mode=None,
+              fence=None, berth=None, only=None, shared_builders=None, drop_shared_builders=False):
+    """Write scope `name`'s flags into the registry file at `path`. → the lines to print. `yard`:
+    a host, `none` (written as null), or None to leave the key as it is."""
+    text = path.read_text(encoding="utf-8")
+    notes = []
+    new, scope = flag_edit(text, name, confidential, login, drop_login, yard,
+                           sheep_publish, sheep_team, drop_sheep, council=council, drop_council=drop_council,
+                           ops_mode=ops_mode, fence=fence, berth=berth, notes=notes, only=only,
+                           shared_builders=shared_builders, drop_shared_builders=drop_shared_builders)
     if new == text:
-        return [f"  {flag_line(name, scope)} — unchanged"]
+        return [f"  {flag_line(name, scope)} — unchanged"] + notes
     if not dry:
         write_registry(path, new)
-    return [f"{'would write' if dry else 'wrote'} {path}: {flag_line(name, scope)}"]
+    return [f"{'would write' if dry else 'wrote'} {path}: {flag_line(name, scope)}"] + notes
 
 
 def write_registry(path, text):
@@ -416,11 +1088,43 @@ def configure(path, ask=input, dry=False, show=print):
             else:
                 state[key] = (not on, login)
                 n += 1
-    out = []
+    # Read again at Save, as set_flags does: a prompt may have been open while another
+    # writer changed an unrelated setting. Build and validate every edit before replacing it.
+    text = path.read_text(encoding="utf-8")
+    out, new = [], text
     for n in names:
         if state[n] != first[n]:
             on, login = state[n]
-            out += set_flags(path, n, on, login=login if login != first[n][1] else None, dry=dry)
+            if on != first[n][0]:
+                cur_sc = (json.loads(new).get("scopes") or {}).get(n)
+                cur_yard = cur_sc.get("yard") if isinstance(cur_sc, dict) else None
+                if isinstance(cur_yard, str) and cur_yard.strip():
+                    refused, note = flip_refusal(n, cur_yard.strip(), on, path=path)
+                    if refused:
+                        raise ValueError(refused)
+                    if note:
+                        out.append(note)
+            was = new
+            # each value only where this edit changed it, as set_flags passes them: a login-only edit never reads as
+            # making the scope confidential (the landing review: a hand-made confidential scope named guarded refused it)
+            new, scope = flag_edit(new, n, on if on != first[n][0] else None, login=login if login != first[n][1] else None,
+                                   hint="`scopes set {name} --open --no-sheep` opens it and removes the block")
+            if new == was:
+                # another writer set the same value while the prompt was open
+                out.append(f"{flag_line(n, scope)} — unchanged")
+            else:
+                out.append(f"{'would write' if dry else 'wrote'} {path}: {flag_line(n, scope)}")
+    final = json.loads(new).get("scopes") or {}
+    for n in names:   # over every toggle of this Save, whatever their order
+        if state[n][0] and not first[n][0]:
+            refused = name_refusal(n, final)
+            if refused:
+                raise ValueError(refused)
+    if new != text and not dry:
+        refused = config_freeze_refusal(path)
+        if refused:
+            raise ValueError(refused)
+        write_registry(path, new)
     return out or ["nothing changed"]
 
 
@@ -461,12 +1165,25 @@ def load_jsonc(text):
     return json.loads(re.sub(r",(\s*[}\]])", r"\1", "".join(out)))
 
 
-def render(name, scope, repos, names, base, current=None):
-    """(body, notes): the file `write` makes for the scope at base/<file>, from the file there now."""
+LOCK_KEY = "git.branchProtection"
+LOCK_DATED = re.compile(r"claude/[\w.-]+/\d{4}-\d\d-\d\d-[^\s*?\[\]{}()!]+")  # as hooks/sync.py's
+
+
+def owner_locks(value: object) -> object:
+    """A standing `git.branchProtection` without the retired lock icon's names (hooks/sync.py LOCK_DATED): what the
+    owner typed there stays, since declaring it here was refused while the icon lived."""
+    if isinstance(value, list):
+        return [x for x in value if not (isinstance(x, str) and LOCK_DATED.fullmatch(x))]
+    return None if isinstance(value, str) and LOCK_DATED.fullmatch(value) else value
+
+
+def render(name, scope, repos, names, base, current=None, keys=None):
+    """(body, notes): the file `write` makes for the scope at base/<file>, from the file there now.
+    KEYS: the folders of a window (window_job), which has no globs, no twin order and no layer; None for a scope."""
     path = base / scope["file"]
     notes = []
     managed = []
-    for k in folders(scope, repos):
+    for k in folders(scope, repos) if keys is None else keys:
         if not (base / k).is_dir():
             notes.append(f"{k} is not on this Mac — left out of {scope['file']}")
             continue
@@ -483,12 +1200,33 @@ def render(name, scope, repos, names, base, current=None):
             kept.append(f)
     body["folders"] = managed[:1] + kept + managed[1:]  # the home repo's script's order: root, worktrees, rest
     settings = dict(scope.get("settings") or {})
-    for k in OWNED_ELSEWHERE:
-        if k in ((current or {}).get("settings") or {}):
-            settings[k] = current["settings"][k]
+    st = (current or {}).get("settings")
+    if isinstance(st, dict) and LOCK_KEY in st and LOCK_KEY not in settings:
+        mine = owner_locks(st[LOCK_KEY])
+        if mine or mine == st[LOCK_KEY]:  # an empty one the owner typed turns a wider list off
+            settings[LOCK_KEY] = mine
     body["settings"] = settings
     order = ["folders", "settings"] + [k for k in body if k not in ("folders", "settings")]
     return {k: body[k] for k in order}, notes
+
+
+def window_known(data, windows):
+    """(names, faults): the guarded names a window may hold: the core's guarded_raw (the registry's list, the config dir's
+    `regatta/guarded`, `transcripts`), which skips what is not a name. Read only when there are windows:
+    without one the config dir is never asked, as before windows."""
+    if not windows:
+        return set(), []
+    g = data.get("guarded")
+    bad = [] if g is None or (isinstance(g, list) and all(isinstance(x, str) for x in g)) else \
+        [f"repos.json's guarded is {g!r}, not a list of names: a window's guarded folders do not read until it is"]
+    lines, _why = common.config_read("regatta/guarded")
+    return set(common.guarded_raw(data, lines)), bad
+
+
+def window_job(path, w):
+    """(path, scope-shaped dict, folder keys) for one `windows` entry: what render and write take of a scope,
+    so a window is written by the very code a scope file is."""
+    return path, {"file": path, "settings": w.get("settings") or {}}, list(dict.fromkeys(w.get("folders") or []))
 
 
 def anchor_of(scope, repos, base=None):
@@ -501,7 +1239,7 @@ def anchor_of(scope, repos, base=None):
         f = first_folder(load_jsonc(path.read_text()), path)
         if f:
             return Path(f)
-    except (OSError, ValueError, AttributeError, TypeError):
+    except (OSError, ValueError, AttributeError, TypeError, LookupError):
         pass
     keys = folders(scope, repos)
     return base / next((k for k in keys if (base / k).is_dir()), keys[0])
@@ -515,7 +1253,8 @@ def resolve(arg, repos, base=None):
     if not p.exists():
         return None
     r = subprocess.run(["git", "-C", str(p if p.is_dir() else p.parent), "rev-parse", "--path-format=absolute",
-                        "--git-common-dir"], capture_output=True, text=True)
+                        "--git-common-dir"], capture_output=True, text=True, timeout=GIT_WAIT,
+                       env=common._git_clean_env())   # never a hook's GIT_DIR
     if r.returncode or not r.stdout.strip():
         return None
     top = Path(r.stdout.strip()).parent.resolve()
@@ -599,23 +1338,33 @@ def first_folder(body, path):
     return os.path.realpath(path.parent / f) if f else None
 
 
-def tracked(path):
-    r = subprocess.run(["git", "-C", str(path.parent), "ls-files", "--error-unmatch", path.name],
-                       capture_output=True, text=True)
+GIT_WAIT = scope_wall.GIT_WAIT   # seconds for each git call about one file: past it, that file's fault (FAULTS)
+# what one file may raise in write(): its ✗ line, never the end of the files after it (cr-s4-redo R6)
+FAULTS = (OSError, ValueError, TypeError, AttributeError, RecursionError, subprocess.SubprocessError)
+
+
+def tracked(path, root=None):
+    at = root or path.parent
+    r = subprocess.run(["git", "-C", str(at), "ls-files", "--error-unmatch", os.path.relpath(path, at)],
+                       capture_output=True, text=True, timeout=GIT_WAIT, env=common._git_clean_env())
     return r.returncode == 0
 
 
-def exclude(path, dry):
+def exclude(path, dry, root=None):
     """Put scope file `path` in its checkout's .git/info/exclude when git would see it → the line
     to print, or None. The file is VS Code's to write into (it adds a folder at every worktree
     entry), so in git it would dirty the repo each time; the exclude is local, so a scope whose
     anchor is a fresh knowledge repo (2026-10-31) needs no commit there first. A line
     already there is never added again: a `.gitignore` that un-ignores the file beats it, and that
-    is named instead (the /finish review, 2026-11-01: three runs had left three copies)."""
+    is named instead (the /finish review, 2026-11-01: three runs had left three copies). ROOT: ask git
+    from this folder of the checkout, where `path`'s own may not be there yet (a rules file's). Never by a hook's GIT_DIR: the line would land in that repo's exclude file."""
+    at = root or path.parent
+
     def git(*a):
-        return subprocess.run(["git", "-C", str(path.parent), *a], capture_output=True, text=True)
+        return subprocess.run(["git", "-C", str(at), *a], capture_output=True, text=True, timeout=GIT_WAIT,
+                              env=common._git_clean_env())
     top = git("rev-parse", "--show-toplevel")
-    if top.returncode != 0 or git("check-ignore", "-q", path.name).returncode == 0 or tracked(path):
+    if top.returncode != 0 or git("check-ignore", "-q", os.path.relpath(path, at)).returncode == 0 or tracked(path, at):
         return None  # outside git, ignored already, or tracked (a retired-file case, named there)
     info = Path(git("rev-parse", "--path-format=absolute", "--git-path", "info/exclude").stdout.strip())
     rel = "/" + os.path.relpath(os.path.realpath(path), os.path.realpath(top.stdout.strip()))
@@ -632,79 +1381,789 @@ def exclude(path, dry):
     return f"{'would exclude' if dry else 'excluded'} {rel} in {top.stdout.strip()}'s .git/info/exclude"
 
 
-def write(repos, scopes, names, base, dry, retired=(), opened=None, only=None):
-    """Write every scope's file (only: the names to write, None for all); move each retired one
-    aside. → the lines to print. A file a VS Code window has open (opened, read live when not
+def put(path, text):
+    """TEXT into PATH in place, never a rename: the 2026-10-15 crash shape (header). What it held stays when that
+    fails: encoded before the file opens, written over the old bytes and never emptied first, and put back if cut
+    short. A link whose target is away raises as it is read, so it is neither written through nor removed."""
+    data = text.encode("utf-8")
+    was = path.read_bytes() if os.path.lexists(path) else None
+    f = open(path, "xb" if was is None else "r+b")   # outside the try: a file this call did not open is not its to undo
+    try:
+        with f:
+            f.write(data)
+            f.truncate()
+    except OSError:
+        if was is None:
+            path.unlink(missing_ok=True)
+        else:
+            with open(path, "r+b") as f:
+                f.write(was)
+                f.truncate()
+        raise
+
+
+def write(repos, scopes, names, base, dry, retired=(), opened=None, only=None, windows=None):
+    """Write every scope's file (only: the names to write, None for all) and every window's (WINDOWS:
+    the registry's, always: check refuses one whose folders hold a confidential scope's repo or paths, so none is
+    fenced by its folders; its file's location is judged as a scope file's is);
+    move each retired one aside. → the lines to print. A file a VS Code window has open (opened, read live when not
     given) is never moved, nor rewritten with another first folder: refused with a ✗ line, the
     rest done. VS Code is asked only once a file would change or move: every session start runs
-    this, and `code --status` can take 30 s (the /finish review, 2026-11-01)."""
+    this, and `code --status` can take 30 s (the /finish review, 2026-11-01). One file's fault is its own ✗ line,
+    with the error's kind and never its text, which may hold a path; the files after it are still judged."""
     seen = [opened]
 
     def held(p):
         if seen[0] is None:
-            seen[0] = opened_now()
+            try:
+                seen[0] = opened_now()
+            except FAULTS:   # cannot tell, so every file counts as open; kept, or each changed file would ask again
+                seen[0] = Opened(running=True)
         return seen[0].holds(p)
     out = []
-    for name, scope in scopes.items():
-        if only is not None and name not in only:
-            continue
+    jobs = [(n, sc, None) for n, sc in scopes.items() if only is None or n in only]
+    jobs += [window_job(p, w) for p, w in (windows or {}).items()]
+
+    def alone(failed, step, *args):
+        try:
+            step(*args)
+        except FAULTS as e:
+            out.append(f"✗ {failed}: {type(e).__name__}")
+
+    def one(name, scope, keys):
         path = base / scope["file"]
         current, raw = None, None
-        if path.exists():
+        if path.exists() or path.is_symlink():   # a link whose target is away raises here, in a dry run too
             try:
-                raw = path.read_text()
+                raw = path.read_text(encoding="utf-8")
                 current = load_jsonc(raw)
             except ValueError as e:
                 out.append(f"✗ {scope['file']} is not readable JSON ({e}) — left as it is")
-                continue
+                return
         if not path.parent.is_dir():
             out.append(f"  {scope['file']}: {path.parent} is not on this Mac — no file written")
-            continue
-        body, notes = render(name, scope, repos, names, base, current)
-        out += [f"  {n}" for n in notes]
+            return
+        body, notes = render(name, scope, repos, names, base, current, keys)
+        out.extend(f"  {n}" for n in notes)
         kept_out = exclude(path, dry)   # before the write: git never sees the file appear
         if kept_out:
             out.append(kept_out)
         if current == body:
-            continue  # content, not text: the home repo's script and sync.py format it their own way
+            return  # content, not text: the home repo's script formats it its own way
         text = json.dumps(body, indent=2, ensure_ascii=False) + "\n"
         why = held(path) if current is not None else None
         if why and first_folder(current, path) != first_folder(body, path):
             out.append(f"✗ {scope['file']} not written: its first folder would change and {why} — close"
                        f" that window, then run `{SELF} write` (a session start writes it too: any"
                        f" start for an open scope, one inside it for a confidential one)")
-            continue
-        if (path.read_text() if path.exists() else None) != raw:
-            # VS Code or sync.py's indicator wrote it while `code --status` ran: never over their
+            return
+        if (path.read_text(encoding="utf-8") if path.exists() else None) != raw:
+            # VS Code or another writer wrote it while `code --status` ran: never over their
             # write with a body built from the old text (the /finish review, 2026-11-03)
             out.append(f"  {scope['file']} changed while this run read it — left for the next run")
-            continue
-        out.append(f"{'would write' if dry else 'wrote'} {scope['file']}")
+            return
         if not dry:
-            path.write_text(text)   # in place, never a rename: the 2026-10-15 crash shape (header)
+            put(path, text)
+        out.append(f"{'would write' if dry else 'wrote'} {scope['file']}")
+    for name, scope, keys in jobs:
+        alone(f"{scope['file']} not written", one, name, scope, keys)
     stamp = datetime.date.today().isoformat()
-    for rel in retired:
+
+    def retire(rel):
         path = base / rel
         if not path.exists():
-            continue
+            return
         if tracked(path):
             out.append(f"⚠ {rel} is retired but tracked in git — remove it there with a commit")
-            continue
+            return
         why = held(path)
         if why:
             out.append(f"✗ {rel} not retired: {why} — moving it would crash that window; close it,"
                        f" then run `{SELF} write` again")
-            continue
+            return
         dest = base / RETIRED / stamp / rel.replace("/", "__")
-        out.append(f"{'would move' if dry else 'moved'} retired {rel} → {dest.relative_to(base)}")
         if not dry:
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(path), str(dest))
+        out.append(f"{'would move' if dry else 'moved'} retired {rel} → {dest.relative_to(base)}")
+    for rel in retired:
+        alone(f"{rel} not retired", retire, rel)
     return out
+
+
+def anchor_key(sc: Mapping, repos: Mapping, base: str) -> str:
+    """The member of scope SC whose folder is its anchor. A window's file may still name one that left the scope, or any
+    folder a person put first: that one's list is not this scope's, so there it is the first member on this host."""
+    at, ms = common._fold(os.path.realpath(anchor_of(sc, repos, Path(base)))), members(sc, repos)
+    return next((k for k in ms if common._fold(os.path.realpath(os.path.join(base, k))) == at),
+                next((k for k in ms if os.path.isdir(os.path.join(base, k))), ms[0]))
+
+
+def wall_list(sc: Mapping, repos: Mapping, base: str, dry: bool) -> tuple:
+    """What the list of scope SC's anchor adds to its walls (lib/scope_wall.py) → (its rules, None where there is no list;
+    the anchor's key; the lines to print, a listed path by its line number alone)."""
+    key, out = anchor_key(sc, repos, base), []
+    name, root = f"{key}/{scope_wall.LIST}", os.path.realpath(os.path.join(base, key))
+    unused = [f"{k}/{scope_wall.LIST}" for k in members(sc, repos)
+              if os.path.realpath(os.path.join(base, k)) != root and os.path.lexists(os.path.join(base, k, scope_wall.LIST))]
+    if unused:
+        out.append(f"⚠ {' and '.join(unused)} {'are' if len(unused) > 1 else 'is'} not used: the scope's list is {name}")
+    try:
+        raw, mode = scope_wall.list_held(root)
+        if raw is None:
+            return None, key, out
+    except FAULTS as e:
+        raise scope_wall.Fault(f"{name} does not read ({e if isinstance(e, scope_wall.Fault) else type(e).__name__}): "
+                               "the scope's rules files are left as they were") from None
+    if mode & 0o077:
+        try:   # a dry run sets the mode the file has: the system alone knows whether a run may
+            os.chmod(os.path.join(root, scope_wall.LIST), mode if dry else 0o600)
+            out.append(f"{'would set' if dry else 'set'} {name} to mode 0600")
+        except OSError as e:
+            out.append(f"⚠ {name}: its mode could not be set to 0600 ({type(e).__name__})")
+    got = scope_wall.listed(sc, repos, base, raw)
+    for lines, what in ((got.bad, " skipped: no absolute path a rule can spell"),
+                        (got.own, " skipped: each is, holds or lies in a folder of the scope's own"),
+                        (got.gone, ": nothing is there; its rule stands"),
+                        (got.mute, ": no answer from there; its rule stands as spelt")):
+        if lines:
+            out.append(f"⚠ {name}: line{'s' * (len(lines) > 1)} {', '.join(map(str, lines))}{what}")
+    return got.deny, key, out
+
+
+def own_keys(src: str, repos: Mapping, base: str) -> list:
+    """The registered repos, by key, that the checkout of SRC, a path, is. By its folder where git's shared dir names none:
+    a member that is a link, a submodule, a checkout with its git dir elsewhere, or one listed by its whole path."""
+    key = resolve(src, repos, Path(base))
+    if key:
+        return [key]
+    r = subprocess.run(["git", "-C", str(src), "rev-parse", "--show-toplevel"], capture_output=True, timeout=GIT_WAIT,
+                       env=common._git_clean_env())
+    top = common._fold(os.path.realpath(os.fsdecode(r.stdout[:-1]))) if r.returncode == 0 and r.stdout[:-1] else None
+    return [k for k in repos if common._fold(os.path.realpath(os.path.join(base, k))) == top] if top else []
+
+
+def write_walls(sealed, repos, base, dry, only=None, src=None):
+    """Bring the rules file of each member of each confidential scope in SEALED (all of them; ONLY: the names to write, None
+    for all) to its wall (lib/scope_wall.py), then take the wall of every other repo down, with SRC, a session's folder,
+    its own checkout's alone → the lines to print: the member and counts, never a folder a rule names. A scope's fault
+    leaves its files, a member's its own, and the rest are written. No rules file is touched where the environment names
+    another registry (`scopes`' header)."""
+    out, base = [], os.path.realpath(base)
+    scopes = {n: sc for n, sc in sealed.items() if only is None or n in only}
+    if os.path.realpath(REGISTRY) != os.path.realpath(common.CONFIG / "wharf" / "repos.json"):
+        return ["⚠ no wall is written: CLAUDE_REPOS_JSON names another registry than the configured one"] if scopes else []
+    for sc in scopes.values():
+        try:
+            extra, anchor, notes = wall_list(sc, repos, base, dry)
+            walls = scope_wall.rules(sc, repos, base, extra or ())
+        except FAULTS as e:
+            out.append(f"✗ {e}" if isinstance(e, scope_wall.Fault) else
+                       f"✗ {sc['file']}: its wall does not compute ({type(e).__name__})")
+            continue
+        out += notes
+        for key in members(sc, repos):
+            w = walls.get(key)
+            if w is None:
+                out += [f"  {key}: wall: no checkout here"] if dry else []
+                continue
+            try:
+                did, typed, outside, kept = scope_wall.sync(w.root, w.deny, dry, exclude, base, extra is not None and key == anchor)
+            except FAULTS as e:
+                out.append(f"✗ {key}: wall not written: {e if isinstance(e, scope_wall.Fault) else type(e).__name__}")
+                continue
+            if did == "left":
+                out.append(f"  {key}/{scope_wall.RULES} changed while this run read it — left for the next run")
+            elif did:
+                out.append(f"{did} {key}/{scope_wall.RULES}: {len(w.deny)} rules")
+                if typed:
+                    out.append(f"⚠ {key}: wall: {typed} Edit(//…) denies it did not write are replaced")
+                if outside:
+                    out.append(f"⚠ {key}: wall: {outside} Edit(//…) denies outside the projects folder taken out: "
+                               f"no line of {anchor}/{scope_wall.LIST} gives them")
+            elif dry:
+                out.append(f"  {key}: wall: {len(w.deny)} rules — current")
+            if kept:
+                out.append(f"⚠ {key}: left as set, not as the wall sets it: {', '.join(kept)}")
+            if w.skipped:
+                out.append(f"⚠ {key}: wall: {w.skipped} skipped, so open: links, case twins or names no rule spells")
+    # judged by folder, not by name: a second name of a member's checkout must not open it
+    done = {common._fold(os.path.realpath(os.path.join(base, k))) for sc in sealed.values() for k in members(sc, repos)}
+    try:
+        keys = repos if src is None else own_keys(src, repos, base)
+    except FAULTS:   # git does not say whose checkout it is: the next start asks again
+        keys = []
+    for key in keys:
+        root = os.path.realpath(os.path.join(base, key))
+        if common._fold(root) in done:
+            continue
+        done.add(common._fold(root))
+        try:
+            did, n = scope_wall.strip(root, dry, exclude, base)
+        except FAULTS as e:
+            out.append(f"✗ {key}: wall not taken down: {e if isinstance(e, scope_wall.Fault) else type(e).__name__}")
+            continue
+        if did == "unmarked":
+            out.append(f"⚠ {key}: wall: {n} Edit(//…) denies there bear no mark of this checkout (it was renamed, or no "
+                       "rule spells its folder): remove the wall's by hand, and the keys beside them")
+        elif did == "keyless":
+            out.append(f"⚠ {key}/{scope_wall.RULES}: {n} Edit(//…) denies left, one of them the wall's mark, without the "
+                       "wall's four keys: remove them by hand if they are a wall")
+        elif did == "left":
+            out.append(f"  {key}/{scope_wall.RULES} changed while this run read it — left for the next run")
+        elif did:
+            # a ⚠, which sync.py keeps for the next start: a session here may write to the other repos again
+            out.append(f"⚠ {key}: wall {'would be ' if dry else ''}taken down, {n} Edit(//…) denies: "
+                       "no confidential scope takes it any more")
+    return out
+
+
+BORDER_DAYS = 7   # the window of the fence's rows and the outbox files
+BLANKED = "(confidential)"   # plumb's attention.CONFIDENTIAL: the word a blanked row keeps
+# Where a folder's name and a slug end in a turn's prose, as keel's sheep_gate reads them (_text_rules): a full stop or
+# Markdown's underscore closes one, a word character after either goes on with a longer name.
+FOLDER_END = r"(?!_*(?:[^\W_]|-|\._*[^\W_]|\.\{))"
+SLUG_END = r"(?!_*(?:[^\W_]|\._*[^\W_]|\.\{))"
+CWD = re.compile(r'"cwd":\s*("(?:[^"\\]|\\.)*")')   # a field of the event: one quoted in its text has its quotes escaped
+
+
+def border_missing(path):
+    """Raises where PATH, which a read just found missing, is reached through a link whose target is away: that log is
+    somewhere and did not read. One plainly not there is a machine with no log yet."""
+    if any(q.is_symlink() and not q.exists() for q in (path, *path.parents)):
+        raise FileNotFoundError
+
+
+def border_listed(folder):
+    """FOLDER's entries, sorted; none when it is not there (border_missing)."""
+    try:
+        return sorted(folder.iterdir())
+    except FileNotFoundError:
+        border_missing(folder)
+        return []
+
+
+def border_gone(cwd):
+    """Whether CWD is a folder no longer here and outside the projects folder: a worktree git has forgotten, a temporary
+    folder, whose scope nothing on this machine can tell now. sessionpipe writes the home folder as `~`."""
+    cwd, base = os.path.expanduser(cwd), os.path.realpath(common.PROJECTS)
+    return not os.path.isdir(cwd) and not any(common._under(q, b) for q in (cwd, os.path.realpath(cwd))
+                                              for b in (str(common.PROJECTS), base))
+
+
+def border_attention(conf, reg):
+    """(rows, unplaced): the attention rows, over every month file, that keep their words and were written from a scope
+    of CONF, and those whose folder is gone (border_gone). A row is placed by the core's resolver on its `cwd`, each
+    folder judged once and eight at a time: that asks git (28 s one by one over a Mac's 795)."""
+    box = Path(os.environ.get("ATTENTION_LOG_DIR") or common.LOG_DIR / "attention")
+    rows = collections.Counter()
+    for f in border_listed(box) if conf else []:
+        if f.suffix != ".jsonl":
+            continue
+        with f.open(encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                try:
+                    r = json.loads(line)
+                except (ValueError, RecursionError):
+                    continue
+                cwd = r.get("cwd") if isinstance(r, dict) and r.get("detail") not in (None, "", BLANKED) else None
+                if isinstance(cwd, str) and cwd:
+                    rows[cwd] += 1
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        placed = {cwd for cwd, scope in zip(rows, pool.map(common.scope_resolver(reg), rows)) if scope}
+    return sum(rows[c] for c in placed), sum(n for c, n in rows.items() if c not in placed and border_gone(c))
+
+
+def border_fence(conf, reg, since):
+    """(`out`, `out?`) rows of the fence's log since SINCE. A row of five fields is from before the kind: inward. A row
+    whose scope the registry now has as open is left out; one whose scope it no longer lists still counts."""
+    was_open = set(reg.get("scopes") or {}) - set(conf)
+    n = {"out": 0, "out?": 0}
+    log = common.LOG_DIR / "fence.log"
+    try:
+        fh = log.open(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        border_missing(log)
+        return 0, 0
+    with fh:
+        for line in fh:
+            f = line.rstrip("\n").split("\t")
+            if len(f) < 6 or f[5] not in n or f[1] in was_open:
+                continue
+            try:
+                n[f[5]] += datetime.datetime.strptime(f[0], "%Y-%m-%dT%H:%M:%S%z").timestamp() >= since
+            except ValueError:
+                continue
+    return n["out"], n["out?"]
+
+
+def border_unlisted(conf, reg):
+    """[Path]: the checkouts the scopes CONF take that scope_paths leaves out: a literal entry the registry does not
+    list, and what an entry takes (the core's entry_takes: an absolute glob too, and its `*` crosses a `/`) of the
+    registry's repos, the projects folder's folders and the checkouts one level below them; each with its linked
+    worktrees, by git's own records."""
+    base, listed = common.PROJECTS, reg.get("repos") or {}
+    entries = [e for sc in conf.values() for e in sc.get("repos") or []]   # strings: a registry with others reads torn
+    here = [q for q in border_listed(base) if q.is_dir()]
+    if any(is_glob(e) for e in entries):   # listed, never globbed: a glob reads a folder that will not list as empty
+        here += [q for top in here for q in border_listed(top) if (q / ".git").exists()]
+    keys = {str(q.relative_to(base)) for q in here} | {e for e in entries if not is_glob(e) and not e.startswith("/")}
+    tops = [base / k for k in sorted(keys | set(listed)) if any(common.entry_takes(e, k) for e in entries)]
+    # a main checkout's alone: from a plain folder the records' reader climbs to whatever repo is around it, and from a
+    # linked worktree it names the main checkout, which may be an open repo's
+    return tops + [Path(t) for top in tops if (top / ".git").is_dir() for t in common.worktree_records(top)]
+
+
+def border_names(conf, reg):
+    """A pattern for any folder of the scopes CONF or its transcripts' slug, in lower-case text, or None. A folder ends
+    at a boundary (`projects/know` is not in `projects/knowledge`); a slug may go on with `-`, as a removed worktree's
+    does, but not into the slug of an open repo beside it (`know-base`)."""
+    roots, slugs = set(), set()
+    for p in [p for name in conf for p in common.scope_paths(name, reg=reg)] + border_unlisted(conf, reg):
+        for q in {str(p), os.path.realpath(p)}:
+            roots.add(q.lower())
+            if q.startswith(str(Path.home()) + os.sep):
+                roots.add("~" + q[len(str(Path.home())):].lower())
+            slugs.add(common.project_slug(q).lower())
+    taken = {k for sc in conf.values() for k in members(sc, reg.get("repos") or {})}
+    others = {common.project_slug(q).lower() for k in reg.get("repos") or {} if k not in taken
+              for q in (str(common.PROJECTS / k), os.path.realpath(common.PROJECTS / k))} - slugs
+    # one under another adds nothing, and each costs a pass over the text; a slug stays where an open repo's stands
+    # between the two, since the shorter one's pattern stops at that one
+    roots = {r for r in roots if not any(r.startswith(o + os.sep) for o in roots)}
+    slugs = {g for g in slugs if not any(g.startswith(o + "-") and not any(x.startswith(o + "-") and g.startswith(x + "-")
+                                                                          for x in others) for o in slugs)}
+    pats = [re.escape(r) + FOLDER_END for r in roots]
+    pats += [re.escape(g) + SLUG_END + "".join("(?!" + re.escape(o[len(g):]) + SLUG_END + ")" for o in sorted(others)
+                                               if o.startswith(g + "-")) for g in slugs]
+    return re.compile("|".join(sorted(pats))) if pats else None
+
+
+def border_outbox(conf, reg, since):
+    """(files, unplaced): sessionpipe's outbox files written since SINCE that name a scope of CONF in more than status,
+    and those that hold more than status, name none and are of a session one of whose folders is gone (border_gone): a
+    status session's events carry its folder, branch and title by design (keel's sheep_gate.status_only, Claude Code's
+    alone), and a scope that publishes `all` sends its sessions whole. Without keel no session is a status one: every
+    line is judged."""
+    named = border_names({n: sc for n, sc in conf.items() if common.scope_sessions(sc) != "all"}, reg)
+    state = os.environ.get("SESSIONPIPE_STATE")   # where keel's sheep finds it (its state_dir)
+    box = Path(state or Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "sessionpipe") / "outbox"
+    if named is None:
+        return 0, 0
+    gate = common.tool("sheep_gate.py")
+    status_only = getattr(common.load_source("sheep_gate", str(gate)), "status_only", None) if gate else None
+
+    def judge(f):
+        """(1, 0) for a file that names a scope in more than status, (0, 1) for one nothing can place, else (0, 0)."""
+        folders, known, names, more = set(), set(), False, False
+        status = status_only if f.parent.name == "claude-code" else None
+        with f.open(encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                names = names or named.search(line.lower()) is not None   # once named, a later line may be the one beyond
+                if more and not names and known.issuperset(CWD.findall(line)):
+                    continue   # nothing new to read: spares the parse
+                try:
+                    event = json.loads(line)
+                    beyond = not (status and status(event))
+                except (ValueError, RecursionError):
+                    event, beyond = None, True   # a torn line is no status event
+                if names and beyond:
+                    return 1, 0
+                more = more or beyond
+                session = event.get("session") if isinstance(event, dict) else None
+                cwd = session.get("cwd") if isinstance(session, dict) else None
+                if isinstance(cwd, str):   # a session may move: each folder counts, a tool's own `cwd` input never
+                    folders.add(cwd)
+                    known.add(json.dumps(cwd, ensure_ascii=False))
+        return 0, int(more and any(border_gone(c) for c in folders))
+    n, unplaced = 0, 0
+    for folder in border_listed(box):
+        try:
+            files = [f for f in border_listed(folder) if f.suffix == ".jsonl"]
+        except NotADirectoryError:
+            continue
+        for f in files:
+            try:
+                got = judge(f) if f.stat().st_mtime >= since else (0, 0)
+            except FileNotFoundError:
+                continue   # sessionpipe pruned it meanwhile
+            n, unplaced = n + got[0], unplaced + got[1]
+    return n, unplaced
+
+
+def border(now=None):
+    """(lines, exit code): `scopes border`'s three counts, never a name or a path, an error's included."""
+    reg, torn = common.read_registry()
+    if torn:
+        return ["border: the registry does not read, so nothing was counted"], 1
+    if reg is None:   # no file: which folders are confidential cannot be told, and 0 would say they were judged
+        return ["border: no registry here, so nothing was counted"], 1
+    conf, since = common.confidential_scopes(reg=reg), (now or time.time()) - BORDER_DAYS * 86400
+
+    def fence():
+        out, unread = border_fence(conf, reg, since)
+        return f"{out + unread} ({out} refused, {unread} passed unread)"
+
+    def placed(count, what):
+        n, unplaced = count
+        return f"{n} (and {unplaced} {what} a folder now gone, not placed)" if unplaced else str(n)
+    counts = (("attention row(s) keep a confidential session's words",
+               lambda: placed(border_attention(conf, reg), "from")),
+              (f"command(s) that send a confidential scope's text out, {BORDER_DAYS} days", fence),
+              (f"sessionpipe outbox file(s) name a confidential scope in more than status, {BORDER_DAYS} days",
+               lambda: placed(border_outbox(conf, reg, since), "of a session in")))
+    lines, code = [], 0
+    with concurrent.futures.ThreadPoolExecutor(len(counts)) as pool:   # at once: one waits on git, one reads the outbox
+        for what, job in [(what, pool.submit(count)) for what, count in counts]:
+            try:
+                lines.append(f"border: {job.result()} {what}")
+            except Exception as e:  # cq: broad-except a traceback would print the names and paths this command leaves out
+                lines.append(f"border: not counted ({type(e).__name__}) {what}")
+                code = 1
+    return lines, code
+
+
+def drive_limits(name):
+    """A scope just flagged confidential: lighthouse's `drive-limits apply --scope NAME` on the registry
+    this call wrote (a worktree's copy, live only once it lands), so each of its repos' folders in the
+    data share on Drive that exists is limited to the drive's Managers (a missing one is made by its first
+    publish, so no confidential repo's name shows on the drive before it is used). Never fails the write: what
+    it could not do is printed, publish --data holds the repo's Drive copies until it is done, and every Mac's session start runs `ensure` once the registry lands (the owner, 2026-11-20)."""
+    tool = common.tool("drive-limits")
+    if tool is None or os.environ.get("REGATTA_DRIVE_LIMITS", "") not in ("", "inline"):
+        return
+    try:
+        r = subprocess.run([sys.executable, str(tool), "apply", "--scope", name], capture_output=True, text=True,
+                           timeout=180, env={**os.environ, "CLAUDE_REPOS_JSON": str(REGISTRY.resolve())})
+        out, rc = (r.stdout + r.stderr).splitlines(), r.returncode
+    except (OSError, subprocess.TimeoutExpired) as e:
+        out, rc = [str(e)], 1
+    for line in out:
+        print(f"  Drive: {line}")
+    if rc:
+        print(f"  ⚠ Drive: {name}'s folders are not verified limited here (exit {rc}); publish --data holds its "
+              "repos' Drive copies until a folder reads back limited, and never sends them to the NAS", file=sys.stderr)
+
+
+def _token_pattern(tokens: set, allow_slash_prefix: bool = False) -> object:
+    if not tokens:
+        return None
+    body = "|".join(map(re.escape, sorted(tokens, key=len, reverse=True)))
+    lead = r"(?<![\w-])" if allow_slash_prefix else r"(?:(?<![\w/.-])|(?<=\.\./))"
+    return re.compile(lead + "(" + body + r")(?![\w-])", re.IGNORECASE)
+
+
+def _outside_scope_geometry(outside: dict, repos: dict, scopes: dict) -> tuple:
+    base = common.PROJECTS
+    reg = {"repos": repos, "scopes": scopes}
+    outside_files, outside_paths, outside_globs, failed = set(), [], set(), False
+    for n, sc in outside.items():
+        if not isinstance(sc, dict):
+            continue
+        sf = sc.get("file")
+        if isinstance(sf, str) and sf:
+            outside_files.add(posixpath.normpath(sf))
+        if not common.registry_malformed({"scopes": {n: sc}}):
+            try:
+                outside_paths += [os.path.realpath(p) for p in common.scope_paths(n, reg=reg)]
+            except (OSError, RuntimeError, TypeError, ValueError):
+                failed = True
+        raw = sc.get("repos")
+        if isinstance(raw, list):
+            for m in raw:
+                if not (isinstance(m, str) and m):
+                    continue
+                if is_glob(m):
+                    outside_globs.add(m)
+                    if m.startswith("/"):
+                        # Resolve the static directory prefix of an absolute glob too (e.g. macOS /var -> /private/var)
+                        cut = min((m.find(ch) for ch in "*?[" if ch in m), default=len(m))
+                        slash = m.rfind("/", 0, cut)
+                        static = m[:slash] if slash > 0 else "/"
+                        tail = m[slash:] if slash > 0 else m
+                        try:
+                            real_static = os.path.realpath(static)
+                        except (OSError, RuntimeError, ValueError):
+                            failed = True
+                        else:
+                            if real_static != static:
+                                # The resolved prefix is a name, never a pattern: a `[` in a link's target
+                                # would otherwise read as a class and the glob take nothing (fail open).
+                                outside_globs.add(common._glob_escape(real_static.rstrip("/")) + tail)
+                else:
+                    try:
+                        outside_paths.append(os.path.realpath(m if m.startswith("/") else str(base / m)))
+                    except (OSError, RuntimeError, ValueError):
+                        failed = True
+    return outside_files, outside_paths, outside_globs, failed
+
+
+def _taken_by_outside_glob(key: str, outside_globs: set) -> bool:
+    """True when an outside confidential scope's glob takes KEY (a window path or an unregistered folder) as
+    written, folded, by its repo key or through any of its leading folders: scope_paths expands a glob over
+    registry keys only, so a folder the registry lacks would read open (traps-guards). Both the raw path and
+    its lexically folded form are resolved so a symlink before `..` cannot hide its target. A path that will
+    not resolve, or runs through a symlink loop, reads taken."""
+    if not key or not outside_globs:
+        return False
+    norm = posixpath.normpath(key)
+    cands = {key, norm}
+    for raw_k in (key, norm):
+        full = raw_k if raw_k.startswith("/") else str(common.PROJECTS / raw_k)
+        try:
+            os.stat(full)
+        except (OSError, ValueError) as e:
+            if getattr(e, "errno", None) == errno.ELOOP:
+                return True
+        try:
+            rk = common.repo_key(os.path.realpath(full))
+        except (OSError, RuntimeError, ValueError):
+            return True
+        if rk:
+            cands.add(rk)
+    for c in list(cands):
+        prefix = "/" if c.startswith("/") else ""
+        parts = [p for p in c.split("/") if p]
+        cands.update(prefix + "/".join(parts[:i]) for i in range(1, len(parts)))
+    try:
+        return any(common.entry_takes(g, c) for g in outside_globs for c in cands if c)
+    except (OSError, RuntimeError, ValueError):
+        return True
+
+
+def _touches_outside_paths(key: str, outside_paths: list) -> bool:
+    if not key or not outside_paths:
+        return False
+    base = common.PROJECTS
+    try:
+        rk = os.path.realpath(key if key.startswith("/") else str(base / key))
+    except (OSError, RuntimeError, ValueError):
+        return True
+    return any(common._under(rk, p) or common._under(p, rk) for p in outside_paths)
+
+
+def _below_outside_path(key: str, outside_paths: list) -> bool:
+    """True when KEY's folder is an outside checkout or lies in one; a group folder that merely holds one is not."""
+    try:
+        rk = os.path.realpath(key if key.startswith("/") else str(common.PROJECTS / key))
+    except (OSError, RuntimeError, ValueError):
+        return True
+    return any(common._under(rk, p) for p in outside_paths)
+
+
+def _outside_window_hidden(data: dict, repos: dict, outside_files: set, outside_paths: list,
+                           outside_globs: set = frozenset()) -> tuple:
+    exact, broad = set(), set()
+    windows = data.get("windows")
+    if not isinstance(windows, dict):
+        return exact, broad
+    for path, w in windows.items():
+        fs = w.get("folders") if isinstance(w, dict) else None
+        fs = fs if isinstance(fs, list) else []
+        good_path = isinstance(path, str) and bool(path)
+        if good_path:
+            norm_path = posixpath.normpath(path)
+            touches = (norm_path in outside_files
+                       or _touches_outside_paths(path, outside_paths)
+                       or _touches_outside_paths(norm_path, outside_paths)
+                       or _taken_by_outside_glob(path, outside_globs))
+            if touches:
+                broad.add(path)
+        for f in fs:
+            if not isinstance(f, str) or not f:
+                continue
+            if f not in repos and (_below_outside_path(f, outside_paths)
+                                   or _taken_by_outside_glob(f, outside_globs)):
+                exact.add(f)
+    return exact, broad
+
+
+def _descendant_hidden(outside: dict, repos: dict, scopes: dict, outside_paths: list,
+                       outside_globs: set) -> tuple:
+    """An entry at or below an outside scope's checkout (`node/drafts` under confidential `node`) is that scope's
+    contents, whichever scope or key names it; the outside scope's own members stay named, bar one the
+    registry does not list that is more than a plain name: it may be a path into some repo. Returns the
+    (exact, broad) names to hide."""
+    exact, broad = set(), set()
+    known_members = {m for sc in outside.values() if isinstance(sc, dict) for m in members(sc, repos)}
+    entries = {k for k in repos if isinstance(k, str)}
+    for sc in scopes.values():
+        raw = sc.get("repos") if isinstance(sc, dict) else None
+        entries |= {e for e in (raw if isinstance(raw, list) else ()) if isinstance(e, str) and e}
+    for e in entries:
+        if e in known_members:
+            if e not in repos and ("/" in e or e.startswith("~") or e in (".", "..")):
+                exact.add(e)
+            continue
+        glob = is_glob(e)
+        # a glob is judged by the folder its static prefix names (`node/drafts-*` -> `node`)
+        probe = posixpath.dirname(e[:min(e.find(ch) for ch in "*?[" if ch in e)]) if glob else e
+        try:
+            rk = os.path.realpath(probe if probe.startswith("/") else str(common.PROJECTS / probe))
+        except (OSError, RuntimeError, ValueError):
+            (broad if glob else exact).add(e)
+            continue
+        if glob:
+            if probe and (any(common._under(rk, p) for p in outside_paths) or _taken_by_outside_glob(probe, outside_globs)):
+                broad.add(e)
+        elif any(common._under(rk, p) for p in outside_paths) or _taken_by_outside_glob(e, outside_globs):
+            exact.add(e)
+    return exact, broad
+
+
+def _below_member(data: dict, repos: dict, scopes: dict, outside: dict) -> set:
+    """Registry keys, scope entries and files, window paths and folders that hold an outside member with a path below it,
+    however the head is spelt (from the home folder, or `projects/node/x`): that scope's contents."""
+    inside = {m for sc in outside.values() if isinstance(sc, dict) for m in members(sc, repos)}
+    heads = {"/" + m.strip("/") + "/" for m in inside if m.strip("/")}
+    names = {k for k in repos if isinstance(k, str)}
+    for sc in scopes.values():
+        raw = sc.get("repos") if isinstance(sc, dict) else None
+        names |= {e for e in (raw if isinstance(raw, list) else ()) if isinstance(e, str)}
+        if isinstance(sc, dict) and isinstance(sc.get("file"), str):
+            names.add(sc["file"])
+    windows = data.get("windows")
+    for path, w in (windows.items() if isinstance(windows, dict) else ()):
+        fs = w.get("folders") if isinstance(w, dict) else None
+        names |= {e for e in [path, *(fs if isinstance(fs, list) else ())] if isinstance(e, str)}
+    return {e for e in names - inside if any(h in "/" + e for h in heads)}
+
+
+# the keys of a scope whose fault quotes the raw value (faults())
+_QUOTED_KEYS = ("repos", "confidential", "ops_mode", "login", "council", "yard")
+
+
+def _raw_value_prefixes(windows: object, scopes: dict, outside: dict, repos: dict) -> list:
+    """The fault of a window whose `settings` is no object, or of the session's own scope with a malformed value,
+    quotes the value: hidden where that names an outside scope or a member of one (a path in its repo included)."""
+    names = set(outside) | {m for sc in outside.values() if isinstance(sc, dict) for m in members(sc, repos)}
+    word = _token_pattern({n for n in names if n}, allow_slash_prefix=True)
+    if word is None:
+        return []
+    out = [f"window {path}'s settings is " for path, w in (windows.items() if isinstance(windows, dict) else ())
+           if isinstance(w, dict) and "settings" in w and not isinstance(w["settings"], dict)
+           and word.search(repr(w["settings"]))]
+    for n, sc in scopes.items():
+        if n in outside or not isinstance(sc, dict):
+            continue
+        out += [f"scope {n}'s {key} is " for key in _QUOTED_KEYS if key in sc and word.search(repr(sc[key]))]
+        raw = sc.get("repos")
+        if isinstance(raw, list) and raw and not isinstance(raw[0], str) and word.search(repr(raw[0])):
+            out.append(f"scope {n}'s first entry ")   # its fault quotes the entry too
+    return out
+
+
+def _safe_fault_name(s: str) -> bool:
+    """True when S is non-empty UTF-8 free of ASCII control characters (including NUL)."""
+    if not s or any(ord(ch) < 32 or ord(ch) == 127 for ch in s):
+        return False
+    try:
+        s.encode("utf-8")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def filter_outside_faults(bad: list, data: dict, repos: dict, scopes: dict, only: set) -> list:
+    """Filter registry faults for `write --from` (names-open S19). Faults naming an outside
+    confidential scope's label or member repos stay visible regardless of the guard list; faults
+    naming confidential node hosts/yards, sensitive scope fields, globs, outside-scope files,
+    descendant paths, raw values or outside windows stay hidden. Where outside geometry fails to
+    resolve, unverifiable outside/window faults are replaced by a fixed fault naming the known
+    identities."""
+    outside = {n: sc for n, sc in scopes.items() if n not in only}
+    if not outside:
+        return bad
+    exact_hidden, broad_hidden, hide_prefixes = set(), set(), []
+    for n, sc in outside.items():
+        if not isinstance(sc, dict):
+            hide_prefixes.append(f"scope {n} is ")
+            continue
+        raw_entries = sc.get("repos") if isinstance(sc.get("repos"), list) else ()
+        for e in raw_entries:   # a glob is neither a label nor a member name: it stays the scope's
+            if isinstance(e, str) and is_glob(e):
+                broad_hidden.add(e)
+        if raw_entries and isinstance(raw_entries[0], str) and is_glob(raw_entries[0]):   # its fault prints repr()
+            hide_prefixes.append(f"scope {n}'s first entry ")
+        f = sc.get("file")
+        if isinstance(f, str) and f and f != n + EXT:   # a file name is no label, unless it is the label's own
+            broad_hidden.add(f)
+        hide_prefixes += [
+            f"confidential scope {n}'s yard ",
+            f"scope {n}'s yard ",
+            f"scope {n}'s login ",
+            f"scope {n}'s sheep",
+            f"scope {n}'s council",
+            f"scope {n}'s ops_mode ",
+            f"scope {n}'s confidential ",
+        ]
+    outside_files, outside_paths, outside_globs, geo_failed = _outside_scope_geometry(outside, repos, scopes)
+    if geo_failed:
+        for n, sc in outside.items():
+            broad_hidden.add(n)
+            if isinstance(sc, dict):
+                broad_hidden |= set(members(sc, repos))
+                f = sc.get("file")
+                if isinstance(f, str) and f:
+                    broad_hidden.add(f)
+    broad_hidden |= _below_member(data, repos, scopes, outside)
+    d_exact, d_broad = _descendant_hidden(outside, repos, scopes, outside_paths, outside_globs)
+    exact_hidden |= d_exact
+    broad_hidden |= d_broad
+    win_exact, win_broad = _outside_window_hidden(data, repos, outside_files, outside_paths, outside_globs)
+    windows = data.get("windows")
+    if geo_failed and isinstance(windows, dict):
+        for path, w in windows.items():
+            if isinstance(path, str):
+                hide_prefixes += [f"window {path} ", f"window {path}'s "]
+            fs = w.get("folders") if isinstance(w, dict) else None
+            # whose folder it is cannot be told, so a fault of any other prefix that quotes it is hidden too
+            exact_hidden |= {f for f in (fs if isinstance(fs, list) else ()) if isinstance(f, str) and f and f not in repos}
+    hide_prefixes += _raw_value_prefixes(windows, scopes, outside, repos)
+    exact_hidden |= win_exact
+    broad_hidden |= win_broad
+    exact_word = _token_pattern(exact_hidden, allow_slash_prefix=False)
+    broad_word = _token_pattern(broad_hidden, allow_slash_prefix=True)
+    # a node folder's path names the node, whichever scope the fault is about (no
+    # fault quotes one today: faults() judges yards by the registry alone; kept should one ever read the folders)
+    nodes_dir = getattr(common, "NODES_DIR", "")
+    kept = [
+        b for b in bad
+        if not (
+            any(b.startswith(p) for p in hide_prefixes)
+            or (exact_word and exact_word.search(b))
+            or (broad_word and broad_word.search(b))
+            or (nodes_dir and f"{nodes_dir}/" in b)
+        )
+    ]
+    if len(kept) < len(bad):
+        if geo_failed:
+            scope_names = sorted(n for n in outside if isinstance(n, str) and _safe_fault_name(n))
+            repo_names = sorted({
+                name
+                for sc in outside.values() if isinstance(sc, dict)
+                for m in members(sc, repos) if isinstance(m, str) and m in repos and _safe_fault_name(m)
+                for name in ((Path(m).name if m.startswith(("/", "~")) else m),)
+                if _safe_fault_name(name)
+            })
+            known = ([f"scopes: {', '.join(scope_names)}"] if scope_names else []) + (
+                [f"repos: {', '.join(repo_names)}"] if repo_names else []
+            )
+            suffix = f" ({'; '.join(known)})" if known else ""
+            kept.append(f"the registry has a confidential-scope fault whose paths could not be resolved{suffix}"
+                        f" — `{SELF} check` in a session inside it names it")
+        else:
+            kept.append("the registry has a fault in a confidential scope this session is outside —"
+                        f" `{SELF} check` in a session inside it names it")
+    return kept
 
 
 def main(argv):
     cmd = argv[0] if argv else "list"
+    if argv == ["border"]:   # before the registry's own parse, whose errors name its path
+        lines, code = border()
+        print("\n".join(lines))
+        return code
     data = registry_data()
     repos, scopes, names = registry(data=data)
     if cmd in ("list", "-l"):
@@ -718,55 +2177,134 @@ def main(argv):
         want = True if "--confidential" in rest else False if "--open" in rest else None
         login = rest[rest.index("--login") + 1] if "--login" in rest and rest.index("--login") + 1 < len(rest) else None
         yard = rest[rest.index("--yard") + 1] if "--yard" in rest and rest.index("--yard") + 1 < len(rest) else None
-        known = {"--confidential", "--open", "--login", "--no-login", "--yard", "--dry-run"}
-        stray = [a for i, a in enumerate(rest) if a not in known and not (i and rest[i - 1] in ("--login", "--yard"))]
+        sheep = {}
+        for flag in ("--sheep-publish", "--sheep-team"):
+            if flag in rest:
+                i = rest.index(flag) + 1
+                sheep[flag] = rest[i] if i < len(rest) and not rest[i].startswith("-") else None
+        council, council_bad = {}, []
+        for i, a in enumerate(rest):
+            if a == "--council-arm":
+                v = rest[i + 1] if i + 1 < len(rest) else ""
+                prov, sep, lab = v.partition("=")
+                if not sep or prov not in common.COUNCIL_PROVIDERS or not lab or any(x.isspace() for x in lab) or prov in council:
+                    council_bad.append(v or "(nothing)")
+                else:
+                    council[prov] = lab
+        if council_bad or (council and "--no-council" in rest) or rest.count("--no-council") > 1:
+            print("scopes set: --council-arm PROVIDER=LOGIN, once per provider (" + ", ".join(common.COUNCIL_PROVIDERS)
+                  + "; the Claude arm needs none), or --no-council alone"
+                  + (f" — not understood: {' '.join(council_bad)}" if council_bad else ""), file=sys.stderr)
+            return 2
+        if sheep and (len(sheep) != 2 or not all(sheep.values()) or "--no-sheep" in rest) \
+                or any(rest.count(f) > 1 for f in ("--sheep-publish", "--sheep-team", "--no-sheep")):
+            print("scopes set: give --sheep-publish pages|status|all and --sheep-team SLUG together, or --no-sheep alone",
+                  file=sys.stderr)
+            return 2
+        ops_mode = None
+        if "--ops-mode" in rest:
+            i = rest.index("--ops-mode") + 1
+            ops_mode = rest[i] if i < len(rest) else ""
+            if rest.count("--ops-mode") > 1 or ops_mode not in OPS_MODES:
+                print("scopes set: --ops-mode takes dnd or yolo, once", file=sys.stderr)
+                return 2
+        freeze_exempt = None
+        if "--config-freeze-exempt" in rest:
+            i = rest.index("--config-freeze-exempt") + 1
+            freeze_exempt = rest[i] if i < len(rest) else ""
+            if rest.count("--config-freeze-exempt") > 1 or not freeze_exempt or freeze_exempt.startswith("-"):
+                print(f"scopes set: --config-freeze-exempt takes an exemption name ({CONFIG_FREEZE_EXEMPTION}), once",
+                      file=sys.stderr)
+                return 2
+        known = {"--confidential", "--open", "--login", "--no-login", "--yard", "--dry-run",
+                 "--sheep-publish", "--sheep-team", "--no-sheep", "--council-arm", "--no-council", "--ops-mode",
+                 "--fence", "--berth", "--berth-repos", "--config-freeze-exempt", "--shared-builders", "--no-shared-builders"}
+        values = ("--login", "--yard", "--sheep-publish", "--sheep-team", "--council-arm", "--ops-mode", "--fence", "--berth",
+                  "--berth-repos", "--config-freeze-exempt", "--shared-builders")
+        stray = [a for i, a in enumerate(rest) if a not in known and not (i and rest[i - 1] in values)]
         if ("--confidential" in rest and "--open" in rest) or ("--login" in rest and (not login or login.startswith("-"))) \
-                or ("--yard" in rest and (not yard or yard.startswith("-"))) \
-                or stray or not known.intersection(rest) - {"--dry-run"}:
+                or ("--yard" in rest and (not yard or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*", yard))) \
+                or stray or not known.intersection(rest) - {"--dry-run", "--config-freeze-exempt"}:
             print("scopes set: --confidential or --open (not both), --login takes a label, --yard a host or none"
                   + (f" — not understood: {' '.join(stray)}" if stray else ""), file=sys.stderr)
             return 2
         if argv[1] not in scopes:
             print(f"scopes set: no scope {argv[1]} — the registry has {', '.join(scopes)}", file=sys.stderr)
             return 1
+        fence = berth = only = None
+        shared_builders = None
+        if "--shared-builders" in rest:
+            i = rest.index("--shared-builders") + 1
+            shared_builders = rest[i] if i < len(rest) else ""
+            if rest.count("--shared-builders") > 1 or shared_builders != "none" or "--no-shared-builders" in rest:
+                print("scopes set: give --shared-builders none or --no-shared-builders alone", file=sys.stderr)
+                return 2
+        if "--berth-repos" in rest:
+            i = rest.index("--berth-repos") + 1
+            v = rest[i] if i < len(rest) else ""
+            only = [g.strip() for g in v.split(",") if g.strip()]
+            if rest.count("--berth-repos") > 1 or not only or v.startswith("-") or "--berth" not in rest:
+                print("scopes set: --berth-repos takes GLOB[,GLOB…], once, beside --berth", file=sys.stderr)
+                return 2
+        for flag in ("--fence", "--berth"):
+            if flag in rest:
+                i = rest.index(flag) + 1
+                v = rest[i] if i < len(rest) else ""
+                if rest.count(flag) > 1 or not v or v.startswith("-") or (flag == "--fence" and v not in ("logins", "hosts")) \
+                        or (flag == "--berth" and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*", v)):
+                    print("scopes set: --fence takes logins or hosts, --berth a host name, each once", file=sys.stderr)
+                    return 2
+                fence, berth = (v, berth) if flag == "--fence" else (fence, v)
+        if yard is not None:
+            yard = yard.lower()
+        refused = None
         if yard and yard != "none":
-            # a yard is a Mac the fleet knows (lighthouse's list, read through the core), or a confidential
-            # scope's own node (the core's scope_yard_hosts: its node folder here, or this host being that node),
-            # judged with the flag this write leaves and from one read of the registry it writes
-            reg, torn = common.read_registry(REGISTRY.resolve())
-            sc = ((reg or {}).get("scopes") or {}).get(argv[1])
-            secret = want if want is not None else isinstance(sc, dict) and sc.get("confidential") is True
-            if torn:
-                hosts, nodes = common.config_lines("lighthouse/hosts") or [], []
-                why = f"the registry {REGISTRY} does not read, so no node of {argv[1]}'s can be told"
-            else:
-                hosts, nodes, why = common.scope_yard_hosts(argv[1], reg=reg or {}, confidential=want)
-            if yard not in hosts and yard.lower() not in nodes:   # a node's peer is matched case-blind
-                if nodes:
-                    node = f", nor {argv[1]}'s own node ({', '.join(nodes)})"
-                elif why:
-                    node = f", nor a node of {argv[1]}'s told here: {why}"
-                elif secret:
-                    node = (f", nor a node of {argv[1]}'s told here (a folder {common.CONFIG / common.NODES_DIR}/<name>/"
-                            f" whose `scope` is {argv[1]} and `ssh` its alias, or this host as that node)")
-                else:
-                    node = f"; {argv[1]} is open, and an open scope's yard is never a node"
-                print(f"scopes set: {yard} is not a host {common.CONFIG / 'lighthouse/hosts'} lists"
-                      f" ({', '.join(hosts) or 'it lists none'}){node} — a yard is one of them, or none", file=sys.stderr)
+            refused = yard_refusal(argv[1], yard, want=want, berth=berth)
+        elif yard is None and want is not None:
+            cur_sc = scopes.get(argv[1]) if isinstance(scopes.get(argv[1]), dict) else {}
+            cur_yard = cur_sc.get("yard")
+            # judged only when the flag changes, as configure does: re-running --confidential must not refuse a
+            # scope's own node on a host that merely lacks its folder
+            flips = cur_sc.get("confidential", False) is not want
+            if flips and isinstance(cur_yard, str) and cur_yard.strip():
+                refused, note = flip_refusal(argv[1], cur_yard.strip(), want, berth=berth)
+                if note:
+                    print(f"  note: {note}")
+        if want is True and not refused and isinstance(scopes.get(argv[1]), dict) \
+                and scopes[argv[1]].get("confidential") is not True:
+            refused = name_refusal(argv[1], scopes)
+        if refused:
+            print(f"✗ scopes set: {refused} — nothing written", file=sys.stderr)
+            return 1
+        if ops_mode:
+            sc = scopes[argv[1]] if isinstance(scopes.get(argv[1]), dict) else {}
+            refused = ops_mode_refusal(sc.get("ops_mode"), ops_mode)
+            if refused:
+                print(f"✗ scopes set: {refused} — nothing written", file=sys.stderr)
                 return 1
+        refused = config_freeze_refusal(REGISTRY.resolve(), exempt=freeze_exempt)
+        if refused:
+            print(f"✗ scopes set: {refused} — nothing written", file=sys.stderr)
+            return 1
         why = None if "--dry-run" in rest else primary_main(REGISTRY.resolve())
         if why:
             print(f"✗ scopes set: {why} — write a claude/* worktree's copy: "
                   f"CLAUDE_REPOS_JSON=<that worktree>/repos.json scopes set …", file=sys.stderr)
             return 1
         try:
-            lines = set_flags(REGISTRY.resolve(), argv[1], want, login, "--no-login" in rest, "--dry-run" in rest, yard)
+            lines = set_flags(REGISTRY.resolve(), argv[1], want, login, "--no-login" in rest, "--dry-run" in rest, yard,
+                              sheep.get("--sheep-publish"), sheep.get("--sheep-team"), "--no-sheep" in rest,
+                              council=council or None, drop_council="--no-council" in rest, ops_mode=ops_mode,
+                              fence=fence, berth=berth, only=only, shared_builders=shared_builders,
+                              drop_shared_builders="--no-shared-builders" in rest)
         except (ValueError, TypeError) as e:
             print(f"✗ scopes set: {e}", file=sys.stderr)
             return 1
         print("\n".join(lines))
         if "--dry-run" not in rest and lines[0].startswith("wrote"):
             print("  the registry is a file in git: commit it on a claude/* branch of its repo")
+        if want is True and "--dry-run" not in rest:
+            drive_limits(argv[1])
         return 0
     if cmd == "configure":
         if not sys.stdin.isatty() or "--dry-run" in argv[1:]:
@@ -774,12 +2312,21 @@ def main(argv):
                 print(f"  {flag_line(name, scope)}")
             print("  (not a terminal: `scopes set SCOPE --confidential|--open [--login LABEL]` writes one)")
             return 0
+        refused = config_freeze_refusal(REGISTRY.resolve())
+        if refused:
+            print(f"✗ scopes configure: {refused} — nothing written", file=sys.stderr)
+            return 1
         why = primary_main(REGISTRY.resolve())
         if why:
             print(f"✗ scopes configure: {why} — run it on a claude/* worktree's copy: "
                   f"CLAUDE_REPOS_JSON=<that worktree>/repos.json scopes configure", file=sys.stderr)
             return 1
-        print("\n".join(configure(REGISTRY.resolve())))
+        try:
+            lines = configure(REGISTRY.resolve())
+        except (ValueError, TypeError) as e:
+            print(f"✗ scopes configure: {e} — nothing written", file=sys.stderr)
+            return 1
+        print("\n".join(lines))
         return 0
     if cmd == "paths" and len(argv) == 2:
         if argv[1] not in scopes:
@@ -860,41 +2407,40 @@ def main(argv):
                     print("✗ the registry has a malformed confidential scope — `" + SELF + " check` in a"
                           " session inside it names it", file=sys.stderr)
                     return 1
-            bad = faults(repos, scopes)
+            windows = data.get("windows") or {}
+            known, gbad = window_known(data, windows)
+            bad = faults(repos, scopes, windows, known) + gbad
             if bad and only is not None:
-                # a fault naming a confidential scope this session is outside (its name, a repo of it) is
-                # kept in this repo's record and said at its start: one line that names none of it instead
-                # (the /finish review, 2026-11-03); `bin/scopes check` inside the scope names it
-                hidden = set()
-                for n, sc in scopes.items():
-                    if n not in only:
-                        try:
-                            hidden |= {n, *members(sc, repos)}
-                        except Exception:   # a malformed scope: its name alone, and nothing else is shown
-                            hidden.add(n)
-                word = re.compile(r"(?<![\w-])(" + "|".join(map(re.escape, sorted(hidden, key=len, reverse=True)))
-                                  + r")(?![\w-])") if hidden else None
-                kept = [b for b in bad if not (word and word.search(b))]
-                if len(kept) < len(bad):
-                    kept.append("the registry has a fault in a confidential scope this session is outside —"
-                                f" `{SELF} check` in a session inside it names it")
-                bad = kept
+                bad = filter_outside_faults(bad, data, repos, scopes, only)
             if bad:
                 print("\n".join(f"✗ {b}" for b in bad), file=sys.stderr)
                 return 1
-            lines = write(repos, scopes, names, projects(), "--dry-run" in rest, retired, only=only)
-        print("\n".join(lines) if lines else f"✓ {len(only if only is not None else scopes)} scope files current")
-        return 1 if any(l.startswith("✗") for l in lines) else 0
+            base, dry = projects(), "--dry-run" in rest
+            lines = write(repos, scopes, names, base, dry, retired, only=only, windows=windows)
+            print("\n".join(lines) if lines else f"✓ {len(only if only is not None else scopes)} scope files current"
+                  + (f", {len(windows)} window files" if windows else ""))
+            # after the workspace files: a member's slow git never costs them under sync.py's 120 s, and the walls see
+            # the entries of the projects folder that step makes
+            walls = write_walls(common.confidential_scopes(reg=data), repos, base, dry, only, src)
+            if walls:
+                print("\n".join(walls))
+        return 1 if any(l.startswith("✗") for l in lines + walls) else 0
     if cmd == "check":
-        bad = faults(repos, scopes)
+        windows = data.get("windows") or {}
+        known, gbad = window_known(data, windows)
+        bad = faults(repos, scopes, windows, known) + gbad
         more, notes = confidential_faults(repos, scopes, projects())
-        bad += more
+        sheep_bad, sheep_notes = sheep_faults(repos, scopes, data=data)
+        guard_bad, guard_notes = guard_faults(data)
+        bad += more + sheep_bad + guard_bad
+        notes += sheep_notes + guard_notes
         if bad:
             print("\n".join([f"✗ {b}" for b in bad] + [f"  {n}" for n in notes]))
             return 1
         conf = [n + (f" ({scopes[n]['login']})" if scopes[n].get("login") else "") for n in scopes
                 if scopes[n].get("confidential") is True]
-        print("\n".join([f"✓ scopes: {len(repos)} repos in {len(scopes)} scopes; confidential: {', '.join(conf) or 'none'}"]
+        print("\n".join([f"✓ scopes: {len(repos)} repos in {len(scopes)} scopes; confidential: {', '.join(conf) or 'none'}"
+                         + (f"; {len(windows)} windows" if windows else "")]
                         + [f"  {n}" for n in notes]))
         return 0
     print(__doc__.split("\n\n")[0] + "\n" + __doc__.split("\n\n")[1], file=sys.stderr)
