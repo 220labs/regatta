@@ -947,7 +947,7 @@ grep -q 'redaction [0-9a-f]\{8\}: 5 sentences, 1 flagged' <<<"$out"; check $? 0 
 grep -q 'hospital' "$T/shape-input.txt"; check $? 1 "  the flagged line never reaches the shaping call"
 grep -q 'Films every Friday in July' "$T/shape-input.txt"; check $? 0 "  the other lines do"
 grep -q 'a written note, not a recording' "$T/shape-input.txt"; check $? 0 "  and the prompt says it is written"
-w=$(ls "$D/archive" | grep '^2026-.*\.txt$' | grep -v '\.aiff\.txt$')
+w=$(ls "$D/archive" | grep '^[0-9]\{4\}-.*\.txt$' | grep -v '\.aiff\.txt$')
 [ -f "$D/archive/$w.redactions.json" ] && [ ! -f "$D/archive/$w.txt" ]; check $? 0 "  the sidecar sits beside the archived note, with no transcript copy"
 out=$(env -u CLAUDECODE -u SPARKS_IN -u SPARKS_OUT -u SPARKS_ARCHIVE -u SPARKS_STATE -u SPARKS_ROUTE \
   python3 "$B/redactions" --config "$D/red.json" show "$w")
