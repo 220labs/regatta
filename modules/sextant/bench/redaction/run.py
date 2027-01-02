@@ -26,7 +26,15 @@ import subprocess
 import sys
 import tempfile
 
+def _script_path(path: object = __file__) -> str:
+    """Expand home and join relative paths to cwd without collapsing `..` or resolving links."""
+    s = os.fsdecode(path)
+    if s == "~" or s.startswith("~/"): return os.path.expanduser(s) if os.environ.get("HOME", "").startswith("/") else s
+    return s if os.path.isabs(s) else os.path.join(os.getcwd(), s)
+
+
 HERE = os.path.dirname(os.path.abspath(__file__))
+SOURCE = _script_path(__file__)
 # The core, through the module's lib/find_core.py (G37: never a path relative to bin/, which moved).
 sys.path.insert(0, os.path.join(HERE, "..", "..", "lib"))
 import find_core  # noqa: E402
@@ -87,11 +95,14 @@ def gate_claude(t, *_):
     with open(table, "w") as f:
         json.dump({"defaults": {"claude": {"model": "opus"}},
                    "sites": {"sparks.redact": {"kind": "classify", "provider": "claude", "model": "opus"}}}, f)
+    row = gate.resolve("sparks.redact", table)
+    _, named = gate._vet(row, SOURCE, prior="bench")
+    source = (named.checkout if (named.checkout and len(named.keys) == 1 and os.path.isabs(SOURCE)) else "bench") if row["provider"] == "claude" else SOURCE
     s = t["sentences"]
     r = gate.classify("sparks.redact", {f"s{i + 1}": x["text"] for i, x in enumerate(s)},
                       "Is this sentence sensitive?",
                       {"yes": SENS_Q["criteria"]["true"], "no": SENS_Q["criteria"]["false"]},
-                      context=DEFINITION, source="bench", caller="bench/redaction/run.py", table=table)
+                      context=DEFINITION, source=source, caller="bench/redaction/run.py", table=table, prior="bench")
     for i in range(len(s)):
         yield {"t": t["id"], "i": i, "p": 1.0 if r["items"][f"s{i + 1}"]["label"] == "yes" else 0.0,
                "cost": r["cost_usd"] / len(s), "ms": r["ms"], "model": r.get("model")}
@@ -103,7 +114,7 @@ def jev_sent(t, jev, model):
         state = {"previous": s[i - 1]["text"] if i else "", "sentence": x["text"],
                  "next": s[i + 1]["text"] if i + 1 < len(s) else ""}
         r = jev.ask(state, {"sensitive": SENS_Q, "category": CAT_Q}, model=model,
-                    source="bench", caller="bench/redaction/run.py")
+                    source=SOURCE, caller="bench/redaction/run.py", prior="bench")
         a = r["answers"]
         yield {"t": t["id"], "i": i, "p": a["sensitive"]["noul"], "cat": a["category"]["choice"],
                "cost": r["cost_usd"], "ms": r["ms"], "model": r.get("model")}
@@ -114,7 +125,7 @@ def jev_memo(t, jev, model):
     state = {"transcript": {f"s{i + 1}": x["text"] for i, x in enumerate(s)}}
     qs = {f"s{i + 1}": {"type": "noul", "instructions": DEFINITION + f" Is this sentence sensitive: \"{x['text']}\"",
                         "criteria": SENS_Q["criteria"]} for i, x in enumerate(s)}
-    r = jev.ask(state, qs, model=model, source="bench", caller="bench/redaction/run.py")
+    r = jev.ask(state, qs, model=model, source=SOURCE, caller="bench/redaction/run.py", prior="bench")
     for i in range(len(s)):
         yield {"t": t["id"], "i": i, "p": r["answers"][f"s{i + 1}"]["noul"],
                "cost": r["cost_usd"] / len(s), "ms": r["ms"], "model": r.get("model")}
@@ -126,7 +137,7 @@ def jev_short(t, jev, model):
     state = {"definition": DEFINITION, "transcript": {f"s{i + 1}": x["text"] for i, x in enumerate(s)}}
     qs = {f"s{i + 1}": {"type": "noul", "instructions": f"Per `definition`, is sentence s{i + 1} sensitive: \"{x['text']}\"",
                         "criteria": SENS_Q["criteria"]} for i, x in enumerate(s)}
-    r = jev.ask(state, qs, model=model, source="bench", caller="bench/redaction/run.py")
+    r = jev.ask(state, qs, model=model, source=SOURCE, caller="bench/redaction/run.py", prior="bench")
     for i in range(len(s)):
         yield {"t": t["id"], "i": i, "p": r["answers"][f"s{i + 1}"]["noul"],
                "cost": r["cost_usd"] / len(s), "ms": r["ms"], "model": r.get("model"),

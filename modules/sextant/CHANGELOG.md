@@ -341,6 +341,9 @@
 - Pitch's privacy-policy fixtures use their own projects root and relative registry keys, so the
   authorized-Team refusal is exercised even when temporary directories sit under a worktree.
 
+- `bench/redaction/run.py` (Jev gates split S18): passes the unresolved absolute script path with `bench` prior across all
+  three Jev arms and `gate_claude`, routing Claude by that local path only when it has one registered key.
+
 - The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs.
 
 - `pitch publish` saves each render's source version and sends `--base` on updates across sessions

@@ -49,6 +49,62 @@ ok() { if [ "$1" = 0 ]; then echo "  ok   $2"; else echo "  FAIL $2"; rc=1; fi; 
 grep -q 'the step rule' "$D/agents/sounder.md" && ! grep -q 'the block rule' "$D/agents/sounder.md"
 ok $? "the shared sounder instructions name blueprint units steps"
 python3 "$D/bench/redaction/run.py" --help >/dev/null; ok $? "bench/redaction/run.py --help finds the core"
+python3 - "$D/bench/redaction/run.py" "$T" <<'PY' >/dev/null
+import json, os, subprocess, sys
+p, tmp = os.path.abspath(sys.argv[1]), sys.argv[2]
+sys.path.insert(0, os.path.dirname(p))
+import run as m
+assert m.SOURCE == p and m._script_path("/a/b/../c.py") == "/a/b/../c.py" and m._script_path("~unlisted/run.py") == os.path.join(os.getcwd(), "~unlisted/run.py")
+seen = []
+class Stub:
+    def ask(self, state, qs, model=None, source=None, caller=None, prior=None):
+        seen.append((source, prior, p in json.dumps({"s": state, "q": qs})))
+        return {"answers": {k: {"noul": 0.1, "choice": "none"} for k in qs}, "cost_usd": 0.0, "ms": 1, "model": "jev-1.14.0"}
+t = {"id": "t1", "sentences": [{"text": "a plain idea."}]}
+for fn in (m.jev_sent, m.jev_memo, m.jev_short): list(fn(t, Stub(), "jev-latest"))
+assert seen == [(p, "bench", False)] * 3, seen
+cfg, proj, unreg, ext_wt = os.path.join(tmp, "r18cfg"), os.path.join(tmp, "r18p"), os.path.join(tmp, "r18unreg"), os.path.join(tmp, "r18extwt")
+open_repo = os.path.join(proj, "open")
+for d in (os.path.join(cfg, "regatta"), os.path.join(cfg, "wharf"), open_repo, unreg): os.makedirs(d, exist_ok=True)
+for d in (open_repo, unreg):
+    subprocess.run(["git", "init", "-q", d], check=True, timeout=15); open(os.path.join(d, "run.py"), "w").write("# stub\n")
+subprocess.run(["git", "-C", open_repo, "-c", "user.name=t", "-c", "user.email=t@t", "add", "-A"], check=True, timeout=15)
+subprocess.run(["git", "-C", open_repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"], check=True, timeout=15)
+subprocess.run(["git", "-C", open_repo, "worktree", "add", "-q", ext_wt, "-b", "ext-wt"], check=True, timeout=15)
+open(os.path.join(cfg, "regatta", "projects"), "w").write(proj + "\n")
+open(os.path.join(cfg, "regatta", "guarded"), "w").write("bench\n")
+open(os.path.join(cfg, "wharf", "repos.json"), "w").write(json.dumps({"repos": {"open": {}}}))
+acct, cbin, picks, cenvs, pdir = (os.path.join(tmp, x) for x in ("r18-acct", "r18-claude", "r18-picks", "r18-cenv", "r18-pdir"))
+os.makedirs(pdir, exist_ok=True)
+open(acct, "w").write("#!/usr/bin/env python3\nimport json,os,sys\nr=sys.argv[sys.argv.index('--repo')+1]\nif not os.path.isdir(r): sys.exit(2)\nopen(os.environ['R18_P'],'a').write(json.dumps(sys.argv[1:])+'\\n')\nprint(json.dumps({'account':'acct-open','env':{'CLAUDE_CONFIG_DIR':os.environ['R18_D']}}))\n")
+open(cbin, "w").write("#!/usr/bin/env python3\nimport json,os,re,sys\ntxt=sys.stdin.read()\nopen(os.environ['R18_E'],'a').write(json.dumps({'dir':os.environ.get('CLAUDE_CONFIG_DIR'),'txt':txt})+'\\n')\nprint(json.dumps({'structured_output':{i:'no' for i in re.findall(r'^(s\\d+):',txt,re.M)},'total_cost_usd':0.01}))\n")
+os.chmod(acct, 0o755); os.chmod(cbin, 0o755)
+env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN") and not k.startswith("GATE_")}
+env.update(REGATTA_CONFIG=cfg, CLAUDE_REPOS_JSON=os.path.join(cfg, "wharf", "repos.json"), GATE_ACCOUNT=acct, CLAUDE_BIN=cbin,
+           GATE_LOG=os.path.join(tmp, "r18-gate.jsonl"), JEV_LOG=os.path.join(tmp, "r18-jev.jsonl"), TYPESAFE_API_KEY="sk-test", R18_P=picks, R18_E=cenvs, R18_D=pdir)
+probe = ("import os, sys; sys.path.insert(0, os.path.dirname(sys.argv[1])); import run as m\n"
+         "t={'id':'t1','sentences':[{'text':'a plain idea.'}]}; jev=m.client(); sent=[]; m.SOURCE=sys.argv[2]\n"
+         "jev._request=lambda *a:(sent.append(a),({'model':'jev-1.14.0','usage':{'input_tokens':5},'answers':{'sensitive':{'noul':0.1},'category':{'choice':'none'},'s1':{'noul':0.1}}},'r1',1))[1]\n"
+         "for fn in (m.jev_sent,m.jev_memo,m.jev_short):\n"
+         "    try: list(fn(t,jev,'jev-latest')); assert False\n"
+         "    except jev.JevError as e: assert e.refused and e.refused.by_prior and sys.argv[2] not in str(e)\n"
+         "try: list(m.gate_claude(t)); assert False\n"
+         "except Exception as e: assert getattr(e,'refused',None) and e.refused.by_prior and sys.argv[2] not in str(e)\n"
+         "assert not sent\n")
+subprocess.run([sys.executable, "-c", probe, p, os.path.join(open_repo, "run.py")], env=env, check=True, timeout=30)
+assert not os.path.exists(picks) and not os.path.exists(cenvs)
+open(os.path.join(cfg, "regatta", "guarded"), "w").write("other-guard\n")
+probe2 = "import os,sys; sys.path.insert(0,os.path.dirname(sys.argv[1])); import run as m; m.SOURCE=sys.argv[2]; assert len(list(m.gate_claude({'id':'t1','sentences':[{'text':'a plain idea.'}]})))==1"
+for src_p in (os.path.join(open_repo, "run.py"), os.path.join(ext_wt, "run.py")):
+    subprocess.run([sys.executable, "-c", probe2, p, src_p], env=env, check=True, timeout=30)
+    p1, e1 = [json.loads(l) for l in open(picks)], [json.loads(l) for l in open(cenvs)]
+    assert len(p1) == 1 and os.path.realpath(p1[0][p1[0].index("--repo") + 1]) == os.path.realpath(open_repo) and len(e1) == 1 and e1[0]["dir"] == pdir and open_repo not in e1[0]["txt"]
+    os.unlink(picks); os.unlink(cenvs)
+subprocess.run([sys.executable, "-c", probe2, p, os.path.join(unreg, "run.py")], env=env, check=True, timeout=30)
+e2 = [json.loads(l) for l in open(cenvs)]
+assert not os.path.exists(picks) and len(e2) == 1 and e2[0]["dir"] is None and unreg not in e2[0]["txt"]
+PY
+ok $? "S18: bench/redaction/run.py passes script path + bench prior across all arms and routes registered Claude runs"
 python3 -c "import ast, sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]" "$D/bin/sparks" "$D/bin/redactions" "$D/lib/startword.py" "$D/lib/chainlib.py" "$D/lib/recsource.py" "$D/lib/recordingslib.py" "$D/lib/reccutlib.py" "$D/lib/reclivelib.py" "$D/lib/rectranscribelib.py" "$D/lib/recledgerlib.py"; ok $? "bin/sparks, bin/redactions, lib/startword.py, lib/chainlib.py, lib/recsource.py and the recordings libs parse"
 python3 "$D/bin/sparks" --help | grep -q 'sparks --route'; ok $? "sparks --help prints its usage"
 python3 "$D/bin/sparks" --bogus >/dev/null 2>&1; [ $? = 2 ]; ok $? "sparks refuses an unknown argument, running nothing"
