@@ -1499,6 +1499,26 @@ def _sense_trim(scope, fenced_by, now):
             "stale": best} if age > TRIM_FRESH_DAYS else {"stale": best}
 
 
+def _own_intake(scope):
+    """The per-repo rows a confidential scope's issues have in its own folder, where `ops ingest` keeps them (lighthouse's
+    lib/ops_scopes.py), by the folder's `scope` mark. {} with no such folder; OSError or ValueError where it does not read."""
+    for m in scope.members:
+        at = Path(m) / ".git" / "ops-desk"
+        try:
+            if (at / "scope").read_text(encoding="utf-8").strip() != scope.name:
+                continue
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        try:
+            got = json.loads((at / "intake-state.json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        if not isinstance(got, dict) or not isinstance(got.get("repos"), dict):
+            raise ValueError("no repos in it")
+        return got["repos"]
+    return {}
+
+
 def _sense_intake(scope, fenced_by, now, fresh_days):
     """ops' per-repo cursor (`intake-state.json`, the desk host's in the pool), by ops_intake's intake_check rule: a member ops reads (its
     registry entry has a GitHub slug) with no row, or `since: None` and no empty read, is unread; one never
@@ -1517,6 +1537,16 @@ def _sense_intake(scope, fenced_by, now, fresh_days):
     if bad:
         return {"state": bad, "why": why}
     rows = st.get("repos") if isinstance(st.get("repos"), dict) else {}
+    if scope.confidential:
+        try:
+            rows = dict(rows, **_own_intake(scope))
+        except (OSError, ValueError, RecursionError):
+            return {"state": "inaccessible", "why": "the scope's own intake-state.json does not read"}
+    keys = [common.repo_key(m) for m in scope.members if not fenced_by(m)]
+    if scope.confidential and str(scope.sc.get("yard") or "").lower() == common.host_name() and not any(k in rows for k in keys) and any(
+            isinstance(reg_repos.get(k), dict) and isinstance(reg_repos[k].get("github"), str) for k in keys):
+        # on its own yard ops fences none of them away: with no row at all its folder is missing, or marked for another name
+        return {"state": "stale", "why": "intake: the scope's issues are not read on its own yard"}
     bad, oldest = [], None
     for m in scope.members:
         k = common.repo_key(m) if not fenced_by(m) else None

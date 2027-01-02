@@ -19,6 +19,9 @@
   against both saved findings and their cases. The room-retirement instructions now distinguish a missing cache pin
   from the `helm/board-space` fallback; S10's carry and the owner checklist include the missing-pin recovery.
 
+- The backlog reads past a blank line in the desk's verdict log, where lighthouse's `ops ingest` took a confidential
+  scope's row out; such a line used to read as a torn log and would have stopped every bug start.
+
 - idea-start S8 (2027-01-01): `bin/backlog_attempt.py` splits one idea's start at each outside write (`begin`, `seed`,
   `send`, `settle`), each after the row holds what a later pass needs to find it again; nothing calls it before S10. An
   attempt on a row now keeps its size, home, brief digest, branch, tip and queue grant (`seeded`, `queue_grant` in

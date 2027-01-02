@@ -628,6 +628,8 @@ class Sources:
         out, counts = {}, {}
         self.states["bug_verdicts"] = "ok"
         for line in lines:
+            if not line.strip():
+                continue   # a row the desk moved to its scope's own folder (lighthouse's ops_scopes)
             try:
                 row = json.loads(line)
             except ValueError:

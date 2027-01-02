@@ -7,6 +7,9 @@
   The pen is the first model of the list whose paper counts; labels are drawn by lot, papers go in as JSON, a string a line,
   above the single pass's own prompt, with no path of the arm's box, and a prompt past 150,000 bytes goes by its path. With no paper it says whether no arm
   started or none answered, and no prompt is made. No run calls it yet.
+- `evolve`'s ops-intake source reads a confidential scope's own intake state in its `.git/ops-desk`, where `ops ingest`
+  keeps it now, so a scope whose issues are no longer read still shows as stale, one with no folder there or a folder
+  marked for another name among them, on the scope's own yard.
 - Council recovery keeps the mark where the scratch parent is a volume's own root with a new device number, judges an
   unconfirmed root whole before its marker goes, asks with SIGTERM first however late the stop begins, and settles a
   never-started entry when told to stop. `release` prints a mark that does not validate; an invalid scope name exits 2.

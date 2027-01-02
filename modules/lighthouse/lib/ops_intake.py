@@ -5,6 +5,7 @@ Moved out of bin/ops to keep it under quality's giant line.
 """
 
 from concurrent.futures import Future, TimeoutError as FutureTimeout
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -462,7 +463,7 @@ def fmt_age(age_s: int) -> str:
 
 def open_items(o: Any, now: Optional[float] = None) -> Tuple[List[Dict[str, Any]], Optional[str]]:
     """(cards, why) — the open issues of intake-state.json, each judged against the registry as it reads now: a
-    torn registry gives none (the fence trap), a repo whose scope is fenced here is dropped."""
+    torn registry gives none (the fence trap), a repo of a confidential scope is dropped."""
     reg, torn = o.common.read_registry()
     if torn:
         return [], "the registry cannot be read: no intake cards (a torn registry is no fence)"
@@ -483,8 +484,8 @@ def open_items(o: Any, now: Optional[float] = None) -> Tuple[List[Dict[str, Any]
             continue
         if key not in extras:
             name, _ = o.common.scope_of_repo(key, reg=reg)
-            if o.repo_fenced(key, reg, host):
-                continue
+            if repo_confidential(key, reg, o.common):
+                continue   # its cards stand in its own folder (ops_scopes), wherever its yard is
             slug = (repos.get(key) or {}).get("github")
             if not isinstance(slug, str) or "/" not in slug:
                 continue
@@ -509,7 +510,7 @@ def intake_check(
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     """Read-only check of intake-state.json: per-repo reconcile age for every active (unfenced) intake source,
     flagging repos whose reconcile age passes RECONCILE * stale_mult as stale and repos with `since: None` as
-    unread, unless the last pass read them and found nothing (`empty`, which fails nothing). Fails closed on a torn registry and omits fenced scopes."""
+    unread, unless the last pass read them and found nothing (`empty`, which fails nothing). Fails closed on a torn registry and omits confidential scopes."""
     now = time.time() if now is None else now
     reg, torn = o.common.read_registry()
     if torn:
@@ -531,7 +532,7 @@ def intake_check(
         slug = entry.get("github") if isinstance(entry, dict) else None
         if not isinstance(slug, str) or "/" not in slug:
             continue
-        if o.repo_fenced(key, reg, host):
+        if repo_confidential(key, reg, o.common):
             continue
         sources[key] = slug
     for key, (slug, _) in sorted(o.extra_repos(repos, reg=reg, host=host).items()):
@@ -575,6 +576,37 @@ def intake_check(
         "ok": not (stale_list or unread_list),
         "why": None,
     }, None
+
+
+def item_fields(item: Dict[str, Any]) -> Dict[str, Any]:
+    """{field name: value} of an item's single-select, number, date and iteration fields: no text field, which
+    may carry anything (an issue's title is one)."""
+    out: Dict[str, Any] = {}
+    for v in ((item.get("fieldValues") or {}).get("nodes") or []):
+        if not isinstance(v, dict) or not isinstance(v.get("field"), dict) or not v["field"].get("name"):
+            continue
+        val = next((v[k] for k in ("name", "number", "date", "title") if k in v), None)
+        if val is not None:
+            out[v["field"]["name"]] = val
+    return out
+
+
+def cmd_intake(o: Any, a: Any) -> int:
+    if getattr(a, "check", False):
+        return cmd_intake_check(o, a)
+    cards, why = o.open_items()
+    if a.json:
+        sig = hashlib.sha256(json.dumps([[c[k] for k in ("repo", "number", "kind", "label")] for c in cards]).encode()).hexdigest()[:16]
+        print(json.dumps({"open": cards, "why": why, "sig": sig}, sort_keys=True))
+        return 0
+    if why:
+        print("ops intake: %s" % why, file=sys.stderr)
+    for c in cards:
+        print("%-8s %s#%s  %s, %s ago" % (c["kind"], c["repo"], c["number"], c.get("author") or "?",
+                                         o.ago(time.time() - c["created"]) if o.num(c.get("created")) else "?"))
+    if not cards and not why:
+        print("ops intake: no open issue in the fleet's intake")
+    return 0
 
 
 def cmd_intake_check(o: Any, a: Any) -> int:

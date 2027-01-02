@@ -17,6 +17,15 @@
   before choosing prices, retaining remembered price drift. Journal recovery syncs already terminated ledger rows
   before clearing pending coverage or allowing admission, including idle retries after failed append fsync.
 
+- `ops`: a confidential scope's issues leave nothing in the desk's shared log dir. The intake's rows and state, the
+  classifier's state and its verdicts of its repos are kept in `.git/ops-desk` of one of the scope's own checkouts
+  (`lib/ops_scopes.py`); what the shared files held moves there at the next `ops ingest`, each row read back before it
+  goes. `ops classify` sends no such issue to a model, on the scope's yard neither, and `ops intake`, the board and
+  `ops digest` leave them out. A scope with no checkout on the desk's host is no longer read there.
+  The folder goes on to another of the scope's checkouts when its own leaves the scope or the registry.
+  The job's line says when a folder is started, and how many marked ones stand that no pass reads.
+  For the week after the move the desk's own spend reads lower by what the moved verdicts cost.
+
 - Spend guard S18 normalizes journal-backed ledger tails even when their complete JSON row reads without a newline.
   Failed normalization retains pending coverage and blocks replay and admission; restart bills each interval once.
 

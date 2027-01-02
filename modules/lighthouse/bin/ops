@@ -19,14 +19,15 @@ issue loop's S7, docs/issue-loop-2026-11-21.md, the desk judges and closes: take
     ops ingest                       one intake pass (docs/lighthouse-ops-intake-2026-10-26.md): every fleet
                                      repo's issues and comments since its cursor, and every Project
                                      `lighthouse/ops-projects` names, appended to the log dir's intake.jsonl,
-                                     a row an event, metadata and the body's hash only; a confidential scope
-                                     whose yard is not this host skipped (`skipped: fenced`), a torn registry
+                                     a row an event, metadata and the body's hash only; a confidential scope's rows
+                                     and state in its own folder alone (lib/ops_scopes.py), and one whose yard is not
+                                     this host skipped (`skipped: fenced`), a torn registry
                                      nothing (exit 3), a pass that read no repo at all exit 5. Then `classify`'s
                                      pass and `land`'s, in the same job. Only in the desk's job on the ops host (exit 2
                                      elsewhere)
     ops classify                     each new open issue the intake holds through four gate rows, a rung of the
                                      ladder and every cap, one verdict row each appended to the log dir's
-                                     ops-verdicts.jsonl; a rung-1 bug judged so twice a day apart is takeable, and
+                                     ops-verdicts.jsonl, a confidential scope's never; a rung-1 bug judged so twice a day apart is takeable, and
                                      labelled ops:takeable once armed (S7); nothing else laid, commented or seeded.
                                      Off without `lighthouse/ops.json`; exit 3 when it or the registry will not read;
                                      the desk's job on the ops host only, as ingest (exit 2 elsewhere)
@@ -51,7 +52,7 @@ issue loop's S7, docs/issue-loop-2026-11-21.md, the desk judges and closes: take
     ops digest [--days 7] [--json]   the logged days' verdicts counted by rung, kind and would, the caps' refusals,
                                      rung-1 candidates on published paths (D4's fact), errors and the gate's spend
     ops intake [--json] [--check]    the open issues the intake holds, each judged against the registry as it
-                                     reads now; --json: {open, why, sig} for helm's board, a card each; --check
+                                     reads now, a confidential scope's left out; --json: {open, why, sig} for helm's board, a card each; --check
                                      (read-only): list repos whose reconcile age passes RECONCILE * N or with
                                      `since: None` as unread (exit 0 ok, 1 stale/unread, 3 unreadable)
     ops is-host                      exit 0 on the desk's host (the home of the registry's role `desk`, else
@@ -215,6 +216,7 @@ import ops_judge  # noqa: E402  (S28's vendor read of a bug whose file moved, li
 import ops_land  # noqa: E402  (S7's land pass, lib/ops_land.py)
 import ops_prs  # noqa: E402  (the desk's pull-request round, lib/ops_prs.py; docs/pr-desk-2026-12-14.md)
 import ops_s13  # noqa: E402  (S13's closers, outcomes and recurrence)
+import ops_scopes  # noqa: E402  (a confidential scope's rows and states, in its own folder: lib/ops_scopes.py)
 import ops_sweep  # noqa: E402  (S30's closes on a fresh reading, lib/ops_sweep.py)
 
 sys.path.insert(0, find_core.hooks())
@@ -1363,6 +1365,7 @@ def cmd_is_host(a):
 # `twins_listed` holds, per public twin, when a pass last listed it and the registry key whose clone named it.
 # A row is written when an issue is new to the cursor, closes, reopens or changes its label or body; a
 # comment is a row of its own; an issue whose only change is a comment writes only the comment's row.
+# A confidential scope's rows and state never stand in these two files, but in its own folder: lib/ops_scopes.py.
 # S9's `ops kick <repo>` calls ingest(only={key}): one repo, no Projects, under the same lock.
 
 INTAKE_DEADLINE = 300    # s a whole pass; a repo still out then is unread and keeps its cursor
@@ -1696,19 +1699,6 @@ def project_items(spec, tok):
     return out, True
 
 
-def item_fields(item):
-    """{field name: value} of an item's single-select, number, date and iteration fields: no text field, which
-    may carry anything (an issue's title is one)."""
-    out = {}
-    for v in ((item.get("fieldValues") or {}).get("nodes") or []):
-        if not isinstance(v, dict) or not isinstance(v.get("field"), dict) or not v["field"].get("name"):
-            continue
-        val = next((v[k] for k in ("name", "number", "date", "title") if k in v), None)
-        if val is not None:
-            out[v["field"]["name"]] = val
-    return out
-
-
 def ingest(now=None, only=None, openings=None):
     """(rows, summary, refused): one pass over the fleet — `only` a set of registry keys (S9's kick: one repo,
     no Projects). A torn registry ingests nothing; a fenced scope is skipped and named once; a read that fails
@@ -1723,8 +1713,12 @@ def ingest(now=None, only=None, openings=None):
     me = reg.get("machine_account") if isinstance(reg.get("machine_account"), str) else None
     host = common.host_name()
     bot_logins, us = bots(), ops_issues.askers(OPS, reg, me)
+    extras = extra_repos(repos, reg=reg, host=host)
+    shut = ops_scopes.Scopes(OPS, reg, extras, host)
+    shut.settle()   # first: what the shared files hold of a confidential scope goes to its own folder, its state read there
     st = load_intake_state()
     st_repos = st.setdefault("repos", {})
+    st_repos.update(shut.state())
     fenced_before = set(st.get("fenced") or [])
     fenced_now, unread, todo = {}, {}, {}   # fenced_now: {scope: its repos' keys}, named, never read
     base = {"seen": int(now)}
@@ -1742,9 +1736,10 @@ def ingest(now=None, only=None, openings=None):
             fenced_now.setdefault(fence, set()).add(key)
             st_repos.pop(key, None)   # a fenced repo's cursor and open set never stay on this host
             continue
+        if shut.refuse(key):
+            continue
         # a registered repo that is also beacon's sink keeps the sink's kind: contact, whatever its labels
         todo[key] = (slug, name, "contact" if sink and slug.lower() == sink.lower() else "other")
-    extras = extra_repos(repos, reg=reg, host=host)
     for key, (slug, kind) in sorted(extras.items()):
         if only is None or key in only:
             todo[key] = (slug, None, kind)
@@ -1774,6 +1769,8 @@ def ingest(now=None, only=None, openings=None):
             if ops_intake.twin_listing_holds(gone, listed.get(gone), repos, common, repo_fenced, reg=reg,
                                              host=host, now=now, window=RECONCILE):
                 continue
+            if not shut.read(shut.of(gone)):
+                continue   # not moved yet, and never dropped without its copy
             st_repos.pop(gone)   # a repo gone from the registry, or with no github any more
             listed.pop(gone, None)
         # a twin read for the first time joins st_repos only below: this pass's sources keep their stamp
@@ -1800,7 +1797,8 @@ def ingest(now=None, only=None, openings=None):
             st_repos[key] = dict(rs, skip=why)
             continue
         got, after = repo_rows(key, slug, scope, rs, issues, comments, me, now, still, bot_logins, dkind, head, us=us,
-                               openings_out=openings if openings is not None and logbook_slug and slug.lower() == logbook_slug.lower() else None)
+                               openings_out=openings if openings is not None and logbook_slug and slug.lower() == logbook_slug.lower()
+                               and shut.of(key, slug) is None else None)   # an opening holds a title, in a shared file
         rows += got
         st_repos[key] = after
     projects, punread, ptrunc = 0, {}, {}
@@ -1829,6 +1827,8 @@ def ingest(now=None, only=None, openings=None):
                 it["updated_at"] = it.get("updatedAt")
             first = ps.get("since") is None
             new, top, edge = advance(items, ps.get("since"), ps.get("edge"))
+            new += [it for it in items if it.get("id") in (ps.get("owed") or []) and it not in new]
+            owed = []   # items of a scope of this yard that this pass could not read, for a later one
             for it in new:
                 c = it.get("content") if isinstance(it.get("content"), dict) else {}
                 state = (c.get("issueState") or c.get("prState") or "").lower() or None
@@ -1838,7 +1838,10 @@ def ingest(now=None, only=None, openings=None):
                 rslug = rslug_raw.strip() if isinstance(rslug_raw, str) else ""
                 key = slugs.get(rslug.lower())
                 name = common.scope_of_repo(key, reg=reg)[0] if key else None
-                if key and repo_fenced(key, reg, host):
+                whose = shut.of_row({"repo": key, "slug": rslug, "project": spec})
+                if shut.owes(whose):
+                    owed.append(it.get("id"))
+                if key and repo_fenced(key, reg, host) or not shut.read(whose):
                     continue   # a fenced scope's issue on a Project: skipped like its repo
                 # An unregistered repo's Project item keeps its supplied `nameWithOwner` slug (The line: Identity),
                 # with null local key and URL: never infer a repo from a URL or link/enable an unregistered target.
@@ -1851,12 +1854,16 @@ def ingest(now=None, only=None, openings=None):
                                  state=state, created=epoch(it.get("createdAt")),
                                  updated=epoch(it.get("updatedAt")),
                                  author=author_of(c, me, bot_logins) if c.get("__typename") == "Issue" else None,
-                                 body_sha=body_sha(c.get("body")), url=url, fields=item_fields(it)))
+                                 body_sha=body_sha(c.get("body")), url=url, fields=ops_intake.item_fields(it)))
                 projects += 1
-            st_proj[spec] = {"since": top or ps.get("since"), "edge": edge}
+            st_proj[spec] = dict({"since": top or ps.get("since"), "edge": edge}, **({"owed": owed} if owed else {}))
         for gone in set(st_proj) - set(specs):
             st_proj.pop(gone)
     st["as_of"] = int(now)
+    rows, theirs = shut.part(rows, st_repos)
+    for r in shut.keep(theirs, int(now)):   # each scope's own, before the Projects' cursors are saved
+        if r.get("event") == "item":
+            st["projects"][r["project"]].setdefault("owed", []).append(r["item"])
     # rows before the cursor: a crash between the two repeats a pass's rows next time, never loses them
     append_rows(rows)
     # S13's openings on disk before the cursor moves past them: recurrence drains them under its own lock
@@ -1864,14 +1871,16 @@ def ingest(now=None, only=None, openings=None):
         ops_s13.append_pending(OPS, openings)
     save_intake_state(st)
     events = sum(1 for r in rows if "event" in r)
-    summary = "%d repos read, %d events, %d open issues%s%s%s%s%s" % (
-        len(todo) - len(unread), events, sum(len((v or {}).get("open") or {}) for v in st_repos.values()),
+    got, said = len(todo) - len(unread), shut.words(todo, unread)
+    unread = {k: w for k, w in unread.items() if shut.of(k) is None}   # a scope's reasons are in its own rows
+    summary = "%d repos read, %d events, %d open issues%s%s%s%s%s%s" % (
+        sum(1 for k in todo if shut.of(k) is None) - len(unread), events, sum(len((v or {}).get("open") or {}) for v in st_repos.values()),
         "; %d Project items" % projects if projects else "",
         "; fenced: %s" % fenced_said if fenced_said else "",
         "; unread: %s" % "; ".join("%s (%s)" % kv for kv in sorted(unread.items())) if unread else "",
         "; Projects unread: %s" % "; ".join("%s (%s)" % kv for kv in sorted(punread.items())) if punread else "",
-        "; Projects cut at their first %s" % "; ".join("%s (%d items)" % kv for kv in sorted(ptrunc.items())) if ptrunc else "")
-    return rows, summary, None, len(todo) - len(unread)
+        "; Projects cut at their first %s" % "; ".join("%s (%d items)" % kv for kv in sorted(ptrunc.items())) if ptrunc else "", said)
+    return rows, summary, None, got
 
 
 def intake_lock():
@@ -1924,24 +1933,6 @@ def cmd_ingest(a):
         return NO_READ
     return crc or lrc or src or brc or prc
 
-
-def cmd_intake(a):
-    if getattr(a, "check", False):
-        return ops_intake.cmd_intake_check(OPS, a)
-    cards, why = open_items()
-    if a.json:
-        import hashlib
-        sig = hashlib.sha256(json.dumps([[c[k] for k in ("repo", "number", "kind", "label")] for c in cards]).encode()).hexdigest()[:16]
-        print(json.dumps({"open": cards, "why": why, "sig": sig}, sort_keys=True))
-        return 0
-    if why:
-        print("ops intake: %s" % why, file=sys.stderr)
-    for c in cards:
-        print("%-8s %s#%s  %s, %s ago" % (c["kind"], c["repo"], c["number"], c.get("author") or "?",
-                                         ago(time.time() - c["created"]) if num(c.get("created")) else "?"))
-    if not cards and not why:
-        print("ops intake: no open issue in the fleet's intake")
-    return 0
 
 # ---- sense, logged (S5; docs/lighthouse-ops-sense-2026-10-26.md) ----------------------------------------
 # `ops classify` takes each new open issue the intake holds through four rows of the core's gate
@@ -2572,6 +2563,10 @@ def classify(now=None):
     back = []
     for key, c in sorted(cand.items()):
         r = c["row"]
+        if r.get("repo") in repos and ops_intake.repo_confidential(r["repo"], reg, common):
+            if ops_scopes.owed(c):
+                drop_cand(key)   # judged before its repo's scope closed: the desk's label goes back, and nothing judges it again
+            continue
         if is_public_twin(r.get("repo"), c.get("slug"), repos, reg=reg, host=host):
             cand.pop(key, None)   # public twins are read-only: never label, unlabel, or follow
             continue
@@ -2700,8 +2695,8 @@ def classify(now=None):
         if r["repo"] not in repos and r["repo"] not in extras:
             queue.pop(key)
             continue
-        if r["repo"] in repos and repo_fenced(r["repo"], reg, host):
-            fenced.append(r["repo"])   # never fetched, never sent to a model, no row, no state: a confidential scope is classified on its yard
+        if r["repo"] in repos and ops_intake.repo_confidential(r["repo"], reg, common):
+            fenced.append(r["repo"])   # never fetched, never sent to a model, no row, no state, on its scope's yard neither
             queue.pop(key)
             continue
         if r.get("kind") in ALARM_KINDS:
@@ -2986,7 +2981,7 @@ def main(argv):
     k.add_argument("repo", nargs="*")
     a = ap.parse_args(argv)
     rc = {"usage": cmd_usage, "pick": cmd_pick, "sample": cmd_sample, "status": cmd_status,
-            "is-host": cmd_is_host, "ingest": cmd_ingest, "intake": cmd_intake, "classify": cmd_classify,
+            "is-host": cmd_is_host, "ingest": cmd_ingest, "intake": lambda a: ops_intake.cmd_intake(OPS, a), "classify": cmd_classify,
             "digest": lambda a: ops_s13.cmd_digest(OPS, a), "overflow": cmd_overflow, "land": cmd_land,
             "arm": lambda a: ops_land.cmd_arm(OPS, a), "prs": lambda a: ops_prs.cmd_prs(OPS, a), "issues": lambda a: ops_issues.cmd(OPS, a),
             "sweep": lambda a: ops_sweep.cmd(OPS, a), "bound": lambda a: ops_bound.cmd(OPS, a),

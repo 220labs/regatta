@@ -171,6 +171,13 @@ class Backlog(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         return r
 
+    def test_a_blanked_verdict_row_leaves_the_log_whole(self):
+        self.bugs([self.bug()])
+        r = self.reader()
+        row = json.dumps({"key": "example/logbook#42", "target": "demo", "rung": 1, "ts": 5})
+        (self.c.LOG_DIR / "ops-verdicts.jsonl").write_text(" " * 90 + "\n" + row + "\n")   # ops_scopes blanks what it moves
+        self.assertEqual((len(r.bug_verdicts()), r.states["bug_verdicts"]), (1, "ok"))
+
     def test_bugs_pages_size_verdict_and_attention(self):
         verdict = {"key": "example/logbook#42", "target": "demo", "rung": 1, "would": "lay",
                    "takeable": True, "caps": {"week_share": "ok"}, "rung_why": "clear small bug"}

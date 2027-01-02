@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import time
 from typing import Any
 
@@ -472,7 +473,7 @@ def run_recur(o: Any, openings: Any = None, now: Any = None) -> list[str]:
 def digest_s13(o: Any, since: float) -> tuple[dict[str, Any], dict[str, int]]:
     """Aggregate recovery vs disposition outcomes from intake.jsonl and recurrence counts from ops-recur.jsonl."""
     outcomes: dict[str, Any] = {"recovery": 0, "disposition": 0, "by_class": {}}
-    for r in _read_jsonl(o.intake_file()):
+    for r in o.ops_scopes.open_rows(o, _read_jsonl(o.intake_file())):
         if r.get("event") == "closed" and o.num(r.get("seen")) and r["seen"] >= since and r.get("outcome") in ("recovery", "disposition"):
             out = r["outcome"]
             outcomes[out] += 1
@@ -489,7 +490,7 @@ def digest_s13(o: Any, since: float) -> tuple[dict[str, Any], dict[str, int]]:
 def digest(o: Any, days: float, now: Any = None) -> dict[str, Any]:
     """The logged week's counts: verdicts, land outcomes, recovery vs disposition closes, and recurrence."""
     now = time.time() if now is None else now
-    every = o.read_verdicts(now - days * 86400)
+    every = o.ops_scopes.open_rows(o, o.read_verdicts(now - days * 86400))
     rows = [r for r in every if "amends" not in r and r.get("event") != "bound"]
     d: dict[str, Any] = {
         "days": days, "verdicts": len(rows), "issues": len({r.get("key") for r in rows}),
@@ -526,7 +527,11 @@ def digest(o: Any, days: float, now: Any = None) -> dict[str, Any]:
 
 def cmd_digest(o: Any, a: Any) -> int:
     """CLI handler for `ops digest`."""
-    d = digest(o, a.days)
+    try:
+        d = digest(o, a.days)
+    except o.Refused as e:
+        print("ops digest: %s" % e, file=sys.stderr)
+        return 3
     if a.json:
         print(json.dumps(d, indent=1, sort_keys=True))
         return 0

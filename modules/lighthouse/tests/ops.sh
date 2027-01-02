@@ -919,8 +919,12 @@ cat > "$T/repos.json" <<EOF
  "scopes": {"lab": {"repos": ["alpha"]}, "conf": {"repos": ["secret"], "confidential": true, "yard": "$HOSTNAME_"}}}
 EOF
 ghans '{"repos/acme/alpha/": [0, []], "repos/acme/secret/": [0, []]}'
-ing > "$T/out" 2>&1; check "$(grep -c 'acme/secret' "$T/gh.calls")" "2" "a confidential scope whose yard is this host: read here, inside its node (its newest update, its open issues)"
-check "$(python3 -c 'import json,sys; print(sorted(json.load(open(sys.argv[1]))["repos"]))' "$ST")" "['alpha', 'secret']" "…and a repo gone from the registry (beta) leaves the state"
+ing > "$T/out" 2>&1; check "$(grep -c 'acme/secret' "$T/gh.calls") $(grep -c 'confidential scope conf: not read' "$T/out")" "0 1" "a confidential scope with no checkout on its yard: not read, and the job's line says so"
+PJ_OWN="$T/own-projects"; OWN="$PJ_OWN/secret/.git"; mkdir -p "$OWN"; printf '%s\n' "$PJ_OWN" > "$(cfg_own regatta/projects)"
+ing > "$T/out" 2>&1; check "$(grep -c 'acme/secret' "$T/gh.calls")" "2" "…with one: read here, inside its node (its newest update, its open issues)"
+repos_in() { python3 -c 'import json,sys; print(sorted(json.load(open(sys.argv[1]))["repos"]))' "$1"; }
+check "$(repos_in "$ST") $(repos_in "$OWN/ops-desk/intake-state.json")" "['alpha'] ['secret']" "…its state in its own folder alone (ops_scopes.sh has the rest); a repo gone from the registry (beta) leaves the state"
+rm -rf "$PJ_OWN" "$(cfg_own regatta/projects)"
 
 echo "ops ingest: a Project's items"
 printf '%s\n' user/acme/3 'nonsense' > "$(cfg_own lighthouse/ops-projects)"
@@ -1149,6 +1153,7 @@ cat > "$T/repos.json" <<EOF
  "repos": {"secret": {"github": "acme/secret"}},
  "scopes": {"all": {"repos": ["*"]}, "conf": {"repos": ["secret"], "confidential": true, "yard": "$HOSTNAME_"}}}
 EOF
+mkdir -p "$PJ_TW/secret/.git"   # the scope's own folder stands in it
 ghans '{"repos/acme/secret/": [0, []],
  "repos/pub/secret/issues?state=open": [0, [
    {"id": 502, "number": 4, "state": "open", "created_at": "2026-12-10T10:00:00Z", "updated_at": "2026-12-11T10:00:00Z",
@@ -2069,7 +2074,7 @@ check "$(wc -l < "$T/gh.writes" | tr -d ' ')" "0" "a first pass writes nothing, 
 fx "repos/acme/secret/issues/4" "$(lbi 4 'L:2,2,xs,clear' acme-bot bug alpha yes yes 'a typo')"
 intake secret:4:bug:self:t4s
 cls7 "$((t0 + 60))" classify > "$T/out" 2>&1
-check "$(verd key would caps.place target)" "secret#4 skipper the issue's own repo: in a confidential scope None" "on its scope's yard, a confidential repo's own issue naming an open target: no place, its words never carried out"
+check "$(verd key)$(grep -c 'acme/secret' "$T/gh.calls") $(grep -c secret "$T/gate.calls")" "0 0" "on its scope's yard too, a confidential repo's own issue: never fetched, never sent to the gate, no verdict"
 
 echo "ops classify (S7): a second pass a day on, takeable; labelled only when armed, once"
 cls7 "$((t0 + 3600))" classify > "$T/out" 2>&1; check "$(verd key | wc -l | tr -d ' ')" "0" "an hour on: no candidate is due, nothing judged"

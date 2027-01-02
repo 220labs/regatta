@@ -561,6 +561,32 @@ cp "$T/repos.before-slug" "$C/repos.json"
 printf '{"repos": {"soft-knowledge": {"since": "x", "reconciled": %s000}, "soft-app": {"since": "x", "reconciled": NaN}}}\n' "$(ep 52)" > "$L/intake-state.json"
 check "$(st ops-intake)" "('stale', 'intake: soft-knowledge reconciled 52 days ago; soft-app reconciled never')" "  a stamp in milliseconds is read, a NaN is none: judged, never a crash of the run"
 rm -f "$L/intake.jsonl" "$L/intake-state.json"
+# a confidential scope's rows stand in its own folder (lighthouse's ops_scopes), not in the desk's shared state
+own() { python3 - "$E" "$T/own-intake" "$1" "${2:-conf}" "${3:-here}" <<'PY'
+import datetime, importlib.machinery, importlib.util, json, sys, types
+from pathlib import Path
+loader = importlib.machinery.SourceFileLoader("evolve", sys.argv[1])
+ev = importlib.util.module_from_spec(importlib.util.spec_from_loader("evolve", loader))
+loader.exec_module(ev)
+top, now = Path(sys.argv[2]), datetime.datetime.now(datetime.timezone.utc)
+at = top / ".git" / "ops-desk"
+at.mkdir(parents=True, exist_ok=True)
+days, name, yard = sys.argv[3:6]
+(at / "scope").write_text("conf\n")
+row = {"since": "x", "reconciled": int(now.timestamp()) - int(days) * 86400} if days.isdigit() else None
+(at / "intake-state.json").write_text(json.dumps({"repos": {ev.common.repo_key(top): row}}) if row else days)
+pool = types.SimpleNamespace(refs=None, intake=lambda: ({"repos": {}}, None, None))
+scope = types.SimpleNamespace(name=name, confidential=True, pool=pool, members=[top], reg={"repos": {ev.common.repo_key(top): {"github": "vlt/x"}}},
+                              sc={"yard": ev.common.host_name() if yard == "here" else "elsewhere"})
+got = ev._sense_intake(scope, lambda m: False, now, 14) or {}   # None: nothing to judge
+print(got.get("state"), got.get("why"))
+PY
+}
+check "$(own 2)" "None None" "a confidential scope's intake read two days ago, by its own folder: fresh"
+check "$(own 40)" "stale intake: 1 member unread or past 14 days" "  40 days ago: stale"
+check "$(own torn)" "inaccessible the scope's own intake-state.json does not read" "  a state that does not read: inaccessible, never fresh"
+check "$(own 2 renamed)" "stale intake: the scope's issues are not read on its own yard" "  its folder marked for another name, as after a rename: stale, for ops reads none of it"
+check "$(own 2 renamed away)" "None None" "  and off its yard, where ops never reads it: not judged"
 # week-digest: a mirrored host's last whole pull
 mkdir -p "$(cfg_own wharf/transcripts/hostb)" "$(cfg_own wharf/transcripts/oldhost)"
 python3 -c 'import time; print(int(time.time()) - 30 * 3600)' > "$(cfg_own wharf/transcripts/oldhost.at)"
