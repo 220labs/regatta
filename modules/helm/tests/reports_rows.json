@@ -1,0 +1,599 @@
+[
+ {
+  "blocked": [],
+  "brief": {
+   "achievements": [],
+   "anomalies": [],
+   "headline": "",
+   "issues": [],
+   "made": null,
+   "model": null,
+   "state": "none"
+  },
+  "date": "2026-11-07",
+  "events": [],
+  "finished": [],
+  "fixes": [],
+  "groups": [],
+  "landed": [],
+  "orphans": [],
+  "others": 0,
+  "sent": [],
+  "ship_names": {},
+  "ships": [],
+  "ships_done": 0,
+  "stopped": [],
+  "upkeep": []
+ },
+ {
+  "blocked": [],
+  "brief": {
+   "achievements": [],
+   "anomalies": [],
+   "headline": "",
+   "issues": [],
+   "made": null,
+   "model": null,
+   "state": "none"
+  },
+  "date": "2026-11-08",
+  "events": [],
+  "finished": [],
+  "fixes": [],
+  "groups": [],
+  "landed": [],
+  "orphans": [],
+  "others": 0,
+  "sent": [],
+  "ship_names": {},
+  "ships": [],
+  "ships_done": 0,
+  "stopped": [],
+  "upkeep": []
+ },
+ {
+  "blocked": [],
+  "brief": {
+   "achievements": [],
+   "anomalies": [],
+   "headline": "",
+   "issues": [],
+   "made": null,
+   "model": null,
+   "state": "none"
+  },
+  "date": "2026-11-09",
+  "events": [],
+  "finished": [],
+  "fixes": [],
+  "groups": [],
+  "landed": [],
+  "orphans": [],
+  "others": 0,
+  "sent": [],
+  "ship_names": {},
+  "ships": [],
+  "ships_done": 0,
+  "stopped": [],
+  "upkeep": []
+ },
+ {
+  "blocked": [],
+  "brief": {
+   "achievements": [
+    {
+     "big": false,
+     "refs": [],
+     "repo": null,
+     "text": "2 steps landed on 2 ships"
+    }
+   ],
+   "anomalies": [],
+   "headline": "",
+   "issues": [],
+   "made": null,
+   "model": null,
+   "state": "ok"
+  },
+  "date": "2026-11-10",
+  "events": [],
+  "finished": [
+   {
+    "ship": "Ebb tables",
+    "ship_id": "doc:delta:docs/ebb-2026-11-08.md",
+    "step": "S1",
+    "t": "Nov 10",
+    "title": "Draw the table"
+   },
+   {
+    "ship": "Tide tables",
+    "ship_id": "doc:delta:docs/tide-2026-11-08.md",
+    "step": "S1",
+    "t": "Nov 10",
+    "title": "Draw the table"
+   }
+  ],
+  "fixes": [],
+  "groups": [
+   {
+    "done": 2,
+    "finished": true,
+    "id": "doc:delta:docs/tide-2026-11-08.md",
+    "name": "Tide tables",
+    "of": 2,
+    "repo": "delta",
+    "steps": [
+     {
+      "prs": [
+       {
+        "url": "https://github.com/acme/delta/pull/11",
+        "what": "#11"
+       }
+      ],
+      "repo": "delta",
+      "step": "S1",
+      "t": "12:00",
+      "title": "Draw the table"
+     }
+    ],
+    "url": "https://github.com/acme/delta/blob/main/docs/tide-2026-11-08.md"
+   },
+   {
+    "done": 1,
+    "finished": false,
+    "id": "doc:delta:docs/ebb-2026-11-08.md",
+    "name": "Ebb tables",
+    "of": 2,
+    "repo": "delta",
+    "steps": [
+     {
+      "prs": [],
+      "repo": "delta",
+      "step": "S1",
+      "t": "Nov 10",
+      "title": "Draw the table"
+     }
+    ],
+    "url": null
+   }
+  ],
+  "landed": [
+   {
+    "kind": "pr",
+    "repo": "delta",
+    "ship": "doc:delta:docs/tide-2026-11-08.md",
+    "ship_name": "Tide tables",
+    "step": "S1",
+    "t": "12:00",
+    "url": "https://github.com/acme/delta/pull/11",
+    "what": "#11"
+   }
+  ],
+  "orphans": [],
+  "others": 0,
+  "sent": [],
+  "ship_names": {
+   "doc:delta:docs/ebb-2026-11-08.md": "Ebb tables",
+   "doc:delta:docs/tide-2026-11-08.md": "Tide tables"
+  },
+  "ships": [],
+  "ships_done": 0,
+  "stopped": [],
+  "upkeep": []
+ },
+ {
+  "blocked": [],
+  "brief": {
+   "achievements": [],
+   "anomalies": [],
+   "headline": "",
+   "issues": [],
+   "made": null,
+   "model": null,
+   "state": "none"
+  },
+  "date": "2026-11-11",
+  "events": [
+   {
+    "d": "1",
+    "doc": "docs/tide-2026-11-08.md",
+    "pick": "A",
+    "q": "Which table?",
+    "t": "10:00",
+    "text": "A",
+    "url": "https://github.com/acme/delta/blob/main/docs/tide-2026-11-08.md",
+    "who": "you"
+   }
+  ],
+  "finished": [],
+  "fixes": [],
+  "groups": [],
+  "landed": [
+   {
+    "kind": "branch",
+    "repo": "delta",
+    "ship": null,
+    "ship_name": null,
+    "step": "claude/h/2026-11-11-a-new-door launched as #?",
+    "t": "12:00",
+    "url": null,
+    "what": "a-new-door"
+   }
+  ],
+  "orphans": [
+   {
+    "kind": "branch",
+    "repo": "delta",
+    "ship": null,
+    "ship_name": null,
+    "step": "claude/h/2026-11-11-a-new-door launched as #?",
+    "t": "12:00",
+    "title": "a new door",
+    "url": null,
+    "what": "a-new-door",
+    "why": "no Course doc names this branch"
+   }
+  ],
+  "others": 0,
+  "sent": [],
+  "ship_names": {},
+  "ships": [],
+  "ships_done": 0,
+  "stopped": [],
+  "upkeep": []
+ },
+ {
+  "blocked": [],
+  "brief": {
+   "achievements": [
+    {
+     "big": true,
+     "refs": [
+      {
+       "id": "doc:delta:docs/tide-2026-11-08.md",
+       "kind": "ship",
+       "label": "Tide tables",
+       "url": "https://github.com/acme/delta/blob/main/docs/tide-2026-11-08.md"
+      }
+     ],
+     "repo": "delta",
+     "text": "Tide tables is finished: a table a person can read"
+    },
+    {
+     "big": false,
+     "refs": [],
+     "repo": null,
+     "text": "1 steps landed on 1 ships"
+    }
+   ],
+   "anomalies": [],
+   "headline": "",
+   "issues": [
+    {
+     "blocker": false,
+     "refs": [],
+     "text": "gauge stopped: the check of <scope> is red"
+    }
+   ],
+   "made": null,
+   "model": null,
+   "state": "ok"
+  },
+  "date": "2026-11-12",
+  "events": [
+   {
+    "d": "1",
+    "doc": "docs/ebb-2026-11-08.md",
+    "pick": "words",
+    "q": "Which table?",
+    "t": "10:00",
+    "text": "B, the <scope> way",
+    "url": "https://github.com/acme/delta/blob/main/docs/ebb-2026-11-08.md",
+    "who": "you"
+   }
+  ],
+  "finished": [
+   {
+    "ship": "Tide tables",
+    "ship_id": "doc:delta:docs/tide-2026-11-08.md",
+    "step": "S2",
+    "t": "Nov 12",
+    "title": "Print it"
+   }
+  ],
+  "fixes": [
+   {
+    "kind": "pr",
+    "repo": "delta",
+    "ship": null,
+    "ship_name": null,
+    "step": "helm: fix the clock",
+    "t": "11:30",
+    "title": "helm: fix the clock",
+    "url": "https://github.com/acme/delta/pull/13",
+    "what": "#13"
+   }
+  ],
+  "groups": [
+   {
+    "done": 2,
+    "finished": true,
+    "id": "doc:delta:docs/tide-2026-11-08.md",
+    "name": "Tide tables",
+    "of": 2,
+    "repo": "delta",
+    "steps": [
+     {
+      "prs": [
+       {
+        "url": "https://github.com/acme/delta/pull/12",
+        "what": "#12"
+       }
+      ],
+      "repo": "delta",
+      "step": "S2",
+      "t": "11:00",
+      "title": "Print it"
+     }
+    ],
+    "url": "https://github.com/acme/delta/blob/main/docs/tide-2026-11-08.md"
+   }
+  ],
+  "landed": [
+   {
+    "kind": "branch",
+    "repo": "delta",
+    "ship": null,
+    "ship_name": null,
+    "step": "claude/h/2026-11-12-again launched as #?",
+    "t": "15:00",
+    "url": null,
+    "what": "again"
+   },
+   {
+    "kind": "pr",
+    "repo": "delta",
+    "ship": null,
+    "ship_name": null,
+    "step": "Docs: S2 is done",
+    "t": "11:40",
+    "url": "https://github.com/acme/delta/pull/14",
+    "what": "#14"
+   },
+   {
+    "kind": "pr",
+    "repo": "delta",
+    "ship": null,
+    "ship_name": null,
+    "step": "helm: fix the clock",
+    "t": "11:30",
+    "url": "https://github.com/acme/delta/pull/13",
+    "what": "#13"
+   },
+   {
+    "kind": "pr",
+    "repo": "delta",
+    "ship": "doc:delta:docs/tide-2026-11-08.md",
+    "ship_name": "Tide tables",
+    "step": "S2",
+    "t": "11:00",
+    "url": "https://github.com/acme/delta/pull/12",
+    "what": "#12"
+   },
+   {
+    "kind": "pr",
+    "repo": "delta",
+    "ship": null,
+    "ship_name": null,
+    "step": "A change made by hand",
+    "t": "10:00",
+    "url": "https://github.com/acme/delta/pull/22",
+    "what": "#22"
+   },
+   {
+    "kind": "pr",
+    "repo": "delta",
+    "ship": null,
+    "ship_name": null,
+    "step": "Merged a moment ago",
+    "t": "10:00",
+    "url": "https://github.com/acme/delta/pull/29",
+    "what": "#29"
+   }
+  ],
+  "orphans": [
+   {
+    "kind": "branch",
+    "repo": "delta",
+    "ship": null,
+    "ship_name": null,
+    "step": "claude/h/2026-11-12-again launched as #?",
+    "t": "15:00",
+    "title": "again",
+    "url": null,
+    "what": "again",
+    "why": "no Course doc names this branch"
+   },
+   {
+    "kind": "pr",
+    "repo": "delta",
+    "ship": null,
+    "ship_name": null,
+    "step": "A change made by hand",
+    "t": "10:00",
+    "title": "A change made by hand",
+    "url": "https://github.com/acme/delta/pull/22",
+    "what": "#22",
+    "why": "no Course doc names this branch"
+   },
+   {
+    "kind": "pr",
+    "repo": "delta",
+    "ship": null,
+    "ship_name": null,
+    "step": "Merged a moment ago",
+    "t": "10:00",
+    "title": "Merged a moment ago",
+    "url": "https://github.com/acme/delta/pull/29",
+    "what": "#29",
+    "why": "no Course doc names this branch"
+   }
+  ],
+  "others": 3,
+  "sent": [
+   {
+    "kind": "pr",
+    "repo": "delta",
+    "t": "10:30",
+    "title": "A gate that waits",
+    "url": "https://github.com/acme/delta/pull/23",
+    "what": "#23"
+   }
+  ],
+  "ship_names": {
+   "doc:delta:docs/tide-2026-11-08.md": "Tide tables"
+  },
+  "ships": [
+   {
+    "branches": [
+     [
+      "delta",
+      "claude/h/2026-11-10-tide-s1"
+     ],
+     [
+      "delta",
+      "claude/h/2026-11-12-tide-s2"
+     ]
+    ],
+    "brings": "a table a person can read",
+    "cost": null,
+    "days": 4.0,
+    "decisions": null,
+    "eff": null,
+    "figures": [],
+    "id": "doc:delta:docs/tide-2026-11-08.md",
+    "impact": [],
+    "name": "Tide tables",
+    "prs": 2,
+    "repo": "delta",
+    "repos": [
+     "delta"
+    ],
+    "started": 1794168000.0,
+    "steps": [
+     2,
+     2
+    ],
+    "timeline": [
+     {
+      "at": 1794340800.0,
+      "step": "S1",
+      "title": "Draw the table"
+     },
+     {
+      "at": 1794510000.0,
+      "step": "S2",
+      "title": "Print it"
+     }
+    ],
+    "url": "https://github.com/acme/delta/blob/main/docs/tide-2026-11-08.md"
+   }
+  ],
+  "ships_done": 1,
+  "stopped": [
+   {
+    "repo": "delta",
+    "t": "13:00",
+    "url": null,
+    "what": "gauge",
+    "why": "the check of <scope> is red"
+   }
+  ],
+  "upkeep": [
+   {
+    "kind": "pr",
+    "repo": "delta",
+    "ship": null,
+    "ship_name": null,
+    "step": "Docs: S2 is done",
+    "t": "11:40",
+    "title": "Docs: S2 is done",
+    "url": "https://github.com/acme/delta/pull/14",
+    "what": "#14"
+   }
+  ]
+ },
+ {
+  "blocked": [
+   {
+    "id": "doc:delta:docs/ebb-2026-11-08.md",
+    "repo": "delta",
+    "ship": "Ebb tables",
+    "step": "S2",
+    "title": "Print it",
+    "url": "https://github.com/acme/delta/blob/main/docs/ebb-2026-11-08.md",
+    "why": "blocked — waits on the <scope> key"
+   }
+  ],
+  "brief": {
+   "achievements": [],
+   "anomalies": [],
+   "headline": "",
+   "issues": [
+    {
+     "blocker": true,
+     "refs": [
+      {
+       "id": "doc:delta:docs/ebb-2026-11-08.md",
+       "kind": "doc",
+       "label": "S2 · Ebb tables",
+       "url": "https://github.com/acme/delta/blob/main/docs/ebb-2026-11-08.md"
+      }
+     ],
+     "text": "Ebb tables S2 is blocked: blocked — waits on the <scope> key"
+    }
+   ],
+   "made": null,
+   "model": null,
+   "state": "ok"
+  },
+  "date": "2026-11-13",
+  "events": [],
+  "finished": [],
+  "fixes": [],
+  "groups": [],
+  "landed": [
+   {
+    "kind": "pr",
+    "repo": "delta",
+    "ship": null,
+    "ship_name": null,
+    "step": "A new door",
+    "t": "09:00",
+    "url": "https://github.com/acme/delta/pull/15",
+    "what": "#15"
+   }
+  ],
+  "orphans": [
+   {
+    "kind": "pr",
+    "repo": "delta",
+    "ship": null,
+    "ship_name": null,
+    "step": "A new door",
+    "t": "09:00",
+    "title": "A new door",
+    "url": "https://github.com/acme/delta/pull/15",
+    "what": "#15",
+    "why": "no Course doc names this branch"
+   }
+  ],
+  "others": 0,
+  "sent": [],
+  "ship_names": {},
+  "ships": [],
+  "ships_done": 0,
+  "stopped": [],
+  "upkeep": []
+ }
+]

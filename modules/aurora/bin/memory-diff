@@ -1,0 +1,343 @@
+#!/usr/bin/env python3
+"""Read-only lexical check before retiring a memory promoted to a rule.
+
+memory-diff MEMORY RULE [--destination PATH]: print unmatched sentences/bullets/headings, exit 1 if any;
+0 means all content words occur in RULE's own text, 2 means reading, comparing or printing failed.
+This is a word-presence check, not a proof that the rule means the same thing.
+"""
+
+import argparse
+import os
+import re
+import sys
+from pathlib import Path
+from typing import TextIO
+
+
+# Grammar only: keep dates, numbers, negation, modals and exception words (`but`; `am` as in
+# 9 AM; `us`, `it` as US, IT).
+STOP_WORDS = set("""
+a an the and or as at by for from in into of on to with
+are be been being is was were do does did doing
+i me my mine we our ours you your yours he him his she her hers
+its they them their theirs this that these those
+who whom whose which what where when how
+""".split())
+# A time or a grouped number (09:30, 1,000.5, 2026-12-07T09:30) is one word: its pieces may occur
+# apart in the rule. `:` and `,` join only between digits. A number keeps what changes its meaning:
+# a comparison before it, spaced or not (<5, >= $5, != 1), a sign or currency right before it (-5,
+# $5, -$5), a leading decimal point (.5), and a `%`, currency or `+` after it (20 %, 5€, 5+, 5k+).
+# The `>` of an arrow (-> 5) is no comparison.
+WORD = re.compile(
+    r"(?:(?:(?<![-=<>!])(?:[<>]=?|[!=]==?)|[≤≥≠])\s*(?=[-+−±$€£¥~]{0,2}\.?\d))?"
+    r"(?:[-+−±$€£¥~]{1,2}(?=\.?\d))?"
+    r"(?:(?<![\w.])\.(?=\d))?"
+    r"\w+(?:(?:[-./'’]|(?<=\d)[:,](?=\d))\w+)*"
+    r"(?:(?<=\d)\s?[%€£$¥](?!\d)|(?:(?<=\d)|(?<=\d[km]))\+(?!\w))?",
+    re.UNICODE)
+# An option letter (`picked A`, `D2: A`), not the article: a capital A inside a sentence, or one
+# standing alone after other punctuation (`**D2:** A.`, `| D2 | A |`), where a word after it would
+# leave it the article; or one opening its line before a dash or a colon (`- A — keep`), or alone on it (`- A`, `A.`).
+OPTION_A = re.compile(
+    r"(?<=[\w:] )[*`(\"']*A(?![\w/-])"
+    r"|(?<=[*`)\]=—–→,;|] )[*`(\"'“‘\[]*A(?=[*`)\"'”’\]]*(?:[.,;:|]|\s*$|\s+[—–|=(\d]))"
+    r"|(?<=[\w:] )[“‘\[]A(?=[”’\]])"
+    r"|^[*`(\"']*A(?=[*`)\"']*(?:\s+[—–-]\s|:|[.!?]*[*`)\"']*\s*$))", re.MULTILINE)
+# The numeral or option letter I after a word that labels it (`Phase I`, `picked I`), not the pronoun.
+OPTION_I = re.compile(
+    r"\b(?:class|phase|option|tier|part|stage|picked)\s+[*`(\"']*I(?![\w/'’-])"
+    r"|\b(?:Class|Phase|Option|Tier|Part|Stage|Picked)\s+[*`(\"']*I(?![\w/'’-])")
+# `>=` opening a wrapped line is a bound, never a quote marker.
+QUOTE = re.compile(r"^\s{0,3}(?:>(?!=)\s?)+")
+SPELLINGS = (("!==", "≠"), ("!=", "≠"), ("<=", "≤"), (">=", "≥"))
+# A memory's own section labels are format, as its frontmatter keys are.
+LABEL = re.compile(r"^\*\*(?:Why|How to apply)(?::\*\*|\*\*:)\s*")
+NUMBERED = re.compile(r"^(\s*)(\d+)([.)])\s+")
+BULLET = re.compile(r"^\s*(?:[-+*]|\d+[.)])\s+")
+HEADING = re.compile(r"^\s{0,3}#{1,6}\s+")
+# Frontmatter keys that record the memory, never state its fact.
+BOOKKEEPING = {"name", "metadata", "type", "node_type", "modified", "originSessionId"}
+# A top-level YAML key: bare (spaces and dots allowed) or quoted, then a colon.
+FRONT_KEY = re.compile(r"""^("[^"\n]*"|'[^'\n]*'|[^\s#"'\-][^:\n]*?):(?:\s+(.*))?$""")
+POINTER = re.compile(
+    r"(?:see|promoted to|moved to|now in|covered by)\s+"
+    r"(?:\[(?P<label>[^\]\n]+)\]\((?P<link>[^()\s]+)\)|"
+    r"`(?P<code>[^`\n]+)`|(?P<plain>[^\s`]+?))\.?",
+    re.IGNORECASE,
+)
+
+
+def words(text):
+    found = set()
+    for word in WORD.findall(text.casefold()):
+        word = re.sub(r"\s+", "", word)
+        for spelled, sign in SPELLINGS:
+            word = word.replace(spelled, sign)
+        found.add(word)
+    found -= STOP_WORDS
+    # Case-sensitive, so that the article `a` and the pronoun never stand for the letters.
+    return found | {letter for letter, option in (("A", OPTION_A), ("I", OPTION_I)) if option.search(text)}
+
+
+def same_file(a, b):
+    """Both absolute and naming one existing file (through links); never raises."""
+    if not (a.is_absolute() and b.is_absolute()):
+        return False
+    try:
+        return a.exists() and b.exists() and os.path.samefile(a, b)
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def pointer_words(text, destination):
+    """Exempt routing text, retaining content from a whole pointer's link label."""
+    match = POINTER.fullmatch(text.strip())
+    if not match:
+        return None
+    target = match["link"] or match["code"] or match["plain"]
+    target = target.split("#", 1)[0].removesuffix(".")
+    # Relative pointers are relative to the knowledge root, not this tool's cwd. A pointer
+    # under the home folder's tilde (the vault's commonest spelling) is expanded, and a linked
+    # spelling of the destination names the same file, so both sides are expanded and, where
+    # both exist, compared resolved too.
+    path = Path(os.path.expanduser(target))
+    points_to_destination = (
+        path.suffix == ".md"
+        and ".." not in path.parts
+        and (path == destination or same_file(path, destination)
+             or (destination.is_absolute() and not path.is_absolute()
+                 and destination.parts[-len(path.parts):] == path.parts))
+    )
+    if not points_to_destination:
+        return None
+    # A label that only spells the target (`[rules/engineering.md](rules/engineering.md)`) is routing too.
+    label = (match["label"] or "").strip()
+    if label.casefold() in {target.casefold(), path.name.casefold(), path.stem.casefold()}:
+        return set()
+    # In a descriptive label, even a word matching the filename may state a fact.
+    return words(label) - {"rule", "rules"}
+
+
+def frontmatter(lines):
+    """([(line number, text)], lines to skip) for a leading YAML frontmatter block."""
+    found = []
+    # A memory file opens with YAML frontmatter. Only its bookkeeping keys
+    # (name, metadata and their indented values) are skipped; every other key
+    # and continuation line, the description's included, is compared, and a
+    # `---` block whose first line is no `key:` is body text, not frontmatter.
+    # Only an indented line continues a key: a column-0 line that is no key
+    # (prose, a list item, the body of a block never closed) is compared.
+    if lines and lines[0].strip() == "---":
+        end = next((n for n in range(1, len(lines)) if lines[n].strip() in ("---", "...")), None)
+        if end and FRONT_KEY.match(lines[1]):
+            key = ""
+            for number in range(2, end + 1):
+                line = lines[number - 1]
+                entry = FRONT_KEY.match(line)
+                if entry:
+                    key = entry[1].strip("\"'").strip()
+                    # Only the description's key is a label; any other key's
+                    # words may be prose that happens to hold a colon.
+                    value = entry[2] or "" if key in BOOKKEEPING | {"description"} else line
+                elif line[:1] in (" ", "\t"):
+                    value = line
+                else:
+                    key, value = "", line
+                if key in BOOKKEEPING:
+                    continue
+                value = value.strip()
+                if value in (">", ">-", ">+", "|", "|-", "|+"):
+                    continue
+                value = value.strip("\"'").strip()
+                if value:
+                    found.append((number, value))
+            return found, end + 1
+    return found, 0
+
+
+def depth(indent):
+    return len(indent.expandtabs(4))
+
+
+def next_open_items(marker, items, previous):
+    """The open list items once `marker` opens a new one; None when its line continues the text.
+
+    `items` holds the enclosing items, outermost first, as (indent, number or None, delimiter).
+    A numbered line inside an item opens a unit only as the next item of an enclosing list (the
+    same delimiter and indent, numbered next or repeating 1), or as a deeper list starting at 1
+    after a finished sentence or a colon. Outside a list, only a 1 opens one.
+    """
+    indent, value, delimiter = marker[1], int(marker[2]), marker[3]
+    opened = (indent, value, delimiter)
+    for at in range(len(items) - 1, -1, -1):
+        old_indent, old_value, old_delimiter = items[at]
+        if (old_indent, old_delimiter) == (indent, delimiter) and (
+                value == old_value + 1 or value == old_value == 1):
+            return items[:at] + [opened]
+    if value != 1:
+        return None
+    if not items:
+        return [opened]
+    nested = depth(indent) > depth(items[-1][0]) and re.search(r"[.!?:][*_`\"')\]]*$", previous)
+    return items + [opened] if nested else None
+
+
+def unquoted(line: str, quoted: bool, previous: str) -> "tuple[str, bool]":
+    """(LINE without its quote marker, whether it had one); QUOTED says the line before did.
+
+    The marker is format, else `> 5 runs` reads as a bound. A `>` that wraps an unquoted,
+    unfinished sentence (PREVIOUS) stays: there it may be the bound itself (`Alert at` / `> 5 retries`).
+    """
+    quote = QUOTE.match(line)
+    if quote and (quoted or not previous or re.search(r"[.!?:][*_`\"')\]]*$", previous)):
+        return line[quote.end():], True
+    return line, False
+
+
+def units(text):
+    """Join hard wraps; report bullets whole and prose sentence by sentence.
+
+    Headings are separate units with Markdown markers stripped. Fenced content
+    is retained as individual lines, so examples cannot disappear in a retirement.
+    """
+    pending = []
+    start = 0
+    bullet = False
+    items = []
+    fence = ""
+    quoted = False
+    lines = text.splitlines()
+    found, skip = frontmatter(lines)
+    yield from found
+
+    def flush():
+        value = " ".join(text for _, text in pending)
+        if bullet:
+            return [(start, value)]
+        # Each sentence is cited at the line holding its first word.
+        offsets, at = [], 0
+        for number, text in pending:
+            offsets.append((at, number))
+            at += len(text) + 1
+        out, pos = [], 0
+        for part in re.split(r"(?<=[.!?])\s+", value):
+            if not part:
+                continue
+            pos = value.find(part, pos)
+            out.append((max(n for o, n in offsets if o <= pos), part))
+            pos += len(part)
+        return out
+
+    for number, line in enumerate(lines, 1):
+        if number <= skip:
+            continue
+        stripped = line.strip()
+        marker = re.match(r"^(`{3,}|~{3,})(.*)$", stripped)
+        # A backtick fence's info string cannot contain backticks. A span such
+        # as ```retry --offline``` is inline content, not a block delimiter.
+        if marker and marker[1][0] == "`" and "`" in marker[2]:
+            marker = None
+        if marker or fence:
+            if pending:
+                yield from flush()
+                pending = []
+            items = []
+            if fence:
+                if marker and not marker[2].strip() and marker[1][0] == fence[0] and len(marker[1]) >= len(fence):
+                    fence = ""
+                elif stripped:
+                    yield number, stripped
+            else:
+                fence = marker[1]
+                # An opening fence's info string is text too: an exemption
+                # written there must not vanish with the fence. A lone word is
+                # a language tag (```sh) and stays out.
+                if len(marker[2].split()) > 1:
+                    yield number, marker[2].strip()
+            continue
+        line, quoted = unquoted(line, quoted, pending[-1][1] if pending else "")
+        stripped = line.strip()
+        heading = HEADING.match(line)
+        is_bullet = BULLET.match(line)
+        # A hard-wrapped line opening with a number (`1000. Raised …`, `  3) per host`) continues a
+        # paragraph or an item, as CommonMark has it: only a list's next item, or a list starting
+        # at 1, opens a new unit (next_open_items). Its number stays content.
+        number_marker = NUMBERED.match(line)
+        separator = re.fullmatch(r"\s*(?:[-*_]\s*){3,}", line)
+        if not stripped or heading or separator:
+            items = []
+        elif number_marker:
+            opened = (next_open_items(number_marker, items, pending[-1][1]) if pending
+                      else [(number_marker[1], int(number_marker[2]), number_marker[3])])
+            if opened is None:
+                is_bullet = None
+            else:
+                items = opened
+        elif is_bullet:
+            indent = line[:len(line) - len(line.lstrip())]
+            items = [item for item in items if depth(item[0]) < depth(indent)] + [(indent, None, "")]
+        # A label opens its own unit even where the line before it has no full stop.
+        if not stripped or heading or separator or is_bullet or LABEL.match(stripped):
+            if pending:
+                yield from flush()
+                pending = []
+            if heading:
+                yield number, re.sub(r"\s+#+\s*$", "", line[heading.end():]).strip()
+                continue
+            if not stripped or separator:
+                continue
+        if not pending:
+            start, bullet = number, bool(is_bullet)
+        pending.append((number, BULLET.sub("", stripped) if is_bullet else stripped))
+    if pending:
+        yield from flush()
+
+
+def discard_output(stream: TextIO) -> None:
+    """Prevent a failed buffered flush at shutdown from replacing exit 2 with 120."""
+    try:
+        with open(os.devnull, "w") as sink:
+            os.dup2(sink.fileno(), stream.fileno())
+    except (OSError, ValueError, AttributeError):  # cq: silent-handler cleanup is best effort for closed/replaced streams
+        pass
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("memory", type=Path)
+    parser.add_argument("rule", type=Path)
+    parser.add_argument("--destination", type=Path,
+                        help="logical destination path when RULE supplies scratch or worktree text")
+    args = parser.parse_args()
+    # Exit 1 promises the whole list of unmatched parts, which a trim keeps: so the list is
+    # built before anything is printed, and any failure (a crash, a stdout that cannot take
+    # the text, a closed pipe) is exit 2, "cannot compare", never a partial exit 1.
+    try:
+        memory = args.memory.read_text(encoding="utf-8")
+        rule = args.rule.read_text(encoding="utf-8")
+        # The rule is read as the memory is: a list marker (`3.`) or a bookkeeping date (`modified:`)
+        # states nothing there either, so it covers no number or date of the memory.
+        vocabulary = {word for _, unit in units(rule) for word in words(unit)}
+        destination = (Path(os.path.expanduser(str(args.destination))) if args.destination is not None
+                       else args.rule.resolve())
+        out = []
+        for line, unit in units(memory):
+            content = pointer_words(unit, destination)
+            missing = (words(LABEL.sub("", unit)) if content is None else content) - vocabulary
+            if missing:
+                out.append(f"{args.memory}:{line}: {unit}\n  missing: {', '.join(sorted(missing))}\n")
+        sys.stdout.write("".join(out))
+        sys.stdout.flush()
+    except Exception as exc:  # cq: broad-except every failure must read as "cannot compare", exit 2
+        discard_output(sys.stdout)
+        try:
+            print(f"memory-diff: cannot compare: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+        except (OSError, UnicodeError):
+            # Stderr may share stdout's closed pipe and retain its own failed buffer.
+            discard_output(sys.stderr)
+        return 2
+    return int(bool(out))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

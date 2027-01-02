@@ -1,5 +1,5 @@
 """The Orca adapter: Orca 1.4.225's orchestration runtime behind the harness contract
-(docs/harness-contract-2026-10-11.md section 3; orchestration B5 part 2 — the owner's D1-E, 2026-10-14:
+(docs/record/harness-contract-2026-10-11.md section 3; orchestration B5 part 2 — the owner's D1-E, 2026-10-14:
 "Orca … more of an implementation for Wharf, and an engine to execute other parts"). Orca is a
 runner, not a model: it starts `claude` or `codex` as a supervised worker in a worktree it makes,
 so `--agent claude|codex` picks which. One Orca Dispatch (one attempt at one Task) is one session
@@ -55,6 +55,7 @@ prompt that Orca reported only as `unverifiable` with no agentWait, while Claude
 said `waiting: permission prompt`. The mapping is _state(); the shapes are above it. A field Orca
 leaves out is absence, never "not waiting" (its own guide), so an unknown shape maps to `working`.
 """
+import hashlib
 import json
 import os
 import re
@@ -62,6 +63,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 HARNESS = "orca"
@@ -139,8 +141,9 @@ def _app_up():
 
 
 def not_running_hint(caller="run", machine=None):
-    """What brings Orca up here, for a refusal of CALLER (`run`, harness run; `apply`, wharf apply): on a
-    Mac the app, in each caller's words as they were; on Linux the headless server, which a node runs as
+    """What brings Orca up here, for a refusal of CALLER (`run`, harness run; `apply`, wharf apply; `reads`,
+    wharf's per-pass reads and `status --orphans`, orca-hint-rest 2026-11-09): on a Mac the app, in each
+    caller's words as they were; on Linux the headless server, which a node runs as
     the systemd user unit orca-serve.service, installed by orca-serve-agent (yard-orca-serve, 2026-11-05).
     MACHINE names the host in the Linux words: helm send streams a node's apply output to the sending Mac,
     where `orca-serve-agent here` would set up the Mac's own serve (the landing review, 2026-11-05)."""
@@ -151,6 +154,8 @@ def not_running_hint(caller="run", machine=None):
                 "(`modules/wharf-runs/bin/orca-serve-agent here`)" % (on, on))
     if caller == "apply":
         return "open the app; a session in VS Code clears ELECTRON_RUN_AS_NODE"
+    if caller == "reads":
+        return "the app's runtime answers the CLI"
     return "open the app, with ELECTRON_RUN_AS_NODE cleared from a VS Code session"
 
 
@@ -160,14 +165,56 @@ def _env():
     return env
 
 
+_FULL = {}
+
+
+def _full(b):
+    """["--full"] when this Orca's orchestration commands print a concise view by default (1.4.259 at the
+    latest, read on 2026-11-27: task-create answers {taskId, status}, task-list rows id/status/title only,
+    which left every ship's Tasks unmatched and orphaned); [] on an Orca from before the flag. Probed once
+    per binary; a probe that could not run (no CLI, a hung start) is not kept, so the next call asks again."""
+    if b not in _FULL:
+        try:
+            h = subprocess.run([b, "orchestration", "task-list", "--help"], env=_env(), capture_output=True, text=True, timeout=20)
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+        # the option's own line, never a longer flag (--full-tree) or text that merely mentions it
+        _FULL[b] = ["--full"] if re.search(r"^\s*--full\b(?!-)", (h.stdout or "") + "\n" + (h.stderr or ""), re.M) else []
+    return _FULL[b]
+
+
+def _unobserved_start(res):
+    """Orca's own non-failure: the worker launched and its first turn was not seen. Under --full it exits 1
+    with ok:true; the concise view calls it a warning, exit 0. Never resent (a second claude would start)."""
+    return (isinstance(res, dict) and res.get("state") == "outcome_unknown"
+            and (res.get("turnStart") == "unobserved" or res.get("stage") == "turn_start_unobserved"))
+
+
+class Refused(str):
+    """An error Orca itself answered (ok:false), so it read the request; any other error of _call leaves the outcome open."""
+
+
+class Unsent(Refused):
+    """An error from before any request left for Orca (its CLI did not start, or found no runtime to ask): nothing was made."""
+
+
+# the Orca CLI's words for a runtime it never asked (its cli/runtime metadata.js and transport.js)
+NOT_SENT = re.compile(r"Could not read Orca runtime metadata|Orca runtime metadata is incomplete|"
+                      r"No compatible transport found in Orca runtime metadata")
+
+
 def _call(ctx, args, timeout=60):
-    """(result, None) or (None, error message) of `orca ARGS --json`."""
+    """(result, None) or (None, error message) of `orca ARGS --json` (plus --full on an orchestration
+    command, where this Orca has it: the whole record, the shape every reader here was written to)."""
     b = _bin()
     if not b:
-        return None, "no orca CLI (HARNESS_ORCA, %s)" % ("orca-ide on PATH" if _linux() else "PATH, " + APP_CLI)
+        return None, Unsent("no orca CLI (HARNESS_ORCA, %s)" % ("orca-ide on PATH" if _linux() else "PATH, " + APP_CLI))
+    full = _full(b) if list(args)[:1] == ["orchestration"] else []
     try:
-        r = subprocess.run([b] + list(args) + ["--json"], env=_env(), capture_output=True, text=True, timeout=timeout)
-    except (OSError, subprocess.TimeoutExpired) as e:
+        r = subprocess.run([b] + list(args) + ["--json"] + full, env=_env(), capture_output=True, text=True, timeout=timeout)
+    except OSError as e:
+        return None, Unsent("orca %s: %s" % (" ".join(args[:2]), e))
+    except subprocess.TimeoutExpired as e:
         return None, "orca %s: %s" % (" ".join(args[:2]), e)
     try:
         d = json.loads(r.stdout)
@@ -178,11 +225,20 @@ def _call(ctx, args, timeout=60):
         err = (d.get("error") if isinstance(d, dict) else None) or {}
         msg = err.get("message") if isinstance(err, dict) else str(err)
         code = err.get("code") if isinstance(err, dict) else None
-        return None, "orca %s: %s%s" % (" ".join(args[:2]), msg or "failed (exit %d)" % r.returncode, " (%s)" % code if code else "")
-    return d.get("result") if "result" in d else d, None
+        return None, (Unsent if NOT_SENT.search(msg or "") else Refused)("orca %s: %s%s" % (" ".join(args[:2]), msg or "failed (exit %d)" % r.returncode, " (%s)" % code if code else ""))
+    res = d.get("result") if "result" in d else d
+    if full and r.returncode != 0 and not _unobserved_start(res):
+        # --full prints the runtime's envelope, ok:true, and marks a failed worker-start, -stop, -release or a
+        # send's follow-up start by the exit code alone (the concise view said ok:false; Orca 1.4.259's source)
+        why = next((res.get(k) for k in ("lastError", "failedStage", "state") if isinstance(res, dict) and res.get(k)), None)
+        return None, "orca %s: %s" % (" ".join(args[:2]), "failed (exit %d%s)" % (r.returncode, ": %s" % why if why else ""))
+    return res, None
 
 
 START_WAIT = float(os.environ.get("HARNESS_ORCA_START_WAIT") or 90)   # s for a claude of ours to reach Orca
+NATIVE_START = 300   # s for Orca's own worker-start, a terminal of ours tried before it included (_native_timeout)
+# s after which that terminal is tried no more: a pause (3), one try (60), its screen (30), its close (30) and Orca's own start (30) still fit
+LAST_TRY = NATIVE_START - 153
 # Orca's Yolo mode's flag per agent (its bundle's map, 1.4.225): any of them in an agent's default args
 # starts that agent with its approvals or its sandbox bypassed
 BYPASS = ("--dangerously-bypass-approvals-and-sandbox", "--dangerously-skip-permissions", "--yolo", "--yes-always")
@@ -280,6 +336,69 @@ def _ledger(add=None, keep=None):
     return cur
 
 
+LINEAGE_DAYS = 30   # no worker lives this long: past it a row names nothing
+
+
+def _own_path():
+    return os.environ.get("HARNESS_ORCA_OWN") or os.path.expanduser("~/.claude/harness-orca-terminals.json")
+
+
+def _lineage_file(did):
+    return os.path.join(os.path.dirname(_own_path()), "harness-orca-lineage", re.sub(r"[^A-Za-z0-9_-]", "_", str(did)) + ".json")
+
+
+def _lineage(did, row=None):
+    """The row of Claude worker DID where its terminal is ours only to carry its launcher ({launcher, terminal, model,
+    effort}), or None: it runs on Orca's own selected login, so retry() may start it again by the same road. ROW writes
+    it. A file per worker, in a folder beside _own's: two starts at once never lose one, and no count drops a live
+    one; one older than LINEAGE_DAYS reads as none, and a write clears it."""
+    def old(p):
+        return os.stat(p).st_mtime < time.time() - LINEAGE_DAYS * 86400
+    path = _lineage_file(did)
+    d = os.path.dirname(path)
+    if row is None:
+        try:
+            if old(path):
+                return None
+            with open(path) as f:
+                got = json.load(f)
+        except (OSError, ValueError):
+            return None
+        return got if isinstance(got, dict) and (got.get("launcher") or got.get("unseen")) else None
+    try:
+        os.makedirs(d, exist_ok=True)
+        for name in os.listdir(d):
+            try:
+                if name.endswith(".json") and old(os.path.join(d, name)):
+                    os.unlink(os.path.join(d, name))
+            except OSError:   # another start cleared it first: never this row's loss
+                continue
+        tmp = "%s.%d.tmp" % (path, os.getpid())
+        with open(tmp, "w") as f:
+            json.dump(row, f)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+    return row
+
+
+def _unseen(where, title=None, why="its create had no answer"):
+    """Why worktree WHERE (Orca's selector) takes no start of ours, or None: a terminal of a start that failed may
+    still be open in it, an agent in it, for WHY (a create with no known outcome, a close that failed). TITLE records
+    that. It holds the later tries too (a ship's next apply, the tick's next retry), until a person looked and deleted
+    the file, or LINEAGE_DAYS."""
+    did = "unseen-" + hashlib.sha1(re.sub(r"^(path:|id:.*?::)", "", where).encode()).hexdigest()
+    row = _lineage(did)
+    if title is not None:
+        row = _lineage(did, {"unseen": why, "title": title})
+    if not row:
+        return None
+    said = "a terminal titled %r may be open in %s, %s: close it in Orca" % (row.get("title"), where, row.get("unseen"))
+    if not _lineage(did):
+        return said + " before another start (%s could not be written, so nothing holds one)" % _lineage_file(did)
+    return said + ", then delete " + _lineage_file(did)
+
+
 def vendor_live(ctx):
     """[record] of the non-Claude workers in the ledger that have not settled: each read fresh (_one); one
     settled, or no longer Orca's, leaves the ledger. [] with none, without asking Orca."""
@@ -299,36 +418,130 @@ def vendor_live(ctx):
     return out
 
 
+# A Codex worker's whole environment. WORKER_ENV: the launch's values, written into the command. PANE_ENV: the
+# pane's, expanded by its shell: the terminal's own (a caller's TERM=dumb stops the TUI at a prompt, and a launchd
+# tick has none) and what Orca's Codex hook gates on, without which `_start_on` waits out agent_unconfigured.
+WORKER_ENV = ("HOME", "CODEX_HOME", "PATH", "TMPDIR", "CHECK_LOGS", "CHECK_PASS_TTL", "PLAN_HARNESS",
+              "GH_TOKEN", "REGATTA_GH_RELAY_DIR", "REGATTA_GH_REMOTE_ONLY",
+              "REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "DISPATCH_DEPTH", "DISPATCH_MAX_DEPTH", "REGATTA_CONFIG",
+              "CLAUDE_REPOS_JSON", "SESSIONPIPE_LAUNCHED_BY")
+PANE_ENV = ("TERM", "COLORTERM", "TERM_PROGRAM", "LANG", "LC_ALL", "LC_CTYPE",
+            "ORCA_PANE_KEY", "ORCA_AGENT_HOOK_ROOT", "ORCA_AGENT_HOOK_PORT", "ORCA_AGENT_HOOK_TOKEN",
+            "ORCA_AGENT_HOOK_ENDPOINT", "ORCA_TAB_ID", "ORCA_WORKTREE_ID", "ORCA_AGENT_LAUNCH_TOKEN")
+# (Orca's codex-hook.sh posts only with PORT, TOKEN and PANE_KEY, or an ENDPOINT holding the first two; it tags its
+# event with the tab, worktree and launch token. A token stays the pane's: expanded there, never written in argv)
+
+
+def _renderrelay():
+    if "renderrelay_path" not in sys.modules and os.sep in __file__:
+        lib = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "lib")
+        if lib not in sys.path:
+            sys.path.insert(0, lib)   # cq: path-load prepend wharf-runs lib helper
+    try:
+        import renderrelay_path
+        return renderrelay_path.load(__file__)
+    except ImportError:
+        return None
+
+
+def _caller_keys(core):
+    """Reset native identity even with a standalone adapter or an older core."""
+    return tuple(key for _, key in getattr(core, "SESSION_CALLER_IDS", ())) or (
+        "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "AGY_SESSION_ID",
+        "ANTIGRAVITY_CONVERSATION_ID", "GEMINI_SESSION_ID")
+
+
 def _codex_terminal(ctx, where, path, name, req):
     """A terminal in the worktree running `codex` behind the codex adapter's fence (the module docstring):
-    its permissions profile over PATH, the apps off when the caller is unattended, the marker under both
-    names, and none of what reads as Claude Code. --model and --effort go on its command line."""
-    import tempfile
+    its permissions profile over PATH, network access under the same open-scope/version/guard rules as exec,
+    the apps off when the caller is unattended, the marker under both names, isolated check logs and no
+    inherited credentials or Claude session. --model and --effort go on its command line. vendorbox's Box makes
+    its scratch and supervises the CLI (one-sandbox S3); the line starts from `env -i`, the box's command inside it."""
+    import vendorbox
+    import common
+    import login_road
     cx = ctx.adapter("codex") if hasattr(ctx, "adapter") else None
-    if cx is None or not hasattr(cx, "fence_profile"):
+    if cx is None or not hasattr(cx, "_build_flags"):
         ctx.fail("the codex adapter is not here to fence a Codex worker: none starts", 2)
     if not path or not os.path.isdir(path):
         ctx.fail("a Codex worker needs its worktree's path for the fence (got %r): none starts" % (path,), 2)
-    base_dir = os.environ.get("HARNESS_CODEX_SCRATCH") or ("/private/tmp" if os.path.isdir("/private/tmp") else None)
-    scratch = tempfile.mkdtemp(prefix="codex-worker-", dir=base_dir)
-    mark = cx.caller_unattended()
-    env = ["-u", "CLAUDE_CODE_SESSION_ID", "-u", "CLAUDECODE", "PLAN_HARNESS=codex", "TMPDIR=" + scratch]
-    if mark:
-        env += ["REGATTA_UNATTENDED=" + mark, "CLAUDE_UNATTENDED=" + mark]
-    cmd = ["env"] + env + [cx._bin(), "--approve-for-me", "-C", path] + cx.fence_profile(path, scratch)
-    if mark:
-        for f in cx.APPS_OFF:
-            cmd += ["--disable", f]
-        cmd += ["-c", "mcp_servers={}"]
-    if req.get("model"):
-        cmd += ["-m", req["model"]]
-    if req.get("effort"):   # on its own, as codex._argv: an effort without a model is still asked for
-        cmd += ["-c", 'model_reasoning_effort="%s"' % req["effort"]]
-    res = _must(ctx, ["terminal", "create", "--worktree", where, "--title", name,
-                      "--command", " ".join(shlex.quote(c) for c in cmd)], timeout=60) or {}
-    h = _first(res, "terminal.handle", "handle")
-    if not h:
-        ctx.fail("orca terminal create returned no handle: %s" % json.dumps(res)[:300], 1)
+    tool = os.environ.get("HARNESS_ACCOUNT") or common.tool("account")
+    try:
+        picked = login_road.picked("codex", req.get("repo") or path, tool) if tool else None
+    except ValueError as e:
+        ctx.fail(str(e), 2)
+    registry, bad = common.read_registry()
+    if bad or (common.fenced_scopes(req.get("repo") or path, registry or {}) and
+               (not picked or picked.get("owns") is not True)):
+        ctx.fail("no authorized Codex login owns this worker's repo: none starts", 2)
+    home = picked["home"] if picked else str(login_road.native_home("codex"))
+    # the worker's own login, for the ledger: a hail to it is judged by this login (_hail_fence), never by a pick
+    req["_codex_login"] = {"account": (picked or {}).get("account"), "home": home}
+    # on a Mac under HOME's walk, never a temp root the fence denies whole (codex.scratch_parent)
+    base_dir = (os.environ.get("HARNESS_CODEX_SCRATCH") or cx.scratch_parent(path)
+                or ("/private/tmp" if os.path.isdir("/private/tmp") else None))
+    with login_road.using("codex", home), \
+            vendorbox.Box(vendorbox.Spec("codex", path, temp="codex-worker-", temp_parent=base_dir)) as box:
+        scratch = box.temp
+        mark = cx.caller_unattended()
+        child = cx.child_env(scratch)
+        # Orca's terminal has a different environment. Start from nothing rather than a delta against this
+        # process: even an unchanged CODEX_HOME must be explicit, and credentials present only in the terminal
+        # must never survive. Named keys only, as this line is argv and scrollback, and a name filter misses
+        # `*_KEY` or `*_URL`. What is the pane's own (PANE_ENV) the pane's shell expands, so it stays the pane's.
+        child.update(HOME=cx._home(), CODEX_HOME=home)
+        ghgate = cx._lib("ghgate")
+        child, github = ghgate.stage(box, child, path, ghgate.start(path, quiet=True))
+        # the request's captured launcher; child_env read this process's, and a new terminal resumes nothing
+        child.pop("SESSIONPIPE_LAUNCHED_BY", None)
+        if getattr(common, "session_launch_env", None):
+            child.update({k: v for k, v in common.session_launch_env(os.environ, launcher=req.get("launcher")).items()
+                          if k == "SESSIONPIPE_LAUNCHED_BY"})
+        env = [shlex.quote(k + "=" + child[k]) for k in sorted(WORKER_ENV) if k in child]
+        env += ['${%s:+"%s=$%s"}' % (k, k, k) for k in PANE_ENV]
+        rr = _renderrelay()
+        binary = rr.broker_chrome(drop=vendorbox.RELAY_KEYS, cli="codex") if rr else None
+        relay, relay_argv = {}, None
+        if binary:
+            render_dir = tempfile.mkdtemp(prefix="regatta-render.", dir=scratch)
+            client = rr.stage_client(scratch)
+            timeout = rr.env_number("REGATTA_RENDER_TIMEOUT", 300)
+            relay = dict(KEEL_CHROME=client, CHROME=client, REGATTA_RENDER_DIR=render_dir,
+                         REGATTA_RENDER_WAIT="%d" % (2 * timeout + 30))
+            relay_argv = [sys.executable, "-I", os.path.abspath(rr.__file__), "serve",
+                          "--folder", render_dir, "--read", path, "--read", scratch,
+                          "--out", path, "--out", scratch, "--binary", binary,
+                          "--timeout", str(int(timeout))]
+        import ghrelay
+        relay.update({k: v for k, v in child.items() if k.startswith("GIT_CONFIG_")})
+        if github:
+            relay_argv = [sys.executable, "-I", ghrelay.__file__, "serve", json.dumps(github), json.dumps(relay_argv),
+                          json.dumps(ghrelay.host_env())]
+        try:   # the walk bounded, failing closed: no worker without its fence (codex.fence_bounded, in _build_flags)
+            flags = cx._build_flags(path, scratch)
+        except (cx.FenceStalled, ValueError) as e:
+            ctx.fail(str(e), 1 if isinstance(e, cx.FenceStalled) else 2)
+        cmd = [cx._bin()] + cx.use_argv("build") + ["-C", path] + flags
+        # named keys here too: a REGATTA_ one of the launcher's that WORKER_ENV lacks stays off this line
+        cmd += ghgate.shell_args({**{k: v for k, v in child.items() if k in WORKER_ENV or not k.startswith("REGATTA_")}, **relay})
+        if mark:   # the build column of the core's one Codex table (fence.CODEX_FEATURES)
+            cmd += cx.off_argv("build") + ["-c", "mcp_servers={}"]
+        if req.get("model"):
+            cmd += ["-m", req["model"]]
+        if req.get("effort"):   # on its own, as codex._argv: an effort without a model is still asked for
+            cmd += ["-c", 'model_reasoning_effort="%s"' % cx.effort_capped(req["effort"])]
+        if github:
+            cmd = [sys.executable, "-I", ghrelay.__file__, "launch", json.dumps(github[1]), github[2], *cmd]
+        # the box's supervised command (its `env` found on the named PATH), under the line's own `env -i`; the render
+        # relay's keys are the box's to add, as its relay is the box's to start
+        command = " ".join(["/usr/bin/env -i"] + env + [box.command(cmd, drop=("CLAUDE_CODE_SESSION_ID", "CLAUDECODE"),
+                                                                    add=relay, relay=relay_argv)])
+        res = _must(ctx, ["terminal", "create", "--worktree", where, "--title", name,
+                          "--command", command], timeout=60) or {}
+        h = _first(res, "terminal.handle", "handle")
+        if not h:
+            ctx.fail("orca terminal create returned no handle: %s" % json.dumps(res)[:300], 1)
+        box.disown()   # the terminal accepted it: command's supervisor owns cleanup now
     _own(add=h)
     return h
 
@@ -346,7 +559,7 @@ def _account_tool(ctx):
         found = common.tool("account")
         if found:
             return str(found)
-    except Exception:   # noqa: BLE001 — no core: the path below, whose absence the caller reports
+    except Exception:  # cq: broad-silent no core: the path below, whose absence the caller reports
         pass
     if root:
         return os.path.join(str(root), "bin", "account")
@@ -354,7 +567,7 @@ def _account_tool(ctx):
 
 
 def _login(ctx, req, agent):
-    """(label, env) of --account (docs/orca-accounts-2026-10-16.md): `auto` is bin/account's pick for
+    """(label, env) of --account (docs/record/orca-accounts-2026-10-16.md): `auto` is bin/account's pick for
     the repo — with --ship, the login that ship is pinned to, never pinned here (run() pins once a
     worker started) — a label is that row. env is empty for the default dir (the primary login)."""
     acct = req.get("account")
@@ -378,7 +591,7 @@ def _login(ctx, req, agent):
             ctx.fail("no login may run it now (%s)" % why, 1)
         if d.get("provider", "claude") != "claude":  # a Codex row's env has no CLAUDE_CONFIG_DIR: claude would run on the default login
             ctx.fail("%s is a %s login; this adapter launches claude only" % (d["account"], d["provider"]), 2)
-        return d["account"], d.get("env") or {}
+        return d["account"], _login_env(d)
     o = (d or [None])[0] if isinstance(d, list) else None
     if not o:
         ctx.fail("account %s: %s" % (acct, (r.stderr or r.stdout or "unknown").strip()[:300]), 2)
@@ -388,22 +601,123 @@ def _login(ctx, req, agent):
         ctx.fail("%s: %s" % (acct, o.get("why") or "%s is off it (tenancy or a scope)" % o["denied"]), 2)
     if not o.get("here"):
         ctx.fail("%s's login is not on this Mac (%s): account check says what is owed" % (acct, o.get("why") or o.get("home")), 2)
-    return acct, o.get("env") or {}
+    return acct, _login_env(o)
 
 
-def _login_terminal(ctx, where, name, env, req):
-    """A terminal in the worktree running `claude` on that login's own dir: Orca has no login per
-    worker (F6) and selects a Claude account only from its app (P7), but a worker may be a
-    terminal we start (`worker-start --terminal`, probed 2026-10-16: the worker's process had the
-    env our command gave it). --model and --effort go on our command line: Orca refuses them
-    beside --terminal. The default dir runs here too, with CLAUDE_CONFIG_DIR unset: Orca's own
-    launch takes the account selected in its app (its `claude-profiles/selected-host` pointer,
-    review 2026-10-16), which may not be the primary login."""
-    cmd = ["env", "-u", "CLAUDE_CODE_OAUTH_TOKEN"] + (["%s=%s" % kv for kv in sorted(env.items())] or ["-u", "CLAUDE_CONFIG_DIR"]) + ["claude"]
-    if req.get("model"):
-        cmd += ["--model", req["model"]] + (["--effort", req["effort"]] if req.get("effort") else [])
-    res = _must(ctx, ["terminal", "create", "--worktree", where, "--title", name,
-                      "--command", " ".join(shlex.quote(c) for c in cmd)], timeout=60) or {}
+def _login_env(o):
+    """A pick's or limits row's env; a token login's CLAUDE_CODE_OAUTH_TOKEN is marked by its file (account's
+    `token_file`, never the token), so _login_terminal starts it through `account run`, which reads the file."""
+    env = dict(o.get("env") or {})
+    if o.get("token_file"):
+        env["CLAUDE_CODE_OAUTH_TOKEN"] = o["token_file"]
+    return env
+
+
+def _launcher(req):
+    """Capture the caller before choosing a native start or a terminal carrying its environment."""
+    try:
+        import common
+    except ImportError:
+        return ""
+    helper = getattr(common, "session_launch_env", None)
+    return helper(os.environ, launcher=req.get("launcher")).get("SESSIONPIPE_LAUNCHED_BY", "") if helper else ""
+
+
+def _selected_claude_env(ctx):
+    """The environment of the login Orca's native Claude start would select on this host, or None where it does not
+    read (the caller then leaves the start to Orca). {} for the default dir: Claude Code finds that login only with
+    CLAUDE_CONFIG_DIR unset (lighthouse's bin/account), and _login_terminal unsets it for an empty environment."""
+    res, err = _call(ctx, ["account", "list"])
+    state = res.get("claude") if not err and isinstance(res, dict) else None
+    if not isinstance(state, dict):
+        return None
+    runtime = state.get("activeAccountIdsByRuntime") or {}
+    selected = runtime.get("host", state.get("activeAccountId"))
+    default = os.path.join(os.path.expanduser("~"), ".claude")
+    home = state.get("systemDefaultHome") or default
+    if selected:
+        row = next((r for r in state.get("accounts") or [] if r.get("id") == selected), {})
+        home = home if row.get("runsOnSystemDefault") else row.get("home")
+    if not isinstance(home, str) or not os.path.isabs(home) or any(c in home for c in "\0\r\n"):
+        return None
+    return {} if os.path.realpath(home) == os.path.realpath(default) else {"CLAUDE_CONFIG_DIR": home}
+
+
+# an ok:false that still proves nothing: Orca's CLI gave up on its runtime, or lost it, after sending the request;
+# `runtime_error` too, its code for any error with none of its own: a handler can throw once the terminal is open
+UNKNOWN_OUTCOME = re.compile(r"time[ds]?[ _-]?out|runtime_|connect|closed|lost|abort", re.I)
+
+
+def _outcome_unknown(err, where, name):
+    """Whether Orca's refusal ERR of a terminal leaves open that one was made. Judged on Orca's own words: a path, or the
+    worktree's selector, folder or title quoted in them (`reconnect-retry`), says nothing of the outcome. A name that is
+    one plain word stays in, as it could be Orca's: the answer then errs to unknown, which starts nothing twice."""
+    text, place = re.sub(r"\S*/\S*", " ", str(err)), where.partition(":")[2]
+    for own in sorted({where, place, os.path.basename(place), name}, key=len, reverse=True):
+        if own and not own.isalpha():
+            text = text.replace(own, " ")
+    return bool(UNKNOWN_OUTCOME.search(text))
+
+
+def _custom_claude():
+    """What in Orca's settings makes its own Claude launch more than `claude` on the selected login, or None: a saved
+    Claude Command (lighthouse's orca-claude picks the repo's login), default args or environment, full-access chat
+    workers. A terminal of ours would drop it, and never repeats it: a bypass flag is Orca's to pass, not ours."""
+    d, where = orca_settings()
+    if d is None:
+        return "Orca's settings did not read (%s)" % where
+
+    def of(key):
+        v = d.get(key)
+        return v.get("claude") if isinstance(v, dict) else None
+    for key in ("agentCmdOverrides", "agentDefaultArgs", "agentDefaultEnv"):
+        if of(key):
+            return "Orca's settings.%s.claude is set" % key
+    if "full-access" in (d.get("nativeChatPermissionMode"), of("agentNativeChatPermissionModes")):
+        return "Orca's chat workers run full-access"
+    return None
+
+
+def _native_timeout(began):
+    """Seconds for Orca's own worker-start: NATIVE_START less what a terminal tried first since BEGAN took, so a start or
+    a retry stays inside the one time its caller gives it (helm's ORCA_RETRY_TIMEOUT). Never under 30, which LAST_TRY leaves.
+    A retry's reads of Orca before BEGAN are outside it: an Orca slow on every call can still outlast helm."""
+    return max(30, NATIVE_START - (time.monotonic() - began))
+
+
+def _lineage_start(ctx, args, where, name, req, began):
+    """worker-start of ARGS(terminal) in a terminal opened only to carry REQ's launcher: (result, error, terminal), all
+    None where that road does not start (Orca's own Claude launch is customised, the login does not read, Orca refuses
+    the terminal, or no claude reports from it). The caller then takes Orca's own start with no launcher: optional metadata never stops a start. A create whose
+    outcome is unknown (a timeout, an answer that does not read or names no handle) may have opened one: an error, and a
+    mark on the worktree (_unseen)."""
+    why = _custom_claude()
+    env = None if why else _selected_claude_env(ctx)
+    why = why or "its selected Claude login does not read"
+    if env is not None:
+        made, err = _call(ctx, _terminal_args(ctx, where, name, env, req), timeout=60)
+        own = _first(made or {}, "terminal.handle", "handle")
+        if own:
+            _own(add=own)
+            res, err = _start_on(ctx, args(own), until=began + LAST_TRY)
+            if not err or "agent_unconfigured" not in err:   # any other error may have made a Dispatch: never started twice
+                return res, err, own
+            left = _close_failed(ctx, own, where, name)
+            if left:   # its claude may start late: never two in one worktree
+                return None, err + left, None
+            why = err
+        elif isinstance(err, Unsent) or isinstance(err, Refused) and not _outcome_unknown(err, where, name):
+            why = err
+        else:   # a claude may run there: never two in one worktree
+            return None, "%s; %s" % (err or "orca terminal create returned no handle: %s" % json.dumps(made)[:300],
+                                     _unseen(where, name)), None
+    print("%s: %s: Orca's own start, with no launcher recorded" % (HARNESS, why), file=sys.stderr)
+    return None, None, None
+
+
+def _login_terminal(ctx, where, name, env, req, label=None):
+    """The handle of a terminal of ours made by _terminal_args; one Orca does not open is a failure."""
+    res = _must(ctx, _terminal_args(ctx, where, name, env, req, label), timeout=60) or {}
     h = _first(res, "terminal.handle", "handle")
     if not h:
         ctx.fail("orca terminal create returned no handle: %s" % json.dumps(res)[:300], 1)
@@ -411,10 +725,42 @@ def _login_terminal(ctx, where, name, env, req):
     return h
 
 
+def _terminal_args(ctx, where, name, env, req, label=None):
+    """`terminal create`'s words for a terminal in the worktree running `claude` on that login's own dir: Orca
+    has no login per worker (F6) and selects a Claude account only from its app (P7), but a worker may be a
+    terminal we start (`worker-start --terminal`, probed 2026-10-16: the worker's process had the
+    env our command gave it). --model and --effort go on our command line: Orca refuses them
+    beside --terminal. The default dir runs here too, with CLAUDE_CONFIG_DIR unset: Orca's own
+    launch takes the account selected in its app (its `claude-profiles/selected-host` pointer,
+    review 2026-10-16), which may not be the primary login. A token login (`CLAUDE_CODE_OAUTH_TOKEN`)
+    execs through `account run <label>` so the raw secret never sits on `orca terminal create`."""
+    try:
+        import common
+    except ImportError:
+        common = None   # a standalone adapter without the core can clear lineage but cannot validate a launcher
+    caller_ids = _caller_keys(common)
+    drop = caller_ids + (
+        "CLAUDECODE", "REGATTA_BUILD_AGENT", "DISPATCH_LAUNCHED_BY", "SESSIONPIPE_LAUNCHED_BY")
+    launcher = common.session_launch_env(os.environ, launcher=req.get("launcher")).get("SESSIONPIPE_LAUNCHED_BY") if getattr(common, "session_launch_env", None) else None
+    lineage = ["SESSIONPIPE_LAUNCHED_BY=" + launcher] if launcher else []
+    env = {k: v for k, v in env.items() if k not in drop}
+    prefix = ["env", "-u", "CLAUDE_CODE_OAUTH_TOKEN"]
+    for key in drop:
+        prefix += ["-u", key]
+    model_args = (["--model", req["model"]] + (["--effort", req["effort"]] if req.get("effort") else [])) if req.get("model") else []
+    if "CLAUDE_CODE_OAUTH_TOKEN" in env:
+        if not label:
+            ctx.fail("a token login starts only through `account run <label>`, and this one has no label", 2)
+        cmd = prefix + lineage + [sys.executable, _account_tool(ctx), "run", label] + model_args
+    else:
+        cmd = prefix + ([] if env else ["-u", "CLAUDE_CONFIG_DIR"]) + ["%s=%s" % kv for kv in sorted(env.items())] + lineage + ["claude"] + model_args
+    return ["terminal", "create", "--worktree", where, "--title", name, "--command", " ".join(shlex.quote(c) for c in cmd)]
+
+
 def _own(add=None, drop=None):
     """The agent terminals this adapter started (OWN_FILE): stop closes those and no other — Orca
     marks any terminal it did not make `external`, a shell of the owner's handed to a worker included."""
-    path = os.environ.get("HARNESS_ORCA_OWN") or os.path.expanduser("~/.claude/harness-orca-terminals.json")
+    path = _own_path()
     try:
         cur = json.load(open(path))
         cur = cur if isinstance(cur, list) else []
@@ -437,10 +783,14 @@ def _own(add=None, drop=None):
 def foreign_terminal(native):
     """A worker in a terminal Orca did not launch: run()'s own on a picked login (_login_terminal), or
     a shell handed to it. Orca marks it `external` for good (its ownership column; a release of it is
-    `retained`, docs/orca-accounts-2026-10-16.md P2), while _own() forgets a handle once stop closes it.
+    `retained`, docs/record/orca-accounts-2026-10-16.md P2), while _own() forgets a handle once stop closes it.
     Its claude outlives the Dispatch, and its login is not in Orca's record: a plain worker-start
-    would run on the login Orca holds (/finish review of B8 on main's orca-accounts, 2026-10-16)."""
+    would run on the login Orca holds (/finish review of B8 on main's orca-accounts, 2026-10-16).
+    Not one opened only to carry its launcher (_lineage): that one runs on Orca's selected login, and
+    retry() closes its terminal first."""
     native = native or {}
+    if native.get("lineage"):
+        return False
     return native.get("ownership") == "external" or bool(native.get("terminal") and native["terminal"] in _own())
 
 
@@ -451,15 +801,23 @@ def _close_own(ctx, h):
     return err
 
 
-def _start_on(ctx, args):
+def _close_failed(ctx, h, where, title):
+    """The terminal H of ours closed after a start in WHERE that failed: "", or, where it does not close, the words the
+    error ends in, with the worktree marked (_unseen), as its agent may still run."""
+    err = _close_own(ctx, h)
+    return "; " + _unseen(where, title, "terminal %s, which did not close (%s)" % (h, err)) if err else ""
+
+
+def _start_on(ctx, args, until=None):
     """worker-start --terminal once Orca knows the agent there. Orca learns it from the agent's own
     hook events, so the first tries are refused `agent_unconfigured` (probe 2026-10-16); a refused
     start creates nothing, and the wait is bounded. A claude held at the folder-trust dialog never
-    reports: said as such."""
-    end = time.time() + START_WAIT
+    reports: said as such. UNTIL (time.monotonic) ends the wait sooner, for a caller with a start of its own to fall to."""
+    began = time.monotonic()
+    end = min(began + START_WAIT, until or began + START_WAIT)
     while True:
         res, err = _call(ctx, args, timeout=60)
-        if not err or "agent_unconfigured" not in err or time.time() >= end:
+        if not err or "agent_unconfigured" not in err or time.monotonic() >= end:
             break
         time.sleep(3)
     if err and "agent_unconfigured" in err:
@@ -467,9 +825,9 @@ def _start_on(ctx, args):
         scr, _ = _call(ctx, ["terminal", "read", "--terminal", term, "--screen"], timeout=30)
         if "trust this folder" in json.dumps(scr or {}):
             err = ("the claude in %s waits at the folder-trust dialog: that login has not trusted the repo "
-                   "(CLAUDE_CONFIG_DIR=<its dir> bin/trust-projects)" % term)
+                   "(CLAUDE_CONFIG_DIR=<its dir> bin/trust-projects; agent_unconfigured)" % term)
         else:
-            err = "no Claude Code reached Orca in %s within %ds: %s" % (term, START_WAIT, err)
+            err = "no Claude Code reached Orca in %s within %ds: %s" % (term, time.monotonic() - began, err)
     return res, err
 
 
@@ -531,6 +889,15 @@ def _git(cwd, *argv):
 _INNER = {"claude": "claude-code", "codex": "codex"}
 
 
+def _keep_lineage(did, row):
+    """_lineage's write for a worker that just started, said where it did not hold: retry() reads such a worker as one on
+    a picked login and refuses it."""
+    _lineage(did, row)
+    if not _lineage(did):
+        print("%s: %s could not be written, so `harness retry` will refuse worker %s" % (HARNESS, _lineage_file(did), did),
+              file=sys.stderr)
+
+
 def _state(row, show=None, inner=None):
     """(state, attention) of one worker: Orca's settlement first, then Orca's agentWait, then the
     agent's own session (inner), then Orca's liveness verdict."""
@@ -554,7 +921,11 @@ def _state(row, show=None, inner=None):
     live_inner = bool(inner) and inner.get("state") not in _FINAL + (None,)
     # …except an idle claude in a terminal Orca did not launch: it stays after its Dispatch ends
     # (foreign_terminal), so idle there says nothing of the worker
-    if live_inner and inner.get("state") == "idle" and _first(row, "resource.ownershipState") == "external":
+    # — bar a worker in a terminal opened only to carry its launcher (_lineage), while its Dispatch is live: that one
+    # is Orca's worker in all but the terminal, and send() types only into an idle one
+    ended = outcome == "failed" or disp in ("failed", "circuit_broken") or worker == "failed" or verdict == "exited"
+    if live_inner and inner.get("state") == "idle" and _first(row, "resource.ownershipState") == "external" \
+            and (ended or not (_lineage(_row_id(row)) or {}).get("launcher")):
         live_inner = False
     if (outcome == "failed" or disp in ("failed", "circuit_broken") or worker == "failed") and not live_inner:
         return "failed", None
@@ -629,7 +1000,8 @@ def _record(ctx, row, show=None, inner_index=None):
               "ownership": _first(row, "resource.ownershipState"),
               "agent_session": (inner or {}).get("session_id"),
               "next_action": " ".join(_first(proj, "nextAction.argv") or []) or None,
-              "worktree_id": _first(row, "resource.worktreeId", "projection.workspace.id")}
+              "worktree_id": _first(row, "resource.worktreeId", "projection.workspace.id"),
+              "lineage": (_lineage(_row_id(row)) or {}).get("launcher")}
     if state in _FINAL:
         native["end_reason"] = (_first(show, "dispatch.terminationReason") or _first(show, "dispatch.lastFailure")
                                 or _first(proj, "stage.detail"))
@@ -829,6 +1201,10 @@ def _repo_id(ctx, repo):
     return rid
 
 
+def _model_args(model, effort):
+    return (["--model", model] + (["--effort", effort] if effort else [])) if model else []
+
+
 def start(ctx, req, where, run_id, coord, login, task=None, title=None, term_title=None, on=None):
     """worker-start in an existing Run, the one start bin/harness run and bin/wharf (B7) share:
     on a picked login in a terminal of ours (_login_terminal), else Orca's own launch of --agent
@@ -836,12 +1212,14 @@ def start(ctx, req, where, run_id, coord, login, task=None, title=None, term_tit
     and --task-title, harness run's). WHERE is Orca's worktree selector (`id:<wt>`, or `path:<p>`
     for a worktree made our way, B6a's pick A). Returns (dispatch id, the start's result, own
     terminal or None), or (None, why, None) when Orca refused or failed — nothing of ours is left:
-    a terminal we opened is closed. A ship's first start pins it to its login (`account ships --pin`).
+    a terminal we opened is closed, and one that may have opened unseen (_lineage_start) is named in WHY. A ship's first start pins it to its login (`account ships --pin`).
     ON names a paired Orca environment (`worker-start --on`; the Run stays here): Orca's own launch
-    only, as a terminal of ours is a terminal on this Mac, and WHERE must be a selector valid there
-    (Orca refuses `current` and `new-child` remotely)."""
+    only, as a terminal of ours is a terminal on this Mac (so that worker's launcher is not recorded), and
+    WHERE must be a selector valid there (Orca refuses `current` and `new-child` remotely)."""
     agent = req.get("agent") or "claude"
     label, env = login
+    if agent == "claude" and not on:
+        req = dict(req, launcher=_launcher(req))
     if agent != "claude":
         why = bypass_refusal(agent)
         if why:
@@ -849,27 +1227,37 @@ def start(ctx, req, where, run_id, coord, login, task=None, title=None, term_tit
         if on:
             return None, ("a %s worker on another Orca host (--on %s) is Orca's own launch there, with that host's "
                           "default args: no fence of ours reaches it" % (agent, on)), None
+
+    def args(own):
+        return ["orchestration", "worker-start"] + (["--task", task] if task else ["--spec", req["prompt"]]) \
+            + (["--on", on] if on else []) + ["--worktree", where] + (["--terminal", own] if own else ["--agent", agent]) \
+            + ["--run", run_id, "--from", coord] + ([] if task else ["--task-title", title])
+
+    name, own, res, err, began = term_title or title or "worker", None, None, None, time.monotonic()
+    held = None if on else _unseen(where)
+    if held:
+        return None, held, None
     if agent == "codex":
-        path = where[len("path:"):] if where.startswith("path:") else req.get("cwd")
-        own = _codex_terminal(ctx, where, path, term_title or title or "worker", req)
-    else:
-        own = _login_terminal(ctx, where, term_title or title or "worker", env, req) if label and not on else None
-    args = ["orchestration", "worker-start"] + (["--task", task] if task else ["--spec", req["prompt"]]) \
-        + (["--on", on] if on else []) + ["--worktree", where] + (["--terminal", own] if own else ["--agent", agent]) \
-        + ["--run", run_id, "--from", coord] + ([] if task else ["--task-title", title])
-    if own:
-        res, err = _start_on(ctx, args)
-    else:
-        if req.get("model"):
-            args += ["--model", req["model"]] + (["--effort", req["effort"]] if req.get("effort") else [])
-        res, err = _call(ctx, args, timeout=300)
+        own = _codex_terminal(ctx, where, where[len("path:"):] if where.startswith("path:") else req.get("cwd"), name, req)
+        res, err = _start_on(ctx, args(own))
+    elif label and not on:
+        own = _login_terminal(ctx, where, name, env, req, label=label)
+        res, err = _start_on(ctx, args(own))
+    elif req.get("launcher") and not on:
+        res, err, own = _lineage_start(ctx, args, where, name, req, began)
+    if not own and not err:
+        res, err = _call(ctx, args(None) + _model_args(req.get("model"), req.get("effort")), timeout=_native_timeout(began))
     did = None if err else _first(res or {}, "dispatch.id", "dispatchId", "worker.dispatchId", "id")
     if not did:
-        if own:
-            _close_own(ctx, own)
-        return None, err or "orca worker-start returned no dispatch id: %s" % json.dumps(res)[:400], None
+        left = _close_failed(ctx, own, where, name) if own else ""
+        return None, (err or "orca worker-start returned no dispatch id: %s" % json.dumps(res)[:400]) + left, None
     if agent != "claude":
-        _ledger(add={"dispatch": did, "run": run_id, "agent": agent, "started": time.time()})   # counted by the run cap
+        row = {"dispatch": did, "run": run_id, "agent": agent, "started": time.time()}
+        row.update({k: v for k, v in (req.get("_codex_login") or {}).items() if v})   # the login _hail_fence judges
+        _ledger(add=row)   # counted by the run cap
+        getattr(ctx, "registered", lambda: None)()   # the ledger counts it now: harness's own-cap reservation goes
+    elif own and not label:
+        _keep_lineage(did, {"launcher": req["launcher"], "terminal": own, "model": req.get("model"), "effort": req.get("effort")})
     if label and not on and req.get("ship") and req.get("account") == "auto":  # the ship stays on this login from now on
         tool = _account_tool(ctx)
         try:
@@ -877,6 +1265,19 @@ def start(ctx, req, where, run_id, coord, login, task=None, title=None, term_tit
         except (OSError, subprocess.TimeoutExpired):
             pass
     return did, res, own
+
+
+def _host_word(repo, machine):
+    """(MACHINE as a branch of REPO may carry it, None) by the core's own_word, as two hosts may give one topic on one
+    day; or (None, why) where the scope registry does not read. MACHINE itself with no core."""
+    try:
+        import common
+    except ImportError:
+        return machine, None
+    try:
+        return common.own_word(repo, machine), None
+    except common.HostWordError as e:
+        return None, str(e)
 
 
 def run(ctx, req):
@@ -897,8 +1298,11 @@ def run(ctx, req):
     if not _bin() or not _app_up():
         ctx.fail("Orca is not running here (%s)" % not_running_hint("run", ctx.machine), 2)
     name = "%s-%s" % (req.get("date") or time.strftime("%Y-%m-%d"), topic)
-    want = "claude/%s/%s" % (ctx.machine, name)
     repo = req["repo"]
+    word, why = _host_word(repo, ctx.machine)
+    if why:
+        ctx.fail(why, 2)
+    want = "claude/%s/%s" % (word, name)
     login = _login(ctx, req, agent)   # before anything is made: a refusal leaves nothing behind (no pin either)
     why = bypass_refusal(agent)       # and Orca's own bypass flags, for a non-Claude worker (start() asks again)
     if why:
@@ -971,6 +1375,24 @@ def resume(ctx, rec, req):
     return out
 
 
+def _retry_close(ctx, rec, row):
+    """The failed worker's terminal (ROW, _lineage) closed before retry() starts another claude in its worktree: one
+    that does not close, or that ROW does not name, refuses the retry unless its claude is proven gone. An Orca that
+    no longer knows the handle (terminal_handle_stale) proves nothing: whether its handles outlive a restart that
+    leaves the claude running was not probed. Only a close of ours that Orca took is recorded as one (`closed`)."""
+    native, old = rec.get("native") or {}, row.get("terminal")
+    if row.get("closed"):   # by stop(), or a retry whose start then failed: Orca knows that handle no more
+        return
+    err = _close_own(ctx, old) if old else "no terminal is recorded for it"
+    gone = native.get("liveness") == "exited" or "process_exited" in " ".join(
+        str(native.get(k) or "") for k in ("stage", "end_reason"))
+    if not err:
+        _lineage(rec.get("session_id"), dict(row, closed=True))
+    elif not gone:
+        ctx.fail("%s's terminal %s is not closed (%s) and its claude is not proven gone: close it in Orca and start a fresh run" % (
+            rec.get("session_id"), old or "?", err), 2)
+
+
 def retry(ctx, rec, req):
     """A fresh attempt at a failed Dispatch's Task, placement repeated (it is never inherited: the
     same worktree, agent, model and effort), from the Run's coordinator; the Task's spec is Orca's
@@ -979,7 +1401,8 @@ def retry(ctx, rec, req):
     a `failed` or `blocked` Task takes `--retry-of <its latest settled Dispatch>`. Only a failed
     attempt — a live, completed or stopped one is refused (exit 2), as is a circuit-broken one:
     Orca's breaker fails the Task after three failures in a row and the tick's two retries stop
-    before it (R4). bin/stalls_tick.py's S1 retry (B8)."""
+    before it (R4). bin/stalls_tick.py's S1 retry (B8). A worker in a terminal opened only to carry its
+    launcher (_lineage) starts again in one, that terminal closed first: its claude may outlive the Dispatch."""
     native, did = rec.get("native") or {}, rec.get("session_id")
     if rec.get("state") != "failed":
         ctx.fail("%s is %s: only a failed attempt is retried" % (did, rec.get("state")), 2)
@@ -987,7 +1410,8 @@ def retry(ctx, rec, req):
         ctx.fail("%s ran in a terminal Orca did not launch (a picked login): a retry would run on the login "
                  "Orca holds — start a fresh run with --account" % did, 2)
     task, run, wid = native.get("task"), native.get("run"), native.get("worktree_id")
-    agent = native.get("agent") or req.get("agent")
+    row = _lineage(did)
+    agent = native.get("agent") or req.get("agent") or ("claude" if row else None)
     if agent and agent != "claude":
         # a retry is Orca's own launch, with Orca's default args: the fence goes only on a start of ours
         ctx.fail("%s is a %s worker: a retry would start it Orca's way, unfenced — start a fresh run "
@@ -1009,18 +1433,33 @@ def retry(ctx, rec, req):
     coord = coordinator(ctx, run)
     if not coord:
         ctx.fail("run %s names no coordinator to start the retry from" % run, 1)
-    args = ["orchestration", "worker-start", "--task", task] + again + ["--worktree", "id:" + wid,
-            "--agent", agent, "--run", run, "--from", coord]
-    model = req.get("model") or rec.get("model")
-    if model:
-        effort = req.get("effort") or rec.get("effort")
-        args += ["--model", model] + (["--effort", effort] if effort else [])
-    res, err = _call(ctx, args, timeout=300)
+    model = req.get("model") or rec.get("model") or (row or {}).get("model")
+    effort = req.get("effort") or rec.get("effort") or (row or {}).get("effort")
+
+    def args(own):
+        return ["orchestration", "worker-start", "--task", task] + again + ["--worktree", "id:" + wid] \
+            + (["--terminal", own] if own else ["--agent", agent]) + ["--run", run, "--from", coord]
+
+    res, err, own, began = None, None, None, time.monotonic()
+    held = _unseen("id:" + wid)
+    if held:
+        ctx.fail("%s (task %s, retry of %s)" % (held, task, did), 2)
+    if row:
+        _retry_close(ctx, rec, row)
+        res, err, own = _lineage_start(ctx, args, "id:" + wid, rec.get("title") or "worker",
+                                       {"launcher": row["launcher"], "model": model, "effort": effort}, began)
+    if not own and not err:
+        res, err = _call(ctx, args(None) + _model_args(model, effort), timeout=_native_timeout(began))
+    title = rec.get("title") or "worker"
     if err:
-        ctx.fail("%s (task %s, retry of %s)" % (err, task, did), 1)
+        left = _close_failed(ctx, own, "id:" + wid, title) if own else ""
+        ctx.fail("%s (task %s, retry of %s)%s" % (err, task, did, left), 1)
     new = _first(res or {}, "dispatch.id", "dispatchId", "worker.dispatchId", "id")
     if not new:
-        ctx.fail("orca worker-start --retry-of returned no dispatch id: %s" % json.dumps(res)[:400], 1)
+        left = _close_failed(ctx, own, "id:" + wid, title) if own else ""
+        ctx.fail("orca worker-start --retry-of returned no dispatch id: %s%s" % (json.dumps(res)[:400], left), 1)
+    if own:
+        _keep_lineage(new, dict(row, terminal=own, model=model, effort=effort, closed=False))
     out = _one(ctx, new, run) or {"harness": HARNESS, "account": None, "session_id": new, "machine": ctx.machine,
                                   "cwd": rec.get("cwd"), "branch": rec.get("branch"), "pid": None, "started_at": None,
                                   "updated_at": None, "state": "submitted", "attention": None, "model": model,
@@ -1048,8 +1487,13 @@ def stop(ctx, rec):
         done.append("worker-release" + (" (%s)" % err if err else ""))
     nat = rec.get("native") or {}
     own = nat.get("own_terminal") or nat.get("terminal")
-    if own and own in _own():  # one this adapter started: Orca retains it on release (`external_terminal`)
+    # one this adapter started: Orca retains it on release (`external_terminal`). Its own row names it too, as two
+    # starts at once can drop a handle from the shared list
+    row = _lineage(did) or {}
+    if own and (own in _own() or row.get("terminal") == own):
         err = _close_own(ctx, own)
+        if row.get("terminal") == own and not err:
+            _lineage(did, dict(row, closed=True))   # a later retry asks for no second close
         done.append("terminal close" + (" (%s)" % err if err else ""))
     out = _one(ctx, did) or rec
     out["native"]["stopped_by"] = ", ".join(done) or "nothing: already over and released"
@@ -1081,9 +1525,55 @@ def _hail_fence(rec, msg, agent):
             continue
         if not where:
             return "%s repo is not known: no hail to a %s worker until it is" % (side, agent)
-        why = common.vendor_refusal(where, agent, account=os.environ.get("HARNESS_ACCOUNT"))
+        # the worker's own login where its record names one, never only the pick's (the landing review, 2026-12-08)
+        why = common.vendor_refusal(where, agent, account=os.environ.get("HARNESS_ACCOUNT")) or \
+            _thread_login_refusal(common, where, agent, rec.get("account") or None, rec.get("codex_home"))
         if why:
             return "%s repo: %s" % (side, why)
+    return None
+
+
+def _thread_login_refusal(core, where, agent, login=None, home=None, timeout=120):
+    """Why a hail's text may not reach a thread or worker on its own login, or None: on a confidential or guarded path
+    that login must own the path, whatever login a pick would name (vendor_refusal judges the pick's). LOGIN: the
+    thread's recorded login; else HOME, the CLI home it runs in, matched to the one row of AGENT's there (the native
+    home is a row too); neither, or no one row there, refuses. Ownership is the pick's own verdict asked with
+    --prefer, so a tenant's second owned row passes (the login road's landing review, 2026-12-08). Fails closed on a
+    torn registry or an answer that does not read."""
+    reg, torn = core.read_registry()
+    if torn:
+        return "the scope registry does not read"
+    try:
+        if not core.fenced_scopes(where, reg or {}):
+            return None
+    except Exception as e:  # cq: broad-except a registry walk fails closed
+        return "the scope registry does not walk (%s)" % type(e).__name__
+    exe = os.environ.get("HARNESS_ACCOUNT") or os.environ.get("REGATTA_ACCOUNT") or core.tool("account")
+    if not exe:
+        return "bin/account is not here to name the thread's login"
+
+    def ask(*args):
+        r = subprocess.run([str(exe)] + list(args), capture_output=True, text=True, timeout=timeout,
+                           stdin=subprocess.DEVNULL)
+        return json.loads(r.stdout) if r.stdout.strip() else None
+    try:
+        if not login:
+            if not home:
+                return "the thread's login is not recorded"
+            rows = ask("limits", "--all", "--json", "--cached")
+            rows = rows if isinstance(rows, list) else []
+            mine = os.path.realpath(home)
+            here = sorted({r.get("label") for r in rows if isinstance(r, dict) and r.get("provider") == agent
+                           and r.get("home") and os.path.realpath(str(r["home"])) == mine})
+            if len(here) != 1:
+                return "the thread runs in %s, which is %s" % (
+                    home, "no %s login row's home" % agent if not here else "the home of %s" % ", ".join(map(str, here)))
+            login = here[0]
+        d = ask("pick", "--provider", agent, "--repo", str(where), "--prefer", login, "--json", "--cached")
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        return "account did not answer (%s)" % type(e).__name__
+    if not isinstance(d, dict) or d.get("account") != login or d.get("owns") is not True:
+        return "it is confidential or guarded, and the thread's login %s does not own it" % login
     return None
 
 
@@ -1100,18 +1590,20 @@ def send(ctx, rec, msg):
     if not did or not term or native.get("terminal_state") == "released" or rec.get("state") in _FINAL:
         return {"verdict": "unreachable", "why": "%s has no worker left to read it" % (did or "the record")}
     frame = msg["frame"]
-    agent = native.get("agent") or next((x.get("agent") for x in _ledger() if x.get("dispatch") == did), None) or "claude"
+    led = next((x for x in _ledger() if x.get("dispatch") == did), None) or {}
+    agent = native.get("agent") or led.get("agent") or "claude"
     if agent != "claude":
-        why = _hail_fence(rec, msg, agent)
+        why = _hail_fence(dict(rec, account=rec.get("account") or led.get("account"), codex_home=led.get("home")), msg, agent)
         if why:
             return {"verdict": "refused", "why": why}
         frame = PEER_MARK + frame
     if term.startswith("term_"):
         if rec.get("state") != "idle":
-            return {"verdict": "refused", "why": "%s is %s: typing into its terminal would land mid-turn" % (did, rec.get("state"))}
+            # busy: a refusal waiting fixes (hail subscribes); the vendor fence's above is not
+            return {"verdict": "refused", "busy": True, "why": "%s is %s: typing into its terminal would land mid-turn" % (did, rec.get("state"))}
         quiet = time.time() - rec["updated_at"] if rec.get("updated_at") else 0
         if quiet < msg.get("idle_s", 0):   # the socket road's F11 guard: idle a moment ago is a turn boundary
-            return {"verdict": "refused", "why": "%s has been idle %d s, under %d s" % (did, quiet, msg.get("idle_s", 0))}
+            return {"verdict": "refused", "busy": True, "why": "%s has been idle %d s, under %d s" % (did, quiet, msg.get("idle_s", 0))}
         if msg.get("dry"):
             return {"verdict": "dry-run", "why": "would type into terminal %s" % term}
         res, err = _call(ctx, ["terminal", "send", "--terminal", term, "--text", frame, "--enter", "--wait-submit", "10"])

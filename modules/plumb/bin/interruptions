@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Every time a session took the owner's attention, and whether it had to.
 
-    interruptions [--days 7] [--json] [--list predictable|all] [--no-memo] [--scope <scope>]
+    interruptions [--days 7] [--json] [--list predictable|all] [--no-memo] [--scope <scope>] [--timeout SECONDS]
     interruptions --days 0            # all history
 
 The owner, 2026-10-10: "include decisions from ask question sessions … add to our core metrics …
@@ -11,7 +11,7 @@ stuff to terminal, and asking me to log in and do something counts too". The cha
 
   ask         an AskUserQuestion call — one row per question in it. From the transcript archive
               (~/projects/transcripts) and every login dir's live transcripts (~/.claude*/projects),
-              de-duplicated by tool_use id (forks copy records).
+              de-duplicated by tool_use id (forks copy records). Then other hosts' transcripts: see Hosts.
   memo        a D-item in a doc (`➤ Answer:`) that reached the owner, labelled by
               bench/decisions/corpus.py — the parser /keel uses — over every repo under ~/projects.
   handoff     a reply that hands work to the owner's hands (same transcripts, one row per message):
@@ -20,7 +20,8 @@ stuff to terminal, and asking me to log in and do something counts too". The cha
               to start in a fresh window (a blocked /finish's launcher line, a pickup, `claude` on a
               login; the owner's "distractions", 2026-10-11); `handback` — a reply ending
               in the WAITING line (hooks/common.py's parser). A WAITING line that asks for D-items
-              without a paste block is the memo channel's, not counted here twice.
+              without a paste block is the memo channel's, not counted here twice; a reply ending on
+              ⏳ WAITING FOR SOMETHING or RELAYED TO goes on without the owner and is not a hand-off.
   repeat      a reply sent round again by a Stop hook's block — one more model run, and a second
               look from the owner (the owner, 2026-10-11: "when you show me something twice, you spend twice my
               attention budget, and spend an extra model run"). Same transcripts, one row per block:
@@ -28,45 +29,91 @@ stuff to terminal, and asking me to log in and do something counts too". The cha
               corrected lines ("do not resend it"); `other` — another Stop hook's block;
               `unattended` — a block in a run bin/dispatch started (its run record, this Mac) or a
               `/finish … --unattended` prompt (either Mac), where block_reason resends whole and
-              nobody watched: not in the total, like relay (the transcript holds no CLAUDE_UNATTENDED).
-              The reply a block sends round adds no hand-off row: its repeat row is that second look.
+              nobody watched: not in the total, like relay (the transcript holds no CLAUDE_UNATTENDED);
+              `unknown` — a block in another host's session whose first prompt was not copied: outside it too.
+              The reply a block sends round adds no hand-off row: its repeat row is that second look
+              (after an `unknown` one it does, unless the reply before the block handed off too).
   permission  a permission dialog for a tool (hooks/attention.py's log on PermissionRequest;
               before the hook existed, sessionpipe's outbox). AskUserQuestion's own dialog is the
               ask channel's and is left out.
   notice      any other Notification but "waiting for your input" and the permission dialog's
               repeat — an auto-mode proposal, an elicitation, a login message.
+  gate        a shown correction from keel's Stop hook (hooks/attention.py's log, event StopGate;
+              GATE_KINDS): `manager` or `deliverable:<sent|doc|keel line>`. Not in the total, like
+              relay: the block is the repeat channel's row.
   trust       not an event: the repos still untrusted per login dir (bin/trust-projects --check).
               The trust dialog fires no hook, so the count is the dialogs still waiting to open.
 
 "Predictable" is read for ask and memo only, from their own records: the owner took the
 recommendation unchanged. An ask question with no "(Recommended)" option is counted apart — it
 broke the rule that every decision comes with a pick. A memo item counts once it demonstrably
-reached the owner (corpus `known`). The other channels are counted, not judged: each is a candidate
+reached the owner (corpus `known`), or once it was closed as superseded with no pick (corpus `known` 0:
+counted in its own column, never in the predictable share). An "as recommended" answer, with or
+without a note, is the recommendation taken, in either channel. The other channels are counted, not judged: each is a candidate
 for a standing permission, a verb the session runs itself, or a login done once per machine.
 
 `--list predictable` prints the predictable rows, `--list all` every row, newest first, for
 Aurora's dream (question 5). Under `--json` the rows are in `rows` only with `--list`; without it `rows`
 is empty and `rows_note` says why. The JSON's `total` is the sum of each channel's `in_total` (its `n`
-less what is outside the total: relays and unattended repeats, counted in `outside_total`).
+less what is outside the total: relays, gate corrections, unattended and unknown repeats, counted in `outside_total`).
+An answer whose introducing commit cannot be proved stays out of dated windows; `--days 0`
+keeps it as `undated` (`ts: null` in JSON), after the dated rows. A followed move of the same document
+preserves an unchanged answer's proven date. A move Git cannot follow, a re-dated memo or a changed
+old answer box may date at the move, except a commit carrying `Records-moved-from:` (records moved in
+from another repo, coding-scope S7): the files it adds read undated, all of them or those its path scope
+covers (the core's `moved_scope`).
 
 The fence (knowledge-layers S4): a row from a confidential scope's session, doc or repo (the core's
 gather_fence, judged by the cwd, the transcript and the doc it came from) is counted and never
 quoted — its question, answer, note and file blanked, its project `(confidential)`, and left out of
 `--list`; so is an untrusted repo of one in the trust count. `--scope <scope>` keeps that scope's
 rows alone, quoted, a confidential scope's own included. Read-only, bar trust-projects --check (also read-only). Python 3.9,
-stdlib only. The memo channel takes about 30 s (git history of every doc); --no-memo skips it.
+stdlib only. The memo channel takes minutes (git history of every doc, before its moves too: about 4 min
+warm on a loaded node, 2026-12-11); --no-memo skips it.
+
+--scope judges each source by the scope's full member paths before opening it (evolve-interruptions-scope,
+2026-12-20): a transcript folder or memo file of another repo is never opened, a flat archive folder that also
+holds a registered repo outside the scope is omitted (it cannot be placed), and a member's transcript keeps the
+post-filter's verdict per row (a session that moved to another repo is kept; a line written under another
+confidential scope's cwd is skipped unparsed, bar the answer to a question asked here). The shared logs no repo owns
+(the attention hook's monthly file, sessionpipe's outbox, dispatch's run records) are read and each record judged by
+the core fence, as the post-filter judged them, so a scope's counts stay whole.
+Hosts: ask, hand-off and repeat rows also come from the transcripts other hosts' mirror holds (wharf's `tend --mirror`,
+read through the core's mirror_transcripts: a confidential scope's never), after this host's own, so a row both hold is
+counted once and keeps the answer given here. Each row names its `host`; `--list` marks another host's `@<host>`. A row
+whose cwd a confidential scope takes (the core's mirror_cwd_fence) is blanked like one here. Their repeats are
+`unattended` where dispatch, dispatch-rc or autofinish wrote the session's first prompt, `unknown` where that prompt is
+not in the copy; a block a fork did not copy from its source goes by the fork's own prompts. Under an open
+`--scope` a mirrored transcript counts where its repository is the scope's; a confidential scope's pass reads none.
+JSON `peers` gives each host's copy age (`stamp_age_s`, null where no whole copy is
+recorded) and its sessions of the last 8 days, whatever `--days` or `--scope` says: a pushing host's window, while a
+pulled copy may hold more. `coverage` is the closing line, which names what is this host's alone.
+A mirror that cannot be judged (a torn registry, or none beside an overlay) is not read, and the result is partial.
+`--timeout SECONDS` (positive, at most 3600; none by default) bounds collection in a child (the mirror is
+read with the transcript channels, so a deadline there keeps neither). A timeout or an omitted
+source makes the result partial: completed fenced channels kept, JSON `partial` / `timed_out` /
+`unavailable_sources`, a stderr line; diagnostics name no omitted path. A timeout exits 4; an omitted source alone
+exits 0, since an archive folder two repos' names share stays so for good and knowledge-numbers reads any non-zero
+exit as no figure at all. Complete output keeps its shape and exits 0.
 """
 import argparse
 import collections
 import datetime as dt
+import fnmatch
 import glob
 import importlib.machinery
 import importlib.util
 import json
+import math
 import os
 import re
+import select
+import signal
+import stat
 import subprocess
 import sys
+import time
+import types
 from pathlib import Path
 
 def _core_hooks():
@@ -86,13 +133,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))  # att
 sys.path.insert(0, _core_hooks())
 import attention  # noqa: E402  CHANNELS: the class's one definition, and the log's writer
 import common  # noqa: E402  ending(), asks_answers(), fenced(): the WAITING line's one parser
+import transcript  # noqa: E402  the core's machine_start
 
 HOME = Path.home()
 BIN = Path(__file__).resolve().parent
 PROJECTS = Path(os.environ.get("INTERRUPTIONS_PROJECTS") or common.PROJECTS)
+
+
+
+def _each_once(paths):
+    """PATHS less every one that is another name of a folder before it. Login dirs link their `projects` to one folder, so
+    each transcript was read once per login (seven times on the owner's Mac), and only the time showed it."""
+    return list({os.path.realpath(p): p for p in reversed(paths)}.values())[::-1]
+
+
 # test_interruptions.sh points these at fixtures
-SOURCES = [Path(p) for p in os.environ["INTERRUPTIONS_SOURCES"].split(":")] if os.environ.get("INTERRUPTIONS_SOURCES") \
-    else [PROJECTS / "transcripts"] + sorted(HOME.glob(".claude*/projects"))
+SOURCES = _each_once([Path(p) for p in os.environ["INTERRUPTIONS_SOURCES"].split(":")] if os.environ.get("INTERRUPTIONS_SOURCES")
+                     else [PROJECTS / "transcripts"] + sorted(HOME.glob(".claude*/projects")))
 ATTENTION = attention.LOG_DIR
 OUTBOX = Path(os.environ.get("INTERRUPTIONS_OUTBOX") or HOME / ".local/state/sessionpipe/outbox/claude-code")
 # login dirs for the trust count: "" = the default login (~/.claude.json); unset in tests
@@ -115,8 +172,28 @@ CORPUS = BIN.parent / "bench" / "decisions" / "corpus.py"
 # folders under the projects folder that are no repo: the archive, the core's log dir when it sits there
 NOT_REPOS = {"transcripts", "tmp", "scratchpad"} | ({common.LOG_DIR.name} if common.LOG_DIR.parent == PROJECTS else set())
 REC = re.compile(r"\(\s*recommended\s*\)", re.I)
+# Closing lines where work goes on without the owner or went to a skipper (`⏳` in common.MARKS:
+# pending, handed, lander, relayed), addressed or unaddressed — never a hand-off to the owner.
+NON_HANDOFF_RE = re.compile(
+    r"^(?:[A-Z][A-Z'. -]{0,38},\s+)?(?:(?:THIS SESSION IS\s+)?WAITING FOR SOMETHING\s+[—–-]\s+\S|RELAYED TO\s+\S.*\s+[—–-]\s+\S)"
+)
+UNRANKED_KINDS = ("unranked", "superseded")
 MEMO_KIND = {"accepted-done": "recommended", "accepted-answered": "recommended",
-             "accepted+note": "recommended", "accepted+question": "question", "overruled": "overruled"}
+             "accepted+note": "recommended", "accepted+question": "question",
+             "overruled": "overruled", "superseded": "superseded"}
+_CORPUS = []  # the loaded corpus.py, or None once it failed: loaded on first use, never at import
+
+
+def corpus_reader():
+    """corpus.py for the ask channel's readings, or None: a corpus that fails to load costs those
+    readings (the answer stays free text), never the other channels (memo_rows' own guard)."""
+    if not _CORPUS:
+        try:
+            _CORPUS.append(common.load_source("corpus", CORPUS))
+        except Exception as e:  # cq: broad-except a big often-changed file, any failure said once
+            print("interruptions: corpus unavailable for ask answers: %s: %s" % (type(e).__name__, e), file=sys.stderr)
+            _CORPUS.append(None)
+    return _CORPUS[0]
 # bin/paste-paths' marker for a paste block, as a heading or a bold lead — a mention in prose
 # ("put it in a Do this now block") is not one
 DO_THIS_NOW = re.compile(r"^\s*(?:#+\s*|\*\*|__)?do this now\b", re.I)
@@ -133,7 +210,7 @@ STOP_FEEDBACK = "Stop hook feedback:"  # how Claude Code writes a Stop hook's bl
 AUTO_APPROVED = {"EnterWorktree", "ExitWorktree"}
 QUESTION_CHANNELS = ("ask", "memo")
 OTHER_CHANNELS = ("handoff", "repeat", "permission", "notice")
-assert set(QUESTION_CHANNELS + OTHER_CHANNELS + ("relay", "trust")) == set(attention.CHANNELS)
+assert set(QUESTION_CHANNELS + OTHER_CHANNELS + ("relay", "gate", "trust")) == set(attention.CHANNELS)
 
 
 def project_of(cwd, path=None):
@@ -153,14 +230,14 @@ def project_of(cwd, path=None):
 def stamp(s):
     try:
         return dt.datetime.fromisoformat((s or "").replace("Z", "+00:00")).timestamp()
-    except ValueError:
+    except (ValueError, OverflowError, OSError):
         return None
 
 
 def row(channel, ts, project, session, question, kind, recommended="", answer=None, note="", where=()):
     """One row; `where` the paths it came from (a cwd, a transcript, a doc), for the fence alone —
     fenced() reads it and drops it before any output."""
-    return {"channel": channel, "ts": ts, "date": dt.datetime.fromtimestamp(ts).strftime("%Y-%m-%d"),
+    return {"channel": channel, "ts": ts, "date": dt.datetime.fromtimestamp(ts).strftime("%Y-%m-%d") if ts is not None else "undated",
             "project": project, "session": session, "question": question, "recommended": recommended,
             "answer": answer, "note": note, "kind": kind, "_where": [str(w) for w in where if w]}
 
@@ -175,13 +252,16 @@ def cwd_path(cwd):
 CONFIDENTIAL = "(confidential)"
 
 
-def fenced(rows, fence, scope):
+def fenced(rows, fence, scope, host=None):
     """The rows the fence lets out (knowledge-layers S4): under `scope` its own rows only; without, a
     confidential scope's row stays, so every count holds, with nothing of its text — question,
-    pick, answer, note, file — and its project `(confidential)`. Drops each row's `_where`."""
+    pick, answer, note, file — and its project `(confidential)`. Drops each row's `_where`. A mirrored row
+    was judged by its own host's cwd, as text (`_shut`): never by this host's paths. HOST: this one's name as it may be shown, on every row no mirror gave."""
     out = []
     for r in rows:
-        v = fence(*r.pop("_where", ()))
+        where, shut = r.pop("_where", ()), r.pop("_shut", None)
+        v = fence(*where) if shut is None else "fenced" if shut else "quote"
+        r.setdefault("host", host or common.host_name())
         if v == "quote":
             out.append(r)
         elif v == "fenced" and not scope:
@@ -190,23 +270,282 @@ def fenced(rows, fence, scope):
     return out
 
 
+class ScopeSources:
+    """Full checkout identities for source selection; archive basenames prove no ownership alone.
+
+    The core fence remains the last judge. This narrower reader opens only the members' checkout
+    paths and their transcript folders. A row from an opened folder keeps the post-filter's verdict:
+    a foreign cwd in a member's transcript (a session started here that moved) is quoted, as it
+    was, unless that cwd is another confidential scope's, whose lines are never parsed.
+    An archive folder it cannot place is omitted and reported without its path; the shared logs
+    no repo owns are judged per record (attention_rows).
+    """
+    def __init__(self, scope, reg):
+        self.missing = set()
+        self._owned, self._cwd_verdicts = {}, {}  # one judgement per path: a week's lines name a few hundred
+        self.fence = common.gather_fence(scope, reg=reg)
+        repos, scopes = reg.get("repos") or {}, reg.get("scopes") or {}
+        keys = common.scope_members(scopes[scope], repos)
+        self.members = [Path(k) if os.path.isabs(k) else PROJECTS / k for k in keys]
+        all_keys = set(repos)
+        for sc in scopes.values():
+            all_keys.update(common.scope_members(sc, repos))
+        self.known = set()
+        self.known_paths = {}
+        archive_owners = collections.defaultdict(set)
+        for key in all_keys:
+            top = Path(key) if os.path.isabs(key) else PROJECTS / key
+            real = os.path.realpath(top)
+            self.known.add(real)
+            self.known_paths[str(top)] = real
+            for name in (top.name, Path(real).name):  # the registry's spelling and the checkout's own
+                archive_owners[name].add(real)
+        self.roots, self.slugs = set(), set()
+        self.slug_paths = {}  # a member checkout's or worktree's slug -> its folder (subfolder sessions)
+        self.archives = set()
+        self.ambiguous_archives = set()
+        member_reals, member_archives = set(), set()
+        for top in self.members:
+            if self.fence(top) != "quote":
+                continue
+            trees, archive = self._checkout(top)
+            member_reals.add(os.path.realpath(top))
+            archive_owners[archive].add(os.path.realpath(top))
+            member_archives.add(archive)
+            for tree in trees:
+                self.roots.add(os.path.realpath(tree))
+                for p in self._spellings(top, tree):
+                    self.slugs.add(common.project_slug(p))
+                    self.slug_paths.setdefault(common.project_slug(p), os.path.realpath(tree))
+        # A flat archive is placeable only when every registered repo filed under its name is a member
+        # of this scope: two same-named members share one folder and nothing foreign is in it (review
+        # round 2: one real scope holds two such checkouts). Decided once every member is judged.
+        for name in member_archives:
+            (self.archives if archive_owners[name] <= member_reals else self.ambiguous_archives).add(name)
+        self.source_roots = set()
+        self.foreign_slugs = {common.project_slug(p) for given, real in self.known_paths.items()
+                              if real not in self.roots for p in (given, real)}
+        self.foreign_trees = tuple(s + "--claude-worktrees-" for s in self.foreign_slugs)
+        self._subdirs = {}
+
+    @staticmethod
+    def _spellings(top, tree):
+        """The paths a session may have started `tree` from: as given, resolved, and under each linked
+        folder above the member's own spelling. git lists worktrees resolved, while a shell started at
+        the linked spelling (a Mac's `/var` for `/private/var`) gives Claude Code that cwd and slug."""
+        real = os.path.realpath(tree)
+        out = {str(tree), real}
+        for above in Path(top).parents:
+            resolved = os.path.realpath(above)
+            if resolved != str(above) and real.startswith(resolved + os.sep):
+                out.add(str(above) + real[len(resolved):])
+        return sorted(out)
+
+    def _checkout(self, top):
+        """(trees, archive name) for a member: its worktrees only when it is its own git toplevel (a
+        folder inside another repo's checkout would take that repo's worktrees as its own), and the
+        folder atlas's archiver files its sessions under, the main checkout's basename from the
+        resolved git common dir (archive_transcript.repo_name), so a linked checkout's archive is found."""
+        trees, name = [top], top.name
+        env = common._git_clean_env()
+        try:
+            r = subprocess.run(["git", "-C", str(top), "rev-parse", "--show-toplevel", "--git-common-dir"],
+                               stdin=subprocess.DEVNULL, capture_output=True, timeout=10, env=env)
+        except (OSError, subprocess.SubprocessError):
+            return trees, name
+        lines = r.stdout.split(b"\n")  # bytes: a name may end in a carriage return (traps-portable)
+        if r.returncode != 0 or len(lines) < 2 or not lines[0] or not lines[1]:
+            return trees, name
+        toplevel, common_dir = os.fsdecode(lines[0]), os.fsdecode(lines[1])
+        name = Path(os.path.realpath(os.path.join(str(top), common_dir))).parent.name or name
+        if os.path.realpath(toplevel) != os.path.realpath(top):
+            return trees, name
+        try:
+            r = subprocess.run(["git", "-C", str(top), "worktree", "list", "--porcelain"],
+                               stdin=subprocess.DEVNULL, capture_output=True, timeout=10, env=env)
+            if r.returncode == 0:
+                trees += [Path(os.fsdecode(l[9:])) for l in r.stdout.split(b"\n") if l.startswith(b"worktree ")]
+        except (OSError, subprocess.SubprocessError):
+            pass
+        return trees, name
+
+    def owns(self, path):
+        if not path:
+            return False
+        key = str(path)
+        if key not in self._owned:
+            self._owned[key] = self._owns(key)
+        return self._owned[key]
+
+    def cwd_allowed(self, cwd):
+        """False for a cwd of another confidential scope: its lines are never parsed."""
+        if cwd not in self._cwd_verdicts:
+            self._cwd_verdicts[cwd] = self.fence(cwd_path(cwd)) != "fenced"
+        return self._cwd_verdicts[cwd]
+
+    def _owns(self, path):
+        p = os.path.realpath(cwd_path(path))
+        candidates = [r for r in self.known | self.roots if p == r or p.startswith(r + os.sep)]
+        return bool(candidates and max(candidates, key=len) in self.roots and self.fence(path) == "quote")
+
+    def transcript_files(self, src):
+        """Prune foreign folders before descending, and never follow transcript links."""
+        if not src.is_dir():
+            return
+        archive_root = PROJECTS / "transcripts"
+        direct = src.parent == archive_root or src.name in self.foreign_slugs or self.live_folder(src.name)
+        try:
+            folders = [src] if direct else list(src.iterdir())
+        except OSError:  # an unlistable source costs its rows, said, never the whole run (main's rglob skipped it)
+            self.missing.add("unreadable transcript source")
+            return
+        for folder in folders:
+            name = folder.name
+            archive = folder.parent == archive_root
+            if archive and name in self.ambiguous_archives:
+                self.missing.add("ambiguous transcript archive")
+                continue
+            if name in self.foreign_slugs:
+                if self.live_folder(name):  # two repos' paths slug alike (`a/b`, `a-b`): it cannot be placed
+                    self.missing.add("ambiguous transcript folder")
+                continue
+            if name.startswith(self.foreign_trees) and name not in self.slugs:
+                # a worktree folder of a repo whose path slugs like a member's: the twin's or the member's
+                # removed one, which no name tells apart
+                if self.live_folder(name):
+                    self.missing.add("ambiguous transcript folder")
+                continue
+            if not (archive and name in self.archives) and not self.live_folder(name) \
+                    and not (not archive and self.subfolder(name)):
+                continue
+            if folder.is_symlink() or not folder.is_dir():
+                continue
+            self.source_roots.add(os.path.realpath(folder))
+            for root, dirs, files in os.walk(folder, onerror=lambda e: self.missing.add("unreadable transcript source")):
+                dirs[:] = [d for d in dirs if not (Path(root) / d).is_symlink()]
+                for name in files:
+                    p = Path(root) / name
+                    if name.endswith(".jsonl") and not p.is_symlink():
+                        yield p
+
+    def live_folder(self, name):
+        return any(name == slug or name.startswith(slug + "--claude-worktrees-") for slug in self.slugs)
+
+    def subfolder(self, name):
+        """True for the live folder of a session started in a member's subfolder (`<member slug>-docs`):
+        the longest registered slug before it is a member's, and its tail names a real folder under that
+        member level by level, so an unregistered sibling (`harbor-extra`) is never taken for one."""
+        best = max((s for s in self.slugs | self.foreign_slugs if name.startswith(s + "-")), key=len, default=None)
+        if best not in self.slug_paths:
+            return False
+        if name not in self._subdirs:
+            self._subdirs[name] = self._subdir(self.slug_paths[best], name[len(best) + 1:], 0)
+        return self._subdirs[name]
+
+    def _subdir(self, base, rest, depth):
+        if not rest:
+            return True
+        if depth > 12:
+            return False
+        try:
+            children = [e for e in os.scandir(base) if e.is_dir(follow_symlinks=False)]
+        except OSError:
+            return False
+        for e in children:  # metadata only: a folder's name, never a file opened
+            s = common.project_slug(e.name)
+            if rest == s or rest.startswith(s + "-") and self._subdir(e.path, rest[len(s) + 1:], depth + 1):
+                return True
+        return False
+
+    def shared_fence(self, *paths):
+        """A shared log's record, judged as the old post-filter judged it: the core fence alone, which
+        matches full paths and slugs, never a bare basename (a session's scratch folder under its slug is
+        the member's). A cwd under the transcript archive is no working folder: outside."""
+        archive = str(PROJECTS / "transcripts") + os.sep
+        if any(str(p).startswith(archive) for p in paths if p):
+            return "outside"
+        return self.fence(*paths)
+
+    def quote(self, *paths):
+        """The post-filter's verdict for a row from an opened source: one of its paths must be a
+        member's (full path) or lie in a folder this run opened, so a basename the core fence would
+        match never admits a row alone; the fence then judges every path, as it did."""
+        def placed(path):
+            p = os.path.realpath(path)
+            return self.owns(path) or any(p.startswith(r + os.sep) for r in self.source_roots)
+        if not any(placed(path) for path in filter(None, paths)):
+            return "outside"
+        return self.fence(*paths)
+
+    def memo_files(self):
+        files = []
+        for top in self.members:
+            if not self.owns(top):
+                continue
+            for root, dirs, names in os.walk(top):
+                # worktrees hold no memo the corpus keeps (its EXCLUDE): pruned before 500k owns() calls
+                dirs[:] = sorted(d for d in dirs if d != ".git" and not (d == "worktrees" and Path(root).name == ".claude")
+                                 and not (Path(root) / d).is_symlink() and self.owns(Path(root) / d))
+                for name in sorted(names):
+                    p = Path(root) / name
+                    if name.endswith(".md") and not p.is_symlink() and self.owns(p):
+                        try:
+                            if "➤ Answer" in p.read_text(encoding="utf-8", errors="replace"):
+                                files.append(str(p))
+                        except OSError:
+                            self.missing.add("unreadable memo")
+        return sorted(set(files))
+
+
 def classify(q, answer):
     labels = [o.get("label", "") for o in q.get("options") or []]
-    rec = {l for l in labels if REC.search(l)}
+    rec = {lab for lab in labels if REC.search(lab)}
     if answer is None:
         return "declined"
     # multiSelect answers arrive comma-joined; a label may itself contain commas, so match labels
     # in the answer, longest first, and call it free text if anything is left over
     chosen, rest = set(), answer.strip()
-    for l in sorted(labels, key=len, reverse=True):
-        if l and l in rest:
-            chosen.add(l)
-            rest = rest.replace(l, "", 1)
+    for lab in sorted(labels, key=len, reverse=True):
+        if lab and lab in rest:
+            chosen.add(lab)
+            rest = rest.replace(lab, "", 1)
     if not chosen or re.sub(r"[\s,]+", "", rest):
+        letters = tuple(m.group(1) for lab in labels
+                        for m in [re.match(r"^(?:option\s+)?([A-Za-z])(?=$|[\s—–\-:.,;()])", lab, re.I)] if m)
+        corpus = corpus_reader()
+        if corpus and corpus.is_superseded(answer, letters, labels):
+            return "superseded"
+        if corpus and corpus.ask_as_recommended(answer, labels, rec):
+            return "recommended"
         return "free-text"
     if not rec:
         return "unranked"
     return "recommended" if chosen == rec else "other-option"
+
+
+ON_WITHOUT_OWNER = ("pending", "handed", "lander", "relayed")
+
+
+def _is_non_handoff_line(line: str) -> bool:
+    k = common.closing_kind(line)
+    if k == "waiting":  # the core read a WAITING FOR YOU line: no pattern of ours overrides it
+        return False
+    return k in ON_WITHOUT_OWNER or bool(NON_HANDOFF_RE.match(common.bare(line)))
+
+
+def _non_handoff_ending(raws: list, inside: list, kind: object, problem=None) -> bool:
+    if kind in ON_WITHOUT_OWNER:
+        return True
+    if problem and problem[0] == "after" and common.closing_kind(problem[1]) == "waiting":
+        # a WAITING FOR YOU line with a line after it: the owner's hand-off, whatever that line says,
+        # unless the core reads the later line as a ⏳ ending of its own (it is then `kind`, above)
+        return False
+    last_fenced = max((i for i, f in enumerate(inside) if f), default=-1)
+    unfenced = [(i, raw.strip()) for i, (raw, f) in enumerate(zip(raws, inside)) if raw.strip() and not f]
+    while unfenced and re.search(r"https?://|\]\(", unfenced[-1][1]) \
+            and common.closing_kind(unfenced[-1][1]) != "waiting" and not _is_non_handoff_line(unfenced[-1][1]):
+        unfenced.pop()
+    return bool(unfenced and unfenced[-1][0] > last_fenced and _is_non_handoff_line(unfenced[-1][1]))
 
 
 def handoff_kind(text):
@@ -214,14 +553,16 @@ def handoff_kind(text):
     raws = text.splitlines()
     inside = common.fenced(raws)
     block = []  # the paste block: the first fenced block after the heading
-    for i, (l, f) in enumerate(zip(raws, inside)):
-        if not f and DO_THIS_NOW.match(l):
+    for i, (line_text, f) in enumerate(zip(raws, inside)):
+        if not f and DO_THIS_NOW.match(line_text):
             start = next((j for j in range(i + 1, len(raws)) if inside[j]), None)
             if start is not None:
                 end = next((j for j in range(start + 1, len(raws)) if not inside[j]), len(raws))
                 block = raws[start:end]
             break
     kind, line, problem = common.ending(text)
+    if _non_handoff_ending(raws, inside, kind, problem):
+        return None
     if problem and problem[0] == "after" and common.closing_kind(problem[1]) == "waiting":
         kind, line = "waiting", common.bare(problem[1])
     waiting = kind == "waiting"
@@ -232,7 +573,7 @@ def handoff_kind(text):
     # what the owner is asked to do lives in the closing line and the block, not the reply's prose
     if LOGIN.search("\n".join(block + [line or ""])):
         return "login"
-    if any(WINDOW.search(l) for l in block) or FRESH_WINDOW.search(line or ""):
+    if any(WINDOW.search(x) for x in block) or FRESH_WINDOW.search(line or ""):
         return "window"
     return "paste" if block else "handback"
 
@@ -293,7 +634,8 @@ except Exception as e:  # paste-paths is big and changes often: its error is not
 
 def dispatched_sessions():
     """Session ids of every run bin/dispatch started on this Mac — seeds and launchers alike, all with
-    CLAUDE_UNATTENDED set, so block_reason resends whole there and nobody is watching."""
+    CLAUDE_UNATTENDED set, so block_reason resends whole there and nobody is watching. A shared record set no repo
+    owns, read whole under a scope too: it yields session ids to match, never a row."""
     out = set()
     for f in glob.glob(str(RUNS / "*.json")):
         try:
@@ -312,66 +654,441 @@ def repeat_kind(text):
     return "whole" if PP.REPEAT_WHOLE in text else "other"
 
 
-def transcript_rows(since):
-    uses, answers, replies, blocks, unattended, resent = {}, {}, {}, {}, dispatched_sessions(), set()
-    for src in SOURCES:
-        if not src.is_dir():
+def event_line(line):
+    """The cheap filter: the archive is gigabytes and most lines are tool output."""
+    return ('"AskUserQuestion"' in line or '"answers"' in line or "WAITING FOR YOU" in line
+            or "his now" in line.lower() or STOP_FEEDBACK in line or "--unattended" in line)
+
+
+TOOL_USE_ID = re.compile(r'"tool_use_id"\s*:\s*"((?:[^"\\]|\\.)*)"')
+
+
+def transcript_lines(source, members, admitted=(), every_reply=False):
+    """(line, allowed) for the event lines, less those a session wrote while its cwd was another
+    confidential scope's (the post-filter fenced those rows; here they are never parsed). A cwd change may
+    sit on a line the event filter skips, so the last line naming a cwd is kept and parsed only when an
+    event line follows it: parsing each of a week's 13M lines cost 260 s of a 430 s run. Only the line's
+    own top-level cwd counts (a nested one is a tool's); the final row fence still checks every emitted
+    path. One fenced line still comes out, marked not allowed: one whose tool_use_id (matched by text, unparsed) answers a use already
+    `admitted`, so a question asked here keeps its answer after a cd, as the post-filter's join kept it.
+    EVERY_REPLY: a reply's text comes out too, event line or not."""
+    last, allowed, pending = None, True, None
+    for line in source:
+        if members and '"cwd"' in line:
+            pending = line
+        if not event_line(line) and not (every_reply and '"assistant"' in line and '"text"' in line):
             continue
-        for p in src.rglob("*.jsonl"):
+        if pending is not None:
+            text, pending = pending, None
+            try:
+                obj = json.loads(text)
+            except (ValueError, RecursionError):
+                if text is line:
+                    continue
+                obj = None
+            # the line's own cwd alone: a nested "cwd" key (a tool's result) never moves the session
+            cwd = obj.get("cwd") if isinstance(obj, dict) else None
+            if isinstance(cwd, str) and cwd and cwd != last:
+                last, allowed = cwd, members.cwd_allowed(cwd)
+        if allowed:
+            yield line, True
+        elif admitted and any(i in admitted for i in TOOL_USE_ID.findall(line)):
+            yield line, False
+
+
+MIRROR_DAYS = 8  # what `peers` counts: a pushing host's window (tend's MIRROR_WINDOW_SECS); a pulled copy may hold more
+UNWATCHED = ("unattended", "unknown")  # the repeats outside the total
+PEER_CWD = re.compile(r"/(?:(?:Users|home)/[^/]+|root)/projects/(.+)")  # a folder of any host's home, as the core reads one
+
+
+class Mirror:
+    """Other hosts' transcripts (the core's mirror_transcripts), judged by SNAP, one read_registry() answer.
+    OWN: this host's name as it may be shown. FILES: {path: (host, repo)}; PEERS: {host: its copy's age and sessions}; WHY: why none was read, or None; UNREAD:
+    whether that leaves the result partial. A peer's paths are text here: none is looked up on this disk."""
+    def __init__(self, since, scope, snap):
+        self.files, self.peers, self.why, self.unread, self.unplaced = {}, {}, None, False, False
+        self.shut, self._heads, self._forks, self.own = lambda cwd: True, {}, {}, common.host_name()
+        reg, torn = snap
+        if scope and scope in common.confidential_scopes(reg=reg or {}):
+            self.why = "a confidential scope's pass reads its own host alone"
+            # its own name may be shown to it; another confidential scope's may not
+            others = dict(reg, scopes={n: sc for n, sc in reg["scopes"].items() if n != scope})
+            if host_fence((others, torn))(self.own) != self.own:
+                self.own = "this host"
+            return
+        self.shown = host_fence(snap)
+        if self.shown(self.own) != self.own:
+            self.own = "this host"
+        top = getattr(common, "MIRROR_DIR", None)
+        try:
+            # lstat: a link is never read through, as the core has it, and Python 3.14's is_dir() hides a refusal
+            if top is None or not stat.S_ISDIR(os.lstat(top).st_mode):
+                return
+            with os.scandir(top) as entries:
+                folders = [e.path for e in entries if e.is_dir(follow_symlinks=False)]
+        except (FileNotFoundError, NotADirectoryError):
+            return
+        except OSError:
+            self.why, self.unread = "its folder cannot be read", True
+            return
+        read = getattr(common, "mirror_transcripts", None)
+        if read is None or torn or (reg is None and common.overlay_installed()):
+            self.why, self.unread = "the core here is older than its reader" if read is None else "the registry cannot be read", True
+            return
+        for folder in folders:  # the core passes over a folder it cannot list: the others are read, and it is said
+            self._listed(folder, 0)
+        week = time.time() - MIRROR_DAYS * 86400
+        try:
+            found, _fenced, hosts = read(min(since, week), reg=reg or {})
+            self.shut = common.mirror_cwd_fence(reg or {})
+            self._count(found, hosts, week)
+            if scope:
+                def key(name):
+                    try:
+                        return str(common.repo_key(name)).rstrip("/")
+                    except (OSError, RuntimeError):  # a link loop (Python before 3.13): its text, no other scope's loss
+                        return name.rstrip("/")
+                def keys(names):
+                    return {key(k) for k in names}
+                sc, repos = reg["scopes"][scope], reg.get("repos") or {}
+                entries = sc.get("repos") if isinstance(sc, dict) else None  # no list: no members, as the core has it
+                self.entries = [e.strip().rstrip("/") for e in entries if isinstance(e, str)] if isinstance(entries, list) else []
+                self.repos = keys(repos)
+                # a checkout a scope lists and `repos` lacks is known too, as ScopeSources has it: never its parent's
+                self.keys = self.repos.union(*(keys(common.scope_members(x, repos)) for x in reg["scopes"].values()))
+                found = [x for x in found if self._member(x[0], x[2], since)]
+            self.files = {f: (self.shown(host), repo) for f, host, repo in found}
+        except (OSError, RuntimeError):  # a scope entry that is a link loop (Python before 3.13): no fence can be built
+            self.files, self.peers, self.why, self.unread = {}, {}, "a scope's entry does not resolve", True
+
+    def _listed(self, folder, depth):
+        """Try each folder the core reads: the host's (DEPTH 0), its login dirs and projects/, theirs, and a project's."""
+        try:
+            with os.scandir(folder) as entries:
+                below = [e.path for e in entries if e.is_dir(follow_symlinks=False) and (
+                    depth > 1 or e.name == "projects" or (e.name.startswith(".claude") if depth == 0 else e.name == "transcripts"))]
+        except (FileNotFoundError, NotADirectoryError):  # a transfer took it meanwhile
+            return
+        except OSError:
+            self.why, self.unread = "a host's folder cannot be read", True
+            return
+        for path in below if depth < 3 else ():
+            self._listed(path, depth + 1)
+
+    def _count(self, found, hosts, week):
+        ids = collections.defaultdict(set)
+        for f, host, _repo in found:
+            try:
+                if f.stat().st_mtime >= week:  # an archived copy is <date>-<the id's first 8>, a live one <id>
+                    ids[host].add(re.sub(r"^\d{4}-\d\d-\d\d-", "", f.stem)[:8])
+            except OSError:  # a transfer took it meanwhile
+                continue
+        for host in hosts:
+            try:
+                age = max(0, int(time.time()) - int((common.MIRROR_DIR / (host + ".at")).read_text().strip()))
+            except (OSError, ValueError):
+                age = None
+            # hosts not named share a row: its oldest age, none where one of them has none
+            peer = self.peers.setdefault(self.shown(host), {"stamp_age_s": age, "sessions": 0})
+            peer["sessions"] += len(ids[host])
+            peer["stamp_age_s"] = None if None in (age, peer["stamp_age_s"]) else max(age, peer["stamp_age_s"])
+
+    def _member(self, path, repo, since):
+        """Whether the open scope lists the repository of a transcript written since SINCE: the nearest registered one
+        at or above its first cwd (a session may start in a subfolder), else REPO, the core's reading of its folder."""
+        try:
+            if path.stat().st_mtime < since:
+                return False
+        except OSError:
+            return False
+        cwd = self.head(path)[0]
+        if not cwd and not repo:  # two registered repos share its folder's name: the scope's where each is, said where one is
+            takes = [self._takes(k) for k in self.keys if k.rsplit("/", 1)[-1] == path.parent.name]
+            self.unplaced |= any(takes) and not all(takes)
+            return bool(takes) and all(takes)
+        m = PEER_CWD.match(cwd or "")
+        top = re.split(r"/\.claude(?:/|$)", m.group(1) if m else cwd or "")[0].rstrip("/")
+        parts = top.split("/")
+        # each folder by its key and, under the host's projects/, by its whole path there: an entry may be either
+        ups = [(u, cwd[:m.start(1)] + u) if m else (u,) for u in ("/".join(parts[:n]) for n in range(len(parts), 0, -1)) if u]
+        ups += [] if m else [(repo,)]
+        return any(self._takes(u) for up in [up for up in ups if self.keys.intersection(up)][:1] or ups for u in up)
+
+    def _takes(self, key):
+        """Whether the scope lists KEY; an absolute one by the text of an absolute entry alone, as it is a path on another
+        host, or of any glob where it is a registered repo."""
+        if not (key or "").startswith("/"):
+            return any(common.entry_takes(e, key) for e in self.entries)
+        return any(e == key or common.is_glob(e) and (e.startswith("/") or key in self.repos) and fnmatch.fnmatchcase(key, e)
+                   for e in self.entries)
+
+    def head(self, path):
+        """(first cwd or None, start) of a mirrored transcript. START: "unattended" where a launcher wrote its first
+        prompt, "attended" where a person may have, "unknown" where it keeps none or an assistant's row stands before it
+        (the true first was not copied)."""
+        if path not in self._heads:
+            cwd = start = None
+            try:
+                for line in source_lines(path):
+                    try:
+                        r = json.loads(line) if '"cwd"' in line or '"user"' in line or '"assistant"' in line else None
+                    except (ValueError, RecursionError):
+                        continue
+                    if not isinstance(r, dict):
+                        continue
+                    cwd = cwd or (r["cwd"] if isinstance(r.get("cwd"), str) else None)
+                    if start is None and not r.get("isSidechain"):
+                        start = "unknown" if r.get("type") == "assistant" else prompt_start(r)
+                    if cwd and start:
+                        break
+            except OSError:
+                pass
+            self._heads[path] = cwd, start or "unknown"
+        return self._heads[path]
+
+    def cwd_allowed(self, cwd):
+        """ScopeSources.cwd_allowed for a mirrored line, by its text."""
+        return not self.shut(cwd)
+
+    def placed(self, item, r, path):
+        """ITEM, a row of record R, as the other host's where PATH is mirrored: its host, project and fence verdict."""
+        if path in self.files:
+            host, repo = self.files[path]
+            cwd = r.get("cwd") if isinstance(r.get("cwd"), str) else ""  # none: its transcript's, which the core judged
+            m = PEER_CWD.match(cwd)
+            item.update(host=host, project=(m.group(1) if m else repo).split("/")[0] or "?",
+                        _shut=bool(cwd) and (self.shut(cwd) or "/projects/" not in cwd and self.shown(cwd) != cwd))
+        return item
+
+    def repeat(self, r, path, kind):
+        """The kind of a repeat row, by who drove its session where PATH is mirrored (no run record of its host is here):
+        a launcher that wrote its first prompt, or an unattended /finish anywhere in it, as here."""
+        if path not in self.files:
+            return kind
+        _cutoff, ran, own, own_ran = self.fork(path)
+        start = "unattended" if ran else self.head(path)[1]
+        if not self.copied(r, path):  # a fork's own block goes by the fork's own prompts, where it has any
+            start = "unattended" if own_ran else own or start
+        return kind if start == "attended" else start
+
+    def copied(self, r, path):
+        """Whether mirrored PATH is a fork that copied record R from its source session."""
+        cutoff, at = self.fork(path)[0] if path in self.files else None, stamp(r.get("timestamp"))
+        return None not in (cutoff, at) and at <= cutoff
+
+    def fork(self, path):
+        """(cutoff, ran, own, own_ran) of a mirrored transcript. CUTOFF: the stamp of the last row a fork copied from its
+        source, None for no fork. RAN: whether an unattended /finish stands in it, in a fork's copied rows alone. OWN and
+        OWN_RAN: what a fork's first prompt after those rows says (head's words, None where it has none), and RAN of them."""
+        if path not in self._forks:
+            cutoff, ran, own, own_ran = None, False, None, False
+            try:
+                for line in source_lines(path):
+                    if '"forked-from"' not in line and "--unattended" not in line and (
+                            cutoff is None or own or '"user"' not in line):
+                        continue
+                    try:
+                        r = json.loads(line)
+                    except (ValueError, RecursionError):
+                        continue
+                    if not isinstance(r, dict):
+                        continue
+                    if r.get("type") == "forked-from":
+                        cutoff = stamp(r["cutoff"]) if isinstance(r.get("cutoff"), str) else None
+                        ran, own, own_ran = ran or own_ran, None, False
+                        continue
+                    finish = r.get("type") == "user" and not r.get("isMeta") and unattended_prompt(content_of(r))
+                    if cutoff is None:
+                        ran = ran or finish
+                    else:
+                        own_ran = own_ran or finish
+                        own = own or (None if r.get("isSidechain") else prompt_start(r))
+            except OSError:
+                pass
+            self._forks[path] = cutoff, ran, own, own_ran
+        return self._forks[path]
+
+
+def odd(r):
+    """Whether a copy's record has a field no reader here can take: another host's Claude Code may write another shape."""
+    def other(o, keys, *kinds):
+        return any(o.get(k) is not None and not isinstance(o[k], kinds) for k in keys)
+    if other(r, ("timestamp", "uuid", "sessionId", "cwd"), str):
+        return True
+    try:
+        dt.datetime.fromtimestamp(stamp(r.get("timestamp")) or 0)
+    except (ValueError, OverflowError, OSError):  # a date no row can print
+        return True
+    content = content_of(r)
+    if isinstance(r.get("message"), dict) and other(r["message"], ("id",), str):
+        return True
+    for b in content if isinstance(content, list) else []:
+        if not isinstance(b, dict):
+            continue
+        if b.get("type") == "text" and other(b, ("text",), str):
+            return True
+        if b.get("type") == "tool_result" and isinstance(r.get("toolUseResult"), dict):
+            got, notes = r["toolUseResult"].get("answers"), r["toolUseResult"].get("annotations")
+            if not isinstance(b.get("tool_use_id"), str) or isinstance(got, dict) and other(got, got, str, list) \
+                    or isinstance(notes, dict) and other(notes, notes, dict):
+                return True
+        if b.get("type") == "tool_use" and b.get("name") == "AskUserQuestion":
+            asked = b["input"].get("questions") if isinstance(b.get("input"), dict) else None
+            if not isinstance(b.get("id"), str) or not isinstance(asked, list) or not all(map(asked_well, asked)):
+                return True
+    return False
+
+
+def asked_well(q):
+    """Whether Q is a question as the rows read one: its text, and options that are each an object with a text label."""
+    options = (q.get("options") or []) if isinstance(q, dict) else None
+    return isinstance(options, list) and isinstance(q.get("question", ""), str) and all(
+        isinstance(o, dict) and isinstance(o.get("label", ""), str) for o in options)
+
+
+def content_of(r):
+    """A record's message content: its text or its list of blocks, None for any other shape."""
+    m = r.get("message")
+    content = m.get("content") if isinstance(m, dict) else None
+    return content if isinstance(content, (str, list)) else None
+
+
+def prompt_start(r):
+    """"unattended" or "attended" for a record that is a prompt, by the launcher that wrote it; None for any other."""
+    kind = r["origin"].get("kind") if isinstance(r.get("origin"), dict) else None
+    if r.get("type") != "user" or r.get("isMeta") or r.get("isCompactSummary") or kind not in (None, "human"):
+        return None  # a summary, a task's notice and their like are Claude Code's own rows
+    content = content_of(r)
+    text = content if isinstance(content, str) else "\n".join(
+        str(b.get("text") or "") for b in content or [] if isinstance(b, dict) and b.get("type") == "text")
+    if not text.strip():  # an image alone is a person's; a tool's result or nothing at all is no prompt
+        return "attended" if any(isinstance(b, dict) and b.get("type") not in ("text", "tool_result")
+                                 for b in (content if isinstance(content, list) else [])) else None
+    return "unattended" if transcript.machine_start(text) in ("dispatch", "dispatch-rc", "autofinish", "probe") else "attended"
+
+
+def host_fence(snap):
+    """A host's name, or a path on it, as it may be shown: itself, or CONFIDENTIAL by usage-report's rule for an open
+    surface (host_fencer: a host may be named after a scope). With no usage-report to judge by, no host is named."""
+    try:
+        hide = common.load_source("usage_report", BIN / "usage-report").host_fencer(snap)
+    except Exception as e:  # cq: broad-except a host's name could be a scope's: untold is unnamed, never the report's end
+        print("interruptions: usage-report unreadable (%s); no host is named" % type(e).__name__, file=sys.stderr)
+        return lambda text: CONFIDENTIAL
+    return lambda text: text if hide(text) == text else CONFIDENTIAL
+
+
+def coverage_line(peers, why, unknown, own):
+    """One line: each mirrored host and its copy's age, and what no mirror carries."""
+    def age(seconds):
+        return "no whole copy recorded" if seconds is None else "copied %s ago" % (
+            "%d min" % (seconds // 60) if seconds < 7200 else "%d h" % (seconds // 3600))
+    hosts = "; ".join("%s (%s, %d sessions in %d days)" % (h, age(p["stamp_age_s"]), p["sessions"], MIRROR_DAYS)
+                      for h, p in sorted(peers.items()))
+    return "%s Permission and notice rows, relays, gate corrections, memo items, trust and run records are %s's alone.%s" % (
+        "Mirrored hosts: %s%s." % (hosts, "; " + why if why else "") if hosts else "No other host's transcripts read%s." % (": " + why if why else ""),
+        own, " %d mirrored repeats whose session's first prompt was not copied are outside the total." % unknown if unknown else "")
+
+
+def unattended_prompt(content):
+    # A typed /finish or the launcher's command-tagged prompt, in the first 400 characters.
+    head = (content if isinstance(content, str) else " ".join(
+        str(b.get("text", "")) for b in content or [] if isinstance(b, dict)))[:400]
+    return bool(re.search(r"(?:^|>)\s*/finish\b", head) and "--unattended" in head)
+
+
+def fenced_answers(r, uses, answers):
+    """Add to ANSWERS what fenced record R answers of USES: never over an answer the member's own lines gave."""
+    for kind, key, val in KEEL.ask_parts(r) if isinstance(content_of(r), list) else ():
+        if kind != "use" and key in uses and key not in answers and isinstance(val.get("answers"), dict):
+            answers[key] = (val["answers"], val.get("annotations") or {})
+
+
+NO_MIRROR = types.SimpleNamespace(files={}, placed=lambda item, r, p: item, repeat=lambda r, p, kind: kind,
+                                  copied=lambda r, p: False)
+
+
+def texts_of(content):
+    return content if isinstance(content, str) else "\n".join(
+        str(b.get("text", "")) for b in content or [] if isinstance(b, dict))
+
+
+def reply_text(r):
+    """What the main session's reply R says, "" for any other record."""
+    return texts_of(content_of(r)).strip() if r.get("type") == "assistant" and not r.get("isSidechain") else ""
+
+
+def waiting_line(text):
+    """A reply's WAITING line, or its last one."""
+    kind, line, _ = common.ending(text)
+    return line if kind == "waiting" and line else [l for l in text.strip().splitlines() if l.strip()][-1]
+
+
+def transcript_rows(since, members=None, mirror=None):
+    mirror = mirror or NO_MIRROR
+    def keep(held, key, new):
+        """The first of two copies, but of two mirrored ones the session it happened in, never a fork that copied it."""
+        if key not in held or mirror.copied(*held[key][::2]) and not mirror.copied(new[0], new[2]):
+            held[key] = new
+    uses, answers, replies, blocks, unattended, resent = {}, {}, {}, {}, dispatched_sessions(), {}
+    def driven(r, text, p):
+        return "unattended" if r.get("sessionId") in unattended else mirror.repeat(r, p, repeat_kind(text))
+    for src in SOURCES + [None]:  # None: the mirror, after every source of this host
+        if src and not src.is_dir():
+            continue
+        for p in mirror.files if not src else members.transcript_files(src) if members else src.rglob("*.jsonl"):
             try:
                 if since and p.stat().st_mtime < since:
                     continue
                 fh = open(p, encoding="utf-8", errors="replace")
             except OSError:
                 continue
-            after_block = None  # the last Stop block's time in this file: the next reply is its resend
+            after_block, block, blocked, before = None, None, "", ""  # the last Stop block's time (the next reply is its resend), key and reply; the last reply
             with fh:
-                for line in fh:
-                    # cheap filter first: the archive is gigabytes and most lines are tool output
-                    if '"AskUserQuestion"' not in line and '"answers"' not in line \
-                            and "WAITING FOR YOU" not in line and "his now" not in line.lower() \
-                            and STOP_FEEDBACK not in line and "--unattended" not in line:
-                        continue
+                for line, allowed in transcript_lines(fh, members if src or not members else mirror, uses, not src):
                     try:
                         r = json.loads(line)
-                    except ValueError:
+                    except (ValueError, RecursionError):
                         continue
-                    msg = r.get("message") or {}
-                    content = msg.get("content")
-                    if r.get("type") == "user" and not r.get("isMeta"):
-                        # the launcher's prompt, typed (`/finish <branch> --unattended`) or tagged
-                        # (<command-name>/finish…<command-args>… --unattended, the shape of 12 real launcher runs, review 2026-10-11)
-                        head = (content if isinstance(content, str) else " ".join(
-                            str(b.get("text", "")) for b in content or [] if isinstance(b, dict)))[:400]
-                        if re.search(r"(?:^|>)\s*/finish\b", head) and "--unattended" in head:
-                            unattended.add(r.get("sessionId"))
+                    if not isinstance(r, dict) or not src and odd(r):
+                        continue
+                    if not allowed:  # under another confidential scope's cwd: only the answer to a use asked here
+                        fenced_answers(r, uses, answers)
+                        continue
+                    content = content_of(r)
+                    if not src and not event_line(line):  # a copy's plain reply: read as the one a block may follow, no more
+                        before = reply_text(r) or before
+                        continue
+                    # a copy's is judged by its own file (Mirror.repeat): no word on a row this host holds
+                    if src and r.get("type") == "user" and not r.get("isMeta") and unattended_prompt(content):
+                        unattended.add(r.get("sessionId"))
                     if r.get("type") == "user" and r.get("isMeta") and not r.get("isSidechain"):
-                        text = content if isinstance(content, str) else "\n".join(
-                            str(b.get("text", "")) for b in content or [] if isinstance(b, dict))
+                        text = texts_of(content)
                         if text.startswith(STOP_FEEDBACK):  # a fork copies the record under the same uuid
-                            blocks.setdefault(r.get("uuid") or text, (r, text[len(STOP_FEEDBACK):].strip(), p))
-                            after_block = stamp(r.get("timestamp"))
+                            block = r.get("uuid") or text
+                            keep(blocks, block, (r, text[len(STOP_FEEDBACK):].strip(), p))
+                            after_block, blocked = stamp(r.get("timestamp")), before
                             continue
                     if not isinstance(content, list):
                         continue
                     for kind, key, val in KEEL.ask_parts(r):
                         if kind == "use":
-                            uses.setdefault(key, (r, val, p))
-                        elif isinstance(val.get("answers"), dict):
-                            answers[key] = (val["answers"], val.get("annotations") or {})
+                            keep(uses, key, (r, val, p))
+                        elif isinstance(val.get("answers"), dict) and (src or key not in answers):
+                            answers[key] = (val["answers"], val.get("annotations") or {})  # a copy adds one, never replaces it
                     for b in content:
                         if not isinstance(b, dict):
                             continue
                         if b.get("type") == "text" and r.get("type") == "assistant" and not r.get("isSidechain"):
                             # one row per reply: a fork copies the record under the same uuid
-                            key = r.get("uuid") or msg.get("id")
-                            replies.setdefault(key, (r, b.get("text") or "", p))
+                            key = r.get("uuid") or r["message"].get("id")
+                            keep(replies, key, (r, b.get("text") or "", p))
                             ts = stamp(r.get("timestamp"))
-                            if after_block is not None and ts is not None and 0 <= ts - after_block < 900:
-                                # the resend of a hand-off already counted: the repeat row counts this
-                                # second look, so it adds no hand-off row (review: counted three times)
-                                resent.add(key)
-                            after_block = None
+                            here = src or replies[key][2] in mirror.files  # a copy's block takes no reply this host holds
+                            if here and after_block is not None and ts is not None and 0 <= ts - after_block < 900:
+                                # a counted hand-off's resend: the repeat row is this second look, so it adds no row
+                                resent.setdefault(key, (block, blocked))
+                            after_block, before = None, b.get("text") or ""
     rows = []
     for tid, (r, inp, p) in uses.items():
         ts = stamp(r.get("timestamp"))
@@ -384,39 +1101,46 @@ def transcript_rows(since):
             if isinstance(ans, list):   # a multiSelect answer may come back as a list, not comma-joined
                 ans = ", ".join(str(x) for x in ans)
             note = (notes.get(text) or {}).get("notes") or "" if isinstance(notes, dict) else ""
-            rows.append(row("ask", ts, project_of(r.get("cwd"), p), (r.get("sessionId") or "")[:8], text,
+            rows.append(mirror.placed(row("ask", ts, project_of(r.get("cwd"), p), (r.get("sessionId") or "")[:8], text,
                             classify(q, ans), " / ".join(o.get("label", "") for o in q.get("options") or []
                                                          if REC.search(o.get("label", ""))), ans, note,
-                            where=(cwd_path(r.get("cwd")), p)))
+                            where=(cwd_path(r.get("cwd")), p)), r, p))
     for key, (r, text, p) in replies.items():
-        if key in resent:
-            continue
+        if key in resent:  # an unknown repeat is outside the total: it stands for no hand-off the reply before did not make
+            block, blocked = resent[key]
+            if driven(*blocks[block]) != "unknown" or handoff_kind(blocked):
+                continue
         ts = stamp(r.get("timestamp"))
         if ts is None or (since and ts < since):
             continue
         k = handoff_kind(text)
         if k:
-            ck, cline, _ = common.ending(text)
-            last = cline if ck == "waiting" and cline else [l for l in text.strip().splitlines() if l.strip()][-1]
-            rows.append(row("handoff", ts, project_of(r.get("cwd"), p), (r.get("sessionId") or "")[:8],
-                            common.bare(last)[:300], k, where=(cwd_path(r.get("cwd")), p)))
+            rows.append(mirror.placed(row("handoff", ts, project_of(r.get("cwd"), p), (r.get("sessionId") or "")[:8],
+                            common.bare(waiting_line(text))[:300], k, where=(cwd_path(r.get("cwd")), p)), r, p))
     for _, (r, text, p) in blocks.items():
         ts = stamp(r.get("timestamp"))
         if ts is None or (since and ts < since):
             continue
-        rows.append(row("repeat", ts, project_of(r.get("cwd"), p), (r.get("sessionId") or "")[:8],
-                        text[:300], "unattended" if r.get("sessionId") in unattended else repeat_kind(text),
-                        where=(cwd_path(r.get("cwd")), p)))
+        rows.append(mirror.placed(row("repeat", ts, project_of(r.get("cwd"), p), (r.get("sessionId") or "")[:8],
+                                      text[:300], driven(r, text, p), where=(cwd_path(r.get("cwd")), p)), r, p))
     return rows
 
 
-def attention_rows(since):
-    """permission and notice rows: the hook's log, and sessionpipe's outbox for the days before it."""
+def source_lines(path):
+    with open(path, encoding="utf-8", errors="replace") as source:
+        yield from source
+
+
+def attention_rows(since, members=None):
+    """permission and notice rows: the hook's log, and sessionpipe's outbox for the days before it. Both are shared
+    logs no repo owns (one monthly file for every repo; a session's outbox), so under a scope each record's row is
+    judged by its full cwd through ScopeSources.shared_fence, the old post-filter's verdict (the D1 of 2026-12-20:
+    whole counts). `members` changes nothing here; it is taken so every source has one signature."""
     # the outbox fills in what the hook's log lacks: a session the log never saw (before the hook,
     # or a login whose settings lack it) — per session, not one cut-off for every login
     rows, logged = [], set()
     for f in sorted(glob.glob(str(ATTENTION / "*.jsonl"))):
-        for line in open(f, encoding="utf-8", errors="replace"):
+        for line in source_lines(f):
             try:
                 a = json.loads(line)
             except ValueError:
@@ -424,6 +1148,7 @@ def attention_rows(since):
             ts = stamp(a.get("ts"))
             if ts is None:
                 continue
+            # every session the log saw, whatever its cwd: its outbox records are then not counted twice
             if a.get("session") and a.get("event") in ("PermissionRequest", "Notification"):
                 logged.add(a["session"])
             if since and ts < since:
@@ -440,8 +1165,14 @@ def attention_rows(since):
                 # path of its own: fenced wherever a scope is confidential (S4 review, 2026-10-22).
                 rows.append(row("relay", ts, project_of(a.get("cwd")), a.get("session") or "",
                                 a.get("detail") or "", typ))
+            elif ev == "StopGate" and isinstance(typ, str) and isinstance(tool, str) and ":" not in typ and ":" not in tool:
+                kind = "%s:%s" % (typ, tool) if tool else typ
+                if kind in getattr(attention, "GATE_KINDS", ()):
+                    # A deliverable can belong to a different scope from cwd, so keep relay's
+                    # pathless row: fenced wherever a scope is confidential.
+                    rows.append(row("gate", ts, project_of(a.get("cwd")), a.get("session") or "", "", kind))
     for f in sorted(glob.glob(str(OUTBOX / "*.jsonl"))):
-        for line in open(f, encoding="utf-8", errors="replace"):
+        for line in source_lines(f):
             if '"attention.needed"' not in line:
                 continue
             try:
@@ -489,32 +1220,37 @@ def trust_waiting(fence=lambda *p: "quote", scope=None):
     return out
 
 
-def memo_rows(since):
+def memo_rows(since, members=None):
     """D-item rows, or None when the corpus could not be read (the other channels still count)."""
     try:
-        return _memo_rows(since)
+        return _memo_rows(since, members)
     except Exception as e:  # corpus.py and bin/keel are big and change often: one error is not number 6's end
-        print("interruptions: memo channel unavailable: %s: %s" % (type(e).__name__, e), file=sys.stderr)
+        detail = type(e).__name__ if members else "%s: %s" % (type(e).__name__, e)
+        print("interruptions: memo channel unavailable: %s" % detail, file=sys.stderr)
+        if members:
+            members.missing.add("memo channel")
         return None
 
 
-def _memo_rows(since):
-    loader = importlib.machinery.SourceFileLoader("corpus", str(CORPUS))
-    spec = importlib.util.spec_from_loader("corpus", loader)
-    corpus = importlib.util.module_from_spec(spec)
-    loader.exec_module(corpus)
+def _memo_rows(since, members=None):
+    corpus = common.load_source("corpus", CORPUS)
     corpus.ROOT = str(PROJECTS)
-    corpus.DIRS = tuple(sorted(d.name for d in PROJECTS.iterdir()
-                               if d.is_dir() and d.name not in NOT_REPOS and not d.name.startswith(".")))
-    items, _ = corpus.build(corpus.load_memo())
+    if members:
+        items, _ = corpus.build(corpus.load_memo(), files=members.memo_files())
+    else:
+        corpus.DIRS = tuple(sorted(d.name for d in PROJECTS.iterdir()
+                                   if d.is_dir() and d.name not in NOT_REPOS and not d.name.startswith(".")))
+        items, _ = corpus.build(corpus.load_memo())
     rows = []
     for it in items:
-        if not it.get("known") or it["kind"] not in MEMO_KIND:
+        if (not it.get("known") and it["kind"] != "superseded") or it["kind"] not in MEMO_KIND:
             continue
-        # when it took the owner's attention: the answer, else the ask (a UTC date)
-        ts = it.get("answered_ts") or dt.datetime.strptime(it["rec_date"], "%Y-%m-%d").replace(
-            tzinfo=dt.timezone.utc).timestamp()
-        if since and ts < since:
+        # A written answer with no proven introducing commit stays undated. The ask's date
+        # is a fallback only for an unchanged recommendation acted on without a written answer.
+        ts = it.get("answered_ts")
+        if ts is None and not (it.get("shape") == "new" and (it.get("final") or "").strip()) and it.get("rec_date"):
+            ts = dt.datetime.strptime(it["rec_date"], "%Y-%m-%d").replace(tzinfo=dt.timezone.utc).timestamp()
+        if since and (ts is None or ts < since):
             continue
         rows.append(row("memo", ts, it["repo"], it["file"], "%s %s" % (it["id"], it["title"] or ""),
                         MEMO_KIND[it["kind"]], it["recommendation"], it["final"],
@@ -523,41 +1259,191 @@ def _memo_rows(since):
 
 
 def in_total(r):
-    # relay rows are not in the total: an answered one never reached the owner, an escalated one
-    # reaches the owner through another channel (hooks/attention.py, RELAY_KINDS); nor is an unattended
-    # repeat (nobody watched)
-    return r["channel"] != "relay" and r["kind"] != "unattended"
+    # relay and gate rows are not in the total: an answered relay never reached the owner, an escalated
+    # one reaches the owner through another channel (hooks/attention.py, RELAY_KINDS), a gate correction's
+    # block is already counted in repeat, an unattended repeat had nobody watching, and an unknown one may not have.
+    return r["channel"] not in ("relay", "gate") and not (r["channel"] == "repeat" and r["kind"] in UNWATCHED)
 
 
 def summarise(rows, days, trust):
     # the total is the sum of the channels' `in_total`, so it adds up from what is printed (evolve-readers:
     # a reader that summed the channels' `n` got 135 against a total of 133, the two unattended repeats)
     out = {"days": days, "total": sum(1 for r in rows if in_total(r)), "channels": {}}
-    for ch in QUESTION_CHANNELS + OTHER_CHANNELS + ("relay",):
+    for ch in QUESTION_CHANNELS + OTHER_CHANNELS + ("relay", "gate"):
         rs = [r for r in rows if r["channel"] == ch]
         kinds = collections.Counter(r["kind"] for r in rs)
         c = out["channels"][ch] = {"n": len(rs), "in_total": sum(1 for r in rs if in_total(r)),
                                    "kinds": dict(kinds.most_common()),
                                    "per_week": round(len(rs) * 7 / days, 1) if days else None}
         if ch in QUESTION_CHANNELS:
-            ranked = sum(n for k, n in kinds.items() if k != "unranked")
+            ranked = sum(n for k, n in kinds.items() if k not in UNRANKED_KINDS)
             # the share that had a pick and where the owner took it unchanged
             c["predictable_pct"] = round(100 * kinds["recommended"] / ranked) if ranked else None
         if not days:
             # all history: each channel over its own span — the transcripts reach back further
             # than the first `➤ Answer:` doc, so one shared span would understate a newer channel
-            ts = [r["ts"] for r in rs]
+            ts = [r["ts"] for r in rs if r["ts"] is not None]
             span = max(1.0, (max(ts) - min(ts)) / 86400) if ts else 0
             c["span_days"] = round(span)
             c["per_week"] = round(len(ts) * 7 / span, 1) if span else None
     q = [r for r in rows if r["channel"] in QUESTION_CHANNELS]
     out["predictable"] = sum(1 for r in q if r["kind"] == "recommended")
-    ranked = [r for r in q if r["kind"] != "unranked"]  # as per channel: the ones that offered a pick
+    ranked = [r for r in q if r["kind"] not in UNRANKED_KINDS]  # as per channel: the ones that offered a pick
     out["predictable_pct"] = round(100 * out["predictable"] / len(ranked)) if ranked else None
     out["trust_waiting"] = trust
-    out["outside_total"] = {"relay": out["channels"]["relay"]["n"],
-                            "unattended": sum(1 for r in rows if r["channel"] != "relay" and r["kind"] == "unattended")}
+    out["outside_total"] = {"relay": out["channels"]["relay"]["n"], "gate": out["channels"]["gate"]["n"],
+                            **{k: out["channels"]["repeat"]["kinds"].get(k, 0) for k in UNWATCHED}}
     return out
+
+
+def collect(since, scope, no_memo, emit):
+    """Checkpoint completed channels only, after fencing and stripping their internal paths."""
+    members = None
+    snap = reg, torn = common.read_registry()
+    if scope:
+        if torn:
+            raise ValueError("the registry cannot be read, so no scope can be")
+        members = ScopeSources(scope, reg or {})
+    fence = members.quote if members else common.gather_fence()
+    args = (since, members) if members else (since,)
+    mirror = Mirror(since, scope, snap)
+    unread = {name for name, is_so in (("transcript mirror", mirror.unread),
+                                       ("ambiguous mirrored transcript folder", mirror.unplaced)) if is_so}
+    for source in (transcript_rows, attention_rows) + (() if no_memo else (memo_rows,)):
+        judge = members.shared_fence if members and source is attention_rows else fence
+        got = transcript_rows(since, members, mirror) if source is transcript_rows else source(*args)
+        emit({"rows": fenced(got or [], judge, scope, mirror.own), "missing": sorted(unread | (members.missing if members else set())),
+              "peers": mirror.peers, "mirror_why": mirror.why, "own": mirror.own})
+    emit({"trust": trust_waiting(fence, scope)})
+
+
+def guarded_collect(since, scope, no_memo, emit):
+    """collect(), its failure an event that names no source path: a bad scope or registry exits 2, anything else 1."""
+    try:
+        collect(since, scope, no_memo, emit)
+    except ValueError as e:
+        known = str(e).startswith(("no scope ", "the registry "))
+        emit({"error": str(e) if known or not scope else "collection unavailable (ValueError)", "rc": 2 if known else 1})
+    except Exception as e:  # cq: broad-except worker failures must be reported without source paths
+        # unscoped, no fence asks for silence: the error's own words, as the traceback gave them before
+        emit({"error": "collection unavailable (%s)" % type(e).__name__ if scope else "%s: %s" % (type(e).__name__, e),
+              "rc": 1})
+    else:
+        emit({"done": True})
+
+
+def inline_collect(since, scope, no_memo):
+    """No --timeout: collect in this process, today's road, its events taken as the bounded road takes them
+    (through JSON, so both give the same rows byte for byte)."""
+    result = {"rows": [], "trust": {}, "missing": []}
+
+    def emit(event):
+        event = json.loads(json.dumps(event))
+        result["rows"].extend(event.pop("rows", []))
+        result.update(event)
+    guarded_collect(since, scope, no_memo, emit)
+    return result
+
+
+def bounded_collect(since, scope, no_memo, seconds):
+    """A parent deadline also bounds stalled filesystem calls and git children.
+
+    Do not wait without a bound after SIGKILL: a kernel-blocked read need not answer it.
+    Checkpoints contain no unfenced paths. No alarm can be swallowed by a source's handler.
+    """
+    read_fd, write_fd = os.pipe()
+    deadline = time.monotonic() + seconds
+    pid = os.fork()
+    if pid == 0:
+        os.close(read_fd)
+        try:
+            os.setsid()
+            # its own backstop: out of the caller's group, a worker whose parent was SIGKILLed would read on
+            # unsupervised; at the default disposition no source's except can catch the alarm
+            signal.signal(signal.SIGALRM, signal.SIG_DFL)
+            signal.alarm(int(math.ceil(seconds)) + 1)
+            # the alarm ends the worker alone: a watchdog in its group takes the group, git children included
+            if os.fork() == 0:
+                try:
+                    os.close(write_fd)  # the parent still sees EOF when the worker dies
+                    time.sleep(int(math.ceil(seconds)) + 1)
+                    os.killpg(0, signal.SIGKILL)
+                finally:
+                    os._exit(0)
+            with os.fdopen(write_fd, "w", encoding="utf-8", buffering=1) as pipe:
+                def emit(event):
+                    pipe.write(json.dumps(event) + "\n")
+                guarded_collect(since, scope, no_memo, emit)
+        finally:
+            os._exit(0)
+    os.close(write_fd)
+    result = {"rows": [], "trust": {}, "missing": []}
+    pending = b""
+
+    def stop(signum, _frame):
+        raise SystemExit(128 + signum)  # so the finally below kills the worker's own group too
+    handlers = {sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0 or not select.select([read_fd], [], [], max(0, left))[0]:
+                result["timed_out"] = True
+                break
+            data = os.read(read_fd, 65536)
+            if not data:
+                result.update(error="collection worker exited before completion", rc=1)
+                break
+            pending += data
+            while b"\n" in pending:
+                line, pending = pending.split(b"\n", 1)
+                event = json.loads(line)
+                result["rows"].extend(event.pop("rows", []))
+                result.update(event)
+                if "done" in event or "error" in event:
+                    return result
+        return result
+    finally:
+        # a TERM now must not cut the cleanup short: held until the worker is killed, then the old handlers see it
+        signal.pthread_sigmask(signal.SIG_BLOCK, list(handlers))
+        os.close(read_fd)
+        # Kill descendants even if their group leader already exited. macOS refuses killpg (EPERM) when
+        # the group's only member left is its unreaped leader, the parent's call included (a live
+        # descendant still takes the first kill): reap the leader then, and never signal its pid again,
+        # which is free for reuse once reaped.
+        reaped = False
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            try:
+                reaped = os.waitpid(pid, os.WNOHANG)[0] == pid
+            except ChildProcessError:
+                reaped = True
+        if not reaped:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            reap_until = time.monotonic() + 0.2
+            try:
+                while os.waitpid(pid, os.WNOHANG)[0] == 0 and time.monotonic() < reap_until:
+                    time.sleep(0.01)
+            except ChildProcessError:
+                pass  # reaped already
+        for sig, handler in handlers.items():
+            signal.signal(sig, handler)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, list(handlers))
+
+
+def timeout_seconds(value):
+    try:
+        seconds = float(value)
+    except ValueError:
+        seconds = float("nan")
+    if not math.isfinite(seconds) or not 0 < seconds <= 3600:
+        raise argparse.ArgumentTypeError("timeout must be greater than 0 and at most 3600 seconds")
+    return seconds
 
 
 def main(argv=None):
@@ -566,19 +1452,31 @@ def main(argv=None):
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--list", choices=("predictable", "all"))
     ap.add_argument("--no-memo", action="store_true", help="skip the D-item channel (the slow one)")
+    ap.add_argument("--timeout", type=timeout_seconds, default=None,
+                    help="collection deadline in seconds (0 < seconds <= 3600; none by default); a timeout exits 4")
     ap.add_argument("--scope", help="that scope's rows alone (repos.json's scopes); without it a confidential "
                                     "scope's rows are counted, never quoted")
     a = ap.parse_args(argv)
-    try:
-        fence = common.gather_fence(a.scope)
-    except ValueError as e:
-        print("interruptions: %s" % e, file=sys.stderr)
-        return 2
     since = (dt.datetime.now() - dt.timedelta(days=a.days)).timestamp() if a.days else 0
-    rows = transcript_rows(since) + attention_rows(since) + ([] if a.no_memo else memo_rows(since) or [])
-    rows = fenced(rows, fence, a.scope)
-    rows.sort(key=lambda r: r["ts"], reverse=True)
-    s = summarise(rows, a.days, trust_waiting(fence, a.scope))
+    result = (inline_collect(since, a.scope, a.no_memo) if a.timeout is None
+              else bounded_collect(since, a.scope, a.no_memo, a.timeout))
+    if result.get("error"):
+        print("interruptions: %s" % result["error"], file=sys.stderr)
+        return result["rc"]
+    rows = result["rows"]
+    rows.sort(key=lambda r: r["ts"] if r["ts"] is not None else float("-inf"), reverse=True)
+    s = summarise(rows, a.days, result["trust"])
+    # no `peers` came: the deadline fell before the transcripts were through
+    s["peers"], why = result.get("peers") or {}, result.get("mirror_why") if "peers" in result else "collection stopped first"
+    own = result.get("own") or "this host"
+    s["coverage"] = coverage_line(s["peers"], why, s["outside_total"]["unknown"], own)
+    partial = bool(result.get("timed_out") or result["missing"])
+    if partial:
+        s.update(partial=True, timed_out=bool(result.get("timed_out")), unavailable_sources=result["missing"])
+        print("interruptions: partial result%s%s" % (
+            " — collection timed out after %g seconds" % a.timeout if result.get("timed_out") else "",
+            " — omitted: " + ", ".join(result["missing"]) if result["missing"] else ""), file=sys.stderr)
+    rc = 4 if result.get("timed_out") else 0
     if a.scope:
         s["scope"] = a.scope
     hidden = sum(1 for r in rows if r.get("fenced"))
@@ -589,34 +1487,39 @@ def main(argv=None):
                           "the predictable rows only (--list all: every row)" if a.list else
                           "not listed: --list all gives every row, --list predictable the predictable ones")
         print(json.dumps(s, indent=1))
-        return 0
+        return rc
+    if partial:
+        print("Partial result: completed channels only; see stderr for unavailable sources.")
     if a.list:
         for r in rows:
             if a.list == "predictable" and r["kind"] != "recommended" or r.get("fenced"):
                 continue
-            print("%s  %-10s %-12s %-12s %s%s" % (r["date"], r["channel"], r["project"][:12], r["kind"][:12],
-                                                 r["question"][:110].replace("\n", " "),
+            print("%s  %-10s %-12s %-12s %s%s%s" % (r["date"], r["channel"], r["project"][:12], r["kind"][:12],
+                                                 "@%s " % r["host"] if r["host"] != own else "", r["question"][:110].replace("\n", " "),
                                                  "  → " + r["answer"][:60].replace("\n", " ") if r["answer"] else ""))
         if hidden:
-            print("(%d rows of a confidential scope: counted, not listed — its own pass reads them)" % hidden)
-        return 0
+            print("(%d rows of a confidential scope: counted, not listed — its own pass%s reads them)" % (
+                hidden, " on the host they are from" if any(r.get("fenced") and r["host"] != own for r in rows) else ""))
+        if s["peers"] or why:
+            print(s["coverage"])
+        return rc
     window = "all history" if not a.days else "last %d days" % a.days
     span = " (own span)" if not a.days else ""
     print("Interruptions — %s%s (bin/interruptions)\n" % (window, ", scope " + a.scope if a.scope else ""))
-    print("| questions | asked | per week%s | took the recommendation | other option | own answer | declined | no pick offered |" % span)
-    print("| --- | --- | --- | --- | --- | --- | --- | --- |")
+    print("| questions | asked | per week%s | took the recommendation | other option | own answer | declined | superseded | no pick offered |" % span)
+    print("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
     for ch in QUESTION_CHANNELS:
         c = s["channels"][ch]
         k = c["kinds"]
-        print("| %s | %d | %s | %d (%s%%) | %d | %d | %d | %d |" % (
+        print("| %s | %d | %s | %d (%s%%) | %d | %d | %d | %d | %d |" % (
             "AskUserQuestion" if ch == "ask" else "memo D-items", c["n"], "–" if c["per_week"] is None else c["per_week"],
             k.get("recommended", 0), "–" if c["predictable_pct"] is None else c["predictable_pct"],
             k.get("other-option", 0) + k.get("overruled", 0), k.get("free-text", 0) + k.get("question", 0),
-            k.get("declined", 0), k.get("unranked", 0)))
+            k.get("declined", 0), k.get("superseded", 0), k.get("unranked", 0)))
     print("\n| outside the questions | count | per week%s | by kind |\n| --- | --- | --- | --- |" % span)
     names = {"handoff": "hand-offs: paste, log in, a fresh window, do it by hand",
              "repeat": "replies sent round again by a Stop hook (whole: shown twice; lines: corrections only; "
-                       "unattended: not in the total)",
+                       "unattended, unknown: not in the total)",
              "permission": "permission dialogs (tools)",
              "notice": "other notices"}
     for ch in OTHER_CHANNELS:
@@ -627,13 +1530,19 @@ def main(argv=None):
     print("| relayed to a skipper, not in the total: answered without the owner · escalated | %d | %s | %d · %d |" % (
         r["n"], "–" if r["per_week"] is None else r["per_week"],
         r["kinds"].get("answered", 0), r["kinds"].get("escalated", 0)))
+    g = s["channels"]["gate"]
+    print("| refused by the Stop gate before the owner saw them, not in the total | %d | %s | %s |" % (
+        g["n"], "–" if g["per_week"] is None else g["per_week"],
+        ", ".join("%s %d" % (k, n) for k, n in list(g["kinds"].items())[:6]) or "–"))
     t = s["trust_waiting"]
     print("| trust dialogs waiting (untrusted repos, per login) | %d | – | %s |" % (
         sum(len(v) for v in t.values()), ", ".join("%s %d" % (k, len(v)) for k, v in t.items()) or "–"))
     if hidden:
         print("\n%d of these rows are a confidential scope's: counted, never quoted." % hidden)
-    return 0
+    print("\n" + s["coverage"])
+    return rc
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="backslashreplace")  # half an emoji in a row's text is no end of the list
     sys.exit(main())

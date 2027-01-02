@@ -1,0 +1,237 @@
+﻿2026-11-28T19:51:19.1187644Z Current runner version: '2.338.2'
+2026-11-28T19:51:19.1226351Z ##[group]Runner Image Provisioner
+2026-11-28T19:51:19.1227921Z Hosted Compute Agent
+2026-11-28T19:51:19.1228992Z Version: 20261111.635
+2026-11-28T19:51:19.1230250Z Commit: 255d6ee0aa09aa6b1f6615138fe71a517c90f5aa
+2026-11-28T19:51:19.1231613Z Build Date: 2026-11-11T01:49:01Z
+2026-11-28T19:51:19.1232865Z Worker ID: {00000000-0000-4000-8000-000000000003}
+2026-11-28T19:51:19.1234356Z Region: eastus
+2026-11-28T19:51:19.1235356Z Cloud: Azure
+2026-11-28T19:51:19.1236739Z ##[endgroup]
+2026-11-28T19:51:19.1239311Z ##[group]Operating System
+2026-11-28T19:51:19.1240448Z Ubuntu
+2026-11-28T19:51:19.1241456Z 26.04.1
+2026-11-28T19:51:19.1242380Z LTS
+2026-11-28T19:51:19.1243459Z ##[endgroup]
+2026-11-28T19:51:19.1244519Z ##[group]Runner Image
+2026-11-28T19:51:19.1246008Z Image: ubuntu-26.04
+2026-11-28T19:51:19.1247141Z Version: 20261122.9.1
+2026-11-28T19:51:19.1249317Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261122.9/images/ubuntu/Ubuntu2604-Readme.md
+2026-11-28T19:51:19.1252109Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261122.9
+2026-11-28T19:51:19.1253918Z ##[endgroup]
+2026-11-28T19:51:19.1256265Z ##[group]GITHUB_TOKEN Permissions
+2026-11-28T19:51:19.1259035Z Contents: read
+2026-11-28T19:51:19.1260165Z Metadata: read
+2026-11-28T19:51:19.1261176Z ##[endgroup]
+2026-11-28T19:51:19.1264276Z Secret source: Actions
+2026-11-28T19:51:19.1266241Z Cache mode: write
+2026-11-28T19:51:19.1267604Z Prepare workflow directory
+2026-11-28T19:51:19.1777848Z Prepare all required actions
+2026-11-28T19:51:19.1946835Z Getting action download info
+2026-11-28T19:51:19.3423420Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-11-28T19:51:19.5364372Z Complete job name: suite (wharf-runs-jobs)
+2026-11-28T19:51:19.6463142Z ##[group]Run actions/checkout@v4
+2026-11-28T19:51:19.6464077Z with:
+2026-11-28T19:51:19.6464749Z   ref: 07d52c1aa7d1b3428cd71779593bad359259e484
+2026-11-28T19:51:19.6465554Z   fetch-depth: 0
+2026-11-28T19:51:19.6466053Z   persist-credentials: false
+2026-11-28T19:51:19.6466602Z   repository: acme/widget
+2026-11-28T19:51:19.6470328Z   token: ***
+2026-11-28T19:51:19.6470784Z   ssh-strict: true
+2026-11-28T19:51:19.6471243Z   ssh-user: git
+2026-11-28T19:51:19.6471697Z   clean: true
+2026-11-28T19:51:19.6472169Z   sparse-checkout-cone-mode: true
+2026-11-28T19:51:19.6472728Z   fetch-tags: false
+2026-11-28T19:51:19.6473205Z   show-progress: true
+2026-11-28T19:51:19.6473682Z   lfs: false
+2026-11-28T19:51:19.6474116Z   submodules: false
+2026-11-28T19:51:19.6474590Z   set-safe-directory: true
+2026-11-28T19:51:19.6475125Z   allow-unsafe-pr-checkout: false
+2026-11-28T19:51:19.6476102Z ##[endgroup]
+2026-11-28T19:51:19.9727662Z Syncing repository: acme/widget
+2026-11-28T19:51:19.9730789Z ##[group]Getting Git version info
+2026-11-28T19:51:19.9866175Z Working directory is '/home/runner/work/widget/widget'
+2026-11-28T19:51:19.9886596Z [command]/usr/bin/git version
+2026-11-28T19:51:19.9888868Z git version 2.56.1
+2026-11-28T19:51:19.9894816Z ##[endgroup]
+2026-11-28T19:51:19.9906246Z Temporarily overriding HOME='/home/runner/work/_temp/00000000-0000-4000-8000-000000000004' before making global git config changes
+2026-11-28T19:51:19.9910367Z Adding repository directory to the temporary git global config as a safe directory
+2026-11-28T19:51:19.9915851Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/widget/widget
+2026-11-28T19:51:19.9968093Z Deleting the contents of '/home/runner/work/widget/widget'
+2026-11-28T19:51:19.9970959Z ##[group]Initializing the repository
+2026-11-28T19:51:19.9973149Z [fixture: 16 lines omitted]
+2026-11-28T19:51:20.0215983Z ##[endgroup]
+2026-11-28T19:51:20.0218754Z ##[group]Disabling automatic garbage collection
+2026-11-28T19:51:20.0257617Z [command]/usr/bin/git config --local gc.auto 0
+2026-11-28T19:51:20.0295815Z ##[endgroup]
+2026-11-28T19:51:20.0298025Z ##[group]Setting up auth
+2026-11-28T19:51:20.0386418Z [fixture: 7 lines omitted]
+2026-11-28T19:51:20.2501057Z ##[endgroup]
+2026-11-28T19:51:20.2502559Z ##[group]Fetching the repository
+2026-11-28T19:51:20.2504584Z [command]/usr/bin/git -c protocol.version=2 fetch --prune --no-recurse-submodules origin +refs/heads/*:refs/remotes/origin/* +refs/tags/*:refs/tags/*
+2026-11-28T19:51:27.5962657Z From https://github.com/acme/widget
+2026-11-28T19:51:27.5998278Z [fixture: 882 lines omitted]
+2026-11-28T19:51:28.0502526Z [command]/usr/bin/git rev-parse --verify --quiet 07d52c1aa7d1b3428cd71779593bad359259e484^{object}
+2026-11-28T19:51:28.0503878Z 07d52c1aa7d1b3428cd71779593bad359259e484
+2026-11-28T19:51:28.0506321Z ##[endgroup]
+2026-11-28T19:51:28.0507508Z ##[group]Determining the checkout info
+2026-11-28T19:51:28.0508782Z ##[endgroup]
+2026-11-28T19:51:28.0509570Z [command]/usr/bin/git sparse-checkout disable
+2026-11-28T19:51:28.0511659Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-11-28T19:51:28.0514238Z ##[group]Checking out the ref
+2026-11-28T19:51:28.0515621Z [command]/usr/bin/git checkout --progress --force 07d52c1aa7d1b3428cd71779593bad359259e484
+2026-11-28T19:51:28.3140893Z Note: switching to '07d52c1aa7d1b3428cd71779593bad359259e484'.
+2026-11-28T19:51:28.3141394Z [fixture: 16 lines omitted]
+2026-11-28T19:51:28.3160387Z HEAD is now at 07d52c1a a commit's subject
+2026-11-28T19:51:28.3209000Z ##[endgroup]
+2026-11-28T19:51:28.3279282Z [command]/usr/bin/git log -1 --format=%H
+2026-11-28T19:51:28.3316937Z 07d52c1aa7d1b3428cd71779593bad359259e484
+2026-11-28T19:51:28.3337692Z ##[group]Removing auth
+2026-11-28T19:51:28.3346381Z [fixture: 8 lines omitted]
+2026-11-28T19:51:28.4425231Z ##[endgroup]
+2026-11-28T19:51:28.4658874Z ##[group]Run d=.github/ci; [ -f "$d/share.sh" ] || d=.circleci
+2026-11-28T19:51:28.4659434Z [36;1md=.github/ci; [ -f "$d/share.sh" ] || d=.circleci[0m
+2026-11-28T19:51:28.4659794Z [36;1mbash "$d/linux-tools.sh"[0m
+2026-11-28T19:51:28.4697655Z shell: /usr/bin/bash -e {0}
+2026-11-28T19:51:28.4697938Z ##[endgroup]
+2026-11-28T19:51:28.4920772Z Ubuntu 26.04.1 LTS; /bin/sh is /usr/bin/dash; ls (uutils coreutils) 0.10.0
+2026-11-28T19:51:28.8158030Z websockets-15.0.1-py3-none-any.whl: OK
+2026-11-28T19:51:30.1166430Z node-v22.23.5-linux-x64.tar.xz: OK
+2026-11-28T19:51:35.8269900Z 
+2026-11-28T19:51:35.8270652Z added 2 packages in 4s
+2026-11-28T19:51:36.1109646Z python3 is /usr/bin/python3: PyYAML 6.0.3; websockets 15.0.1
+2026-11-28T19:51:36.1145762Z v22.23.5
+2026-11-28T19:51:36.1306976Z 2.1.302 (Claude Code)
+2026-11-28T19:51:36.1382189Z quality's tools: ruff 0.17.3; shellcheck 0.11.0
+2026-11-28T19:51:36.1483225Z ##[group]Run # a persistent runner's job keeps to its own HOME and TMPDIR, the ones linux-tools.sh made under
+2026-11-28T19:51:36.1485025Z [36;1m# a persistent runner's job keeps to its own HOME and TMPDIR, the ones linux-tools.sh made under[0m
+2026-11-28T19:51:36.1486605Z [36;1m# RUNNER_TEMP, which the runner empties after each job; never the runner login's own[0m
+2026-11-28T19:51:36.1487570Z [36;1mif [ "${RUNNER_ENVIRONMENT:-}" = self-hosted ]; then[0m
+2026-11-28T19:51:36.1488566Z [36;1m  export HOME="$RUNNER_TEMP/home" TMPDIR="$RUNNER_TEMP/tmp" GIT_CONFIG_GLOBAL="$RUNNER_TEMP/home/.gitconfig"[0m
+2026-11-28T19:51:36.1490220Z [36;1m  [ -f "$HOME/.linux-path" ] || { echo "check-linux: this head's linux-tools.sh predates the self-hosted lane: rebase onto main"; exit 1; }[0m
+2026-11-28T19:51:36.1491308Z [36;1mfi[0m
+2026-11-28T19:51:36.1492112Z [36;1m# LINUX_TOOLS=1: linux-tools.sh ran, so the quality gate fails on a missing ruff or shellcheck (code-quality S3)[0m
+2026-11-28T19:51:36.1493228Z [36;1mexport PATH="$(cat "$HOME/.linux-path")" LINUX_TOOLS=1[0m
+2026-11-28T19:51:36.1493905Z [36;1md=.github/ci; [ -f "$d/share.sh" ] || d=.circleci[0m
+2026-11-28T19:51:36.1494500Z [36;1mbash "$d/share.sh" linux "wharf-runs-jobs"[0m
+2026-11-28T19:51:36.1543573Z shell: /usr/bin/bash -e {0}
+2026-11-28T19:51:36.1543850Z ##[endgroup]
+2026-11-28T19:51:36.7884366Z === bash modules/wharf-runs/tests/check.sh --shard jobs
+2026-11-28T19:51:36.8399301Z == C1: every bin/ name is free on a stock PATH (tidy sits in libexec/, reached as `regatta tidy`)
+2026-11-28T19:51:37.1016883Z   ok   regatta which tidy: /home/runner/work/widget/widget/modules/wharf-runs/libexec/tidy
+2026-11-28T19:51:37.1018464Z == lib/core_path.py is wharf's, byte for byte (one finder, two copies: a process loads both modules)
+2026-11-28T19:51:37.1031542Z   ok   identical
+2026-11-28T19:51:37.1370816Z == lanes: 1, printed as it runs
+2026-11-28T19:51:37.1412110Z == lane 1 of 1: node test_hail test_clock test_berth test_canary_probe (printed as it runs)
+2026-11-28T19:51:37.1572386Z == node
+2026-11-28T19:51:39.1782394Z   ok   identity writer lock cleanup: success
+2026-11-28T19:51:39.1796521Z   ok   identity writer lock cleanup: failure
+2026-11-28T19:51:39.1815110Z   ok   identity writer lock cleanup: foreign
+2026-11-28T19:51:39.1816373Z   ok   identity writer lock cleanup: overridden
+2026-11-28T19:51:39.1817416Z   ok   node identity writer preserves the next writer's lock and cleans up only its own
+2026-11-28T19:51:39.1818681Z == N1: the templates render from the fixture config, nothing left unfilled
+2026-11-28T19:51:39.1819622Z [fixture: 440 lines omitted]
+2026-11-28T19:51:57.3638483Z   ok   …fetches Node's linux-x64 build
+2026-11-28T19:51:57.3639349Z [fixture: 6 lines omitted]
+2026-11-28T19:51:57.3643575Z   ok   …fetches Node's linux-arm64 build
+2026-11-28T19:51:57.3644375Z [fixture: 1485 lines omitted]
+2026-11-28T19:54:59.0890545Z   ok   …past the root gate
+2026-11-28T19:54:59.0891278Z == N6: no private word in the templates, the tool, this suite or a render
+2026-11-28T19:54:59.0892159Z   --   the publish gate's word list: no list here, skipped
+2026-11-28T19:54:59.0892948Z   --   the overlay's private names: no list here, skipped
+2026-11-28T19:54:59.0893477Z 
+2026-11-28T19:54:59.0893738Z node: all ok
+2026-11-28T19:54:59.0894226Z   (node: 200 s, exit 0)
+2026-11-28T19:54:59.0894757Z == test_hail
+2026-11-28T19:54:59.0895326Z fleet message peers: nodes need no placement alias
+2026-11-28T19:54:59.0896710Z   ok   fleet names discovered, configured aliases win, self and unsafe names excluded
+2026-11-28T19:54:59.0897731Z   ok   the harness's existing peers remain placement-only
+2026-11-28T19:54:59.0898551Z   ok   berth offers no fleet-only node to placement
+2026-11-28T19:54:59.0899331Z   ok   harness --host still refuses a fleet-only node
+2026-11-28T19:54:59.0900279Z   ok   hosts get --cached reads the local ref without fetching or taking the queue lock
+2026-11-28T19:54:59.0901862Z [fixture: 353 lines omitted]
+2026-11-28T19:55:57.6155253Z   ok     said
+2026-11-28T19:55:57.6156418Z   ok   an answer in the sender's name: refused where the frame is built
+2026-11-28T19:55:57.6157286Z   ok     said
+2026-11-28T19:55:57.6158011Z   ok   hail's ROADS are helm's surfaces.py default and known names
+2026-11-28T19:55:57.6158693Z 
+2026-11-28T19:55:57.6159023Z test_hail: all passed
+2026-11-28T19:55:57.6159596Z   (test_hail: 60 s, exit 0)
+2026-11-28T19:55:57.6160212Z == test_clock
+2026-11-28T19:55:57.6160983Z list: launchd here and on the peer, Orca here and on the Orca this one drives
+2026-11-28T19:55:59.6310341Z   ok   list exits 0
+2026-11-28T19:55:59.6336340Z   ok   …a script job
+2026-11-28T19:55:59.6337152Z   ok   …its pid, from launchctl list
+2026-11-28T19:55:59.6356106Z   ok   …a dated job is a one-shot
+2026-11-28T19:55:59.6356846Z   ok   …the night job's calendar
+2026-11-28T19:55:59.6357510Z [fixture: 527 lines omitted]
+2026-11-28T19:56:48.1122946Z   ok   …no placeholder left
+2026-11-28T19:56:48.1123605Z   ok   board --json
+2026-11-28T19:56:48.1124251Z   ok   an unknown verb: usage, exit 2
+2026-11-28T19:56:48.1124990Z   ok   --help
+2026-11-28T19:56:48.1125767Z 
+2026-11-28T19:56:48.1126153Z all clock tests pass
+2026-11-28T19:56:48.1126816Z   (test_clock: 50 s, exit 0)
+2026-11-28T19:56:48.1127467Z == test_berth
+2026-11-28T19:56:48.1128277Z privacy: the scope's berths, in order, crossed with the clone hosts
+2026-11-28T19:56:48.1129197Z   ok   berths in the scope's order
+2026-11-28T19:56:48.1129960Z   ok     a host the repo is not cloned on is left out
+2026-11-28T19:56:50.1296625Z   ok   berths and clone hosts that share none: no berth, exit 3
+2026-11-28T19:56:50.1306297Z   ok   an open scope whose repos is a string beside it: no crash, the berths as before
+2026-11-28T19:56:50.1325953Z   ok     …saying why
+2026-11-28T19:56:50.1327074Z   ok   a scope with no berths: dispatch's order before berth (each peer, then here)
+2026-11-28T19:56:50.1328277Z log-only (neither key set): the first that answers, the load rule's pick beside it
+2026-11-28T19:56:50.1329516Z   ok   a loaded peer: still the pick, the load rule would take this Mac
+2026-11-28T19:56:50.1330547Z   ok   a peer that does not answer is no candidate
+2026-11-28T19:56:50.1331499Z   ok     …this Mac still answers: a pick
+2026-11-28T19:56:50.1332340Z   ok     the peer's row says it did not answer
+2026-11-28T19:56:50.1333221Z enforced (the keys set without log)
+2026-11-28T19:56:50.1334048Z   ok   the first host with a slot under load-max: taken
+2026-11-28T19:56:50.1335047Z   ok   the first loaded, a later one lighter by the margin: the later one
+2026-11-28T19:56:50.1336493Z   ok     lighter, but not by the margin: the first stays the pick (its cap refuses at fire time)
+2026-11-28T19:56:50.1337805Z   ok   the first full: a later one with a slot, whatever its load (no bar to beat)
+2026-11-28T19:56:52.1497343Z   ok   a peer whose dispatch predates --slots counts as free
+2026-11-28T19:56:52.1516051Z   ok   `1.5 log`: log-only again
+2026-11-28T19:56:52.1526584Z   ok   load-max set alone, load-margin unset: enforced, the margin at its default (landing review 19)
+2026-11-28T19:56:52.1536331Z a torn registry: no candidates, exit 3, the reason names it (landing review B1)
+2026-11-28T19:56:52.1576252Z   ok   a repos.json that will not read: refused, never every host
+2026-11-28T19:56:52.1577221Z   ok     …the reason names the registry
+2026-11-28T19:56:52.1577754Z the row, the time (G4: no model call, under 2 s)
+2026-11-28T19:56:52.1578298Z   ok   a pick takes under 2 s
+2026-11-28T19:56:52.1578923Z   ok   its row in berth.jsonl: the repo, the pick, each host's samples, the scope
+2026-11-28T19:56:52.1579771Z   ok   the peer read over its wharf-runs/ssh alias, BatchMode, 10 s connect
+2026-11-28T19:56:52.1580302Z dispatch: --slots, and --on auto placing by berth
+2026-11-28T19:56:52.1580655Z   ok   --slots: the busy runs and the cap
+2026-11-28T19:56:52.1581065Z   ok   the default is auto: berth picks this Mac (enforced, the peer loaded)
+2026-11-28T19:56:52.1581544Z   ok     …and nothing is scheduled on the peer
+2026-11-28T19:56:54.1726937Z   ok   log-only: the first berth that answers (the peer), as dispatch did before
+2026-11-28T19:56:54.1736258Z   ok     scheduled on the peer through its alias
+2026-11-28T19:56:54.1737044Z   ok   a repo no berth may take: refused
+2026-11-28T19:56:54.1738374Z   ok     …saying so
+2026-11-28T19:56:56.1827370Z   ok   --dry-run: berth asked with --no-log, no row in the log-only week (landing review 21)
+2026-11-28T19:56:56.1828555Z   ok   --on a host with no wharf-runs/ssh alias: refused
+2026-11-28T19:56:56.1828980Z 
+2026-11-28T19:56:56.1829444Z test_berth: all passed
+2026-11-28T19:56:56.1829928Z   (test_berth: 7 s, exit 0)
+2026-11-28T19:56:56.1830431Z == test_canary_probe
+2026-11-28T19:56:56.1830902Z which logins
+2026-11-28T19:56:56.1831346Z   ok   --dry-run
+2026-11-28T19:56:56.1831837Z   ok   an enabled claude login set up here
+2026-11-28T19:56:56.1832605Z   ok   …and the primary
+2026-11-28T19:56:56.1833312Z   ok   …not parked (disabled, another provider, not here, another row's login)
+2026-11-28T19:56:56.1834196Z   ok   …not codex-x (disabled, another provider, not here, another row's login)
+2026-11-28T19:56:56.1835059Z [fixture: 59 lines omitted]
+2026-11-28T19:57:04.2476502Z   ok   no enabled login here: nothing to probe, not a failure
+2026-11-28T19:57:04.2477448Z   ok   …said
+2026-11-28T19:57:04.2477986Z   ok   rows that are not JSON: exit 2
+2026-11-28T19:57:06.2492689Z   ok   an unknown flag: refused
+2026-11-28T19:57:06.2493311Z 
+2026-11-28T19:57:06.2493702Z all canary-probe tests pass
+2026-11-28T19:57:06.2494322Z   (test_canary_probe: 10 s, exit 0)
+2026-11-28T19:57:06.2534103Z == lane 1 of 1 — exit 0, 327 s
+2026-11-28T19:57:06.2593577Z == lanes: all ended in 329 s
+2026-11-28T19:57:06.2689728Z === rc=0 330s
+2026-11-28T19:57:06.2818419Z Post job cleanup.
+2026-11-28T19:57:06.3876059Z [fixture: 12 lines omitted]
+2026-11-28T19:57:06.6582506Z Cleaning up orphan processes
+2026-11-28T19:57:06.7036006Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/

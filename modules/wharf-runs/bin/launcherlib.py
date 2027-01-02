@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Callable, Optional, Sequence
 
 ASK_TIMEOUT = 30   # rc-hosts probes the build in place (claude-host --version, 10 s); a wedged one is bare
 
@@ -48,3 +49,24 @@ def through(argv, launcher, claude_words=("claude",)):
     if argv and argv[0] in claude_words:
         return [str(launcher), "claude", *argv[1:]]
     return [str(launcher), *argv]
+
+
+# `rc-hosts --job`'s whole list: name -> (the rig's tool, its words). claude-host's own list is compiled in and a
+# rebuild voids its grants, so a rig's job that must open a cloud drive's file goes through rc-hosts, which that list
+# holds. A row hands its tool the grant: fixed words only, never a caller's.
+JOBS = {"discord-ideas": ("discord-rig", ("ideas",))}
+
+
+def run_job(words: Sequence[str], tool: Optional[Callable[[str], object]]) -> int:
+    """`rc-hosts --job NAME`: become that row's tool, found by the core's `tool` lookup (exec: same pid, so launchd's
+    signals and claude-host's wait reach it). 2, with nothing run, for any other words or a rig not installed."""
+    if len(words) != 1 or words[0] not in JOBS:
+        print("rc-hosts: --job takes one of: %s" % ", ".join(sorted(JOBS)), file=sys.stderr)
+        return 2
+    name, verb = JOBS[words[0]]
+    path = tool(name) if tool else None
+    if not path:
+        print("rc-hosts: --job %s: %s is not installed" % (words[0], name), file=sys.stderr)
+        return 2
+    sys.stdout.flush()
+    os.execv(sys.executable, [sys.executable, str(path), *verb])

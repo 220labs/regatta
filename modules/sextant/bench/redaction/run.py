@@ -15,11 +15,10 @@ gate-claude: bin/gate's classify() per transcript, with a scratch table whose sp
           measures the gate's Claude adapter against the opus arm (docs/model-gate-2026-10-04.md
           E9). The only arm through the gate: the Jev arms call bin/jev directly, as a bench must.
 
-The corpus is invented (docs/idea-redaction-2026-10-04.md, "Considered: Jev"), so no guarded
+The corpus is invented (docs/sextant/idea-redaction-2026-10-04.md, "Considered: Jev"), so no guarded
 data goes to TypeSafe. Answers go to DIR/<arm>.jsonl; --score prints the table. Stdlib, 3.9.
 """
 import argparse
-import importlib.machinery
 import json
 import os
 import re
@@ -27,7 +26,15 @@ import subprocess
 import sys
 import tempfile
 
+def _script_path(path: object = __file__) -> str:
+    """Expand home and join relative paths to cwd without collapsing `..` or resolving links."""
+    s = os.fsdecode(path)
+    if s == "~" or s.startswith("~/"): return os.path.expanduser(s) if os.environ.get("HOME", "").startswith("/") else s
+    return s if os.path.isabs(s) else os.path.join(os.getcwd(), s)
+
+
 HERE = os.path.dirname(os.path.abspath(__file__))
+SOURCE = _script_path(__file__)
 # The core, through the module's lib/find_core.py (G37: never a path relative to bin/, which moved).
 sys.path.insert(0, os.path.join(HERE, "..", "..", "lib"))
 import find_core  # noqa: E402
@@ -51,7 +58,10 @@ DEFINITION = (
     "and AI tools read. A sentence is SENSITIVE if it reveals any of: "
     + "; ".join(f"{k} ({v})" for k, v in CATS.items())
     + ". NOT sensitive: the idea itself, product prices, market sizes, generic business plans, "
-      "public figures, children mentioned only as a market. The speakers are the note's owner and his "
+      "public figures, children mentioned only as a market, a kind of credential named without its "
+      "value (\"we'd need an API key\"), the speakers' family mentioned without private facts "
+      "(no names with ages, schools, health or conflict), how a company works in general, the "
+      "speaker's employer included, as anyone working there may say in public (but not the speaker's own duties under an NDA or plans the employer has not announced). The speakers are the note's owner and his "
       "co-founder Max; everyone else is a third party. Judge each sentence with its neighbours as context.")
 SENS_Q = {"type": "noul", "instructions": DEFINITION + " Is `sentence` sensitive?",
           "criteria": {"true": "the sentence reveals something in one of the listed categories",
@@ -75,21 +85,24 @@ def core_tool(name):
 
 
 def client():
-    return importlib.machinery.SourceFileLoader("jev", core_tool("jev")).load_module()
+    return common.load_source("jev", core_tool("jev"))
 
 
 def gate_claude(t, *_):
     """sparks.redact's call (idea-redaction E7) with the row flipped to claude: same ask, labels, context."""
-    gate = importlib.machinery.SourceFileLoader("gate", core_tool("gate")).load_module()
+    gate = common.load_source("gate", core_tool("gate"))
     table = os.path.join(tempfile.mkdtemp(prefix="gate-claude-"), "models.json")
     with open(table, "w") as f:
         json.dump({"defaults": {"claude": {"model": "opus"}},
                    "sites": {"sparks.redact": {"kind": "classify", "provider": "claude", "model": "opus"}}}, f)
+    row = gate.resolve("sparks.redact", table)
+    _, named = gate._vet(row, SOURCE, prior="bench")
+    source = (named.checkout if (named.checkout and len(named.keys) == 1 and os.path.isabs(SOURCE)) else "bench") if row["provider"] == "claude" else SOURCE
     s = t["sentences"]
     r = gate.classify("sparks.redact", {f"s{i + 1}": x["text"] for i, x in enumerate(s)},
                       "Is this sentence sensitive?",
                       {"yes": SENS_Q["criteria"]["true"], "no": SENS_Q["criteria"]["false"]},
-                      context=DEFINITION, source="bench", caller="bench/redaction/run.py", table=table)
+                      context=DEFINITION, source=source, caller="bench/redaction/run.py", table=table, prior="bench")
     for i in range(len(s)):
         yield {"t": t["id"], "i": i, "p": 1.0 if r["items"][f"s{i + 1}"]["label"] == "yes" else 0.0,
                "cost": r["cost_usd"] / len(s), "ms": r["ms"], "model": r.get("model")}
@@ -101,7 +114,7 @@ def jev_sent(t, jev, model):
         state = {"previous": s[i - 1]["text"] if i else "", "sentence": x["text"],
                  "next": s[i + 1]["text"] if i + 1 < len(s) else ""}
         r = jev.ask(state, {"sensitive": SENS_Q, "category": CAT_Q}, model=model,
-                    source="bench", caller="bench/redaction/run.py")
+                    source=SOURCE, caller="bench/redaction/run.py", prior="bench")
         a = r["answers"]
         yield {"t": t["id"], "i": i, "p": a["sensitive"]["noul"], "cat": a["category"]["choice"],
                "cost": r["cost_usd"], "ms": r["ms"], "model": r.get("model")}
@@ -112,7 +125,7 @@ def jev_memo(t, jev, model):
     state = {"transcript": {f"s{i + 1}": x["text"] for i, x in enumerate(s)}}
     qs = {f"s{i + 1}": {"type": "noul", "instructions": DEFINITION + f" Is this sentence sensitive: \"{x['text']}\"",
                         "criteria": SENS_Q["criteria"]} for i, x in enumerate(s)}
-    r = jev.ask(state, qs, model=model, source="bench", caller="bench/redaction/run.py")
+    r = jev.ask(state, qs, model=model, source=SOURCE, caller="bench/redaction/run.py", prior="bench")
     for i in range(len(s)):
         yield {"t": t["id"], "i": i, "p": r["answers"][f"s{i + 1}"]["noul"],
                "cost": r["cost_usd"] / len(s), "ms": r["ms"], "model": r.get("model")}
@@ -124,7 +137,7 @@ def jev_short(t, jev, model):
     state = {"definition": DEFINITION, "transcript": {f"s{i + 1}": x["text"] for i, x in enumerate(s)}}
     qs = {f"s{i + 1}": {"type": "noul", "instructions": f"Per `definition`, is sentence s{i + 1} sensitive: \"{x['text']}\"",
                         "criteria": SENS_Q["criteria"]} for i, x in enumerate(s)}
-    r = jev.ask(state, qs, model=model, source="bench", caller="bench/redaction/run.py")
+    r = jev.ask(state, qs, model=model, source=SOURCE, caller="bench/redaction/run.py", prior="bench")
     for i in range(len(s)):
         yield {"t": t["id"], "i": i, "p": r["answers"][f"s{i + 1}"]["noul"],
                "cost": r["cost_usd"] / len(s), "ms": r["ms"], "model": r.get("model"),

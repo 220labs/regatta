@@ -8,14 +8,22 @@
                      refs/regatta/hosts only when it changed (--refresh, the sweep's: whatever it says).
                      dispatch-queue starts it detached from the sweep and at each claim (its sample_soon); with
                      --refresh it then starts `reef apply` where `lighthouse/reef` has a line, or a node asked for
-                     its one seed (bin/reef). Never a
+                     its one seed (bin/reef), and at most hourly `account reread` (every login here cooling down read
+                     once more: claude-lock-reread, reread_soon). Never a
                      session's job, bar --no-history (reef plan's): it reads the history and adds no point, as
                      `hosts read` samples
-    hosts [read] [--json]
+    hosts [read] [--json] [--scope NAME]
                      every host's row merged with the fleet's queue, the logins and this host's peer records: the
                      page's state. This host's row is sampled here, never pushed; every other host with a row on the
                      ref is the ref's, `no_sample` where that row does not parse (a host that never put one is not
-                     listed, and a retired host's row stays until removed by hand). Without --json, a line per host
+                     listed). `dispatch-queue retire HOST --why TEXT` hides a retired host, including this host's
+                     local sample, until the owner un-retires it. Without --json, a line per host and retirement
+
+    hosts --json --scope NAME
+                     inside that confidential scope only (exit 3 outside, on ambiguous membership or an unreadable
+                     registry): its own runs, queue entries and login windows, with authorized reads on configured
+                     ssh peers. A peer without its anchor can read facts from a member clone. Missing sources stay
+                     unread; no scoped sample can be published. The shared reader and sampler do not use this road.
 
 Where the numbers come from. The runs: the run record files (run-seed-runs/*.json), read in process through
 dispatch-rc's live() with no reaping — never `dispatch-rc status`, whose status() ends a running orphan
@@ -23,24 +31,42 @@ dispatch-rc's live() with no reaping — never `dispatch-rc status`, whose statu
 `dispatch --slots` and `dispatch-queue reserved`. The logins: `account limits --all --parked --json --cached`,
 whose rows map a record's `config_dir` to its label: a run's login is the record's `login` (dispatch's pick, the
 default login's included), else its `config_dir`'s label; a record with neither reads `login: null`.
+The load's sources (`load_by`, reef-blame-fix): the cores each class of process used over a second, from two
+readings of each process's CPU time with its reaped children's (/proc on Linux; ps and proc_pid_rusage on macOS, so a suite's
+short-lived processes count), each process judged by its nearest marked ancestor: this login's runs and checks (each live run record's claude, the confined ones too, and each
+wharf-runs `check`, by its program's path), CI's runners (CI_MARKS, by the program's name), another login's, this login's other work, the system. Cores only, never a command;
+the history keeps the runs' part of the CPU as each point's fifth number, and as its sixth the slot share's (these runs
+plus all its other users run: `wharf-runs/slot-share`), which reef reads (bin/reef). The sixth is in the history alone: a
+field of its own on the row would push the hosts ref at every sample (dispatch-queue's row_sig).
 
-The fence (the review's finding 1). A row leaves the host, so: the core's registry_unreadable() first — a
-registry that does not read drops every run (`runs: null`, `fence.unreadable`); else each run's repo is judged
-by the core's scope_resolver over every confidential scope (target() by its checkout, and the run's worktree by
-its path), and a run in any of them, or split between them, is a count in `fence.confined`, never a row. The
-reader keeps the fleet store (a finish is a fleet entry like a build since finish-as-task), drops every
-`local=*` store and any `confined` entry, and passes an entry's names and numbers only (no args, env, note or
+The fence (the review's finding 1; names-open S19). A row leaves the host, so: the core's read_registry() first —
+when only registry classification fails on records already in hand, `fence.unreadable` is True and each eligible run
+is projected confidential with its independently known repo and/or topic (and no private fields); an absent/unread
+run source still yields `runs: null` with `fence.runs_unread: true`. Otherwise each run's repo is judged by the
+core's scope_resolver over every confidential scope (target() by its checkout, and the run's worktree by its path).
+A run in any of them, or split between them, is a row marked `"confidential": true` that names its known repo and/or
+topic independently, its state and times, and nothing of its work or who runs it (`session` and `login` null), counted
+in `fence.listed`. One whose repo and topic are both unknown is no row and counts in `fence.confined`: each run is a
+row or a count, never both. The reader keeps the fleet store (a finish is a fleet entry like a build since
+finish-as-task) and drops every `local=*` store; a confidential scope's fleet entry (its `confined` flag, its repo's
+scope, or an in-hand fleet entry when registry classification fails) is kept by the same rule, with its known repo
+and/or topic, state, kind, priority and times alone (confined_entry). An open entry passes its names and numbers only (no args, env, note or
 cwd): its pin's kind, a held pin's why in fixed words (HELD_WORDS, never the reason's text) and the waiting session's
-first 8 (`by`) since S4 of docs/engine-room-2026-11-02.md, which also put the check slots and the feature names in the
+first 8 (`by`) since S4 of docs/engine-room-2026-11-02.md, which also put the feature names in the
 row. A row carries numbers and registry names: a repo is its registry key (a path outside the projects
 folder is its last part), every text is cut of anything that reads as a path, and dispatch-queue refuses a
 row holding one. Exit 0; 2 for a usage error or no core; 6 when --put could not write. Python 3.9, stdlib only.
 """
 import argparse
+try:
+    import ctypes
+except ImportError:   # a Python built without it: macOS then sums no children
+    ctypes = None
 import json
 import os
 import platform
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -56,13 +82,16 @@ HISTORY = 48            # samples kept in a row: about 8 h at the sweep's 10 min
 HISTORY_STEP = 9 * 60   # s between kept samples: a claim samples every 30 s at most, and its point replaces the last
                         # one inside this step, so the 48 points stay about 8 h whatever the claims do
 NEAR = 0.3              # a rule within 30 % of its limit is `near`
+HEADROOM_WORDS = ("avail", "swap", "rate", "battery", "swapuse", "disk", "segments")   # a wharf-runs/headroom line's words
 KEEP_STORES = ("fleet",)   # the reader's store: a scope's local queue never leaves its host (a finish is a fleet entry since finish-as-task)
 ENTRY_KEYS = ("key", "topic", "state", "priority", "kind", "host", "prefer", "prefer_off", "running_on", "queued_at",
-              "put_at", "claimed_at", "claimed_by", "attempts", "needs", "last_refusal", "refused_by",
-              "pin_kind", "pinned_why", "by")   # S4: the pin's kind, a held pin's why (in fixed words) and the session
+              "put_at", "ship_at", "claimed_at", "claimed_by", "attempts", "needs", "last_refusal", "refused_by",
+              "pin_kind", "pin_why", "pinned_why", "model_why", "account_why", "by",   # pin reasons are scrubbed below
+              "relayed_at", "ran_on", "uncertain", "unseen_s")
 # A held pin's why (dispatch-queue's held_here) in fixed words: the reason names a commit, and a later one could name a
 # path or a branch, so the page gets the kind of reason, never its text (S4; the first match wins)
-HELD_WORDS = (("answers wait", "answers wait in its worktree there"),
+HELD_WORDS = (("diverged work:", "diverged work: branch reconciliation needed"),
+              ("answers wait", "answers wait in its worktree there"),
               ("uncommitted", "uncommitted work in its worktree there"),
               ("origin did not answer", "origin did not answer, so its commits there are unproved"),
               ("commits origin lacks", "commits origin lacks in its worktree there"))
@@ -75,7 +104,8 @@ PATHISH = re.compile(r"(?:^|(?<=[\s(\[\"'=,:`<|]))(?:~/|/[A-Za-z])[^\s,;)\]\"'`>
 URLISH = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+|git@\S+")   # a git error quotes the home's URL: owner and repo
 ADDRISH = re.compile(r"[^\s@()<>\"',;]+@[^\s@()<>\"',;]+")   # account's judge() quotes a login's address in `why`
 TIMEOUT = 60
-PUT_TIMEOUT = 480       # s for `hosts put`: three tries of a 45 s lock wait, a 30 s fetch and a 60 s push, with room
+PUT_TIMEOUT = 480       # s for `hosts put`: HOSTS_PUT_BUDGET (75 s) + its slowest try (three 45 s lock / 30 s fetches and a 60 s push: 360 s, the timeouts' sum), with room
+REFRESH_LOCK_WAIT = 20  # s: a sweep's --refresh waits briefly for a claim's sample, never 8 min stacked behind a stuck one
 
 
 def now():
@@ -95,7 +125,7 @@ def peer(name):
     if v:
         return Path(v)
     mod = {"dispatch": "wharf-runs", "dispatch-queue": "wharf-runs", "dispatch-rc": "wharf-runs", "headroom": "wharf-runs",
-           "account": "lighthouse"}.get(name)
+           "account": "lighthouse", "keel": "keel"}.get(name)
     if mod:
         p = Path(__file__).resolve().parents[2] / mod / "bin" / name
         if p.is_file():
@@ -103,22 +133,77 @@ def peer(name):
     return common.tool(name)
 
 
+def _descendants(pid: int) -> list:
+    """PID's live child tree, leaves first (dispatch-queue's _descendants); [] if ps fails."""
+    try:
+        r = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid="], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if r.returncode != 0:
+        return []
+    kids = {}
+    for line in r.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            kids.setdefault(int(parts[1]), []).append(int(parts[0]))
+    found, todo = [], [pid]
+    while todo:
+        for c in kids.get(todo.pop(), []):
+            found.append(c)
+            todo.append(c)
+    return found[::-1]
+
+
+def _kill_tree(proc) -> None:
+    """SIGKILL PROC and its descendants and reap without hanging on inherited pipes."""
+    for dpid in _descendants(proc.pid) + [proc.pid]:
+        try:
+            os.kill(dpid, 9)
+        except OSError:
+            continue
+    try:
+        proc.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        for fh in (proc.stdout, proc.stderr):
+            if fh:
+                fh.close()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            return
+
+
 def run(name, *args, input=None, env=None, timeout=TIMEOUT):
-    """(exit, stdout) of peer NAME, or (None, "") when it is absent, would not start or ran past TIMEOUT."""
+    """(exit, stdout) of peer NAME, or (None, "") when it is absent, would not start or ran past TIMEOUT.
+    Stays in this process's group (so an outer sweep bound kills the whole tree) and kills descendants on timeout
+    so a timed-out git helper never holds the pipe open."""
     p = peer(name)
     if not p:
         return None, ""
     cmd = ([sys.executable] if name != "dispatch" else ["bash"]) + [str(p)] + list(args)
     try:
-        r = subprocess.run(cmd, input=input, capture_output=True, text=True, timeout=timeout,
-                           env=dict(os.environ, **(env or {})))
-    except (OSError, subprocess.TimeoutExpired):
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                env=dict(os.environ, **(env or {})))
+    except OSError:
         return None, ""
-    return r.returncode, r.stdout
+    done = False
+    try:
+        out, _ = proc.communicate(input=input, timeout=timeout)
+        done = True
+        return proc.returncode, out
+    except subprocess.TimeoutExpired:
+        _kill_tree(proc)
+        done = True
+        return None, ""
+    finally:
+        if not done and proc.poll() is None:
+            _kill_tree(proc)
 
 
-def run_json(name, *args, env=None):
-    rc, out = run(name, *args, env=env)
+def run_json(name, *args, env=None, timeout=TIMEOUT):
+    rc, out = run(name, *args, env=env, timeout=timeout)
     try:
         return json.loads(out) if out.strip() else None
     except ValueError:
@@ -154,8 +239,14 @@ def rc_mod():
 
 # ---- the logins ----------------------------------------------------------------------------------------
 
-def login_rows():
-    rows = run_json("account", "limits", "--all", "--parked", "--json", "--cached")
+def login_rows(unread=False, timeout=TIMEOUT):
+    """Login facts; scoped readers retain a failed or malformed response as None (a row's null limits is account's
+    own "no reading", never malformed)."""
+    rows = run_json("account", "limits", "--all", "--parked", "--json", "--cached", timeout=timeout)
+    if unread and (not isinstance(rows, list) or any(
+            not isinstance(r, dict) or not isinstance(r.get("label"), str) or not r["label"].strip()
+            or not (r.get("limits") is None or isinstance(r.get("limits"), dict)) for r in rows)):
+        return None
     return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
 
 
@@ -171,9 +262,11 @@ def login_map(rows):
 def login_of(rec, logins):
     """REC's login: the label dispatch recorded at its pick (`login`, which names the default login too), else the
     registry label of its config_dir; None when the record has neither or no login row names the dir."""
-    # a registry label: no address, no path (an `@` would put an address on the shared ref)
-    if isinstance(rec.get("login"), str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,60}", rec["login"]):
-        return rec["login"]
+    # a registry label: no address, no path (an `@` would put an address on the shared ref). A vendor build's remedy
+    # run keeps its Claude pick apart, in `remedy_account`
+    for name in ("login", "remedy_account") if rec.get("remedy") else ("login",):
+        if isinstance(rec.get(name), str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,60}", rec[name]):
+            return rec[name]
     d = rec.get("config_dir")
     if not isinstance(d, str) or not d:
         return None
@@ -201,44 +294,238 @@ def repo_name(repo):
     return os.path.basename(k.rstrip("/")) if k.startswith(("/", "~")) else k
 
 
+TYPED_KEY = re.compile(r"(?!\.)[\w.-]{1,255}(?:/(?!\.)[\w.-]{1,255})*")   # a registry key as typed: no path, no dot folder, no part a folder cannot be named
+
+
+def below_checkout(at, base):
+    """Whether a folder above AT, as spelled or with its links resolved, holds a `.git`, up to the projects folder BASE:
+    a look at the disk, for git's own answer is the same for no repo and for one it cannot read."""
+    stops = (base, os.path.realpath(base), "/")
+    for up in (os.path.dirname(at), os.path.realpath(os.path.dirname(at))):
+        while up not in stops:
+            if os.path.lexists(os.path.join(up, ".git")):
+                return True
+            up = os.path.dirname(up)
+    return False
+
+
+def scope_literals(reg):
+    """The repos a confidential scope of REG lists outright, `repos` holding them or not: a glob is no repo."""
+    scopes = (reg or {}).get("scopes")
+    lists = [sc.get("repos") for sc in (scopes.values() if isinstance(scopes, dict) else ()) if isinstance(sc, dict) and sc.get("confidential")]
+    return [e for rs in lists if isinstance(rs, list) for e in rs if isinstance(e, str) and not any(c in e for c in "*?[")]
+
+
+def below_listed(repo, at, base, entries):
+    """Whether the typed key REPO, at the path AT under the projects folder BASE, is a folder below one of ENTRIES: in any letter
+    case, and for an absolute entry (another home's too) by any tail of its path, as the core's confidential_takes reads one."""
+    word, at = repo.casefold(), at.casefold()
+    for e in entries:
+        try:
+            path = os.path.join(base, os.path.expanduser(e)).rstrip("/").casefold() if e else ""
+        except (OSError, RuntimeError, ValueError):
+            continue   # an entry no path can be has no folder below it
+        if path and at.startswith(path + "/"):
+            return True
+        parts = [p for p in path.split("/") if p] if e.startswith(("/", "~")) else []
+        if any(word.startswith("/".join(parts[i:]) + "/") for i in range(len(parts))):
+            return True
+    return False
+
+
+def named_repo(repo, reg=None, typed=False):
+    """REPO's name as a confidential row may say it, or None: a registry key, or a checkout's own root by its key form
+    (git's word; a folder a scope lists below one is no repo, names-open R5). TYPED: REPO is a queue entry's own name field, so
+    a plain key stands as it was typed where no folder here can be asked and none above it is a checkout or a registered
+    repo. The registry, where it reads, is asked first."""
+    if not isinstance(repo, str) or not repo or "\x00" in repo:
+        return None
+    try:
+        os.fsencode(repo)
+        key = common.repo_key(repo)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if not key:
+        return None
+    keys = (reg or {}).get("repos") or {}
+    if key not in keys:
+        base = str(common.PROJECTS)
+        at = repo if repo.startswith("/") else os.path.join(base, repo)
+        if typed and TYPED_KEY.fullmatch(repo) and not os.path.lexists(at):
+            listed = scope_literals(reg)
+            if repo not in listed and below_listed(repo, at, base, [*keys, *listed]):
+                return None   # a folder below a repo the registry or a confidential scope lists, cloned here or not
+            return None if below_checkout(at, base) else repo
+        top = common.git_checkout(at)   # None, never a raise, for a folder this login may not search
+        try:
+            if not top or os.path.realpath(top) != os.path.realpath(at):
+                return None
+        except (OSError, RuntimeError, ValueError):
+            return None
+    return (os.path.basename(key.rstrip("/")) if key.startswith(("/", "~")) else key) or None
+
+
+def branch_word(topic):
+    """TOPIC as a confidential row may say it: a branch's name, else None (the field may hold free text)."""
+    return topic if isinstance(topic, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", topic) else None
+
+
+def lost(reg):
+    """True where the registry REG is missing though this host must have one, by the core's own test: no run or entry is
+    known open."""
+    if reg is not None:
+        return False
+    try:
+        return common.repos_json() is not None or common.overlay_installed(dangling_too=True)
+    except OSError:
+        return True
+
+
 def fence(recs):
-    """(kept, confined, unreadable): the records whose repo and worktree are in no confidential scope, the count
-    of those that are, and whether the registry would not read (then kept is None: every run dropped). Every
-    scope walked (scope_resolver); a run split between scopes counts as confined, the safe side, and so does a
-    run whose record names a scope's own store (`queue=local=<scope>:…`, `local=_spawn`) or an `origin` scope."""
+    """(kept, confined, reg): the records whose repo and worktree are in no confidential scope, the records that are
+    (confined_rows names each by its repo and/or topic), and the registry read. When the registry does not read,
+    kept is None and every record is returned in confined with reg None so independently known names still project
+    without granting actions or classifying any record open (names-open S19). Every scope walked (scope_resolver); a
+    run split between scopes counts as confined, the safe side, and so does a run whose record names a scope's own
+    store (`queue=local=<scope>:…`, `local=_spawn`, a shared `scope=<scope>:…`) or an `origin` scope."""
     reg, torn = common.read_registry()
-    if torn:
-        return None, 0, True
+    if torn or lost(reg):
+        return None, list(recs), None
     resolve = common.scope_resolver(reg)
-    kept, confined = [], 0
+    kept, confined = [], []
     for st in recs:
         # a record with no repo is unknown, and unknown is never listed (the core's gather_fence): a count
         scopes, split = resolve.target(st.get("repo")) if st.get("repo") else (frozenset(), "no repo")
         # a run claimed from a scope's own store (a node's queue, a spawn out of a scope) or with an origin scope
-        # is that scope's, whatever repo it runs in: queue_view drops the same entry as confined
+        # is that scope's, whatever repo it runs in: queue_view marks the same entry confidential
         q = str(st.get("queue") or "")
-        own = bool(st.get("origin")) or q.startswith("local=")
+        own = bool(st.get("origin")) or q.startswith(("local=", "scope="))   # scope=: a scope's shared store (scope-queue)
         if own or scopes or split or (st.get("wt") and resolve.scopes(st.get("wt"))):
-            confined += 1
+            confined.append(st)
         else:
             kept.append(st)
-    return kept, confined, False
+    return kept, confined, reg
 
 
-def run_rows(m, live, logins):
+VENDOR_WORDS = (("codex", "codex"), ("agy", "antigravity"), ("antigravity", "antigravity"), ("gemini", "antigravity"))
+
+
+def run_state(m, st):
+    return "warm" if m.warm(st) else "waiting" if m.parked(st) else "busy"
+
+
+def started_at(st):
+    return int(st.get("started") or 0) if isinstance(st.get("started"), (int, float)) else 0
+
+
+def confined_rows(m, confined, reg=None):
+    """The CONFINED runs (fence's) as rows: a run's repo and/or topic (each shown independently when known),
+    its state, start and rank, `"confidential": true`, and never its session, login, vendor, worktree or any text
+    of it. One with neither a known repo nor a valid topic stays counted in fence.confined."""
     out = []
-    for st in live:
-        state = "warm" if m.warm(st) else "waiting" if m.parked(st) else "busy"
-        row = {"topic": str(st.get("topic") or "?")[:80], "repo": repo_name(st.get("repo")), "login": login_of(st, logins),
-               "started": int(st.get("started") or 0) if isinstance(st.get("started"), (int, float)) else 0,
-               "state": state, "session": str(st.get("session") or "")[:8]}
+    for st in confined:
+        repo = named_repo(st.get("repo"), reg)
+        topic = branch_word(st.get("topic"))
+        if not repo and not topic:
+            continue
+        row = {"topic": topic, "repo": repo, "login": None, "started": started_at(st),
+               "state": run_state(m, st), "session": None, "confidential": True}
         if st.get("prio") in ("low", "normal", "high", "force"):
             row["prio"] = st["prio"]
         out.append(row)
     return out
 
 
+def run_rows(m, live, logins):
+    out = []
+    for st in live:
+        row = {"topic": str(st.get("topic") or "?")[:80], "repo": repo_name(st.get("repo")), "login": login_of(st, logins),
+               "started": started_at(st), "state": run_state(m, st), "session": str(st.get("session") or "")[:8]}
+        if st.get("prio") in ("low", "normal", "high", "force"):
+            row["prio"] = st["prio"]
+        if row["login"] is None and st.get("mode") == "vendor":
+            # a vendor run's record names no login: its provider's word, so the desk's plan charges it against every
+            # row of that provider as account's run_on does (account-drain S4's review); a name only, never a path
+            words = " ".join(str(st.get(k) or "") for k in ("agent", "cli")).lower()
+            row["vendor"] = next((p for w, p in VENDOR_WORDS if w in words), "unknown")
+        out.append(row)
+    return out
+
+
 # ---- this host -----------------------------------------------------------------------------------------
+
+DRAIN_DAY = 86400        # s: the drain line's lifts a row counts (account's drain_note, one row per login and kind a gap)
+DRAIN_CHUNK = 262144     # bytes of drain.jsonl read at a time, from its end back to the day's first row
+
+
+def drain_view(h, env):
+    """{mode, lifts, granted, granted_by, starved}: this host's `lighthouse/drain` mode as account's judge reads it
+    (`account drain-mode`; `off` with `unread` where it does not answer, as judge reads such a line), and the `lift`
+    rows account's pick wrote to the log dir's drain.jsonl in the last day: those it would have granted (lifts) and
+    those it did (granted). S4: granted_by counts the granted `lift` rows and the started `lend` rows (overdraw-log's) per login whose pick was in no
+    confidential scope (`fenced` false: a row without it, or fenced, is never named by login), and granted_last the
+    newest one's stamp, for the desk's back-off (R15); starved, the stamps of account's `starved` rows (own work refused on a lend row while its loans stood: R10),
+    numbers only. lifts None where the log does not read."""
+    rc, out = run("account", "drain-mode", env=dict(env, DRAIN_HOST=h))
+    word = out.strip()
+    mode = word[len("mode="):] if rc == 0 and word.startswith("mode=") else None
+    view = {"mode": mode if mode in ("on", "advise", "off") else "off"}
+    if view["mode"] != mode:
+        view["unread"] = True
+    since, lifts, granted, by, last, starved = now() - DRAIN_DAY, 0, 0, {}, {}, []
+    try:
+        rows = day_rows(common.LOG_DIR / "drain.jsonl", since)
+    except FileNotFoundError:
+        rows = []
+    except OSError:
+        return dict(view, lifts=None, granted=None)
+    for r in rows:
+        if r.get("kind") == "lift":
+            lifts += 1
+            granted += r.get("granted") is True
+        # a lend counts once its job started (overdraw-log's `started` row): a pick's own lend row may be a judge's
+        if (r.get("kind") in ("lift", "lend") and r.get("granted") is True and r.get("fenced") is False
+                and (r.get("kind") == "lift" or r.get("started") is True)
+                and isinstance(r.get("account"), str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,60}", r["account"])):
+            by[r["account"]] = by.get(r["account"], 0) + 1
+            if isinstance(r.get("at"), (int, float)) and not isinstance(r.get("at"), bool):
+                last[r["account"]] = max(last.get(r["account"], 0), int(r["at"]))
+        # account's own starved row; the desk's copy of a host's (drain record's, with its stamp) is never sent back
+        if (r.get("kind") == "starved" and "stamp" not in r and isinstance(r.get("at"), (int, float))
+                and not isinstance(r.get("at"), bool)):
+            starved.append(int(r["at"]))
+    return dict(view, lifts=lifts, granted=granted, granted_by=by, granted_last=last, starved=sorted(starved)[-50:])
+
+
+def day_rows(path, since):
+    """The JSON rows of PATH stamped at or after SINCE, read back from its end a chunk at a time until a chunk's
+    first whole row is older (on the ops host S1's desk rows share the file, so a fixed tail covers less than a day)."""
+    with open(path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        pos, buf, out = f.tell(), b"", []
+        while pos > 0:
+            step = min(DRAIN_CHUNK, pos)
+            pos -= step
+            f.seek(pos)
+            buf = f.read(step) + buf
+            lines = buf.split(b"\n")
+            buf = lines.pop(0) if pos > 0 else b""   # a part line at the chunk's start waits for the chunk before it
+            older = False
+            for raw in reversed(lines):
+                try:
+                    r = json.loads(raw.decode("utf-8", "replace"))
+                except ValueError:
+                    continue
+                if not isinstance(r, dict) or not isinstance(r.get("at"), (int, float)):
+                    continue
+                if r["at"] < since:
+                    older = True
+                    continue
+                out.append(r)
+            if older:
+                break
+    return out
+
 
 def host_here(h=None):
     return (h or os.environ.get("DISPATCH_HOST") or common.host_name() or "").lower()
@@ -246,7 +533,7 @@ def host_here(h=None):
 
 def role(h):
     try:
-        if h == (common.LAPTOP or "").lower():
+        if common.is_laptop(h):
             return "laptop"
         if h in {v.lower() for v in common.scope_yards().values()}:
             return "scope host"
@@ -294,11 +581,49 @@ def node_scope_mark(h=None):
         return unread
 
 
-def builder_row():
-    """True on a builder user's row (`<host>-<vendor>`, the config dir's `wharf-runs/host`, which builder-host make
-    writes): another user on a Mac, no ssh host, so hail's message discovery never takes it as an automatic peer."""
+BUILDER_BYTES = 64 << 10   # dispatch-rc's PEER_BYTES, for bounded_lines
+
+
+def bounded_lines(path):
+    """dispatch-rc's bounded_lines: a small regular config file's stripped lines (no link followed, no FIFO opened to
+    block, no size past BUILDER_BYTES). None when absent; anything else unreadable or non-regular raises ValueError."""
     try:
-        return bool(((common.config_lines("wharf-runs/host") or [""])[0] or "").strip())
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise ValueError("%s does not read: %s" % (path, e.strerror or type(e).__name__))
+    try:
+        fs = os.fstat(fd)
+        if not stat.S_ISREG(fs.st_mode) or fs.st_size > BUILDER_BYTES:
+            raise ValueError("%s is no small regular file" % path)
+        raw = os.read(fd, BUILDER_BYTES + 1)
+        if len(raw) > BUILDER_BYTES:
+            raise ValueError("%s is no small regular file" % path)
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise ValueError("%s is not UTF-8" % path)
+    finally:
+        os.close(fd)
+    return [l.strip() for l in text.splitlines() if l.strip()]
+
+
+def builder_row():
+    """True on a builder user's row (`<host>-<vendor>`, aligned with dispatch-rc's builder_state(): `wharf-runs/builder-source`
+    present even when empty/torn/dangling, or `wharf-runs/only` with `wharf-runs/launchd-domain` `user` or unreadable;
+    `wharf-runs/host` and `wharf-runs/only` alone are on a yard node's main user too): another user on a host, no ssh
+    host, so hail's message discovery never takes it as an automatic peer."""
+    try:
+        cfg = Path(common.CONFIG)
+        if os.path.lexists(cfg / "wharf-runs/builder-source"):
+            return True
+        if not os.path.lexists(cfg / "wharf-runs/only"):
+            return False
+        try:
+            domains = bounded_lines(cfg / "wharf-runs/launchd-domain")
+        except (OSError, ValueError):
+            return True
+        return bool(domains and domains[0] == "user")
     except Exception:   # noqa: BLE001 — a label; unread is no builder
         return False
 
@@ -353,67 +678,359 @@ def peer_records():
     return {"stale": stale, "oldest_days": int((now() - oldest) // 86400) if oldest else 0}
 
 
-def check_cap(h):
-    """The check slots' cap on host H as wharf-runs' check reads it (slots_here): CHECK_SLOTS, else the line of
-    CHECK_HOST (check's own name for this host) or H in `wharf-runs/check-slots`, else `*`'s, else 2; None for a value
-    that is no whole number from 1 (ASCII digits only: str.isdigit takes a superscript int() refuses; a leading 0
-    refused, as check's own `0*` is: a row must never show room no check can use)."""
-    v = os.environ.get("CHECK_SLOTS") or ""
-    if not v:
-        lines = [l.strip() for l in common.config_lines("wharf-runs/check-slots") or []]
-        # CHECK_HOST as given: check's slots_here matches it verbatim (the fix round's review: a mixed-case one read a
-        # cap check never uses); only the host's own name is lower-cased, as the row names it
-        for key in (os.environ.get("CHECK_HOST") or h.lower(), "*"):
-            v = next((l.split(":", 1)[1].strip() for l in lines if l.split(":", 1)[0].strip() == key and ":" in l), "")
-            if v:
-                break
-    v = "".join(v.split())
-    return int(v) if re.fullmatch(r"[1-9][0-9]{0,5}", v) else (2 if not v else None)
+CLAIMS_MAX = 400       # dispatch-queue's row_refusal bounds on a row's claims: a list past one drops alone, never the row
+CLAIMS_BYTES = 16384
+VENDOR_NEEDS = ("codex", "agy")   # dispatch-queue's VENDOR_KINDS: a features line naming one is a builder host's
 
 
-def checks(h):
-    """{busy, cap, waiting}: wharf-runs' check slots on this login (CHECK_SLOT_DIR, else check's own folder in this
-    login's caches), counted as lighthouse's `ops` read_check counts them (the same exclusions) — a slot-<i> whose pid runs, a ticket in
-    queue/ named for a running pid (never check's `.t.<pid>` file, a ticket being written, nor a pid of 0 or less,
-    which kill reads as a process group); no folder is no check yet (zeros). None when the folder does not read:
-    unknown, never idle (S4)."""
-    d = Path(os.environ.get("CHECK_SLOT_DIR") or Path.home() / "Library" / "Caches" / "check-slots")
+CLAIMS_TIMEOUT = 25   # s: `dispatch-queue claims` (its own bound is 20), so a slow one never eats the sweep's sample bound
 
-    def alive(pid):
-        try:
-            if int(pid) <= 0:
-                return False
-            os.kill(int(pid), 0)
-        except (ValueError, ProcessLookupError, OverflowError):
-            return False
-        except PermissionError:
-            return True
-        except OSError:
-            return False
-        return True
-    cap = check_cap(h)
-    try:
-        if not d.is_dir():
-            return {"busy": 0, "cap": cap, "waiting": 0}
-        busy = 0
-        for s in d.glob("slot-*"):
-            try:
-                busy += alive((s / "pid").read_text().strip())
-            except OSError:
-                pass
-        q = d / "queue"
-        waiting = sum(1 for t in (q.iterdir() if q.is_dir() else []) if not t.name.startswith(".") and alive(t.name.rsplit(".", 1)[-1]))
-    except OSError:
-        return None
-    return {"busy": busy, "cap": cap, "waiting": waiting}
+
+def claims_list(v):
+    """A `claims` value as a row carries it (repo words under the projects folder), or None for one that does not read."""
+    if not isinstance(v, list) or len(v) > CLAIMS_MAX or not all(
+            isinstance(w, str) and 0 < len(w) <= 200 and not w.startswith("/") and ".." not in w.split("/")
+            and not PATHISH.search(w) for w in v):
+        return None   # a word the put's path scan would refuse costs the row nothing: the lists drop, unknown
+    return sorted(v)
+
+
+def host_claims(features, env, builder=False):
+    """(claims, claims_pinned) for a builder host's row (vendor-draw-carry): the repo words it may claim from the fleet,
+    from `dispatch-queue claims`, a call of its own so a slow walk costs the row these alone; (None, None) on a host
+    that is no BUILDER row and whose FEATURES name no vendor need, or where either list does not read (unknown, never
+    none: a reader takes a missing word in a published list as "cannot claim"). A builder row says them whatever its
+    features: builder-host takes the whole line off on a failed check, and the row with no claims it left read unknown
+    and held every repo, so none ever read stranded."""
+    if not builder and not set(features or ()) & set(VENDOR_NEEDS):
+        return None, None
+    d = run_json("dispatch-queue", "claims", env=env, timeout=CLAIMS_TIMEOUT)
+    c = claims_list(d.get("claims")) if isinstance(d, dict) else None
+    p = claims_list(d.get("claims_pinned")) if isinstance(d, dict) else None
+    if c is None or p is None or len(json.dumps([c, p])) > CLAIMS_BYTES:
+        return None, None
+    return c, p
+
+
+def host_queue(h, env):
+    """(features, protocol, login_holds, high_slot_below) from one `dispatch-queue features` call: H's feature names (the claim's own reading of
+    `wharf-runs/features`), [] where no line names it (it meets no need), None when the verb did not answer; and the
+    queue's protocol this host's code speaks (queue-no-eat S1: the switch its S2 waits on), None from an older verb; and
+    {entry: words} it leaves unclaimed for want of login room (queue-root-cause S4), None where it names none; and
+    the cap under which its claim keeps a slot for high work, None from an older verb."""
+    d = run_json("dispatch-queue", "features", "--host", h, env=env)
+    f = d.get("features") if isinstance(d, dict) else None
+    p = d.get("protocol") if isinstance(d, dict) else None
+    w = d.get("login_holds") if isinstance(d, dict) else None
+    b = d.get("high_slot_below") if isinstance(d, dict) else None
+    return (sorted(str(n) for n in f) if isinstance(f, list) else None,
+            p if isinstance(p, int) and not isinstance(p, bool) and 0 <= p < 1000 else None,   # row_refusal's bound: a field past it drops alone, never the row
+            w if isinstance(w, dict) and 0 < len(w) <= 40 and all(isinstance(v, str) and len(v) <= 200 for v in w.values()) else None,
+            b if isinstance(b, int) and not isinstance(b, bool) else None)
+
+
+CLIS = ("claude", "codex", "antigravity")   # dispatch-queue's FLOOR_PROVIDERS, and its RANKS below
+PRIORITIES = ("force", "high", "normal", "low")
+TAKES_TIMEOUT = 25   # s: `dispatch-queue takes` walks the whole queue; one past it costs the row its two words alone
+
+
+def host_takes(h, cap, env):
+    """(takes, waits) from `dispatch-queue takes --cap CAP` (queue-root-cause S34): {CLI: the least urgent priority H
+    would start a build of it at now}, and the most urgent priority among the entries it could claim now. None for
+    either that is absent or does not read as the put takes it, so a bad answer drops these fields and never the row; an
+    unread CAP asks nothing, since the verb would then judge another."""
+    if cap is None:
+        return None, None
+    d = run_json("dispatch-queue", "takes", "--host", h, "--cap", str(cap), env=env, timeout=TAKES_TIMEOUT)
+    t = d.get("takes") if isinstance(d, dict) else None
+    if not isinstance(t, dict) or not all(c in CLIS and v in PRIORITIES for c, v in t.items()):
+        return None, None   # `waits` says nothing alone
+    return t, d.get("waits") if d.get("waits") in PRIORITIES else None
 
 
 def host_features(h, env):
-    """H's feature names from `dispatch-queue features` (the claim's own reading of `wharf-runs/features`), [] where
-    no line names it (it meets no need), None when the verb did not answer."""
-    d = run_json("dispatch-queue", "features", "--host", h, env=env)
-    f = d.get("features") if isinstance(d, dict) else None
-    return sorted(str(n) for n in f) if isinstance(f, list) else None
+    """H's feature names (host_queue's first half)."""
+    return host_queue(h, env)[0]
+
+
+SHARE_WAIT = 1.0   # s between the two readings (HOSTS_SHARE_WAIT stands in for the suite)
+CI_MARKS = ("Runner.Listener", "Runner.Worker", "circleci-runner", "circleci-launch-agent")   # a CI runner's own program
+SYSTEM_UID = 500 if platform.system() == "Darwin" else 1000   # under it a system account: root, macOS's daemons, Linux's
+SHARE_KEYS = ("runs", "ci", "logins", "mine", "system")
+
+
+def ps_seconds(v):
+    """BSD ps's `time` (`[[dd-]hh:]mm:ss.hh`) in seconds; ValueError on anything else."""
+    days, _, rest = v.rpartition("-")
+    secs = 0.0
+    for part in rest.split(":"):
+        secs = secs * 60 + float(part)
+    return secs + (int(days) * 86400 if days else 0)
+
+
+def proc_reading():
+    """{pid: (ppid, uid, cpu seconds, command, sums children)} from Linux's /proc: each process's own time and its
+    reaped children's (utime+stime+cutime+cstime), so a suite's short-lived processes land on the parent that waited
+    for them."""
+    tick = os.sysconf("SC_CLK_TCK") or 100
+    out = {}
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        try:
+            raw = Path("/proc/%s/stat" % d).read_text()
+            f = raw[raw.rindex(")") + 2:].split()   # the name may hold spaces: the fields start after its `)`
+            out[int(d)] = (int(f[1]), os.stat("/proc/%s" % d).st_uid, sum(int(x) for x in f[11:15]) / tick, None, True)
+        except (OSError, ValueError, IndexError):
+            continue
+    return out
+
+
+class _RusageV2(ctypes.Structure if ctypes else object):
+    """struct rusage_info_v2 (<sys/resource.h>): v0's fields, v1's child times, v2's disk counts."""
+    _fields_ = [("uuid", ctypes.c_uint8 * 16)] + [(n, ctypes.c_uint64) for n in (
+        "user_time", "system_time", "pkg_idle_wkups", "interrupt_wkups", "pageins", "wired_size", "resident_size",
+        "phys_footprint", "proc_start_abstime", "proc_exit_abstime", "child_user_time", "child_system_time",
+        "child_pkg_idle_wkups", "child_interrupt_wkups", "child_pageins", "child_elapsed_abstime",
+        "diskio_bytesread", "diskio_byteswritten")] if ctypes else []
+
+
+_CHILD = []
+
+
+def child_seconds_reader():
+    """A function pid → the CPU seconds of that process's reaped children (macOS's proc_pid_rusage, RUSAGE_INFO_V2),
+    None where it does not read (another login's process, a gone one); or None when libproc is not there. BSD ps
+    sums no children (its `-S` is compiled out on macOS: adv_cmds' cputime() reads sumrusage only under `#if FIXME`),
+    so this is what puts a suite's short-lived processes on their parent. Its times are in mach units on Apple silicon:
+    scaled by mach_timebase_info, checked against this process's own os.times(), and calibrated from it when the two
+    disagree (a layout or a unit read wrong reads no child time rather than a wrong one)."""
+    if _CHILD:
+        return _CHILD[0]
+    fn = None
+    try:
+        lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        pid_rusage = lib.proc_pid_rusage
+        pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.POINTER(_RusageV2)]
+        pid_rusage.restype = ctypes.c_int
+
+        class Timebase(ctypes.Structure):
+            _fields_ = [("numer", ctypes.c_uint32), ("denom", ctypes.c_uint32)]
+        tb = Timebase()
+        scale = (tb.numer / tb.denom / 1e9) if lib.mach_timebase_info(ctypes.byref(tb)) == 0 and tb.denom else 1e-9
+
+        def raw(pid):
+            r = _RusageV2()
+            return r if pid_rusage(int(pid), 2, ctypes.byref(r)) == 0 else None
+        me, own = raw(os.getpid()), sum(os.times()[:2])
+        mine = (me.user_time + me.system_time) if me else 0
+        if mine and own > 0.01 and not 0.5 <= mine * scale / own <= 2:
+            scale = own / mine
+        if mine:
+            def fn(pid):
+                r = raw(pid)
+                return (r.child_user_time + r.child_system_time) * scale if r else None
+            # the child fields themselves checked where this process has reaped some (the sampler's own peers)
+            kids, said = sum(os.times()[2:4]), fn(os.getpid())
+            if kids > 0.05 and not (said is not None and 0.5 <= said / kids <= 2):
+                fn = None
+    except (OSError, AttributeError, TypeError, ValueError):
+        fn = None
+    _CHILD.append(fn)
+    return fn
+
+
+def ps_reading():
+    """The same from ps (macOS): each process's own time, plus its reaped children's where proc_pid_rusage reads
+    them (child_seconds_reader: this login's processes; another login's sums none, its 5th False). A ps that fails
+    reads nothing ({}), never a partial table."""
+    r = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,uid=,time=,command="], capture_output=True, text=True,
+                       timeout=10, env=dict(os.environ, LC_ALL="C"))
+    if r.returncode != 0:
+        return {}
+    child = child_seconds_reader()
+    table = {}
+    for l in r.stdout.splitlines():
+        p = l.split(None, 4)
+        try:
+            pid = int(p[0])
+            kids = child(pid) if child else None
+            table[pid] = (int(p[1]), int(p[2]), ps_seconds(p[3]) + (kids or 0.0), p[4] if len(p) > 4 else "",
+                          kids is not None)
+        except (ValueError, IndexError):
+            continue
+    return table
+
+
+def table_from(a, b, span):
+    """{pid: (ppid, uid, cores, command)} from two readings SPAN seconds apart ({pid: (ppid, uid, seconds, command,
+    sums children)}): a process's cores are its growth over the span, a process born between them counted by its
+    whole time. A process that ended inside the span moved its whole time into the nearest live ancestor that waited
+    for it (its parent, or the grandparent once the parent ended too: the walk goes up the first reading's chain
+    through ended pids), so its first reading is taken off that ancestor's growth, where the ancestor's reading sums
+    children: a tree is charged for the span only. An orphan reaped by a process outside its chain is not found (its
+    whole life lands on its reaper, the ceiling bounding it). Each figure is clamped at the whole machine."""
+    grew = {pid: (v[2] - a[pid][2] if pid in a else v[2]) for pid, v in b.items()}
+    for pid, v in a.items():
+        if pid in b:
+            continue
+        up, hops = v[0], 0
+        while up not in b and up in a and hops < 512:
+            up, hops = a[up][0], hops + 1
+        if up in b and b[up][4]:
+            grew[up] -= v[2]
+    ceiling = span * (os.cpu_count() or 1)
+    table = {}
+    for pid, (ppid, uid, _, cmd, _) in b.items():
+        if cmd is None:
+            try:
+                cmd = Path("/proc/%d/cmdline" % pid).read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
+            except OSError:
+                cmd = ""
+        table[pid] = (ppid, uid, min(max(0.0, grew[pid]), ceiling) / span, cmd)
+    return table
+
+
+def cpu_table(wait=None):
+    """{pid: (ppid, uid, cores, command)} of every process on the host, or None when nothing reads. HOSTS_PS_FILE
+    stands in for the suite (a JSON list of [pid, ppid, uid, cores, command]). Two readings WAIT apart of each
+    process's CPU time with its reaped children's (/proc on Linux; ps and proc_pid_rusage on macOS), joined by
+    table_from. Either reading empty is no reading: a first one missing would charge every process its whole life.
+    The command is read only to find a CI runner or a check, never kept."""
+    f = os.environ.get("HOSTS_PS_FILE")
+    if f:
+        try:
+            return {int(r[0]): (int(r[1]), int(r[2]), float(r[3]), str(r[4])) for r in json.loads(Path(f).read_text())}
+        except (OSError, ValueError, TypeError, IndexError):
+            return None
+    if wait is None:
+        try:
+            wait = float(os.environ.get("HOSTS_SHARE_WAIT") or SHARE_WAIT)
+        except ValueError:
+            wait = SHARE_WAIT
+    read = proc_reading if Path("/proc/self/stat").is_file() else ps_reading
+    try:
+        t0, a = time.monotonic(), read()
+        time.sleep(max(0.0, wait))
+        b, span = read(), max(time.monotonic() - t0, 0.1)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return table_from(a, b, span) if a and b else None
+
+
+def is_ci(cmd):
+    """True when CMD's program (its first word's base name) is a CI runner's own (CI_MARKS): a run's `tail` of a
+    runner's log names the program as an argument and stays the run's."""
+    words = cmd.split(None, 1)
+    return bool(words) and os.path.basename(words[0]) in CI_MARKS
+
+
+def is_check(cmd):
+    """True when CMD runs wharf-runs' `check`: the script's own path as its first word, or its shell's first argument.
+    By the path, never the bare name: many a tool of that name is another's."""
+    return any(w.endswith("wharf-runs/bin/check") for w in cmd.split(None, 2)[:2])
+
+
+def load_classes(roots, table):
+    """{pid: its class} for every process of TABLE, as load_shares counts them."""
+    me, roots = os.getuid(), {int(p) for p in roots if isinstance(p, int) and not isinstance(p, bool) and p > 0}
+    memo = {}
+
+    def mark(pid):
+        """The class PID's nearest marked ancestor (itself included) gives it, or None."""
+        path, cls, check = [], None, -1   # check: how far up the path this login's topmost `check` stands
+        while pid in table and pid not in memo and len(path) < 512:
+            path.append(pid)
+            if pid in roots:
+                cls = "runs"
+                break
+            if is_ci(table[pid][3]):
+                cls = "ci"
+                break
+            if table[pid][1] == me and is_check(table[pid][3]):
+                check = len(path) - 1   # a CI job's check is CI's: its runner stands further up
+            ppid = table[pid][0]
+            if ppid == pid or ppid <= 0:
+                break
+            pid = ppid
+        else:
+            cls = memo.get(pid)
+        for i, p in enumerate(path):
+            memo[p] = cls or ("runs" if i <= check else None)
+        return memo[path[0]] if path else cls
+
+    return {pid: mark(pid) or ("mine" if row[1] == me else "system" if row[1] < SYSTEM_UID else "logins")
+            for pid, row in table.items()}
+
+
+def load_shares(roots, table=None):
+    """{runs, ci, logins, mine, system}: the cores each class used (one decimal), or None when the processes did not
+    read. runs — this login's runs and checks, what reef here governs: every process under ROOTS (each live run's
+    claude) and under a `check` of this login (is_check); ci — under a CI runner's program (CI_MARKS), any login's; logins — another
+    login's (a builder's runs, which its own row counts as its runs); mine — this login's other work (a typed session,
+    an app); system — root and the system accounts (Spotlight's mds, the kernel's tasks). A tree is judged once, by
+    its nearest marked ancestor: a run's own process wins over a runner above it (a dispatch from a CI job is a run)."""
+    table = cpu_table() if table is None else table
+    if not table:
+        return None
+    out = dict.fromkeys(SHARE_KEYS, 0.0)
+    for pid, cls in load_classes(roots, table).items():
+        out[cls] += table[pid][2]
+    return {k: round(v, 1) for k, v in out.items()}
+
+
+def runs_fraction(shares):
+    """The runs' part of the CPU used (two decimals), what reef multiplies the load by to judge its own share; None
+    when the shares are unread or the host used under a tenth of a core (no split worth reading)."""
+    if not isinstance(shares, dict):
+        return None
+    total = sum(v for v in shares.values() if isinstance(v, (int, float)))
+    return round(shares.get("runs", 0) / total, 2) if total >= 0.1 else None
+
+
+def share_uids():
+    """The uids of the slot share's other users (`wharf-runs/slot-share`: a folder a user, owned by it), an empty set where
+    the host has no share, None where the share does not read. A folder its name's user does not own names nobody, as
+    dispatch-rc's read_peer has it."""
+    m = rc_mod()
+    if not hasattr(m, "slot_share"):   # no dispatch-rc here, or one from before the shares
+        return None
+    d = m.slot_share()
+    if not d:   # slot_share says None for no key, and for one that does not read or names no path
+        return None if common.config_read("wharf-runs/slot-share")[1] or common.config_line("wharf-runs/slot-share") else set()
+    import pwd
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return None
+    out = set()
+    for name in names:
+        try:
+            st, uid = os.lstat(os.path.join(d, name)), pwd.getpwnam(name).pw_uid
+        except OSError:
+            return None
+        except (KeyError, ValueError):
+            continue
+        if stat.S_ISDIR(st.st_mode) and st.st_uid == uid:
+            out.add(uid)
+    return out - {os.getuid()}
+
+
+def pool_fraction(roots, table, uids):
+    """The slot share's part of the CPU used (two decimals): this login's runs and checks, and all that the share's other
+    users UIDS run but CI's. None when the processes or the share did not read, or the host used under a tenth of a core."""
+    if not table or uids is None:
+        return None
+    total = sum(v[2] for v in table.values())
+    pool = sum(table[pid][2] for pid, cls in load_classes(roots, table).items()
+               if cls == "runs" or (cls == "logins" and table[pid][1] in uids))
+    return round(pool / total, 2) if total >= 0.1 else None
+
+
+def share_roots(live):
+    """The pids load_shares counts as this login's runs: each live run's claude. Its checks it finds itself (is_check)."""
+    roots = [st.get("pid") for st in live if isinstance(st, dict)]
+    return roots
 
 
 def near(mem, lim, load_pc, lmax, slots):
@@ -422,16 +1039,16 @@ def near(mem, lim, load_pc, lmax, slots):
         if k in lim and isinstance(mem.get(mk), (int, float)) and lim[k]:
             if (side == "min" and mem[mk] < lim[k] * (1 + NEAR)) or (side == "max" and mem[mk] > lim[k] * (1 - NEAR)):
                 out.append(k)
-    if isinstance(slots.get("busy"), int) and slots.get("cap") and slots["busy"] >= slots["cap"] * (1 - NEAR):
+    if isinstance(slots.get("busy"), int) and isinstance(slots.get("cap"), int) and slots["busy"] >= slots["cap"] * (1 - NEAR):
         out.append("cap")
     if load_pc is not None and lmax and load_pc >= lmax * (1 - NEAR):
         out.append("load")
     return out
 
 
-def history(row, append=True):
+def history(row, append=True, pool=None):
     """The row's history: the samples kept here, this one appended (APPEND: the reader's own sample is never
-    kept), at most HISTORY."""
+    kept), at most HISTORY. POOL: pool_fraction's reading."""
     f = history_file()
     try:
         old = json.loads(f.read_text())
@@ -439,7 +1056,10 @@ def history(row, append=True):
     except (OSError, ValueError):
         old = []
     # a reading the sample lacks stays null: a 0 would draw a drop to no free memory that never happened
-    point = [row["at"], row["load"].get("per_core_5m"), row["mem"].get("avail"), row["mem"].get("rate")]
+    # the fifth, the runs' part of the CPU, and the sixth, the slot share's (reef's attribution), null where the
+    # processes did not read
+    point = [row["at"], row["load"].get("per_core_5m"), row["mem"].get("avail"), row["mem"].get("rate"),
+             runs_fraction(row.get("load_by")), pool]
     try:
         # the newest kept point is provisional while it sits inside a step of the one before it: this one replaces it
         if len(old) >= 2 and old[-1][0] - old[-2][0] < HISTORY_STEP:
@@ -459,6 +1079,16 @@ def history(row, append=True):
     return hist
 
 
+def lookout_live(env):
+    """Whether this host's keel lookout acts (`keel lookout armed`'s `live`): true armed with a pass within the hour,
+    false disarmed, None armed with no pass that recent or when keel did not answer. keel's host rule acts for the host
+    a branch's run is on only where this says false, and hands the event to it otherwise, so a build host with no
+    lookout no longer swallows the doc's answers (lookout-dead-host)."""
+    d = run_json("keel", "lookout", "armed", env=env)
+    v = d.get("live") if isinstance(d, dict) else None
+    return v if isinstance(v, bool) else None
+
+
 def sample(h=None, cap=None, logins=None, keep_history=True):
     h = host_here(h)
     env = {"DISPATCH_HOST": h}
@@ -475,7 +1105,9 @@ def sample(h=None, cap=None, logins=None, keep_history=True):
     mem = {{"swap": "swap_gb"}.get(k, k): smp[k] for k in ("avail", "swap", "rate") if isinstance(smp.get(k), (int, float))}
     if swap_total is not None:
         mem["swap_total_gb"] = swap_total
-    lim = {k: v for k, v in (hr.get("limits") or {}).items() if k in ("avail", "swap", "rate") and isinstance(v, (int, float))}
+    # the line's own words (`line`), never `limits`, which holds the defaults a line leaves out too: the board's sheet shows
+    # the value `regatta limit get` reads, and refuses a write where the two differ
+    lim = {k: v for k, v in (hr.get("line") or {}).items() if k in HEADROOM_WORDS and isinstance(v, (int, float))}
     # `dispatch --slots` prints `<busy> <cap>`: the cap's one home (wharf-runs/run-cap per host) in the same call;
     # busy counts the queue's reservations too, which `reserved` names apart
     rc, out = run("dispatch", "--slots", env=env)
@@ -483,6 +1115,9 @@ def sample(h=None, cap=None, logins=None, keep_history=True):
     busy = int(bits[0]) if rc == 0 and bits and bits[0].isdigit() else None
     if cap is None and rc == 0 and len(bits) > 1 and bits[1].isdigit():
         cap = int(bits[1])
+        # a builder whose owner's cap does not read prints 0 too (dispatch-rc's shared_cap): unread, never the pause
+        if cap == 0 and (m := rc_mod()) and not m.run_pause(h, 0):
+            cap = None
     lmax = load_max()
     limits = dict(lim, cap=cap, load_max=lmax)
     rc, out = run("dispatch-queue", "reserved", "--host", h, env=env)
@@ -490,17 +1125,26 @@ def sample(h=None, cap=None, logins=None, keep_history=True):
     slots = {"busy": busy, "cap": cap, "reserved": reserved}
     m = rc_mod()
     live = [st for _, st in m.live(None, None, False)] if m else []
-    kept, confined, torn = fence(live)
+    kept, confined, reg = fence(live)
+    torn = kept is None
     # no dispatch-rc here: the runs are unknown, never none (a busy host would read idle beside its slots)
     unread = m is None
     logins = login_map(login_rows()) if logins is None else logins
+    # each confined run once: a row (`fence.listed`) or a count (`fence.confined`), never both
+    named = [] if unread else confined_rows(m, confined, reg)
     row = {"host": h, "os": {"Darwin": "macOS"}.get(platform.system(), platform.system()), "cores": cores, "ram_gb": ram, "at": now(), "load": load, "mem": mem,
            "limits": limits,
            "headroom": {"room": hr.get("room"), "reason": scrub(hr.get("reason") or "no reading"),
                         "near": near(mem, lim, load.get("per_core_5m"), lmax, slots)},
-           "slots": slots, "fence": dict({"confined": confined, "unreadable": torn}, **({"runs_unread": True} if unread else {})),
-           "runs": None if torn or unread else run_rows(m, kept, logins), "records": peer_records(),
-           "checks": checks(h), "features": host_features(h, env)}
+           "slots": slots, "fence": dict({"confined": len(confined) - len(named), "listed": len(named), "unreadable": torn}, **({"runs_unread": True} if unread else {})),
+           "runs": None if unread else ([] if torn else run_rows(m, kept, logins)) + named, "records": peer_records()}
+    row["features"], proto, waits, below = host_queue(h, env)
+    if waits:
+        row["login_holds"] = waits   # the board's reason a queued entry waits here beside a free slot
+    if below is not None:
+        limits["high_slot_below"] = below   # what a peer's put and listing judge this host's kept slot by
+    if proto is not None:
+        row["protocol"] = proto   # queue-no-eat S1: the queue protocol this host's code speaks (dispatch-queue's protocol_ready)
     r = role(h)
     if r:
         row["role"] = r
@@ -509,7 +1153,24 @@ def sample(h=None, cap=None, logins=None, keep_history=True):
         row["scope"] = mark
     if builder_row():
         row["builder"] = True
-    row["history"] = history(row, append=keep_history)
+    row["drain"] = drain_view(h, env)
+    row["lookout"] = lookout_live(env)
+    # every live record's tree, the confined ones too: a count of cores, never a run's name
+    roots, table = share_roots(live), cpu_table() or {}
+    shares = load_shares(roots, table)
+    if shares is not None:
+        row["load_by"] = shares
+    row["history"] = history(row, append=keep_history, pool=pool_fraction(roots, table, share_uids()))
+    takes, most = host_takes(h, cap, env)
+    if takes is not None:
+        row["takes"] = takes   # {} says it starts nothing now; absent, that it did not say
+        if most:
+            row["waits"] = most
+    claims, pinned = host_claims(row["features"], env, "builder" in row)   # last, so what a slow one costs is these two fields alone
+    if claims is not None:
+        # vendor-draw-carry: a builder host's repos it may claim, which a vendor draw counts on (dispatch-queue fresh);
+        # absent is unknown, never none
+        row["claims"], row["claims_pinned"] = claims, pinned
     return row
 
 
@@ -521,7 +1182,7 @@ def sample_lock(wait=0):
     p = history_file().with_name("hosts-sample.lock")
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
-        f = open(p, "w")
+        f = open(p, "a")
     except OSError:
         return None
     end = time.monotonic() + wait
@@ -537,26 +1198,77 @@ def sample_lock(wait=0):
 
 
 def cmd_sample(a):
-    lock = sample_lock(wait=PUT_TIMEOUT if a.refresh else 0) if a.put else True
+    if a.put:
+        try:
+            wait = float(os.environ.get("HOSTS_LOCK_WAIT") or REFRESH_LOCK_WAIT) if a.refresh else 0
+        except ValueError:
+            wait = REFRESH_LOCK_WAIT if a.refresh else 0
+        lock = sample_lock(wait=max(0.0, wait))
+    else:
+        lock = True
     if not lock:
         print("hosts: another sample is putting this host's row; this one stops")
         return 0
-    row = sample(a.host, a.cap, keep_history=not a.no_history)
-    if not a.put:
-        print(json.dumps(row, indent=1, sort_keys=True))
-        return 0
-    # no --host: the put judges the row against its own host (dispatch-queue's host_name), so a row naming another
-    # host is refused on this road too
-    rc, out = run("dispatch-queue", "hosts", "put", *(["--refresh"] if a.refresh else []), input=json.dumps(row, sort_keys=True),
-                  timeout=PUT_TIMEOUT)
+    try:
+        row = sample(a.host, a.cap, keep_history=not a.no_history)
+        if not a.put:
+            print(json.dumps(row, indent=1, sort_keys=True))
+            return 0
+        # no --host: the put judges the row against its own host (dispatch-queue's host_name), so a row naming another
+        # host is refused on this road too
+        rc, out = run("dispatch-queue", "hosts", "put", *(["--refresh"] if a.refresh else []),
+                      input=json.dumps(row, sort_keys=True), timeout=PUT_TIMEOUT)
+    finally:
+        if lock and lock is not True:
+            lock.close()
     print(out.strip() or "hosts: dispatch-queue hosts put printed nothing (exit %s)" % rc)
     if a.refresh:
         reef_soon(row)
+        reread_soon()
     return 0 if rc == 0 else 6
 
 
+REREAD_EVERY = 3600   # the sweep's re-read of the logins cooling down here, at most this often (claude-lock-reread)
+
+
+def reread_soon():
+    """`account reread` detached, at most once a REREAD_EVERY (claude-lock-reread, 2026-11-24): every login here that
+    is cooling down read once more, so a week Anthropic refreshed early frees the login within the hour on a host where
+    no pick probes it (a host with no live pick held a login "cooling down until Sat 12:00" while its week read 26 %).
+    The sweep's sampler is the one job every host with a queue home runs; the stamp is taken before the start, so a
+    start that fails waits the hour too. Its lines go to account-reread.out beside the history. Never waits, never
+    raises: the sample is the page's first."""
+    try:
+        stamp = history_file().with_name("account-reread.at")
+        try:
+            # a stamp later than now (a VM restored from a snapshot, a clock stepped back) is stale, never an hour that
+            # lasts until the clock catches up, as dispatch-queue's words_tend reads its own
+            if 0 <= time.time() - float(stamp.read_text().strip() or 0) < REREAD_EVERY:
+                return None
+        except (OSError, ValueError):
+            pass
+        tool = peer("account")
+        if not tool or not Path(tool).is_file():
+            return None
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        stamp.write_text(str(time.time()))
+        out = stamp.with_name("account-reread.out")
+        try:
+            if out.stat().st_size > 64 * 1024:   # an hourly append on every host: capped as reef.out is
+                out.unlink()
+        except OSError:
+            pass
+        with open(out, "a") as fh:
+            fh.write("== %s account reread\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
+            fh.flush()
+            return subprocess.Popen([sys.executable, str(tool), "reread"], stdout=fh, stderr=subprocess.STDOUT,
+                                    stdin=subprocess.DEVNULL, start_new_session=True)
+    except Exception:   # noqa: BLE001  # cq: broad-except the sampler's put is done; the re-read is never its failure
+        return None
+
+
 def reef_soon(row):
-    """Hand the sweep's row to `reef apply`, detached (lighthouse's reef: this host's run cap and check slots follow
+    """Hand the sweep's row to `reef apply`, detached (lighthouse's reef: this host's run cap follows
     its load). Only where `lighthouse/reef` has a line (this host's or `*:`), or a node's clone unit asked for its
     one seed (reef's seed_pending): no line is no opt-in, and `reef plan` by hand still says what it would do. Never waits, never raises: the sample is the page's first."""
     try:
@@ -594,33 +1306,158 @@ def held_word(why):
     return next((w for k, w in HELD_WORDS if k in low), HELD_OTHER)
 
 
-def queue_view(d):
-    """The fleet's queue as the page shows it: the fleet store only, no `confined` entry, an entry's names and
-    numbers only (never its args, env, note, cwd or paths; the waiting session's first 8). Every kept entry's repo is
-    judged as a run's is, so the store alone is no fence; a registry that does not read drops every entry."""
-    out, dropped = [], 0
-    reg, torn = common.read_registry()
-    target = None if torn else common.scope_resolver(reg).target
+CONFINED_KEYS = ("queued_at", "put_at", "claimed_at", "relayed_at", "attempts")
+
+
+def confined_entry(e, store, reg=None):
+    """A confidential or unclassified fleet entry as the page may show it: its repo and/or topic (each shown
+    independently when known), its state, kind and priority, its times and attempts, a parked one's park in
+    park_word's fixed words, `"confidential": true`, and a qid made of those names (`<store>:<repo or ?>--<topic or ?>`).
+    Never its key, host, pin, refusal, session, after list or any text. None where neither repo nor topic is known."""
+    repo = named_repo(e.get("repo"), reg, typed=True)
+    topic = branch_word(e.get("topic"))
+    if not repo and not topic:
+        return None
+    v = {k: e[k] for k in CONFINED_KEYS if isinstance(e.get(k), (int, float)) and not isinstance(e[k], bool)}
+    for k in ("state", "priority", "kind"):   # a fixed word, never a text
+        v[k] = e[k] if isinstance(e.get(k), str) and re.fullmatch(r"[a-z][a-z-]{0,23}", e[k]) else None
+    if v["state"] == "parked":   # the counts tell built work from a person's park by it
+        v["park"] = park_word(e.get("park"), e.get("shown_built") is True)
+    v.update(qid="%s:%s--%s" % (store, repo or "?", topic or "?"), repo=repo, topic=topic, confidential=True)
+    return v
+
+
+PARK_OTHER = "parked for a person"
+
+
+BUILT_WORD = "built: its landing takes it"
+
+
+def park_word(park, built=False):
+    """A `parked` ledger job's park (queue-no-eat S3) in fixed words: its reason can name a branch, a path or a run's
+    words, so the page gets the kind of park from its class and code, never its text. BUILT: the row's `shown_built`,
+    the queue's word that it is finished work waiting for its landing (park-prevention S5): no park of a person's."""
+    p = park if isinstance(park, dict) else {}
+    cls = str(p.get("cls") or "")
+    if built:
+        return BUILT_WORD
+    if p.get("wake") == "answer":
+        return "waits for an answer"   # a vendor `ask` hold too, bar one answered already (no wake: a person's, below)
+    if p.get("wake") == "ci":
+        return "waits for its CI"   # park-prevention S2: its sweep queues it again once CI answers
+    if p.get("wake") == "merge-conflict":
+        return "conflicts with main"   # queue-no-eat S11: a sweep queues it again once the two merge clean
+    if cls == "job":
+        return "cannot run as put"
+    if cls == "budget":
+        return "its budget is spent"
+    if cls == "handback":
+        return "handed back: waits for its cause"   # park-prevention S4: the sweep wakes it once that cause is gone
+    return PARK_OTHER
+
+
+def _login_marks(args):
+    """--login-prefer / --login-pin flags in ARGS, skipping values of free-text flags."""
+    marks, i = [], 0
+    while i < len(args):
+        f = args[i]
+        if f in ("--note", "--model-why", "--account-why", "--size-why"):
+            i += 2
+            continue
+        if f in ("--login-prefer", "--login-pin"):
+            marks.append(f)
+        i += 1
+    return marks
+
+
+def hold_words(e, v):
+    """Entry E's holds into its shown row V: each in its own fixed form, never a free text."""
+    # The floor is this reader's host's verdict, never a claim about every host's live limit.
+    hold = e.get("start_hold")
+    if isinstance(hold, str) and re.fullmatch(r"held: below the start floor \((low|normal|high|force)\)", hold):
+        v["start_hold"] = hold
+        on = e.get("start_hold_on")
+        v["start_hold_on"] = on if isinstance(on, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", on) else None
+    # the landing floor (dispatch-queue's floor_refusal): every host's rule, so no host is named; its head only
+    fh = e.get("finish_hold")
+    m = re.match(r"a finish below normal is held \(priority (low|normal|high|force|[a-z]{1,12})\)", fh) if isinstance(fh, str) else None
+    if m:
+        v["finish_hold"] = m.group(0)
+    # the WIP hold's counts only, named again by this page's own repo word (dispatch-queue's `_wip_name` rule): the
+    # hold's name is the resolved folder's, which a link or another character makes differ (the build review, round 2)
+    wh = e.get("wip_hold")
+    rbase = re.sub(r"[^A-Za-z0-9._-]", "-", os.path.basename(str(v.get("repo") or "").rstrip("/")))[:100]
+    m = re.fullmatch(r"held: [A-Za-z0-9._-]{1,100} has (\d{1,6} open PRs(?:, \d{1,6} of ships as old)? \(limit \d{1,6}\))", wh) \
+        if isinstance(wh, str) else None
+    if m and rbase:
+        v["wip_hold"] = "held: %s has %s" % (rbase, m.group(1))
+
+
+def queue_view(d, accepts=None):
+    """The fleet's queue as the page shows it: the fleet store only, an entry's names and numbers only (never its
+    args, env, note, cwd or paths; the waiting session's first 8). Every kept entry's repo is judged as a run's is, so
+    the store alone is no fence, and a confidential scope's (its `confined` flag too) is kept by its names alone
+    (confined_entry); when only classification fails (torn or lost registry), eligible fleet entries already in hand
+    project through confined_entry with fence_unreadable True, keeping local stores out."""
+    out, dropped, local_only = [], 0, 0
+    reg, torn = common.read_registry() if accepts is None else (None, False)
+    torn = torn or (accepts is None and lost(reg))   # said as unread below, never as an empty queue
+    target = None if torn or accepts is not None else common.scope_resolver(reg).target
     for e in (d or {}).get("entries") or []:
         if not isinstance(e, dict):
             continue
         store = str(e.get("qid") or "").partition(":")[0]
-        if store not in KEEP_STORES or e.get("confined") or target is None or e.get("state") == "ended":
+        if store.startswith("local=") and e.get("state") == "queued":
+            # scope-queue: a queued entry only this host may claim — its scope has no shared queue here, the next sweep
+            # moves it into one, or the migration holds it here (a spawn's `_spawn` folder too): a count, never its name
+            # or scope (`dispatch --queue` on that host names the scope and why, per folder)
+            local_only += 1
+        # `done` (queue-no-eat S3): a ledger job proved, cancelled or superseded, kept ENDED_TTL as its record; it holds
+        # no step, so the page drops it as it drops `ended`
+        if e.get("state") in ("ended", "done"):
+            dropped += accepts is None
+            continue
+        if accepts is not None:
+            if not accepts(e):
+                continue
+        elif store not in KEEP_STORES:
             dropped += 1
             continue
+        elif target is None:
+            v = confined_entry(e, store, None)
+            if v is None:
+                dropped += 1
+            else:
+                out.append(v)
+            continue
         word = str(e.get("repo") or "")
-        scopes, split = target(word if word.startswith("/") else str(common.PROJECTS / word)) if word else (frozenset(), "no repo")
-        if scopes or split:
-            dropped += 1
+        scopes, split = target(word if word.startswith("/") else str(common.PROJECTS / word)) if word and target else (frozenset(), "no repo")
+        if accepts is None and (e.get("confined") or scopes or split):
+            v = confined_entry(e, store, reg)
+            if v is None:
+                dropped += 1
+            else:
+                out.append(v)
             continue
         v = {k: e[k] for k in ENTRY_KEYS if k in e}
         v["qid"] = e.get("qid")
         v["repo"] = repo_name(e.get("repo"))
+        hold_words(e, v)
         for k in ("last_refusal",):
             if k in v:
                 v[k] = scrub(v[k], 160)
         if "pinned_why" in v:
             v["pinned_why"] = held_word(v["pinned_why"]) if v["pinned_why"] else None
+        for k in ("model_why", "account_why"):
+            if k in v:
+                w = " ".join(str(v[k] or "").split())
+                v[k] = scrub(w, 120) if w else None
+        if "pin_why" in v:
+            # a typed --pin's own reason passes as text, as last_refusal does; a finish's is autofinish-run's ladder
+            # reason, which quotes the landing's hold (a gated path, the matched diff text): a held reason, so the
+            # page gets none of it, as HELD_WORDS gives it the kind and never the text (pin-why's review, round 2)
+            w = " ".join(str(v["pin_why"] or "").split())
+            v["pin_why"] = scrub(w, 120) if w and e.get("kind") != "finish" and v.get("pin_kind") == "typed" else None
         if "pin_kind" in v and v["pin_kind"] not in ("typed", "login", ""):
             v["pin_kind"] = None   # a kind the page does not know: read as unknown, never as a typed pin
         # whether its run names a login (--account LABEL): repin never moves such a pin, so the page offers no Unpin —
@@ -628,35 +1465,56 @@ def queue_view(d):
         args = e.get("args") if isinstance(e.get("args"), list) else []
         # the last --account, as dispatch keeps it (repin reads it so too)
         acct = ([str(args[i + 1]) for i, f in enumerate(args[:-1]) if f == "--account"] or [""])[-1]
-        v["pin_login"] = acct not in ("", "auto", "bound")
+        # a preference (--login-prefer, account-drain S3) walks on at fire time: no login pin; a later --login-pin binds
+        v["pin_login"] = acct not in ("", "auto", "bound") and (_login_marks(args) or [""])[-1] != "--login-prefer"
         if "by" in v:
             # the waiter's session, its first 8 as a run's row gives it; anything else is no id
             b = str(v["by"] or "")[:8]
             v["by"] = b if SID_WORD.fullmatch(b) else None
+        if e.get("state") == "parked":
+            v["park"] = park_word(e.get("park"), e.get("shown_built") is True)
         after = e.get("after") if isinstance(e.get("after"), list) else []
         v["after"] = [common.branch_topic(x.get("branch")) or "?" for x in after if isinstance(x, dict) and x.get("branch")]
         out.append(v)
-    return {"entries": out, "dropped": dropped, "fence_unreadable": torn,
+    # a `relayed` entry (ask-resume-road S1: its run ended on its RELAYED line, kept for the skipper's answer) is shown,
+    # labelled by its state, and counted apart: no host claims it, so it is no held or waiting step
+    return {"entries": out, "dropped": dropped, "local_only": local_only, "fence_unreadable": torn,
+            "relayed": sum(1 for v in out if v.get("state") == "relayed"),
+            # built work (park-prevention S5) is counted apart: no person's park, its landing takes it
+            "parked": sum(1 for v in out if v.get("state") == "parked" and v.get("park") != BUILT_WORD),
+            "built": sum(1 for v in out if v.get("state") == "parked" and v.get("park") == BUILT_WORD),
             "unreadable": bool((d or {}).get("unreadable")) if d is not None else True}
 
 
 def read():
     h = host_here()
     rows = login_rows()
-    got = run_json("dispatch-queue", "hosts", "get") or {"rows": {}, "unreadable": "dispatch-queue hosts get did not answer"}
+    dq = peer("dispatch-queue")
+    if dq is None or not Path(dq).is_file():
+        # no wharf-runs here: no queue, so no register to wait on, and this host's own row still shows (the landing review)
+        got = {"rows": {}, "retired": {}}
+    else:
+        got = run_json("dispatch-queue", "hosts", "get") or {"rows": {}, "unreadable": "dispatch-queue hosts get did not answer"}
+    retirement_known = isinstance(got.get("retired"), dict)
+    retired = got.get("retired") if retirement_known else {}
     hosts = {}
     for name, row in sorted((got.get("rows") or {}).items()):
+        if name in retired:
+            continue
         if name == re.sub(r"[^a-z0-9._-]", "_", h):   # the ref names a row as dispatch-queue's row_name does
             continue
         hosts[name] = dict(row, source="ref") if isinstance(row, dict) else {"host": name, "no_sample": "its row does not parse"}
-    try:
-        hosts[h] = dict(sample(h, logins=login_map(rows), keep_history=False), source="here")
-    except Exception as x:   # noqa: BLE001 — the page shows the others
-        hosts[h] = {"host": h, "no_sample": scrub("%s: %s" % (type(x).__name__, x))}
+    if retirement_known and h not in retired:
+        try:
+            hosts[h] = dict(sample(h, logins=login_map(rows), keep_history=False), source="here")
+        except Exception as x:   # noqa: BLE001 — the page shows the others
+            hosts[h] = {"host": h, "no_sample": scrub("%s: %s" % (type(x).__name__, x))}
     queue = queue_view(run_json("dispatch-queue", "list", "--all", "--json"))
     return {"at": now(), "here": h, "hosts": hosts, "queue": queue, "logins": logins_view(rows),
+            "retired": {name: {k: scrub(row.get(k)) for k in ("who", "why", "from")} for name, row in retired.items()}
+                       if retirement_known else None,
             "records": peer_records(),
-            "ref": {"unreadable": ref_word(got.get("unreadable")), "offline": "the queue home did not answer; its last fetch shown"
+            "ref": {"unreadable": ref_word(got.get("unreadable") or (None if retirement_known else "retirement status unknown")), "offline": "the queue home did not answer; its last fetch shown"
                     if got.get("offline") else None}}
 
 
@@ -668,7 +1526,15 @@ def ref_word(why):
 
 
 def cmd_read(a):
-    d = read()
+    if getattr(a, "scope", None) is not None:
+        import scope_console
+        try:
+            d = scope_console.read_hosts(sys.modules[__name__], a.scope, local=a.scope_local)
+        except scope_console.Refused as exc:
+            print("hosts --scope: refused — %s" % exc, file=sys.stderr)
+            return 3
+    else:
+        d = read()
     if a.json:
         print(json.dumps(d, sort_keys=True))
         return 0
@@ -683,11 +1549,22 @@ def cmd_read(a):
         at = row.get("at")
         age = max(0, d["at"] - int(at)) // 60 if isinstance(at, (int, float)) and not isinstance(at, bool) else -1
         runs = row.get("runs")
-        print("%-14s %s · load %s/core · %s runs%s · %d min ago" % (
+        # `fence.confined` counts only the runs with no name to say; an older peer's count holds every confined run
+        conf = sum(1 for r in runs if isinstance(r, dict) and r.get("confidential")) if isinstance(runs, list) else 0
+        blind = bool(fn.get("unreadable"))   # then every run is marked confidential unjudged: no count of them is said
+        print("%-14s %s · load %s/core · %s runs%s%s%s · %d min ago" % (
             name, hr.get("reason", "?"), ld.get("per_core_5m", "?"), len(runs) if isinstance(runs, list) else "?",
-            " (+%s confined)" % fn["confined"] if fn.get("confined") else "", age))
+            " (%d confidential)" % conf if conf and not blind else "",
+            " (+%s %s)" % (fn["confined"], "not named" if blind else "confined") if fn.get("confined") else "",
+            ", registry unreadable" if blind else "", age))
+    for name, row in (d.get("retired") or {}).items():
+        print("%-14s retired · %s · %s" % (name, row["who"], row["why"]))
     q = d["queue"]
-    print("queue: %d entries%s" % (len(q["entries"]), ", unreadable" if q["unreadable"] else ""))
+    rel, blt = q.get("relayed") or 0, q.get("built") or 0
+    print("queue: %d entries%s%s%s%s" % (len(q["entries"]), " (%d relayed: waiting for an answer, never claimed)" % rel if rel else "",
+                                     " (%d built: waiting for a landing)" % blt if blt else "",
+                                     ", unreadable" if q["unreadable"] else "",
+                                     ", registry unreadable" if q.get("fence_unreadable") else ""))
     return 0
 
 
@@ -695,12 +1572,16 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="hosts", description=__doc__.split("\n\n")[0])
     ap.add_argument("verb", nargs="?", default="read", choices=("read", "sample"))
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--scope", help="inside a confidential scope: its own runs, queue and login only")
+    ap.add_argument("--scope-local", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--put", action="store_true")
     ap.add_argument("--refresh", action="store_true", help="with --put: put the row whatever it says (the sweep's)")
     ap.add_argument("--host")
     ap.add_argument("--cap", type=int)
     ap.add_argument("--no-history", action="store_true", help="read the history, add no point to it (reef plan's)")
     a = ap.parse_args(argv)
+    if (a.scope is not None and (a.verb != "read" or not a.json or a.put or a.refresh or a.host or a.cap is not None or a.no_history)) or (a.scope_local and a.scope is None):
+        ap.error("--scope requires read --json, with no sampler options")
     if a.verb == "sample":
         return cmd_sample(a)
     return cmd_read(a)

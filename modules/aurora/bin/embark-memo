@@ -19,11 +19,13 @@ What the memo holds, in order (the hand-built memo of 2026-10-24 is the shape):
 - What the sweep cannot take: `keel embark`'s group counts (each doc keeps its own course).
 - Decisions: one D-item per dream D-item (its P or Q number in the title, the dream's own D number
   kept so its cross-references still hold), every relative link made absolute, and any section of
-  the dream the item quotes by name ("D1's diff") or names in its title ("Memory clean-up") copied
-  under it — an item never points into the vault (the owner, 2026-10-25: "where is the context? I
-  can't answer questions here without context"). Then the branches file as one item, a table per
+  the dream the item quotes by name ("D1's diff") or names in its title copied under it ("Memory
+  clean-up" and its subsections excepted in regatta's view: they quote memory sentences verbatim)
+  — an item never points into the vault (the owner, 2026-10-25: "where is the context? I can't
+  answer questions here without context"). Then the branches file as one item, a table per
   class with every branch; the sextant's PROPOSE items, each with its DESIGN.md text; the charts
-  dry run's PR, when the night's log has a `DRY <url>` line; and one item per FAILED line.
+  dry run's PR, when the night's log has a `DRY <url>` line (or a live map's held PR, `HELD <url>`, outside the
+  layer); and one item per FAILED line.
 - The review prompts and Open feedback.
 
 **Vault first, then audience views** (Evolve S2; TODO.md's embark-on-helm item as of 2026-11-02, its (2) and (12)). One run builds the memo
@@ -69,51 +71,99 @@ FAILED_QUOTED = re.compile(r"`(FAILED [^`]+)`")
 # keel's option pattern (bin/keel OPTION_RE): where a copied section goes in, before the options
 KEEL_OPTION = re.compile(r"^\s*(?:[-*]\s+)?\*{0,2}[A-Z]\*{0,2}\s*[—–-]\s+\S")
 # the dream's skeleton: never copied under an item
-SKELETON = ("Do this now", "Numbers", "Branches", "P — ", "Q — ", "Feedback from", "Ventures", "What ")
+SKELETON = ("Do this now", "Numbers", "Branches", "To start, not asked", "P — ", "Q — ", "Feedback from", "Ventures", "What ")
+STALE_DREAM_MARK = "is older than this week's Sunday"
 # the module that owns each step of the night (weekly-run's header): where a FAILED line's TODO goes
 STEP_MODULE = {"tend": "wharf", "classify": "wharf", "branches": "aurora", "charts": "aurora",
                "dream": "aurora", "scope": "aurora", "proof": "wharf", "sextant": "sextant", "trim": "plumb",
-               "probes": "aurora"}
+               "probes": "aurora", "dream-knowledge-numbers": "plumb", "dream-interruptions": "plumb",
+               "dream-branches": "wharf", "dream-github": "wharf"}
 REVIEW = ("What did you spend attention on this week, against what you planned?",
           "Which recurring manual thing could a session or a routine do?")
 
 
-def git(repo, *args):
+class SourceReadError(Exception):
+    """A source could not be read; this is never evidence of an empty list."""
+
+
+def git(repo, *args, required=False, ok=(0,)):
     try:
-        r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired):
+        r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, encoding="utf-8", timeout=60)
+    except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError) as exc:
+        if required:
+            raise SourceReadError("git %s failed: %s" % (args[0], type(exc).__name__)) from exc
         return None
+    if required and (r.returncode not in ok or (r.returncode and (r.stderr or "").strip())):
+        raise SourceReadError("git %s failed (exit %d)" % (args[0], r.returncode))
     return r.stdout if r.returncode == 0 else None
 
 
 class Source:
-    """A repo read as origin/main, else main, else its working tree (the module docstring says why)."""
+    """A repo read as origin/main, else main, else its working tree (the module docstring says why).
+    committed_only pins the first available commit for both names and reads, with checkout fallback
+    only when neither committed ref exists."""
 
-    def __init__(self, root, fetch=False):
+    def __init__(self, root, fetch=False, committed_only=False):
         self.root = Path(root)
+        self.strict = committed_only
         self.refs = []
-        if git(self.root, "rev-parse", "--git-dir") is not None:
+        if committed_only:
+            try:
+                os.listdir(self.root)
+            except OSError as exc:
+                raise SourceReadError("cannot list %s" % self.root) from exc
+        if git(self.root, "rev-parse", "--git-dir", required=committed_only) is not None:
             if fetch:
-                git(self.root, "fetch", "-q", "origin", "main")
-            self.refs = [r for r in ("origin/main", "main") if git(self.root, "rev-parse", "-q", "--verify", r + "^{commit}")]
+                git(self.root, "fetch", "-q", "origin", "main", required=committed_only)
+            for r in ("origin/main", "main"):
+                sha = git(self.root, "rev-parse", "-q", "--verify", r + "^{commit}",
+                          required=committed_only, ok=(0, 1))
+                if sha:
+                    self.refs.append(sha.strip() if committed_only else r)
+                    if committed_only:
+                        break
+        self.committed_only = committed_only and bool(self.refs)
 
     def names(self, rel):
+        if self.committed_only:
+            # Listing from the root succeeds with no matches when the folder is absent;
+            # unlike <ref>:<folder>, a failed command therefore cannot mean "no folder".
+            listed = git(self.root, "ls-tree", "-r", "--name-only", self.refs[0], "--", rel + "/", required=True)
+            return sorted(Path(n).name for n in listed.splitlines() if Path(n).parent == Path(rel))
         out = set()
         for r in self.refs:
             out |= {Path(n).name for n in (git(self.root, "ls-tree", "--name-only", "%s:%s" % (r, rel)) or "").split("\n") if n}
         d = self.root / rel
-        if d.is_dir():
-            out |= {p.name for p in d.iterdir()}
+        if not self.strict:
+            # main's reading: a folder that is not one (absent, a file, a link loop) lists as empty
+            if d.is_dir():
+                out |= {p.name for p in d.iterdir()}
+            return sorted(out)
+        try:
+            present = bool(d.lstat())
+        except FileNotFoundError:
+            present = False
+        except OSError as exc:
+            raise SourceReadError("cannot list %s" % d) from exc
+        if present:
+            try:
+                out |= {p.name for p in d.iterdir()}
+            except OSError as exc:
+                raise SourceReadError("cannot list %s" % d) from exc
         return sorted(out)
 
     def read(self, rel):
         for r in self.refs:
-            t = git(self.root, "show", "%s:%s" % (r, rel))
+            t = git(self.root, "show", "%s:%s" % (r, rel), required=self.committed_only)
             if t is not None:
                 return t
+        if self.committed_only:
+            return None
         try:
             return (self.root / rel).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+        except (OSError, UnicodeDecodeError) as exc:
+            if self.strict:
+                raise SourceReadError("cannot read %s" % (self.root / rel)) from exc
             return None
 
 
@@ -128,15 +178,167 @@ def absolute_links(text, base):
     return LINK.sub(fix, text)
 
 
+_LIST_MARKER = re.compile(r"^( {0,3})(?:[-*+]|(?:\d{1,9})[.)])(?:([ \t]+)|$)")
+_THEMATIC = re.compile(r"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
+_SETEXT = re.compile(r"^ {0,3}(?:=+|-+)[ \t]*$")
+_ATX_HEADING = re.compile(r"^ {0,3}#{1,6}(?:[ \t]|$)")
+
+
+def _fence_open(line: str, max_indent: object = None) -> object:
+    """Return opening fence marker ('```', '~~~', ...) or None; inline backtick spans are not fences.
+    With MAX_INDENT (3 for top-level CommonMark), require at most that many leading spaces."""
+    pat = r"^ {0,%d}(`{3,}|~{3,})(.*)$" % max_indent if max_indent is not None else r"^\s*(`{3,}|~{3,})(.*)$"
+    m = re.match(pat, line)
+    if m and m.group(1)[0] == "`" and "`" in m.group(2):
+        return None
+    return m.group(1) if m else None
+
+
+def _fence_close(line: str, fence: str, max_indent: object = None) -> bool:
+    pat = r"^ {0,%d}(`{3,}|~{3,})(.*)$" % max_indent if max_indent is not None else r"^\s*(`{3,}|~{3,})(.*)$"
+    m = re.match(pat, line)
+    return bool(m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not m.group(2).strip())
+
+
+def _is_cm_list_start(s: str, in_para: bool) -> object:
+    if _THEMATIC.match(s) or (in_para and _SETEXT.match(s)):
+        return None
+    m = _LIST_MARKER.match(s)
+    if not m:
+        return None
+    if in_para:
+        if not s[m.end():].strip():
+            return None
+        om = re.match(r"^ {0,3}(\d+)[.)]", s)
+        if om and om.group(1) != "1":
+            return None
+    return m
+
+
+def _can_start_cm_block(s: str) -> bool:
+    return bool(not s.strip() or re.match(r"^ {0,3}>", s) or _THEMATIC.match(s)
+                or _LIST_MARKER.match(s) or _ATX_HEADING.match(s) or _fence_open(s, 3) is not None)
+
+
+def _match_cm_containers(s: str, containers: list) -> tuple:
+    matched, pos = 0, 0
+    for c in containers:
+        rest = s[pos:]
+        if c[0] == "bq":
+            m = re.match(r"^ {0,3}> ?", rest)
+            if not m:
+                break
+            pos += m.end()
+            matched += 1
+        else:
+            req, empty_first = c[1], c[2]
+            if not rest.strip():
+                if empty_first:
+                    break
+                matched += 1
+            else:
+                if len(rest) - len(rest.lstrip(" ")) < req:
+                    break
+                pos += req
+                matched += 1
+    return matched, pos
+
+
+def _closes_later(lines: list, i: int, fence: str) -> bool:
+    """Whether a bare closing line for FENCE, at any indent, comes from line I on before the next `##`
+    heading, fence opener or list item at column 0. After column-0 text following a blank line, only
+    an indented close counts. A list item's fence
+    whose body or close sits left of the item is still that fence (its close read as an opener hid every
+    heading after it), while one never closed must not take a later block's opener for its close."""
+    past = False
+    for k in range(i, len(lines)):
+        l = lines[k]
+        if _fence_close(l, fence) and (not past or l[:1].isspace()):
+            return True
+        if re.match(r"^#{2,6}\s", l) or _fence_open(_strip_list_markers(l)) is not None:
+            return False
+        if l[:1].strip():
+            if LIST_ITEM.match(l):
+                return False
+            if k and not lines[k - 1].strip():
+                past = True
+    return False
+
+
+def _fence_mask(lines: list) -> list:
+    """Return a bool per line: True where CommonMark places the line inside a fenced code block
+    (opening, body or closing), tracking list-item and blockquote containers so a marker-line fence
+    such as `- ```bash ...   ``` ` never desynchronizes later headings."""
+    containers, fence, in_para = [], None, False
+    mask = [False] * len(lines)
+    for idx, raw in enumerate(lines):
+        s = raw.expandtabs(4)
+        matched, pos = _match_cm_containers(s, containers)
+        if fence is not None:
+            fstr, fdepth = fence
+            if matched >= fdepth:
+                mask[idx] = True
+                rest = s[pos:]
+                if rest.strip() and _fence_close(rest, fstr, 3):
+                    fence = None
+                continue
+            if containers[matched][0] == "li" and _closes_later(lines, idx, fstr):
+                mask[idx] = True
+                if _fence_close(raw, fstr):
+                    fence, containers, in_para = None, containers[:matched], False
+                continue
+            fence = None
+        if matched < len(containers) and in_para and not _can_start_cm_block(s[pos:]):
+            continue
+        if matched < len(containers):
+            containers = containers[:matched]
+            in_para = False
+        if s[pos:].strip():
+            containers = [(c[0], c[1], False) if c[0] == "li" else c for c in containers]
+        while True:
+            rest = s[pos:]
+            if not rest.strip():
+                break
+            mbq = re.match(r"^ {0,3}> ?", rest)
+            if mbq:
+                containers.append(("bq",))
+                pos += mbq.end()
+                in_para = False
+                continue
+            mli = _is_cm_list_start(rest, in_para)
+            if mli:
+                ws = mli.group(2) or ""
+                empty_li = not rest[mli.end():].strip()
+                col = len(mli.group(0)) - len(ws) + 1 if (empty_li or len(ws) >= 5) else len(mli.group(0))
+                containers.append(("li", col, empty_li))
+                pos += min(len(rest), col)
+                in_para = False
+                continue
+            break
+        rest = s[pos:]
+        op = _fence_open(rest, 3)
+        if op is not None:
+            mask[idx] = True
+            fence, in_para = (op, len(containers)), False
+            continue
+        if not rest.strip() or _ATX_HEADING.match(rest) or _THEMATIC.match(rest) or (in_para and _SETEXT.match(rest)):
+            in_para = False
+        elif not in_para and len(rest) - len(rest.lstrip(" ")) >= 4:
+            in_para = False
+        else:
+            in_para = True
+    return mask
+
+
 def sections(lines):
     """{title: (start, end)} for each `##`–`######` heading at column 0 outside a fence: the body runs
     to the next heading of the same or a higher level."""
-    heads, fence = [], False
+    mask = _fence_mask(lines)
+    heads = []
     for i, l in enumerate(lines):
-        if l.lstrip().startswith("```"):
-            fence = not fence
+        if mask[i]:
             continue
-        m = None if fence else HEADING.match(l)
+        m = HEADING.match(l)
         if m:
             heads.append((i, len(m.group(1)), m.group(2)))
     out = {}
@@ -226,6 +428,184 @@ def numbers_table(dream_lines, secs, base, drop=None):
     return out
 
 
+LIST_ITEM = re.compile(r"^(\s*)(?:[-*+]|\d+[.)])\s+")
+LAZY_BREAK = re.compile(r"^\s*(?:#{1,6}(?:\s|$)|>|(?:([-*_])(?:\s*\1){2,}|=+|-+)\s*$)")
+
+
+def _strip_list_markers(line: str) -> str:
+    """Strip leading Markdown list item markers so a fence opening on a marker line is seen."""
+    s = line
+    while True:
+        m = LIST_ITEM.match(s)
+        if not m:
+            return s
+        s = s[m.end():]
+
+
+def _is_lazy_continuation(line: str) -> bool:
+    """Whether a non-blank line at <= base_indent can lazily continue a list item's paragraph."""
+    if LIST_ITEM.match(line) or LAZY_BREAK.match(line) or line.lstrip().startswith("|"):
+        return False
+    return _fence_open(line) is None
+
+
+def _strip_bad_subsections(text: str, bad: object) -> tuple:
+    """Drop any unfenced `#`–`######` subsection whose heading matches BAD, up to the next unfenced
+    heading of equal or higher level. Returns (remaining_text, dropped_content_line_count)."""
+    lines = (text or "").splitlines()
+    mask = _fence_mask(lines)
+    kept, dropped, drop_lvl = [], 0, None
+    for i, l in enumerate(lines):
+        if mask[i]:
+            if drop_lvl is None:
+                kept.append(l)
+            elif l.strip() and not _fence_open(_strip_list_markers(l)):
+                dropped += 1
+            continue
+        hm = re.match(r"^ {0,3}(#{1,6})(?:\s|$)", l)
+        if hm:
+            lvl = len(hm.group(1))
+            if drop_lvl is not None and lvl <= drop_lvl:
+                drop_lvl = None
+            if drop_lvl is None and bad(l):
+                drop_lvl = lvl
+                dropped += 1
+                continue
+        if drop_lvl is not None:
+            if l.strip():
+                dropped += 1
+            continue
+        kept.append(l)
+    return "\n".join(kept), dropped
+
+
+def _prose_goes_on(line: str, quote: bool) -> bool:
+    """Whether LINE continues the paragraph (QUOTE: the blockquote) above it."""
+    if not line.strip() or _fence_open(line) is not None or line.lstrip().startswith("|"):
+        return False
+    if re.match(r"^ {0,3}>", line):
+        return quote
+    return not (_is_cm_list_start(line, True) or _ATX_HEADING.match(line))
+
+
+def _is_label(unit: list) -> bool:
+    """Whether UNIT names what stands under it: one bold line alone, or prose ending in a colon."""
+    last = unit[-1].strip()
+    return not LIST_ITEM.match(unit[0]) and (last.rstrip("*_ ").endswith(":") or (
+        len(unit) == 1 and re.fullmatch(r"(\*\*|__).+\1", last) is not None))
+
+
+def _bold_label(unit: list, bullet: bool = False) -> bool:
+    text = (_strip_list_markers(unit[0]) if bullet else unit[0]).strip()
+    return len(unit) == 1 and re.fullmatch(r"(\*\*|__).+\1", text) is not None
+
+
+def _under_label(units: list, k: int, bad, bullet: bool = False) -> int:
+    """A venture label owns every following block until a heading or the next public bold label.
+    A bold-only bullet owns its sibling bullets up to the next bold-only bullet."""
+    while k < len(units):
+        u = units[k]
+        if _ATX_HEADING.match(u[0]) or (bullet and LIST_ITEM.match(u[0]) and _bold_label(u, True)):
+            break
+        if _bold_label(u) and not bad(u[0]):
+            break
+        k += 1
+    return k
+
+
+def _public_units(text: str, prose: bool = False) -> list:
+    """Split TEXT into filtering units: fenced blocks whole, Markdown list items with their indented
+    or lazy continuations, sub-bullets and nested fences whole, and shell lines joined by trailing
+    \\, &&, || or |. With PROSE a paragraph or a blockquote is one unit too. A fence, in a list item or
+    not, runs to its closing line at any indent, so a paste never loses its `cd` and keeps the rest."""
+    lines = (text or "").splitlines()
+    units, i, n = [], 0, len(lines)
+    while i < n:
+        l = lines[i]
+        op = _fence_open(l)
+        if op:
+            cur = [l]
+            i += 1
+            while i < n:
+                cur.append(lines[i])
+                if _fence_close(lines[i], op):
+                    i += 1
+                    break
+                i += 1
+            units.append(cur)
+            continue
+        lm = LIST_ITEM.match(l)
+        if lm:
+            base_indent = len(lm.group(1))
+            cur = [l]
+            i += 1
+            fence = _fence_open(_strip_list_markers(l))
+            in_para = fence is None
+            while i < n:
+                nxt = lines[i]
+                if fence is not None:
+                    if (nxt.strip() and (len(nxt) - len(nxt.lstrip())) <= base_indent
+                            and not any(_fence_close(x, fence) for x in lines[i:])):
+                        break
+                    cur.append(nxt)
+                    if _fence_close(nxt, fence):
+                        fence = None
+                    i += 1
+                    continue
+                if not nxt.strip():
+                    j = i + 1
+                    while j < n and not lines[j].strip():
+                        j += 1
+                    if j < n and (len(lines[j]) - len(lines[j].lstrip())) > base_indent:
+                        cur.extend(lines[i:j])
+                        i = j
+                        in_para = False
+                        continue
+                    break
+                if (len(nxt) - len(nxt.lstrip())) > base_indent:
+                    cur.append(nxt)
+                    fence = _fence_open(_strip_list_markers(nxt))
+                    in_para = fence is None
+                    i += 1
+                    continue
+                if not cur[-1].lstrip().startswith("|") and re.search(r"(\\|&&|\|\||\|)\s*$", cur[-1]):
+                    cur.append(nxt)
+                    fence = _fence_open(_strip_list_markers(nxt))
+                    in_para = fence is None
+                    i += 1
+                    continue
+                if in_para and _is_lazy_continuation(nxt):
+                    cur.append(nxt)
+                    i += 1
+                    continue
+                break
+            units.append(cur)
+            continue
+        cur = [l]
+        i += 1
+        quote = bool(re.match(r"^ {0,3}>", l))
+        while i < n and not cur[-1].lstrip().startswith("|") and (
+                re.search(r"(\\|&&|\|\||\|)\s*$", cur[-1])
+                or prose and l.strip() and not _ATX_HEADING.match(l) and _prose_goes_on(lines[i], quote)):
+            cur.append(lines[i])
+            i += 1
+        units.append(cur)
+    return units
+
+
+def dream_section(text: str, title: str) -> str:
+    """The body of a dream heading titled TITLE (case-blind), or '' when absent."""
+    lines = text.split("\n")
+    span = next((v for k, v in sections(lines).items() if k.lower() == title.lower()), None)
+    return "\n".join(lines[span[0]:span[1]]).strip() if span else ""
+
+
+def week_sunday(day: str) -> str:
+    """The latest Sunday on or before ISO date string DAY, as YYYY-MM-DD."""
+    d = dt.date.fromisoformat(day)
+    return (d - dt.timedelta(days=d.isoweekday() % 7)).isoformat()
+
+
 def do_this_now(text, bold=False):
     """The body of a "Do this now" — a heading (the dream) or a bold line (the sextant's "For <owner>" section)."""
     lines = text.split("\n")
@@ -238,6 +618,14 @@ def do_this_now(text, bold=False):
         return "\n".join(lines[i + 1:j]).strip()
     span = sections(lines).get("Do this now")
     return "\n".join(lines[span[0]:span[1]]).strip() if span else ""
+
+
+def prose_actions(text):
+    """Keep paste lines intact; escape D-item and option shapes in the surrounding action prose."""
+    lines = text.splitlines()
+    mask = _fence_mask(lines)
+    shape = re.compile(r"^\s*(?:(?:[-*]|\d+\.)\s+)?\*{0,2}(?:D\d+\*{0,2}\s*[—–\-.:]|[A-Z]\*{0,2}\s*[—–-])\s*")
+    return "\n".join("\\" + l if not mask[i] and shape.match(l) else l for i, l in enumerate(lines))
 
 
 def venture_names(vault):
@@ -255,7 +643,55 @@ def venture_names(vault):
 # anywhere): a narrower one let `~/…`, another Mac's home and a vault worktree through (S2's landing
 # review, findings 1 and 2). The household's and the pointers' files, in any spelling of a path to them.
 FLOOR = re.compile(r"ventures/|Vault only")
+# Dream sections that are the vault's whatever their body says: "Memory clean-up" quotes memory
+# sentences verbatim (memory-diff's unmatched parts), which may be personal or a household's.
+VAULT_SECTIONS = ("Memory clean-up",)
 PERSONAL = re.compile(r"(?<![\w.-])me/(?:household|pointers)\.md\b")
+
+
+def vault_section_spans(lines):
+    """[(start, end)] of each VAULT_SECTIONS section, its subsections included. Its heading is found on
+    every `#`–`######` line, fences ignored: a stray fence line in a quoted diff must not hide it. Its
+    span ends only at an unfenced heading of its level or higher (a fence opens on ``` or ~~~ and closes only
+    on a bare line of the same character, at least as long, counted from the line after the heading), so a fenced `# comment` inside it ends nothing, and a fence left open
+    runs it to the end of the file. A title is matched case-folded, bold and a leading number
+    stripped, and by its start ("Memory clean-up — regatta")."""
+    names = tuple(v.casefold() for v in VAULT_SECTIONS)
+    spans = []
+    for i, line in enumerate(lines):
+        m = re.match(r"^(#{1,6})\s+(.*?)\s*$", line)
+        if not m:
+            continue
+        title = re.sub(r"^[\d.)\s]+", "", m.group(2).replace("*", "").replace("_", " ")).casefold()
+        if not title.startswith(names):
+            continue
+        lvl, end, fence = len(m.group(1)), len(lines), ""
+        for j in range(i + 1, len(lines)):
+            f = re.match(r"^\s*(`{3,}|~{3,})(.*)$", lines[j])
+            if f and f.group(1)[0] == "`" and "`" in f.group(2):
+                f = None  # an inline span (```retry``` x), never a fence
+            if f and not fence:
+                fence = f.group(1)
+                continue
+            if f and f.group(1)[0] == fence[0] and len(f.group(1)) >= len(fence) and not f.group(2).strip():
+                fence = ""
+                continue
+            h = None if fence else re.match(r"^(#{1,6})\s", lines[j])
+            if h and len(h.group(1)) <= lvl:
+                end = j
+                break
+        spans.append((i + 1, end))
+    return spans
+
+
+def without_vault_sections(lines):
+    """LINES with each VAULT_SECTIONS section's body blanked, the line count kept: what a reader of the whole
+    dream may see. A `FAILED …` quoted from a memory is no failure of the night, and a stray fence that runs
+    another section on through the clean-up carries none of its text."""
+    out = list(lines)
+    for start, end in vault_section_spans(lines):
+        out[start:end] = [""] * (end - start)
+    return out
 
 
 def vault_only(block, vault=None, names=()):
@@ -275,12 +711,15 @@ def dream_items(dream, dream_lines, vault, base, public=True, names=()):
     (PUBLIC, the regatta view: an item vault_only() calls the vault's becomes a pointer, and a copied
     section it calls so is left out with a count; the vault view keeps both)."""
     secs = sections(dream_lines)
-    copyable = {t: s for t, s in secs.items() if not t.startswith(SKELETON)}
+    skeleton_low = tuple(s.lower() for s in SKELETON)
+    copyable = {t: s for t, s in secs.items() if not t.lower().startswith(skeleton_low)}
+    vault_spans = vault_section_spans(dream_lines)
     items, left = [], []
     for m, i, j in blocks(dream_lines, DREAM_ITEM):
         text = absolute_links("\n".join(dream_lines[i:j]), base)
-        n, kind, title = m.group(1), m.group(2), m.group(3)
-        if public and vault_only(text, vault, names):
+        n, kind = m.group(1), m.group(2)
+        in_vault = any(vs <= i < ve for vs, ve in vault_spans)
+        if public and (in_vault or vault_only(text, vault, names)):
             # no title: a title can name the venture (TODO.md's embark-on-helm item as of 2026-11-02, its (2))
             left.append("- The dream's D%s (%s) — answered in the vault: [dreams/%s#L%d](%s#L%d)" % (
                 n, kind, dream.name, i + 1, dream, i + 1))
@@ -294,7 +733,8 @@ def dream_items(dream, dream_lines, vault, base, public=True, names=()):
             quoted = re.search(r"[\"“]%s[\"”]" % re.escape(t), text)
             if quoted or t in head:
                 sec = absolute_links("\n".join(dream_lines[s:e]), base)
-                if public and vault_only(t + "\n" + sec, vault, names):
+                in_vault = any(s < ve and vs < e for vs, ve in vault_spans)
+                if public and (in_vault or vault_only(t + "\n" + sec, vault, names)):
                     held += 1
                     continue
                 extra.append(copied_section(t, sec))
@@ -312,30 +752,75 @@ def dream_items(dream, dream_lines, vault, base, public=True, names=()):
     return items, left
 
 
+def answer_sets_aside(lines, k):
+    """A P row is set aside only when the `➤ Answer:` right under it says so. No fallback on the row's
+    text: a row judged pick up or wait may quote classify's "set aside — archive would refuse" fact
+    (drop-set-aside's landing review, 2026-11-12)."""
+    v = re.match(r"^\s+➤ Answer:\s*(.*)$", lines[k + 1]) if k + 1 < len(lines) else None
+    ans = v.group(1).strip() if v else None
+    return ans, bool(ans is not None and re.match(r"^set aside\b", ans, re.I))
+
+
+def set_aside_count(text):
+    """How many branches the branches file set aside (`## Set aside — archive would refuse`, or a
+    row marked set aside) — listed apart, never put to the owner as an item."""
+    if not text:
+        return 0
+    lines = text.split("\n")
+    sa_ranges = [r for title, r in sections(lines).items() if title.lower().startswith("set aside")]
+    in_sa = lambda k: any(s <= k < e for s, e in sa_ranges)  # noqa: E731
+    seen = set()
+    for k, l in enumerate(lines):
+        if in_sa(k):
+            # only the template's row shape counts: "none", "(none)", a note or a sub-bullet is no branch
+            m = re.match(r"^(?:[-*]\s+|P\d+\.\s+)(\S+)\s+·\s+`([^`]+)`", l)
+            if m:
+                seen.add((m.group(1), m.group(2)))
+            continue
+        m = re.match(r"^(?:P\d+\.\s+|[-*]\s+)(\S+)\s+·\s+`([^`]+)`\s+—\s+C\d\b", l)
+        if m and answer_sets_aside(lines, k)[1]:
+            seen.add((m.group(1), m.group(2)))
+    return len(seen)
+
+
+def set_aside_line(count, path, prefix=""):
+    return "%s%d branch%s set aside — archive would refuse (listed in [%s](%s), not put here as an item)." % (
+        prefix, count, "" if count == 1 else "es", Path(path).name, path)
+
+
 def branches_item(text, n, path, drop=None, dropped=None):
     """The branches file as one D-item: a table per class, every branch in it. DROP, a test on a row's
     lines, leaves a row out (regatta's view: a row about a venture), counted in DROPPED; the item stays,
-    so its other rows are answered where /embark reads (the S2 landing's third review)."""
+    so its other rows are answered where /embark reads (the S2 landing's third review). Set-aside rows
+    (`## Set aside — archive would refuse`, or marked set aside) never reach the item; their count is
+    stated in one line."""
     lines = text.split("\n")
+    sa_ranges = [r for title, r in sections(lines).items() if title.lower().startswith("set aside")]
     rows = []
     for k, l in enumerate(lines):
+        if any(s <= k < e for s, e in sa_ranges):
+            continue
         # `— C3 carried: why` (new this week), or `— C6 abandoned; facts` (a verdict carried from last week)
         m = re.match(r"^P(\d+)\. (\S+) · `([^`]+)` — (C\d) ([^:;]+?)[:;] (.*)$", l)
         if not m:
             continue
-        v = re.match(r"^\s+➤ Answer:\s*(.*)$", lines[k + 1]) if k + 1 < len(lines) else None
-        if drop and drop(l + "\n" + (lines[k + 1] if v else "")):
+        ans, aside = answer_sets_aside(lines, k)
+        if aside:
+            continue
+        if drop and drop(l + "\n" + (lines[k + 1] if ans is not None else "")):
             if dropped is not None:
                 dropped.append("P" + m.group(1))
             continue
         rows.append({"p": m.group(1), "repo": m.group(2), "branch": m.group(3), "cls": m.group(4),
-                     "label": m.group(5), "why": m.group(6).replace("|", "\\|"), "verdict": (v.group(1).strip() if v else "") or "—"})
+                     "label": m.group(5), "why": m.group(6).replace("|", "\\|"), "verdict": ans or "—"})
     if not rows:
         return None
     left = ("  %d row%s about a venture or the vault (%s) %s left out here: the vault's copy of this memo has %s, and "
             "its answer to this item decides %s; an answer here covers the rows listed."
             % (len(dropped), "" if len(dropped) == 1 else "s", ", ".join(dropped), "is" if len(dropped) == 1 else "are",
                "it" if len(dropped) == 1 else "them", "that row" if len(dropped) == 1 else "those rows")) if dropped else ""
+    sa = set_aside_count(text)
+    aside = set_aside_line(sa, path, "  ") if sa else ""
     bset = set(re.findall(r"^- \S+ · `([^`]+)` · .*\(P\d+\)\s*$", text, re.M))
     tally = collections.Counter(r["verdict"].split()[0] for r in rows)  # "resume (/pickup x)" counts as resume
     out = ["- **D%d — The branches file's verdicts: %d branches, %s**" % (
@@ -345,7 +830,7 @@ def branches_item(text, n, path, drop=None, dropped=None):
         "  archive is the owner's, never an agent's); **resume** becomes a `/todo handoff` in its repo, which",
         "  `/pickup` starts fresh; **wait** does nothing this week. A **B** in the last column: the branch is",
         "  on the file's \"B would have archived\" list (probably landed; the night archives only what is",
-        "  proved superseded). Source: [%s](%s)." % (Path(path).name, path), ""] + ([left, ""] if left else [])
+        "  proved superseded). Source: [%s](%s)." % (Path(path).name, path), ""] + ([aside, ""] if aside else []) + ([left, ""] if left else [])
     by = collections.OrderedDict()
     for r in sorted(rows, key=lambda r: (r["cls"], r["repo"], r["branch"])):
         by.setdefault((r["cls"], r["label"]), []).append(r)
@@ -396,9 +881,46 @@ def sextant_items(entry, design, start, design_path):
     return out, missing
 
 
+def stale_refusal(m):
+    """Whether FAILED match M is embark's own refusal of an old dream: the memo being built settles it. A dream
+    may quote it cut short, so its opening words count too."""
+    return m.group(1) == "embark" and (STALE_DREAM_MARK in m.group(3) or "newest dream " in m.group(3))
+
+
+def rerun_clean(lines):
+    """The steps one aurora log shows ran with no FAILED line of their own: an older night's failure of one is
+    settled. `dreams/` stands for the dream's entry, which reached main (LAUNCHED)."""
+    failed = {m.group(1) for m in (FAILED.match(l.strip()) for l in lines) if m}
+    ran, pending = set(), None
+    for line in lines:
+        heading = re.match(r"^== (\S+) at ", line)
+        if heading:
+            step = heading.group(1)
+            if pending and pending != step and pending not in ("trim", "dream"):
+                ran.add(pending)
+            pending = step
+        if line.startswith("TRIM "):
+            ran.add("trim")
+        if pending and pending != "trim" and line.startswith(("LAUNCHED ", "EMBARK ")):
+            ran.add(pending)
+    if any(re.match(r"^LAUNCHED \S+ dreams/\d{4}-\d\d-\d\d\.md", l) for l in lines):
+        ran.add("dreams/")
+    return ran - failed
+
+
 def failed_lines(logs, days, texts):
-    """[(step, day, why, source)] — FAILED lines of the night's logs, else the ones the dream quotes."""
-    seen, out = set(), []
+    """[(step, day, why, source)] — FAILED lines of the night's logs, else the ones the dream quotes; none that a
+    later night's aurora log of the window shows settled (rerun_clean)."""
+    seen, out, settled, clean = set(), [], set(), set()
+    for name in sorted((d for d in set(days) if d.endswith("-aurora.log")), reverse=True):
+        try:
+            lines = (Path(logs) / name).read_text(encoding="utf-8", errors="replace").split("\n")
+        except OSError:
+            continue
+        for m in (FAILED.match(l.strip()) for l in lines):
+            if m and ("dreams/" if m.group(1).startswith("dreams/") else m.group(1)) in clean:
+                settled.add((name, m.group(1)))
+        clean |= rerun_clean(lines)
     for name in sorted(set(days)):
         p = Path(logs) / name
         try:
@@ -407,28 +929,34 @@ def failed_lines(logs, days, texts):
             continue
         for k, l in enumerate(lines):
             m = FAILED.match(l.strip())
+            if m and (stale_refusal(m) or (name, m.group(1)) in settled):
+                continue
             if m and (m.group(1), m.group(3)) not in seen:
                 seen.add((m.group(1), m.group(3)))
                 out.append((m.group(1), m.group(2), m.group(3), "%s, line %d" % (p, k + 1), lines[max(0, k - 8):k]))
     for src, t in texts:
         for q in FAILED_QUOTED.findall(t or ""):
             m = FAILED.match(q)
-            if m and not any(m.group(1) == s and m.group(2) == d for s, d, _, _, _ in out):
+            if m and not stale_refusal(m) and (str(m.group(2)) + "-aurora.log", m.group(1)) not in settled and not any(m.group(1) == s and m.group(2) == d for s, d, _, _, _ in out):
                 seen.add((m.group(1), m.group(3)))
                 out.append((m.group(1), m.group(2), m.group(3), "quoted in " + src, []))
     return out
 
 
-def charts_item(n, url, log):
-    """The charts dry run's PR (the aurora log's `DRY <url>` line) as one D-item: its merge is the
-    owner's review of every chart claim in it."""
+def charts_item(n, url, log, live=False):
+    """The charts PR as one D-item: the dry run's (the aurora log's `DRY <url>` line), or with `live` a live map's
+    PR held for /embark outside the layer (`HELD <url>`). Its merge is the owner's review of every chart claim in it."""
     m = re.search(r"/([^/]+)/pull/(\d+)", url)
+    why = (["  Aurora's charts section proposes the docs map's changes as a pull request held for /embark (the map",
+            "  says `mode: live`, in the records' own checkout; the night's log, %s). Its body lists each chart" % log,
+            "  claim and the file it links; the diff is the review. Merging moves the charts."] if live else
+           ["  Aurora's charts section proposes the docs map's changes as a pull request while the map says",
+            "  `mode: dry` (the night's log, %s). Its body lists each chart claim and the file it links;" % log,
+            "  the diff is the review. Merging moves the charts; after the third clean merge /embark asks once",
+            "  whether to flip the map to `mode: live`."])
     return "\n".join([
-        "- **D%d — The charts dry run: [%s](%s)**" % (n, "#".join(m.groups()) if m else url, url),
-        "  Aurora's charts section proposes the docs map's changes as a pull request while the map says",
-        "  `mode: dry` (the night's log, %s). Its body lists each chart claim and the file it links;" % log,
-        "  the diff is the review. Merging moves the charts; after the third clean merge /embark asks once",
-        "  whether to flip the map to `mode: live`.",
+        "- **D%d — The charts %s: [%s](%s)**" % (n, "PR" if live else "dry run", "#".join(m.groups()) if m else url, url),
+        *why,
         "  - A — merge it as it is",
         "  - B — merge after my edits on GitHub (say so in a note)",
         "  - C — close it (say why in a note: the next run reads it first)", "",
@@ -457,8 +985,11 @@ def embark_counts(rows):
         return ["`keel embark` finds nothing: every open item older than 72 h is one the stand sweep can take."]
     docs = {r.get("doc") for r in rows}
     by = collections.Counter(r.get("reason") or "?" for r in rows)
-    oldest = max((r.get("age_h") or 0) for r in rows) / 24
-    return ["`keel embark` finds %d item%s in %d doc%s handed over more than 72 h ago that the stand sweep cannot take: %s. The oldest is %d days old." % (
+    ages = [r["age_h"] for r in rows if r.get("age_h") is not None]
+    # a record moved in from another repo with no date in its name has no age (keel's doc_born): older than any
+    oldest = ("The oldest was moved in from another repo, its age unknown" if len(ages) < len(rows)
+              else "The oldest is %d days old" % (max(ages) / 24))
+    return ["`keel embark` finds %d item%s in %d doc%s handed over more than 72 h ago that the stand sweep cannot take: %s. %s." % (
         len(rows), "" if len(rows) == 1 else "s", len(docs), "" if len(docs) == 1 else "s",
         ", ".join("%d %s" % (c, w) for w, c in by.most_common()), oldest), "",
         "Each doc is answered on its own course (`keel line <doc>`); this memo does not repeat them. "
@@ -492,6 +1023,7 @@ def main(argv=None):
     ap.add_argument("--projects", default=str(Path.home() / "projects"))
     ap.add_argument("--keel-embark", help="`keel embark --json` output, read from a file")
     ap.add_argument("--fetch", action="store_true", help="git fetch the vault and the layer first")
+    ap.add_argument("--set-aside-count", action="store_true", help="only count the newest branches file's set-aside rows")
     ap.add_argument("--out")
     ap.add_argument("--meta", help="also write {dream, items} as JSON here (weekly-run's embark-latest.json)")
     ap.add_argument("--audience", choices=("regatta", "vault"), default="regatta",
@@ -499,6 +1031,19 @@ def main(argv=None):
     ap.add_argument("--vault-out", help="also write the vault's whole view here, first")
     a = ap.parse_args(argv)
 
+    if a.set_aside_count:
+        try:
+            vault = Source(a.vault, a.fetch, committed_only=True)
+            names = [n for n in vault.names("dreams") if re.fullmatch(r"\d{4}-\d{2}-\d{2}-branches\.md", n)
+                     and n[:10] <= a.date]
+            text = vault.read("dreams/" + names[-1]) if names else ""
+            if text is None:
+                raise SourceReadError("cannot read the branches file")
+        except SourceReadError as exc:
+            print("embark-memo: cannot count set-aside branches: %s" % exc, file=sys.stderr)
+            return 1
+        print(set_aside_count(text))
+        return 0
     vault = Source(a.vault, a.fetch)
     dreams = [n for n in vault.names("dreams") if DATE_MD.match(n)]
     if a.dream:
@@ -508,16 +1053,37 @@ def main(argv=None):
         return 1
     dname = dreams[-1]
     dday = dname[:-3]
+    sunday = None
+    if not a.dream:
+        try:
+            sunday = week_sunday(a.date)
+        except ValueError:
+            print("embark-memo: invalid --date %r" % a.date, file=sys.stderr)
+            return 1
+        if dday < sunday:
+            print("embark-memo: newest dream %s %s %s (memo --date %s); to go on with it: weekly-run embark <vault> --dream %s"
+                  % (dday, STALE_DREAM_MARK, sunday, a.date, dday), file=sys.stderr)
+            return 1
     dpath = Path(a.vault) / "dreams" / dname
     dtext = vault.read("dreams/" + dname) or ""
     dlines = dtext.split("\n")
+    open_lines = without_vault_sections(dlines)
     btext = vault.read("dreams/%s-branches.md" % dday)
     bpath = Path(a.vault) / "dreams" / ("%s-branches.md" % dday)
+    if btext is None and sunday:
+        hi = max(a.date, dday)
+        bn = [n for n in vault.names("dreams")
+              if re.fullmatch(r"\d{4}-\d{2}-\d{2}-branches\.md", n) and sunday <= n[:10] <= hi]
+        if bn:
+            btext = vault.read("dreams/" + bn[-1])
+            if btext is not None:
+                bpath = Path(a.vault) / "dreams" / bn[-1]
 
     layer = Source(a.layer, a.fetch) if a.layer else None
     entry = epath = design = None
     if layer:
-        later = [n for n in layer.names("sextant") if DATE_MD.match(n) and n[:-3] >= dday]
+        sextant_since = sunday if sunday else dday
+        later = [n for n in layer.names("sextant") if DATE_MD.match(n) and n[:-3] >= sextant_since]
         if later:
             epath = Path(a.layer) / "sextant" / later[-1]
             entry = layer.read("sextant/" + later[-1])
@@ -546,17 +1112,37 @@ def main(argv=None):
     for s in sitems:
         others.append((n, "a sextant PROPOSE item", s))
         n += 1
-    logs = [dday + "-aurora.log"] + ([epath.stem + "-sextant.log"] if epath else [])
-    dry = None
-    try:
-        dry = re.findall(r"^DRY (https?://\S+)", (Path(a.logs) / logs[0]).read_text(errors="replace"), re.M) if a.logs else None
-    except OSError:
-        pass
-    citem = charts_item(n, dry[-1], Path(a.logs) / logs[0]) if dry else None
+    alog_names = [dday + "-aurora.log"]
+    if sunday and a.logs:
+        hi = max(a.date, dday)
+        try:
+            found_logs = sorted(
+                p.name for p in Path(a.logs).iterdir()
+                if re.fullmatch(r"\d{4}-\d{2}-\d{2}-aurora\.log", p.name) and sunday <= p.name[:10] <= hi
+            )
+        except OSError:
+            found_logs = []
+        if found_logs:
+            alog_names = found_logs
+    logs = alog_names + ([epath.stem + "-sextant.log"] if epath else [])
+    dry, dry_log, advice = None, None, []
+    for aname in alog_names:
+        try:
+            night = (Path(a.logs) / aname).read_text(errors="replace") if a.logs else ""
+        except OSError:
+            continue
+        found = re.findall(r"^(DRY|HELD) (https?://\S+)", night, re.M) if a.logs else None
+        if found:
+            dry, dry_log = found, Path(a.logs) / aname
+        # trim's advice (overhead-roi S9): weekly-run's ADVISE line, one a tuned repo and vertical, the one line the
+        # owner gets; a confidential scope's repo is never advised, so never in the log
+        advice.extend(x for x in re.findall(r"^ADVISE (\S+) (\S+) \S+: (trim: .+)$", night, re.M)
+                      if not x[2].startswith(("trim: no dial to move", "trim: the overhead group's values were not read")))
+    citem = charts_item(n, dry[-1][1], dry_log, live=dry[-1][0] == "HELD") if dry else None
     if citem:
-        others.append((n, "the charts dry run", citem))
+        others.append((n, "the charts PR" if dry[-1][0] == "HELD" else "the charts dry run", citem))
         n += 1
-    fails = failed_lines(a.logs, logs, [("dreams/" + dname, dtext), ("dreams/%s-branches.md" % dday, btext)]) if a.logs else []
+    fails = failed_lines(a.logs, logs, [("dreams/" + dname, "\n".join(open_lines)), ("dreams/" + bpath.name, btext)]) if a.logs else []
     for step, day, why, src, before in fails:
         others.append((n, "a FAILED line", failed_item(n, step, day, why, src, before)))
         n += 1
@@ -592,11 +1178,12 @@ def main(argv=None):
             groups.setdefault(what, []).append(k)
         for what, ks in groups.items():
             plural = {"the branches file": what, "a sextant PROPOSE item": "the sextant entry's PROPOSE items",
-                      "the charts dry run": what, "a FAILED line": "the night's FAILED lines"}[what]
+                      "the charts dry run": what, "the charts PR": what, "a FAILED line": "the night's FAILED lines"}[what]
             one = {"a sextant PROPOSE item": "the sextant's PROPOSE item", "a FAILED line": "the night's FAILED line"}.get(what, what)
             legend.append("D%d %s" % (ks[0], one) if len(ks) == 1 else "D%d–D%d %s" % (ks[0], ks[-1], plural))
 
-        out = ["# Embark %s — decision memo: the week's sitting%s" % (a.date, "" if public else " (the vault's whole copy)"), "",
+        late = " (late)" if a.out and re.search(r"-late\.md(?:\.new)?$", a.out) else ""
+        out = ["# Embark %s%s — decision memo: the week's sitting%s" % (a.date, late, "" if public else " (the vault's whole copy)"), "",
                "The sitting, written by weekly-run's `embark` step: everything the %s dream, its branches file "
                "and the sextant entry ask, one decision per item, each with its own context. %s; the "
                "vault's files stay the record. Sources: [the dream](%s), %s, %s." % (
@@ -616,62 +1203,96 @@ def main(argv=None):
             out += ["The sextant entry names %s, which DESIGN.md on main does not hold yet (its reviewed `-changes` "
                     "worktree has not landed): %s." % ("a PROPOSE item" if len(smissing) == 1 else "PROPOSE items",
                                                        ", ".join("D" + w for w in smissing)), ""]
-        out += ["## Numbers (the dream's, last week in brackets)", ""] + numbers_table(dlines, secs, dpath.parent, (lambda l: vault_only(l, a.vault, names)) if public else None) + [""]
-        dropped = [0]
-
-        def keep_public(t, base):
+        out += ["## Numbers (the dream's, last week in brackets)", ""] + numbers_table(open_lines if public else dlines, secs, dpath.parent, (lambda l: vault_only(l, a.vault, names)) if public else None) + [""]
+        def keep_public(t, base, count=None, prose=False):
             """Regatta holds nothing personal: a line vault_only() calls the vault's stays there, counted
             (TODO.md's embark-on-helm item as of 2026-11-02, its (12)); a fence it empties goes with it. Each line's links are resolved against
-            BASE, its own source's folder, as they are printed (finding 2)."""
+            BASE, its own source's folder, as they are printed (finding 2). PROSE: a paragraph goes whole, and a
+            label line that is the vault's takes what stands under it."""
             if not public:
                 return (t or "").strip()
             def bad(l):
                 return l.strip() and (vault_only(l, a.vault, names) or vault_only(absolute_links(l, base), a.vault, names))
-            # a unit is a fenced block whole, or a line with the lines a trailing `\\`, `&&` or `|` joins to
-            # it: dropping one line of a paste would change what the rest runs (the S2 landing's third review)
-            units, cur, fence = [], [], None
-            for l in (t or "").splitlines():
-                cur.append(l)
-                m = re.match(r"^\s*(```|~~~)", l)
-                if fence is None and m:
-                    fence = m.group(1)
-                    continue
-                if fence is not None:
-                    if l.strip().startswith(fence) and len(cur) > 1:
-                        fence = None
-                        units.append(cur)
-                        cur = []
-                    continue
-                if l.lstrip().startswith("|") or not re.search(r"(\\|&&|\|\||\|)\s*$", l):   # a table row joins nothing
-                    units.append(cur)
-                    cur = []
-            if cur:
-                units.append(cur)
-            keep = []
-            for u in units:
-                if any(bad(l) for l in u):   # counted in lines, fence markers aside
-                    dropped[0] += max(1, sum(1 for l in u if l.strip() and not re.match(r"^\s*(```|~~~)", l)))
-                else:
+            rest, sub_dropped = _strip_bad_subsections(t, bad)
+            if count is not None:
+                count[0] += sub_dropped
+            keep, units, k = [], _public_units(rest, prose), 0
+            while k < len(units):
+                u, k = units[k], k + 1
+                if not any(bad(l) for l in u):
                     keep += u
+                    continue
+                bullet_label = bool(LIST_ITEM.match(u[0]) and _bold_label(u, True))
+                venture_label = len(u) == 1 and not LIST_ITEM.match(u[0]) and (
+                    re.match(r"^\s*(?:\*\*|__)", u[0]) or any(p.fullmatch(u[0].strip()) for p in names))
+                if prose and (_is_label(u) or venture_label or bullet_label):
+                    end = _under_label(units, k, bad, bullet_label)
+                    u, k = u + [l for x in units[k:end] for l in x], end
+                if count is not None:   # counted in lines, fence markers aside
+                    count[0] += max(1, sum(1 for l in u if l.strip() and not _fence_open(l)))
             text = re.sub(r"(?m)^(\s*)```[^\n]*\n(?:\s*\n)*\1```\s*$\n?", "", "\n".join(keep) + "\n")
             return text.strip()
-        dn = keep_public(do_this_now(dtext), dpath.parent)
-        sn = keep_public(do_this_now(entry or "", bold=True), epath.parent if epath else dpath.parent)
+        def copy_dream_section(title):
+            body = dream_section("\n".join(open_lines) if public else dtext, title)
+            other_heads = {l for l in dlines if l.startswith("## ") and l.casefold() != ("## " + title).casefold()}
+            # Unlike the quoted To-start list, an open action fence would hide the memo's own decisions.
+            fence = None
+            for line in body.splitlines():
+                if fence:
+                    if _fence_close(line, fence):
+                        fence = None
+                else:
+                    fence = _fence_open(_strip_list_markers(line))
+            open_action = title == "Do this now" and fence is not None
+            if public and (other_heads.intersection(body.splitlines()) or open_action):
+                return "This section could not be separated safely from the rest of the dream; read it in %s." % vault_ref
+            return body
+
+        dn_dropped = [0]
+        dn = prose_actions(keep_public(copy_dream_section("Do this now"), dpath.parent, dn_dropped))
+        sn = prose_actions(keep_public(do_this_now(entry or "", bold=True), epath.parent if epath else dpath.parent, dn_dropped))
         live = bool(dn and not dn.lower().startswith("nothing"))
-        if live or sn or dropped[0]:
+        if live or sn or dn_dropped[0]:
             out += ["## Do this now", ""]
             if live:
                 out += ["From the dream:", "", absolute_links(dn, dpath.parent), ""]
             if sn:
                 out += ["From the sextant entry:", "", absolute_links(sn, epath.parent), ""]
-            if dropped[0]:
+            if dn_dropped[0]:
                 out += ["%d line%s about a venture or the vault %s left out here: %s has %s." % (
-                    dropped[0], "" if dropped[0] == 1 else "s", "is" if dropped[0] == 1 else "are",
-                    vault_ref, "it" if dropped[0] == 1 else "them"), ""]
+                    dn_dropped[0], "" if dn_dropped[0] == 1 else "s", "is" if dn_dropped[0] == 1 else "are",
+                    vault_ref, "it" if dn_dropped[0] == 1 else "them"), ""]
+        if advice:
+            every = ["- %s (%s): %s" % x for x in advice]
+            lines = [l for l in every if not (public and vault_only(l, a.vault, names))]
+            left = len(every) - len(lines)
+            if lines or left:
+                out += ["## trim advises — the night's line, a repo each", ""] + lines + ([
+                    "", "Say `take trim <n> of <date>` (the line names both, and the host to take it on) to an attended session in that repo "
+                    "(`trim advise --take <n> --run <date>`, which sets the value with its evidence as the why); "
+                    "`trim advise --filed` there prints every line and what it considered. Nothing is set until then."]
+                    if lines else []) + ([
+                    "", "%d trim line%s about a venture or the vault %s left out here: %s has %s." % (
+                        left, "" if left == 1 else "s", "is" if left == 1 else "are", vault_ref,
+                        "it" if left == 1 else "them")] if left else []) + [""]
         out += ["## What the sweep cannot take", ""] + counts + [""]
+        ts_dropped = [0]
+        ts = keep_public(copy_dream_section("To start, not asked"), dpath.parent, ts_dropped, prose=True)
+        ts_live = bool(ts and not (len(ts.splitlines()) == 1 and re.match(r"^(?:nothing\b|none\.?$|\(none\)$)", ts, re.I)))
+        if ts_live or ts_dropped[0]:
+            out += ["## To start, not asked", ""]
+            if ts_live:
+                out += [quoted(absolute_links(ts, dpath.parent)), ""]   # quoted: no line of it is an item or a fence to keel
+            if ts_dropped[0]:
+                out += ["%d line%s about a venture or the vault %s left out here: %s has %s." % (
+                    ts_dropped[0], "" if ts_dropped[0] == 1 else "s", "is" if ts_dropped[0] == 1 else "are",
+                    vault_ref, "it" if ts_dropped[0] == 1 else "them"), ""]
         out += ["## Decisions", ""]
         if legend:
             out += ["Legend: " + "; ".join(legend) + ".", ""]
+        sa = set_aside_count(btext) if btext else 0
+        if sa and not any(what == "the branches file" for _, what, _ in kept):
+            out += [set_aside_line(sa, bpath), ""]
         every = items + [text for _, _, text in kept]
         if not every:
             out += ["Nothing to decide this week: the dream holds no D-items, and nothing else asks.", ""]

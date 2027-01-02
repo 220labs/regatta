@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Sextant's North Star: the deployment's goals, caps, ceilings and non-goals, one private file.
+"""Sextant's North Star: the deployment's purpose, goals, caps, ceilings and non-goals, one private file.
 
     sextant north-star init [--goals FILE] [--ventures DIR] [--force]   write the file from what is decided
     sextant north-star show [--json]                                    the file, ceilings in both columns
     sextant north-star check [--json]                                   judge it; the exit code says what it permits
+    sextant portfolio --candidates FILE [--out FILE] [--cycle W] [--json]  stateless portfolio plan from candidates + North Star
 
 The file is `sextant/north-star.json` in the regatta config dir ($REGATTA_CONFIG, else
 the core's default config dir), $NORTH_STAR over it; the config dir holds a link to wherever the owner keeps
@@ -26,6 +27,9 @@ docs/self-improvement-portfolio-2026-10-30.md "The barrier and the North Star"):
     `ventures` as the gates the owner set);
   - everything else (allowances, the confidential reservation, error budgets per live scope,
     authority references, constraints, non-goals) as empty lists or null: the owner's to fill.
+`purpose` is optional text, the owner's own words for what the goals are for: `init` never writes it, `show` prints
+it first, and `check` asks for none (one that is no text breaks the shape). A goal is any kind of goal: nothing
+here reads whether it is about money.
 `init` refuses to overwrite a file that exists; `--force` replaces it, keeping the old one beside it as
 `north-star.json.prev` (an older `.prev` moves to the first free `.prev.1`, `.prev.2` …, so a retry never loses it).
 
@@ -71,7 +75,7 @@ CEILINGS = (  # provider, USD, the owner's unit, the key cost-ratio.json names i
     ("codex", 150, "list", "codex"),
     ("gemini", 350, "list", "agy-gemini"),
 )
-TOP = {"version", "goals", "constraints", "non_goals", "commitments", "ventures", "allowances", "ceilings",
+TOP = {"version", "purpose", "goals", "constraints", "non_goals", "commitments", "ventures", "allowances", "ceilings",
        "caps", "meta", "framework_share", "confidential_reservation", "error_budgets",
        "authority_references", "provenance"}
 GOAL_KEYS = ("id", "outcome", "measure", "horizon", "priority")
@@ -204,6 +208,8 @@ def problems(doc):
         err.append(f"version: expected {VERSION}, got {doc.get('version')!r}")
     for k in sorted(set(doc) - TOP):
         warn.append(f"{k}: not a key this verb knows")
+    if not isinstance(doc.get("purpose"), (str, type(None))):
+        err.append("purpose: not text")
     goals = doc.get("goals", [])
     if not isinstance(goals, list):
         err.append("goals: not a list")
@@ -508,7 +514,9 @@ def cmd_show(a):
             return EXIT_BAD
         return EXIT_OK
     prov = doc.get("provenance", {}) if isinstance(doc.get("provenance"), dict) else {}
-    out = [f"North Star {st['revision']} — {path()}",
+    purpose = doc.get("purpose")
+    out = [f"purpose: {' '.join(purpose.split())}"] if isinstance(purpose, str) and purpose.strip() else []
+    out += [f"North Star {st['revision']} — {path()}",
            f"strategic allocation: {'permitted' if st['strategic'] else 'blocked'} ({st['why']}); maintenance: permitted"]
     goals = doc.get("goals", []) if isinstance(doc.get("goals"), list) else []
     out.append(f"goals ({len(goals)}):")
@@ -575,20 +583,68 @@ def cmd_check(a):
     return res["exit"]
 
 
+def cmd_portfolio(a):
+    import portfoliolib  # noqa: PLC0415
+    cpath = Path(a.candidates).expanduser()
+    try:
+        raw = json.loads(cpath.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError, ValueError) as e:
+        print(f"sextant portfolio: --candidates {a.candidates}: {e}", file=sys.stderr)
+        return EXIT_BAD
+    try:
+        now_dt = portfoliolib.parse_now(a.now)
+        plan = portfoliolib.run_portfolio(
+            common, Path(__file__).resolve(), raw, cycle=a.cycle, now_dt=now_dt, rule_only=False
+        )
+    except portfoliolib.PortfolioError as e:
+        print(f"sextant portfolio: {e}", file=sys.stderr)
+        return e.code
+    if a.out:
+        try:
+            portfoliolib.atomic_write_json(Path(a.out).expanduser(), plan)
+        except OSError as e:
+            print(f"sextant portfolio: cannot write {a.out} ({e})", file=sys.stderr)
+            return EXIT_REFUSED
+    if a.json or not a.out:
+        print(json.dumps(plan, indent=2, ensure_ascii=False))
+    else:
+        rc = {k: len(v) for k, v in plan["routes"].items()}
+        lines = [
+            f"portfolio {plan['cycle']} (North Star {plan['north_star']['revision'] or 'none'}: "
+            f"{'strategic' if plan['north_star']['strategic'] else 'maintenance only'})",
+            f"routes: build {rc['build']}, sound {rc['sound']}, pin {rc['pin']}, "
+            f"propose {rc['propose']}, park {rc['park']}, kill {rc['kill']}; "
+            f"G6 {plan['g6']}; framework share {plan['framework_share']['pct']}%",
+            f"wrote {Path(a.out).expanduser()}",
+        ]
+        if plan["north_star"]["memo_line"]:
+            lines.insert(1, plan["north_star"]["memo_line"])
+        print("\n".join(lines))
+    return EXIT_OK
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="sextant", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd")
-    ns = sub.add_parser("north-star", help="the deployment's goals, caps and ceilings").add_subparsers(dest="verb")
+    ns = sub.add_parser("north-star", help="the deployment's purpose, goals, caps and ceilings").add_subparsers(dest="verb")
     i = ns.add_parser("init", help="write the file from what the owner decided")
     i.add_argument("--goals", metavar="FILE", help="a Markdown file; the bullets under its Goals heading become goals")
     i.add_argument("--ventures", metavar="DIR", help="a folder of venture files; each one's status and gates are copied")
     i.add_argument("--force", action="store_true", help="replace a file that exists")
     ns.add_parser("show", help="print the file, ceilings in both columns").add_argument("--json", action="store_true")
     ns.add_parser("check", help="judge the file; exit 0 permits strategic allocation, 3 maintenance only, 4 unusable").add_argument("--json", action="store_true")
+    pf = sub.add_parser("portfolio", help="select the cycle's portfolio plan from candidates.json and the North Star")
+    pf.add_argument("--candidates", required=True, metavar="FILE", help="reconciled candidates JSON from evolve reconcile")
+    pf.add_argument("--out", metavar="FILE", help="write plan.json here")
+    pf.add_argument("--cycle", metavar="YYYY-Www", help="cycle id override")
+    pf.add_argument("--now", metavar="ISO", help="evaluation timestamp override")
+    pf.add_argument("--json", action="store_true", help="print plan JSON to stdout")
     try:
         a = ap.parse_args(argv)
     except SystemExit as e:
         return EXIT_USAGE if e.code else 0
+    if a.cmd == "portfolio":
+        return cmd_portfolio(a)
     if a.cmd != "north-star" or not a.verb:
         ap.print_usage(sys.stderr)
         return EXIT_USAGE

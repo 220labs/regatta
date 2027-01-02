@@ -12,6 +12,7 @@ skipperlib); the first three use this since 2026-10-24. The AGENTS.md `<syntheti
     call_line(line)    -> the same of one raw line, or None (a cut or foreign line too)
     last_call(path)    -> the last call in the file's last TAIL_BYTES, walking back, or None
     machine_start(text) -> the launcher that wrote this user prompt ("dispatch", "autofinish", ...), or None
+    LAUNCHED            -> the launchers whose session is a machine's from its first prompt to its last
 
 `epoch` is None when the record's timestamp does not parse; the caller decides what that means.
 Only the tail is read: a long session is many MB and its last call is near the end. A tail that
@@ -31,7 +32,7 @@ words, anchored at the prompt's start, so an owner's prompt that merely opens al
 great help", a typed `/finish`) stays the owner's. A launcher that changes its words changes its row
 here: the core's check renders the templates it can import (autofinish-run's finish_prompt,
 skipperlib's brief, pickup's orientation and cloud brief, hail's frame, dispatch-rc's nudge, clock's
-head) and fails on one this reads as a person's. Two known costs, both the owner's own text: a
+head, run-vendor's merge-run prompt from wharf-runs' lib/mergeprompt.py) and fails on one this reads as a person's. Two known costs, both the owner's own text: a
 `/pickup '<branch>' --fresh` typed by hand (pickup prints that line for the other Mac) reads as
 pickup's, and a prompt that opens by pasting a launcher's words is dropped whole. asks' sieve keeps
 its own list of what the owner types that is no ask (`/autofinish`, a bare `/finish`, `dispatch …`);
@@ -48,10 +49,17 @@ TAIL_BYTES = 2_000_000
 # itself, so each launcher is listed once, flattened.
 MACHINE_STARTS = (
     ("dispatch", r"You are an unattended session started by dispatch on "),   # wharf-runs' dispatch, a run's brief
-    ("dispatch", r"reply with the single word ok\s*$"),                       # dispatch --probe's whole prompt
+    # run-vendor's merge_prompt: the session name, then the launcher frame (Claude and vendor builds).
+    ("dispatch", r"merge-\S+\n\n(?:Dispatch's start merge|A vendor build's launcher \([^\n)]+\)) "
+                 r"could not merge origin/[^\n]+ conflict\. You are its merge run: unattended, "),
+    # a start's probe (dispatch --probe), the whole prompt; not `dispatch`: a person tries a login so and goes on in it
+    ("probe", r"[Rr]eply with the single word \S{1,20}\s*$"),
     ("dispatch-rc", r"dispatch-rc watcher: your last turn ended on an API error \("),   # its NUDGE_FRAME
-    ("hail", r"HAIL (event|report|ask) from [^\n]{1,120}? — "),               # hail's frame (KINDS)
+    # the sandbox remedy's prompt until remedy-wall S7, which older transcripts hold: today's remedy turn keeps none
+    ("dispatch", r"merge-\S+\n\nA vendor build's builder \([^)\n]*\) could not commit or check its work on "),
+    ("hail", r"HAIL (event|report|ask|moved) from [^\n]{1,120}? — "),         # hail's frame (KINDS)
     ("clock", r"Run this one command with the Bash tool, in the foreground, and do nothing else; "),   # PROMPT_HEAD
+    ("evolve", r"evolve meta: the weekly review of one slice of a self-improvement loop, "),   # aurora's evolve_meta.ASK
     ("autofinish", r"/finish\s+[^-\s]\S*\s+--unattended\b"),                  # autofinish-run's finish_prompt: a branch first
     ("pickup", r"/pickup\s+'[^'\s]+'"),                                      # a pickup tab's prefill: the quoted branch
     # pickup's orientation, but not one that carries the owner's `--note`, which it appends as `. Then: <note>`
@@ -67,6 +75,10 @@ MACHINE_STARTS = (
     # (`Read first:`, `Unattended run`, …) stay its own: no launcher writes them, and an owner's sentence opens so
     ("brief", r"# [^\n]{1,120} — sent with helm send from |Context:\n[\s\S]{0,4000}?\nTask: |Task: "),
 )
+# The launchers that start a session nobody sits at, so every prompt in it is a machine's (plumb's crew-report and
+# day_attention). `weekly`'s runs are `sdk-cli`, and its words (/sextant) are ones the owner types too; hail and
+# dispatch-rc speak into running sessions; pickup, skipper and `brief` open one for the owner.
+LAUNCHED = ("dispatch", "autofinish", "clock", "evolve", "council")
 _MACHINE_RE = [(who, re.compile(p)) for who, p in MACHINE_STARTS]
 _CMD_NAME = re.compile(r"<command-name>\s*(/[^<\s]+)\s*</command-name>")
 _CMD_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.S)

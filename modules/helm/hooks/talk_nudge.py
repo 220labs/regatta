@@ -37,6 +37,7 @@ The text is fixed here, after the CLI's own `nudgeText` (lib/talk.js), never wor
 server. Its command is `spacesheep talk listen`, the spelling bootstrap.sh's ask_allow already
 allows; the CLI's own note names node and its script by absolute path, which no rule matches.
 """
+import inspect
 import json
 import os
 import re
@@ -57,7 +58,7 @@ try:
     # keel's gate, through the core's tool(): without it a session's privacy cannot be judged, so
     # nothing is said (a waiter in a private session would mirror it)
     sys.path.insert(0, str(tool("sheep_gate.py").parent))
-    from sheep_gate import private_reason
+    from sheep_gate import private_reason, confidential_roots, PRIVATE_UNREAD
 except Exception:
     sys.exit(0)
 
@@ -143,7 +144,15 @@ def private(ev):
     cwd = ev.get("cwd") if isinstance(ev.get("cwd"), str) else os.getcwd()
     proj = os.environ.get("CLAUDE_PROJECT_DIR")
     # one definition: the gate's PRIVATE_REPOS (helmlib.GUARDED reads it) and its path rules
-    return bool(private_reason(cwd, ev.get("transcript_path"), proj))
+    args = (cwd, ev.get("transcript_path"), proj)
+    try:
+        inspect.signature(confidential_roots).bind(sessions=True)
+        inspect.signature(private_reason).bind(*args, sessions=True)
+    except TypeError:
+        # Keel is independently installable; an older gate retains its strict privacy policy.
+        return PRIVATE_UNREAD or confidential_roots() is None or bool(private_reason(*args))
+    return PRIVATE_UNREAD or confidential_roots(sessions=True) is None or bool(
+        private_reason(*args, sessions=True))
 
 
 def waiter_text(sid):

@@ -6,9 +6,14 @@
 // (docs/blueprints/2026-11-02-regatta-vscode.md here): apiVersion 1 on each side.
 
 import * as vscode from 'vscode';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { watchPresence } from './presence';
+import { watchInput } from './input';
+import { watchSpells } from './spells';
 import { HelmNote } from './regatta';
 import { RegattaHandle, activateRegatta } from './regattaView';
-import { apiOf, hasMembers, sameNotes } from './util';
+import { apiOf, expandHome, hasMembers, sameNotes } from './util';
 
 /** What this extension exports: helm's notes on sessions, for Sheepfold's rows. */
 export interface RegattaApi {
@@ -39,6 +44,17 @@ let log: vscode.LogOutputChannel | undefined;
 export function activate(context: vscode.ExtensionContext): RegattaApi {
   log = vscode.window.createOutputChannel('Regatta', { log: true });
   context.subscriptions.push(log);
+  // Workspace extensions run on the remote host over SSH/containers. They cannot attest
+  // that somebody is at that host, so only a local extension host publishes presence.
+  if (!vscode.env.remoteName) {
+    const config = expandHome(process.env.REGATTA_CONFIG || path.join(os.homedir(), '.config', 'regatta'), os.homedir());
+    context.subscriptions.push(watchPresence(path.join(config, 'state', 'helm', 'presence'),
+      () => vscode.window.state, (f) => vscode.window.onDidChangeWindowState(f), (s) => log?.warn(s), config));
+    const input = watchInput(() => vscode.window.state.focused, (f) => vscode.window.onDidChangeWindowState(f));
+    context.subscriptions.push(input, watchSpells(path.join(config, 'state', 'helm', 'vscode-time'),
+      () => ({ focused: vscode.window.state.focused, active: vscode.window.state.active || input.touched() }), () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '',
+      (f) => vscode.window.onDidChangeWindowState(f), (s) => log?.warn(s), config));
+  }
 
   let notes: ReadonlyMap<string, HelmNote> = new Map();
   const notesChanged = new vscode.EventEmitter<void>();

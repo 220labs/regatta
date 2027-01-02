@@ -12,7 +12,7 @@ def common(d):
     return subprocess.run(['git', '-C', d, 'rev-parse', '--path-format=absolute', '--git-common-dir'], capture_output=True, text=True).stdout.strip()
 roots = sorted({common(os.path.dirname(r['path'])) for r in R})
 for root in roots:
-    out = subprocess.run(['git', '-C', root, 'log', '--all', '--format=%h %aI %s', '--grep=Stood-By'], capture_output=True, text=True).stdout.strip()
+    out = subprocess.run(['git', '-C', root, 'log', '--all', '--format=%h %aI %s', '--fixed-strings', '--grep=Stood-By: autofinish'], capture_output=True, text=True).stdout.strip()
     n = len(out.splitlines()) if out else 0
     out2 = subprocess.run(['git', '-C', root, 'log', '--all', '--format=%h %aI %s', '-i', '--grep=stood'], capture_output=True, text=True).stdout.strip()
     print(root, 'Stood-By commits:', n, '| "stood" in subject/body:', len(out2.splitlines()) if out2 else 0)

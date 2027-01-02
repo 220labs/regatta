@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Targeted cutover cases; the full vendor file also discovers these in its normal CI shards.
+set -eu
+D="$(cd "$(dirname "$0")" && pwd)"
+export TEST_VENDOR_PART=1/2 TEST_VENDOR_JOBS=1
+exec bash "$D/test_vendor.sh" \
+  RemedySlotTests \
+  VendorTests.test_s7_a_merge_remedys_session_writes_nothing_outside_its_checkout \
+  VendorTests.test_s7_a_sandbox_remedys_session_writes_nothing_outside_its_checkout \
+  VendorTests.test_s7_a_failed_sandbox_judge_holds_the_walled_repair \
+  VendorTests.test_s7_a_failed_editor_cannot_forge_a_wait \
+  VendorTests.test_s7_a_missing_editor_is_exit_four_unspent_and_consumed_once \
+  VendorTests.test_s7_a_spent_probe_budget_starts_no_editor_and_reserves_no_row \
+  VendorTests.test_s7_a_host_fault_before_the_prompt_waits_and_spends_nothing \
+  VendorTests.test_s7_a_merge_only_the_private_copy_finds_too_large_holds_unpaid \
+  VendorTests.test_s7_a_remedy_that_outlasts_its_lock_keeps_the_worktree \
+  VendorTests.test_s7_a_standing_index_lock_is_met_before_the_turn_is_paid_for \
+  VendorTests.test_s7_a_snapshot_path_standing_ignored_holds_before_the_turn \
+  VendorTests.test_s7_an_unread_look_at_the_snapshots_paths_waits_and_spends_nothing \
+  VendorTests.test_s7_a_snapshot_that_makes_a_tracked_link_a_folder_is_taken \
+  VendorTests.test_s7_a_snapshot_that_renames_a_file_in_case_alone_is_taken \
+  VendorTests.test_s7_paid_turns_whose_judge_is_lost_end_at_the_bound \
+  VendorTests.test_s7_a_brief_named_through_a_linked_folder_still_reaches_the_prompt \
+  VendorTests.test_s7_a_turn_ended_by_a_sign_out_marks_its_login \
+  VendorTests.test_s7_an_unread_merge_head_costs_a_stopped_remedy_no_end \
+  VendorTests.test_s7_an_end_asked_for_meanwhile_keeps_the_words_an_open_merge_is_recovered_by \
+  VendorTests.test_s3_a_remedy_stopped_by_a_signal_records_a_stop_never_a_hold \
+  VendorTests.test_s7_resolver_and_tool_free_judge_share_the_outer_selected_login \
+  VendorTests.test_s7_an_unproved_editor_end_keeps_private_roots_and_the_live_tree \
+  VendorTests.test_s7_a_killed_merge_launcher_leaves_every_later_git_on_the_live_checkout \
+  VendorTests.test_s7_a_killed_snapshot_launcher_leaves_every_later_git_on_the_live_checkout \
+  VendorTests.test_s3_a_clean_merge_remedy_needs_no_run \
+  VendorTests.test_s3_a_remedy_holds_on_preexisting_merge_head_without_aborting \
+  VendorTests.test_a_conflict_is_settled_by_a_merge_run_and_the_build_goes_on \
+  VendorTests.test_header_only_start_merge_does_not_hold_without_driver \
+  VendorEndTests.test_held_and_cap_end_without_retry_and_stops_are_unchanged

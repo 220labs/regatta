@@ -1,0 +1,11 @@
+{
+  "name": "comms",
+  "version": "0.1.0",
+  "description": "One book of accounts and contacts for every comms rig, with the caller and send rules that decide what goes out, drafts or refuses.",
+  "author": {
+    "name": "220 Labs"
+  },
+  "dependencies": [
+    "regatta"
+  ]
+}

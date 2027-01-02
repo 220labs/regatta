@@ -24,7 +24,8 @@ also reads that scope whole, as before.
 
 It prints `<name> <value>` lines; every `<anchor>`, `<dream>`, `<draft>`, `<inbox>`, `<section>`,
 `<words>`, `<memory>` (one line per folder) and `<members>` below is that value. Its last line is
-`ready yes` or `ready no — <why>`: on `no`, stop, say the why in one line, and write nothing. Never
+`ready yes` or `ready no — <why>`: on `no`, stop, say the why in one line, and write nothing (where it
+prints `vault-records yes`, `evolve where`'s `ready` decides instead). Never
 post to the bulletin from this pass, here or when a step fails: the bulletin labels a line by its
 cwd, which is the anchor, and the why names it; unattended, weekly-run posts for you, from the vault.
 
@@ -79,7 +80,8 @@ Then read:
 # Dream — <scope> — <date> (<N> sessions, <M> prompts)
 
 Numbering: P-items are proposed changes (P1…), Q-items questions (Q1…); each ends in a
-`➤ Answer:` line pre-filled with the recommendation. Every file named is a markdown link.
+`➤ Recommended: <pick>` line followed by an empty `➤ Answer:` line that only the owner fills.
+Every file named is a markdown link.
 
 ## Numbers
 <the scope's knowledge-numbers rows> · corrections repeated this week: <n>
@@ -90,7 +92,8 @@ P1. <title> — <destination file in the scope>
     ```diff
     <exact diff>
     ```
-    ➤ Answer: apply
+    ➤ Recommended: apply
+    ➤ Answer:
 
 ## Repeated corrections → mechanisms
 ## Memory clean-up
@@ -98,6 +101,10 @@ P1. <title> — <destination file in the scope>
 <the U-lines exactly as written to the inbox file, so the node keeps what it said>
 
 ## Q — questions
+Q1. <question>
+    ➤ Recommended: <pick>
+    ➤ Answer:
+
 ## Feedback from <owner>
 ```
 
@@ -112,17 +119,19 @@ after its check, puts the draft there:
 Generalised lines from the scope's weekly pass, for the global dream to read as inbox.
 
 U1. <the line, as it would read in its destination> — <rules/<file> | lessons/<file> | me/<file>>
-    why: <counts and kinds; no repo, path, person, client or product of the scope>
+    why: <counts and kinds; no path, file, confidential node host, person, client or product of the scope>
 ```
 
-For a **confidential** scope, no line of the inbox file may name one of `<members>`, a path of the
-scope's, a word of `<words>`, or the scope itself: the heading is `# Upstream — <date>`, no scope
-and no count (Record sets it if not), Record scans the exact bytes that leave with the scope's own
-name included, and
-then a judge (the gate's `scope.upstream` row) reads them for what a word list misses — a client's
-city, a domain, a figure. A learning that cannot be said without them stays in the scope's dream.
-`scope-pass check <scope> --judge` runs the same scan and Record's judge (the `scope.upstream` row, its
-question) on the draft — run it, and rewrite until it says `clean`.
+For a **confidential** scope, no line of the inbox file may name a path or listed file of the
+scope's, a confidential node's host name that holds the scope's or a repo's, or a word of `<words>` (bare scope, repo and branch names
+pass the scan; names-open S8): the heading is `# Upstream — <date>`, no scope and no count (Record
+sets it if not), Record scans the exact bytes that leave, and then a judge (the gate's
+`scope.upstream` row) reads them for what the scan misses — a client's city, a domain, a figure, or a
+confidential path written in a blind-spot form (unlisted, gitignored, submodule, one-part folder,
+dropped extension, bare base name, extra prefix, path with spaces, brace list, or path in prose). A
+learning that cannot be said without them stays in the scope's dream. `scope-pass check <scope> --judge`
+runs the same scan and Record's judge (the `scope.upstream` row, its question) on the draft — run it,
+and rewrite until it says `clean`.
 
 ## 4. Record
 

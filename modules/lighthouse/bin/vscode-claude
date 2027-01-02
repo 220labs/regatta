@@ -1,0 +1,51 @@
+#!/bin/sh
+# vscode-claude — the Claude Code panel's process wrapper in a token login's VS Code profile
+# (`claudeCode.claudeProcessWrapper`, which `account vscode LABEL` writes into that profile's settings).
+#
+# VS Code hands it the bundled claude's path first, then claude's own arguments ("if there is one": with
+# no absolute path first, `claude` from PATH runs them). The profile's settings set CLAUDE_CONFIG_DIR to the
+# login's dir; this asks `account env --panel` for that dir's lines: CLAUDE_CONFIG_DIR, and, on a token row
+# whose `.oauth-token` reads cleanly, the line that reads the token from that file into CLAUDE_CODE_OAUTH_TOKEN
+# (account never prints the token itself). Inherited tokens and keys are cleared first, as orca-claude clears
+# them, and account's answer begins with an `unset` of everything its probes found outranking a login
+# (LOGIN_OVERRIDE_ENV and any CLAUDE_CODE_USE_* provider), so VS Code's environment never outranks the login.
+#
+# Exit 4 from account (a token row parked or off here, or its token owed while the dir's own sign-in is not the
+# row's) stops the panel with account's reason: it never runs on another account's leftover sign-in. A dir no row
+# names, an Orca login not synced here, or an account that cannot answer at all (no registry, a registry that does
+# not parse, a crash) starts claude as the profile alone would, on the dir's own sign-in: account_guard judges
+# tenancy at its first prompt, never which account the dir is signed in as, and blocks it only where account
+# fails with a traceback.
+#
+# Why a wrapper: `claudeCode.environmentVariables` holds plain values, and a token must never sit in plain text in
+# a settings file and the `.bak` copies `account vscode` keeps of it; the wrapper reads it from the login's own
+# file at each start, so a re-delivered token reaches the next start.
+# Stand-in for a suite: VSCODE_CLAUDE_ACCOUNT (the account script). POSIX sh: no bash-only syntax.
+
+if [ "${1#/}" != "$1" ] && [ -e "$1" ] && [ ! -d "$1" ]; then
+  prog=$1   # the bundled claude, even unexecutable: exec then says why, never PATH's claude reading the path as a prompt
+  shift
+else
+  prog=claude
+fi
+acct=${VSCODE_CLAUDE_ACCOUNT:-"$(cd "$(dirname "$0")" && pwd -P)/account"}
+unset CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_REFRESH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN \
+  CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR
+if [ -n "$CLAUDE_CONFIG_DIR" ]; then
+  err=$(mktemp "${TMPDIR:-/tmp}/vscode-claude.XXXXXX") || err=/dev/null
+  lines=$(python3 "$acct" env --panel 2>"$err")
+  rc=$?
+  if [ "$rc" -eq 4 ]; then
+    cat "$err" >&2
+    [ "$err" = /dev/null ] || rm -f "$err"
+    exit 4
+  fi
+  [ "$err" = /dev/null ] || rm -f "$err"
+  if [ "$rc" -eq 0 ] && [ -n "$lines" ]; then
+    set -a
+    eval "$lines" 2>/dev/null
+    set +a
+    [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || unset CLAUDE_CODE_OAUTH_TOKEN
+  fi
+fi
+exec "$prog" "$@"

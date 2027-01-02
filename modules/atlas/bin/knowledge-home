@@ -4,16 +4,24 @@
     knowledge-home where REPO               the home `adopt` would link REPO's memory to, one line
     knowledge-home adopt REPO [--config-dir DIR]... [--vault DIR] [--dry-run]
                                             move REPO's auto-memory into its home and link it back
-    knowledge-home init SCOPE [--dry-run]   give SCOPE's knowledge repo (its anchor) memory/, docs/,
-                                            .claude/workflow.json with memory/ in place, the ignore line
+    knowledge-home adopt --all [--quiet] [--show-confidential] [--scope NAME] [--config-dir DIR]... [--vault DIR] [--dry-run]
+                                            the same for every registered repo checked out here,
+                                            in every login dir here; atlas's SessionStart runs it
+    knowledge-home split NAME [--rest KEY] [--vault DIR] [--apply]
+                                            move each note in the vault's memory/NAME that names one of the open
+                                            repos sharing that folder name into its own home; a dry run without --apply
+    knowledge-home init SCOPE [--dry-run]   give SCOPE's knowledge repo (its anchor) docs/, a plain PR
+                                            workflow with memory/, dreams/ and evolve/ in place, their ignore lines
     knowledge-home check [--config-dir DIR]... [--vault DIR]
                                             exit 1, naming each, where a confidential scope's memory
-                                            sits outside its node; every login dir here by default
+                                            sits outside its node or a registered repo's memory is a
+                                            plain folder; every login dir here by default
 
 **The rule.** A repo in a scope flagged `"confidential": true` keeps its memory in that scope's
 knowledge repo — the scope's anchor, its first repo, `<scope>-knowledge` by convention — at
 `<anchor>/memory/<repo>/`; its docs live in the same repo's `docs/`. Every other repo keeps it in
-the vault's `memory/<repo>/`, as before. Claude Code writes a project's auto-memory to
+the vault's `memory/<repo>/`, or, where two open repos have one folder name, in
+`memory/<key with / as ->/` each (the owner, 2026-12-28). Claude Code writes a project's auto-memory to
 `<config dir>/projects/<slug>/memory`, so the home is reached by a link there, one per login dir
 (the knowledge-layers design, D1 and its revision, 2026-10-20: "besides memory, all project docs
 go there. This should be part of Atlas"). The link, not `autoMemoryDirectory`: the binary ignores a
@@ -32,34 +40,85 @@ atomic for a session writing to it) and is linked back; no memory yet gets an em
 link; a link to the *other* home — the vault's copy of a now-confidential repo, or the node's of
 a scope opened again — moves that folder across and re-points the link, and every other login
 dir here linking to it is re-pointed too. A home that already holds files beside a folder to
-move is never merged (an empty one is taken over): one line, nothing moved, exit 1; so is a
-vault folder an open repo of the same name shares. A repo in an open and a confidential scope
-counts as confidential; a confidential scope with no anchor, or a registry that does not read,
+move is merged into (an empty one is taken over), unless another open repo's memory may be
+in that vault folder, which is refused: one project's memory is never merged into another's.
+The merge: each file or folder the home lacks moves in; one it holds the same is dropped; one that differs moves in as `<stem>.from-<host>-<login>.md`, never over the home's;
+`MEMORY.md`'s text is appended less the index lines the home holds, a renamed file's pointer re-pointed — nothing in
+the home is overwritten, and the emptied folder becomes the link (memory-links, embark 2026-11-09
+D3: one Mac wrote six projects' memory into plain folders the vault never saw). A link to the
+other home beside a folder that holds files is refused up front, as is a vault folder an open
+repo of the same name shares. An old home another project's memory
+links to as well is refused, never moved whole to one of them. A repo in an open and a confidential scope
+counts as confidential, as does a scope flagged by any value but false or null; one only an absolute entry for
+another host's projects folder takes has no home here and is refused; a confidential scope with no anchor, or a registry that does not read,
 is refused, never sent to the vault. A confidential
 repo's home needs its anchor here with memory/ (`init` first); `--vault` names the vault for the
 other case (bootstrap.sh passes its primary checkout), else atlas's vault key, its primary
 checkout when the key names a worktree.
 
+**adopt --all** runs that for every registry key (a scope's named member included) whose checkout
+is here, in every login dir here unless `--config-dir` names some, each judged by its registry key
+(a checkout reached through a link keeps its scope): a fresh login dir gets the links, a plain
+folder is merged and linked. Passed by with a note, never sent to the vault: a repo whose home is
+not here — the vault not configured, the vault a sparse checkout without `memory/` (a scope node's,
+which keeps no vault memory by design), a confidential scope's knowledge repo not cloned — and an
+open repo that shares its folder name with another open repo while the vault's one folder of that
+name may still hold both projects' memory (`split` ends that). A confidential scope with no anchor is refused. A refusal
+names the repo and the run goes on, exit 1 at the end. `--quiet` prints only what changed and what
+was refused, for the hook (atlas's `hooks/memory_links.py`), and a confidential repo's lines only
+as a count: the hook's output enters every session's context, whatever its scope.
+Without `--quiet` those lines are held back the same way and the rest printed whole, by default
+(finish review 2026-12-07: the dry run a session may run is the plain form, and its output reaches
+that session; `--hold-confidential`, lighthouse's `account setup`'s word, still says so);
+`--show-confidential` prints them whole, for a person at a terminal. `--scope NAME`
+prints confidential scope NAME's lines whole and holds every other one's as a count: the form a
+session of NAME runs to read what was held.
+
+**split** ends a shared folder: `memory/<name>` that two open repos wrote before each had a home of its
+own. A note moves where its text or its index line names one of them alone, by its path under the
+projects folder or its whole key; the rest is listed for a person and stays, unless `--rest KEY` gives
+it to one, the index's own text as one block. The old index then leads to each new home, and each home
+names its repo in a `.home` file: these tell `adopt` on every host that a link to the old folder may be
+re-pointed. No login dir is touched. A run cut short leaves a list of what it moved, which the next one
+finishes from. A repo whose twin is gone keeps the home its notes moved to.
+
 **init** writes only what is missing and never rewrites a file that exists: a workflow.json
 without memory/ in `in_place` is a fault it names (the checkpoint hook would deny every memory
-write on the knowledge repo's main). A new folder becomes a git repo on `main` and is committed
-there, its first commit; in an existing checkout nothing is written — each missing file is named,
-exit 1, for a `claude/*` branch of that repo to add. No remote is made: registering and creating the GitHub repo is
-`github-repo`'s.
+write on the knowledge repo's main). The shape is a plain PR repo's, as every scope's knowledge
+repo but the vault runs (the owner, 2026-10-31: a scope's knowledge repo uses the PR workflow,
+not the vault's): `autofinish: all`, `docs/` and `TODO.md`
+as records, `.claude/workflow.json` excluded, no `merge` key, and memory/, dreams/ and evolve/ in place but
+git-ignored — each Mac's sessions write them on main and no session commits them; a dream the
+scope's pass lands past the ignore line keeps the PR road all the same (wharf's `pr route`). A new folder becomes a
+git repo on `main` and is committed there, its first commit; in an existing checkout nothing
+tracked is written — each missing file or ignore line is named, exit 1, for a `claude/*` branch of
+that repo to add — but an ignored memory/ that is absent (a fresh clone) is made, as `adopt` also
+does (`check` notes it). No remote is made: registering and creating the GitHub repo is `github-repo`'s.
 
-**check** is G2 of the design: for each confidential scope, the anchor here holds memory/ and
-lists it in `in_place`; no login dir holds a member repo's memory as a folder or a link that
+**check** is G2 of the design: for each confidential scope, the anchor here holds memory/ (a fresh
+clone may lack it while git ignores it: a note) and lists it in `in_place`; no login dir holds a member repo's memory as a folder or a link that
 resolves outside `<anchor>/memory/`; the vault holds no `memory/<repo>/` for a member (a name an
 open repo shares is not counted); the anchor's docs map (`docs-index check`) is clean, a fault
-only once its `mode:` says live. An anchor not cloned here is a note. bootstrap.sh --check runs it.
+only once its `mode:` says live. An anchor not cloned here is a note. Beside G2, every repo in no
+confidential scope that is checked out here: a `memory/` that is a plain folder under any login
+dir's `projects/<slug>/` that holds files is a fault (`adopt --all` links it; an empty one is not)
+where that login dir's settings.json runs `memory_links.py`, a note where it does not yet (D1-B,
+TODO.md [memory-links-wiring]), one under a worktree's slug a note; a note too where the vault is a sparse checkout without
+`memory/`, and a twin's plain folder or shared link.
+bootstrap.sh --check runs it.
 """
 import errno
+import fcntl
 import fnmatch
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
+import urllib.parse
 from pathlib import Path
 
 LIB = Path(__file__).resolve().parent.parent / "lib"
@@ -71,12 +130,22 @@ sys.path.insert(0, find_core.hooks())
 import common  # noqa: E402
 
 PROG = "knowledge-home"
-IN_PLACE = ["memory/", "dreams/"]   # dreams/: the scope's own pass writes its dream there (design S5)
-MEMORY_README = """# memory — {scope}'s auto-memory
-
-One folder per repo of the scope, `memory/<repo>/`, each linked from every login's
-`projects/<slug>/memory` by `knowledge-home adopt <repo>` (atlas). Sessions write here on `main`
-(`in_place` in `.claude/workflow.json`); nothing outside the scope reads it.
+IN_PLACE = ["memory/", "dreams/", "evolve/"]   # dreams/: the scope's own pass writes its dream there (design S5);
+# evolve/: Evolve's scope pass writes its drafts there, and aurora's `evolve where` reads a home without it as not ready
+# (evolve-in-place-followups, 2026-11-29: every home this built read `ready no`)
+# The plain PR workflow, keyed as new-project writes it, plus the in-place pair; no "merge": a
+# landing goes through its PR like any repo's (the owner, 2026-10-31). init writes no check or CI:
+# until the repo's AGENTS.md names one, an unattended /finish stops at its check, so it lands attended.
+WORKFLOW = {"checkpoint": True, "main": "main", "autofinish": "all", "records": ["docs/", "TODO.md"],
+            "in_place": IN_PLACE, "autofinish_exclude": [".claude/workflow.json"]}
+# memory/, dreams/ and evolve/ are ignored, never tracked: a tracked in-place path is the vault's shape, which
+# /finish launches through knowledge-commit (wharf's `pr route`), and a README inside one would track it.
+IGNORE = [".claude/worktrees/", *IN_PLACE]
+IGNORE_HEAD = """# .claude/worktrees/: an unignored worktree is committed as a gitlink (knowledge-commit's gap review item 1).
+# memory/, dreams/ and evolve/: the scope's auto-memory, one folder per repo linked from every login by
+# `knowledge-home adopt` (atlas), its dream and Evolve's drafts; written in place on main by each Mac's sessions and
+# ignored here, so this repo runs the plain PR workflow (knowledge-home init). The scope's pass may
+# land a dream through its records PR all the same; the ignore line keeps the PR road (wharf's pr route).
 """
 DOCS_MAP = """# docs — the map
 
@@ -91,12 +160,89 @@ mode: dry
 """
 
 
+QUIET = False   # --quiet: only what changed and what was refused (the SessionStart hook's form)
+HELD = None     # a list while a confidential repo's lines are held back from --quiet's output
+HOLD = True     # hold those lines back without --quiet's dropping of the rest; --show-confidential prints them
+SCOPE = None    # --scope NAME: NAME's lines whole, every other confidential scope's held as a count
+LOST = 0        # held-back repos whose old notes are gone and not in the vault's git history: counted in the summary
+
+
 def say(*a):
-    print(*a)
+    line = " ".join(str(x) for x in a)
+    if QUIET and (line.startswith("  ok ") or line.startswith("  note ") or line.startswith("  --")):
+        return
+    if HELD is not None:   # an `ok` line says nothing changed: never counted as held, so a linked host reads ok
+        if not line.startswith("  ok "):
+            HELD.append(line)
+        return
+    print(line)
 
 
 def real(p):
     return os.path.realpath(str(p))
+
+
+_CHECKOUTS = {}
+
+
+def checkout(k):
+    """(real path, folder id or None) of registry key K's checkout, read once a run: every repo's
+    judgement reads every key's (judged_key, slug_clash, the twin readers), and a checkout never moves
+    while adopt or check runs, only memory folders and links do. Uncached it was a realpath per key per
+    repo, three times over: 21 s at 175 keys and 7 login dirs, past the hook's bound (build review
+    2026-11-26, round 1)."""
+    c = (str(common.PROJECTS), k)
+    if c not in _CHECKOUTS:
+        top = common.PROJECTS / k
+        r = real(top)
+        _CHECKOUTS[c] = (r, same_dir_id(top) if os.path.isdir(top) else None, fold(common.project_slug(Path(r))))   # isdir never raises
+    return _CHECKOUTS[c]
+
+
+_FOLDS = []
+_FOLD_GIVEN = []   # the --config-dir login dirs this run acts on, probed first
+
+
+def fold(slug):
+    """SLUG as a login dir's volume compares it: casefolded where a login dir's projects folder folds case
+    (a Mac's default volume), as typed where none does (Linux, a case-sensitive APFS), so -Foo and -foo are
+    one login folder only where the volume makes them one (build review 2026-11-28). Probed once, writing
+    nothing: a login dir's `projects` is also its `PROJECTS` there (the dirs given first, then every one
+    here); with no projects folder to read, the platform's default."""
+    if not _FOLDS:
+        folds = None
+        for d in config_dirs(_FOLD_GIVEN) + config_dirs([], every=True):
+            p = d / "projects"
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            try:
+                folds = os.path.samestat(st, os.stat(d / "PROJECTS"))
+            except OSError:
+                folds = False
+            if folds:
+                break
+        _FOLDS.append(sys.platform in ("darwin", "win32") if folds is None else folds)
+    return slug.casefold() if _FOLDS[0] else slug
+
+
+_MEMO = {}
+
+
+def per_registry(f):
+    """F(repos, scopes) or F(scopes), computed once per registry read: the registry never changes while a
+    run does, and the key sets were rebuilt for every repo judged (build review 2026-11-26, round 1). The
+    arguments are kept with the answer, so an id reused by another object is never taken for them."""
+    def g(*a):
+        c = (f.__name__,) + tuple(x if x is None or isinstance(x, str) else id(x) for x in a)   # a key by value
+        hit = _MEMO.get(c)
+        if hit is None or any(x is not y for x, y in zip(hit[0], a) if not (x is None or isinstance(x, str))):
+            r = f(*a)
+            hit = _MEMO[c] = (a, frozenset(r) if isinstance(r, set) else r)   # frozen: a caller that changed it would change every later one's
+        return hit[1]
+    g.__name__, g.__doc__ = f.__name__, f.__doc__
+    return g
 
 
 def inside(p, root):
@@ -105,8 +251,8 @@ def inside(p, root):
     return p == root or p.startswith(root.rstrip(os.sep) + os.sep)
 
 
-def git(repo, *args):
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+def git(repo, *args, env=None):
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=env)
 
 
 def repo_root(path):
@@ -126,20 +272,61 @@ def registry_key(root, repos, scopes=None):
         key = Path(real(root)).relative_to(real(common.PROJECTS)).as_posix()
     except ValueError:
         return None
-    named = {m for s in (scopes or {}).values() if isinstance(s, dict)
-             for m in (s.get("repos") or []) if isinstance(m, str) and not common.is_glob(m)}
+    named = named_keys(scopes)
     return key if key in repos or key in named else None
+
+
+@per_registry
+def named_keys(scopes):
+    """Every key a scope names outright, an absolute entry as its key (the core's repo_key)."""
+    return {common.repo_key(m) for s in (scopes or {}).values() if isinstance(s, dict)
+            for m in (s.get("repos") if isinstance(s.get("repos"), list) else [])   # a string is no list of keys
+            if isinstance(m, str) and not common.is_glob(m)}
+
+
+def takes(scope, key):
+    """Does SCOPE hold KEY? The core's one rule (entry_takes): a key, a glob, or an absolute path —
+    scope_members alone reads an absolute entry as no member (AGENTS.md, the fence trap)."""
+    ms = scope.get("repos") if isinstance(scope, dict) else None
+    return any(common.entry_takes(m, key) for m in (ms if isinstance(ms, list) else []))
+
+
+def stranger_default(vault):
+    """Is VAULT the default a host without the overlay gets (atlaslib's XDG `atlas` folder)? That one
+    is made on first use, as it always was; a vault the overlay or a flag names must be cloned first."""
+    xdg = atlaslib.default_vault()
+    return xdg is not None and os.path.abspath(str(vault)) == os.path.abspath(str(xdg))
+
+
+def written_key(path, repos, scopes):
+    """The registry key of PATH as written (a worktree folded), or None: a checkout reached through a
+    link resolves to a path that names no key, and would read as open (the core's repo_key)."""
+    k = common.repo_key(os.path.abspath(str(path)))
+    return k if k and (k in repos or k in named_keys(scopes)) else None
 
 
 def glob_scope(root, scopes):
     """The confidential scope whose glob matches checkout `root` though the registry lacks it, or
     None: a clone under `acme/*` not yet in `repos` is that scope's, never the vault's (fails closed)."""
+    r = real(root)
     try:
-        rel = Path(real(root)).relative_to(real(common.PROJECTS)).as_posix()
+        rel = Path(r).relative_to(real(common.PROJECTS)).as_posix()
     except ValueError:
-        return None
-    return next((n for n, s in scopes.items() if confidential(s) for m in (s.get("repos") or [])
-                 if isinstance(m, str) and common.is_glob(m) and fnmatch.fnmatchcase(rel, m)), None)
+        rel = None
+
+    def hit(m):   # the core's one rule (entry_takes), so an absolute glob takes its clones too (round 1, 2026-11-23)
+        if not (isinstance(m, str) and common.is_glob(m)):
+            return False
+        if rel is not None and common.entry_takes(m, rel):
+            return True
+        return m.startswith("/") and (fnmatch.fnmatchcase(str(root), m) or fnmatch.fnmatchcase(r, m))
+    conf = {n: s for n, s in scopes.items() if confidential(s) and isinstance(s.get("repos"), list)}
+    here = next((n for n, s in conf.items() for m in s["repos"] if hit(m)), None)
+    if here or rel is None:
+        return here
+    # an absolute entry written for another host's projects folder takes this clone too (foreign_scope's rule)
+    return next((n for n, s in conf.items()
+                 if common.confidential_takes({"repos": {}, "scopes": {n: dict(s, confidential=True)}}, rel)), None)
 
 
 def vault_dir(explicit=None):
@@ -150,33 +337,412 @@ def vault_dir(explicit=None):
     return repo_root(v) if v and Path(v).is_dir() else v
 
 
+_SPARSE = {}
+
+
+def vault_sparse(vault):
+    """True when the vault checkout carries no memory/ by design: a sparse checkout without it (a
+    scope node's, which clones the vault sparse: wharf-runs' node payload). Memory moved there sits
+    outside the checkout, and the vault's own `git add -A` then refuses every commit."""
+    if not vault or (Path(vault) / "memory").is_dir():
+        return False
+    k = str(vault)
+    if k not in _SPARSE:
+        _SPARSE[k] = git(vault, "config", "--bool", "core.sparseCheckout").stdout.strip() == "true"
+    return _SPARSE[k]
+
+
 def registry():
     """(repos, scopes), or None with one line when the registry is there but cannot be read: read
     as no scopes, every repo's home would be the vault, confidential memory included — so every
     command fails closed instead (the core's registry_unreadable, AGENTS.md's fence trap)."""
     p = common.repos_json()
     gone = p is not None and not p.exists()   # $CLAUDE_REPOS_JSON naming a missing file, a dangling link
-    if gone or common.registry_unreadable():
+    reg, torn = common.read_registry(p)   # one parse: the tear judged on the dict every judge reads (the fence trap)
+    scopes = (reg or {}).get("scopes") or {}
+    # the core judges a member list only under a real `true`; confidential() reads more flags, so it is judged here too
+    # `"repos": null` is no entries, as the core reads it (memory-links-cases, 2026-12-22): never a tear
+    torn = torn or any(confidential(s) and s.get("repos") is not None and not (isinstance(s["repos"], list) and all(isinstance(m, str) for m in s["repos"]))
+                       for s in (scopes.values() if isinstance(scopes, dict) else ()))
+    if gone or torn:
         print(f"{PROG}: the registry {p} cannot be read — nothing done", file=sys.stderr)
         return None
-    return common.scope_registry()
+    return (reg or {}).get("repos") or {}, scopes
 
 
 def confidential(scope):
-    return isinstance(scope, dict) and scope.get("confidential") is True
+    """Is SCOPE flagged confidential? Any flag but an absent, null or false one: a hand-typed `"true"` or 1
+    keeps the memory in the node, never the vault (landing review 2026-12-22; fails closed)."""
+    flag = scope.get("confidential") if isinstance(scope, dict) else None
+    return flag is not None and flag is not False
 
 
+@per_registry
 def scope_for(key, repos, scopes):
     """The scope holding `key`, a confidential one first: a repo in an open and a confidential
     scope keeps its memory in the node, whichever the registry lists first (fails closed)."""
-    hits = [n for n, s in scopes.items() if key and key in common.scope_members(s, repos)]   # named ones too
+    hits = [n for n, s in scopes.items() if key and (key in common.scope_members(s, repos) or takes(s, key))]   # named ones too
     return next((n for n in hits if confidential(scopes[n])), hits[0] if hits else None)
 
 
+@per_registry
+def foreign_scope(key, repos, scopes):
+    """The confidential scope that takes KEY only by an absolute entry written for another host's projects
+    folder, or None: no entry takes the key here, so it would read as open (the core's
+    confidential_takes; landing review 2026-12-22). Such a repo has no home here (fails closed)."""
+    for n, s in scopes.items():
+        if key and confidential(s) and isinstance(s.get("repos"), list):
+            reg = {"repos": repos, "scopes": {n: dict(s, confidential=True)}}
+            if key not in members_of(n, repos, scopes) and common.confidential_takes(reg, key):
+                return n
+    return None
+
+
+@per_registry
+def members_of(sname, repos, scopes):
+    """Every registry key scope SNAME holds, a path entry as its key, an absolute glob's too, which
+    scope_members never expands: the one member set adopt and check judge by."""
+    s = scopes[sname]
+    return ({common.repo_key(m) for m in common.scope_members(s, repos)} - {None, ""}
+            | {k for k in all_keys(repos, scopes) if takes(s, k)})
+
+
+@per_registry
+def all_keys(repos, scopes):
+    """Every registry key, `repos`' and those a scope names outright, an absolute one included: the one
+    key set the twin readers share, so adopt and check judge a confidential twin alike (finish review
+    2026-11-22, round 1)."""
+    return {k for k in set(repos) | named_keys(scopes) if k}
+
+
+@per_registry
 def open_keys(repos, scopes):
-    """Registry keys in no confidential scope."""
-    conf = {k for s in scopes.values() if confidential(s) for k in common.scope_members(s, repos)}
-    return {k for k in repos if k not in conf}
+    """Registry keys in no confidential scope: `repos`' and every key a scope names outright though
+    `repos` lacks it (a twin only a scope names still shares the vault's memory/<name>)."""
+    every = all_keys(repos, scopes)   # an absolute key too, judged by scope (takes) like any other
+    conf = {k for n, s in scopes.items() if confidential(s) for k in members_of(n, repos, scopes)}
+    conf |= {k for k in every if foreign_scope(k, repos, scopes)}
+    return {k for k in every if k not in conf}
+
+
+def leaf(k):
+    """KEY's folder name as two homes compare it: casefolded, since a Mac's default volume gives
+    memory/Site and memory/site one folder (the landing review, 2026-12-10; fails closed elsewhere)."""
+    return Path(k).name.casefold()
+
+
+def far_spelling(k, key):
+    """Is K the same repo as KEY under another host's projects folder (one of the same name as ours), with no
+    checkout here? No twin of it. Any other path ending in KEY may be another repo and stays a twin."""
+    return (k.startswith("/") and k.endswith("/" + key) and checkout(k)[1] is None
+            and Path(k[:-len(key) - 1]).name == common.PROJECTS.name)
+
+
+def canonical(k):
+    """KEY as the host that wrote it reads it: an absolute key below a folder named as our projects folder is
+    its path there, so every host gives one repo one folder name; any other key as it stands."""
+    parts = Path(k).parts
+    return "/".join(parts[parts.index(common.PROJECTS.name) + 1:]) if k.startswith("/") and common.PROJECTS.name in parts[:-1] else k
+
+
+def path_name(key):
+    """The folder name of a repo that shares its own: its key with each / as - (the owner, 2026-12-28)."""
+    return canonical(key).strip("/").replace("/", "-")
+
+
+@per_registry
+def name_keys(name, repos, scopes):
+    """The open repos of folder name NAME (casefolded), one key each: a link to a checkout as that checkout's
+    own key, another host's spelling of a listed key not at all."""
+    okeys = open_keys(repos, scopes)
+
+    def own(k):
+        j = judged_key(Path(checkout(k)[0]), repos, scopes, k) if checkout(k)[1] else k
+        return j if j in okeys and leaf(j) == name else k
+    ks = {own(k) for k in okeys if leaf(k) == name}
+    return tuple(sorted(k for k in ks if not any(far_spelling(k, o) for o in ks if o != k)))
+
+
+@per_registry
+def open_twins(key, repos, scopes):
+    """The other open repos of KEY's folder name: with one, each one's home is memory/<path_name>."""
+    here = checkout(key)[1]
+    return tuple(k for k in name_keys(leaf(key), repos, scopes) if k != key and not far_spelling(k, key)
+                 and not far_spelling(key, k) and (here is None or checkout(k)[1] != here))
+
+
+def folder_clash(key, name, vault, repos, scopes):
+    """The other open repos whose vault folder is NAME too, where KEY's would be (x/film's path name beside a
+    repo x-film, a-b/c beside a/b-c), by the home each one has: neither is linked there until a checkout is renamed."""
+    here = checkout(key)[1]
+    mark = owner(Path(vault) / "memory" / name) if vault else None   # one the registry lacks still has its notes there
+    return [mark] * (mark not in (None, canonical(key)) and all(canonical(k) != mark for k in all_keys(repos, scopes))) + [
+            k for k in sorted(open_keys(repos, scopes)) if k != key and name.casefold() in (leaf(k), path_name(k).casefold())
+            and vault_name(k, vault, repos, scopes).casefold() == name.casefold() and not far_spelling(k, key)
+            and not far_spelling(key, k) and (here is None or checkout(k)[1] != here)]
+
+
+# Whose home a folder of the vault's memory/ is: MARK, a file in it holding that repo's key, which no session edits. The
+# LEAD line in the index of the folder repos of one name shared says it to a reader, and stands in for a MARK that left
+# with its folder. `adopt` writes both as it first gives twins their homes, `split` once a shared folder is sorted; they
+# travel with the vault, and tell every host that the folder is no longer shared and that a repo keeps its path name.
+MARK = ".home"
+LEAD = "- [{0}'s notes](../{1}/MEMORY.md) — has its memory there: another repo is named {2} too"
+LEAD_RE = re.compile(r"^\s*[-*+] \[[^\n]*?\]\(\.\./([^/\n]+)/MEMORY\.md\)", re.M)   # by its target: a session may reword it
+OLDER = "- [Older notes](../{0}/MEMORY.md) — from when the repos named {0} shared one folder, not told apart\n"
+JOURNAL = ".knowledge-home-split"   # in a folder being split: each entry's new place, so a run cut short is finished
+_LEADS, _OWNERS = {}, {}
+
+
+def led_to(old):
+    """Every folder the index of OLD has a line to."""
+    if str(old) not in _LEADS:
+        try:
+            _LEADS[str(old)] = frozenset(LEAD_RE.findall(read_whole(old / "MEMORY.md")))
+        except OSError:
+            _LEADS[str(old)] = frozenset()
+    return _LEADS[str(old)]
+
+
+def is_home(old, name):
+    """Is NAME, a sibling of folder OLD, the home of a repo of OLD's name: by its MARK, or, gone from the vault, by its
+    path name? A line to any other project's index is a person's own."""
+    try:
+        home = old.with_name(name)
+        return leaf(owner(home) or "") == leaf(old.name) if home.is_dir() else name.casefold().endswith("-" + leaf(old.name))
+    except (OSError, ValueError):   # `.`, or a name no file can have: a person's own odd link, never the end of a run
+        return False
+
+
+def spellings(old):
+    """OLD and its siblings whose names differ from its own in case alone: one of them leads for all (settle_twins)."""
+    try:
+        return [old] + [old.with_name(n) for n in os.listdir(old.parent) if n != old.name and n.casefold() == old.name.casefold()]
+    except OSError:
+        return [old]
+
+
+def holding(old):
+    """The spelling of folder OLD that holds memory, else OLD."""
+    return next((o for o in spellings(old) if holds(o)), old)
+
+
+def lead_names(old):
+    """The siblings that the index of folder OLD, however its name is spelled, says repos of its name have their homes in."""
+    return {n for o in spellings(old) for n in led_to(o) if is_home(old, n)}
+
+
+def owner(folder):
+    """The key (canonical) of the repo whose home FOLDER says it is, or None."""
+    if str(folder) not in _OWNERS:
+        try:
+            _OWNERS[str(folder)] = read_whole(folder / MARK).strip() or None
+        except OSError:
+            _OWNERS[str(folder)] = None
+    return _OWNERS[str(folder)]
+
+
+def own_text(items, folder):
+    """The index blocks ITEMS of FOLDER that say something themselves: no line of this tool's, heading or blank."""
+    return [i for i in items if i.strip() and not i.startswith("#") and not is_lead(i, folder)]
+
+
+def is_lead(item, folder):
+    """Is ITEM of FOLDER's index a line of this tool's: to the home of a repo of its name, or to the older notes?"""
+    m = LEAD_RE.match(item)
+    return bool(m) and (is_home(folder, m.group(1)) or item.strip() == OLDER.format(m.group(1)).strip())
+
+
+def noise(name):
+    """Is NAME no one's memory: the index, read apart, or a dot file but what a cut-short move of this tool left?"""
+    return name == "MEMORY.md" or name.startswith(".") and not name.startswith((ASIDE, STAGE))
+
+
+def holds(folder):
+    """Does FOLDER hold memory: a note, an unfinished split, an index that says more than where others are? One that
+    cannot be read counts as holding (fails closed)."""
+    index = folder / "MEMORY.md"
+    try:
+        return folder.is_dir() and (any(not noise(e.name) or e.name == JOURNAL for e in folder.iterdir())
+                                    or os.path.lexists(str(index)) and bool(own_text(index_items(read_whole(index)), folder)))
+    except OSError:
+        return True
+
+
+def bare(folder):
+    """Is FOLDER a folder with nothing of anyone's in it: empty, or its MARK and this tool's lines alone?"""
+    try:
+        return (folder.is_dir() and not folder.is_symlink() and not holds(folder)
+                and all(e.name in (".DS_Store", "MEMORY.md", MARK) for e in folder.iterdir())
+                and not ((folder / "MEMORY.md").exists() and re.search(r"^#", read_whole(folder / "MEMORY.md"), re.M)))
+    except OSError:
+        return False
+
+
+def settle(old, homes, dry, lead=True):
+    """Say in each of HOMES (key → folder) whose it is, and lead to it from the index of OLD, the folder of their name
+    (not without LEAD); the same text on every host. DRY: taken as written by the rest of this run. → did it write?"""
+    marks = {h: canonical(k) for k, h in homes.items() if owner(h) is None}
+    leads = [LEAD.format(canonical(k), h.name, old.name) for k, h in sorted(homes.items())
+             if lead and h.name != old.name and h.name not in led_to(old)]
+    if not dry:
+        for h, k in marks.items():
+            h.mkdir(parents=True, exist_ok=True)
+            write_whole(h / MARK, k + "\n")
+        if leads:
+            old.mkdir(parents=True, exist_ok=True)
+            add_items(old, leads)
+    _OWNERS.update({str(h): k for h, k in marks.items()})
+    _LEADS[str(old)] = led_to(old) | {m for l in leads for m in LEAD_RE.findall(l)}
+    return bool(marks or leads)
+
+
+def vault_name(key, vault, repos, scopes, twins=None):
+    """KEY's folder in the vault's memory/: its folder name, or its path_name() where another open repo has that
+    folder name too, or had once: the MARK, the lead line or its own link says it was given that home, and it keeps it."""
+    name, p = Path(key).name, path_name(key)
+    if p == name or (open_twins(key, repos, scopes) if twins is None else twins):
+        return p
+    mem = Path(vault or "") / "memory"
+    return p if vault and (owner(mem / p) == canonical(key) or p in lead_names(mem / name)
+                           or owner(mem / p) is None and links_to(key, mem / p)) else name
+
+
+def settled(old, key, repos, scopes):
+    """Has a repo of KEY's folder name a home of its own by now, OLD being the folder of that name?"""
+    return bool(any(owner(o) for o in spellings(old)) or lead_names(old)
+                or any(owner(old.with_name(path_name(k))) == canonical(k) for k in name_keys(leaf(key), repos, scopes)))
+
+
+def unsplit(key, vault, repos, scopes):
+    """The folder of KEY's own name in the vault while it may hold KEY's notes beside its open twins', or None: until
+    `split` has run, no login dir of theirs is linked, moved or merged. Once one of them has a home of its own the
+    folder is settled for all but a repo that has none yet and is linked there, as it wrote to it since, or whose home
+    the folder itself would be. Names that differ in case alone are one shared folder, as a Mac's volume has it, though
+    Linux keeps two: every host judges the pair alike."""
+    if not vault or not open_twins(key, repos, scopes):
+        return None
+    own = Path(vault) / "memory" / Path(key).name
+    home = own.with_name(path_name(key))
+    return next((o for o in spellings(own) if holds(o) and (not settled(o, key, repos, scopes) or
+                 owner(home) is None and (home == own or links_to(key, o)))), None)
+
+
+_LOGINS = {}
+
+
+def links_to(key, folder, but=()):
+    """Does a login dir here, none of those whose real `projects` BUT holds, link KEY's memory to FOLDER?"""
+    c = (*map(str, _FOLD_GIVEN), os.environ.get("CLAUDE_CONFIG_DIR"))   # the login dirs are read once a run
+    if c not in _LOGINS:
+        _LOGINS[c] = config_dirs(_FOLD_GIVEN) + config_dirs([], every=True)
+    slug = common.project_slug(Path(checkout(key)[0]))
+    mems = [d / "projects" / slug / "memory" for d in _LOGINS[c] if not but or real(d / "projects") not in but]
+    return any(m.is_symlink() and real(target(m)) == real(folder) for m in mems)
+
+
+def unclaimed(key, vault, repos, scopes):
+    """The home named by open KEY's path where it holds notes and nothing says whose: no MARK, no lead line, no link of
+    KEY's. They may be a repo's that left the registry, which had that folder name to itself and so no MARK."""
+    home = Path(vault) / "memory" / vault_name(key, vault, repos, scopes) if vault else None
+    return home if (home and home.name == path_name(key) != Path(key).name and owner(home) is None and holds(home)
+                    and home.name not in lead_names(home.with_name(Path(key).name)) and not links_to(key, home)) else None
+
+
+_REHOMED = {}   # what a dry run would have re-pointed by now: a repo's key → the real `projects` folders it acted on
+
+
+def still_linked(key, vault, repos, scopes):
+    """The twins of KEY, a repo at the projects folder's top, that a login dir here still links to KEY's home while it
+    holds nothing: KEY's notes, once there, would be theirs to read."""
+    home = Path(vault) / "memory" / Path(key).name if vault and path_name(key) == Path(key).name else None
+    return [k for k in open_twins(key, repos, scopes) if checkout(k)[1] and links_to(k, home, _REHOMED.get(k, ()))] if home and not holds(home) else []
+
+
+def homed(old, repos, scopes):
+    """The key of the repo whose own home OLD is, a folder repos of its name once shared, or None while it is no one's:
+    a repo at the projects folder's top keeps it, confidential since or gone from the registry too."""
+    return owner(old) or (next((k for k in all_keys(repos, scopes) if path_name(k) == old.name), None) if lead_names(old) else None)
+
+
+def leftover(old, key, repos, scopes):
+    """What in OLD, the folder KEY shared before it had a home of its own, may still be KEY's: a note that names it
+    alone and, where OLD is no repo's home by now, what names no one repo. One that cannot be read counts."""
+    return leftovers(old, key, repos, scopes)[0]
+
+
+def leftovers(old, key, repos, scopes):
+    """→ (leftover(), the same for a repo a link of whose still leads to OLD: what names no one repo counts there though
+    OLD is a repo's home by now), OLD read once."""
+    old = holding(old)
+    if not holds(old):
+        return [], []
+    group = list({canonical(k): k for k in (*name_keys(leaf(key), repos, scopes), key)}.values())
+    try:
+        items, told = read_notes(old, group, all_keys(repos, scopes))
+        own = [e for e, k, _ in told if k == key]
+        loose = [e for e, k, _ in told if k is None] + [old / "MEMORY.md"] * bool(index_own(items, {e.name for e, _, _ in told}, old))
+        return own + (loose if not homed(old, repos, scopes) else []), own + loose
+    except OSError:
+        return [old], [old]
+
+
+def keyless_twins(root, vault, repos, scopes):
+    """The open keys whose vault folder a checkout the registry lacks would share by its folder name (theirs, or a
+    twin's path name): its plain folder is never merged in — that would move memory between projects. Into an
+    absent or empty home it still moves. Registered open twins have a home each. A home's MARK counts as its repo."""
+    here, mark = same_dir_id(root), owner(Path(vault) / "memory" / Path(root).name)
+    return sorted({mark} - {None} | {k for k in open_keys(repos, scopes) if checkout(k)[1] != here
+                  and leaf(root) in (leaf(k), vault_name(k, vault, repos, scopes).casefold())})
+
+
+def vault_folders(key, vault, repos, scopes):
+    """Every folder that may hold open KEY's notes, for a reader: its home, and the one it shared with a twin, unless
+    that is by now a twin's own home; none that is another repo's too, or that a confidential one may own."""
+    mem = Path(vault) / "memory"
+    old, home = mem / Path(key).name, mem / vault_name(key, vault, repos, scopes)
+    out = [] if folder_clash(key, home.name, vault, repos, scopes) else [home]
+    out += [] if home == old or homed(old, repos, scopes) not in (None, key, canonical(key)) else [old]
+    return [f for f in out if not conf_twins(key, repos, scopes, vault, f.name)]
+
+
+def clash_fix(folder, clash, repos, scopes):
+    """What to say of a home FOLDER that the repos CLASH have too."""
+    gone = [k for k in clash if k not in all_keys(repos, scopes)]
+    return f"its home, the vault's memory/{folder}, is also {', '.join(clash)}'s — " + (
+        f"register {gone[0]} again, or, where this is that repo moved, remove {folder}/{MARK}" if gone else "rename a checkout")
+
+
+def wait_words(key, vault, repos, scopes):
+    """Why open KEY's memory is left as it is for now, or None: another repo's home has its folder's name, or
+    the folder it shared with its twins is not split yet."""
+    twins, folder = open_twins(key, repos, scopes), vault_name(key, vault, repos, scopes)
+    clash = folder_clash(key, folder, vault, repos, scopes)
+    if clash:
+        return clash_fix(folder, clash, repos, scopes)
+    old = unsplit(key, vault, repos, scopes)
+    if not old and (home := unclaimed(key, vault, repos, scopes)):
+        return (f"waits: its home, the vault's memory/{home.name}, holds notes that say no owner, maybe a repo's that left the "
+                f"registry — move those out, or, where they are {key}'s, write {canonical(key)} into {home.name}/{MARK}")
+    if not old and (still := still_linked(key, vault, repos, scopes)):
+        return f"waits for {', '.join(still)}, still linked to the vault's memory/{folder} — `{PROG} adopt --all` gives each its own home"
+    return old and (f"shares the vault's memory/{old.name} with {', '.join(twins)} (the same folder name) until "
+                    + ("its notes are sorted by hand, as a confidential repo of that name may own some"
+                       if conf_twins(None, repos, scopes, vault, old.name) else f"`{PROG} split {old.name}` is run"))
+
+
+def conf_twins(key, repos, scopes, vault, home=None):
+    """Confidential keys whose memory the vault's memory/<name> may still hold (a rehome refused, or one on
+    another host), under their folder name or the path name they had while open. <name> is HOME, open KEY's folder
+    there, else KEY's own folder name (KEY None: no key's, a folder name alone): an open KEY is never linked or merged into it, empty or not — that would
+    load a confidential repo's notes in an open repo (fails closed)."""
+    name = (home or Path(key).name).casefold()
+    if not vault:
+        return []
+    okeys = open_keys(repos, scopes)
+    # empty or not: once linked, the open repo's own notes would make it a fault no run clears (round 2)
+    return sorted(k for k in all_keys(repos, scopes) if k not in okeys and k != key and name in (leaf(k), path_name(k).casefold())
+                  and name in (leaf(k), vault_name(k, vault, repos, scopes, ()).casefold()))
 
 
 def anchor_of(scope):
@@ -184,46 +750,142 @@ def anchor_of(scope):
     return first if isinstance(first, str) and not common.is_glob(first) else None
 
 
-def home_of(root, vault, repos, scopes):
+def judged_key(root, repos, scopes, key=None):
+    """The key checkout ROOT is judged by, among KEY (as written, or the caller's), the resolved
+    checkout's own key and every other key reaching it: a confidential scope's first; else, all open,
+    the checkout's own key; else (a checkout outside the projects folder, reached only through links)
+    the first of its keys in sort order, whichever one the caller wrote. An open key that links to a
+    confidential checkout never carries its memory to the vault (fails closed)."""
+    rr = real(root)
+    same = sorted(k for k in all_keys(repos, scopes)   # an absolute key too: PROJECTS / "/x" is "/x"
+                  if k != key and checkout(k)[0] == rr)   # another key reaching this checkout
+    own = registry_key(root, repos, scopes)
+    cands = [k for k in (key, own, *same) if k]
+    for k in cands:
+        s = scope_for(k, repos, scopes)
+        if (s and confidential(scopes.get(s))) or foreign_scope(k, repos, scopes):
+            return k
+    # all open: the checkout's own key, as a hand adopt of its path reads it, never whichever alias
+    # sorts first (round 2, 2026-11-23: `alias` → `real` split one memory across two homes); with no
+    # own key, one alias however it was spelled, as `adopt --all` and `check` take it (build review
+    # 2026-11-26: a hand adopt of beta's path linked to memory/beta, --all judged alpha, and neither cleared)
+    return own or (min(cands) if cands else None)
+
+
+def home_of(root, vault, repos, scopes, key=None):
     """→ (kind, home, other, scope name, anchor) for checkout `root`: kind "node" (a confidential
     scope's anchor), "vault", or "orphan" (a confidential scope with no anchor: no home at all,
     never the vault); `other` is the home a link may still point at from before a flag changed,
-    or None."""
-    name = Path(root).name
-    key = registry_key(root, repos, scopes)
-    if key is None and glob_scope(root, scopes):
-        g = glob_scope(root, scopes)
-        return "unregistered", None, None, g, anchor_of(scopes[g])
+    or None. KEY: the registry key, when the caller holds it (a checkout reached through a link
+    resolves to a path that names no key); else it is read from ROOT."""
+    key = judged_key(root, repos, scopes, key)
+    name = Path(key).name if key else Path(root).name
     sname = scope_for(key, repos, scopes) if key else None
     scope = scopes.get(sname) if sname else None
+    g = glob_scope(root, scopes)
+    if g and not confidential(scope):   # the checkout itself sits under a confidential glob: never by an open key
+        return "unregistered", None, None, g, anchor_of(scopes[g])
+    far = foreign_scope(key, repos, scopes) if key and not confidential(scope) else None
+    if far:
+        return "unregistered", None, None, far, anchor_of(scopes[far])
     anchor = anchor_of(scope)
     node = common.PROJECTS / anchor / "memory" / name if anchor else None
-    in_vault = Path(vault) / "memory" / name if vault else None
+    # a confidential repo's old home: the path name only where its notes moved there while it was open
+    folder = vault_name(key, vault, repos, scopes, () if confidential(scope) else None) if key else name
+    in_vault = Path(vault) / "memory" / folder if vault else None
+    rleaf = Path(real(root)).name
+    # Before memory-links the vault folder was named after the resolved checkout: a key reaching a
+    # folder of another name keeps that old home, taken by the rehome, unless a key of that name may own it.
+    rwas = (Path(vault) / "memory" / rleaf if vault and leaf(rleaf) != leaf(name)
+            and not any(leaf(k) == leaf(rleaf) for k in all_keys(repos, scopes)) else None)
     if confidential(scope):
+        # a confidential repo main homed under its resolved name is rehomed from there into its node
+        # (the landing review, 2026-12-10), where the key's own vault folder does not stand
+        if rwas is not None and (rwas.exists() or rwas.is_symlink()) and not (in_vault.exists() or in_vault.is_symlink()):
+            in_vault = rwas
         return ("node", node, in_vault, sname, anchor) if anchor else ("orphan", None, in_vault, sname, None)
     # The node is an old home only where a knowledge repo with memory/ is: an open scope's first
     # repo is otherwise any repo, never a place memory was kept.
     was = node if anchor and (common.PROJECTS / anchor / "memory").is_dir() else None
+    if was is not None and in_vault is not None and real(was) == real(in_vault):
+        was = None   # an open scope led by the vault itself: its home is no old home (landing review 2026-12-22)
+    if was is None and rwas is not None:
+        was = rwas
     return "vault", in_vault, was, sname, anchor
 
 
-def config_dirs(given, every=False):
-    """The login dirs to act on, one per real `projects` folder: those given, else (a write)
-    $CLAUDE_CONFIG_DIR alone when set, else every login dir here; `every` (a read) adds them all."""
-    env = [Path(os.environ["CLAUDE_CONFIG_DIR"]).expanduser()] if os.environ.get("CLAUDE_CONFIG_DIR") else []
-    if given:
-        dirs = [Path(d).expanduser() for d in given]
-    elif env and not every:
-        dirs = env
-    else:
-        dirs = env + common.login_dirs()
-    out, seen = [], set()
+def unhomed_words(root, sname, repos, scopes, key):
+    """Why an `unregistered` checkout has no home, and what to do."""
+    if key and foreign_scope(key, repos, scopes):
+        return (f"{root} is taken by confidential scope {sname}'s absolute entry for another host's projects "
+                f"folder — name it there by its key or a relative glob")
+    return f"{root} sits under confidential scope {sname}'s glob but the registry lacks it — register it first"
+
+
+def others_link(old, root, key, dirs, repos, scopes):
+    """Does another project's memory link, in any of DIRS, reach folder OLD? A rehome moves that whole
+    folder, which would empty the other project's memory or leave its link dangling (landing review
+    2026-12-22). A worktree's login folder, or this checkout's under its path as written, is its own. Where OLD
+    has this repo's own name, the link of a registry key of that name is left to the twin rules, and a link under a
+    login folder no checkout here has, under the projects folder, the home folder or a registry key (a moved
+    checkout's old one), is stale: it never keeps a confidential memory in the vault."""
+    same = old.name.casefold() in (leaf(key or Path(root).name), path_name(key or Path(root).name).casefold())
+    keys = all_keys(repos, scopes) if same else ()
+    keyed = {checkout(k)[2] for k in keys if leaf(k) == leaf(old.name)}
+    live = {checkout(k)[2] for k in keys if checkout(k)[1] is not None}
+    own = {fold(common.project_slug(p)) for p in [Path(real(root))] + ([common.PROJECTS / key] if key else [])}
     for d in dirs:
+        for m in (d / "projects").glob("*/memory"):
+            slug = fold(m.parent.name).split("--claude-worktrees-")[0]
+            if (m.is_symlink() and slug not in own and real(target(m)) == real(old)
+                    and not (same and (slug in keyed or not (slug in live or slug_walk(slug) or slug_walk(slug, Path.home()))))):
+                return True
+    return False
+
+
+def stray_home(root, vault, repos, scopes, dest, dirs):
+    """An open repo's old home the leaf rule cannot see: a login dir's link to a folder right under the
+    vault's memory/ whose name is no registry key's leaf and no twin's path name (a link to memory/<old-name>,
+    a folder named after a checkout since renamed under the same leaf). Taken only when every such
+    link agrees on one folder; otherwise None, and adopt refuses as before (finish review 2026-12-07)."""
+    if not vault or dest is None:
+        return None
+    mem = Path(vault) / "memory"
+    slug = common.project_slug(root)
+    found = set()
+    for d in dirs:
+        m = d / "projects" / slug / "memory"
+        if not m.is_symlink():
+            continue
+        t = target(m)
+        if real(t) == real(dest) or real(t.parent) != real(mem) or any(leaf(k) == leaf(t.name) for k in all_keys(repos, scopes)):
+            continue
+        okeys, key = open_keys(repos, scopes), registry_key(root, repos, scopes)
+        if (any(vault_name(k, vault, repos, scopes, None if k in okeys else ()).casefold() == leaf(t.name) for k in all_keys(repos, scopes))
+                or owner(t) not in (None, key and canonical(key))):
+            continue   # another repo's home by its path name, or by its MARK
+        found.add(real(t))
+    return Path(found.pop()) if len(found) == 1 else None
+
+
+def config_dirs(given, every=False):
+    """login_list()'s dirs, one per real `projects` folder."""
+    out, seen = [], set()
+    for d in login_list(given, every):
         r = real(d / "projects")
         if r not in seen:
             seen.add(r)
             out.append(d)
     return out
+
+
+def login_list(given, every=False):
+    """The login dirs to act on: those given, else (a write) $CLAUDE_CONFIG_DIR alone when set, else
+    every login dir here; `every` (a read) adds them all."""
+    env = [Path(os.environ["CLAUDE_CONFIG_DIR"]).expanduser()] if os.environ.get("CLAUDE_CONFIG_DIR") else []
+    if given:
+        return [Path(d).expanduser() for d in given]
+    return env if env and not every else env + common.login_dirs()
 
 
 def relink(src, dest, dry):
@@ -237,13 +899,146 @@ def relink(src, dest, dry):
     os.replace(str(tmp), str(src))
 
 
+def pin_links(folder):
+    """Rewrite each relative link under FOLDER that points outside it to its absolute target, in place,
+    before the folder moves: moved as written, it would dangle (landing review 2026-12-22)."""
+    top = real(folder)
+    for d, subs, files in os.walk(top):
+        for n in subs + files:
+            p = Path(d) / n
+            if p.is_symlink() and not os.path.isabs(os.readlink(str(p))):
+                to = os.path.normpath(os.path.join(d, os.readlink(str(p))))
+                if not to.startswith(top + os.sep):
+                    relink(p, to, False)
+
+
+def place(a, b):
+    """Rename `a` to `b`, never over a `b` another writer made since the names were settled: a file
+    is linked in (EEXIST, an OSError, if `b` exists) and then unlinked; a folder's rename fails on a
+    non-empty `b`. A volume without hard links falls back to a rename after one more look
+    (round 1, 2026-11-23)."""
+    a, b = str(a), str(b)
+    if os.path.isdir(a) and not os.path.islink(a):
+        os.rename(a, b)
+        return
+    try:
+        os.link(a, b, follow_symlinks=False)
+    except (OSError, NotImplementedError) as e:   # NotImplementedError: no linkat for a link's own link
+        if isinstance(e, OSError) and e.errno in (errno.EEXIST, errno.EXDEV, errno.ENOENT):
+            raise
+        if os.path.lexists(b):
+            raise FileExistsError(errno.EEXIST, "exists", b)
+        os.rename(a, b)
+        return
+    try:
+        same = os.lstat(a).st_ino == os.lstat(b).st_ino
+    except OSError:
+        same = False
+    if same:   # a session that replaced `a` meanwhile keeps its file in src: the next run takes it (round 2)
+        os.unlink(a)
+
+
+STAGE = ".knowledge-home-stage-"   # an entry of a login folder while move() copies it to another volume
+STAGED_RE = re.compile(r"^" + re.escape(STAGE) + r"\d+-\d+-(.+)$")
+
+
+def unstage(stage, a):
+    """Put a staged entry back under its own name `a`, never over one a session made meanwhile: that
+    one keeps the name, and the stage stays for settle_stages or merge_into (round 3, 2026-11-24)."""
+    try:
+        place(stage, a)
+    except OSError:
+        pass
+
+
+def clear(p):
+    """Remove file, link or folder `p` if there; never raises."""
+    try:
+        if p.is_dir() and not p.is_symlink():
+            shutil.rmtree(str(p))
+        elif p.exists() or p.is_symlink():
+            p.unlink()
+    except OSError:
+        pass
+
+
+def tree_same(a, b):
+    """Does every file under folder `a` match its copy under `b` (a link its link)? A file written in place
+    after the copy makes it False, so the stage is kept (round 4)."""
+    for root, _, files in os.walk(str(a)):
+        for f in files:
+            x = Path(root) / f
+            y = Path(b) / x.relative_to(a)
+            if x.is_symlink():
+                if not (y.is_symlink() and os.readlink(str(x)) == os.readlink(str(y))):
+                    return False
+            elif not same_file(x, y):
+                return False
+    return True
+
+
+def staged_of(path):
+    """The stages of `path` a cut-short move to another volume left beside it, by name."""
+    try:
+        return sorted(e for e in path.parent.iterdir()
+                      if (m := STAGED_RE.match(e.name)) and m.group(1) == path.name) if path.parent.is_dir() else []
+    except OSError:
+        return []
+
+
+def settle_stages(path, tag):
+    """A stage of `path` that a move to another volume cut short left beside it (round 4): put back under its
+    own name where `path` is absent, else merged into the folder `path` reaches (merge_into: nothing
+    overwritten, its MEMORY.md lines appended) and removed. → the stages still left: the caller refuses."""
+    left = []
+    for e in staged_of(path):
+        unstage(e, path)
+        if os.path.lexists(str(e)) and e.is_dir() and not e.is_symlink() and Path(real(path)).is_dir():
+            try:
+                merge_into(e, Path(real(path)), tag, False)
+                e.rmdir()
+            except OSError:
+                pass
+        if os.path.lexists(str(e)):
+            left.append(e)
+    return left
+
+
 def move(a, b):
     try:
-        os.rename(str(a), str(b))   # one volume: atomic
+        place(a, b)   # one volume
     except OSError as e:
         if e.errno != errno.EXDEV:   # a dest that appeared meanwhile: shutil.move would nest a inside it
             raise
-        shutil.move(str(a), str(b))
+        # Another volume: `a` is first renamed to a staging name in its own folder, so a session that
+        # writes `a` anew during the copy (write-then-rename) makes a new file there, which the next run
+        # takes, never one this deletes (round 3, 2026-11-24). The stage is copied under a partial name
+        # beside b and renamed into place — a kill mid-copy leaves a whole, never a truncated home — then
+        # removed, unless it was written to in place since the copy: then it goes back under its name.
+        a, b = Path(a), Path(b)
+        stage = a.with_name(f"{STAGE}{os.getpid()}-{time.time_ns()}-{a.name}")
+        os.rename(str(a), str(stage))
+        tree = stage.is_dir() and not stage.is_symlink()
+        tmp = b.with_name(f".{b.name}.knowledge-home-partial")
+        try:
+            clear(tmp)
+            if tree:
+                shutil.copytree(str(stage), str(tmp), symlinks=True)
+            else:
+                shutil.copy2(str(stage), str(tmp), follow_symlinks=False)
+            place(tmp, b)
+        except BaseException:  # cq: broad-except cleans up then re-raises
+            clear(tmp)   # never a partial copy left in the home (round 4)
+            unstage(stage, a)
+            raise
+        if tree:
+            if tree_same(stage, b):
+                shutil.rmtree(str(stage))
+            # else written in place since the copy: kept, settle_stages merges it into the home (round 4)
+        elif stage.is_symlink() or same_file(stage, b):
+            stage.unlink()
+        else:
+            unstage(stage, a)
 
 
 def occupied(dest, dry):
@@ -261,14 +1056,408 @@ def target(src):
     return t if t.is_absolute() else src.parent / t
 
 
-def adopt_one(cfg, root, kind, dest, other, dry, shared=()):
+def login_tag(cfg):
+    """The login as a file-name part, `<host>-<login>`: the core's host name, then its accounts.json row's
+    label where a row's dir is CFG (every Orca profile's dir is named `home`, so the name alone says
+    nothing; finish review 2026-11-23), else the dir's name, `.claude-acct-a` → `claude-acct-a`. The host
+    keeps one login used on two Macs from making one `.from-` name with different contents in each, which
+    the vault's sync would meet as an add/add conflict (landing review 2026-12-10)."""
+    label = None
+    try:
+        f = Path(os.environ.get("ACCOUNTS_FILE") or common.CONFIG / "lighthouse" / "accounts.json")
+        rows = json.loads(f.read_text(encoding="utf-8")).get("accounts") or []
+        for a in common.account_rows(rows):
+            d = common.account_home(a)
+            if d and isinstance(a.get("label"), str) and real(d) == real(cfg):
+                label = a["label"]
+                break
+    except (OSError, ValueError, AttributeError):
+        label = None
+    login = re.sub(r"[^A-Za-z0-9_-]", "-", (label or Path(cfg).name).lstrip(".")) or "login"
+    return f"{common.host_name()}-{login}"
+
+
+def same_file(a, b):
+    try:
+        return a.is_file() and b.is_file() and not a.is_symlink() and not b.is_symlink() and a.read_bytes() == b.read_bytes()
+    except OSError:
+        return False
+
+
+def same_entry(a, b):
+    """Does `b` hold all that `a` does? The same file, the same link, or a folder whose every entry `b` holds
+    the same: one a killed run half dropped still reads so, and is dropped to its end."""
+    try:
+        if a.is_symlink() or b.is_symlink():
+            return a.is_symlink() and b.is_symlink() and os.readlink(a) == os.readlink(b)
+        if not (a.is_dir() and b.is_dir()):
+            return same_file(a, b)
+        names = os.listdir(a)
+        return set(names) <= set(os.listdir(b)) and all(same_entry(a / n, b / n) for n in names)
+    except OSError:
+        return False
+
+
+def drop_same(e, to):
+    """Remove `e`, which same_entry found held by `to`. A folder goes file by file, each compared again:
+    what a session wrote meanwhile stays, and the rmdir's OSError leaves the rest to the next run."""
+    if not e.is_dir() or e.is_symlink():
+        e.unlink()
+        return
+    for n in os.listdir(e):
+        if same_entry(e / n, to / n):
+            drop_same(e / n, to / n)
+    e.rmdir()
+
+
+def free_name(dest, entry, tag, taken=(), name=None):
+    """→ (path, already) for `entry` moving into `dest` beside a different file of its name (`name`, or
+    its own): `<stem>.from-<tag>[-n]<ext>`, the first name dest lacks and no other entry took, or one
+    that holds the same bytes."""
+    name = name or entry.name
+    stem, ext = (name.rsplit(".", 1)[0], "." + name.rsplit(".", 1)[1]) if "." in name.lstrip(".") else (name, "")
+    for i in range(1, 1000):
+        cand = dest / f"{stem}.from-{tag}{'' if i == 1 else f'-{i}'}{ext}"
+        if same_entry(entry, cand):
+            return cand, True
+        if not (cand.exists() or cand.is_symlink()) and cand.name not in taken:
+            return cand, False
+    raise OSError(f"no free name for {name} in {dest}")
+
+
+ASIDE = ".MEMORY.md.knowledge-home-"   # MEMORY.md while it is merged (merge_into)
+
+
+TMP = ".knowledge-home-tmp-"   # a rewrite of MEMORY.md's aside in flight (write_whole)
+
+
+def read_whole(path):
+    """`path`'s text, its line ends and any non-UTF-8 byte as they are."""
+    with open(path, encoding="utf-8", errors="surrogateescape", newline="") as f:
+        return f.read()
+
+
+def write_whole(path, text, was=None):
+    """→ False, nothing written, where WAS is given and `path` no longer reads so (a session wrote it). Write `text` to `path` through a sibling file replaced over it: a full disk or a quota leaves
+    `path` as it was, never cut short (the aside is MEMORY.md's only copy; round 1, 2026-11-23)."""
+    tmp = path.with_name(f"{TMP}{os.getpid()}")
+    try:
+        with open(tmp, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:   # a non-UTF-8 byte passes through as it was
+            f.write(text)
+        if was is not None and read_whole(path) != was:
+            return False
+        os.replace(str(tmp), str(path))
+        return True
+    finally:
+        if tmp.exists() or tmp.is_symlink():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def rewrite(path, change):
+    """Make PATH read CHANGE(its text), over again where a session wrote it meanwhile, so its line is kept."""
+    while True:
+        have = read_whole(path)
+        new = change(have)
+        if new == have or write_whole(path, new, have):
+            return
+
+
+def repoint(text, renames):
+    """`text` with each `](old)` pointer of `renames` made `](new)`, in one pass: a new name that is
+    also an old one (`notes` → `notes.from-x`, `notes.from-x` → `notes.from-x.from-x`) is never
+    renamed twice. Its other spellings too: `](<my old.md>)`, `](my%20old.md)`, `](old "title")`."""
+    if not renames:
+        return text
+    def spelled(name):   # each character as typed or percent-encoded, however the writer mixed them
+        return "".join(re.escape(c) if c == q else f"(?:{re.escape(c)}|(?i:{q}))" for c in name
+                       for q in [urllib.parse.quote(c, errors="surrogateescape")])
+
+    def to(m):   # a name as typed wins over another's encoded form
+        new = renames.get(m.group(2))
+        if new is None:
+            new = renames.get(urllib.parse.unquote(m.group(2), errors="surrogateescape"))
+            new = m.group(2) if new is None else urllib.parse.quote(new, errors="surrogateescape")
+        return f"]({m.group(1)}{new}{m.group(3)})"
+    alt = "|".join(spelled(k) for k in sorted(renames, key=len, reverse=True))
+    return re.sub(r"\]\((<?(?:\./)?)(" + alt + r""")((?:[/#][^)]*)?>?(?:\s+(?:"[^"]*"|'[^']*'))?)\)""", to, text)   # `](dir/x.md)`, `](./a.md)`, `](a.md#s)` too
+
+
+POINTER = re.compile(r"\s*[-*+] \[[^\]]*\]\([^)]*\)")   # an index line of MEMORY.md
+
+
+def index_add(have, text):
+    """What MEMORY.md `have` gains from another login's `text`: the text as one block, its own order, blank
+    lines and repeats kept, less the index lines `have` holds word for word; or, where `have` holds all its other
+    text already (a title alone, the same file, a run cut short after the append), its new index lines alone
+    (landing review 2026-12-22: a line merge took a fence's end for a line already there)."""
+    seen = {l.strip() for l in have.splitlines()}
+    lines = [l for l in text.splitlines() if not (POINTER.match(l) and l.strip() in seen)]
+
+    def prose(ls):
+        return "\n".join(l.rstrip() for l in ls if not POINTER.match(l)).strip("\n")
+    rest = prose(text.splitlines())
+    if not rest or f"\n{rest}\n" in f"\n{prose(have.splitlines())}\n":
+        lines = list(dict.fromkeys(l for l in lines if POINTER.match(l)))
+    return ("\r\n" if "\r\n" in text else "\n").join(lines).strip("\r\n")
+
+
+def merge_into(src, dest, tag, dry):  # cq: long-function plan then apply, one restore around both
+    """Merge folder `src` into home `dest`, overwriting nothing in dest: each entry dest lacks moves
+    in; one dest holds with the same bytes is dropped; one that differs moves in under free_name();
+    MEMORY.md's text is appended (index_add), a renamed entry's `](name)` pointer re-pointed there and in the notes.
+    Every name is settled first, no two entries given one (a plain move's name included), and
+    written into MEMORY.md's aside before anything moves. An OSError at any point after MEMORY.md
+    is moved aside puts it back where Claude Code reads it, its pointers re-pointed only for the
+    renames that were made, so it never names a file that did not move (fix round 2026-11-23).
+    → {moved, same, renamed, lines}; src is left empty (not dry)."""
+    n = {"moved": 0, "same": 0, "renamed": 0, "lines": 0}
+    renames, indexes, plan, taken = {}, [], [], set()
+    orig, done = {}, {}   # each index's text before re-pointing; the renames made so far
+    made = None   # the aside this run made of MEMORY.md
+    if not dry:
+        for e in list(src.iterdir()):   # a move() to another volume cut short: back under its own name first
+            m = STAGED_RE.match(e.name)
+            if m:
+                unstage(e, src / m.group(1))
+    try:
+        for e in sorted(src.iterdir(), key=lambda x: (bool(STAGED_RE.match(x.name)), x.name)):
+            staged = STAGED_RE.match(e.name)   # a stage whose name a session made anew: never in under its stage name
+            if staged and not dry:
+                nm = staged.group(1)
+                d = dest / nm
+                if nm not in taken and not (d.exists() or d.is_symlink()):
+                    taken.add(nm)
+                    plan.append((e, "move", d))
+                elif nm not in taken and same_entry(e, d):
+                    plan.append((e, "same", d))
+                else:   # its pointer stays on the newer file of its name (round 4)
+                    new, already = free_name(dest, e, tag, taken, nm)
+                    taken.add(new.name)
+                    plan.append((e, "same", new) if already else (e, "rename", new))
+                continue
+            if e.name.startswith(ASIDE) and e.is_file() and not e.is_symlink():   # an earlier run's, cut short
+                indexes.append(e)
+                continue
+            if e.name == "MEMORY.md" and e.is_file() and not e.is_symlink():
+                # Moved aside first, in one rename: a line a live session writes meanwhile lands in a new
+                # MEMORY.md, which keeps src from being removed, and the next run takes it.
+                if not dry:
+                    aside = src / f"{ASIDE}{os.getpid()}-{time.time_ns()}"   # never an earlier cut-short aside's name
+                    os.rename(str(e), str(aside))
+                    e = made = aside
+                indexes.append(e)
+                continue
+            if e.name in (".DS_Store", MARK) or (e.name.startswith(TMP) and e.is_file() and not e.is_symlink()):
+                plan.append((e, "drop", None))   # Finder's, a folder's owner, or a cut-short rewrite of the aside: never memory
+                continue
+            d = dest / e.name
+            if d.name not in taken and not (d.exists() or d.is_symlink()):
+                taken.add(d.name)
+                plan.append((e, "move", d))
+            elif d.name not in taken and same_entry(e, d):
+                plan.append((e, "same", d))
+            else:   # dest holds another file of its name, or another entry's rename took it
+                new, already = free_name(dest, e, tag, taken)
+                taken.add(new.name)
+                renames[e.name] = new.name
+                plan.append((e, "same", new) if already else (e, "rename", new))
+        texts = {}
+        for index in indexes:
+            orig[index] = read_whole(index)
+            texts[index] = repoint(orig[index], renames)
+            if renames and not dry:
+                write_whole(index, texts[index])   # the pointers settled before any move
+        kept = False   # an entry a session changed since the plan, left in src for the next run
+        for e, act, to in plan:
+            if act == "drop":
+                if not dry:
+                    e.unlink()
+                continue
+            if act in ("move", "rename"):
+                if not dry:
+                    move(e, to)
+                    # By the planned names, not the ones made so far: an entry whose move fails gets the same free_name() on
+                    # the next run, which heals the link; its old name here is the home's own, different note.
+                    if renames and to.suffix == ".md" and to.is_file() and not to.is_symlink():
+                        note = read_whole(to)   # a note's own links to an entry renamed beside it
+                        if repoint(note, renames) != note:
+                            write_whole(to, repoint(note, renames))
+            elif not dry:
+                if not same_entry(e, to):   # a session changed it since: kept, src stays, the next run takes it (round 2)
+                    kept = True
+                    continue
+                drop_same(e, to)
+            if e.name in renames:
+                done[e.name] = renames[e.name]
+            n[{"move": "moved", "rename": "renamed", "same": "same"}[act]] += 1
+        if kept:
+            # No index merges this run: its pointers were settled for every planned rename, and a kept
+            # entry's would name a copy it no longer matches. Each goes back re-pointed for the renames
+            # made, MEMORY.md where Claude Code reads it, for the next run to merge whole (build review
+            # 2026-11-26, round 2).
+            for index in indexes:
+                write_whole(index, repoint(orig[index], done))
+            back = src / "MEMORY.md"
+            if made is not None and made.exists() and not (back.exists() or back.is_symlink()):
+                os.rename(str(made), str(back))
+            return n
+        dry_have = None   # a dry run: the MEMORY.md its first index would write (round 2)
+        for index in indexes:
+            text = texts[index]
+            dm = dest / "MEMORY.md"
+            present = dm.exists() or dm.is_symlink()
+            if not present and dry_have is None and not dry:
+                try:   # created, never truncated: a session in another login linked here may write it first
+                    with open(dm, "x", encoding="utf-8", errors="surrogateescape", newline="") as f:
+                        f.write(text)
+                    present = None
+                except FileExistsError:
+                    present = True
+            if present is None:
+                index.unlink()
+                n["moved"] += 1
+            elif not present and dry_have is None:
+                dry_have = text
+                n["moved"] += 1
+            else:
+                have = dry_have if dry_have is not None else read_whole(dm)
+                add = index_add(have, text)
+                if add:
+                    add = ("" if not have or have.endswith("\n") else "\n") + add + "\n"
+                if dry:
+                    dry_have = have + add
+                else:
+                    if add:
+                        with open(dm, "a", encoding="utf-8", errors="surrogateescape", newline="") as f:
+                            f.write(add)
+                    index.unlink()
+                n["lines"] += sum(1 for l in add.splitlines() if l.strip())
+    except OSError:
+        if not dry:
+            for index, text in orig.items():   # each index still here: its pointers for the renames made only
+                if renames and index.is_file() and not index.is_symlink():
+                    try:
+                        write_whole(index, repoint(text, done))
+                    except OSError:
+                        pass
+            back = src / "MEMORY.md"
+            if made is not None and made.exists() and not (back.exists() or back.is_symlink()):
+                try:
+                    os.rename(str(made), str(back))   # where Claude Code reads it, until a run that finishes
+                except OSError:
+                    pass
+        raise
+    return n
+
+
+def gone_files(old):
+    """OLD, a repo's folder in the vault's memory/ that is gone here: its last committed files in the vault's git
+    history → (commit, [(mode, blob, path in OLD)]), or (None, []) where it holds none. A git that fails or
+    runs past its bound raises OSError: never read as an empty history."""
+    vault, rel = old.parent.parent, f"memory/{old.name}"
+    if git(vault, "rev-parse", "-q", "--verify", "HEAD").returncode != 0:   # no repo, or no commit yet
+        return None, []
+    last = vault_git(vault, "rev-list", "-1", "HEAD", "--", rel).decode().strip()
+    for c in ((last, last + "^") if last else ()):   # the last commit to touch it, else (it deleted it) the one before
+        if git(vault, "rev-parse", "-q", "--verify", c + "^{commit}").returncode != 0:
+            continue
+        rows = []
+        for row in filter(None, vault_git(vault, "ls-tree", "-r", "-z", c, "--", rel).split(b"\0")):
+            head, name = row.split(b"\t", 1)
+            mode, kind, sha = head.decode().split()
+            if kind == "blob":
+                rows.append((mode, sha, Path(os.fsdecode(name)).relative_to(rel)))
+        if rows:
+            return vault_git(vault, "rev-parse", "--short", c).decode().strip(), rows
+    return None, []
+
+
+def vault_git(vault, *a):
+    """One git read of the vault, its output as bytes; a failure or a timeout is an OSError."""
+    try:
+        r = subprocess.run(["git", "--literal-pathspecs", "-C", str(vault), *a], capture_output=True, stdin=subprocess.DEVNULL, timeout=15)
+    except subprocess.TimeoutExpired as e:
+        raise OSError(errno.ETIMEDOUT, f"git {a[0]} ran past 15 s", str(vault)) from e
+    if r.returncode != 0:
+        raise OSError(errno.EIO, f"git {a[0]} failed", str(vault))
+    return r.stdout
+
+
+def restore_gone(old, dest, shared, dry=False, filled=None):
+    """OLD is gone here: another host moved it into its own node and the vault's sync took the deletion. Its last
+    committed files come back into the home DEST, whole or not at all (written beside it, then renamed), before
+    any login dir is acted on. Never where another repo SHARED that folder, nor over a home that holds files: the
+    line then names the commit. DRY: says what it would put back, writes nothing, and adds DEST to FILLED where it
+    would fill it, so a later login dir's dry line says merge, as the real run does. → False when git or the disk
+    failed: nothing linked, the next run tries again (a dry run says so too)."""
+    global LOST
+    tmp = dest.with_name(f".{dest.name}.knowledge-home-partial")   # check notes one a killed run left
+    try:
+        at, rows = gone_files(old)
+        if not rows:
+            LOST += HELD is not None   # its line is held back: the summary counts it, unnamed (memory-links-cases)
+            say(f"  {'would restore' if dry else 'restore'} {old} is gone here: the vault's git history holds none of it")
+            return True
+        if shared or (dest.is_dir() and any(dest.iterdir())):
+            why = f"it was also the memory of {', '.join(shared)}" if shared else f"{dest} already holds files"
+            say(f"  {'would restore' if dry else 'restore'} {old} is gone here and {why}: its notes stay in the vault's git history at {at} — take what is this repo's by hand")
+            return True
+        if dry:
+            say(f"  would restore {old} is gone here: {len(rows)} files into {dest} from {at} in the vault's git history")
+            if filled is not None:
+                filled.add(str(dest))
+            return True
+        clear(tmp)
+        for mode, sha, name in rows:
+            to, blob = tmp / name, vault_git(old.parent.parent, "cat-file", "blob", sha)
+            to.parent.mkdir(parents=True, exist_ok=True)
+            if mode == "120000":
+                os.symlink(os.fsdecode(blob), str(to))
+            else:
+                to.write_bytes(blob)
+        if dest.is_dir():
+            dest.rmdir()   # empty, as read above: a file written since makes this an OSError
+        os.rename(str(tmp), str(dest))
+    except OSError as e:
+        if dry:   # a dry run writes nothing: a partial folder there may be a real run's, in flight
+            say(f"  ✗ would restore {old} is gone here: its notes could not be read back from the vault's git history ({e.strerror or e}) — the real run would link nothing")
+            return False
+        clear(tmp)
+        say(f"  ✗ {old} is gone here and its notes could not be read back from the vault's git history ({e.strerror or e}) — nothing linked; run it again")
+        return False
+    say(f"  restore {old} is gone here: {len(rows)} files put back into {dest} from the vault's git history ({at})")
+    return True
+
+
+def adopt_one(cfg, root, kind, dest, other, dry, shared=(), twins=(), filled=None, auto=False, nodes=(), split=None, late=(False, False, None)):  # cq: long-function one login dir's cases, each a branch
     """One login dir: → True when it ended (or would end) linked to dest. `shared`: other repos
-    whose vault folder is this one's too (the same folder name) — that folder never moves."""
+    whose vault folder is this one's too (the same folder name) — that folder never moves. `twins`:
+    open repos whose vault home is this one's too — a folder is never merged into it. `filled`:
+    the homes a dry run's earlier move would fill (a set, written here). `auto` (`--all`, the hook,
+    account setup): a node's memory never moves to the vault unasked. `nodes`: the confidential
+    scopes' memory folders, whose paths a refusal never names. `split`: the folder this repo shared with
+    its twins before it had a home of its own: a link to it is re-pointed, nothing moves. `late`: may notes
+    there still be this repo's, as far as anyone can tell, and as far as one who still wrote there can (leftover)? And
+    the folder they are in, by the spelling of its name that has them."""
+    late, late_linked, late_in = late
+    filled = set() if filled is None else filled
+    vault_mem = dest.parent if kind == "vault" and dest is not None else None   # the vault's memory/
+    fill = dry and str(dest) in filled
     pre = "would " if dry else ""
     slug = common.project_slug(root)
     src = cfg / "projects" / slug / "memory"
     if not dry:
         src.parent.mkdir(parents=True, exist_ok=True)
+        left = settle_stages(src, login_tag(cfg))   # a whole-folder move to another volume cut short (rounds 3, 4)
+        if left:
+            say(f"  ✗ {left[0]} is what a cut-short move left of {src}, and it could not be put back — merge it by "
+                f"hand; nothing moved")
+            return False
+    elif not os.path.lexists(str(src)) and staged_of(src):   # read as the real run will put it back (round 4)
+        src = staged_of(src)[0]
     if src.is_symlink():
         t = target(src)
         if real(t) == real(dest) or (not t.exists() and str(t) == str(dest)):
@@ -279,18 +1468,55 @@ def adopt_one(cfg, root, kind, dest, other, dry, shared=()):
                 return True
             say(f"  ok      {src} → {dest}")
             return True
+        if split and real(t) == real(split) and kind == "node":
+            t, late = other, late_linked   # a former twin, confidential since: its notes left that folder for its path name
+        elif split and real(t) == real(split):
+            if not dry:
+                dest.mkdir(parents=True, exist_ok=True)
+                if late_linked:   # what `split` could not tell apart, or a session wrote through this link since
+                    add_items(dest, [OLDER.format(late_in.name)])
+            relink(src, dest, dry)
+            say(f"  {pre}rehome  {src}: {t} → {dest} ({kind}; a link only" + (f"; {late_in} still holds notes: `{PROG} split {late_in.name}` lists them)" if late_linked else ")"))
+            return True
         if other and real(t) == real(other):
-            if t.is_dir():
+            if auto and kind == "vault" and not (vault_mem and inside(t, vault_mem)):   # a dangling one too (round 2)
+                # out of a node into the vault: a scope read open by a slip (a flag as a string, a merge
+                # that dropped it) would carry its notes out; only a hand adopt moves them (round 1).
+                say(f"  ✗ {src} links into a knowledge node's memory/ while its repo now reads open — "
+                    f"`{PROG} adopt {root}` by hand moves it; nothing moved")
+                return False
+            if not dry and settle_stages(t, login_tag(cfg)):   # a rehome to another volume cut short (round 4)
+                say(f"  ✗ {src} links to {t}, beside what a cut-short move left of it, which could not be put back — "
+                    f"merge it by hand; nothing moved")
+                return False
+            if dry and not os.path.lexists(str(t)) and staged_of(t):
+                t = staged_of(t)[0]
+            if t.is_dir() and not t.is_symlink() and not any(t.iterdir()):   # an empty old home holds nothing to move
+                if not dry:
+                    if not (shared and kind == "node"):   # a twin's link still reaches it: it stays (round 1, 2026-12-14)
+                        t.rmdir()
+                    dest.mkdir(parents=True, exist_ok=True)
+                moved = False
+            elif bare(t):   # it only leads to other repos' homes: it stays, for them
+                moved = False
+                if not dry:
+                    dest.mkdir(parents=True, exist_ok=True)
+            elif t.is_dir():
                 if shared and kind == "node":
-                    say(f"  ✗ {t} is also the memory of repo{'s' if len(shared) > 1 else ''} {', '.join(sorted(shared))} "
+                    say(f"  ✗ {t} is also the memory of {', '.join(shared)} "
                         f"(the same folder name) — split it by hand into {dest}; nothing moved")
                     return False
-                if occupied(dest, dry):
+                if occupied(dest, dry) and not bare(dest) and not (kind == "vault" and owner(dest) and not twins):   # its own by the MARK: a merge cut short goes on
                     say(f"  ✗ {dest} already exists and {src} still links to {t} — merge by hand, nothing moved")
                     return False
                 if not dry:
                     dest.parent.mkdir(parents=True, exist_ok=True)
-                    move(t, dest)
+                    pin_links(t)
+                    if dest.is_dir():   # bare: its lines to the other repos of its name are kept
+                        merge_into(t, dest, login_tag(cfg), False)
+                        t.rmdir()
+                    else:
+                        move(t, dest)
                 moved = True
             else:
                 moved = False
@@ -300,8 +1526,19 @@ def adopt_one(cfg, root, kind, dest, other, dry, shared=()):
             say(f"  {pre}rehome  {src}: {t} → {dest} ({kind})")
             if moved and kind == "node":
                 say(f"  note    {t} leaves the vault's tree, not its git history: what it held stays there")
+            if late and kind == "node":
+                say(f"  ✗ {late_in}, which {root.name} once shared with other repos of its name, still holds notes that may be "
+                    f"its own — move those into {dest} by hand, the rest to their repos' homes")
+                return False
             return True
-        say(f"  ✗ {src} already links to {t} — left alone")
+        if any(inside(t, n) for n in nodes):   # never a confidential node's path in an open repo's line
+            say(f"  ✗ {src} links into a confidential scope's node, not {root.name}'s home — left alone")
+        else:
+            say(f"  ✗ {src} already links to {t} — left alone")
+        return False
+    if twins and not (src.is_dir() and any(src.iterdir())) and (owner(dest) or dest.is_dir() and not bare(dest)):
+        say(f"  ✗ {dest} is also the memory of {', '.join(twins)} (the same folder name) — register this checkout, or "
+            f"rename it; nothing linked")
         return False
     if src.is_dir() and not any(src.iterdir()):   # an empty folder holds nothing to move: a link
         if not dry:
@@ -311,14 +1548,50 @@ def adopt_one(cfg, root, kind, dest, other, dry, shared=()):
         say(f"  {pre}create  {dest}, linked from {src} (an empty folder replaced, {kind})")
         return True
     if src.is_dir():
-        if occupied(dest, dry):
-            say(f"  ✗ {dest} already exists — merge by hand, nothing moved")
-            return False
+        # a run cut short left MEMORY.md aside: only merge_into reads it, so never a whole-folder move,
+        # which would carry it into the home hidden, with no MEMORY.md beside it (round 2, 2026-11-23)
+        pending = any(e.name.startswith((ASIDE, TMP, STAGE)) for e in src.iterdir())
+        absent = not (dest.exists() or dest.is_symlink())
+        empty = dest.is_dir() and not dest.is_symlink() and not any(dest.iterdir())   # occupied() would take it over
+        if fill or (pending and (absent or empty)) or occupied(dest, dry):
+            if twins and (fill or not bare(dest)):
+                say(f"  ✗ {dest} is also the memory of {', '.join(twins)} (the same folder name) — merge "
+                    f"{src} by hand; nothing moved")
+                return False
+            if pending and absent:
+                if not dry:
+                    dest.mkdir(parents=True, exist_ok=True)
+            elif not fill and (not dest.is_dir() or dest.is_symlink()):
+                say(f"  ✗ {dest} exists and is not a folder — nothing moved")
+                return False
+            if not dry:
+                pin_links(src)
+            n = merge_into(src, dest, login_tag(cfg), dry)
+            if not dry:
+                try:
+                    src.rmdir()   # a file a session wrote meanwhile keeps it: named, the next run takes it
+                    os.symlink(str(dest), str(src))
+                except OSError as e:
+                    say(f"  ✗ {src} changed while it was merged ({e.strerror}) — run `{PROG} adopt` again")
+                    return False
+            if dry:   # a later login dir's dry merge counts against this one's result, not the disk
+                filled.add(str(dest))
+            counts = ("counts at the real run" if fill else    # the home is an earlier dir's move or merge, not on disk yet
+                      f"{n['moved']} moved, {n['same']} the same, {n['renamed']} renamed .from-{login_tag(cfg)}, "
+                      f"MEMORY.md +{n['lines']} lines")
+            say(f"  {pre}merge   {src} → {dest} ({counts}; {kind}), linked back")
+            return True
         n = len(list(src.iterdir()))
         if not dry:
             dest.parent.mkdir(parents=True, exist_ok=True)
+            pin_links(src)
             move(src, dest)
-            os.symlink(str(dest), str(src))
+            try:
+                os.symlink(str(dest), str(src))
+            except OSError as e:   # a session made the folder anew while it was copied to another volume
+                say(f"  ✗ {src} changed while it moved ({e.strerror}) — run `{PROG} adopt` again")
+                return False
+        filled.add(str(dest))
         say(f"  {pre}move    {src} → {dest} ({n} files, {kind}), linked back")
         return True
     if not dry:
@@ -333,10 +1606,10 @@ def cmd_where(path, vault=None):
     if reg is None:
         return 1
     root = repo_root(path)
-    kind, home, _, sname, anchor = home_of(root, vault_dir(vault), *reg)
+    key = written_key(path, *reg)
+    kind, home, _, sname, anchor = home_of(root, vault_dir(vault), *reg, key)
     if kind == "unregistered":
-        print(f"{PROG}: {root} sits under confidential scope {sname}'s glob but the registry lacks it — "
-              f"register it first; no home", file=sys.stderr)
+        print(f"{PROG}: {unhomed_words(root, sname, *reg, judged_key(root, *reg, key))}; no home", file=sys.stderr)
         return 1
     if kind == "orphan":
         print(f"{PROG}: {root.name} is in confidential scope {sname}, which has no anchor (its first repo, named) — no home", file=sys.stderr)
@@ -344,8 +1617,317 @@ def cmd_where(path, vault=None):
     if home is None:
         print(f"{PROG}: no home for {root} — {atlaslib.missing('vault')}", file=sys.stderr)
         return 1
+    jk = judged_key(root, *reg, key)
+    clash = folder_clash(jk, home.name, vault_dir(vault), *reg) if kind == "vault" and jk else []
+    if clash:
+        print(f"{PROG}: {home}: {clash_fix(home.name, clash, repos=reg[0], scopes=reg[1])}; no home", file=sys.stderr)
+        return 1
     say(f"{home}\t{kind}" + (f"\t{sname}" if sname else ""))
+    if kind == "vault" and jk and (wait := wait_words(jk, vault_dir(vault), *reg)):
+        print(f"{PROG}: not linked there yet: it {wait}", file=sys.stderr)
     return 0
+
+
+def own_ignores(top, path):
+    """True when the root .gitignore committed at HEAD ignores path, judged by git in a scratch repo holding
+    only that file: never this Mac's .git/info/exclude, a global excludes file, an init template or an
+    uncommitted edit, which no other clone shares (wharf's `pr route` judges the base's committed
+    .gitignore alone, as here; scopes' committed_ignores is its twin). A git that cannot answer reads as
+    not ignored, so the missing line is named. A top that is not its own checkout's top reads as not
+    ignored: git would walk up and read an enclosing repo's .gitignore (the round-2 landing review)."""
+    try:
+        if git(top, "rev-parse", "--show-toplevel").stdout.strip() != real(top):
+            return False
+        r = git(top, "show", "HEAD:.gitignore")
+        text = r.stdout if r.returncode == 0 else ""
+        if not text.strip():
+            return False
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(["git", "init", "-q", "--template=", d], capture_output=True, timeout=30)
+            Path(d, ".gitignore").write_text(text, encoding="utf-8")
+            return subprocess.run(["git", "-C", d, "-c", "core.excludesFile=/dev/null", "check-ignore", "-q",
+                                   "--no-index", path], capture_output=True, timeout=30).returncode == 0
+    except (OSError, UnicodeDecodeError, subprocess.TimeoutExpired):
+        return False
+
+
+def ignored_memory(top):
+    """memory/ absent and ignored by the home's own .gitignore: a fresh clone of a home init made, whose
+    memory/ is never tracked. `adopt` and `init` make it; `check` notes it (the landing review, 2026-11-23)."""
+    m = top / "memory"
+    return not m.exists() and not m.is_symlink() and own_ignores(top, "memory/x")
+
+
+def same_dir_id(p):
+    """(st_dev, st_ino) of folder P, links followed, or None: one checkout however its path is spelled
+    (realpath keeps the case typed on a case-insensitive volume; round 3)."""
+    try:
+        st = os.stat(p)
+        return (st.st_dev, st.st_ino)
+    except OSError:
+        return None
+
+
+def slug_walk(target, start=None):
+    """Every folder under the projects folder (or START) whose Claude Code slug, as fold() compares it, is TARGET. The walk goes
+    down only into a folder whose slug plus "-" starts TARGET, never through a link, so it reads one listing
+    per matching level whatever a scope's glob looks like (deep, **, absolute; round 3's pick B)."""
+    top = Path(real(start or common.PROJECTS))
+    out, stack = [], [(top, False)]
+    while stack:
+        d, within = stack.pop()   # within: an ancestor on the walk is a checkout's top
+        sl = fold(common.project_slug(d))
+        if sl == target:
+            if not within or os.path.lexists(d / ".git"):   # a folder inside a repo shares the repo's login folder;
+                out.append(d)                                # one outside any repo keeps its own (round 2)
+            continue
+        if not target.startswith(sl + "-"):
+            continue
+        try:
+            kids = [e for e in os.scandir(d) if e.is_dir(follow_symlinks=False)]
+        except OSError:
+            continue
+        inner = within or os.path.lexists(d / ".git")
+        stack += [(Path(e.path), inner) for e in kids]
+    return out
+
+
+def slug_clash(root, repos, scopes):
+    """→ (named, hidden): the folders here, other than ROOT's checkout, whose Claude Code slug is ROOT's —
+    one login folder for both. Read: every registry key (a link included) and every folder under the
+    projects folder (slug_walk, so a clone any confidential glob holds, at any depth, unregistered too);
+    slugs compare as fold() reads them, casefolded where the login dir's volume cannot tell -Acme-web from -acme-web. NAMED:
+    open keys or open folders; HIDDEN: a count of the confidential ones, never named (finish review
+    2026-11-21, rounds 1-3)."""
+    target = fold(common.project_slug(Path(real(root))))
+    seen = {same_dir_id(root)}
+    conf_entries = [m for s in scopes.values() if confidential(s) for m in (s.get("repos") or [])]
+    keyed = {}
+    for k in sorted(all_keys(repos, scopes)):   # an absolute key too: PROJECTS / "/x" is "/x"
+        i = checkout(k)[1]
+        if i is not None:
+            keyed.setdefault(i, k)
+    # a key's checkout is read once a run (checkout()); only a folder the walk finds is read here
+    cands = [(k, common.PROJECTS / k, i, checkout(k)[2]) for i, k in keyed.items()]
+    cands += [(None, d, same_dir_id(d), fold(common.project_slug(Path(real(d))))) for d in slug_walk(target)]
+    named, hidden = [], 0
+    for k, top, i, slug in cands:
+        if i is None or i in seen or slug != target:
+            continue
+        seen.add(i)
+        k = k or keyed.get(i)
+        try:
+            rel = Path(real(top)).relative_to(real(common.PROJECTS)).as_posix()
+        except ValueError:
+            rel = None
+        conf = (glob_scope(top, scopes) or (k and foreign_scope(k, repos, scopes)) or (k and confidential(scopes.get(scope_for(k, repos, scopes) or "")))
+                or any(common.entry_takes(m, x) for m in conf_entries for x in (k, rel) if x))
+        if conf:
+            hidden += 1
+        else:
+            named.append(k or rel or str(top))
+    return named, hidden
+
+
+def clash_words(named, hidden):
+    return ", ".join(named + ([f"{hidden} confidential repo{'' if hidden == 1 else 's'}"] if hidden else []))
+
+
+class NoHome(Exception):
+    """Refused: no home for this repo here. `skip`: a home that is elsewhere, not wrong (`--all` passes by)."""
+    def __init__(self, msg, skip=False):
+        super().__init__(msg)
+        self.skip = skip
+
+
+def usable_home(root, repos, scopes, vault, key, home):
+    """Raise NoHome where HOME, home_of()'s answer for ROOT, cannot take its memory here. → True when it is a
+    node whose git-ignored memory/ a fresh clone lacks: the caller makes it once every refusal has passed."""
+    kind, dest, _, sname, anchor = home
+    make_mem = False
+    if kind == "unregistered":
+        raise NoHome(f"{unhomed_words(root, sname, repos, scopes, judged_key(root, repos, scopes, key))}; nothing moved")
+    if kind == "orphan":
+        raise NoHome(f"{root.name} is in confidential scope {sname}, which has no anchor (its first repo, "
+                     f"named, not a glob) — no home; nothing moved")
+    if dest is None:
+        raise NoHome(f"no home for {root} — {atlaslib.missing('vault')}", skip=True)
+    if kind == "node":
+        top = common.PROJECTS / anchor
+        if not top.is_dir():
+            raise NoHome(f"{root.name} is in confidential scope {sname}, whose knowledge repo {anchor} is not "
+                         f"on this Mac — clone it, then `{PROG} init {sname}`; nothing moved", skip=True)
+        make_mem = ignored_memory(top)
+        if not (top / "memory").is_dir() and not make_mem:
+            raise NoHome(f"{top} has no memory/ — `{PROG} init {sname}` first; nothing moved")
+    elif not Path(vault).is_dir() and not stranger_default(vault):   # a folder made in its place would hold memory no git sees, and block the clone
+        raise NoHome(f"the vault {vault} is not cloned here — clone it, then run this again; nothing moved", skip=True)
+    elif vault_sparse(vault):
+        raise NoHome(f"the vault here ({vault}) is a sparse checkout without memory/ — this host keeps no "
+                     f"vault memory; left as it is", skip=True)
+    return make_mem
+
+
+def at_old(m, other, former):
+    """Does login link M point at OTHER, a repo's old home, or at FORMER, the folder a twin gone confidential since
+    shared before it had that home (None: there is none)?"""
+    return real(target(m)) == real(other) or bool(former) and real(target(m)) == real(former)
+
+
+def settle_twins(key, vault, dest, repos, scopes, dry):
+    """settle() for open KEY and its twins, DEST its home: but no home that is another repo's too, or that a confidential
+    repo may own, and no line in a folder one may own (its rehome on another host reads it as gone). A home still
+    without its MARK while the folder they shared holds notes gets none, as another host may work from that folder yet,
+    unless that folder is one repo's home, or this home holds notes itself. KEY's own home is KEY's, the shared name's
+    too: wait_words() found nothing undecided there, nor anyone's notes, before KEY's came in."""
+    group = name_keys(leaf(key), repos, scopes)
+    olds = [dest.with_name(n) for n in sorted({Path(k).name for k in (*group, key)})]   # spelled one way: one folder on a Mac
+    old = next((o for o in olds if o.is_dir()), olds[0])
+    homes = {k: dest.with_name(path_name(k)) for k in group}
+    held, owned = any(holds(o) for o in olds), any(owner(o) for o in olds)
+
+    def ready(k, h):
+        return (k == key and h in olds or unsplit(k, vault, repos, scopes) is None
+                and (k == key or not unclaimed(k, vault, repos, scopes))
+                and (not held or owner(h) is not None or owned or holds(h)))
+    homes = {k: h for k, h in homes.items() if not folder_clash(k, h.name, vault, repos, scopes)
+             and not conf_twins(k, repos, scopes, vault, h.name) and ready(k, h)}
+    if settle(old, homes, dry, not conf_twins(None, repos, scopes, vault, old.name)):
+        say(f"  {'would ' if dry else ''}lead    {old}/MEMORY.md → each repo's own home of that folder name")
+
+
+def leave_vault(dest, name):
+    """DEST, a node's folder, came out of the vault: its MARK goes, and the line to the folder NAME it once shared,
+    which would lead to itself there."""
+    if (dest / MARK).is_file():
+        (dest / MARK).unlink()
+        if (dest / "MEMORY.md").is_file():
+            rewrite(dest / "MEMORY.md", lambda t: "".join(i for i in index_items(t) if i.strip("\r\n").casefold() != OLDER.format(name).strip().casefold()))
+
+
+def sharers(root, key, name, other, vault, repos, scopes, sname):
+    """The repos, in words, whose memory OTHER, confidential KEY's old home in the vault, may be too: any other repo of its
+    folder name shared memory/<name> (the old rule), open or another scope's, and that folder is never moved into this
+    node whole, unless that repo has a home of its own by now and nothing in the folder may still be its."""
+    if other and other.name == path_name(key or name) != name:   # its path name: its own
+        return []
+    okeys = open_keys(repos, scopes)
+
+    def shares(k):
+        return (other is None or leaf(other.name) != leaf(name) or unsplit(k, vault, repos, scopes) is not None
+                or leaf(vault_name(k, vault, repos, scopes, None if k in okeys else ())) == leaf(name)
+                or bool(leftover(other, k, repos, scopes)))
+    ks = {k for k in all_keys(repos, scopes) if k != key and leaf(k) == leaf(name)   # a key only a scope names too
+          and checkout(k)[1] != same_dir_id(root)   # an alias of this checkout is no other repo, as twins_open
+          and not far_spelling(k, key or name) and shares(k)}
+    if ks and SCOPE is not None:   # a --scope run speaks into that scope's session: another confidential
+        # scope's key is a count there, never its name (build review 2026-11-28, round 2)
+        other_conf = {k for k in ks if foreign_scope(k, repos, scopes)
+                      or (s := scope_for(k, repos, scopes)) != sname and confidential(scopes.get(s or ""))}
+        return [f"repo {k}" for k in sorted(ks - other_conf)] + ([f"{len(other_conf)} confidential "
+                f"repo{'' if len(other_conf) == 1 else 's'}"] if other_conf else [])
+    return [f"repo{'s' if len(ks) > 1 else ''} {', '.join(sorted(ks))}"] if ks else []
+
+
+def adopt_root(root, repos, scopes, vault, acts, every, dry, key=None, auto=False):
+    """Adopt checkout `root` in login dirs `acts` (`every`: every login dir here, for the re-point).
+    KEY: its registry key, when the caller holds it (`--all`). → True when every dir ended linked;
+    raises NoHome before anything moves."""
+    kind, dest, other, sname, anchor = home_of(root, vault, repos, scopes, key)
+    make_mem = usable_home(root, repos, scopes, vault, key, (kind, dest, other, sname, anchor))
+    if kind == "vault" and not dry:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+    key = judged_key(root, repos, scopes, key)
+    name = Path(key).name if key else root.name
+    # Two checkouts whose paths give one Claude Code slug (acme/web and acme-web) share one login
+    # folder: whatever adopt moves holds both projects' memory, a confidential one's possibly, so
+    # neither is adopted (finish review 2026-11-21, S1). A confidential collider is not named.
+    named, hidden = slug_clash(root, repos, scopes)
+    if named or hidden:
+        who = clash_words(named, hidden)
+        raise NoHome(f"{root.name}'s login folder {common.project_slug(root)} is also {who}'s — one folder for "
+                     f"two projects; rename a checkout first; nothing moved")
+    # A confidential repo of this folder name may have left its memory in the vault's memory/<name>:
+    # single adopt refuses as --all passes it by (finish review 2026-11-21, S2).
+    if kind == "vault":
+        ctw = conf_twins(key, repos, scopes, vault, dest.name)
+        if ctw:
+            held = "holds memory" if dest.is_dir() and any(dest.iterdir()) else "may later hold memory"
+            raise NoHome(f"the vault's memory/{dest.name} {held} and {', '.join(ctw)} (confidential, the same "
+                         f"folder name) may own it — split it by hand; nothing moved")
+        if key and (wait := wait_words(key, vault, repos, scopes)):
+            raise NoHome(f"{wait}; left as it is", skip=True)
+        if other is None:
+            acts = list(acts)
+            other = stray_home(root, vault, repos, scopes, dest, acts + list(every))
+    shared = sharers(root, key, name, other, vault, repos, scopes, sname) if kind == "node" else []
+    here = same_dir_id(root)   # a key that reaches this checkout through a link is no twin, as --all and check judge it
+    twins_open = keyless_twins(root, vault, repos, scopes) if kind == "vault" and not key else []
+    split = Path(vault) / "memory" / name if vault and (dest if kind == "vault" else other or root).name == path_name(key or name) != name else None
+    former = split if kind == "node" else None
+    late = (*map(bool, leftovers(split, key, repos, scopes)), holding(split)) if split and key else (False, False, None)
+    if kind == "vault" and late[1] and conf_twins(None, repos, scopes, vault, split.name):   # no session is sent there
+        late = (late[0], False, late[2])
+        if links_to(key, split):
+            say(f"  note    {late[2]} still holds notes, and a confidential repo of that name may own some — sort them by hand")
+    # The node's folder is memory/<leaf name>: two members of one scope with the same leaf would
+    # share one memory, silently — refused, the members renamed or split by hand.
+    members = members_of(sname, repos, scopes) if kind == "node" else set()
+    twins = sorted(k for k in members if k != key and leaf(k) == leaf(name) and checkout(k)[1] != here
+                   and not far_spelling(k, key or name))   # an alias is no twin
+    if twins:
+        raise NoHome(f"{', '.join(twins)} in scope {sname} has the same folder name as {key} — both would "
+                     f"live in {dest}; rename one first; nothing moved")
+    acts = list(acts)
+    # A rehome moves the one folder every login dir links to: a login dir not acted on here, whose
+    # link points at the old home, would dangle, so it is re-pointed too (a link only, no move).
+    acted = {real(d / "projects") for d in acts}
+    slug = common.project_slug(root)
+    for d in every:
+        m = d / "projects" / slug / "memory"
+        if real(d / "projects") not in acted and other and m.is_symlink() and at_old(m, other, former):
+            acts.append(d)
+            acted.add(real(d / "projects"))
+    # 5: a folder holding memory beside a link to a full old home would merge one into the new home
+    # and then refuse the rehome half-way; refused up front, so --dry-run and the real run agree.
+    # Folders in two login dirs merge, one after the other (memory-links); a dry run counts the home
+    # the first one's move would fill (`filled`), so it says what the real run does.
+    mems = [d / "projects" / slug / "memory" for d in acts]
+    if (other and other.is_dir() and any(m.is_symlink() and at_old(m, other, former) for m in mems)
+            and others_link(other, root, key, acts + list(every), repos, scopes)):
+        if kind != "node" or not bare(other):
+            raise NoHome(f"{other} is linked as another project's memory too — split it by hand; nothing moved")
+        shared = shared or ["another project"]   # empty: this repo goes to its node, the folder stays for the other link
+    full = [str(m.parent.parent.parent) for m in mems if m.is_dir() and not m.is_symlink() and any(m.iterdir())]
+    if full and other and other.is_dir() and not bare(other) and any(m.is_symlink() and at_old(m, other, former) for m in mems):
+        raise NoHome(f"{len(full) + 1} places hold {name}'s memory ({', '.join(full + [str(other)])}) "
+                     f"— merge them into one by hand first; nothing moved")
+    if make_mem and not dry:
+        (common.PROJECTS / anchor / "memory").mkdir()
+        say(f"made {common.PROJECTS / anchor / 'memory'}/ (git-ignored)")
+    filled = {str(dest)} if dry and kind == "vault" and owner(dest) and not dest.exists() else set()   # --dry-run: the homes an earlier login dir's move (or the restore) would fill, so a later one says merge
+    if (kind == "node" and other and not os.path.lexists(str(other)) and not staged_of(other)   # a dry run says what it would put back
+            and any(m.is_symlink() and at_old(m, other, former) for m in mems) and not restore_gone(other, dest, shared, dry, filled)):
+        return False
+    nodes = [common.PROJECTS / a / "memory" for a in (anchor_of(s) for s in scopes.values() if confidential(s)) if a]
+
+    def one(d):
+        """adopt_one, an error ending this login dir alone: the later ones are still linked."""
+        try:
+            return adopt_one(d, root, kind, dest, other, dry, shared, twins_open, filled, auto, nodes, split, late)
+        except OSError as e:
+            say(f"  ✗ {d}: {root.name}: {e.strerror or e} ({e.filename or ''}) — nothing more moved there; run it again once that is fixed")
+            return False
+    ok = all([one(d) for d in acts])
+    if dry and ok and key:
+        _REHOMED[key] = {real(d / "projects") for d in acts}
+    if kind == "vault" and key and split and holds(dest) and links_to(key, dest):   # in use: its own, its twins gone or not
+        settle(split, {key: dest}, dry, False)
+    if kind == "vault" and key and open_twins(key, repos, scopes):   # after the moves: a line in a home first would hold one up
+        settle_twins(key, vault, dest, repos, scopes, dry)
+    if kind == "node" and not dry:
+        leave_vault(dest, name)
+    return ok
 
 
 def cmd_adopt(path, dirs=(), vault=None, dry=False):
@@ -356,64 +1938,521 @@ def cmd_adopt(path, dirs=(), vault=None, dry=False):
     if reg is None:
         return 1
     repos, scopes = reg
-    root = repo_root(path)
-    kind, dest, other, sname, anchor = home_of(root, vault_dir(vault), repos, scopes)
-    if kind == "unregistered":
-        print(f"{PROG} adopt: {root} sits under confidential scope {sname}'s glob but the registry lacks it — "
-              f"register it first; nothing moved", file=sys.stderr)
+    lock = None if dry else locked(LOCK_WAIT)   # held until this returns: a merge beside the hook's garbles MEMORY.md
+    if not dry and lock is None:
+        print(f"{PROG} adopt: another run holds the lock — nothing done; run it again", file=sys.stderr)
         return 1
-    if kind == "orphan":
-        print(f"{PROG} adopt: {root.name} is in confidential scope {sname}, which has no anchor (its first repo, "
-              f"named, not a glob) — no home; nothing moved", file=sys.stderr)
+    try:
+        ok = adopt_root(repo_root(path), repos, scopes, vault_dir(vault), config_dirs(dirs),
+                        config_dirs((), every=True), dry, written_key(path, repos, scopes))
+    except NoHome as e:
+        print(f"{PROG} adopt: {e}", file=sys.stderr)
         return 1
-    if dest is None:
-        print(f"{PROG} adopt: no home for {root} — {atlaslib.missing('vault')}", file=sys.stderr)
+    except OSError as e:   # one line, as --all says it (finish review 2026-11-23)
+        print(f"{PROG} adopt: {path}: {e.strerror or e} ({e.filename or ''}) — nothing more moved; run it again once that is fixed",
+              file=sys.stderr)
         return 1
-    if kind == "node":
-        top = common.PROJECTS / anchor
-        if not top.is_dir():
-            print(f"{PROG} adopt: {root.name} is in confidential scope {sname}, whose knowledge repo {anchor} is not "
-                  f"on this Mac — clone it, then `{PROG} init {sname}`; nothing moved", file=sys.stderr)
-            return 1
-        if not (top / "memory").is_dir():
-            print(f"{PROG} adopt: {top} has no memory/ — `{PROG} init {sname}` first; nothing moved", file=sys.stderr)
-            return 1
-    elif not dry:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-    key = registry_key(root, repos, scopes)
-    # Any other repo with this folder name shared the vault's memory/<name> (the old rule): open or
-    # another scope's, that folder is never moved into this node whole.
-    shared = {k for k in repos if k != key and Path(k).name == root.name} if kind == "node" else set()
-    # The node's folder is memory/<leaf name>: two members of one scope with the same leaf would
-    # share one memory, silently — refused, the members renamed or split by hand.
-    twins = [k for k in common.scope_members(scopes[sname], repos) if k != key and Path(k).name == root.name] if kind == "node" else []
-    if twins:
-        print(f"{PROG} adopt: {', '.join(twins)} in scope {sname} has the same folder name as {key} — both would "
-              f"live in {dest}; rename one first; nothing moved", file=sys.stderr)
-        return 1
-    acts = config_dirs(dirs)
-    # A rehome moves the one folder every login dir links to: a login dir not acted on here, whose
-    # link points at the old home, would dangle, so it is re-pointed too (a link only, no move).
-    acted = {real(d / "projects") for d in acts}
-    slug = common.project_slug(root)
-    for d in config_dirs((), every=True):
-        m = d / "projects" / slug / "memory"
-        if real(d / "projects") not in acted and other and m.is_symlink() and real(target(m)) == real(other):
-            acts.append(d)
-            acted.add(real(d / "projects"))
-    # 5: two homes holding memory — a folder in each of two login dirs, or a folder in one and a
-    # link to a full old home in another — would move one and refuse the other half-way; refuse
-    # up front, so --dry-run and the real run agree.
-    mems = [d / "projects" / slug / "memory" for d in acts]
-    full = [str(m.parent.parent.parent) for m in mems if m.is_dir() and not m.is_symlink() and any(m.iterdir())]
-    if other and other.is_dir() and any(other.iterdir()) and any(m.is_symlink() and real(target(m)) == real(other) for m in mems):
-        full.append(str(other))
-    if len(full) > 1:
-        print(f"{PROG} adopt: {len(full)} places hold {root.name}'s memory ({', '.join(full)}) "
-              f"— merge them into one by hand first; nothing moved", file=sys.stderr)
-        return 1
-    ok = all([adopt_one(d, root, kind, dest, other, dry, shared) for d in acts])
     return 0 if ok else 1
+
+
+def names_repo(text, key, keys):
+    """The line of TEXT that names repo KEY by its path under the projects folder, or by its whole key where that
+    has a folder in it; or None. Never a longer registered key's (x/film/sub), a longer word's or an address's part."""
+    k = re.escape(canonical(key))
+    root = rf"(?<![\w.-]){re.escape(common.PROJECTS.name)}/{k}"
+    pat = rf"(?:{root}|(?<![\w./:-]){k})" if "/" in canonical(key) else root
+    longer = [canonical(o)[len(canonical(key)):] for o in keys if canonical(o).startswith(canonical(key) + "/")]
+    for m in re.finditer(pat + r"(?![\w-]|\.\w)", text):
+        if not any(re.match(re.escape(tail) + r"(?![\w-])", text[m.end():]) for tail in longer):
+            return text[text.rfind("\n", 0, m.start()) + 1:].split("\n", 1)[0].strip()
+    return None
+
+
+def note_owner(text, group, keys):
+    """→ (key or None, why) for a note's TEXT among GROUP, the repos of one folder name: the one it names, where it
+    names no other. The folder name standing alone may mean any of them, so a note that says it is in doubt, unless
+    the repo it names is at the projects folder's top, whose key that word is."""
+    sure = {k: line for k in group if (line := names_repo(text, k, keys))}
+    name = Path(canonical(group[0])).name
+    alone = re.search(rf"(?<![\w./-]){re.escape(name)}(?!\w|\.\w)", re.sub(r"\]\([^)\n]*\)", "]", text), re.I)   # never in a link's target
+    if len(sure) == 1:
+        k, line = next(iter(sure.items()))
+        if not alone or canonical(k) == name:
+            return k, f"names {k}: {line[:100]}"
+    words = [*sure, *([f"{name}, which may be any of them"] if alone else [])]
+    return None, "names " + " and ".join(words) if words else "names none of them"
+
+
+ENTRY = r"\s*(?:[-*+]|\d+[.)])\s+[*_]*\[[^\]]*\]\("   # an index line about a file, numbered or its link in bold too
+
+
+def index_items(text):
+    """MEMORY.md's TEXT as blocks of whole lines: an index line with the indented lines under it, or one other line."""
+    out = []
+    for l in text.splitlines(keepends=True):
+        if out and l[:1] in " \t" and l.strip() and not re.match(ENTRY, l) and re.match(ENTRY, out[-1]):
+            out[-1] += l
+        else:
+            out.append(l)
+    return out
+
+
+def item_entry(item, names):
+    """Which of NAMES, the entries of its folder, index line ITEM is about: its first pointer's file, or the folder
+    that file is in; None for any other line."""
+    m = re.match(ENTRY, item)
+    return pointed(item[m.end():], names) if m else None
+
+
+def pointed(to, names):
+    """Which of NAMES (a set or a dict) a link's target, the start of TO, is or is in: the longest, by the names
+    themselves, as one may hold a space or a parenthesis."""
+    to = re.sub(r"^<?(?:\./)?", "", to[:2000])   # a name has 255 bytes at most, each up to three characters in a link
+    hits = [t[:m.start()] for t in (to, urllib.parse.unquote(to, errors="surrogateescape")) for m in re.finditer(r"[)/#>\s]", t) if t[:m.start()] in names]
+    return max(hits, key=len) if hits else None
+
+
+def lines_of(name, at, names):
+    """The index lines about entry NAME, of AT [(line, its item_entry())]; with none of its own, those whose first
+    pointer is another's, or that are no entry, and that point to it too."""
+    return [i for i, n in at if n == name] or [
+        i for i, n in at if any(pointed(i[m.end():], names) == name for m in re.finditer(r"\]\(", i))]
+
+
+def led_out(item, folder, where):
+    """Is index line ITEM of FOLDER one that an earlier split kept for a second note alone, its first now in a home of
+    its name, and is that one too, by WHERE, no longer in FOLDER? It goes with that note then."""
+    m = re.match(ENTRY, item)
+    to = m and re.match(r"\.\./([^/\n]+)/", item[m.end():])
+    names = {pointed(item[p.end():], where) for p in re.finditer(r"\]\(", item)} - {None} if to and is_home(folder, to.group(1)) else set()
+    return bool(names) and all(where[n].parent != folder for n in names)
+
+
+def index_own(items, names, folder):
+    """The index blocks ITEMS of FOLDER that say something themselves and are about none of NAMES."""
+    return own_text([i for i in items if not item_entry(i, names)], folder)
+
+
+def add_items(home, items):
+    """Append to HOME's index each block of ITEMS it lacks, whole: created or appended to, never rewritten, as a
+    session may write it."""
+    dm = home / "MEMORY.md"
+    have = read_whole(dm) if dm.exists() else ""
+    add = []
+    for i in (i.strip("\r\n") for i in items):
+        if "\n" + "\n".join(i.splitlines()) + "\n" not in "\n" + "\n".join([*have.splitlines(), *add]) + "\n":
+            add.append(i)
+    if add or not dm.exists():
+        with open(dm, "a", encoding="utf-8", errors="surrogateescape", newline="") as f:
+            f.write(("" if not have or have.endswith("\n") else "\n") + "".join(i + "\n" for i in add))
+
+
+def view(folder, where, absent=False):
+    """{name: its path from FOLDER} for repoint(), WHERE (name in the shared folder → where it is now) as seen from a
+    note in FOLDER; ABSENT: only the names FOLDER itself lacks."""
+    out = {n: (to.name if to.parent == folder else f"../{to.parent.name}/{to.name}") for n, to in where.items()
+           if not (absent and os.path.lexists(str(folder / n)))}
+    return {n: p for n, p in out.items() if n != p}
+
+
+def heal(link, base, where):
+    """Re-point LINK, a symlink to a neighbour in folder BASE, to where WHERE says that one is now, if it does."""
+    to = os.path.normpath(os.path.join(str(base), os.readlink(str(link))))
+    for n, now in where.items():
+        was = os.path.normpath(os.path.join(str(base), n))
+        if to == was or to.startswith(was + os.sep):
+            relink(link, os.path.relpath(str(now) + to[len(was):], str(link.parent)), False)
+            return
+
+
+def follow(folder, where):
+    """Re-point the links in FOLDER's notes and index, and its symlinks, to what is no longer beside them."""
+    where = {n: to for n, to in where.items() if not os.path.lexists(str(folder / n))}
+    v = view(folder, where)
+    for e in list(folder.iterdir()) if v else []:
+        if e.is_symlink():
+            heal(e, folder, where)
+        elif e.suffix == ".md" and e.is_file():
+            rewrite(e, lambda text: repoint(text, v))
+
+
+def moved_before(old):
+    """→ ({name: where it is} for what a run that was cut short took out of OLD, by the JOURNAL it left there; the names
+    among them the home held the same already)."""
+    at, same = {}, set()
+    try:
+        rows = read_whole(old / JOURNAL).splitlines()
+    except FileNotFoundError:
+        return at, same
+    for row in rows:
+        try:
+            name, home, now, act = json.loads(row)
+        except ValueError:   # the line it was cut short at: that entry had not moved
+            continue
+        if not os.path.lexists(str(old / name)) and os.path.lexists(str(old.with_name(home) / now)):
+            at[name] = old.with_name(home) / now
+            same |= {name} if act == "same" else set()
+    return at, same
+
+
+def home_keys(mem, name):
+    """The keys whose own home in the vault's memory folder MEM says it is a repo's of folder name NAME."""
+    return sorted(k for d in (mem.iterdir() if mem.is_dir() else ()) if (k := owner(d)) and leaf(k) == name.casefold())
+
+
+def read_notes(old, group, keys):
+    """→ (the blocks of OLD's index, [(entry, the one of GROUP it names or None, why)])."""
+    index = old / "MEMORY.md"
+    items = index_items(read_whole(index)) if index.exists() else []
+    entries = [e for e in sorted(old.iterdir(), key=lambda x: x.name) if not noise(e.name)]
+    names, told, about = {e.name for e in entries}, [], {}
+    for i in items:
+        about.setdefault(item_entry(i, names), []).append(i)
+    for e in entries:
+        key, why = None, "no note"
+        if e.suffix == ".md" and e.is_file() and not e.is_symlink():
+            key, why = note_owner("\n".join([e.name, read_whole(e)] + about.get(e.name, [])), group, keys)
+        told.append((e, key, why))
+    return items, told
+
+
+def split_plan(told, away, rest, name):
+    """→ (plan [(entry, its new path, act, why)], left [(entry, why)]) for TOLD, read_notes' answer: nothing written."""
+    plan, left, taken = [], [], set()
+    for e, key, why in told:
+        if key is None and rest and not e.name.startswith("."):
+            key, why = rest, f"{why}; --rest"
+        if key is None:
+            left.append((e, why))
+        elif key in away:
+            h = away[key]
+            to, act = h / e.name, "move"
+            if (h, e.name) in taken or os.path.lexists(str(to)):
+                same = (h, e.name) not in taken and same_entry(e, to)
+                if not same:
+                    to, same = free_name(h, e, name, {n for f, n in taken if f == h})
+                if not (same and one_file(e, to)):   # else a move cut between its link and its unlink
+                    act = "same" if same else "keep both"
+            taken.add((h, to.name))
+            plan.append((e, to, act, why))
+    return plan, left
+
+
+def one_file(a, b):
+    """Are A and B two names of one file, links not followed?"""
+    return os.path.lexists(str(b)) and os.path.samestat(os.lstat(str(a)), os.lstat(str(b)))
+
+
+def take(e, to, act, where):
+    """Make one move of split_folder's plan. A link to a neighbour is re-pointed to where that one is now. → False where
+    a session changed a note since its home was found to hold it the same: it stays."""
+    if act == "same":
+        if not same_entry(e, to):
+            return False
+        drop_same(e, to)
+        return True
+    if one_file(e, to):
+        e.unlink()
+    else:
+        move(e, to)
+    if to.is_symlink():
+        heal(to, e.parent, where)
+    return True
+
+
+def drop_items(index, items):
+    """Take each of ITEMS out of INDEX once: a line like it that a session wrote meanwhile stays."""
+    def without(text):
+        gone, kept = [i.strip("\r\n") for i in items], []
+        for i in index_items(text):
+            if i.strip("\r\n") in gone:
+                gone.remove(i.strip("\r\n"))
+            else:
+                kept.append(i)
+        return "".join(kept)
+    rewrite(index, without)
+
+
+def note_move(journal, row):
+    """Append ROW to JOURNAL, on a line of its own though a full disk cut the last one short."""
+    with open(journal, "a+b") as f:
+        if f.tell():
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":
+                f.write(b"\n")
+        f.write(json.dumps(row).encode() + b"\n")
+
+
+def older(home, old):
+    """Does HOME's index still send a reader to OLD for notes not told apart?"""
+    index = home / "MEMORY.md"
+    return index.is_file() and OLDER.format(old.name).strip() in read_whole(index).splitlines()
+
+
+def moved_out(text, old, gone, where, copied, copy):
+    """The TEXT of OLD's index without its lines about what is GONE from there (split_folder's names), but one that is
+    the only one about a note that stays too; one a session reworded meanwhile, so not COPIED, goes to COPY as it reads now."""
+    kept, own = [], {item_entry(i, where) for i in index_items(text)}
+    for i in index_items(text):
+        n = item_entry(i, gone)
+        if n is None or os.path.lexists(str(old / n)):
+            kept += [] if i.strip("\r\n") in copied and led_out(i, old, {o: gone.get(o, old / o) for o in where}) else [i]
+            continue
+        if i.strip("\r\n") not in copied:
+            copy(i, gone[n])
+        if any((o := pointed(i[m.end():], where)) and o not in own and os.path.lexists(str(old / o)) for m in re.finditer(r"\]\(", i)):
+            kept.append(i)
+    return "".join(kept)
+
+
+def split_folder(old, homes, rest, keys, dry):
+    """Move out of OLD, the folder the repos HOMES (key → home) shared, each note that names one of them beyond
+    doubt, into that one's home; REST: the key a person gave everything else to, or None. Nothing is overwritten: a
+    different note of its name stays beside it as `<stem>.from-<OLD's name>.md`. An index line goes with its note, the
+    index's own text to REST as one block with its notes' lines, in the order it had; links between notes follow. Each
+    move is in the JOURNAL first; whose home each folder is comes last (settle): a run cut short is not taken for done,
+    and the next one ends it. → (what is still to do, what is left for a person)."""
+    pre = "would " if dry else ""
+    away = {k: h for k, h in homes.items() if same_dir_id(h) != same_dir_id(old)}
+    index, journal, to_rest = old / "MEMORY.md", old / JOURNAL, away.get(rest)
+    items, told = read_notes(old, list(homes), keys)
+    plan, left = split_plan(told, away, rest, old.name)
+    before, same = moved_before(old)
+    where = {**before, **{e.name: e for e, _, _ in told}, **{e.name: to for e, to, _, _ in plan}}
+    at = [(i, item_entry(i, where)) for i in items]
+    text = index_own([i for i in items if not led_out(i, old, where)], where, old)
+    own = [i for i, n in at if n is None and not is_lead(i, old) and not led_out(i, old, where)] if to_rest else []
+    own = own if any(i.strip() for i in own) else []
+    dead = [(i, before[n]) for i, n in at if n in before]   # its note is in a home already
+    for e, to, act, why in plan:
+        say(f"  {pre}{act:<9} {e} → {to} ({why})")
+    for i, to in dead:
+        say(f"  {pre}line      {index}: {i.strip()[:100]} → {to.parent}/MEMORY.md (a run cut short moved its note)")
+    if own:
+        say(f"  {pre}move      {index}'s own {len(text)} lines → {to_rest}/MEMORY.md (--rest)")
+    elif text and not rest:
+        left.append((index, f"{len(text)} lines of its own"))
+    for e, why in left:
+        say(f"  left      {e} — {why}")
+    leads = settle(old, homes, True)
+    if leads:
+        say(f"  {pre}lead      {index} → {', '.join(h.name for h in away.values())}")
+    elif journal.exists():
+        say(f"  {pre}finish    {old}: a run was cut short there")
+    stale = [h for h in away.values() if not left and older(h, old)]
+    for h in stale:
+        say(f"  {pre}drop      {h}/MEMORY.md's line to {old}: every note there is told apart")
+    todo = len(plan) + len(dead) + bool(own) + len(stale) + (leads or journal.exists())
+    if dry or not todo:
+        return todo, left
+    _OWNERS.clear()   # as settle read ahead
+    _LEADS.clear()
+    gone, copied = dict(before), set()
+
+    def copy(i, to):
+        """Index line I to the index beside TO, the note it is about."""
+        add_items(to.parent, [repoint(i, view(to.parent, where))])
+        copied.add(i.strip("\r\n"))
+
+    try:
+        for h in away.values():
+            h.mkdir(parents=True, exist_ok=True)
+            add_items(h, [])
+        if own:   # one block, before any note moves: a heading, a fence and a repeated line mean what they did
+            block = "".join(i for i, n in at if (n is None and not is_lead(i, old) and not led_out(i, old, where)) or (n and where[n].parent == to_rest))
+            add_items(to_rest, [repoint(block, view(to_rest, where))])
+            drop_items(index, own)
+        for i, to in dead:
+            copy(i, to)
+        for e, to, act, _ in plan:
+            for i in lines_of(e.name, at, where):   # before the move: never a note no index names
+                copy(i, to)
+            note_move(journal, [e.name, to.parent.name, to.name, act])
+            if not take(e, to, act, where):
+                say(f"  left      {e} — a session changed it meanwhile; run it again")
+                left.append((e, "changed meanwhile"))
+                continue
+            gone[e.name] = to
+            same |= {e.name} if act == "same" else set()
+        if any(not e.name.startswith(".") for e, _ in left):   # a note not told apart may be any home's: each index says where they are
+            for h in away.values():
+                add_items(h, [OLDER.format(old.name)])
+        for n, to in gone.items():   # what an earlier run moved too: it may have ended before this
+            if to.suffix == ".md" and to.is_file() and not to.is_symlink():
+                v = view(to.parent, where, absent=n in same)   # the home's own copy: only what its links do not find there
+                rewrite(to, lambda t, v=v: repoint(t, v))
+            elif to.is_symlink() and n not in same:
+                heal(to, old, where)
+        for h in away.values():   # what an earlier split moved leads here to what this one took
+            follow(h, {f"../{old.name}/{n}": to for n, to in gone.items()})
+    finally:   # what did move is followed, whatever stopped the rest; its index line went with it
+        if index.exists():
+            rewrite(index, lambda t: moved_out(t, old, gone, where, copied, copy))
+        follow(old, gone)
+    for h in stale if not left else ():
+        drop_items(h / "MEMORY.md", [OLDER.format(old.name)])
+    settle(old, homes, False)
+    journal.unlink(missing_ok=True)
+    return todo, left
+
+
+def cmd_split(name, rest=None, vault=None, dry=True):
+    """Give each open repo of folder name NAME its own notes out of the vault's memory/NAME they shared."""
+    reg = registry()
+    if reg is None:
+        return 1
+    repos, scopes = reg
+    v = vault_dir(vault)
+    lock = None
+    try:
+        mem = Path(v or "") / "memory"
+        # a repo that left the registry keeps its home and may still be named in the notes
+        group = sorted({**{k: k for k in home_keys(mem, name)}, **{canonical(k): k for k in name_keys(name.casefold(), repos, scopes)}}.values())
+        if len(group) < 2 and all(vault_name(k, v, repos, scopes, ()) == Path(k).name for k in group):
+            raise NoHome(f"fewer than two open repos have the folder name {name} — nothing to split")
+        if rest and rest not in group:
+            raise NoHome(f"--rest {rest} is none of {', '.join(group)}")
+        homes = {k: mem / path_name(k) for k in group}
+        usable_home(Path(name), repos, scopes, v, None, ("vault", mem if v else None, None, None, None))
+        ctw = {c for h in (name, *(h.name for h in homes.values())) for c in conf_twins(None, repos, scopes, v, h)}
+        if ctw:   # counted, never named: this output reaches a session
+            raise NoHome(f"{clash_words([], len(ctw))} of the same folder name may own notes there or in a home they would move to — split it by hand")
+        for k, h in homes.items():
+            if clash := folder_clash(k, h.name, v, repos, scopes):
+                raise NoHome(f"{k}: {clash_fix(h.name, clash, repos, scopes)}")
+            if os.path.lexists(str(h)) and (h.is_symlink() or not h.is_dir()):
+                raise NoHome(f"{h} is not a folder")
+        olds = {same_dir_id(o): o for o in (*spellings(mem / name), *(mem / Path(k).name for k in group)) if holds(o) or o.is_dir() and any(older(h, o) for h in homes.values())}   # one folder, or two where case tells them apart
+        for i in [d / "MEMORY.md" for d in [*olds.values(), *homes.values()]]:
+            if i.is_symlink() or i.is_dir():
+                raise NoHome(f"{i} is not a plain file")
+        for h in [] if any((o / JOURNAL).exists() for o in olds.values()) else filter(None, (unclaimed(k, v, repos, scopes) for k in homes)):
+            say(f"  note      {h} already holds notes that say no owner, maybe a repo's that left the registry: move those out first, or they become {next(k for k in homes if homes[k] == h)}'s")
+        lock = None if dry else locked(LOCK_WAIT)
+        if not dry and lock is None:
+            raise NoHome("another run holds the lock — run it again")
+        todo, left = 0, []
+        for o in olds.values():
+            n, l = split_folder(o, homes, rest, all_keys(repos, scopes), dry)
+            todo, left = todo + n, left + l
+    except NoHome as e:
+        print(f"{PROG} split: {e}; nothing moved", file=sys.stderr)
+        return 1
+    except OSError as e:
+        print(f"{PROG} split: {e} — it stopped there; run it again once that is fixed", file=sys.stderr)
+        return 1
+    if left:
+        say(f"  {len(left)} left in place for a person: move each by hand, or give them all to one repo with `--rest <key>`")
+    if dry and todo:
+        say(f"  a dry run: `{PROG} split {name}{f' --rest {rest}' if rest else ''} --apply` does it")
+    elif not todo:
+        say(f"  ok      memory/{name}: nothing to move")
+    else:
+        say(f"  done    `{PROG} adopt --all` re-points each login dir's link, here at once and on another host at a session "
+            f"start after the vault reaches it")
+    return 0
+
+
+LOCK_WAIT = 5   # seconds a hand adopt waits for a running one; the hook never waits
+
+
+def locked(wait=0):
+    """→ an open lock file held for this run, or None when another adopt still holds it after WAIT
+    seconds (two runs at once would race to move one folder)."""
+    end = time.monotonic() + wait
+    try:
+        common.LOG_DIR.mkdir(parents=True, exist_ok=True)
+        f = open(common.LOG_DIR / "knowledge-home.lock", "w")
+        while True:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return f
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    f.close()
+                    return None
+                time.sleep(0.1)
+    except OSError:
+        return open(os.devnull, "w")   # no state folder: run unlocked
+
+
+def cmd_adopt_all(dirs=(), vault=None, dry=False):
+    """Every registry key checked out here, in every login dir here (or those named)."""
+    reg = registry()
+    if reg is None:
+        return 1
+    if SCOPE is not None and not confidential(reg[1].get(SCOPE)):
+        print(f"{PROG}: --scope {SCOPE} names no confidential scope in the registry", file=sys.stderr)
+        return 2
+    gone = [str(d) for d in login_list(dirs) if not d.is_dir()] if dirs else []
+    if gone:
+        print(f"{PROG} adopt: no login dir {', '.join(gone)}", file=sys.stderr)
+        return 2
+    lock = None if dry else locked()
+    if not dry and lock is None:
+        say(f"  --      another `{PROG} adopt` is running — left to it")
+        return 0
+    repos, scopes = reg
+    keys = all_keys(repos, scopes)   # an absolute key's checkout outside the projects folder too (finish review 2026-11-23)
+    v = vault_dir(vault)
+    acts = [d for d in config_dirs(dirs, every=not dirs) if d.is_dir()]   # a login dir this host lacks: none made
+    every = config_dirs((), every=True)
+    okeys = open_keys(repos, scopes)
+    global HELD, LOST
+    bad, held, held_bad, twin_held, LOST = 0, [], 0, 0, 0
+    # Keys grouped by the checkout they reach: two keys of one checkout (one a link) are judged once,
+    # by a confidential one where any is (judged_key), never by whichever sorts first.
+    groups = {}
+    for k in sorted(keys):
+        top = common.PROJECTS / k
+        if os.path.isdir(top):   # an unsearchable parent reads as not here, never a traceback
+            groups.setdefault(real(top), []).append(k)
+    # a repo at the projects folder's top last: its twins leave memory/<name>, its home, before its notes come in
+    for rp in sorted(groups, key=lambda r: (all("/" not in canonical(k) for k in groups[r]), groups[r][0])):
+        root = Path(rp)
+        ks = groups[rp]
+        conf_k = next((k for k in ks if confidential(scopes.get(scope_for(k, repos, scopes) or ""))), None)
+        key = judged_key(root, repos, scopes, conf_k or ks[0])
+        folder = vault_name(key, v, repos, scopes) if key in okeys else ""
+        ctw = conf_twins(key, repos, scopes, v, folder) if folder else []
+        if ctw and (HOLD or SCOPE) and not (SCOPE and all(scope_for(k, repos, scopes) == SCOPE for k in ctw)):
+            twin_held += 1   # the line names a confidential key: a count of its own, never a confidential repo's (round 4)
+            continue
+        if ctw:   # that folder may hold a confidential repo's notes: never linked to an open one
+            say(f"  --      {key}: shares the vault's memory/{folder} with {', '.join(ctw)} (the same folder "
+                f"name, confidential) — rename a checkout, or split it by hand; left as it is")
+            continue
+        sname = scope_for(key, repos, scopes)
+        conf = sname if sname and confidential(scopes.get(sname)) else glob_scope(root, scopes) or foreign_scope(key, repos, scopes)
+        # its names and node paths stay out of every session's context; with --scope, out of every other scope's
+        HELD = [] if conf and conf != SCOPE and (QUIET or HOLD or SCOPE) else None
+        try:
+            if not adopt_root(root, repos, scopes, v, acts, every, dry, key, auto=True):
+                bad += 1
+                held_bad += HELD is not None
+        except NoHome as e:
+            if e.skip:
+                say(f"  --      {key}: {e}")
+            else:
+                bad += 1
+                held_bad += HELD is not None
+                say(f"  ✗ {key}: {e}")
+        except OSError as e:   # a folder another writer moved meanwhile: this repo only, the rest go on
+            bad += 1
+            held_bad += HELD is not None
+            say(f"  ✗ {key}: {e} — run `{PROG} adopt --all` again")
+        finally:
+            if HELD:
+                held.append(len(HELD))
+            HELD = None
+    if held or (twin_held and not QUIET):   # a twin held alone is a known state: no line at every start
+        what = ([f"{len(held)} confidential repo{'' if len(held) == 1 else 's'}: {sum(held)} line"
+                 f"{'' if sum(held) == 1 else 's'} held back"] if held else []) + \
+               ([f"{LOST} whose old notes are gone here and not in the vault's git history"] if LOST else []) + \
+               ([f"{twin_held} open repo{'' if twin_held == 1 else 's'} held for a confidential twin"] if twin_held else [])
+        say(f"  {'✗' if held_bad else 'conf   '} {'; '.join(what)}, {held_bad} refused — what is left there shows in "
+            f"`{PROG} adopt --all --dry-run --scope <its scope>` in a session of that scope; a move made is done")
+    return 1 if bad else 0
 
 
 def workflow_faults(top):
@@ -429,10 +2468,32 @@ def workflow_faults(top):
     return [] if "memory" in ip else [f"{f} has no memory/ in in_place — add it, or every memory write on main is denied"]
 
 
+def shape_faults(top):
+    """init's alone, on an existing checkout: what the old init's shape still holds that the PR workflow does
+    not — memory/ with files git tracks (dreams/ is not judged: the pass lands its dream there) (an ignore line never untracks them, so `pr route` reads the
+    home as a PR repo while its tracked memory is edited on main) and a `merge` key (the vault's standing yes).
+    `check` leaves these alone, so bootstrap's check stays green until the home is converted."""
+    f = top / ".claude" / "workflow.json"
+    try:
+        w = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []   # workflow_faults names it
+    out = []
+    if isinstance(w, dict) and "merge" in w:
+        out.append(f"{f} holds a merge key — drop it on a claude/* branch: a knowledge home runs the PR workflow")
+    # memory/ alone: scope-pass's records PR lands dreams/<day>.md past the ignore line on purpose (pr route's rule)
+    for e in ("memory/",):
+        r = git(top, "ls-files", "--", e.strip("/"))
+        if r.returncode == 0 and r.stdout.strip():
+            out.append(f"{top / e.strip('/')}/ is tracked — untrack it with `git rm -r --cached {e.strip('/')}` on a claude/* "
+                       f"branch; an ignore line alone leaves it tracked")
+    return out
+
+
 def pass_faults(top):
-    """What the knowledge repo's .claude/workflow.json lacks for its scope's weekly pass: `dreams/` in
-    in_place, where the session writes its dream and draft on main (aurora's scope-pass `where` refuses
-    without it; Evolve S2's landing review, finding 15). The pull request record opens lands the dream:
+    """What the knowledge repo's .claude/workflow.json lacks for its scope's weekly pass: `dreams/` and `evolve/` in
+    in_place (aurora's `evolve where` asks both), where the session writes its dream and drafts on main
+    (aurora's scope-pass `where` refuses without them; Evolve S2's landing review, finding 15). The pull request record opens lands the dream:
     no `records` entry is needed."""
     f = top / ".claude" / "workflow.json"
     try:
@@ -440,8 +2501,12 @@ def pass_faults(top):
     except (OSError, ValueError):
         return []   # workflow_faults names it
     ip = [e.strip("/") for e in (w.get("in_place") or []) if isinstance(e, str)]
-    return [] if "dreams" in ip else [f"{f} has no dreams/ in in_place — add \"dreams/\" to its \"in_place\" list "
-                                      f"on a claude/* branch of {top.name}, or the scope's pass is not ready"]
+    return [f"{f} has no {d}/ in in_place — add \"{d}/\" to its \"in_place\" list "
+            f"on a claude/* branch of {top.name}, or the scope's pass is not ready" for d in PASS_IN_PLACE if d not in ip]
+
+
+# what the scope's passes write on main: aurora's evolve scope_readiness asks the anchor's in_place for both
+PASS_IN_PLACE = ("dreams", "evolve")
 
 
 def merge_faults(top):
@@ -487,10 +2552,8 @@ def cmd_init(sname, dry=False):
             print(f"{PROG} init: git init in {top} failed — {r.stderr.strip()}", file=sys.stderr)
             return 1
     files = {
-        "memory/README.md": MEMORY_README.format(scope=sname),
         "docs/README.md": DOCS_MAP,
-        ".claude/workflow.json": json.dumps({"checkpoint": True, "main": "main", "merge": "auto",
-                                             "in_place": IN_PLACE}, indent=2) + "\n",
+        ".claude/workflow.json": json.dumps(WORKFLOW, indent=2) + "\n",
     }
     # An existing checkout's primary sits on main, where no session writes but in_place: what it
     # lacks is named for a claude/* branch to add, never written there (rules: git-workflow).
@@ -498,7 +2561,7 @@ def cmd_init(sname, dry=False):
     wrote = []
     for rel, body in files.items():
         p = top / rel
-        if p.exists() or (rel == "memory/README.md" and (top / "memory").is_dir()):
+        if p.exists():
             continue
         if write:
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -506,15 +2569,38 @@ def cmd_init(sname, dry=False):
         wrote.append(rel)
     ignore = top / ".gitignore"
     have = ignore.read_text(encoding="utf-8") if ignore.is_file() else ""
-    ignored = ".claude/worktrees/" in [l.strip() for l in have.splitlines()] or (
-        not fresh and git(top, "check-ignore", "-q", ".claude/worktrees/x").returncode == 0)   # any spelling
-    if not ignored:
-        if write:   # an unignored worktree is committed as a gitlink (knowledge-commit's gap review item 1)
-            ignore.write_text(have + ("\n" if have and not have.endswith("\n") else "") + ".claude/worktrees/\n", encoding="utf-8")
+    # an existing checkout is judged by the .gitignore committed at HEAD, what every clone and `pr route` read
+    committed = have if fresh else (lambda r: r.stdout if r.returncode == 0 else "")(git(top, "show", "HEAD:.gitignore"))
+    lines = [l.strip() for l in committed.splitlines()]
+    need = [e for e in IGNORE if e not in lines and (
+        fresh or not (own_ignores(top, e + "x") if e in IN_PLACE   # the root .gitignore every clone shares
+                      else git(top, "check-ignore", "-q", e + "x").returncode == 0))]   # worktrees: any spelling
+    if need:
+        if write:
+            ignore.write_text(have + ("\n" if have and not have.endswith("\n") else "") + IGNORE_HEAD
+                              + "".join(e + "\n" for e in need), encoding="utf-8")
         wrote.append(".gitignore")
     for rel in wrote:
-        say(f"  {pre} {top / rel}" if fresh else f"  ✗ {top / rel} is missing — add it on a claude/* branch of {anchor}")
-    bad = [] if fresh or ".claude/workflow.json" in wrote else workflow_faults(top) + pass_faults(top)
+        if fresh:
+            say(f"  {pre} {top / rel}")
+        elif rel == ".gitignore" and ignore.is_file():
+            say(f"  ✗ {ignore} lacks {', '.join(need)} — add {'it' if len(need) == 1 else 'them'} on a claude/* branch of {anchor}")
+        else:
+            say(f"  ✗ {top / rel} is missing — add it on a claude/* branch of {anchor}")
+    # memory/ is ignored, so a clone lacks it: make it here when git ignores it (nothing tracked changes)
+    mem = top / "memory"
+    had = mem.is_dir()
+    if (mem.exists() or mem.is_symlink()) and not mem.is_dir():
+        mem_bad = [f"{mem} is not a folder — move it aside; memory/ is the scope's auto-memory"]
+    else:
+        mem_bad = []
+        if not mem.is_dir() and (fresh or ignored_memory(top)):
+            if not dry:
+                mem.mkdir(parents=True, exist_ok=True)
+            say(f"  {'would make' if dry else 'made'} {mem}/ (git-ignored)")
+    bad = [] if fresh or ".claude/workflow.json" in wrote else (workflow_faults(top) + pass_faults(top)
+                                                                  + shape_faults(top))
+    bad += mem_bad
     if not fresh:   # written by an earlier run whose commit failed: present, never committed
         bad += [f"{top / rel} is not committed — commit it on a claude/* branch of {anchor}"
                 for rel in [*files, ".gitignore"] if rel not in wrote and (top / rel).exists()
@@ -523,12 +2609,17 @@ def cmd_init(sname, dry=False):
         say(f"  ✗ {b}")
     if write and wrote:
         git(top, "add", "--", *wrote)
-        r = git(top, "commit", "-q", "-m", f"Knowledge: {sname}'s home — memory/, docs/, the workflow ({PROG} init)")
+        try:
+            env = common.commit_env(top) if hasattr(common, "commit_env") else None   # none: a core from before the rule
+        except common.HostWordError as e:
+            print(f"{PROG} init: not committed in {top} — {e}", file=sys.stderr)
+            return 1
+        r = git(top, "commit", "-q", "-m", f"Knowledge: {sname}'s home — docs/, the PR workflow, memory/, dreams/ and evolve/ ignored ({PROG} init)", env=env)
         if r.returncode != 0:
             print(f"{PROG} init: not committed in {top} — {(r.stderr or r.stdout).strip()}", file=sys.stderr)
             return 1
         say(f"  committed on main in {top}")
-    if not wrote and not bad:
+    if not wrote and not bad and had:
         say(f"  ok      {top} already holds memory/, docs/ and the workflow")
     return 1 if bad or (wrote and not fresh) else 0
 
@@ -546,7 +2637,47 @@ def docs_map(top):
     return mode or "dry", errs
 
 
-def cmd_check(dirs=(), vault=None):
+def strays(folder):
+    """→ (stages, partial copies) a cut-short move to another volume left in `folder` (round 4)."""
+    try:
+        names = sorted(e.name for e in folder.iterdir()) if folder.is_dir() else []
+    except OSError:
+        names = []
+    return ([folder / n for n in names if STAGED_RE.match(n)],
+            [folder / n for n in names if n.startswith(".") and n.endswith(".knowledge-home-partial")])
+
+
+def stray_words(folder, fix):
+    """check's faults and notes for `folder`'s strays: a stage holds notes no home lists, a partial a copy."""
+    st, pa = strays(folder)
+    return ([f"{p} is what a cut-short move to another volume left — {fix}" for p in st],
+            [f"{p} is a cut-short copy — remove it" for p in pa])
+
+
+def hook_wired(cfg):
+    """True when login dir `cfg`'s settings.json runs atlas's memory_links.py among its hooks.
+
+    Until a login dir runs the hook, nothing there keeps memory behind links, so check notes a plain
+    folder there and faults on it only once the hook is wired (memory-links D1-B, 2026-12-13;
+    TODO.md [memory-links-wiring]). A settings.json that is missing or unreadable counts as not wired.
+    """
+    try:
+        hooks = json.loads((Path(cfg) / "settings.json").read_text(encoding="utf-8")).get("hooks")
+    except (OSError, ValueError, AttributeError):   # none, unreadable, or not a JSON object
+        return False
+    todo = [hooks]
+    while todo:
+        x = todo.pop()
+        if isinstance(x, dict):
+            todo += x.values()
+        elif isinstance(x, list):
+            todo += x
+        elif isinstance(x, str) and "memory_links.py" in x:
+            return True
+    return False
+
+
+def cmd_check(dirs=(), vault=None):  # cq: long-function one walk of every scope and repo
     reg = registry()
     if reg is None:
         say(f"✗ memory homes: the registry cannot be read — unchecked")
@@ -555,8 +2686,13 @@ def cmd_check(dirs=(), vault=None):
     conf = {n: s for n, s in scopes.items() if confidential(s)}
     vault = vault_dir(vault)
     projects = [d / "projects" for d in config_dirs(dirs, every=True)]
-    open_names = {Path(k).name for k in open_keys(repos, scopes)}
+    open_names = {leaf(k) for k in open_keys(repos, scopes) if k in repos}   # main's set: a key only a scope names never silences this
+    open_names |= {vault_name(k, vault, repos, scopes).casefold() for k in open_keys(repos, scopes) if k in repos}
     faults, notes = [], []
+    if vault:
+        f, n = stray_words(Path(vault) / "memory", "merge it into the home of its name by hand")
+        faults += f
+        notes += n
     for sname, scope in conf.items():
         anchor = anchor_of(scope)
         if not anchor:
@@ -566,9 +2702,14 @@ def cmd_check(dirs=(), vault=None):
         home = top / "memory"
         if not top.is_dir():
             notes.append(f"confidential scope {sname}'s knowledge repo {anchor} is not on this Mac — its own checks unchecked here")
-        elif not home.is_dir():
+        elif not home.is_dir() and not ignored_memory(top):
             faults.append(f"{top} has no memory/ — `{PROG} init {sname}`")
         else:
+            if not home.is_dir():   # a fresh clone: memory/ is ignored, so absent; the rest is still checked
+                notes.append(f"{top} has no memory/ yet (git-ignored: a fresh clone) — `{PROG} adopt <each member>` makes it and each member's folder")
+            f, n = stray_words(home, "merge it into the home of its name by hand")
+            faults += f
+            notes += n
             faults += [f"{sname}: {b}" for b in workflow_faults(top)]
             notes += [f"{sname}: {b}" for b in pass_faults(top)]   # its pass, not its memory: a note
             notes += [f"{sname}: {b}" for b in merge_faults(top)]
@@ -576,10 +2717,13 @@ def cmd_check(dirs=(), vault=None):
             if dm and dm[1]:
                 (faults if dm[0] == "live" else notes).append(
                     f"{sname}: {top}'s docs map ({dm[0]}) has {len(dm[1])} problem(s) — docs-index check --repo {top}")
-        leaves = [Path(k).name for k in common.scope_members(scope, repos)]
-        faults += [f"{sname}: {n} is the folder name of {leaves.count(n)} of its repos — they would share {home / n}"
-                   for n in sorted(set(leaves)) if leaves.count(n) > 1]
-        for key in common.scope_members(scope, repos):   # a member repos lacks is still the scope's
+        members = sorted(members_of(sname, repos, scopes))   # a member repos lacks is still the scope's
+        leaves = {}   # folder name, as adopt compares it → {checkout: key}: two keys of one checkout are one repo
+        for k in (k for k in members if not any(far_spelling(k, m) for m in members)):
+            leaves.setdefault(leaf(k), {}).setdefault(checkout(k)[1] or k, k)
+        faults += [f"{sname}: {Path(min(ks.values())).name} is the folder name of {len(ks)} of its repos — they would share "
+                   f"{home / Path(min(ks.values())).name}" for _, ks in sorted(leaves.items()) if len(ks) > 1]
+        for key in members:
             name = Path(key).name
             # adopt acts on the slug of the resolved checkout; a projects folder reached through a
             # link may also have left memory under the slug of the path as written: both are read.
@@ -593,35 +2737,178 @@ def cmd_check(dirs=(), vault=None):
                         mem = f / "memory"
                         fix = (f"`{PROG} adopt {common.PROJECTS / key}`" if f.name == own
                                else f"a folder adopt never reads — move its notes into {home / name} by hand")
+                        for d in ([f] + ([mem] if mem.is_dir() and not mem.is_symlink() else [])):
+                            faults += stray_words(d, f"`{PROG} adopt {common.PROJECTS / key}` puts it back" if f.name == own
+                                                  else f"move its notes into {home / name} by hand")[0]
                         if mem.is_symlink():
                             if not inside(mem, home):
                                 faults.append(f"{mem} links to {os.readlink(str(mem))}, outside {sname}'s node — {fix}")
+                            elif not mem.exists():   # inside the node, its target gone
+                                why = ("memory/ is git-ignored: a fresh clone" if not home.is_dir()
+                                       else f"its folder {home / name} is missing")
+                                notes.append(f"{mem} links to {os.readlink(str(mem))}, which is missing ({why}) — {fix}")
                         elif mem.exists():
                             faults.append(f"{mem} is a folder outside {sname}'s node — {fix}")
-            if vault and name not in open_names:
-                v = Path(vault) / "memory" / name
-                if (v.exists() or v.is_symlink()) and not inside(v, home):
+            for n in sorted({name, vault_name(key, vault, repos, scopes, ())}) if vault else []:   # its path name where it moved there while open
+                v = Path(vault) / "memory" / n
+                if n.casefold() not in open_names and not (bare(v) and any(v.iterdir())) and (v.exists() or v.is_symlink()) and not inside(v, home):
                     faults.append(f"the vault holds {v}, memory of {key} in confidential scope {sname} — `{PROG} adopt` "
                                   f"moves it while a login links to it; else merge it into {home / name} by hand")
+            old = Path(vault) / "memory" / name if vault else None   # what it shared while open, its notes sorted out of it since
+            if old and path_name(key) != name and path_name(key) in lead_names(old) and leftover(old, key, repos, scopes):
+                faults.append(f"{holding(old)} still holds notes that may be {key}'s, in confidential scope {sname}, from when it shared that "
+                              f"folder — move those into {home / name} by hand, the rest to their repos' homes")
+    # memory-links (embark 2026-11-09 D3): every other repo checked out here keeps its memory behind a
+    # link; a plain folder is memory the vault and the dream never see.
+    for key in sorted(all_keys(repos, scopes)):
+        far = foreign_scope(key, repos, scopes)
+        if far and os.path.isdir(common.PROJECTS / key):
+            notes.append(f"{unhomed_words(common.PROJECTS / key, far, repos, scopes, key)}; its memory has no home here")
+    linked = unwired = passed = 0
+    okeys = open_keys(repos, scopes)
+    sparse = vault_sparse(vault)
+    judged, sorted_out = set(), set()
+    for key in sorted(okeys):
+        top = common.PROJECTS / key
+        if not os.path.isdir(top):   # adopt --all reads every key's checkout here, an absolute key's included
+            continue
+        if same_dir_id(top) in judged:   # one checkout reached by two keys is judged once
+            continue
+        judged.add(same_dir_id(top))
+        jk = judged_key(Path(real(top)), repos, scopes, key)
+        if jk not in okeys:   # an open alias of a confidential checkout: adopt --all homes it in the node, and G2
+            continue          # above judges it there (build review 2026-11-28)
+        key = jk   # the checkout's own key, as adopt --all judges it, never the alias that sorts first (round 3)
+        own = common.project_slug(Path(real(top)))
+        written = common.project_slug(top)
+        named, hidden = slug_clash(top, repos, scopes)
+        if named or hidden:   # adopt refuses both: one login folder for two projects
+            who = clash_words(named, hidden)
+            faults.append(f"{key}'s login folder {own} is also {who}'s — rename a checkout; adopt refuses both")
+            continue
+        # adopt_root's rule 5: a plain folder holding memory beside a link to a full old home is refused,
+        # never merged, so check never advises the adopt that refuses it (build review 2026-11-26)
+        kind, home, was0, _, _ = home_of(Path(real(top)), vault, repos, scopes, key)
+        folder = home.name if kind == "vault" and home is not None else Path(key).name
+        shared = Path(vault) / "memory" / Path(key).name if vault else None   # its folder before a twin had its name
+        ctw = conf_twins(key, repos, scopes, vault, folder)
+        wait = wait_words(key, vault, repos, scopes)
+        old_ctw = conf_twins(None, repos, scopes, vault, shared.name) if wait and shared and shared.name != folder else []
+        if not wait and shared and holding(shared) not in sorted_out and folder != shared.name and leftover(shared, key, repos, scopes):
+            sorted_out.add(holding(shared))
+            notes.append(f"{holding(shared)} still holds notes from before its repos had a home each — "
+                         + ("sort them by hand" if conf_twins(None, repos, scopes, vault, shared.name) else f"`{PROG} split {holding(shared).name}` lists them"))
+        mems0 = [p / own / "memory" for p in projects if p.is_dir()]
+        if wait and kind == "vault" and not any(m.is_symlink() or m.is_dir() and any(m.iterdir()) for m in mems0) and unclaimed(key, vault, repos, scopes):
+            notes.append(f"{key} {wait}")   # nothing of its own here to say so
+        split = (was0 is not None and was0.is_dir() and any(was0.iterdir())
+                 and any(m.is_dir() and not m.is_symlink() and any(m.iterdir()) for m in mems0)
+                 and any(m.is_symlink() and real(target(m)) == real(was0) for m in mems0))
+        for proj in projects:
+            if not proj.is_dir():
+                continue
+            mem = proj / own / "memory"
+            for d in ([proj / own] + ([mem] if mem.is_dir() and not mem.is_symlink() else [])):
+                faults += stray_words(d, f"`{PROG} adopt {top}` puts it back")[0]
+            if mem.is_symlink() and (ctw and inside(mem, Path(vault) / "memory" / folder) or old_ctw and inside(mem, shared)):
+                faults.append(f"{mem} links to the vault's memory/{target(mem).name}, which may hold the memory of "
+                              f"confidential {', '.join(ctw or old_ctw)} (the same folder name) — split it by hand: put what is {key}'s in a "
+                              f"plain folder in place of the link (adopt --all then leaves it, a note here), or rename a checkout")
+            elif mem.is_symlink():
+                if wait and shared and (inside(mem, shared) or inside(mem, shared.with_name(folder))):
+                    notes.append(f"{mem} links to {target(mem)}: {key} {wait}")
+                elif shared and folder != shared.name and real(target(mem)) == real(shared):
+                    notes.append(f"{mem} links to {shared}, no longer {key}'s home — `{PROG} adopt {top}` re-points it to {home}")
+                    linked += 1
+                else:
+                    was = was0
+                    if kind == "vault" and was is None:   # an old home adopt rehomes too (finish review 2026-12-07)
+                        was = stray_home(Path(real(top)), vault, repos, scopes, home, [proj.parent])
+                    if kind in ("unregistered", "orphan"):   # adopt --all refuses it: no home a link may reach (round 1, 2026-11-23)
+                        faults.append(f"{mem} links to {target(mem)}, but {key}'s checkout has no home it may link to "
+                                      f"(a confidential scope holds it, unregistered or with no anchor) — `{PROG} adopt "
+                                      f"{top}` names what to do")
+                    elif (home is not None and was is not None and real(target(mem)) == real(was)
+                          and was.is_dir() and others_link(was, top, key, [p.parent for p in projects], repos, scopes)):
+                        faults.append(f"{mem} links to {was}, which another project's memory links to too — split it by hand")
+                    elif home is not None and was is not None and real(target(mem)) == real(was):
+                        notes.append(f"{mem} links to {key}'s old home {was} — `{PROG} adopt {top}` rehomes it")
+                        linked += 1
+                    elif home is not None and real(target(mem)) != real(home):
+                        nodes = [common.PROJECTS / a / "memory" for a in (anchor_of(s) for s in conf.values()) if a]
+                        to = "a confidential scope's node" if any(inside(mem, n) for n in nodes) else target(mem)
+                        faults.append(f"{mem} links to {to}, not {key}'s home {home} — `{PROG} adopt "
+                                      f"{top}` names what to do")
+                    else:
+                        linked += 1
+            elif mem.is_dir() and not any(mem.iterdir()):
+                pass   # nothing in it to lose: adopt swaps it for a link where it can (round 1)
+            elif mem.is_dir():
+                # D1-B (2026-12-13): where this login dir does not run the hook yet, a plain folder is what
+                # every start leaves, so its fault is a note until the wiring lands (TODO.md [memory-links-wiring])
+                wired = any(hook_wired(d) for d in login_list(dirs, every=True) if real(d / "projects") == real(proj))
+                hold = (faults.append if wired else
+                        lambda m, c=proj.parent: notes.append(f"{m} (a note: {c}'s settings.json does not run "
+                                                             f"atlas's memory_links.py yet, TODO.md [memory-links-wiring])"))
+                if sparse:
+                    notes.append(f"{mem} is a plain folder; the vault here is a sparse checkout without memory/, so "
+                                 f"this host keeps its memory local")
+                elif ctw:   # adopt --all passes it by on purpose, as it does for `wait`
+                    notes.append(f"{mem} is a plain folder; {key} shares the vault's memory/{folder} with "
+                                 f"{', '.join(ctw)} (the same folder name, confidential) — rename a checkout, or split it by hand")
+                elif wait:
+                    notes.append(f"{mem} is a plain folder; {key} {wait}")
+                elif kind in ("unregistered", "orphan"):
+                    hold(f"{mem} is a plain folder, and {key}'s checkout has no home it may link to (a "
+                         f"confidential scope holds it, unregistered or with no anchor) — `{PROG} adopt {top}` "
+                         f"names what to do")   # adopt --all refuses it: never its advice (round 2)
+                else:
+                    fix = (atlaslib.missing("vault") if vault is None else
+                       f"the vault {vault} is not cloned here — clone it, then `{PROG} adopt --all`" if not Path(vault).is_dir() and not stranger_default(vault) else
+                           f"another login dir links to its full old home {was0} — merge the two into one by hand "
+                       f"first (`{PROG} adopt --all` refuses both)" if split else
+                           f"`{PROG} adopt --all` merges and links it")
+                    hold(f"{mem} is a plain folder — memory the vault never sees; {fix}")
+                unwired += not wired and not sparse and not (wait or ctw)
+                passed += bool(sparse or wait or ctw)
+            for f in sorted(proj.glob(own + "--claude-worktrees-*")) + ([proj / written] if written != own else []):
+                m = f / "memory"
+                if m.is_dir() and not m.is_symlink() and any(m.iterdir()):
+                    notes.append(f"{m} holds memory adopt never reads — move its notes into {key}'s home by hand")
     if faults:
         for f in faults:
             say(f"✗ {f}")
         for n in notes:
             say(f"  {n}")
         return 1
-    say(f"✓ memory homes: {len(conf)} confidential scope{'' if len(conf) == 1 else 's'}, each one's memory inside its node")
+    say(f"✓ memory homes: {len(conf)} confidential scope{'' if len(conf) == 1 else 's'}, each one's memory inside its node; "
+        f"{linked} open repo memor{'y' if linked == 1 else 'ies'} linked, "
+        + ("; ".join([f"{n} plain folder{'' if n == 1 else 's'} {why} (noted below)" for n, why in
+                      ((unwired, "where the hook is not wired"), (passed, "left on purpose")) if n]) or "no plain folder"))
     for n in notes:
         say(f"  {n}")
     return 0
 
 
 def opts(rest, flags):
-    """→ (positional, {flag: [values]}, dry) for the repeatable value flags named."""
+    """→ (positional, {flag: [values]}, dry) for the repeatable value flags named; --quiet sets QUIET."""
+    global QUIET, HOLD, SCOPE
     pos, got, dry, i = [], {f: [] for f in flags}, False, 0
     while i < len(rest):
         a = rest[i]
         if a == "--dry-run":
             dry = True
+        elif a == "--quiet":
+            QUIET = True
+        elif a == "--hold-confidential":
+            HOLD = True
+        elif a == "--show-confidential":
+            HOLD = False
+        elif a == "--scope" and "--all" in flags and i + 1 < len(rest):
+            SCOPE = rest[i + 1]
+            i += 1
+        elif a in ("--all", "--apply") and a in flags:
+            pos.append(a)
         elif a in flags and i + 1 < len(rest):
             got[a].append(rest[i + 1])
             i += 1
@@ -638,16 +2925,26 @@ def main(argv):
         print(__doc__.split("\n\n")[1] if argv else __doc__)
         return 0 if argv else 2
     cmd, rest = argv[0], argv[1:]
+    for stream in (sys.stdout, sys.stderr):   # a non-UTF-8 name prints escaped, never a traceback part-way through a run
+        try:
+            stream.reconfigure(errors="backslashreplace")
+        except (AttributeError, ValueError):
+            pass
     try:
-        pos, got, dry = opts(rest, ("--config-dir", "--vault"))
+        pos, got, dry = opts(rest, ("--config-dir", "--vault") + {"adopt": ("--all",), "split": ("--rest", "--apply")}.get(cmd, ()))
+        _FOLD_GIVEN[:] = got["--config-dir"] or []
     except SystemExit as e:
         print(e, file=sys.stderr)
         return 2
     vault = (got["--vault"] or [None])[-1]
     if cmd == "where" and len(pos) == 1:
         return cmd_where(pos[0], vault)
+    if cmd == "adopt" and pos == ["--all"]:
+        return cmd_adopt_all(got["--config-dir"], vault, dry)
     if cmd == "adopt" and len(pos) == 1:
         return cmd_adopt(pos[0], got["--config-dir"], vault, dry)
+    if cmd == "split" and len([a for a in pos if a != "--apply"]) == 1:
+        return cmd_split(next(a for a in pos if a != "--apply"), (got["--rest"] or [None])[-1], vault, dry or "--apply" not in pos)
     if cmd == "init" and len(pos) == 1:
         return cmd_init(pos[0], dry)
     if cmd == "check" and not pos:

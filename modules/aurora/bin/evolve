@@ -15,13 +15,31 @@
         A record (a .jsonl file: each line) against its schema (lib/evolve_schema.py); the schemas; an
         action's identity.
     evolve where SCOPE [--day D] · evolve open SCOPE [--day D] [--session ID] [--quiet-exit] [--json]
-        Where the scope pass reads and writes (`atlas` records in the vault, staged outside it); the pass's
-        zero-token collectors, carried findings, tonight's research check, rotating deep lens and opening
-        manifest (exit 3 under --quiet-exit when quiet is earned at zero tokens).
+        Where the scope pass reads and writes (`atlas` records in the vault, staged outside it); `open` fetches the
+        scope's repos, then the pass's
+        zero-token collectors, carried findings, tonight's research check, rotating deep lens, findings cap
+        (the profile's `findings_max`, else 5) and opening manifest (exit 3 under --quiet-exit when quiet is
+        earned at zero tokens).
     evolve critic FILE [--scope S] [--json] · evolve record SCOPE [--day D] [--quiet] [--session ID] [--cost USD]
-        The blinded critic over a cold findings artefact (gate `evolve.critic`); the pass's record gate.
+        The blinded critic over a cold findings artefact (gate `evolve.critic`): exit 1 on an issue, 2 when the
+        model could not run (no claude, a failed call: `critic: skipped`, never clean); the pass's record gate.
     evolve meetings [PATH | --scope S] [--json] · evolve replay --cutoff D [...] · evolve shadow --scope S [...]
         Repo-committed meeting pre-briefs and if-then commitments; hidden-future replay; shadow scope pass.
+    evolve people --scope S [--limit N] [--json]
+        Who the scope waits on (lens 7): the open items of its repos' committed TODO.md and docs that name a person,
+        aged from their date, oldest first, the undated counted; and what `helm/people` holds (lib/evolve_people.py says
+        the rules). Read-only, nothing recorded. Exit 1 when a repo or a file was not read, 2 when the scope cannot be.
+    evolve reconcile [--cycle W] [--day D] [--cutoff ISO] [--deadline ISO] [--out F] [--plan F] [--barrier F] [--force] [--json]
+        The Monday cycle barrier: verifies scope receipts (confidential via scope-pass receipt, quiet via
+        collector manifest), reconciles action_id against active ships/PRs/starts/cooldowns, runs sextant
+        portfolio (or routes by rule alone without sextant), and writes evolve-barrier-latest.json.
+    evolve meta [--every-slice] [--slice N] [--day D] [--dry-run] [--json]
+        The Sunday rotation: the loop's own three slices reviewed by three designers, each packet under the data
+        rule, one staged candidate a slice and nothing promoted (lib/evolve_meta.py says each rule). --every-slice:
+        all three each week, the North Star's `meta.slices_per_week` 3 says the same; else one a week. --slice N: a
+        mid-week check of one slice. --dry-run: who would take what now and why not, no model called. Exit 1 when a
+        slice (with --slice, that check) was skipped or did not run, 2 when the rotation could not start. The standing
+        job's: from a shell that exports a credential-named variable, the core's start probe refuses the vendors.
 
 **Why it exists** (Evolve S2; the scope-pass component's lens 3). The owner's asks about the live
 surfaces — a course link that opens nothing, an answer nobody picked up, a board card that never came —
@@ -42,11 +60,16 @@ owner meets it:
             its decisions open: the step that waited on them may run
 
 The journey runs on a synthetic doc in a scratch repo (a GitHub-shaped origin, its refs set locally: no
-network, nothing live is written). `--doc FILE` (repeatable) and `--board` (the docs `keel list` finds
-with decisions open, newest first, `--limit` of them, default 10) add the read-only stages, link and
-render, on real docs: the render goes to a scratch file. A doc of a confidential scope (the core's
-gather_fence: an unreadable registry fences every doc) is neither read nor named: the run counts it
-(`fenced`), since its record is global. The link stage reads links with keel's own rule (its
+network, nothing live is written). `--doc FILE` (repeatable) and `--board` (the docs `keel open` finds
+with decisions open, the archive left out, newest first, `--limit` of them, default 10; a draft whose
+blanks were never all filled, by git, is named and passed over) add the read-only stages, link and
+render, on real docs: the render goes to a scratch file. `--board` also adds the stage board_fresh (and a
+failed one, docs, where `keel open` gives no list): the published board's scheduled clock, read through
+`helm board --published`, is less than 3 hours old, including beyond 7 days. A local render cannot hide
+a dead publisher; an unread configured page or a manual publication fails too. No configured board is
+reported as such and passes, as does a host without helm. A doc of a confidential scope (the core's
+gather_fence: an unreadable registry fences every doc) is neither read nor named: the run names its repo and
+counts it (`fenced`), since its record is global. The link stage reads links with keel's own rule (its
 LOCAL_LINK_RE over the text as inline() escapes it, and its local_candidates), so the probe judges what
 the page renders. A run appends one line to
 `<log dir>/aurora/evolve/probes.jsonl` (the core's LOG_DIR; EVOLVE_STATE replaces the folder) — the
@@ -58,40 +81,65 @@ found by construction, never by a model guessing. For every scope of the registr
 core's read_registry(): a torn one fails closed, exit 2; every scope walked, never the first that lists a
 repo) and every source of every lens, a cell: `not_applicable` (the profile says so), `excluded` (a reason
 and a review date; past it, overdue), `fenced` (a path of another confidential scope's: never judged),
-`inaccessible` (declared, and not readable on this yard: the repo is not on this host, or the file cannot
-be read), `source_missing` (the root is here, nothing at the path; a verb not installed), `unread` (nothing
+`inaccessible` (an expected local clone or its file cannot be read; a member excluded by this yard's
+clone policy and absent here is `not_applicable`, with its off-yard calls day files as wake sensors, but
+in a confidential scope, or where usage-report's fence hides the member (a confidential word in its name, a
+confidential checkout in its folder), its usage never leaves its host: still `inaccessible`), `source_missing`
+(the root is here, nothing at the path; a verb not installed), `unread` (nothing
 reads it into a lens: its reader is null or not installed, or it is `pass` and the pass's section —
 evolve-scope.md once S5 writes it, dream-scope.md until then — names neither its id, its verb nor its file),
 `stale` (older than the source's `fresh_days` by its newest record's own time — the value, not the
-timestamp: the freshest member for `need: any`, the oldest for `all`), else `observed`. A member repo or a
-path of another confidential scope (an open scope's glob may list one) is skipped, never judged. The surface diff lists every
+timestamp: the freshest member for `need: any`, the oldest for `all`), else `observed`. A `{pool}` source is read off every
+host (evolve_pool.py): this one's own log and the others' published copies, `<data>/refs/<host mark>/`; its newest row grades it,
+but with no fetch in the last day, a writer's copy late, short of rows or without the class, or no dated row, it is `stale` or `inaccessible` and
+names the host (its `role`'s home writes it, else every host). Five sources are graded
+by their own output over their presence (sense()): carried findings with none in evolve/ nor on a records branch
+`source_missing`; trim by its last night verdict (7 days); a verb with a `config` this host lacks `source_missing`;
+ops-intake by each member's own reconcile time, off the desk's host; week-digest `stale` while a mirrored host was pulled over 24 h ago, or
+last pushed its copies here that long ago (judged while one of the last 8 days is held), and `source_missing` without a whole copy of a host `wharf/transcript-senders`
+names, the Macs the owner types on. A member repo or a path of another
+confidential scope (an open scope's glob may list one) is skipped, never judged. The surface diff lists every
 registry repo in no scope and each entry of the log dir and the config dir no source reads (never through
 a link: the config dir links synced cloud folders). The **collector manifest** (`<state>/manifests/<scope>.json`)
-is what a `quiet` receipt (S5) rests on, judged against the last COMPLETE pass's manifest
-(`<scope>.complete.json`, which only `--promote` writes, copying the manifest the pass's opening run wrote:
-the pass runs `coverage --scope S --open --session ID` as it starts and `--promote` once its receipt is
-complete, so a run that only looked consumes no change, what landed while the pass ran is still one, and
-the pass's own output — `dreams/`, `evolve/`, its records branch, its session — is none): every required collector's sources seen fresh — a verb's only with
+is what a `quiet` receipt (S5) rests on, judged against the last COMPLETE pass's manifest, whichever host ran it:
+the newest `evolve/<day>-manifest.json` on the scope's records home (origin's main or a records branch) that the
+complete receipt beside it names by its hash, of those that ran under the lenses file, profile, North Star and registry
+entry this host holds (the newest of all where none did, a change): two hosts that hold one apart each read all that lands.
+`evolve record` commits the one the pass's opening run wrote, so a run that only looked consumes no change, what landed while the pass ran is still one, and the pass's own output —
+`dreams/`, `evolve/`, its records branch, its session — is none. With none committed this host's own copy
+(`<scope>.complete.json`, `--promote`'s too) is judged against and earns no quiet. A committed manifest names no
+host and no repo: heads and marks sit under hashed keys, and why quiet was refused is kept beside the local copy
+(`<scope>.why.json`). Quiet wants: every required collector's sources seen fresh — a verb's only with
 its run receipt, `<state>/receipts/<scope>/<cell's source id>.json` {"time"} (a confidential
 scope's profile source by its neutral id), which the pass writes when it ran it —
-no change in lenses.json, the profile, the North Star or the scope's registry entry, no commit in its repos
-outside the pass's output, no session of the scope newer than the baseline, no record (judged by when it was
+no change in lenses.json, the profile, the North Star or the scope's registry entry since the baseline or this host's own
+last pass (what only it can read, no pass has read under the new one: each host runs one), no commit in its repos
+(a committed file is judged by it, never by its write time) outside the pass's output (origin's branches, fetched first by `open` and `--open` as the hosts' records are, those of a member not cloned
+here asked at the registry's address, and this host's own local heads; an origin that does not answer is a change), no session of the scope that holds an
+owner's prompt (a launcher's alone is none) newer than the baseline and this host's own last pass, the older of the two, as
+for a record in its own log dir or config dir (the North Star only while the baseline holds no hash of it), since no other host's pass has read those; no record (judged by when it was
 written; a record stamped ahead of the clock is read as now) newer than
 the baseline's cutoff (`--since` overrides) in a source that wakes the scope (its own repos' always, a
-shared log's only where lenses.json marks it `wakes`: the ops desk writes every quarter hour), no exclusion
-past its review; else `quiet_ok` false with why. A
+shared log's only where lenses.json marks it `wakes`; the ops desk's verdicts by a day with other rows naming a member than
+the baseline read off that host's published copy, by their time under `--since`; off the desk's own log on its host for a scope
+with a repo no copy may name), no other calls by an off-yard member a day than the same mark of
+its host holds in the day files the hosts publish or send (against the baseline, whatever `--since` says; a host that clones one and has no
+day file here, or a late copy, is a change), no failed fetch of the hosts' records, no baseline older than their copies reach back (11 days: the 14 a copy holds, less its first and the 2 it may be late), no exclusion past its review; else `quiet_ok` false with why. A
 confidential scope is judged only under its own --scope (its pass, inside): a global run counts it
 (`skipped_confidential`) and opens nothing of it, since what leaves one is its checked lines and its receipt
-word. It is named by the core's scope_marker() in every output and record, its profile's own
-source ids and reasons never shown; its manifest files, which stay on the host, keep its hashes and its heads
-under hashed keys, never a repo's path. The surface lists no worktree apart: every member's worktree
+word. Its outputs and the coverage and conformance logs name it, its receipts, manifests, findings and action ids keep the
+core's scope_marker(), its profile's own
+source ids and reasons never shown; its manifest, on the host and in its own anchor alone, keeps its hashes and its heads
+under hashed keys, never a repo's path, and `why` stays on the host. The surface lists no worktree apart: every member's worktree
 branches are among the heads the manifest reads, and a repo in no scope is listed as its repo. One line a run in `<state>/coverage.jsonl`: ids, states and counts.
 
 **conformance** (lens 11: work-as-imagined against work-as-done). Rules live in the overlay
 (`<config>/aurora/conformance.json`) and a scope's profile (`conformance`, read on that scope's transcripts
 only; a confidential scope's only under its own --scope, where its transcripts are read): {id, ref, tool, when, breach}, regexes over a tool call's command (Bash) or its input. Over the
-window's tool calls in every login dir's transcripts, the subagents' included — a confidential scope's
-judged on its path and never opened (the S1 trap) — a rule is `dead` (never applied), `holds` (applied,
+window's tool calls in every login dir's transcripts, the subagents' included, and in the other hosts' the
+transcript mirror holds (the core's mirror_transcripts, a live file's repo by its folder's name, an archived one's by its first cwd; the
+mirror carries no subagent's, and never a confidential scope's) — a confidential scope's
+judged on its path and never opened (the S1 trap), an archived mirrored one by its first cwd too, no call of it read — a rule is `dead` (never applied), `holds` (applied,
 never breached, or every breach refused by a guard: an error result in a PreToolUse hook's or the
 permission system's own shape; a call with no result, or one the classifier gave no verdict on, is
 `unknown`, neither ok nor failed, and a rule whose breaches are all unknown is `unknown`, never holds; one call
@@ -109,15 +157,19 @@ import functools
 import glob as globmod
 import hashlib
 import html
+import itertools
 import json
+import math
 import os
 import re
 import shutil
 import socket
+import stat as statmod
 import subprocess
 import sys
 import tempfile
 import time
+import types
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -125,6 +177,15 @@ sys.path.insert(0, str(HERE.parent / "lib"))
 import find_core  # noqa: E402  the regatta core's hooks/; none: one line, exit 2
 sys.path.insert(0, find_core.hooks())
 import common  # noqa: E402  tool, LOG_DIR, PROJECTS
+try:
+    import pass_slot  # the one rule that names a pass's cycle
+except ImportError:   # a core from before it: the verbs that name no cycle still run
+    pass_slot = None
+import evolve_baseline as baseline  # noqa: E402  the baseline on the records home, and the heads it holds
+import evolve_pool as pooled  # noqa: E402  the fleet's records: this host's log beside the other hosts' published copies
+import evolve_wakes as wakes  # noqa: E402  scope-owned wake sensors
+import evolve_meta as meta  # noqa: E402  the weekly review of the loop's own slices (S13)
+import evolve_people as people  # noqa: E402  who the scope's committed text waits on (lens 7)
 import evolve_schema as schema  # noqa: E402  the finding, coverage, receipt and ledger schemas (S3)
 
 PROG = "evolve"
@@ -133,6 +194,8 @@ NOT_PROBED = "not probed: the spacesheep deploy (keel line deploys a live page),
 CODE_SPAN = re.compile(r"`[^`\n]*`")
 # the same link as a rendered page would show it, escaped: what keel left as text before local_href
 RAW_ON_PAGE = re.compile(r"\[[^\]<>\n]+\]\((?:/|~/|&lt;)")
+
+BOARD_STALE_MIN = 180   # the poll refreshes the published board at least hourly
 
 
 def keel_bin():
@@ -154,10 +217,9 @@ def keel_mod():
     """keel, loaded as a module (its local_href is the one rule for where a link goes)."""
     global _KEEL
     if _KEEL is None:
-        from importlib.machinery import SourceFileLoader
         argv, sys.argv = sys.argv, ["keel"]
         try:
-            _KEEL = SourceFileLoader("keel_for_evolve", str(keel_bin())).load_module()
+            _KEEL = common.load_source("keel_for_evolve", str(keel_bin()))
         finally:
             sys.argv = argv
     return _KEEL
@@ -198,7 +260,7 @@ def opens_here(target):
     under this Mac's projects root)?"""
     path = target.partition("#")[0]
     cands = getattr(keel_mod(), "local_candidates", None)
-    return any(c.exists() for c in (cands(path) if cands else [Path(path).expanduser()]))
+    return any(os.path.exists(str(c)) for c in (cands(path) if cands else [Path(path).expanduser()]))
 
 
 def stage(name, ok, detail):
@@ -343,17 +405,112 @@ def journey(scratch):
     return out
 
 
-def board_docs(limit):
-    r = keel("list", "--root", common.PROJECTS, "--json", "--limit", "200", timeout=300)
+def board_docs():
+    """([path], why): the docs `keel open` finds with decisions open, a post-mortem's too, newest first, docs/record/
+    left out; WHY where it gave no list. Never `keel list`, whose git reads for each row take minutes over a whole
+    projects folder."""
+    r = keel("open", "--root", common.PROJECTS, "--json", timeout=300)
     try:
-        rows = json.loads(r.stdout)
+        rows = json.loads(r.stdout) if r.returncode == 0 else None
     except ValueError:
-        return []
-    return [Path(row["path"]) for row in rows if (row.get("open") or 0) > 0][:limit]
+        rows = None
+    if not isinstance(rows, list):
+        # the type alone, as main() says it: an error's text may name a confidential repo's path, before any fence
+        last = ((r.stderr or "").strip().splitlines() or [""])[-1]
+        kind = re.match(r"([A-Za-z_][\w.]*(?:Error|Exception))(?::|$)", last)
+        said = ": " + kind.group(1) if kind else ": timed out" if r.returncode == 124 else ""
+        return [], "keel open gave no list of docs (exit %d%s): none probed" % (r.returncode, said)
+    # keel files a post-mortem under its own kind, and says there how many of its decisions wait or that none parse
+    asks = [row for row in rows if row.get("kind") == "decisions" or
+            (row.get("kind") == "post-mortem" and re.search(r" · (\d+ of \d+ decisions unanswered|unparseable)", row.get("what") or ""))]
+    asks.sort(key=lambda row: row.get("modified") or "", reverse=True)
+    return [Path(row["path"]) for row in asks], None
+
+
+def never_filled(p, blanks):
+    """Whether git says doc P, which holds a scaffold blank, never had a version without one: a draft nobody was handed,
+    since keel hands over no doc with a blank left. False for one that gained its blank, and where git does not answer,
+    so the render stage judges it. No Status line is asked: `keel choice` dates a hand-over as it makes the file, and
+    many a doc has none. Its last 50 commits are read."""
+    unread = []
+    log = _git_read(p.parent, ["log", "-50", "--format=%H", "--", ":(literal)" + p.name], p.name)
+    if log is None:
+        return False
+    for sha in log.decode("ascii", "replace").split():
+        raw = _git_read(p.parent, ["show", "%s:./%s" % (sha, p.name)], p.name, unread)
+        if unread or (raw is not None and not blanks(raw.decode("utf-8", "replace"))):
+            return False
+    return True
+
+
+def board_fresh():
+    """The scheduled publisher's clock on the published page, wherever the night runs."""
+    helm = os.environ.get("EVOLVE_HELM") or common.tool("helm")
+    if not helm:
+        return stage("board_fresh", True, "helm is not installed: no board to check")
+    try:
+        r = subprocess.run([sys.executable, str(helm), "board", "--published"], capture_output=True, text=True,
+                           timeout=45, stdin=subprocess.DEVNULL)
+        if r.returncode:
+            return stage("board_fresh", False, "the published board cannot be read")
+        clock = json.loads(r.stdout)
+        if clock.get("configured") is False:
+            return stage("board_fresh", True, "no published board configured")
+        at = clock["at"]
+        if isinstance(at, bool) or not isinstance(at, (int, float)) or not math.isfinite(at) or at <= 0 or at > time.time() + 300:
+            raise ValueError("bad clock")
+        age = max(0, time.time() - at) / 60
+        if age >= BOARD_STALE_MIN:
+            return stage("board_fresh", False, "the board was last published %.1f h ago, at least %d min" % (age / 60, BOARD_STALE_MIN))
+        if clock.get("role") not in ("primary", "fallback"):
+            return stage("board_fresh", False, "the published board has no scheduled publisher stamp")
+        return stage("board_fresh", True, "the board was published %d min ago" % age)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError, subprocess.TimeoutExpired):
+        return stage("board_fresh", False, "the published board clock cannot be read")
 
 
 def record(result):
     return append_record("probes.jsonl", result)   # one state dir, one writer (S3's review: no second copy)
+
+
+def _probe_repo_key(p, reg):
+    """Best repo key for a fenced doc P, never exposing the doc's file name: longest registered repo root
+    containing P, else the nearest verified non-symlink git checkout root containing P (key under PROJECTS,
+    or its directory name outside PROJECTS); None where none matches."""
+    pforms = [Path(os.path.normpath(os.path.abspath(str(p))))]
+    if os.path.exists(str(p)):
+        rp = Path(os.path.realpath(str(p)))
+        if rp not in pforms:
+            pforms.append(rp)
+    repos = reg.get("repos") if isinstance(reg, dict) and isinstance(reg.get("repos"), dict) else {}
+    best = None
+    for k in sorted(repos):
+        r = Path(k) if k.startswith("/") else Path(common.PROJECTS) / k
+        try:
+            rforms = {Path(os.path.normpath(os.path.abspath(str(r)))), Path(os.path.realpath(str(r)))}
+        except (OSError, RuntimeError, ValueError):   # a key that is no path (a NUL) names no doc's repo
+            continue
+        for pf in pforms:
+            for rf in rforms:
+                if pf == rf or rf in pf.parents:
+                    cand = (len(rf.parts), k)
+                    if best is None or cand > best:
+                        best = cand
+    if best is not None:
+        return Path(best[1]).name if best[1].startswith("/") else best[1]
+    for pf in pforms:
+        parents = ([pf] if pf.is_dir() else []) + list(pf.parents)
+        for d in parents:
+            try:
+                if not d.is_symlink() and (d / ".git").exists():
+                    main = common.git_checkout(str(d))   # a linked checkout is its repo's, never its own folder's name
+                    if main and Path(main).resolve() != d.resolve():
+                        return _probe_repo_key(Path(main), reg)
+                    rk = common.repo_key(d)
+                    return rk if rk and not rk.startswith("/") else d.name
+            except OSError:
+                continue
+    return None
 
 
 def cmd_probes(a):
@@ -364,22 +521,62 @@ def cmd_probes(a):
               "not_probed": NOT_PROBED}
     with tempfile.TemporaryDirectory(prefix="evolve-probes-") as scratch:
         result["journey"] = journey(scratch)
-        docs = [Path(p).expanduser() for p in a.doc] + (board_docs(a.limit) if a.board else [])
-        # a confidential scope's doc is neither read nor named here: the record is global (finding 10)
-        try:
-            fence = common.gather_fence()
-        except ValueError:
-            fence = lambda *paths: "fenced"   # noqa: E731  a registry no reader can trust fences everything
-        kept = [p for p in docs if fence(str(p), str(p.resolve()) if p.exists() else str(p)) == "quote"]
-        result["fenced"] = len(docs) - len(kept)
-        for p in kept:
-            if not p.is_file():
-                result["docs"].append({"doc": p.name, "stages": [stage("link", False, "no such file")]})
+        listed, drafts = [], []
+        if a.board:
+            listed, why = board_docs()
+            result["board"] = [board_fresh()] + ([stage("docs", False, why)] if why else [])
+        docs = [(Path(p).expanduser(), False) for p in a.doc] + [(p, True) for p in listed]
+        # a confidential scope's doc is never read or named: the repo key is named unless the registry is torn (names-open S8)
+        reg, bad = common.read_registry()
+        fence = lambda *paths: "fenced"   # noqa: E731  a registry no reader can trust fences everything
+        if not bad:
+            try:
+                fence = common.gather_fence(reg=reg)
+            except (OSError, RuntimeError, ValueError):   # a scope that lists a key that is no path
+                bad = True
+        kept, fenced_docs = [], []
+        for p, found in docs:
+            pargs = (str(p), str(p.resolve())) if os.path.exists(str(p)) else (str(p),)
+            if fence(*pargs) == "quote":
+                kept.append((p, found))
+            else:
+                fenced_docs.append(p)
+        result["fenced"] = len(fenced_docs)
+        fenced_repos = set()
+        if not bad and isinstance(reg, dict):
+            for p in fenced_docs:
+                rk = _probe_repo_key(p, reg)
+                if rk:
+                    fenced_repos.add(rk)
+        result["fenced_repos"] = sorted(fenced_repos)
+        blanks, left = getattr(keel_mod(), "blanks", lambda text: []), a.limit
+        for p, found in kept:   # FOUND: keel open's, up to the limit; one gone since the listing is no fault
+            if found and left < 1:
+                break
+            try:
+                if not p.is_file():   # a pipe or a folder too: a read of one may never end
+                    raise FileNotFoundError
+                text = p.read_text(encoding="utf-8", errors="replace")
+            except OSError as e:
+                gone = isinstance(e, (FileNotFoundError, NotADirectoryError))
+                if not (found and gone):
+                    why = "no such file" if gone else "the doc cannot be read: %s" % (e.strerror or type(e).__name__)
+                    result["docs"].append({"doc": p.name, "stages": [stage("link", False, why)]})
+                    left -= found
                 continue
-            text = p.read_text(encoding="utf-8", errors="replace")
+            # keel draws no field until the blanks are filled: a draft's own state, a fault in a doc that had none
+            if found and blanks(text) and never_filled(p, blanks):
+                drafts.append(p.name)
+                continue
             s, links = probe_link(p, text)
-            result["docs"].append({"doc": p.name, "stages": [s, probe_render(p, text, links, scratch)]})
-    fails = [s for s in result["journey"] if not s["ok"]] + [s for d in result["docs"] for s in d["stages"] if not s["ok"]]
+            stages = [s, probe_render(p, text, links, scratch)]
+            if found and not os.path.exists(str(p)):
+                continue
+            left -= found
+            result["docs"].append({"doc": p.name, "stages": stages})
+    if a.board:
+        result["drafts"] = drafts
+    fails = [s for s in result["journey"] + result.get("board", []) if not s["ok"]] + [s for d in result["docs"] for s in d["stages"] if not s["ok"]]
     result["ok"] = not fails
     if not a.no_record:
         record({**result, "docs": [{"doc": d["doc"], "stages": [{"stage": s["stage"], "ok": s["ok"]} for s in d["stages"]]}
@@ -390,13 +587,21 @@ def cmd_probes(a):
         print("journey (a synthetic doc in a scratch repo):")
         for s in result["journey"]:
             print("  %s %-8s %s" % ("ok  " if s["ok"] else "FAIL", s["stage"], s["detail"]))
+        if a.board:
+            print("the board on this host:")
+            for s in result["board"]:
+                print("  %s %-8s %s" % ("ok  " if s["ok"] else "FAIL", s["stage"], s["detail"]))
         for d in result["docs"]:
             print("%s:" % d["doc"])
-            for s in d["stages"]:
-                print("  %s %-8s %s" % ("ok  " if s["ok"] else "FAIL", s["stage"], s["detail"]))
+            for s in d["stages"]:   # a FAIL line names its doc: the nightly step quotes the line alone
+                print("  %s %-8s %s" % (("ok  ", s["stage"], s["detail"]) if s["ok"] else
+                                        ("FAIL", s["stage"], "%s: %s" % (d["doc"], s["detail"]))))
+        if result.get("drafts"):
+            print("not probed, a draft with a blank left to fill: %s" % ", ".join(result["drafts"]))
         if result["fenced"]:
-            print("%d doc%s of a confidential scope: fenced, not probed or named here" % (
-                result["fenced"], "" if result["fenced"] == 1 else "s"))
+            who = " (%s)" % ", ".join(result["fenced_repos"]) if result.get("fenced_repos") else ""
+            print("%d doc%s of a confidential scope%s: fenced, not probed here" % (
+                result["fenced"], "" if result["fenced"] == 1 else "s", who))
         print(NOT_PROBED)
         print("probes: %s" % ("every stage holds" if not fails else "%d stage%s broken" % (len(fails), "" if len(fails) == 1 else "s")))
     return 0 if not fails else 1
@@ -410,7 +615,7 @@ RANK = {"observed": 0, "stale": 1, "source_missing": 2, "inaccessible": 3}
 NOT_SEEN = ("stale", "source_missing", "unread", "inaccessible")
 TIME_KEYS = ("time", "ts", "at", "as_of", "created", "timestamp", "date", "ended", "started")   # as_of: ops' rows; created: its intake;
 # ended, started: build-review's (the finish review)
-ROOTS = ("{log}", "{config}", "{anchor}", "{repo}")
+ROOTS = ("{pool}", "{log}", "{config}", "{anchor}", "{repo}")
 OWN_ROOTS = ("{anchor}", "{repo}")   # the scope's own: a record there wakes it; a shared log's only when marked
 # what a confidential scope's profile source says in place of its own words (finding 1, S3's first review)
 NEUTRAL = {"source_missing": "nothing there", "inaccessible": "not readable on this host", "unread": "nothing reads it yet",
@@ -426,6 +631,9 @@ def valid_day(v):
 
 class Refused(Exception):
     """A refusal the verb names and exits 2 on (never 1, which means blind spots: AGENTS.md's probe trap)."""
+
+
+OLD_CORE = "the regatta core predates %s: update the regatta plugin"
 
 
 def state_dir():
@@ -452,6 +660,13 @@ def source_problem(s, where):
         return "%s: source %s: its `at` starts with none of %s" % (where, s["id"], ", ".join(ROOTS))
     if k == "verb" and not (isinstance(s.get("name"), str) and s["name"] and "/" not in s["name"]):
         return "%s: source %s: a verb needs a tool's name" % (where, s["id"])
+    in_pool = k == "path" and s["at"].startswith("{pool}")
+    if in_pool and not re.fullmatch(r"\{pool\}(/[a-z0-9][a-z0-9.-]*)+", s["at"]):
+        return "%s: source %s: a pooled source is one record's file, {pool}/<name>" % (where, s["id"])
+    if in_pool and s.get("wakes") and s["at"] != pooled.ROOT + pooled.VERDICTS:
+        return "%s: source %s: no mark is kept for a pooled record but the desk's verdicts, so it cannot wake" % (where, s["id"])
+    if s.get("role") is not None and not (in_pool and s["role"] in pooled.HOMES):
+        return "%s: source %s: role is %s, on a pooled source alone" % (where, s["id"], " or ".join(pooled.HOMES))
     if s.get("need") is not None and s.get("need") not in ("any", "all"):
         return "%s: source %s: need is any or all, not %r" % (where, s["id"], s.get("need"))
     fd = s.get("fresh_days")
@@ -459,6 +674,13 @@ def source_problem(s, where):
         return "%s: source %s: fresh_days is no number" % (where, s["id"])
     if s.get("reader") is not None and not isinstance(s.get("reader"), str):
         return "%s: source %s: reader is no name" % (where, s["id"])
+    cf = s.get("config")
+    if cf is not None and not (k == "verb" and isinstance(cf, str) and cf and not cf.startswith("/")
+                               and ".." not in cf.split("/") and "\0" not in cf):
+        return "%s: source %s: config is a verb's file under the config dir" % (where, s["id"])
+    ce = s.get("config_env")
+    if ce is not None and not (cf and isinstance(ce, str) and re.fullmatch(r"[A-Z][A-Z0-9_]*", ce)):
+        return "%s: source %s: config_env is the variable that names a verb's config file" % (where, s["id"])
     return None
 
 
@@ -505,7 +727,7 @@ def file_sha(p):
         return None
     try:
         raw = json.dumps(json.loads(raw), sort_keys=True, separators=(",", ":")).encode("utf-8")
-    except ValueError:
+    except (ValueError, RecursionError):
         pass
     return hashlib.sha256(raw).hexdigest()
 
@@ -517,7 +739,10 @@ def parse_time(v):
         except (OverflowError, OSError, ValueError):
             return None
     t = schema.read_time(v, date_ok=True)
-    return None if t is None else t if t.tzinfo else t.astimezone()
+    try:
+        return None if t is None else t if t.tzinfo else t.astimezone()
+    except (OverflowError, OSError, ValueError):   # a year 1 has no local time
+        return None
 
 
 def newest_value(p):
@@ -532,7 +757,7 @@ def newest_value(p):
             for line in reversed(tail.strip().splitlines() if p.suffix == ".jsonl" else [tail]):
                 try:
                     rec = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):
                     continue
                 for k in TIME_KEYS if isinstance(rec, dict) else ():
                     t = parse_time(rec.get(k)) if rec.get(k) not in (None, "") else None
@@ -584,6 +809,48 @@ def peer(name):
     return hits[0] if hits else common.tool(name)
 
 
+_USAGE = {}
+
+
+def usage_peer():
+    """usage-report as a module, loaded once; None where it is not installed or does not load."""
+    if "m" not in _USAGE:
+        tool = peer("usage-report")
+        try:
+            _USAGE["m"] = common.load_source("usage_for_evolve", str(tool)) if tool else None
+        except (Exception, SystemExit):   # cq: broad-except a peer's header may raise or exit; a sensor unread, never this run's end
+            _USAGE["m"] = None
+    return _USAGE["m"]
+
+
+def usage_fence(reg):
+    """A test of a repo key: whether usage-report drops that repo's rows before they leave a host, for a confidential
+    word in its name or a confidential checkout in its folder. Judged on REG, the caller's one registry read, and built
+    once for it. With no usage-report nothing is dropped, and the off-yard sensor itself reads as unseen; words that
+    do not read hide all."""
+    if _USAGE.get("fence", (None,))[0] is not reg:
+        _USAGE["fence"] = (reg, _usage_fence(reg))
+    return _USAGE["fence"][1]
+
+
+def _usage_fence(reg):
+    usage = usage_peer()
+    if usage is None:
+        return lambda key: False
+    try:
+        parsed = (reg, False)
+        why = usage.confidential_peers(parsed)[0]
+        if why and why != usage.HELD_NODE_WHY:   # fence_rows' rule: a node that cannot be told may name any member
+            return lambda key: True
+        hit = usage.fence_hit(usage.fence_words(parsed), usage.floor_parts(parsed))
+        # each confidential entry as written: a glob the registry's `repos` do not list is refused at the push too
+        closed = [e for sc in common.confidential_scopes(reg=reg).values() for e in sc.get("repos") or () if isinstance(e, str) and e.strip()]
+        closed += usage.confidential_names(parsed)[3]
+        return lambda key: hit(key) or any(wakes.reaches(e, usage.project_path(key)) for e in closed)
+    except (Exception, SystemExit):   # cq: broad-except the fence's sources are a peer's; unreadable is hidden
+        return lambda key: True
+
+
 _SECTION = {}
 
 
@@ -594,7 +861,7 @@ def section_text():
         f = d / "evolve-scope.md" if (d / "evolve-scope.md").is_file() else d / "dream-scope.md"
         try:
             _SECTION["t"] = (f.name, f.read_text(encoding="utf-8"))
-        except OSError:
+        except (OSError, ValueError):
             _SECTION["t"] = (None, "")
     return _SECTION["t"]
 
@@ -619,7 +886,7 @@ def anchor_text(scope, fenced_by):
         if scope.anchor is not None and not (fenced_by and fenced_by(scope.anchor)):
             try:
                 scope._anchor_text = (scope.anchor / ".claude" / "scope-pass.md").read_text(encoding="utf-8")
-            except OSError:
+            except (OSError, ValueError):   # no UTF-8 names no source
                 pass
     return scope._anchor_text
 
@@ -694,15 +961,9 @@ def _atlas_key(role):
 
 
 def layer_roots():
-    """Forms of the knowledge layer's checkout (`common.overlay_root()` and `atlas/layer`), never hardcoding its name."""
-    pts = []
-    ov = getattr(common, "overlay_root", lambda: None)()
-    if ov:
-        pts.append(ov)
+    """Forms of the knowledge layer's checkout (`atlas/layer`), never hardcoding its name."""
     _, lyr = _atlas_key("layer")
-    if lyr:
-        pts.append(lyr)
-    return forms(pts) if pts else set()
+    return forms([lyr]) if lyr else set()
 
 
 def vault_info():
@@ -718,12 +979,30 @@ class Scope:
     the anchor is neither fenced nor the knowledge layer (a profile placed in the layer is a profile_error);
     the `atlas` scope (or an open scope anchored on the layer) keeps its `evolve/` records in the vault."""
 
-    def __init__(self, name, sc, repos, lens_doc, fenced_by=None, vault=None, layers=None):
+    def __init__(self, name, sc, repos, lens_doc, fenced_by=None, vault=None, layers=None, reg=None):
         self.name, self.sc = name, sc
         self.confidential = sc.get("confidential") is True
         self.label = scope_label(name, sc)
         keys = common.scope_members(sc, repos)
-        self.members = [Path(k) if k.startswith("/") else Path(common.PROJECTS) / k for k in keys]
+        listed = len(keys)
+        keys = [k for k in keys if _resolves(_key_path(k))]   # one that is no path is no member, and never quiet
+        self.no_path = listed - len(keys)
+        self.members = [_key_path(k) for k in keys]
+        # a member the clone policy keeps off this yard, and that is not here. A confidential scope has none: its rows
+        # are dropped before usage leaves a host, so an absent member there stays `inaccessible` and blocks quiet
+        self.reg = reg
+        if reg is not None and not hasattr(common, "repo_clones_on"):
+            raise Refused(OLD_CORE % "common.repo_clones_on")
+        self.off_yard = {m for k, m in zip(keys, self.members)
+                         if reg is not None and not self.confidential and wakes.absent(m)   # first: the policy resolves every scope's entries
+                         and not common.repo_clones_on(k, reg, common.host_name())}
+        if self.off_yard:   # an open member usage-report's fence hides loses its rows at the push too: `inaccessible`
+            hidden = usage_fence(reg)
+            self.off_yard = {m for m in self.off_yard if not hidden(common.repo_key(m))}
+        self.own_since = None   # the cutoff for what only this host can read (scope_state)
+        self.wake_hashes, self.unseen = {}, None   # why its off-yard calls cannot be seen
+        self.uncounted = None   # why the desk's own copy cannot say its verdicts
+        self.pool, self.fenced, self.verdicts_cell = None, None, None   # scope_cells': the fleet's records, its fence
         ms = sc.get("repos")
         first = ms[0] if isinstance(ms, list) and ms else None
         self.anchor = (Path(first) if first.startswith("/") else Path(common.PROJECTS) / first) \
@@ -737,12 +1016,18 @@ class Scope:
         # a registry change wakes the scope (finding 7): its own entry and the members it resolves to
         self.reg_sha = hashlib.sha256(json.dumps({"scope": sc, "members": keys}, sort_keys=True).encode()).hexdigest()
         self.refs, self.git_changed, self.sessions_at = {}, False, None
+        self.berth, self.heard, self.unfetched, self.uncommitted = None, None, [], False   # evolve_baseline's
+        self.aged = False   # pool_wakes: the baseline is older than a host's copy reaches
+        self.since, self.opened_on = None, None   # coverage's --since; the records branches the pass's opening run heard of
+        self.texts, self.apart = {}, []   # texts(), and those this host's own last pass did not run under (scope_state)
+        self.own_cutoff = None   # of this host's own last pass under them, or of its last of all
         cfg_prof = Path(common.CONFIG) / "aurora" / "scopes" / ("%s.json" % name)
         # a confidential scope's profile is the config dir's alone, in every run: its own run and a global run
         # read one file, a global run never opens its anchor, and surface() fences that file's own paths
         # (S3's contract; S5's landing review, two rounds)
         anc_prof = (self.anchor / ".claude" / "evolve-scope.json") \
             if (self.anchor is not None and not self.confidential
+                and self.anchor not in self.off_yard
                 and not (fenced_by and fenced_by(self.anchor))) else None
         self.profile_file = cfg_prof
         self.profile, self.profile_error = {}, None
@@ -759,9 +1044,26 @@ class Scope:
                 if why:
                     raise ValueError(why)
                 self.profile = prof
-            except (OSError, ValueError, TypeError) as e:
+            except (OSError, ValueError, TypeError, RecursionError) as e:
                 detail = type(e).__name__ if not isinstance(e, ValueError) or isinstance(e, json.JSONDecodeError) else str(e)
                 self.profile_error = "the profile cannot be read" + ("" if self.confidential else " (%s)" % detail)
+
+    def findings_cap(self):
+        """(cap, source): the most findings one pass of this scope proposes — the profile's `findings_max`,
+        else the schema's default. A profile in error sets nothing (the pass is held anyway)."""
+        v = self.profile.get("findings_max") if not self.profile_error else None
+        return (v, "profile") if v is not None else (schema.FINDINGS_DEFAULT, "default")
+
+
+def findings_cap_problem(rec, cap, source):
+    """A findings file past its scope's cap, as one line naming the cap and where it came from; None when it holds."""
+    fs = rec.get("findings") if isinstance(rec, dict) else None
+    if isinstance(fs, list) and len(fs) > cap:
+        why = {"profile": "the profile's findings_max",
+               "profile_error": "the default: the scope's profile cannot be read"}.get(
+            source, "the default; a profile's findings_max widens it")
+        return "findings: %d above the scope's findings cap %d (%s)" % (len(fs), cap, why)
+    return None
 
 
 def profile_problem(prof, lens_doc):
@@ -806,6 +1108,9 @@ def profile_problem(prof, lens_doc):
             return "bars[%r]: unknown lens or bad bar" % ln
     if any(not isinstance(q, str) or not q.strip() for q in prof.get("radar_queries") or []):
         return "radar_queries holds a non-string or blank query"
+    fm = prof.get("findings_max")
+    if fm is not None and (isinstance(fm, bool) or not isinstance(fm, int) or not 1 <= fm <= schema.FINDINGS_CEILING):
+        return "findings_max is no whole number from 1 to %d" % schema.FINDINGS_CEILING
     return None
 
 
@@ -813,7 +1118,7 @@ def expand(at, scope):
     """[(path, root_here)] for a path source's `at`: one per member repo for {repo}, else one."""
     log, cfg = str(common.LOG_DIR), str(common.CONFIG)
     if at.startswith("{repo}"):
-        return [(Path(str(m) + at[len("{repo}"):]), m.is_dir()) for m in scope.members]
+        return [(Path(str(m) + at[len("{repo}"):]), m not in scope.off_yard and m.is_dir()) for m in scope.members]
     if at.startswith("{anchor}"):
         tail = at[len("{anchor}"):]
         if scope.vault_records and scope.records_home is not None and tail.startswith("/evolve"):
@@ -821,8 +1126,25 @@ def expand(at, scope):
         if scope.vault_records and scope.records_home is not None and tail.startswith("/meetings") and \
                 (not scope.anchor or not (scope.anchor / "meetings").exists()) and (scope.records_home / "meetings").exists():
             return [(Path(str(scope.records_home) + tail), scope.records_home.is_dir())]
-        return [(Path(str(scope.anchor) + tail), scope.anchor.is_dir())] if scope.anchor else []
-    return [(Path(at.replace("{log}", log, 1).replace("{config}", cfg, 1)), True)]
+        return [(Path(str(scope.anchor) + tail), scope.anchor not in scope.off_yard and scope.anchor.is_dir())] if scope.anchor else []
+    return [(Path(re.sub(r"^\{(log|pool)\}", lambda _: log, at).replace("{config}", cfg, 1)), True)]   # a pooled record's own copy
+
+
+def committed_as_is(path, members):
+    """Whether a head this scope compares holds PATH as it stands, a folder's every file: nothing changed, untracked or
+    ignored there, in one of MEMBERS itself (no nested checkout, nor a vault that is no member), on a branch, no link on the
+    way (git judges the link, not what it names)."""
+    top = next((m for m in members if m in path.parents), None)
+    if top is None or any(p.is_symlink() for p in (path, *path.parents) if top in p.parents):
+        return False
+    at = path if path.is_dir() else path.parent
+    own = _git_read(at, ["rev-parse", "--show-prefix", "--symbolic-full-name", "HEAD"], str(path))
+    prefix, _, head = (own or b"").decode("utf-8", "replace").partition("\n")
+    if prefix != ("" if at == top else "%s/" % at.relative_to(top)) or not head.startswith("refs/heads/"):
+        return False
+    r = _git_read(at, ["--no-optional-locks", "status", "--porcelain", "--untracked-files=all", "--ignored", "--",
+                       "." if at == path else "./" + path.name], str(path))
+    return r is not None and not r.strip()
 
 
 def judge_source(src, scope, fenced_by):
@@ -832,13 +1154,15 @@ def judge_source(src, scope, fenced_by):
     oldest (all), and its change time on the newest member whatever its rank (finding 2: a commit in any
     member wakes the scope, not only in the first)."""
     kind = src["kind"]
+    if kind == "path" and src["at"].startswith(pooled.ROOT):
+        return judge_pooled(src, scope)
     if kind == "verb":
         ok = peer(src["name"])
         return {"state": "observed" if ok else "source_missing", "stale": None, "change": None,
                 "why": None if ok else "the verb %s is not installed" % src["name"]}
     if kind == "git":
         res, need = [], "all"
-        kept = [m for m in scope.members if not fenced_by(m)]
+        kept = [m for m in scope.members if not fenced_by(m) and m not in scope.off_yard]
         for m in kept:
             if not m.is_dir():
                 res.append(("inaccessible", None, "a member repo is not on this host", None))
@@ -846,27 +1170,488 @@ def judge_source(src, scope, fenced_by):
             r = git(m, "log", "-1", "--format=%cI")
             t = parse_time(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
             res.append(("observed", t, None, t) if t else ("source_missing", None, "a member is no git repo with a commit", None))
-        fenced = len(kept) < len(scope.members)
+        fenced = any(fenced_by(m) for m in scope.members)
     else:
         pairs = expand(src["at"], scope)
         if not pairs:
             return {"state": "source_missing", "stale": None, "change": None, "why": "the scope has no named anchor"}
-        kept = [(p, h) for p, h in pairs if not fenced_by(p)]
-        res, need, fenced = [judge_path(p, h) for p, h in kept], src.get("need") or "any", len(kept) < len(pairs)
+        kept = [(p, h) for p, h in pairs if not fenced_by(p)
+                and not any(p == m or m in p.parents for m in scope.off_yard)]
+        res = [judge_path(p, h) for p, h in kept]
+        if src["at"].startswith(OWN_ROOTS):   # a committed file is the heads' to judge: a checkout that catches up writes it anew
+            # but for a pass's own folders, which no head is read for, and under --since, which asks for times
+            tops = [h / d for h in (scope.anchor, scope.records_home) if h for d in ("dreams", "evolve")]
+            by_time = [bool(scope.since) or any(t == p or t in p.parents for t in tops) for p, _ in kept]
+            res = [(st, t, why, w, timed or not (st == "observed" and committed_as_is(p, scope.members)))
+                   for (st, t, why, w), (p, _), timed in zip(res, kept, by_time)]
+        need, fenced = src.get("need") or "any", any(fenced_by(p) for p, _ in pairs)
     if not res:
-        return {"state": "fenced" if fenced else "source_missing", "stale": None, "change": None,
-                "why": "another confidential scope's path" if fenced else "the scope has no member repo"}
+        return {"state": "fenced" if fenced else "not_applicable" if scope.off_yard else "source_missing",
+                "stale": None, "change": None,
+                "why": "another confidential scope's path" if fenced else
+                       "no member cloned on this yard" if scope.off_yard else "the scope has no member repo"}
+    res = [r if len(r) == 5 else (*r, True) for r in res]
     pick = (min if need == "any" else max)(res, key=lambda r: RANK[r[0]])
-    times = [t for st, t, _, _ in res if st == "observed" and t]
+    times = [r[1] for r in res if r[0] == "observed" and r[1]]
     now = dt.datetime.now().astimezone()   # a record stamped ahead (a due date, a fast clock) is read as now (round 5)
-    res = [(st, min(t, now) if t else t, why, w) for st, t, why, w in res]
+    res = [(st, min(t, now) if t else t, why, w, news) for st, t, why, w, news in res]
     # a change is the write, where a file has one (a record stamped before the cutoff and written after it, or
     # stamped ahead of the clock, judged by when it landed: rounds 3, 5); a folder's time is its newest entry's
-    writes = [w or t for st, t, _, w in res if st == "observed" and (t or w)]
+    writes = [w or t for st, t, _, w, news in res if st == "observed" and news and (t or w)]
     # git's change is scope_state's (the heads, outside the pass's output): a HEAD's commit time would count
     # the pass's own dream once it merges (round 4)
     return {"state": pick[0], "why": pick[2], "change": max(writes) if writes and kind != "git" else None,
             "stale": (max(times) if need == "any" else min(times)) if times else None}
+
+
+_POOLS = {}
+
+
+def row_time(row):
+    """A record row's time by the first of its keys that holds one, None for none."""
+    for k in TIME_KEYS:
+        t = parse_time(row.get(k)) if row.get(k) not in (None, "") else None
+        if t:
+            return t
+    return None
+
+
+def the_pool(scope, lens_doc):
+    """The records every host holds of the pooled sources SCOPE has (evolve_pool.Pool), read once a run for each set of them."""
+    if not hasattr(common, "own_mark"):
+        raise Refused(OLD_CORE % "common.own_mark")
+    srcs = [s for ln in lens_doc["lenses"] for s in ln.get("sources") or []] + list(scope.profile.get("sources") or [])
+    names = frozenset(s["at"][len(pooled.ROOT):] for s in srcs if str(s.get("at") or "").startswith(pooled.ROOT))
+    if names not in _POOLS:
+        ms = matchers(scope.reg) if scope.reg else {}
+        got = _POOLS[names] = pooled.Pool(names, usage_peer(), row_time, fence_for(ms), _USAGE.get("stalled"))
+        if got.stalled:   # a share that did not answer once in this run is not waited for again
+            _USAGE["stalled"] = got.calls_why
+    return _POOLS[names]
+
+
+def by_path(scope, members):
+    """Whether one of MEMBERS is registered by its path: no published row can name such a repo, so every copy lacks its rows,
+    or holds them as those of the registered repo it lies in."""
+    resolve = getattr(usage_peer(), "publish_repo_key", None)
+    key_of = resolve((scope.reg, False)) if resolve and scope.reg else None
+    return bool(key_of) and any(key_of(k) != k for k in map(common.repo_key, members))
+
+
+def verdicts_hidden(scope):
+    """The repo of SCOPE, in words, whose verdicts stay on the desk's host, or None: the publisher drops them from every copy."""
+    if scope.confidential:
+        return "a fenced repo"
+    kept = [m for m in scope.members if not scope.fenced(m)]
+    if scope.reg and any(map(usage_fence(scope.reg), map(common.repo_key, kept))):
+        return "a fenced repo"
+    return "a repo registered by its path" if by_path(scope, kept) else None
+
+
+def judge_pooled(src, scope):
+    """judge_source for a `{pool}` record. The desk's verdicts on a repo the fence hides never leave the desk's host, so on
+    any other a scope that has one cannot tell a quiet week from one it may not see."""
+    state, t, why = scope.pool.grade(src)
+    if src["at"] == pooled.ROOT + pooled.VERDICTS and state == "observed" and scope.pool.refs and \
+            scope.pool.home("desk") != scope.pool.me and verdicts_hidden(scope):
+        state, why = "inaccessible", "the verdicts on %s never leave the desk's host" % verdicts_hidden(scope)
+    return {"state": state, "stale": t, "change": None, "why": why}
+
+
+def pool_wakes(scope, old, st, by_since):
+    """(the pooled wake classes with a row the baseline has not seen, the source hashes of this run) for SCOPE against OLD,
+    the baseline's. Every host read leaves its marks, calls of repos cloned here too: the berth that holds every member
+    records what one that does not is judged by. ST the cutoff; BY_SINCE judges the verdicts by it (--since)."""
+    pl, hashes, woke = scope.pool, {k: v for k, v in scope.wake_hashes.items()}, set()
+    kept = [m for m in scope.members if not scope.fenced(m)]
+    keys, known = {common.repo_key(m) for m in kept}, set((scope.reg or {}).get("repos") or {})
+    away = {common.repo_key(m) for m in kept if m in scope.off_yard}
+    named = keys | {str(m) for m in kept}
+
+    @functools.lru_cache(maxsize=None)
+    def takes(project, members):
+        return wakes.member_of(pl.keys.get(project), members, known | keys)
+    everyone, gone = frozenset(keys), frozenset(away)
+    desk = pl.home("desk") == pl.me
+    hidden = pl.refs and scope.verdicts_cell is not None and verdicts_hidden(scope)
+    verdicts = pl.verdict_rows(live=desk and hidden)
+    if scope.verdicts_cell is not None and pl.refs and not (desk and hidden) and verdicts.get(pl.me, True) is None and pl.mine_why:
+        scope.uncounted = pl.mine_why
+    for cls, tallies, ours, watched, on in (
+            (scope.verdicts_cell, verdicts, named.__contains__, named.__contains__, True),
+            ("off-yard-calls", pl.call_rows(), lambda p: takes(p, everyone), lambda p: takes(p, gone), bool(away))):
+        if cls is None:
+            continue
+        since = st.timestamp() if st and by_since and cls != "off-yard-calls" else None
+        # an unread host's calls matter where it clones a member, which scope.unseen says
+        new, marks = pooled.judge(tallies, pooled.class_marks(old, cls), ours, watched, since, unread_wakes=cls != "off-yard-calls")
+        if cls == scope.verdicts_cell and hidden and not desk:   # no copy holds its fenced repo's: the desk's marks stand
+            marks = pooled.class_marks(old, cls)
+        hashes.update({"%s:%s" % (cls, k): v for k, v in marks.items()})
+        if on and (new or cls == "off-yard-calls" and scope.unseen):
+            woke.add(cls)
+        # a copy's first day is pl.span - 1 back, and the baseline's pass may have read one COPY_FRESH_DAYS old: a row of
+        # a day before both may have come and gone since
+        reach = pl.span - 1 - pooled.COPY_FRESH_DAYS
+        scope.aged |= bool(on and pl.refs and st and pl.now - st.timestamp() > reach * 86400)
+    return woke, hashes
+
+
+def _pull_refs(tool):
+    """{"why": None, or why the hosts' records did not come}: the bounded child's part of fetch()."""
+    try:
+        r = subprocess.run([sys.executable, str(tool), "pull", "--refs"], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, timeout=pooled.FETCH_BOUND - 10)
+    except (OSError, subprocess.SubprocessError) as e:
+        return {"why": "usage-report pull --refs: %s" % type(e).__name__}
+    return {"why": None if r.returncode == 0 else ((r.stdout + r.stderr).strip().splitlines() or ["exit %d" % r.returncode])[-1][:200]}
+
+
+def fetch(scope, fenced_by):
+    """What a pass reads that others hold, as they hold it now: its repos' origins (evolve_baseline.fetch), then every
+    host's records (`usage-report pull --refs`). One that did not come is in scope.unfetched, so no quiet rests on it."""
+    baseline.fetch(scope, fenced_by, git)
+    if not pooled.has_home():
+        return
+    tool, why = peer("usage-report"), "usage-report is not installed"
+    if tool:
+        try:
+            got = wakes.bounded(lambda: _pull_refs(tool), pooled.FETCH_BOUND)   # subprocess's own timeout waits on a child a dead mount holds
+            why = got["why"] if got else "usage-report pull --refs ended with no answer"
+        except (OSError, TimeoutError) as e:
+            why = "usage-report pull --refs: %s" % (e if isinstance(e, TimeoutError) else type(e).__name__)
+    if why:
+        scope.unfetched.append("the hosts' records not fetched: " + why)
+
+
+def _json_bytes(raw):
+    """RAW as JSON; None when it is no UTF-8, no JSON, or nested past the parser (RecursionError is no ValueError):
+    one bad data file is one cell, never the end of every scope's run."""
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return None
+
+
+def _json_file(path):
+    try:
+        return _json_bytes(Path(path).read_bytes())
+    except (OSError, ValueError):
+        return None
+
+
+def _git_read(repo, args, spec, unread=None):
+    """git ARGS' output as bytes (git() decodes strictly), None where git says there is none. A read that did not
+    finish (30 s, no git, a killed child) is None too, its SPEC added to the list UNREAD: a slow git is never git's
+    `not there`."""
+    try:
+        r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, timeout=30,
+                           env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    except (OSError, subprocess.SubprocessError):
+        r = None
+    if unread is not None and (r is None or r.returncode < 0):
+        unread.append(spec)
+    return r.stdout if r is not None and r.returncode == 0 else None
+
+
+def _git_json(repo, spec, unread=None):
+    """The JSON a git object holds (`<ref>:<path>`), None where there is none or it was not read (_git_read)."""
+    raw = _git_read(repo, ["show", spec], spec, unread)
+    return None if raw is None else _json_bytes(raw)
+
+
+MIRROR_FRESH_H = 24     # a transcript mirror pulled or pushed longer ago than this leaves week-digest short of a host's sessions
+TRIM_FRESH_DAYS = 7     # trim's night verdict: one a week at least, or Framework overhead reads n 0
+UNREAD_WHY = "a carried findings read did not finish"
+LATER = "9999-12-31"    # a day after every records file: carried_recs reads them all
+
+
+def _stamp(v):
+    """A number as a time (seconds or milliseconds), None for anything else or one out of range (parse_time's
+    guard: a NaN or a huge stamp is no crash of the whole run)."""
+    return parse_time(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _sense_carried(scope, fenced_by, now, fresh_days=None):
+    home = scope.records_home if scope.vault_records else scope.anchor
+    if not home or fenced_by(home):
+        return None
+    unread = []
+    days = [d for d, r in carried_recs(scope, home, LATER, unread).items() if isinstance(r, dict) and valid_day(d)]
+    if days:   # aged by the newest findings' own day: a clone or a touch moves evolve/'s mtime, a records branch never does
+        newest = parse_time(max(days))
+        old = fresh_days is not None and newest is not None and (now - newest).total_seconds() / 86400 > float(fresh_days)
+        if not (unread and old):   # past the window with a read unfinished, a newer record may sit in it
+            return {"state": "observed", "stale": newest}
+    if unread:
+        return {"state": "inaccessible", "why": "a findings read off git did not finish"}
+    return {"state": "source_missing", "why": "no findings in evolve/ and no records branch to read"}
+
+
+NO_MAIN = "git does not name the main checkout this worktree belongs to: which repo the night tunes is unknown"
+
+
+def _trim_tuned(members):
+    """(real paths of the repos the night tunes, why): weekly-run's own rule for `aurora/trim-repos` (absent: the
+    core's checkout; empty: none), WHY where the key does not read (the night then tunes none). A pass may run from a
+    linked worktree, which a scope seldom lists: the default is then the checkout it belongs to, the one the night tunes,
+    unless MEMBERS (a scope's) hold the worktree's own path and not that one; NO_MAIN where git names no checkout."""
+    lines, why = common.config_read("aurora/trim-repos")
+    if why:
+        return set(), why
+    if lines is None:
+        root = str(Path(find_core.hooks()).parents[2])
+        if os.path.isfile(os.path.join(root, ".git")):   # a linked worktree's, or a submodule's, for which git names none
+            main, listed = common.git_checkout(root), {os.path.realpath(str(m)) for m in members}
+            if os.path.realpath(root) not in listed or (main and os.path.realpath(main) in listed):
+                if not main:
+                    return set(), NO_MAIN
+                root = main
+        lines = [root]
+    if any("\0" in r for r in lines):   # Apple's 3.9.6 realpath swallows a NUL
+        return set(), "a line is no path"
+    try:
+        return {os.path.realpath(os.path.expanduser(r)) for r in lines if r}, None
+    except ValueError:   # a NUL in a line is no path
+        return set(), "a line is no path"
+
+
+def _trim_ledgers(members):
+    """([(repo, vertical)], [file]): each member's trim verticals, keyed as trimlib's night_dir keys the night's ledger
+    (the vertical's own `repo`, a slash a `__`, else `repo`; its `vertical`, else `coding`), and the files that do not
+    load: the night runs each by its name and fails on it (trimlib's load_vertical), so no new verdict can come."""
+    out, torn = [], []
+    for m in members:
+        try:   # 3.9's is_dir raises EACCES on an unreadable member: that member unjudged, never a crash
+            files = sorted((m / "trim").glob("*.json")) if (m / "trim").is_dir() else []
+        except OSError:
+            continue
+        for vf in files:
+            if vf.name.startswith("."):   # an AppleDouble copy is no vertical (weekly-run's verticals())
+                continue
+            v = _json_file(vf)
+            if not isinstance(v, dict):
+                torn.append("%s/trim/%s" % (m.name, vf.name))
+                continue
+            out.append((str(v.get("repo") or "").strip("/").replace("/", "__") or "repo", str(v.get("vertical") or "coding")))
+    return out, torn
+
+
+def _trim_newest(ledgers, usage):
+    """{"best": the newest night verdict's `at` as ISO, or None, "held": whether any host's ledger is here} over usage-report's data folder and the core's log
+    dir (usage-report's trim line reads both: trimlib.night_verdicts). Run in wakes.bounded's child: the data
+    folder may be a share that stops answering."""
+    roots = [str(common.LOG_DIR)]
+    if usage is not None:
+        try:
+            roots.insert(0, str(usage.data_dir()))
+        except (Exception, SystemExit):   # cq: broad-except a peer's config may raise or exit; the log dir alone
+            pass
+    best, held, seen = None, False, set()
+    for root in roots:
+        real = os.path.realpath(root)
+        if real in seen:
+            continue
+        seen.add(real)
+        held = held or bool(globmod.glob(str(Path(globmod.escape(root)) / "*" / "trim")))
+        for repo, vert in ledgers:
+            for f in globmod.glob(str(Path(globmod.escape(root)) / "*" / "trim" / globmod.escape(repo) / globmod.escape(vert) / "verdict.json")):
+                rec = _json_file(f)
+                t = parse_time(rec.get("at")) if isinstance(rec, dict) else None
+                best = t if t and (best is None or t > best) else best
+    return {"best": best.isoformat() if best else None, "held": held}
+
+
+def _sense_trim(scope, fenced_by, now):
+    """Trim's last good output: the newest night verdict (`<data>/<host>/trim/<repo>/<vertical>/verdict.json`) of a
+    member the night tunes (_trim_tuned) that keeps a trim vertical (`<repo>/trim/*.json`). Not judged: a scope with
+    none, a confidential scope (the night never runs its repos), or a data folder that does not answer. The night
+    writes on its own host: where no host's ledger is here, the why says that, never that no verdict was filed."""
+    if scope.confidential or _USAGE.get("stalled"):
+        return None
+    members = [m for m in scope.members if not fenced_by(m)]
+    tuned, unread = _trim_tuned(members)
+    if unread:
+        return {"state": "inaccessible", "why": unread if unread == NO_MAIN else
+                "aurora/trim-repos cannot be read: the night tunes no repo"} \
+            if any(_trim_ledgers(members)) else None
+    ledgers, torn = _trim_ledgers([m for m in members if os.path.realpath(str(m)) in tuned])
+    if torn:
+        return {"state": "inaccessible", "why": "a trim vertical does not read: " + ", ".join(torn)}
+    if not ledgers:
+        return None
+    usage = usage_peer()
+    try:
+        got = wakes.bounded(lambda: _trim_newest(ledgers, usage), wakes.CALLS_BOUND)
+    except TimeoutError as e:
+        _USAGE["stalled"] = "usage-report's data folder: %s" % e
+        return None
+    except OSError:
+        return None
+    if not isinstance(got, dict):
+        return None
+    best = parse_time(got.get("best")) if got.get("best") else None
+    if best is None:
+        return {"state": "source_missing", "why": "trim has filed no night verdict" if got.get("held") else
+                "no trim ledger on this host (the night's host keeps it; usage-report's pull copies it)"}
+    age = (now - best).total_seconds() / 86400
+    return {"state": "stale", "why": "trim's last verdict %.0f days old, fresh within %d" % (age, TRIM_FRESH_DAYS),
+            "stale": best} if age > TRIM_FRESH_DAYS else {"stale": best}
+
+
+def _own_intake(scope):
+    """The per-repo rows a confidential scope's issues have in its own folder, where `ops ingest` keeps them (lighthouse's
+    lib/ops_scopes.py), by the folder's `scope` mark. {} with no such folder; OSError or ValueError where it does not read."""
+    for m in scope.members:
+        at = Path(m) / ".git" / "ops-desk"
+        try:
+            if (at / "scope").read_text(encoding="utf-8").strip() != scope.name:
+                continue
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        try:
+            got = json.loads((at / "intake-state.json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        if not isinstance(got, dict) or not isinstance(got.get("repos"), dict):
+            raise ValueError("no repos in it")
+        return got["repos"]
+    return {}
+
+
+def _sense_intake(scope, fenced_by, now, fresh_days):
+    """ops' per-repo cursor (`intake-state.json`, the desk host's in the pool), by ops_intake's intake_check rule: a member ops reads (its
+    registry entry has a GitHub slug) with no row, or `since: None` and no empty read, is unread; one never
+    reconciled, or reconciled past the lens's window, is stale. A shared intake log a busy repo touches daily
+    otherwise reads every scope fresh (Evolve 2026-12-19: 51 days). No state file, or one that does not read, is no
+    fresh intake either: `ops intake --check` fails closed on both."""
+    reg_repos = (scope.reg or {}).get("repos") if isinstance(scope.reg, dict) else None
+    reg_repos = reg_repos if isinstance(reg_repos, dict) else {}
+    if scope.pool.refs and scope.pool.home("desk") != scope.pool.me:
+        hidden = usage_fence(scope.reg) if scope.reg and not scope.confidential else None
+        if scope.confidential or hidden and any(
+                isinstance(reg_repos.get(k), dict) and isinstance(reg_repos[k].get("github"), str) and "/" in reg_repos[k]["github"] and hidden(k)
+                for m in scope.members if not fenced_by(m) for k in (common.repo_key(m),)):
+            return {"state": "inaccessible", "why": "the intake of a fenced repo never leaves the desk's host"}
+    st, bad, why = scope.pool.intake()
+    if bad:
+        return {"state": bad, "why": why}
+    rows = st.get("repos") if isinstance(st.get("repos"), dict) else {}
+    if scope.confidential:
+        try:
+            rows = dict(rows, **_own_intake(scope))
+        except (OSError, ValueError, RecursionError):
+            return {"state": "inaccessible", "why": "the scope's own intake-state.json does not read"}
+    keys = [common.repo_key(m) for m in scope.members if not fenced_by(m)]
+    if scope.confidential and str(scope.sc.get("yard") or "").lower() == common.host_name() and not any(k in rows for k in keys) and any(
+            isinstance(reg_repos.get(k), dict) and isinstance(reg_repos[k].get("github"), str) for k in keys):
+        # on its own yard ops fences none of them away: with no row at all its folder is missing, or marked for another name
+        return {"state": "stale", "why": "intake: the scope's issues are not read on its own yard"}
+    bad, oldest = [], None
+    for m in scope.members:
+        k = common.repo_key(m) if not fenced_by(m) else None
+        ent = reg_repos.get(k) if k else None
+        slug = ent.get("github") if isinstance(ent, dict) else None
+        # a confidential scope's member ops may fence away: only its rows are judged, never their absence
+        source = isinstance(slug, str) and "/" in slug and not scope.confidential
+        rs = rows.get(k) if k else None
+        if not isinstance(rs, dict):
+            if not source:
+                continue
+            if scope.pool.refs and scope.pool.home("desk") != scope.pool.me:   # a copy drops a row that old
+                bad.append("%s no intake in the last %d days" % (k, pooled.WINDOW_DAYS))
+                continue
+            rs = {}
+        since = rs.get("since") if isinstance(rs.get("since"), str) and rs.get("since") else None
+        t = _stamp(rs.get("reconciled"))
+        unread = since is None and not (t is not None and not rs.get("skip"))
+        oldest = t if t and (oldest is None or t < oldest) else oldest
+        if unread:
+            bad.append("%s unread (since: None)" % k)
+        elif t is None:
+            bad.append("%s reconciled never" % k)
+        elif fresh_days is not None and (now - t).total_seconds() / 86400 > float(fresh_days):
+            bad.append("%s reconciled %.0f days ago" % (k, (now - t).total_seconds() / 86400))
+    if not bad:
+        return {"stale": oldest} if oldest else None
+    why = ("%d member%s unread or past %s days" % (len(bad), "" if len(bad) == 1 else "s", fresh_days)) \
+        if scope.confidential else "; ".join(bad)
+    return {"state": "stale", "why": "intake: " + why, "stale": oldest}
+
+
+@functools.lru_cache(maxsize=None)
+def _digest_peer():
+    """week-digest as a module (its mirror_hosts reads wharf/transcript-mirror by tend's rule); None where it does
+    not load."""
+    tool = peer("week-digest")
+    try:
+        return common.load_source("digest_for_evolve", str(tool)) if tool else None
+    except (Exception, SystemExit):   # cq: broad-except a peer's header may raise or exit; the mirror unjudged
+        return None
+
+
+def _sense_mirror(scope, fenced_by, now):
+    """Each host `wharf/transcript-mirror` names (week-digest's mirror_hosts, tend's own rule): its last whole pull
+    (`<MIRROR_DIR>/<host>.at`) past a day leaves week-digest short of that host's sessions; so does the last whole push
+    of a host the list does not name while its folder holds one of the last 8 days (week-digest's pushed_hosts). And each
+    host `wharf/transcript-senders` names, the Macs the owner types on: with no whole copy of one here the digest lacks
+    the owner's own words, so it is `source_missing`. Not judged: a confidential scope (the mirror never copies one), and
+    with no sender named a linked mirror folder (week-digest never reads through one), a mirror list that does not read
+    (a pulled host cannot be told from a pushed one), or a host off the lists with no such copy left."""
+    top = getattr(common, "MIRROR_DIR", None)
+    dg = _digest_peer() if not scope.confidential else None
+    if dg is None or not hasattr(dg, "mirror_hosts"):
+        return None
+    try:
+        senders, odd, torn = dg.sender_hosts() if hasattr(dg, "sender_hosts") else ([], [], None)
+        odd = [x for x in odd if "named twice" not in x]
+        linked = top is None or top.is_symlink()
+        hosts, _, why = dg.mirror_hosts()
+        came = {} if why or linked else {**dict.fromkeys(hosts, "pulled"), **dict.fromkeys(dg.pushed_hosts(hosts), "pushed")}
+    except (Exception, SystemExit):   # cq: broad-except a peer's reader; the mirror unjudged, never this run's end
+        return None
+    if torn or odd:   # a list that says less than it holds would leave a Mac's silence unsaid
+        return {"state": "inaccessible", "why": "transcript senders: " + (odd or [torn])[0]}
+    old, gone = [], []
+    for h, how in {**dict.fromkeys(senders, "pushed"), **came}.items():
+        try:
+            t = None if linked else _stamp(int((top / ("%s.at" % h)).read_text().strip()))
+        except (OSError, ValueError):
+            t = None
+        if t is None and h in senders:
+            gone.append(h)
+        elif t is None or (now - t).total_seconds() / 3600 > MIRROR_FRESH_H:
+            old.append("%s %s" % (h, "never %s whole" % how if t is None else "%s %.0f h ago" % (how, (now - t).total_seconds() / 3600)))
+    if gone:
+        return {"state": "source_missing", "why": "no whole copy here of the transcripts of " + ", ".join(gone)}
+    return {"state": "stale", "why": "transcript mirror: %s, fresh within %d h" % ("; ".join(old), MIRROR_FRESH_H)} if old else None
+
+
+def sense(src, scope, fenced_by, now):
+    """None, or what a source's own freshness says over its presence: {state?, why?, stale?}. A verb's binary, or a
+    folder's being there, said `observed` for sources whose output had stopped (Evolve 2026-12-19)."""
+    sid = src.get("id")
+    if src.get("kind") == "verb" and src.get("config"):
+        env = os.environ.get(src["config_env"]) if src.get("config_env") else None   # the verb reads it first
+        try:   # expanduser raises RuntimeError on an unknown ~user, os.stat ValueError on a NUL; os.stat, not is_file: 3.9-3.13 raise EACCES from it, 3.14 answers False (a missing file, wrongly)
+            at = Path(env).expanduser() if env else Path(common.CONFIG) / src["config"]
+            there = statmod.S_ISREG(os.stat(at).st_mode)
+        except (FileNotFoundError, NotADirectoryError):
+            there = False
+        except (OSError, ValueError, RuntimeError):   # an unreadable config folder: this cell, never the whole run
+            return {"state": "inaccessible", "why": "%s's config cannot be read here" % src["name"]}
+        if not there:
+            return {"state": "source_missing", "why": "%s has no config here (%s)" % (
+                src["name"], "$%s names no file" % src["config_env"] if env else "%s in the config dir" % src["config"])}
+    if sid == "carried-findings":
+        return _sense_carried(scope, fenced_by, now, src.get("fresh_days"))
+    if sid == "trim":
+        return _sense_trim(scope, fenced_by, now)
+    if sid == "ops-intake":
+        return _sense_intake(scope, fenced_by, now, src.get("fresh_days"))
+    if sid == "week-digest":
+        return _sense_mirror(scope, fenced_by, now)
+    return None
 
 
 def cited_counts(scope, fenced_by):
@@ -881,11 +1666,7 @@ def cited_counts(scope, fenced_by):
         return None
     out = {}
     for f in files:
-        try:
-            with open(f, encoding="utf-8") as fh:
-                rec = json.load(fh)
-        except (OSError, ValueError):
-            continue
+        rec = _json_file(f)
         fs = rec.get("findings") if isinstance(rec, dict) else None   # a model wrote it: every shape checked (round 5)
         for fd in fs if isinstance(fs, list) else []:
             refs = fd.get("evidence_refs") if isinstance(fd, dict) else None
@@ -897,6 +1678,7 @@ def cited_counts(scope, fenced_by):
 
 def scope_cells(scope, lens_doc, fenced_by, now):
     prof = scope.profile
+    scope.pool, scope.fenced = the_pool(scope, lens_doc), fenced_by
     na = set(prof.get("not_applicable") or [])
     excl = prof.get("exclude") or {}
     cited = cited_counts(scope, fenced_by)
@@ -930,11 +1712,20 @@ def scope_cells(scope, lens_doc, fenced_by, now):
                             else "%s (review %s%s)" % (x.get("reason") or "no reason given", review or "none", ", overdue" if overdue else ""))
             else:
                 j = judge_source(src, scope, fenced_by)
+                # carried findings on a records branch count where evolve/ itself is gone (reconcile_carried's read)
+                s = sense(src, scope, fenced_by, now) if j["state"] == "observed" or (
+                    src.get("id") == "carried-findings" and j["state"] == "source_missing") else None
+                if s and s.get("state") in ("source_missing", "inaccessible", "observed") and s["state"] != j["state"]:
+                    j = dict(j, state=s["state"], why=s.get("why"), stale=s.get("stale"))
+                elif s and "stale" in s and (s["stale"] is not None or s.get("state") == "stale"):
+                    j = dict(j, stale=s["stale"])   # a stale source with no time of its own has no age, never the log's
                 state, why = j["state"], j["why"]
                 if state == "observed":
                     ok, rwhy = reader_here(src, scope, fenced_by)
                     if not ok:
                         state, why = "unread", rwhy
+                    elif s and s.get("state") == "stale":
+                        state, why = "stale", s["why"]
                     elif j["stale"] is not None and src.get("fresh_days") is not None:
                         age = (now - j["stale"]).total_seconds() / 86400
                         if age > float(src["fresh_days"]):
@@ -942,66 +1733,79 @@ def scope_cells(scope, lens_doc, fenced_by, now):
                 if j["stale"] is not None:
                     cell["age_days"] = round(max(0.0, (now - j["stale"]).total_seconds() / 86400), 1)
                 cell.update(state=state, why=NEUTRAL.get(state) if hide and why else why)
+            if cell["state"] not in ("excluded", "not_applicable", "fenced"):
+                if src.get("at") == pooled.ROOT + pooled.VERDICTS:
+                    scope.verdicts_cell = sid
+                elif src["id"] == "people":
+                    paths = expand(src["at"], scope)
+                    if paths and not fenced_by(paths[0][0]):
+                        h = file_sha(paths[0][0])
+                        scope.wake_hashes[sid] = h
+                        j.update(change=None, unread=h is None, hashed=True)
             cells.append(cell)
             # the scope's own: its repos, and whatever its profile declares for it alone (round 2: a misfire log)
-            own = src["kind"] == "git" or bool(src.get("_profile")) or str(src.get("at") or "").startswith(OWN_ROOTS)
+            own = src["kind"] == "git" or bool(src.get("_profile")) and not str(src.get("at") or "").startswith(pooled.ROOT) or str(src.get("at") or "").startswith(OWN_ROOTS)
             extra.append({"id": src["id"], "cell": sid, "kind": src["kind"], "collector": src.get("collector"),
-                          "change": j["change"], "wakes": bool(src.get("wakes", own)), "fresh_days": src.get("fresh_days")})
+                          "change": j["change"], "wakes": bool(src.get("wakes", own)),
+                          "hashed": j.get("hashed", False), "unread": j.get("unread", False),
+                          "fresh_days": src.get("fresh_days")})
     return cells, extra
 
 
-PASS_OUTPUT = (":!dreams/", ":!evolve/")   # what the pass itself writes into its anchor: never a change to it
-
-
-def scope_state(scope, fenced_by, base, current=None):
-    """Two values a quiet receipt may not sleep through (rounds 2, 3). The members' branch heads, as values:
-    against the baseline's heads, a change is a commit reachable now and not then that touches anything but
-    the pass's own output (the anchor's `dreams/` and `evolve/`; every other member's whole tree), so a fast-forward of old commits or a worktree's branch
-    wakes the scope and the pass's records branch, or its merge, does not. And the newest time a session of
-    the scope wrote its transcript (stat only, never opened), the pass's own session (--promote --session)
-    left out; a folder is the member's own (its slug, or a worktree's), never a sibling repo's that shares a
-    prefix."""
-    base_refs = (base or {}).get("refs") if isinstance((base or {}).get("refs"), dict) else None
-    # a baseline with no heads to compare is a change, never "git is not judged" (the finish review)
-    scope.refs, scope.git_changed = {}, bool(base) and base_refs is None
-    for m in scope.members:
-        if fenced_by(m) or not m.is_dir():
-            continue
-        r = git(m, "for-each-ref", "--format=%(objectname)", "refs/heads")
-        heads = sorted(set(r.stdout.split())) if r.returncode == 0 else []
-        key = hashlib.sha256(str(m).encode()).hexdigest()[:16]   # no repo's path in the manifest file (round 4)
-        scope.refs[key] = heads
-        if base_refs is None:
-            continue
-        old = base_refs.get(key)
-        new = [h for h in heads if h not in (old or [])]
-        if old is None:
-            scope.git_changed = True
-        elif new:
-            pass_homes = {os.path.realpath(x) for x in (scope.anchor, scope.records_home) if x is not None}
-            outside = PASS_OUTPUT if os.path.realpath(m) in pass_homes else ()
-            q = git(m, "rev-list", "--max-count=1", *new, "--not", *old, "--", ".", *outside)
-            if q.returncode != 0 or q.stdout.strip():
-                scope.git_changed = True
-    skip = {(base or {}).get("pass_session"), current} - {None}   # the last pass's session and this one's
-    newest = 0.0
+def scope_state(scope, fenced_by, base, current=None, since=None):
+    """Compare branch heads and genuine owner sessions; pass launches do not wake a scope."""
+    scope.berth = baseline.berth_of(scope.records_home)
+    baseline.scope_refs(scope, fenced_by, base, git)
+    members = [m for m in scope.off_yard if not fenced_by(m)]
+    if members:
+        scope.unseen = scope.pool.unseen({common.repo_key(m): wakes.clone_hosts(m, scope.reg) for m in members})
+        if scope.pool.refs and by_path(scope, members):
+            scope.unseen = "; ".join(filter(None, (scope.unseen, "no copy holds the calls of a repo registered by its path")))
+        if scope.unseen:
+            print("%s: %s: the work of %s's off-yard repos is unseen, so it is not quiet" % (PROG, scope.unseen, scope.name), file=sys.stderr)
+    mine = _json_file(label_file(scope, ".complete"))
+    mine = mine if isinstance(mine, dict) else {}
+    kept = _json_file(label_file(scope, ".cutoffs"))
+    own = [p for p in [mine, *reversed(kept if isinstance(kept, list) else [])] if isinstance(p, dict) and isinstance(p.get("hashes"), dict)]
+    scope.apart = baseline.apart(mine["hashes"], scope.texts, own=True) if own[:1] == [mine] else []
+    scope.own_cutoff = next((p.get("cutoff") for p in own if not baseline.apart(p["hashes"], scope.texts, own=True)), mine.get("cutoff"))
+    skip = {(base or {}).get("pass_session"), mine.get("pass_session"), current} - {None}   # the last passes' and this one's
+    cutoff = parse_time(since or (base or {}).get("cutoff"))
+    if cutoff is not None and not since:   # what only this host can read, no pass of another host's has seen
+        cutoff = min(cutoff, parse_time(scope.own_cutoff) or dt.datetime.fromtimestamp(0, dt.timezone.utc))
+    scope.own_since = cutoff
+    if cutoff is None:   # nothing to compare a session with, and manifest() then reads none: open no transcript
+        scope.sessions_at = None
+        return
+    cutoff, newest = cutoff.timestamp(), 0.0
     for d in common.login_dirs():
         root = d / "projects"
         for m in scope.members:
-            if fenced_by(m):
+            if fenced_by(m) or m in scope.off_yard:
                 continue
             slug = common.project_slug(m)
             for folder in [root / slug] + sorted(root.glob(globmod.escape(slug) + "--claude-worktrees-*")):
                 if fenced_by(folder):
                     continue
-                for f in folder.glob("*.jsonl"):
+                for f in sorted(folder.glob("*.jsonl"), key=_mtime, reverse=True):   # the newest first: few are opened
                     if f.stem in skip:
                         continue
                     try:
-                        newest = max(newest, f.stat().st_mtime)
+                        stamp = f.stat().st_mtime
+                        if stamp > max(newest, cutoff) and wakes.owner_session(f):
+                            newest = stamp
                     except OSError:
                         continue
+                    except ImportError as e:
+                        raise Refused(OLD_CORE % "transcript.machine_start") from e
     scope.sessions_at = dt.datetime.fromtimestamp(newest).astimezone() if newest else None
+
+
+def _mtime(path):
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
 
 
 def label_path(label, suffix):
@@ -1019,19 +1823,55 @@ def verb_receipt(scope, cell_id, now, days):
     try:
         with open(state_dir() / "receipts" / scope.label.replace(":", "-") / ("%s.json" % cell_id), encoding="utf-8") as fh:
             t = parse_time((json.load(fh) or {}).get("time"))
-    except (OSError, ValueError, AttributeError):
+    except (OSError, ValueError, AttributeError, RecursionError):
         return False
     return bool(t) and (now - t).total_seconds() <= float(days) * 86400
 
 
-def read_baseline(scope):
-    """The last complete pass's manifest, or None."""
-    try:
-        with open(label_file(scope, ".complete"), encoding="utf-8") as fh:
-            b = json.load(fh)
-        return b if isinstance(b, dict) else None
-    except (OSError, ValueError):
+def texts(scope, lens_doc):
+    """The hash of each file a pass runs under, as this host holds them."""
+    return {"lenses": lens_doc["_sha"], "profile": file_sha(scope.profile_file),
+            "north_star": file_sha(Path(common.CONFIG) / "sextant" / "north-star.json"), "registry": scope.reg_sha}
+
+
+def read_baseline(scope, lens_doc, fenced_by, now):
+    """The last complete pass's manifest, whichever berth ran it: the newest on the records home a complete receipt names,
+    of those that ran under this host's own texts() where there is one (evolve_baseline.committed). With none
+    committed, this host's own copy, which earns no quiet (scope.uncommitted); None with neither, or where the copy's heads are keyed by path."""
+    home, scope.uncommitted, scope.texts = scope.records_home, False, texts(scope, lens_doc)
+    if home is not None and not fenced_by(home):
+        b = baseline.committed(scope, scope.texts, functools.partial(_git_json, home), baseline.canonical_sha,
+                               schema.validate, parse_time, now, git)
+        if b is not None:
+            return b
+    b = _json_file(label_file(scope, ".complete"))
+    if not isinstance(b, dict) or baseline.path_keyed(b.get("refs")):
         return None
+    scope.uncommitted = True
+    return b
+
+
+def keep_own(label, m):
+    """M, the manifest of a complete pass of this host's, as its own copy, and M's cutoff as that of its last pass under M's
+    texts: a pass under another may have left out what those read, so its cutoff is not theirs."""
+    label_path(label, ".complete").write_text(json.dumps(m, indent=1) + "\n", encoding="utf-8")
+    kept = _json_file(label_path(label, ".cutoffs"))
+    kept = [p for p in (kept if isinstance(kept, list) else []) if isinstance(p, dict) and p.get("hashes") != m["hashes"]][-49:]
+    label_path(label, ".cutoffs").write_text(json.dumps([*kept, {"hashes": m["hashes"], "cutoff": m["cutoff"]}], indent=1), encoding="utf-8")
+
+
+def write_manifest(sc, suffixes, m, day, opened=True):
+    """Manifest M as this host keeps it, without `why`, which may name a host or a repo: that goes beside it, with the
+    day the run was for, the hash it explains and whether a pass OPENED with it, or its record made it up late."""
+    kept = baseline.bare(m)
+    label_file(sc, "").parent.mkdir(parents=True, exist_ok=True)
+    note = {"day": day, "opened": opened, "manifest_sha": baseline.canonical_sha(kept), "why": m["why"],
+            "branches": baseline.records_heard(sc),   # what carried_by_id reads again for this day
+            "own_since": sc.own_cutoff}   # what only this host can read was judged from here (scope_packet's window)
+    for suffix in suffixes:
+        for tail, obj in (("", kept), (".why", note)):
+            with open(label_file(sc, suffix + tail), "w", encoding="utf-8") as fh:
+                json.dump(obj, fh, indent=1)
 
 
 def manifest(scope, lens_doc, cells, extra, now, since, base):
@@ -1062,30 +1902,63 @@ def manifest(scope, lens_doc, cells, extra, now, since, base):
                          "fresh": not bad, "why": "; ".join(bad) or None})
         if c.get("required") and bad:
             why.append("collector %s: %s" % (c["id"], "; ".join(bad)))
-    hashes = {"lenses": lens_doc["_sha"], "profile": file_sha(scope.profile_file),
-              "north_star": file_sha(Path(common.CONFIG) / "sextant" / "north-star.json"), "registry": scope.reg_sha}
+    hashes = dict(scope.texts)
+    old = (base.get("hashes") or {}) if isinstance(base, dict) else {}
+    if hashes["north_star"] is None:   # a berth without the file: `goals` grades that, and the hash known rides on
+        hashes["north_star"] = old.get("north_star")
+    same = {"north_star"} if old.get("north_star") is None else set()
     changed = ["no complete pass yet"] if not isinstance(base, dict) else \
-        [k for k in hashes if (base.get("hashes") or {}).get(k) != hashes[k]] + (["git"] if scope.git_changed else [])
+        [k for k in hashes if k in scope.apart or k not in same and old.get(k) != hashes[k]] + (["git"] if scope.git_changed else [])
+    explicit_since = since is not None
     if since is None and isinstance(base, dict):
         since = base.get("cutoff")
     st = parse_time(since) if since else None
     if since and st is None:
         why.append("the baseline's cutoff cannot be read")
-    changed_sources = sorted({e["cell"] for e in extra if st and e["wakes"] and e["change"] and e["change"] > st} |
-                             ({"sessions"} if st and scope.sessions_at and scope.sessions_at > st else set()))
+    old_hashes = (base or {}).get("source_hashes") or {}
+    if not isinstance(old_hashes, dict):
+        why.append("the baseline's source hashes cannot be read")
+        old_hashes = {}
+    changed_sources = {e["cell"] for e in extra if st and e["wakes"] and (
+        e["unread"] or (e["hashed"] and not explicit_since and e["cell"] in old_hashes and
+                       old_hashes[e["cell"]] != scope.wake_hashes.get(e["cell"])) or
+        ((not e["hashed"] or e["cell"] not in old_hashes or explicit_since) and e["change"] and
+         e["change"] > (scope.own_since or st)))}   # a file is this host's own to read: no other's pass settles it
+    if st and scope.sessions_at:   # scope_state's cutoff for this host's own
+        changed_sources.add("sessions")
+    woke, marks = pool_wakes(scope, old_hashes, st, explicit_since)
+    if st or scope.unseen:
+        changed_sources |= woke
+    changed_sources = sorted(changed_sources)
     overdue = [c["source"] for c in cells if c.get("overdue")]
     if scope.profile_error:
         why.append(scope.profile_error)
+    if scope.no_path:
+        why.append("%d of its repos in the registry: no path" % scope.no_path)
+    if scope.anchor in scope.off_yard:   # its findings, so its due checks, are not here to read
+        why.append("its anchor is not cloned on this yard")
     if changed:
         why.append("changed: " + ", ".join(changed))
-    if changed_sources:
-        why.append("new records since the last complete pass: " + ", ".join(changed_sources))
+    if scope.uncommitted:
+        why.append("no commit of the records home holds the last pass's manifest: a full pass commits one")
+    why += scope.unfetched
+    if scope.unseen:
+        why.append("off-yard calls unseen: " + scope.unseen)
+    if scope.uncounted:
+        why.append("the desk's verdicts unread: this host's own copy " + scope.uncounted)
+    fresh = [s for s in changed_sources if not (scope.unseen and s == "off-yard-calls" or scope.uncounted and s == scope.verdicts_cell)]
+    if fresh:
+        why.append("new records since the last complete pass: " + ", ".join(fresh))
+    if scope.aged:
+        why.append("the last complete pass is older than the first day a host's copy of the records holds")
     if overdue:
         why.append("an exclusion past its review: " + ", ".join(overdue))
+    cap, cap_src = scope.findings_cap()
     # the cutoff to the microsecond: a file written in the same second after it is a change (its mtime is finer)
     return {"scope": scope.label, "cutoff": now.isoformat(timespec="microseconds"), "since": since,
-            "collectors": out_cols, "hashes": hashes, "refs": scope.refs, "changed": changed, "changed_sources": changed_sources,
+            "collectors": out_cols, "hashes": hashes, "refs": scope.refs, "source_hashes": marks, "changed": changed, "changed_sources": changed_sources,
             "overdue": overdue, "quiet_ok": not why, "why": why,
+            "findings_cap": {"max": cap, "source": cap_src},   # what the pass may propose (a profile change wakes it: hashes)
             "not_judged": ["a due benefit check (the grader, S9)", "whether the owner read a source"]}
 
 
@@ -1098,15 +1971,97 @@ def forms(paths):
     return out
 
 
+def _key_path(key):
+    return Path(key) if key.startswith("/") else Path(common.PROJECTS) / key
+
+
+def _resolves(path):
+    """Whether PATH is one a host can look up: one with a NUL, which Apple's Python 3.9 realpath lets through, or a
+    lone surrogate is not."""
+    try:
+        return b"\0" not in os.fsencode(str(path)) and bool(forms([path]))
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _read_at(path, known):
+    """Whether one of PATH's forms is among KNOWN; a path that does not resolve (a NUL) is none."""
+    try:
+        return bool(forms([path]) & known)
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _known_log_slugs(reg):
+    """Slugs that identify a registered repo key or a verified non-symlink git checkout root (never a
+    descendant folder below a repo, nor a linked checkout, whose folder's name is no repo's unless a scope lists it by its path), so surface() can
+    name fenced `log:<slug>` entries without opening them."""
+    slugs = set()
+
+    def add_path(p):
+        norm = os.path.normpath(os.path.abspath(str(p)))
+        slugs.add(common.project_slug(norm))
+        try:
+            if os.path.exists(norm):
+                slugs.add(common.project_slug(os.path.realpath(norm)))
+        except OSError:
+            pass
+
+    repos = reg.get("repos") or {}
+    for key in repos:
+        add_path(Path(key) if key.startswith("/") else Path(common.PROJECTS) / key)
+    # Verified git checkout roots under PROJECTS (1 or 2 levels deep; never descend into a git root, never follow symlinks)
+    pj = Path(common.PROJECTS)
+    try:
+        top = sorted(pj.iterdir()) if pj.is_dir() else []
+    except OSError:
+        top = []
+    for d1 in top:
+        try:
+            if d1.is_symlink() or not d1.is_dir():
+                continue
+            if (d1 / ".git").exists():
+                if (d1 / ".git").is_dir():
+                    add_path(d1)
+                continue
+            for d2 in sorted(d1.iterdir()):
+                try:
+                    if not d2.is_symlink() and d2.is_dir() and (d2 / ".git").is_dir():
+                        add_path(d2)
+                except OSError:
+                    continue
+        except OSError:
+            continue
+    # Verified git roots for explicit (non-glob) scope members outside PROJECTS
+    for sc in (reg.get("scopes") or {}).values():
+        if not isinstance(sc, dict) or not isinstance(sc.get("repos"), list):
+            continue
+        for m in sc["repos"]:
+            if not isinstance(m, str) or common.is_glob(m):
+                continue
+            mp = Path(m) if m.startswith("/") else pj / m
+            try:
+                if not mp.is_symlink() and mp.is_dir() and (mp / ".git").exists():
+                    add_path(mp)
+            except OSError:
+                continue
+    return slugs
+
+
 def surface(reg, scopes, lens_doc, fenced_by, now):
     """The surface diff: every registry repo, each entry of the log dir and the config dir, minus what any
-    declared source reads (a source inside an entry opens it one level down, to three). A confidential
-    scope's path is counted, never named; an ignore glob (lenses.json, or the overlay's
+    declared source reads (a source inside an entry opens it one level down, to three). Confidential registry
+    repos and slug-named log entries matching registered keys or verified git roots are named (never opened);
+    profile-declared folders, symlinks, descendant slugs and a torn profile's entries stay withheld
+    (unresolved ones counted in `unobserved_unnamed`). An ignore glob (lenses.json, or the overlay's
     <config>/aurora/surface.json with a reason and a review date, past which it lapses) drops an item."""
-    member_keys = set()
+    member_keys, watched_paths = set(), set()
     repos = reg.get("repos") or {}
     for sc in (reg.get("scopes") or {}).values():
-        member_keys |= set(common.scope_members(sc, repos))
+        ms = [m for m in common.scope_members(sc, repos) if common.is_glob(m) or _resolves(_key_path(m))]
+        member_keys |= set(ms)
+        watched_paths |= forms(_key_path(m) for m in ms if not common.is_glob(m))
+    known_slugs = _known_log_slugs(reg)
     read, secret = set(), set()
     for scope in scopes:
         for ln in lens_doc["lenses"]:
@@ -1114,10 +2069,15 @@ def surface(reg, scopes, lens_doc, fenced_by, now):
                 if src["kind"] == "path":
                     paths = forms(p for p, _ in expand(src["at"], scope))
                     # a confidential profile's own paths name its folders: fenced, counted, never named (round 2)
-                    (secret if scope.confidential and src in (scope.profile.get("sources") or []) else read).update(paths)
+                elif src.get("config"):   # a verb's own config file (sense() reads it)
+                    paths = forms([Path(common.CONFIG) / src["config"]])
+                else:
+                    continue
+                (secret if scope.confidential and src in (scope.profile.get("sources") or []) else read).update(paths)
     torn = any(sc.confidential and sc.profile_error for sc in scopes)   # its folders unknown: name no entry
     cfg = Path(common.CONFIG)
     read |= forms((cfg / "aurora" / "scopes", cfg / "aurora" / "surface.json", cfg / "aurora" / "conformance.json",
+                   cfg / "aurora" / "trim-repos", Path(common.LOG_DIR) / "intake-state.json", Path(common.LOG_DIR) / "refs",   # sense()'s own reads
                    cfg / "atlas", cfg / "sextant" / "north-star.json", state_dir()) + ((common.repos_json(),) if common.repos_json() else ()))
     ignore = list((lens_doc.get("surface") or {}).get("ignore") or [])
     try:
@@ -1126,12 +2086,12 @@ def surface(reg, scopes, lens_doc, fenced_by, now):
             for x in ign if isinstance(ign, list) else []:
                 if isinstance(x, dict) and isinstance(x.get("glob"), str) and (valid_day(x.get("review")) or "") >= now.date().isoformat():
                     ignore.append(x["glob"])
-    except (OSError, ValueError, AttributeError):
+    except (OSError, ValueError, AttributeError, RecursionError):
         pass
-    items, unobserved, fenced, ignored = 0, [], 0, 0
+    items, unobserved, fenced, ignored, unobserved_unnamed = 0, [], 0, 0, 0
 
     def walk(root, tag, rel, depth):
-        nonlocal items, fenced, ignored
+        nonlocal items, fenced, ignored, unobserved_unnamed
         p = root / rel if rel else root
         try:
             kids = sorted(p.iterdir()) if p.is_dir() else []
@@ -1143,13 +2103,23 @@ def surface(reg, scopes, lens_doc, fenced_by, now):
                 ignored += 1
                 continue
             ks = forms([k])
-            if fenced_by(k) or any(x == r or x.startswith(r + os.sep) or r.startswith(x + os.sep) for x in ks for r in secret):
+            if any(x == r or x.startswith(r + os.sep) or r.startswith(x + os.sep) for x in ks for r in secret):
                 fenced += 1
                 continue
-            if ks & read or any(x.startswith(r + os.sep) for x in ks for r in read):
+            seen = bool(ks & read) or any(x.startswith(r + os.sep) for x in ks for r in read)
+            inside = [r for r in read for x in ks if r.startswith(x + os.sep)]
+            if fenced_by(k):   # a source inside it reads it: told by its path, never by opening the folder
+                if tag == "log" and rel is None and not k.is_symlink() and not torn and k.name in known_slugs:
+                    items += 1
+                    if not (seen or inside):
+                        unobserved.append(name)
+                else:
+                    fenced += 1
+                    unobserved_unnamed += not (seen or inside)
+                continue
+            if seen:
                 items += 1
                 continue
-            inside = [r for r in read for x in ks if r.startswith(x + os.sep)]
             # never through a link: the config dir links synced cloud folders, and listing one fetches it (AGENTS.md)
             if inside and depth < 3 and k.is_dir() and not k.is_symlink():
                 walk(root, tag, k.relative_to(root), depth + 1)
@@ -1158,20 +2128,20 @@ def surface(reg, scopes, lens_doc, fenced_by, now):
             if not inside:
                 if torn:
                     fenced += 1
+                    unobserved_unnamed += 1
                 else:
                     unobserved.append(name)
     for key in sorted(repos):
-        if fenced_by(Path(key) if key.startswith("/") else Path(common.PROJECTS) / key):
-            fenced += 1
-            continue
+        kp = Path(key) if key.startswith("/") else Path(common.PROJECTS) / key
         items += 1
-        if key not in member_keys:
+        if key not in member_keys and not _read_at(kp, watched_paths):
             unobserved.append("repo:%s" % key)
     roots = {"log": Path(common.LOG_DIR), "config": cfg}
     for tag in (lens_doc.get("surface") or {}).get("roots") or ["log", "config"]:
         if tag in roots:
             walk(roots[tag], tag, None, 1)
-    return {"items": items, "unobserved": unobserved, "fenced": fenced, "ignored": ignored}
+    return {"items": items, "unobserved": unobserved, "fenced": fenced, "ignored": ignored,
+            "unobserved_unnamed": unobserved_unnamed}
 
 
 def registry_or_refusal():
@@ -1232,8 +2202,8 @@ def cmd_coverage(a):
     ms = matchers(reg)
     vpath, _ = vault_info()
     lroots = layer_roots()
-    scopes = [Scope(n, reg["scopes"][n], repos, lens_doc, fenced_by=fence_for(ms, own=n), vault=vpath, layers=lroots)
-              for n in names if usable(reg["scopes"][n])]
+    scopes = [Scope(n, reg["scopes"][n], repos, lens_doc, fenced_by=fence_for(ms, own=n), vault=vpath, layers=lroots, reg=reg)
+              for n in names if usable(reg["scopes"][n]) and (not a.scope or n == a.scope)]   # no look at another's folders
     result = {"version": 1, "time": now.isoformat(timespec="seconds"), "lenses_sha": lens_doc["_sha"], "scopes": [],
               "surface": {"items": 0, "unobserved": [], "fenced": 0, "ignored": 0}, "bad_scopes": 0 if a.scope else bad_scopes,
               "skipped_confidential": 0}
@@ -1247,9 +2217,12 @@ def cmd_coverage(a):
             result["skipped_confidential"] += 1
             continue
         own_fence = fence_for(ms, own=sc.name)
-        base = read_baseline(sc)
+        if a.open:   # the pass's opening run reads what origin holds now
+            fetch(sc, own_fence)
+            now = dt.datetime.now().astimezone()   # the cutoff comes after it, as `evolve open`'s does
+        base, sc.since = read_baseline(sc, lens_doc, own_fence, now), a.since
         cells, extra = scope_cells(sc, lens_doc, own_fence, now)
-        scope_state(sc, own_fence, base, a.session)
+        scope_state(sc, own_fence, base, a.session, since=a.since)
         counts = {}
         for c in cells:
             counts[c["state"]] = counts.get(c["state"], 0) + 1
@@ -1257,17 +2230,14 @@ def cmd_coverage(a):
         if a.session:
             m["pass_session"] = a.session
         # the global record keeps no heads, and of a confidential scope no hash a guess could be confirmed against
-        rec = {k: v for k, v in m.items() if k != "refs"}
+        rec = {k: v for k, v in m.items() if k not in ("refs", "source_hashes")}
         if sc.confidential:
             rec["hashes"] = {k: v for k, v in m["hashes"].items() if k in ("lenses", "north_star")}
-        result["scopes"].append({"scope": sc.label, "confidential": sc.confidential, "counts": counts, "cells": cells,
+        result["scopes"].append({"scope": sc.name, "confidential": sc.confidential, "counts": counts, "cells": cells,
                                  "manifest": rec, "profile_error": bool(sc.profile_error)})
         if not a.no_record:
             try:
-                label_file(sc, "").parent.mkdir(parents=True, exist_ok=True)
-                for suffix in ("", ".opening") if a.open else ("",):
-                    with open(label_file(sc, suffix), "w", encoding="utf-8") as fh:
-                        json.dump(m, fh, indent=1)
+                write_manifest(sc, ("", ".opening") if a.open else ("",), m, now.date().isoformat())
             except OSError as e:
                 print("%s coverage: the manifest could not be written (%s)" % (PROG, e), file=sys.stderr)
     if not a.scope:
@@ -1275,6 +2245,7 @@ def cmd_coverage(a):
     if not a.no_record:
         append_record("coverage.jsonl", result)
     blind = [c for s in result["scopes"] for c in s["cells"] if c["state"] in NOT_SEEN] + result["surface"]["unobserved"] + \
+        ["an unnamed entry"] * result["surface"].get("unobserved_unnamed", 0) + \
         ["a profile" for s in result["scopes"] if s["profile_error"]] + ["a scope entry"] * result["bad_scopes"] + \
         [c for s in result["scopes"] for c in s["cells"] if c.get("overdue")]   # an overdue cell (the finish review)
     if a.json:
@@ -1294,7 +2265,9 @@ def cmd_coverage(a):
             print("%d confidential scope%s judged only inside it (--scope)" % (n, "" if n == 1 else "s"))
         if not a.scope:
             sf = result["surface"]
-            print("surface: %d items, %d nothing reads%s%s" % (sf["items"], len(sf["unobserved"]),
+            unnamed = sf.get("unobserved_unnamed") or 0
+            print("surface: %d items, %d nothing reads%s%s%s" % (sf["items"], len(sf["unobserved"]) + unnamed,
+                  " (%d of them unnamed; an ignore glob in aurora/surface.json drops one)" % unnamed if unnamed else "",
                   ", %d of a confidential scope (counted, not named)" % sf["fenced"] if sf["fenced"] else "",
                   ", %d ignored" % sf["ignored"] if sf["ignored"] else ""))
             for u in sf["unobserved"]:
@@ -1325,12 +2298,11 @@ def promote(a):
             raise ValueError("it does not hold its schema")
     except (OSError, ValueError) as e:
         raise Refused("no manifest of the pass's opening run to promote (%s): run `coverage --scope %s --open` as the pass starts"
-                      % (type(e).__name__ if isinstance(e, OSError) else e, label))
+                      % (type(e).__name__ if isinstance(e, OSError) else e, a.scope))
     if a.session:
         m["pass_session"] = a.session   # its own transcript is no change to the next run (else the opening run's)
-    with open(label_path(label, ".complete"), "w", encoding="utf-8") as fh:
-        json.dump(m, fh, indent=1)
-    print("%s coverage: %s's baseline is the pass's, cut off %s" % (PROG, label, m.get("cutoff")))
+    keep_own(label, m)
+    print("%s coverage: %s's baseline is the pass's, cut off %s" % (PROG, a.scope, m.get("cutoff")))
     return 0
 
 
@@ -1391,6 +2363,13 @@ def transcripts(since):
                     continue
 
 
+def mirrored_transcripts(since, reg):
+    """(files, fenced) of the transcript mirror, judged by REG, the run's one registry read: the core's
+    mirror_transcripts, nothing on a core older than it."""
+    read = getattr(common, "mirror_transcripts", None)
+    return read(since.timestamp(), reg=reg)[:2] if read else ([], 0)
+
+
 def result_text(body):
     if isinstance(body, str):
         return body
@@ -1409,7 +2388,7 @@ def tool_calls(f, since):
                 continue   # most lines are text: only a tool call or its result is read
             try:
                 ev = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):   # a line nested past the parser's depth is one line lost, never the run
                 continue
             msg = ev.get("message") if isinstance(ev, dict) else None
             content = msg.get("content") if isinstance(msg, dict) else None
@@ -1463,10 +2442,10 @@ def cmd_conformance(a):
                     raise ValueError("scope %s in the registry has no list of repos" % n)
                 unreadable += 1   # nothing to judge its rules on
                 continue
-            sc = Scope(n, scopes_reg[n], reg.get("repos") or {}, lens_doc, fenced_by=fence_for(ms, own=n), vault=vpath, layers=lroots)
+            sc = Scope(n, scopes_reg[n], reg.get("repos") or {}, lens_doc, fenced_by=fence_for(ms, own=n), vault=vpath, layers=lroots, reg=reg)
             if sc.profile_error:
                 if a.scope == n:
-                    raise ValueError("scope %s: %s" % (sc.label, sc.profile_error))
+                    raise ValueError("scope %s: %s" % (sc.name, sc.profile_error))
                 unreadable += 1   # another scope's profile: its rules unknown, the rest still judged
                 continue
             if not sc.profile.get("conformance"):
@@ -1475,7 +2454,7 @@ def cmd_conformance(a):
                 skipped += 1   # its transcripts are fenced here: its rules are judged inside, under --scope
                 continue
             try:
-                groups.append((n, load_rules(sc.profile["conformance"], "scope %s's profile" % sc.label, named=not sc.confidential)))
+                groups.append((n, load_rules(sc.profile["conformance"], "scope %s's profile" % sc.name, named=not sc.confidential)))
             except ValueError:
                 if a.scope == n:
                     raise
@@ -1490,20 +2469,39 @@ def cmd_conformance(a):
         return [Path(k) if k.startswith("/") else Path(common.PROJECTS) / k for k in common.scope_members(scopes_reg[n], reg.get("repos") or {})]
     own = member_sessions(members(a.scope)) if a.scope else None
     scope_m = {n: member_sessions(members(n)) for n, _ in groups if n}
+    # a mirrored file stands under another host's home, so it is a member's by the repo the core gives it: its folder's
+    # name, or an archived one's first cwd, which alone tells a subfolder's session its repo
+    keys = {n: {common.project_slug(common.repo_key(m)) for m in members(n)} for n in set(scope_m) | ({a.scope} - {None})}
+
+    def in_scope(n, repo):
+        return common.project_slug(repo) in keys[n]
+
+    @functools.lru_cache(maxsize=None)
+    def homed(f):
+        return any(in_scope(n, mrepo[f]) for n in keys) if f in mrepo else any(m(f) for m in [own, *scope_m.values()] if m)
     calls, read, fenced, ids = [], 0, 0, {}
-    for f in transcripts(since) if groups else ():
-        if others(f):
+    mfiles, mfenced = mirrored_transcripts(since, reg) if groups else ([], 0)
+    mrepo, mirrored = {f: repo for f, _host, repo in mfiles}, 0
+    fenced += mfenced   # counted by the core, by folder name or an archived one's first cwd; their paths never handed over
+    for f in itertools.chain(transcripts(since), mrepo) if groups else ():
+        if f in mrepo:
+            if a.scope and not in_scope(a.scope, mrepo[f]):
+                continue
+            mirrored += 1   # a total: a host's name may be a confidential scope's node's
+        elif others(f):
             fenced += 1
             continue   # judged on the path before any open (the S1 trap)
-        if own and not own(f):
+        elif own and not own(f):
             continue
         read += 1
         try:
             for c in tool_calls(f, since):
                 if c[0] and c[0] in ids:   # a resumed or forked session carries the same call: counted once,
                     i = ids[c[0]]          # with the outcome a copy knows over one that has no result
-                    if calls[i][-1] == "unknown" and c[-1] != "unknown":
-                        calls[i] = (f,) + c[1:]
+                    kept, known = calls[i][0], calls[i][-1] == "unknown" and c[-1] != "unknown"
+                    # and the file that tells its scope over one that does not (a subfolder's session: its mirrored archive)
+                    if known or (f in mrepo and homed(f) and not homed(kept)):
+                        calls[i] = (kept if homed(kept) and not homed(f) else f,) + (c if known else calls[i])[1:]
                     continue
                 if c[0]:
                     ids[c[0]] = len(calls)
@@ -1513,7 +2511,7 @@ def cmd_conformance(a):
     rows = []
     for n, rules in groups:
         conf_scope = bool(n) and scopes_reg[n].get("confidential") is True
-        inside = {f: scope_m[n](f) for f in {c[0] for c in calls}} if n else None   # once a file, not once a rule
+        inside = {f: in_scope(n, mrepo[f]) if f in mrepo else scope_m[n](f) for f in {c[0] for c in calls}} if n else None   # once a file, not once a rule
         for i, r in enumerate(rules):
             applied = ok = failed = blocked = unknown = 0
             ok_sessions = set()
@@ -1540,19 +2538,20 @@ def cmd_conformance(a):
             cls = "dead" if not applied else "worked_around" if ok >= int(conf.get("workaround_min", 3)) and \
                 len(ok_sessions) >= int(conf.get("workaround_sessions", 2)) else "violated" if ok or failed \
                 else "unknown" if unknown else "holds"   # holds: no breach, or every one refused; unmeasured is not
-            rid = "%s/rule-%d" % (common.scope_marker(n), i + 1) if conf_scope else ("%s/%s" % (n, r["id"]) if n else r["id"])
+            rid = "%s/rule-%d" % (n, i + 1) if conf_scope else ("%s/%s" % (n, r["id"]) if n else r["id"])
             rows.append({"rule": rid, "class": cls, "applied": applied, "breached_ok": ok, "breached_failed": failed,
                          "blocked": blocked, "unknown": unknown, "sessions": len(ok_sessions), "ref": None if conf_scope else r.get("ref")})
     result = {"time": now.isoformat(timespec="seconds"), "days": a.days,
-              "scope": (common.scope_marker(a.scope) if scopes_reg[a.scope].get("confidential") is True else a.scope) if a.scope else None,
-              "transcripts": read, "fenced": fenced, "skipped_confidential": skipped, "unreadable_profiles": unreadable, "rules": rows}
+              "scope": a.scope if a.scope else None,
+              "transcripts": read, "mirrored": mirrored, "fenced": fenced, "skipped_confidential": skipped, "unreadable_profiles": unreadable, "rules": rows}
     if not a.no_record:
         append_record("conformance.jsonl", {**result, "rules": [{k: v for k, v in r.items() if k != "ref"} for r in rows]})
     if a.json:
         print(json.dumps(result, indent=1))
     else:
-        print("%d transcript%s read over %d days%s" % (read, "" if read == 1 else "s", a.days,
-              "; %d of a confidential scope fenced, never opened" % fenced if fenced else ""))
+        print("%d transcript%s read over %d days%s%s" % (read, "" if read == 1 else "s", a.days,
+              "; %d of them from other hosts' mirror" % mirrored if mirrored else "",
+              "; %d of a confidential scope fenced, no call of theirs read" % fenced if fenced else ""))
         if skipped:
             print("%d confidential scope%s' rules judged only inside it (--scope)" % (skipped, "" if skipped == 1 else "s"))
         if unreadable:
@@ -1569,32 +2568,41 @@ def cmd_conformance(a):
     return 0 if rows and all(r["class"] == "holds" for r in rows) else 1
 
 
-def _classes_for_scope(sname, base_classes, doc, explicit=False):
-    out = dict(base_classes or {})
+def _scope_facts(sname, base_classes, doc, explicit=False):
+    """(outcome classes, findings cap, cap source) for the scope a findings file names (its key or label).
+    A scope that cannot be judged keeps lenses.json's classes and the default cap; explicit (`--scope`) refuses."""
+    out, cap = dict(base_classes or {}), (schema.FINDINGS_DEFAULT, "default")
     if not sname:
-        return out
+        return out, cap[0], cap[1]
     reg, bad = common.read_registry()
     if bad or reg is None:
         if explicit:
             raise Refused("the registry cannot be read")
-        return out
+        return out, cap[0], cap[1]
     scopes_reg = reg.get("scopes") or {}
     target = sname if sname in scopes_reg else next(
         (n for n, v in scopes_reg.items() if isinstance(v, dict) and scope_label(n, v) == sname), None)
     if not target or not isinstance(scopes_reg.get(target), dict) or not isinstance(scopes_reg[target].get("repos"), list):
         if explicit:
             raise Refused("no usable scope %r in the registry" % sname)
-        return out
+        return out, cap[0], cap[1]
     ms = matchers(reg)
     vpath, _ = vault_info()
-    sc = Scope(target, scopes_reg[target], reg.get("repos") or {}, doc, fenced_by=fence_for(ms, own=target), vault=vpath)
+    sc = Scope(target, scopes_reg[target], reg.get("repos") or {}, doc, fenced_by=fence_for(ms, own=target), vault=vpath, reg=reg)
     if sc.profile_error:
         if explicit:
-            raise Refused("scope %s: %s" % (sc.label, sc.profile_error))
-        return out
+            raise Refused("scope %s: %s" % (sc.name, sc.profile_error))
+        # Judged at the default, but named as the profile's fault: "the default" alone would tell the reader
+        # to set the findings_max the profile already sets (the landing review, 2026-12-19).
+        return out, cap[0], "profile_error"
     if isinstance(sc.profile.get("outcome_classes"), dict):
         out.update(sc.profile["outcome_classes"])
-    return out
+    cap = sc.findings_cap()
+    return out, cap[0], cap[1]
+
+
+def _classes_for_scope(sname, base_classes, doc, explicit=False):
+    return _scope_facts(sname, base_classes, doc, explicit)[0]
 
 
 def cmd_validate(a):
@@ -1612,7 +2620,7 @@ def cmd_validate(a):
         base_classes, lens_ids = doc.get("outcome_classes"), set(doc.get("_lens_ids") or [])
     except (OSError, ValueError) as e:
         raise Refused("a finding's outcome class is judged against lenses.json, which cannot be read (%s)" % e)
-    explicit_classes = _classes_for_scope(getattr(a, "scope", None), base_classes, doc, explicit=True) if getattr(a, "scope", None) else None
+    explicit = _scope_facts(a.scope, base_classes, doc, explicit=True) if getattr(a, "scope", None) else None
     recs = []
     if a.file.endswith(".jsonl"):
         for n, line in enumerate(raw.splitlines(), 1):
@@ -1629,10 +2637,15 @@ def cmd_validate(a):
         recs = [(k, v) for k, v in d.items()] if a.kind == "theme" and isinstance(d, dict) else [("", d)]
     bad = 0
     for where, rec in recs:
-        classes = explicit_classes
-        if classes is None and a.kind in ("finding", "findings") and isinstance(rec, dict):
-            classes = _classes_for_scope(rec.get("scope"), base_classes, doc, explicit=False) if rec.get("scope") else base_classes
+        classes, cap, cap_src = explicit if explicit is not None else (None, schema.FINDINGS_DEFAULT, "default")
+        if explicit is None and a.kind in ("finding", "findings") and isinstance(rec, dict):
+            classes, cap, cap_src = _scope_facts(rec.get("scope"), base_classes, doc, explicit=False) \
+                if rec.get("scope") else (base_classes, schema.FINDINGS_DEFAULT, "default")
         probs = [str(rec)] if isinstance(rec, ValueError) else schema.validate(a.kind, rec, classes)
+        if a.kind == "findings" and not isinstance(rec, ValueError):   # the scope's cap, past the schema's ceiling
+            over = findings_cap_problem(rec, cap, cap_src)
+            if over:
+                probs.append(over)
         if lens_ids and not isinstance(rec, ValueError):   # a lens lenses.json never declared (the finish review)
             fs = [rec] if a.kind == "finding" else (rec.get("findings") if isinstance(rec, dict) else None)
             for i, f in enumerate(fs if isinstance(fs, list) else []):
@@ -1682,16 +2695,39 @@ def day_or_today(day):
     return d
 
 
+def next_day_week(day):
+    """The rule before the slot, kept while `aurora/pass-slot` is absent: the week the pass's Monday barrier closes, the
+    ISO week of the next day, so a Sunday or a Monday pass carries the same week. The proof by cycle counts such a
+    Sunday receipt for its day's own week (pass_slot.counts_for)."""
+    return (dt.date.fromisoformat(day) + dt.timedelta(days=1)).strftime("%G-W%V")
+
+
 def cycle_for_day(day, cycle=None):
-    if cycle:
-        if not re.fullmatch(schema.CYCLE, cycle):
-            raise Refused("--cycle %r is no ISO week (YYYY-Www)" % cycle)
-        return cycle
-    return dt.date.fromisoformat(day).strftime("%G-W%V")
+    """A pass's cycle: --cycle, else WEEKLY_CYCLE, else the slot's (the core's pass_slot, scope-pass's call too)."""
+    if pass_slot is None:
+        raise Refused(OLD_CORE % "pass_slot")
+    try:
+        name, note = pass_slot.name_cycle(day, cycle, keyless=next_day_week)
+    except pass_slot.SlotError as e:
+        raise Refused(("--cycle %s" if cycle else "%s") % e)
+    if note:
+        print("%s: %s" % (PROG, note), file=sys.stderr)
+    return name
 
 
-def records_branch_name(day):
-    return "claude/%s/%s-scope-pass" % (common.host_name(), day)
+NO_HOST_WORD = "<no host word>"   # scope-pass's: no branch can have it, git refuses it where a record would be made
+NO_BRANCH_WHY = ("no records branch can be named: the scope registry holds an entry that cannot be judged, so whether this "
+                 "host's name may leave cannot be told")
+
+
+def records_branch_name(day, top):
+    """scope-pass's records_branch, for the anchor TOP: the host as a branch of it may carry it (common.own_word)."""
+    try:
+        rule = getattr(common, "own_word", lambda _top: common.host_name())   # none: a core from before the rule
+        word = rule(top) if top else "<no anchor>"
+    except (OSError, RuntimeError, ValueError):   # HostWordError (a RuntimeError), or an older core's own_word error
+        word = NO_HOST_WORD
+    return "claude/%s/%s-scope-pass" % (word, day)
 
 
 def resolve_scope_one(name, lens_doc=None):
@@ -1712,7 +2748,7 @@ def resolve_scope_one(name, lens_doc=None):
     ms = matchers(reg)
     own_fence = fence_for(ms, own=name)
     vpath, vname = vault_info()
-    sc = Scope(name, raw, reg.get("repos") or {}, lens_doc, fenced_by=own_fence, vault=vpath)
+    sc = Scope(name, raw, reg.get("repos") or {}, lens_doc, fenced_by=own_fence, vault=vpath, reg=reg)
     return reg, sc, own_fence, vpath, vname, lens_doc
 
 
@@ -1777,36 +2813,92 @@ def research_status(day, now):
     return {"outside": "stale", "why": "no complete research artefact within 7 days"}
 
 
-def reconcile_carried(sc, day, own_fence):
-    """Read carried `*.findings.json` older than DAY from the scope's records home (or anchor's records/main git)."""
+REF_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
+
+
+def records_ref_recs(sc, home, before, have=(), unread=None):
+    """{day: findings record} from each complete receipt (the state dir's) that names a records branch, read off that
+    branch where reconcilelib reads the same record (recorded_refs: the local branch, origin's, their archived refs once
+    the PR lands, then the primary branch, so an anchor whose HEAD is behind loses none): `evolve record` commits a pass's findings there and leaves the anchor's
+    `evolve/` empty until it merges (Evolve 2026-12-19: carried_total 0 while they sat on an open records PR). A
+    branch deleted after its merge, or never fetched, reads as nothing, never an error; a day in HAVE is not read. UNREAD: as _git_json's."""
+    import reconcilelib  # noqa: PLC0415
+    out, prim = {}, None
+    rdir = state_dir() / "receipts" / sc.label.replace(":", "-")
+    try:
+        files = sorted(rdir.glob("*-receipt.json")) if rdir.is_dir() and (home / ".git").exists() else []
+    except OSError:
+        files = []
+    for f in files:
+        if f.name[:10] in have or f.name[:10] >= before:
+            continue
+        rc = _json_file(f)
+        ref = rc.get("records_ref") if isinstance(rc, dict) and rc.get("receipt") == "complete" else None
+        rday = valid_day(rc.get("day")) if isinstance(rc, dict) else None
+        if not (isinstance(ref, str) and REF_RE.fullmatch(ref) and ".." not in ref) or not rday or rday >= before:
+            continue
+        prim = prim or common.primary_branch(home)
+        for cand in reconcilelib.recorded_refs(ref, prim, "main"):
+            rec = _git_json(home, "%s:evolve/%s.findings.json" % (cand, rday), unread)
+            if isinstance(rec, dict):
+                out[rday] = rec
+                break
+    return out
+
+
+def carried_recs(sc, home, before, unread=None):
+    """{day: findings record} for every day before BEFORE: the records home's `evolve/` files, else its HEAD's, and
+    any day only a complete receipt's records branch holds (records_ref_recs): a file that is no findings record (a
+    leftover `[]`) holds no day. UNREAD, a list, takes each git read that did not finish."""
+    out = {}
+    edir = home / "evolve"
+    try:
+        files = sorted(f for f in edir.glob("*.findings.json") if f.name < ("%s.findings.json" % before)) if edir.is_dir() else []
+    except OSError:
+        files = []
+    for f in files:
+        rec = _json_file(f)
+        if isinstance(rec, dict):
+            out[f.name[:-len(".findings.json")]] = rec
+    if not files and (home / ".git").exists():
+        raw = _git_read(home, ["ls-tree", "--name-only", "HEAD", "evolve/"], "HEAD:evolve/", unread) or b""
+        for rel in sorted(raw.decode("utf-8", "replace").splitlines()):
+            name = os.path.basename(rel)
+            if name.endswith(".findings.json") and name < ("%s.findings.json" % before):
+                rec = _git_json(home, "HEAD:%s" % rel, unread)
+                if isinstance(rec, dict):
+                    out[name[:-len(".findings.json")]] = rec
+    filed, unread = set(out), [] if unread is None else unread
+    out.update(records_ref_recs(sc, home, before, have=filed, unread=unread))
+    if home == sc.records_home and (home / ".git").exists():   # another host's pass, whose baseline this one is judged against
+        def names(ref):
+            raw = _git_read(home, ["ls-tree", "--name-only", ref, "evolve/"], "%s:evolve/" % ref, unread) or b""
+            return [os.path.basename(x) for x in raw.decode("utf-8", "replace").splitlines()]
+        out.update(baseline.findings(sc, home, before, out, filed, names,
+                                     lambda spec: _git_json(home, spec, unread), git, unread))
+    return out
+
+
+def carried_by_id(sc, day, own_fence):
+    """({id: finding}, [what git did not finish]): the carried `*.findings.json` older than DAY from the scope's records
+    home: its files, its HEAD, and the records branches its complete receipts name (carried_recs), a later day's copy winning."""
     home = sc.records_home if sc.vault_records else sc.anchor
-    by_id = {}
+    by_id, unread = {}, []
+    if sc.heard is None:   # no fetch in this run: the branches the day's opening run found at origin, not every one still cached
+        note = _json_file(label_file(sc, ".opening.why"))
+        if isinstance(note, dict) and note.get("day") == day and isinstance(note.get("branches"), list):
+            sc.opened_on = note["branches"]
     if home and not own_fence(home):
-        edir = home / "evolve"
-        try:
-            files = sorted(f for f in edir.glob("*.findings.json") if f.name < ("%s.findings.json" % day)) if edir.is_dir() else []
-        except OSError:
-            files = []
-        for f in files:
-            try:
-                rec = json.load(open(f, encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
+        for _, rec in sorted(carried_recs(sc, home, day, unread).items()):
             for fd in (rec.get("findings") if isinstance(rec, dict) and isinstance(rec.get("findings"), list) else []):
                 if isinstance(fd, dict) and isinstance(fd.get("id"), str):
                     by_id[fd["id"]] = fd
-        if not files and (home / ".git").exists():
-            r = git(home, "ls-tree", "--name-only", "HEAD", "evolve/")
-            for rel in sorted(r.stdout.splitlines()) if r.returncode == 0 else []:
-                if rel.endswith(".findings.json") and os.path.basename(rel) < ("%s.findings.json" % day):
-                    sh = git(home, "show", "HEAD:%s" % rel)
-                    try:
-                        rec = json.loads(sh.stdout) if sh.returncode == 0 else {}
-                    except ValueError:
-                        rec = {}
-                    for fd in (rec.get("findings") if isinstance(rec, dict) and isinstance(rec.get("findings"), list) else []):
-                        if isinstance(fd, dict) and isinstance(fd.get("id"), str):
-                            by_id[fd["id"]] = fd
+    return by_id, unread
+
+
+def reconcile_carried(sc, day, own_fence):
+    """What the carried findings (carried_by_id) owe on DAY; `digest` names their whole content."""
+    by_id, unread = carried_by_id(sc, day, own_fence)
     routed, due_checks, cooldowns = [], [], []
     d_cur = dt.date.fromisoformat(day)
     for fid, fd in sorted(by_id.items()):
@@ -1824,7 +2916,8 @@ def reconcile_carried(sc, day, own_fence):
             left = cd - (d_cur - dt.date.fromisoformat(fday)).days
             if left > 0:
                 cooldowns.append({"id": fid, "proposal": prop, "days_left": left})
-    return {"carried_total": len(by_id), "routed": routed, "due_checks": due_checks, "cooldowns": cooldowns}
+    return {"carried_total": len(by_id), "routed": routed, "due_checks": due_checks, "cooldowns": cooldowns, "unread": unread,
+            "digest": hashlib.sha256(json.dumps(by_id, sort_keys=True).encode()).hexdigest()}
 
 
 def _workflow_in_place(repo):
@@ -1842,7 +2935,7 @@ def scope_readiness(sc, vpath):
     if sc.profile_error:
         return sc.profile_error
     if not sc.anchor:
-        return "scope %s has no anchor (its first repo, named, not a glob)" % sc.label
+        return "scope %s has no anchor (its first repo, named, not a glob)" % sc.name
     if not (sc.anchor / ".git").exists():
         return "its anchor is not cloned here"
     if not vpath or not (vpath / ".git").exists():
@@ -1917,7 +3010,8 @@ def cmd_where(a):
     day = day_or_today(a.day)
     reg, sc, own_fence, vpath, vname, lens_doc = resolve_scope_one(a.scope)
     now = dt.datetime.now().astimezone()
-    why = scope_readiness(sc, vpath)
+    branch = records_branch_name(day, vpath if sc.vault_records else sc.anchor)
+    why = scope_readiness(sc, vpath) or (NO_BRANCH_WHY if NO_HOST_WORD in branch else None)
     stg = staging_dir(sc, day)
     rs = research_status(day, now)
     dl = deep_lens_for(reg, sc, lens_doc, day)
@@ -1937,7 +3031,7 @@ def cmd_where(a):
         ("vault", str(vpath or "MISSING")),
         ("vault-name", vname),
         ("inbox", str(vpath / "inbox" / "upstream" / ("%s.md" % sc.name)) if vpath else "MISSING"),
-        ("records-branch", records_branch_name(day)),
+        ("records-branch", branch),
         ("ready", "yes" if not why else "no — %s" % why),
     ]
     for k, v in rows:
@@ -1972,11 +3066,21 @@ def _append_vault_log(vpath, scope_name, day, word):
     return True
 
 
+def kept_receipt(sc, day):
+    """The day's receipt in the state dir, None where it does not read."""
+    return _json_file(state_dir() / "receipts" / sc.label.replace(":", "-") / ("%s-receipt.json" % day))
+
+
 def _write_state_receipt(sc, day, rc_obj):
+    """Write the day's receipt; False where a quiet one is not written over the same day's complete one."""
     p = state_dir() / "receipts" / sc.label.replace(":", "-") / ("%s-receipt.json" % day)
+    if rc_obj.get("receipt") == "quiet":   # a re-run after the day's pass: its complete receipt names the records branch
+        old = kept_receipt(sc, day)
+        if isinstance(old, dict) and old.get("receipt") == "complete":
+            return False
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(rc_obj, indent=1) + "\n", encoding="utf-8")
-    return p
+    return True
 
 
 def own_session(a):
@@ -1991,7 +3095,8 @@ def cmd_open(a):
     cycle = cycle_for_day(day, a.cycle)
     reg, sc, own_fence, vpath, vname, lens_doc = resolve_scope_one(a.scope)
     if sc.profile_error:
-        raise Refused("scope %s: %s" % (sc.label, sc.profile_error))
+        raise Refused("scope %s: %s" % (sc.name, sc.profile_error))
+    fetch(sc, own_fence)   # before the cutoff: what lands meanwhile is the next pass's
     now = dt.datetime.now().astimezone()
     ran, col_errors = run_collectors(sc, lens_doc, now, record_receipts=True)
     if col_errors:
@@ -1999,61 +3104,71 @@ def cmd_open(a):
     rec = reconcile_carried(sc, day, own_fence)
     rs = research_status(day, now)
     dl = deep_lens_for(reg, sc, lens_doc, day)
-    base = read_baseline(sc)
+    base = read_baseline(sc, lens_doc, own_fence, now)
     cells, extra = scope_cells(sc, lens_doc, own_fence, now)
     scope_state(sc, own_fence, base, a.session)
     m = manifest(sc, lens_doc, cells, extra, now, None, base)
     if a.session:
         m["pass_session"] = a.session
-    label_file(sc, "").parent.mkdir(parents=True, exist_ok=True)
-    for suffix in ("", ".opening"):
-        with open(label_file(sc, suffix), "w", encoding="utf-8") as fh:
-            json.dump(m, fh, indent=1)
+    write_manifest(sc, ("", ".opening"), m, day)
     m_sha = file_sha(label_file(sc, ".opening"))
     why = list(m["why"])
     if rec["due_checks"]:
         why.append("%d benefit check%s due" % (len(rec["due_checks"]), "" if len(rec["due_checks"]) == 1 else "s"))
-    quiet_earned = bool(m["quiet_ok"] and not rec["due_checks"])
+    if rec["unread"]:   # a due check may sit in what was not read
+        why.append(UNREAD_WHY)
+    quiet_earned = bool(m["quiet_ok"] and not rec["due_checks"] and not rec["unread"])
     pkt = {
-        "scope": sc.label, "day": day, "cycle": cycle, "cutoff": m["cutoff"],
+        "scope": sc.name, "day": day, "cycle": cycle, "cutoff": m["cutoff"],
         "deep_lens": dl, "outside": rs["outside"], "outside_detail": rs,
-        "collectors_ran": ran, "reconciled": rec,
+        "collectors_ran": ran, "reconciled": rec, "findings_cap": m["findings_cap"],
         "quiet_ok": quiet_earned, "why": why, "manifest_sha": m_sha,
         "staging": str(staging_dir(sc, day)) if not sc.confidential else None,
     }
-    if a.quiet_exit and quiet_earned:
+    if a.quiet_exit and quiet_earned and os.environ.get("WEEKLY_AGAIN") != "1":   # =1: a pass was asked for, quiet or not
         rc_obj = {"receipt": "quiet", "scope": sc.label, "cycle": cycle, "day": day,
                   "cutoff": m["cutoff"], "cost_usd": 0.0, "manifest_sha": m_sha,
                   "time": now.isoformat(timespec="seconds")}
         if schema.validate("receipt", rc_obj):
             raise Refused("quiet receipt failed schema validation")
-        _write_state_receipt(sc, day, rc_obj)
-        if vpath and (vpath / ".git").exists() and not os.environ.get("EVOLVE_NO_COMMIT"):
+        wrote = _write_state_receipt(sc, day, rc_obj)   # kept: the day's pass stands, in the vault's log too
+        if wrote and vpath and (vpath / ".git").exists() and not os.environ.get("EVOLVE_NO_COMMIT"):
             if _append_vault_log(vpath, sc.name, day, "quiet"):
-                _commit_vault_paths(vpath, vname, "Evolve: %s %s quiet" % (sc.label, day), ["log.md"])
-        pkt["receipt"] = rc_obj
+                _commit_vault_paths(vpath, vname, "Evolve: %s %s quiet" % (sc.name, day), ["log.md"])
+        pkt["receipt"] = rc_obj if wrote else kept_receipt(sc, day)
         if a.json:
             print(json.dumps(pkt, indent=1))
+        elif not wrote:
+            print("evolve open %s: nothing new; the complete receipt of %s is kept" % (sc.name, day))
         else:
-            print("evolve open %s: quiet earned at $0 (cutoff %s)" % (sc.label, m["cutoff"]))
+            # the two hashes a claim's end takes to the cycle store: this pass's manifest, and the one it is quiet against
+            print("evolve open %s: quiet earned at $0 (cutoff %s, manifest %s, baseline %s)" % (
+                sc.name, m["cutoff"], m_sha, baseline.canonical_sha(base) if base else "none"))
         return 3
     if a.json:
         print(json.dumps(pkt, indent=1))
     else:
         print("scope %s (%s): deep-lens %s, outside %s, %d carried (%d due check%s), quiet %s" % (
-            sc.label, cycle, dl, rs["outside"], rec["carried_total"], len(rec["due_checks"]),
+            sc.name, cycle, dl, rs["outside"], rec["carried_total"], len(rec["due_checks"]),
             "" if len(rec["due_checks"]) == 1 else "s", "earned" if quiet_earned else "not allowed — " + "; ".join(why)))
+        print("findings cap: %d (%s)" % (m["findings_cap"]["max"], m["findings_cap"]["source"]))
     return 0
 
 
 def _deterministic_finding_checks(rec, sc, lens_doc):
     """Cold-artefact deterministic checks beyond field types: outcome_classes, lenses, blind-spot sensors, strength n."""
     base_classes = dict(lens_doc.get("outcome_classes") or {})
+    cap, cap_src = (sc.findings_cap() if sc is not None else (schema.FINDINGS_DEFAULT, "default"))
     if sc is not None and not sc.profile_error and isinstance(sc.profile.get("outcome_classes"), dict):
         base_classes.update(sc.profile["outcome_classes"])
     elif isinstance(rec, dict) and rec.get("scope"):
-        base_classes = _classes_for_scope(rec.get("scope"), base_classes, lens_doc, explicit=False)
+        base_classes, rec_cap, rec_src = _scope_facts(rec.get("scope"), base_classes, lens_doc, explicit=False)
+        if sc is None:   # the scope the caller resolved wins; the file's own names it only when none was
+            cap, cap_src = rec_cap, rec_src
     probs = list(schema.validate("findings", rec, base_classes))
+    over = findings_cap_problem(rec, cap, cap_src)
+    if over:
+        probs.append(over)
     lens_ids = set(lens_doc.get("_lens_ids") or [])
     na = set((sc.profile.get("not_applicable") if sc and not sc.profile_error else None) or [])
     fs = rec.get("findings") if isinstance(rec, dict) and isinstance(rec.get("findings"), list) else []
@@ -2104,16 +3219,60 @@ def _load_gate_mod():
     gpath = HERE.parent.parent / "regatta" / "bin" / "gate"
     if not gpath.is_file():
         return None
-    from importlib.machinery import SourceFileLoader
-    return SourceFileLoader("gate", str(gpath)).load_module()
+    return common.load_source("gate", str(gpath))
 
 
 def _gate_log(gate_mod, rec):
     """One gate.jsonl row per critic call, through the gate's own writer, so the meters see the critic's spend."""
     try:
         gate_mod._log(rec)
-    except Exception:   # noqa: BLE001
+    except Exception:  # cq: broad-silent the gate's own log is a peer module's: a lost line never stops the pass
         pass
+
+
+def _cold_packet(fs, sc):
+    """The findings the critic sees: owner preferences and overrule history stripped, a confidential scope's
+    evidence sources numbered rather than named."""
+    cold = []
+    for f in fs:
+        refs = [{"source": ("source-%d" % (j + 1) if sc and sc.confidential else r.get("source")), "count": r.get("count")}
+                for j, r in enumerate(f.get("evidence_refs") or []) if isinstance(r, dict)]
+        cold.append({
+            "id": f["id"], "kind": f.get("kind"), "lens": f.get("lens"),
+            "observation": f.get("observation"), "hypothesis": f.get("hypothesis"),
+            "counterevidence": f.get("counterevidence"), "intervention": f.get("intervention"),
+            "smallest_test": f.get("smallest_test"), "acceptance_check": f.get("acceptance_check"),
+            "benefit_check": f.get("benefit_check"), "proposed_route": f.get("proposed_route"),
+            "evidence_counts": refs,
+        })
+    return cold
+
+
+def _critic_reply(p, sc):
+    """(verdicts, cost) from the critic's finished `claude -p`; ValueError when it gave none."""
+    try:
+        res = json.loads(p.stdout)
+    except ValueError:
+        # what the CLI said instead (27 calls on 2026-12-18/19 logged only "Expecting value", no cause); an open
+        # scope's alone, as the error's type stands for a confidential one's (its text may name a member's path)
+        tail = " ".join((p.stderr or p.stdout or "").split())[-160:]
+        raise ValueError("no JSON from claude -p (exit %s)%s" % (
+            p.returncode, ": " + tail if tail and not (sc is not None and sc.confidential) else ""))
+    if not isinstance(res, dict):
+        raise ValueError("bad critic reply")
+    if res.get("is_error"):
+        # the CLI's own error (a spent login's weekly limit, a sign-in), its words for an open scope alone
+        said = " ".join(str(res.get("result") or "").split())[:160]
+        raise ValueError("claude -p: %s" % (said if said and not (sc is not None and sc.confidential) else "is_error"))
+    got = res.get("structured_output")
+    if not isinstance(got, dict):
+        try:
+            got = json.loads(res.get("result") or "")
+        except ValueError:
+            raise ValueError("bad critic reply: its result is not JSON")
+    if not isinstance(got, dict):
+        raise ValueError("bad critic reply")
+    return got, float(res.get("total_cost_usd") or 0.0)
 
 
 def _run_blinded_critic(rec, sc, require_model=False):
@@ -2125,7 +3284,7 @@ def _run_blinded_critic(rec, sc, require_model=False):
     if gate_mod is None:
         if require_model:
             raise Refused("gate module is missing")
-        return [], {"gate": "skipped", "why": "no gate module", "cost_usd": 0.0}
+        return [], {"gate": "skipped", "why": "no gate module", "failed": True, "cost_usd": 0.0}
     try:
         row = gate_mod.resolve(CRITIC_SITE)
     except Exception as e:   # noqa: BLE001
@@ -2157,19 +3316,11 @@ def _run_blinded_critic(rec, sc, require_model=False):
         except Exception as e:   # noqa: BLE001  (GateError: a guarded source; anything else: the rule could not be read)
             if require_model:
                 raise Refused("%s: %s" % (CRITIC_SITE, str(e).splitlines()[0][:160] if str(e) else type(e).__name__))
-            return [], {"gate": "skipped", "why": "guarded source or guard list unreadable", "cost_usd": 0.0}
-    cold = []
-    for f in fs:
-        refs = [{"source": ("source-%d" % (j + 1) if sc and sc.confidential else r.get("source")), "count": r.get("count")}
-                for j, r in enumerate(f.get("evidence_refs") or []) if isinstance(r, dict)]
-        cold.append({
-            "id": f["id"], "kind": f.get("kind"), "lens": f.get("lens"),
-            "observation": f.get("observation"), "hypothesis": f.get("hypothesis"),
-            "counterevidence": f.get("counterevidence"), "intervention": f.get("intervention"),
-            "smallest_test": f.get("smallest_test"), "acceptance_check": f.get("acceptance_check"),
-            "benefit_check": f.get("benefit_check"), "proposed_route": f.get("proposed_route"),
-            "evidence_counts": refs,
-        })
+            # a guarded source is the rule working (no quote, no send); a rule that could not be read is a failure
+            if type(e).__name__ == "GateError":
+                return [], {"gate": "skipped", "why": "guarded source", "cost_usd": 0.0}
+            return [], {"gate": "skipped", "why": "guard list unreadable", "failed": True, "cost_usd": 0.0}
+    cold = _cold_packet(fs, sc)
     ids = [c["id"] for c in cold]
     item_schema = {"type": "object", "additionalProperties": False, "required": ["verdict", "reason"],
                    "properties": {"verdict": {"type": "string", "enum": ["pass", "drop"]},
@@ -2177,11 +3328,13 @@ def _run_blinded_critic(rec, sc, require_model=False):
     jschema = {"type": "object", "additionalProperties": False, "required": ids,
                "properties": {fid: item_schema for fid in ids}}
     prompt = CRITIC_PROMPT + "\n\nFindings artefact:\n" + json.dumps(cold, indent=1)
-    cbin = os.environ.get("CLAUDE_BIN") or shutil.which("claude")
+    # the gate's resolver (CLAUDE_BIN, PATH, then ~/.local/bin/claude): a launchd job's bare PATH holds no claude
+    cbin = gate_mod.claude_bin() if hasattr(gate_mod, "claude_bin") else (os.environ.get("CLAUDE_BIN") or shutil.which("claude"))
     if not cbin:
         if require_model:
             raise Refused("%s: claude binary not found" % CRITIC_SITE)
-        return [], {"gate": "skipped", "why": "claude not installed", "cost_usd": 0.0}
+        # `failed`: the critic could not run, which `evolve critic` reports with exit 2, never as clean
+        return [], {"gate": "skipped", "why": "claude not installed", "failed": True, "cost_usd": 0.0}
     rec_log = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "host": socket.gethostname().split(".")[0],
                "caller": PROG, "site": CRITIC_SITE, "provider": row.get("provider"), "model": row.get("model"),
                "source": ",".join(sources) or None, "items": len(ids)}
@@ -2189,29 +3342,35 @@ def _run_blinded_critic(rec, sc, require_model=False):
     try:
         cmd = [cbin, "-p", *gate_mod.claude_flags(row), "--output-format", "json",
                "--tools", "", "--setting-sources", "", "--no-session-persistence", "--json-schema", json.dumps(jschema)]
-        p = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=300,
-                           env={k: v for k, v in os.environ.items() if k != "CLAUDECODE"})
-        res = json.loads(p.stdout)
-        got = res.get("structured_output")
-        if not isinstance(got, dict):
-            got = json.loads(res.get("result") or "")
-        cost = float(res.get("total_cost_usd") or 0.0)
-        if res.get("is_error") or not isinstance(got, dict):
-            raise ValueError("bad critic reply")
+        # the gate's env: a token login's token, and where no login is named the walk's pick, routed by every member
+        # (a scope's `login`, a tenant's repos; taken only where all agree), so a spent default login moves to one
+        # with room
+        members = [str(m) for m in (sc.members if sc is not None else [])]
+        if hasattr(gate_mod, "claude_env"):
+            try:
+                cenv = gate_mod.claude_env(repo=members)
+            except TypeError:   # an older gate takes no repo
+                cenv = gate_mod.claude_env()
+        else:   # an older core: as before
+            cenv = {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
+        p = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=300, env=cenv)
+        got, cost = _critic_reply(p, sc)
+        # the ids behind the row's alias (an older core has no served_by)
+        served = gate_mod.served_by(json.loads(p.stdout), row) if hasattr(gate_mod, "served_by") else []
     except Exception as e:   # noqa: BLE001  (claude_flags' GateError on a non-claude row included)
         rec_log.update(status="error", ms=int((time.time() - t0) * 1000), error=str(e)[:200])
         _gate_log(gate_mod, rec_log)
         if require_model:
             raise Refused("%s failed: %s" % (CRITIC_SITE, type(e).__name__))
-        return [], {"gate": "skipped", "why": "call failed (%s)" % type(e).__name__, "cost_usd": 0.0}
-    rec_log.update(status="ok", cost_usd=cost, ms=int((time.time() - t0) * 1000))
+        return [], {"gate": "skipped", "why": "call failed (%s)" % type(e).__name__, "failed": True, "cost_usd": 0.0}
+    rec_log.update(status="ok", cost_usd=cost, ms=int((time.time() - t0) * 1000), model_served=served)
     _gate_log(gate_mod, rec_log)
     issues = []
     for fid in ids:
         v = got.get(fid) if isinstance(got.get(fid), dict) else {}
         if v.get("verdict") == "drop":
             issues.append("critic (%s): %s" % (fid, str(v.get("reason") or "dropped by blinded critic")[:200]))
-    return issues, {"gate": "ran", "model": row.get("model"), "cost_usd": cost, "verdicts": got}
+    return issues, {"gate": "ran", "model": row.get("model"), "model_served": served, "cost_usd": cost, "verdicts": got}
 
 
 def cmd_critic(a):
@@ -2235,9 +3394,9 @@ def cmd_critic(a):
                 raise
             sc = None   # the file names no scope here: the guard cannot be asked, so no model call (below)
         if sc is not None and sc.profile_error:
-            raise Refused("scope %s: %s" % (sc.label, sc.profile_error))
+            raise Refused("scope %s: %s" % (sc.name, sc.profile_error))
         if sc is not None and isinstance(named, str) and named and named not in (sc.name, sc.label):
-            raise Refused("the findings name scope %r, not %s" % (named, sc.label))
+            raise Refused("the findings name scope %r, not %s" % (named, sc.name))
     det = _deterministic_finding_checks(rec, sc, lens_doc)
     if sc is None:
         # the guarded-source rule judges a scope's members: with none resolved, the findings never reach a model
@@ -2247,14 +3406,23 @@ def cmd_critic(a):
     else:
         mod_issues, meta = _run_blinded_critic(rec, sc, require_model=a.require_model)
     all_issues = det + mod_issues
-    out = {"ok": not all_issues, "deterministic": det, "critic": mod_issues, "meta": meta}
+    # A critic that could not run (no claude, a failed call) is no verdict: exit 2, "could not tell", with the
+    # skipped gate and its why in the line, never `clean` (Evolve 2026-12-19: 19 of 19 critics skipped, each read clean).
+    failed = bool(meta.get("failed"))
+    out = {"ok": not all_issues and not failed, "deterministic": det, "critic": mod_issues, "meta": meta}
     if a.json:
         print(json.dumps(out, indent=1))
     else:
         for msg in all_issues:
             print("  FAIL %s" % msg)
-        print("critic: %s (%s)" % ("clean" if not all_issues else "%d issue%s" % (len(all_issues), "" if len(all_issues) == 1 else "s"),
-                                   meta.get("gate")))
+        if failed:
+            print("critic: skipped, the model did not run (%s)%s" % (
+                meta.get("why"), "; %d deterministic issue%s" % (len(det), "" if len(det) == 1 else "s") if det else ""))
+        else:
+            print("critic: %s (%s)" % ("clean" if not all_issues else "%d issue%s" % (len(all_issues), "" if len(all_issues) == 1 else "s"),
+                                       meta.get("gate")))
+    if failed:
+        return 2
     return 0 if not all_issues else 1
 
 
@@ -2265,6 +3433,10 @@ def _plumb_commit_repo(repo, br, main_name, msg, rels):
         return True, ""
     ref = "refs/heads/%s" % br
     old = git(repo, "rev-parse", "-q", "--verify", ref + "^{commit}").stdout.strip()
+    has_origin = git(repo, "remote", "get-url", "origin").returncode == 0
+    _word, ident, why = common.outbound_names(repo) if hasattr(common, "outbound_names") else (None, {}, None)
+    if why:
+        return False, why
     base = old
     if not base:
         for cand in ("refs/remotes/origin/%s" % main_name, "refs/heads/%s" % main_name, "HEAD"):
@@ -2273,7 +3445,7 @@ def _plumb_commit_repo(repo, br, main_name, msg, rels):
                 base = tip
                 break
     with tempfile.TemporaryDirectory(prefix="evolve-rec-") as tmp:
-        env = {**os.environ, "GIT_INDEX_FILE": str(Path(tmp) / "index"), "GIT_TERMINAL_PROMPT": "0"}
+        env = {**os.environ, **ident, "GIT_INDEX_FILE": str(Path(tmp) / "index"), "GIT_TERMINAL_PROMPT": "0"}
 
         def g(*args):
             return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=env)
@@ -2304,7 +3476,7 @@ def _plumb_commit_repo(repo, br, main_name, msg, rels):
                 (repo / r).unlink()
             except OSError:
                 pass
-    if git(repo, "remote", "get-url", "origin").returncode == 0:
+    if has_origin:
         p = subprocess.run(["git", "-C", str(repo), "push", "-q", "origin", "+%s:%s" % (ref, ref)],
                            capture_output=True, text=True, timeout=120, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
         if p.returncode != 0:
@@ -2328,20 +3500,40 @@ def _export_open_findings(sc, day, findings_list):
     return out
 
 
-def _promote_scope_baseline(sc, session=None):
-    src = label_file(sc, ".opening")
-    if not src.is_file():
-        return False
-    try:
-        m = json.loads(src.read_text(encoding="utf-8"))
-        if schema.validate("manifest", m):
-            return False
-    except (OSError, ValueError):
-        return False
-    if session:
-        m["pass_session"] = session
-    label_file(sc, ".complete").write_text(json.dumps(m, indent=1) + "\n", encoding="utf-8")
-    return True
+def opening_fault(m, note, day, drafted=None):
+    """Why the opening manifest M cannot be the baseline of the pass recorded for DAY, or None. NOTE is its sidecar: a
+    half pass is recorded days later, and an opening made since has seen what that pass did not. DRAFTED: when its
+    findings were written, which an opening of the same day may follow too (a retry that died)."""
+    if schema.validate("manifest", m):
+        return "the opening manifest does not hold its schema"
+    if baseline.path_keyed(m.get("refs")):
+        return "the opening manifest is an older evolve's, its repos keyed by path"
+    if note.get("day") not in (None, day):
+        return "the opening manifest is the pass of %s's" % note["day"]
+    cut = parse_time(m["cutoff"])
+    if drafted is not None and cut is not None and drafted < cut.timestamp() - 1:   # a file's clock is the coarser
+        return "the opening manifest is a later run's: the findings were written before it"
+    return None
+
+
+def _on_label(doc, sc):
+    """Put a drafted findings DOC on the scope's stored label, in place: (whether that changed it, {action_id as drafted:
+    as stored}), the ids for the day's text, which quotes them. `open` names a
+    confidential scope to its pass, which may draft by that name, while the stored findings, and each action_id, which
+    hashes its target scope, stay on the marker from cycle to cycle."""
+    if sc.name == sc.label:
+        return False, {}
+    was, ids = json.dumps(doc, sort_keys=True), {}
+    for x in (doc, *doc["findings"]):
+        if x.get("scope") == sc.name:
+            x["scope"] = sc.label
+    for f in doc["findings"]:
+        if f.get("target_scope") == sc.name:
+            f["target_scope"] = sc.label
+            drafted, f["action_id"] = f.get("action_id"), schema.action_id(f["id"], f["action_version"], sc.label)
+            if isinstance(drafted, str) and drafted:
+                ids[drafted] = f["action_id"]
+    return json.dumps(doc, sort_keys=True) != was, ids
 
 
 def cmd_record(a):
@@ -2350,26 +3542,32 @@ def cmd_record(a):
     cycle = cycle_for_day(day, a.cycle)
     _, sc, own_fence, vpath, vname, lens_doc = resolve_scope_one(a.scope)
     if sc.profile_error:
-        raise Refused("scope %s: %s" % (sc.label, sc.profile_error))
+        raise Refused("scope %s: %s" % (sc.name, sc.profile_error))
     now = dt.datetime.now().astimezone()
-    open_m_file = label_file(sc, ".opening")
-    if not open_m_file.is_file():
-        base = read_baseline(sc)
+    open_m_file, unopened = label_file(sc, ".opening"), None   # why the pass's opening manifest cannot be its baseline
+    note = _json_file(label_file(sc, ".opening.why"))
+    if not open_m_file.is_file() or isinstance(note, dict) and note.get("opened") is False:
+        unopened = "the pass opened none (evolve open)"
+        fetch(sc, own_fence)
+        now = dt.datetime.now().astimezone()   # the cutoff comes after it, as `evolve open`'s does
+        base = read_baseline(sc, lens_doc, own_fence, now)
         cells, extra = scope_cells(sc, lens_doc, own_fence, now)
         scope_state(sc, own_fence, base, a.session)
         m = manifest(sc, lens_doc, cells, extra, now, None, base)
         if a.session:
             m["pass_session"] = a.session
-        open_m_file.parent.mkdir(parents=True, exist_ok=True)
-        open_m_file.write_text(json.dumps(m, indent=1) + "\n", encoding="utf-8")
+        write_manifest(sc, (".opening",), m, day, opened=False)   # a second try of this record finds no opening either
     else:
         m = json.loads(open_m_file.read_text(encoding="utf-8"))
+    note = _json_file(label_file(sc, ".opening.why"))
+    note = note if isinstance(note, dict) and note.get("manifest_sha") == file_sha(open_m_file) else {}
     m_sha = file_sha(open_m_file)
     if a.quiet:
-        rec_c = reconcile_carried(sc, day, own_fence)
-        if not m.get("quiet_ok") or rec_c["due_checks"]:
-            reasons = list(m.get("why") or []) + (["benefit check due"] if rec_c["due_checks"] else [])
-            print("%s record: quiet refused for %s — %s" % (PROG, sc.label, "; ".join(reasons) or "not earned"), file=sys.stderr)
+        rec_c, fault = reconcile_carried(sc, day, own_fence), opening_fault(m, note, day)
+        if not m.get("quiet_ok") or rec_c["due_checks"] or rec_c["unread"] or fault:
+            reasons = list(m.get("why") or note.get("why") or []) + ([fault] if fault else []) + (["benefit check due"] if rec_c["due_checks"] else []) + (
+                [UNREAD_WHY] if rec_c["unread"] else [])
+            print("%s record: quiet refused for %s — %s" % (PROG, sc.name, "; ".join(reasons) or "not earned"), file=sys.stderr)
             return 1
         rc_obj = {"receipt": "quiet", "scope": sc.label, "cycle": cycle, "day": day,
                   "cutoff": m.get("cutoff"), "cost_usd": 0.0, "manifest_sha": m_sha,
@@ -2377,14 +3575,14 @@ def cmd_record(a):
         if schema.validate("receipt", rc_obj):
             print("%s record: quiet receipt failed schema check" % PROG, file=sys.stderr)
             return 1
-        _write_state_receipt(sc, day, rc_obj)
-        if vpath and (vpath / ".git").exists():
+        wrote = _write_state_receipt(sc, day, rc_obj)
+        if wrote and vpath and (vpath / ".git").exists():
             _append_vault_log(vpath, sc.name, day, "quiet")
-            ok, err = _commit_vault_paths(vpath, vname, "Evolve: %s %s quiet" % (sc.label, day), ["log.md"])
+            ok, err = _commit_vault_paths(vpath, vname, "Evolve: %s %s quiet" % (sc.name, day), ["log.md"])
             if not ok:
                 print("%s record: vault log commit failed — %s" % (PROG, err), file=sys.stderr)
                 return 1
-        print("evolve record %s: quiet (%s)" % (sc.label, day))
+        print("evolve record %s: %s" % (sc.name, "quiet (%s)" % day if wrote else "the complete receipt of %s is kept" % day))
         return 0
 
     stg = staging_dir(sc, day)
@@ -2396,7 +3594,7 @@ def cmd_record(a):
         if alt_j.is_file():
             f_json, f_md = alt_j, alt_m
     if a.if_drafted and not ((f_json and f_json.is_file()) or (f_md and f_md.is_file())):
-        print("evolve record %s: nothing drafted for %s" % (sc.label, day))
+        print("evolve record %s: nothing drafted for %s" % (sc.name, day))
         return 0
     if not f_json or not f_json.is_file() or not f_md or not f_md.is_file():
         print("%s record: missing drafted evolve/%s.findings.json or evolve/%s.md in %s" % (PROG, day, day, stg), file=sys.stderr)
@@ -2410,9 +3608,8 @@ def cmd_record(a):
     if not md_text.strip():
         print("%s record: evolve/%s.md is empty" % (PROG, day), file=sys.stderr)
         return 1
-    expected_scopes = {sc.name, sc.label}
-    if findings_obj.get("scope") not in expected_scopes:
-        print("%s record: findings scope %r does not match %s" % (PROG, findings_obj.get("scope"), sc.label), file=sys.stderr)
+    if findings_obj.get("scope") not in (sc.name, sc.label):
+        print("%s record: findings scope %r does not match %s" % (PROG, findings_obj.get("scope"), sc.name), file=sys.stderr)
         return 1
     probs = _deterministic_finding_checks(findings_obj, sc, lens_doc)
     if probs:
@@ -2420,7 +3617,23 @@ def cmd_record(a):
             print("%s record: %s" % (PROG, p), file=sys.stderr)
         return 1
 
-    br = records_branch_name(day)
+    relabelled, ids = _on_label(findings_obj, sc)
+    for drafted, stored in ids.items():
+        md_text = md_text.replace(drafted, stored)
+
+    if a.session:
+        m["pass_session"] = a.session   # its own transcript is no change to the next pass, on any berth
+    m, unopened = baseline.bare(m), unopened or opening_fault(m, note, day, _mtime(f_json))
+    m_sha, m_rel = baseline.canonical_sha(m), "evolve/%s%s" % (day, baseline.MANIFEST)
+    m_text = None if unopened else json.dumps(m, indent=1) + "\n"
+    if unopened:
+        print("%s record: no baseline is committed for %s, so its next pass is judged against the one before it, a full pass where "
+              "there is none: %s" % (PROG, sc.name, unopened), file=sys.stderr)
+
+    br = records_branch_name(day, vpath if sc.vault_records else sc.anchor)
+    if NO_HOST_WORD in br:   # before the first write: a receipt must not say complete over a record no branch can hold
+        print("%s record: %s" % (PROG, NO_BRANCH_WHY), file=sys.stderr)
+        return 1
     if sc.vault_records:
         if not vpath or not (vpath / ".git").exists():
             print("%s record: atlas's vault is not configured" % PROG, file=sys.stderr)
@@ -2438,6 +3651,9 @@ def cmd_record(a):
         (vpath / rels[0]).write_text(json.dumps(findings_obj, indent=1) + "\n", encoding="utf-8")
         (vpath / rels[1]).write_text(md_text, encoding="utf-8")
         (vpath / rels[2]).write_text(json.dumps(rc_obj, indent=1) + "\n", encoding="utf-8")
+        if m_text:
+            (vpath / m_rel).write_text(m_text, encoding="utf-8")
+            rels.append(m_rel)
         _append_vault_log(vpath, sc.name, day, "complete")
         ip, _ = _workflow_in_place(vpath)
         if ip is not None and "evolve" not in ip:
@@ -2457,21 +3673,24 @@ def cmd_record(a):
             shutil.rmtree(stg, ignore_errors=True)
     else:
         if not sc.anchor or not (sc.anchor / ".git").exists():
-            print("%s record: scope %s has no cloned anchor" % (PROG, sc.label), file=sys.stderr)
+            print("%s record: scope %s has no cloned anchor" % (PROG, sc.name), file=sys.stderr)
             return 1
         has_dream = (sc.anchor / "dreams" / ("%s.md" % day)).is_file() or (sc.anchor / "dreams" / ("%s-upstream.md" % day)).is_file()
         sp_rc_obj = {}
-        if sc.confidential and not has_dream:
-            sp_chk = subprocess.run([sys.executable, str(HERE / "scope-pass"), "receipt", sc.name, "--day", day],
-                                    capture_output=True, text=True)
-            if sp_chk.returncode != 0:
+        if not has_dream:   # recorded before: under this host's judge, else, for its week, under the one its receipt names
+            for week in ([], ["--cycle", cycle]):
+                sp_chk = subprocess.run([sys.executable, str(HERE / "scope-pass"), "receipt", sc.name, "--day", day, *week],
+                                        capture_output=True, text=True)
+                if sp_chk.returncode == 0 or not sc.confidential:
+                    break
+            if sp_chk.returncode != 0 and sc.confidential:
                 print("%s record: confidential scope requires dreams/%s.md and dreams/%s-upstream.md for export gate" % (PROG, day, day), file=sys.stderr)
                 return 1
             try:
                 sp_rc_obj = json.loads(sp_chk.stdout)
             except ValueError:
                 sp_rc_obj = {}
-        elif has_dream:
+        else:
             sp = subprocess.run([sys.executable, str(HERE / "scope-pass"), "record", sc.name, "--day", day, "--cycle", cycle],
                                 capture_output=True, text=True)
             if sp.stdout:
@@ -2482,15 +3701,14 @@ def cmd_record(a):
                 return sp.returncode
             sp_r = subprocess.run([sys.executable, str(HERE / "scope-pass"), "receipt", sc.name, "--day", day],
                                   capture_output=True, text=True)
-            if sp_r.returncode == 0:
-                try:
-                    sp_rc_obj = json.loads(sp_r.stdout)
-                except ValueError:
-                    sp_rc_obj = {}
+            try:   # verified or not: whose bytes these are
+                sp_rc_obj = json.loads(sp_r.stdout)
+            except ValueError:
+                sp_rc_obj = {}
         if sc.confidential and not (isinstance(sp_rc_obj, dict) and sp_rc_obj.get("verified") is True
                                     and sp_rc_obj.get("sha256") and sp_rc_obj.get("judge_rev")):
             # never `complete` without the export receipt that binds what left to the bytes judged (S5's landing review)
-            print("%s record: confidential scope %s: scope-pass receipt does not verify — not complete" % (PROG, sc.label),
+            print("%s record: confidential scope %s: scope-pass receipt does not verify — not complete" % (PROG, sc.name),
                   file=sys.stderr)
             return 1
         rc_obj = {
@@ -2506,11 +3724,14 @@ def cmd_record(a):
         ae = sc.anchor / "evolve"
         ae.mkdir(parents=True, exist_ok=True)
         rels = ["evolve/%s.findings.json" % day, "evolve/%s.md" % day, "evolve/%s-receipt.json" % day]
-        if f_json.resolve() != (sc.anchor / rels[0]).resolve():
+        if relabelled or f_json.resolve() != (sc.anchor / rels[0]).resolve():
             (sc.anchor / rels[0]).write_text(json.dumps(findings_obj, indent=1) + "\n", encoding="utf-8")
-        if f_md.resolve() != (sc.anchor / rels[1]).resolve():
+        if ids or f_md.resolve() != (sc.anchor / rels[1]).resolve():
             (sc.anchor / rels[1]).write_text(md_text, encoding="utf-8")
         (sc.anchor / rels[2]).write_text(json.dumps(rc_obj, indent=1) + "\n", encoding="utf-8")
+        if m_text:
+            (sc.anchor / m_rel).write_text(m_text, encoding="utf-8")
+            rels.append(m_rel)
         wf_file = sc.anchor / ".claude" / "workflow.json"
         main_name = "main"
         if wf_file.is_file():
@@ -2521,20 +3742,38 @@ def cmd_record(a):
         ok, err = _plumb_commit_repo(sc.anchor, br, main_name, "Evolve: %s %s" % (sc.label, day), rels)
         if not ok:
             print("%s record: records branch commit failed — %s" % (PROG, err), file=sys.stderr)
+            if err.startswith("push failed"):   # committed: the next start sends it, and records nothing again
+                _record_state(sc, day, rc_obj, findings_obj, m_text and m)
             return 1
+        if git(sc.anchor, "remote", "get-url", "origin").returncode == 0:
+            # the dream's pull request may have merged already, days ago or a moment ago: this receipt needs one too
+            try:
+                ld = subprocess.run([sys.executable, str(HERE / "scope-pass"), "land", sc.name, "--day", day], capture_output=True,
+                                    text=True, timeout=300)
+                lands, said = ld.returncode == 0, (ld.stdout or ld.stderr).strip()[-240:]
+            except subprocess.TimeoutExpired:
+                lands, said = False, "scope-pass land did not answer in 300 s"
+            if not lands:
+                print("%s record: recorded, but nothing lands it yet — %s" % (PROG, said), file=sys.stderr)
         if not has_dream and vpath and (vpath / ".git").exists():
             _append_vault_log(vpath, sc.name, day, "complete")
-            ok_v, err_v = _commit_vault_paths(vpath, vname, "Evolve: %s %s" % (sc.label, day), ["log.md"])
+            ok_v, err_v = _commit_vault_paths(vpath, vname, "Evolve: %s %s" % (sc.name, day), ["log.md"])
             if not ok_v:
                 print("%s record: vault log commit failed — %s" % (PROG, err_v), file=sys.stderr)
                 return 1
 
+    _record_state(sc, day, rc_obj, findings_obj, m_text and m)
+    print("evolve record %s: complete (%d finding%s)" % (
+        sc.name, len(findings_obj["findings"]), "" if len(findings_obj["findings"]) == 1 else "s"))
+    return 0
+
+
+def _record_state(sc, day, rc_obj, findings_obj, m):
+    """What a recorded pass leaves on this host: its receipt, its open findings and its own copy of the baseline."""
     _write_state_receipt(sc, day, rc_obj)
     _export_open_findings(sc, day, findings_obj["findings"])
-    _promote_scope_baseline(sc, session=a.session)
-    print("evolve record %s: complete (%d finding%s)" % (
-        sc.label, len(findings_obj["findings"]), "" if len(findings_obj["findings"]) == 1 else "s"))
-    return 0
+    if m:
+        keep_own(sc.label, m)
 
 
 def _inspect_meetings_dir(mdir, repo_root=None):
@@ -2625,6 +3864,37 @@ def cmd_meetings(a):
     else:
         print("meetings: %s" % res["summary"])
     return 0 if ok else 1
+
+
+def folder_fence(reg, own):
+    """(repo, folder in it, "" for the repo) -> True when another confidential scope than OWN lists it, or what it is in, as
+    a member of its own. The core's matcher has no path for a member with no `repos` entry, so the entry itself is asked."""
+    entries = [e for n, sc in common.confidential_scopes(reg=reg).items() if n != own for e in sc.get("repos") or []]
+
+    def fenced(repo, folder):
+        parts = (common.repo_key(repo) or "").split("/") + [p for p in folder.split("/") if p]
+        return any(common.entry_takes(e, "/".join(parts[:n + 1])) for n in range(len(parts)) for e in entries)
+    return fenced
+
+
+def cmd_people(a):
+    reg, sc, own_fence, _, _, _ = resolve_scope_one(a.scope)
+    if a.limit < 0:
+        raise Refused("--limit is a number of lines")
+    import fence  # noqa: PLC0415  the core's
+    fenced = folder_fence(reg, a.scope)
+    kept = [m for m in sc.members if not own_fence(m) and not fenced(m, "")]   # another confidential scope's repo: never opened
+
+    def here(m):
+        try:
+            return m not in sc.off_yard and m.is_dir()
+        except OSError:       # a folder this login may not look into: not read, and said
+            return False
+    res = people.report([(common.repo_key(m), m if here(m) else None) for m in kept],
+                        common.config_read("helm/people"), common.OWNER_NAME, dt.date.today(), fence.leave_names,
+                        fenced)
+    print(json.dumps(dict(res, scope=sc.name), indent=1) if a.json else "\n".join(people.lines(res, sc.name, a.limit)))
+    return 1 if people.partial(res) else 0
 
 
 def _words_of(s):
@@ -2721,8 +3991,8 @@ def cmd_replay(a):
 
 
 def _shadow_findings(sc, lens_doc, cells, rec_carried, meetings_res, day, cycle, cutoff):
-    """Synthesise up to 5 schema-valid shadow findings from real coverage cells, bars and meetings."""
-    out = []
+    """Synthesise up to the scope's findings cap of schema-valid shadow findings from real coverage cells, bars and meetings."""
+    out, cap = [], sc.findings_cap()[0]
     due_day = (dt.date.fromisoformat(day) + dt.timedelta(days=28)).isoformat()
     bars = (sc.profile.get("bars") if isinstance(sc.profile.get("bars"), dict) else {}) if not sc.profile_error else {}
     na = set(sc.profile.get("not_applicable") or []) if not sc.profile_error else set()
@@ -2778,7 +4048,7 @@ def _shadow_findings(sc, lens_doc, cells, rec_carried, meetings_res, day, cycle,
                       "evolve meetings --scope %s exits 0" % sc.name,
                       "meeting-notes", meetings_res["meetings"], route="propose"))
     for c in cells:
-        if len(out) >= 5:
+        if len(out) >= cap:
             break
         if c["state"] in ("unread", "inaccessible", "stale") or c.get("overdue"):
             src = c["source"]
@@ -2789,7 +4059,7 @@ def _shadow_findings(sc, lens_doc, cells, rec_carried, meetings_res, day, cycle,
                           "evolve coverage --scope %s --json marks %s observed" % (sc.name, src),
                           src, 1, route="propose"))
     for c in cells:
-        if len(out) >= 5:
+        if len(out) >= cap:
             break
         if c["state"] == "source_missing" and c["lens"] not in na:
             src = c["source"]
@@ -2799,7 +4069,7 @@ def _shadow_findings(sc, lens_doc, cells, rec_carried, meetings_res, day, cycle,
                           "Wire collector log for %s or declare a dated exclusion in aurora/scopes/%s.json" % (src, sc.label),
                           "evolve coverage --scope %s --json has %s observed or excluded" % (sc.name, src),
                           src, 0, route="propose"))
-    return {"version": 1, "scope": sc.label, "cycle": cycle, "cutoff": cutoff, "findings": out[:5]}
+    return {"version": 1, "scope": sc.label, "cycle": cycle, "cutoff": cutoff, "findings": out[:cap]}
 
 
 def cmd_shadow(a):
@@ -2808,13 +4078,13 @@ def cmd_shadow(a):
     cycle = cycle_for_day(day, a.cycle)
     reg, sc, own_fence, _, _, lens_doc = resolve_scope_one(a.scope)
     if sc.profile_error:
-        raise Refused("scope %s: %s" % (sc.label, sc.profile_error))
+        raise Refused("scope %s: %s" % (sc.name, sc.profile_error))
     now = dt.datetime.now().astimezone()
     ran, col_errors = run_collectors(sc, lens_doc, now, record_receipts=False)
     rec_c = reconcile_carried(sc, day, own_fence)
     rs = research_status(day, now)
     dl = deep_lens_for(reg, sc, lens_doc, day)
-    base = read_baseline(sc)
+    base = read_baseline(sc, lens_doc, own_fence, now)
     cells, extra = scope_cells(sc, lens_doc, own_fence, now)
     scope_state(sc, own_fence, base, None)
     m = manifest(sc, lens_doc, cells, extra, now, None, base)
@@ -2834,7 +4104,7 @@ def cmd_shadow(a):
     md_path = out_root / "evolve" / ("%s.md" % day)
     f_path.write_text(json.dumps(f_obj, indent=1) + "\n", encoding="utf-8")
     md_lines = [
-        "# Evolve (shadow) — %s — %s (%s)" % (sc.label, day, cycle), "",
+        "# Evolve (shadow) — %s — %s (%s)" % (sc.name, day, cycle), "",
         "## Reconciled",
         "- Carried findings: %d (%d routed, %d due benefit checks)" % (rec_c["carried_total"], len(rec_c["routed"]), len(rec_c["due_checks"])), "",
         "## Deep lens: %s" % dl,
@@ -2850,7 +4120,7 @@ def cmd_shadow(a):
     wall = round(time.monotonic() - t0, 3)
     with_check = sum(1 for fd in f_obj["findings"] if (fd.get("acceptance_check") or "").strip())
     summary = {
-        "scope": sc.label, "day": day, "cycle": cycle, "vault_records": sc.vault_records,
+        "scope": sc.name, "day": day, "cycle": cycle, "vault_records": sc.vault_records,
         "deep_lens": dl, "outside": rs["outside"], "collectors_ran": ran, "collector_errors": col_errors,
         "coverage_counts": counts, "reconciled": rec_c, "meetings": meetings_res["state"],
         "findings_count": len(f_obj["findings"]), "findings_with_check": with_check,
@@ -2863,9 +4133,271 @@ def cmd_shadow(a):
         print(json.dumps(summary, indent=1))
     else:
         print("shadow %s (%s): %d finding%s (%d with runnable check), deep-lens %s, outside %s, %.2fs (split_needed=%s)" % (
-            sc.label, cycle, summary["findings_count"], "" if summary["findings_count"] == 1 else "s",
+            sc.name, cycle, summary["findings_count"], "" if summary["findings_count"] == 1 else "s",
             with_check, dl, rs["outside"], wall, summary["split_needed"]))
     return 0
+
+
+def records_homes(name, sc):
+    """Where S5's `evolve record` writes a scope's evolve/ records: the vault for a vault-records scope, else the
+    scope's anchor (its first repo), as the Scope class decides; reconcile reads its receipts and findings there."""
+    reg, _ = common.read_registry()
+    repos = (reg or {}).get("repos") or {}
+    vpath, _ = vault_info()
+    s = Scope(name, sc, repos, load_lenses(), vault=vpath, reg=reg)
+    return [h for h in (s.records_home, s.anchor) if h is not None]
+
+
+def cmd_reconcile(a):
+    import reconcilelib  # noqa: PLC0415
+    sp_bin = Path(os.environ["EVOLVE_SCOPE_PASS"]) if os.environ.get("EVOLVE_SCOPE_PASS") else (HERE / "scope-pass")
+    if a.record_action:
+        if not a.cycle:
+            # The plan names its cycle; now's ISO week is not it on a Sunday, where a pass already names the
+            # Monday's week (cycle_for_day), and a start row in the wrong week reads started for good.
+            raise Refused("--record-action needs --cycle (the plan's cycle)")
+        try:
+            now_dt = reconcilelib.parse_iso_utc(a.now or os.environ.get("EVOLVE_NOW"), "now") if (
+                a.now or os.environ.get("EVOLVE_NOW")
+            ) else dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+            cyc = a.cycle or reconcilelib.cycle_of(now_dt)
+            row = reconcilelib.persist_action_start(
+                state_dir(), schema, a.record_action, a.kind or "seed", cyc, ref=a.ref,
+                at_iso=reconcilelib.iso_utc(now_dt),
+            )
+        except ValueError as e:
+            raise Refused(str(e))
+        if a.json:
+            print(json.dumps(row, indent=1))
+        else:
+            print("persisted %s (%s, %s, ref=%s)" % (row["action_id"], row["kind"], row["cycle"], row["ref"]))
+        return 0
+
+    try:
+        res = reconcilelib.run_reconcile(
+            common=common,
+            schema=schema,
+            state_dir=state_dir(),
+            load_lenses_fn=load_lenses,
+            peer_fn=peer,
+            scope_pass_bin=sp_bin,
+            cycle=a.cycle,
+            day=a.day,
+            cutoff=a.cutoff,
+            deadline=a.deadline,
+            now_str=a.now,
+            out_candidates=a.out,
+            out_plan=a.plan,
+            out_barrier=a.barrier,
+            force=a.force,
+            records_homes_fn=records_homes,
+        )
+    except reconcilelib.BarrierWaiting as w:
+        if a.json:
+            print(json.dumps(w.payload, indent=1))
+        print("%s reconcile: %s" % (PROG, w), file=sys.stderr)
+        return 3
+    except (ValueError, RuntimeError) as e:
+        raise Refused(str(e))
+
+    if not a.no_record:
+        append_record("reconcile.jsonl", res["barrier"])
+    if a.json:
+        print(json.dumps(res, indent=1))
+    else:
+        b = res["barrier"]
+        rc = res["routes"]
+        print(
+            "reconcile %s (%s): %d expected, %d missing, %d eligible (%d reconciled out) -> "
+            "build %d, sound %d, pin %d, propose %d, park %d, kill %d; barrier %s"
+            % (
+                b["cycle"], b["mode"], len(b["expected"]), len(b["missing"]),
+                res["candidates_count"], res["reconciled_count"],
+                rc.get("build", 0), rc.get("sound", 0), rc.get("pin", 0),
+                rc.get("propose", 0), rc.get("park", 0), rc.get("kill", 0),
+                res["barrier_file"],
+            )
+        )
+    return 0
+
+
+# ---- meta: the loop's own slices, reviewed weekly by three designers (S13; the rules are lib/evolve_meta.py's) ----
+
+def _portfoliolib():
+    """sextant's spend meters, or None: without them every vendor's week is unknown."""
+    tool = peer("sextant")
+    p = Path(tool).resolve().parent.parent / "lib" / "portfoliolib.py" if tool else None
+    if p is None or not p.is_file():
+        return None
+    return common.load_source("portfoliolib", str(p))
+
+
+def _meta_counts():
+    """Four weeks of the loop's own counts, never a name: asks by their miss label (null, and why, where the ledger does
+    not read), and the register's cells by state over the open scopes, each scope's newest record: a pass appends one of
+    its own scope alone."""
+    since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=28))
+    asks, misses, extra, lines = 0, {}, {}, []
+    ledger = Path(os.environ.get("ASKS_STATE") or common.LOG_DIR / "plumb" / "asks") / "asks.jsonl"
+    try:
+        lines = ledger.read_text(encoding="utf-8").splitlines() if ledger.is_file() else []
+    except (OSError, ValueError) as e:
+        asks, extra = None, {"why": "the asks ledger does not read (%s)" % type(e).__name__}
+    for line in lines:
+        try:
+            r = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        when = parse_time(r.get("ts")) if isinstance(r, dict) else None
+        if when is None or when < since:
+            continue
+        asks += 1
+        m = r["match"].get("label") if isinstance(r.get("match"), dict) else None
+        if m in ("anticipated", "J") or (isinstance(m, str) and re.fullmatch(r"M[1-7]", m)):
+            misses[m] = misses.get(m, 0) + 1
+    cells, seen, lines = {}, set(), []
+    try:
+        lines = (state_dir() / "coverage.jsonl").read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError):
+        pass
+    for line in reversed(lines):
+        try:
+            r = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        when = parse_time(r.get("time")) if isinstance(r, dict) else None
+        if when is None or when < since:
+            continue
+        for sc in r.get("scopes") or []:
+            if sc.get("scope") in seen:
+                continue
+            seen.add(sc.get("scope"))
+            for k, n in (sc.get("counts") or {}).items() if not sc.get("confidential") else []:
+                cells[k] = cells.get(k, 0) + n
+    return dict({"days": 28, "prompts": asks, "by_match": misses, "open_scope_cells": cells}, **extra)
+
+
+def _meta_scopes(judge, day):
+    """The open scopes whose pass this week left a complete receipt, each with what the challenger may read: its cold
+    findings (the critic's packet) and the lenses. A confidential or a guarded scope is never one."""
+    import reconcilelib  # noqa: PLC0415
+    lens_doc = load_lenses()
+    lens_ids = {x["id"] for x in lens_doc["lenses"]}
+    guard = getattr(common, "repo_action_guard", None)
+    if guard is None:
+        raise Refused(OLD_CORE % "repo_action_guard")
+    out, withhold = [], guard(judge.reg)
+    days = [(day - dt.timedelta(days=i)).isoformat() for i in range(7)]
+    if pass_slot is None:
+        raise Refused(OLD_CORE % "pass_slot")
+    try:   # each day's by the rule alone: WEEKLY_CYCLE would name all seven by one
+        cycles = list(dict.fromkeys(pass_slot.day_cycle(d, keyless=next_day_week)[0] for d in days))
+    except pass_slot.SlotError as e:
+        raise Refused(str(e))
+    for name, sc in sorted((judge.reg.get("scopes") or {}).items()):
+        if name in judge.scopes or not isinstance(sc, dict):
+            continue
+        try:
+            s = resolve_scope_one(name, lens_doc)[1]
+        except Refused:
+            continue
+        # every member, by the vendor fence's reading and the guard list's (which takes an absolute path too): later
+        # checks see the anchor alone
+        if s.confidential or any(withhold(str(m)) or common.fenced_scopes(str(m), judge.reg) for m in s.members):
+            continue
+        # a day at a time: the reader takes the newest receipt it is shown, and a later held or quiet one is no reason to
+        # pass over the week's complete one
+        for d, cycle in ((d, c) for d in days for c in cycles):
+            word, found = reconcilelib._verify_open_scope(
+                common, judge.reg, state_dir(), schema, lens_doc.get("outcome_classes"), lens_ids, name, sc, cycle, [d],
+                records_homes=records_homes(name, sc))
+            if word == "complete" and found:
+                out.append({"scope": name, "anchor": s.anchor, "findings": _cold_packet(found, s),
+                            "lenses": [{"id": x["id"], "name": x["name"], "question": x["question"]} for x in lens_doc["lenses"]]})
+                break
+    return out
+
+
+def _meta_ctx(day):
+    lib = _portfoliolib()
+    north = {}
+
+    def north_star():
+        if not north:
+            tool = peer("sextant")
+            if lib is None or tool is None:
+                raise Refused("sextant is not installed: no North Star ceiling to read")
+            north.update(lib.read_north_star_via_verb(tool))
+        return north
+
+    def meter():
+        try:
+            # today's week, whatever --day says: that is the one a turn is paid from; by the local day, as the rows it
+            # counts are dated (in UTC a Sunday evening west of it reads next week's empty one); and read alone, so a dry run writes nothing
+            at = lib.parse_now().astimezone()
+            return lib.evaluate_providers(common, north_star(), lib.cycle_of(at), lib.iso_utc(at), record=False)[0]
+        except Exception as e:   # cq: broad-except a meter that cannot be read is an unknown week, never a free one
+            why = {"status": "unknown", "reason": "%s: %s" % (type(e).__name__, str(e)[:160])}
+            return {"codex": why, "gemini": why}
+
+    def north_meta():
+        try:
+            m = (north_star().get("doc") or {}).get("meta")
+        except Exception:   # cq: broad-except no North Star: the public defaults
+            m = None
+        return m if isinstance(m, dict) else {}
+
+    council = {}
+
+    def load_council():
+        if "m" not in council:
+            p = peer("council")
+            council["m"] = common.load_source("council", str(p)) if p else None
+        return council["m"]
+
+    trials = north_meta().get("trials_in_flight")
+    return types.SimpleNamespace(
+        common=common, repo=HERE.parent.parent.parent, state=state_dir(), gate=_load_gate_mod, council=load_council,
+        plumb=Path(os.environ.get("PLUMB_STATE") or common.LOG_DIR / "plumb").expanduser() / "evolve",
+        scope_pass=os.environ.get("EVOLVE_SCOPE_PASS") or str(HERE / "scope-pass"), meter=meter, counts=_meta_counts,
+        scopes=lambda judge: _meta_scopes(judge, day), trials=lambda: trials if isinstance(trials, int) else 1,
+        every_slice=north_meta().get("slices_per_week") == len(meta.SLICES), platform=sys.platform, sleep=time.sleep,
+        now=lambda: dt.datetime.now().astimezone())
+
+
+def cmd_meta(a):
+    try:
+        day = dt.date.fromisoformat(a.day) if a.day else dt.date.today()
+    except ValueError:
+        raise Refused("--day %r is no date" % a.day)
+    ctx = _meta_ctx(day)
+
+    def rotation():
+        return meta.Rotation(ctx, day, every_slice=a.every_slice or ctx.every_slice,
+                             say=lambda m: print(m, file=sys.stderr if a.json else sys.stdout, flush=True))
+    try:
+        shipped = json.loads((HERE.parent / "rates.json").read_text(encoding="utf-8"))
+        if a.dry_run:
+            with tempfile.TemporaryDirectory(prefix="evolve-meta-dry-") as t:
+                seeded = Path(t) / "rates.json"
+                meta.seed_rates(ctx.plumb, shipped, out=seeded)
+                if seeded.is_file():   # the table a real run would seed first, for this process's meter alone
+                    os.environ.setdefault("EVOLVE_RATES", str(seeded))
+                print(json.dumps(rotation().preview(a.slice), indent=1))
+            return 0
+        # harness bounds an unattended run (its slot, its counts, 1800 s a turn), and nobody watches this one
+        os.environ.setdefault("REGATTA_UNATTENDED", "evolve-meta")
+        meta.seed_rates(ctx.plumb, shipped)
+        with meta.stoppable(), meta.one_run(ctx.state):   # the week's record is read inside the lock: never one another run is still writing
+            doc = rotation().run(a.slice)
+    except meta.MetaRefused as e:
+        raise Refused(str(e))
+    if a.json:
+        print(json.dumps(doc, indent=1))
+    else:
+        print(doc["memo_line"])
+    rows = [r for r in doc["rows"] if r["role"] == ("check" if a.slice else "primary")]
+    return 1 if any(r["state"] != "ok" for r in (rows[-1:] if a.slice else rows)) else 0   # a check answers for itself alone
 
 
 def main(argv=None):
@@ -2873,7 +4405,7 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd")
     p = sub.add_parser("probes", help="the owner's answer surface, end to end, zero tokens")
     p.add_argument("--doc", action="append", default=[], help="also probe this real doc's links and render (read-only)")
-    p.add_argument("--board", action="store_true", help="also probe the docs keel list finds with decisions open")
+    p.add_argument("--board", action="store_true", help="also probe the docs keel open finds with decisions open, and the published board's scheduled clock")
     p.add_argument("--limit", type=int, default=10)
     p.add_argument("--json", action="store_true")
     p.add_argument("--no-record", action="store_true")
@@ -2882,7 +4414,8 @@ def main(argv=None):
     p.add_argument("--since", help="the last complete cutoff (ISO time); default: the last complete pass's manifest's")
     p.add_argument("--open", action="store_true", help="the pass's opening run: also writes the manifest --promote takes")
     p.add_argument("--promote", action="store_true",
-                   help="the pass completed: its opening run's manifest becomes the scope's baseline (with --scope)")
+                   help="the pass completed: its opening run's manifest becomes this host's own copy of the baseline, which "
+                   "earns no quiet until `evolve record` commits one (with --scope)")
     p.add_argument("--session", help="with --open or --promote: the pass's own session id, whose transcript is no change")
     p.add_argument("--json", action="store_true")
     p.add_argument("--no-record", action="store_true")
@@ -2930,6 +4463,10 @@ def main(argv=None):
     p.add_argument("path", nargs="?")
     p.add_argument("--scope")
     p.add_argument("--json", action="store_true")
+    p = sub.add_parser("people", help="who the scope's committed TODO.md and docs wait on, by age")
+    p.add_argument("--scope", required=True)
+    p.add_argument("--limit", type=int, default=40, help="lines of the text form (default 40)")
+    p.add_argument("--json", action="store_true")
     p = sub.add_parser("replay", help="hidden-future replay at a cutoff with canary leak detection")
     p.add_argument("--cutoff", required=True)
     p.add_argument("--asks")
@@ -2943,11 +4480,32 @@ def main(argv=None):
     p.add_argument("--cycle")
     p.add_argument("--out")
     p.add_argument("--json", action="store_true")
+    p = sub.add_parser("reconcile", help="the cycle barrier, receipt verifier, action_id reconciler and plan builder")
+    p.add_argument("--cycle", metavar="YYYY-Www")
+    p.add_argument("--day", metavar="YYYY-MM-DD")
+    p.add_argument("--cutoff", metavar="ISO")
+    p.add_argument("--deadline", metavar="ISO")
+    p.add_argument("--now", metavar="ISO")
+    p.add_argument("--out", metavar="FILE", help="candidates.json output path")
+    p.add_argument("--plan", metavar="FILE", help="plan.json output path")
+    p.add_argument("--barrier", metavar="FILE", help="evolve-barrier-latest.json output path")
+    p.add_argument("--force", action="store_true", help="proceed before deadline with incomplete view")
+    p.add_argument("--record-action", metavar="ACTION_ID", help="persist action_id start row before pickup seed")
+    p.add_argument("--kind", choices=("seed", "sounding", "build"), default="seed")
+    p.add_argument("--ref", help="optional branch/qid/slug reference for --record-action")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--no-record", action="store_true")
+    p = sub.add_parser("meta", help="the weekly review of the loop's own slices, each by a different designer")
+    p.add_argument("--every-slice", action="store_true", help="all three slices this week, one a designer (else one)")
+    p.add_argument("--slice", type=int, choices=sorted(meta.SLICES), help="a mid-week check of this slice alone")
+    p.add_argument("--day", metavar="YYYY-MM-DD")
+    p.add_argument("--dry-run", action="store_true", help="the week's assignment and each road's refusal; calls nothing")
+    p.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     cmds = {"probes": cmd_probes, "coverage": cmd_coverage, "conformance": cmd_conformance, "validate": cmd_validate,
             "schema": cmd_schema, "action-id": cmd_action_id, "where": cmd_where, "open": cmd_open,
-            "critic": cmd_critic, "record": cmd_record, "meetings": cmd_meetings, "replay": cmd_replay,
-            "shadow": cmd_shadow}
+            "critic": cmd_critic, "record": cmd_record, "meetings": cmd_meetings, "people": cmd_people, "replay": cmd_replay,
+            "shadow": cmd_shadow, "reconcile": cmd_reconcile, "meta": cmd_meta}
     if a.cmd in cmds:
         try:
             return cmds[a.cmd](a)
