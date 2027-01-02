@@ -21484,21 +21484,89 @@ class _TwoEnds:
     def drive(self, log, *flags, lane=None, relay=None, keel=False, **env):
         """run-vendor in a driver that records build-review lane, ask relay and keel calls and answers them as given."""
         driver=self.root/"driver.py"
-        driver.write_text("""import importlib.machinery, importlib.util, json, pathlib, subprocess, sys
+        driver.write_text("""import importlib.machinery, importlib.util, json, os, pathlib, subprocess, sys
 sys.path.insert(0, sys.argv[1])
 _spec = importlib.util.spec_from_loader("rv", importlib.machinery.SourceFileLoader("rv", sys.argv[1] + "/run-vendor"))
 m = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(m)
 real = subprocess.run
 LOG, LANE, RELAY, KEEL = sys.argv[2], json.loads(sys.argv[3]), json.loads(sys.argv[4]), sys.argv[5] == "1"
+def late_save(top):
+    doc = pathlib.Path(top, os.environ["STUB_DOC"])
+    doc.write_text(os.environ["ASK_BOX_LATE_TEXT"])
+    real(["git", "-C", str(top), "commit", "-qm", "fixture: saved late", "--", str(doc)], check=True)
+if os.environ.get("ASK_BOX_LATE") == "merge":
+    load = m.v.common.load_source
+    def loading(name, *k, **kw):
+        keel = load(name, *k, **kw)
+        if name == "run_vendor_keel":
+            merge = keel.merge
+            def late(*k, **kw):
+                late_save(os.environ["ASK_BOX_WT"])
+                return merge(*k, **kw)
+            keel.merge = late
+        return keel
+    m.v.common.load_source = loading
 def run(a, *k, **kw):
     a = [str(x) for x in a]
+    if os.environ.get("ASK_BOX_ORIGIN") and "ls-remote" in a and "refs/heads/claude/laptop/build" in a:
+        peer = pathlib.Path(os.environ.pop("ASK_BOX_ORIGIN"))
+        real(["git", "clone", "-q", "--branch", "claude/laptop/build", str(peer.parent / "origin.git"), str(peer)], check=True)
+        doc = peer / os.environ["STUB_DOC"]
+        doc.write_text(doc.read_text().replace(os.environ["ASK_BOX_PROSE"], "The owner's answer."))
+        real(["git", "-C", str(peer), "commit", "-qam", "fixture: person answer"], check=True)
+        real(["git", "-C", str(peer), "push", "-q", "origin", "HEAD"], check=True)
+    in_read = "ls-remote" in a and "refs/heads/claude/laptop/build" in a
+    if os.environ.get("ASK_BOX_SAVE") and in_read:   # a Save committed while the rewrite is being prepared
+        top, doc = a[a.index("-C") + 1], os.environ["STUB_DOC"]
+        saved = pathlib.Path(top, doc)
+        saved.write_text(saved.read_text().replace(os.environ["ASK_BOX_PROSE"], os.environ.pop("ASK_BOX_SAVE")))
+        real(["git", "-C", top, "commit", "-qm", "fixture: saved on the page", "--", doc], check=True)
+    if os.environ.get("ASK_BOX_LOST") and in_read and os.path.exists(LOG + ".push-refused"):
+        return subprocess.CompletedProcess(a, 128, "", "fixture: origin is silent")
+    if os.environ.get("ASK_BOX_STOP") == "read" and in_read:
+        os.kill(os.getpid(), 15)
+    if os.environ.get("ASK_BOX_STOP") == "putback" and in_read and os.path.exists(LOG + ".push-refused"):
+        del os.environ["ASK_BOX_STOP"]
+        os.kill(os.getpid(), 15)
+    if os.environ.get("ASK_BOX_LATE") == "commit" and "commit" in a and any("preserve D1 builder notes" in x for x in a):
+        late_save(a[a.index("-C") + 1])
+    if os.environ.get("ASK_BOX_UNDER") and "commit" in a and any("preserve D1 builder notes" in x for x in a):
+        top = a[a.index("-C") + 1]
+        pathlib.Path(top, "other.md").write_text("A person's words.\\n")
+        real(["git", "-C", top, "add", "--", "other.md"], check=True)
+        real(["git", "-C", top, "commit", "-qm", "fixture: saved beside", "--", "other.md"], check=True)
+    if os.environ.get("ASK_BOX_FAIL") and "commit" in a and any("preserve D1 builder notes" in x for x in a):
+        return subprocess.CompletedProcess(a, 1, "", "fixture: commit refused")
+    if os.environ.get("ASK_BOX_STOP") == "commit" and "commit" in a and any("preserve D1 builder notes" in x for x in a):
+        os.kill(os.getpid(), 15)
+    if os.environ.get("ASK_BOX_SILENT") and "ls-remote" in a:
+        subject = real(["git", "-C", a[a.index("-C") + 1], "log", "-1", "--format=%s"], capture_output=True, text=True).stdout
+        if "preserve D1 builder notes" in subject:
+            return subprocess.CompletedProcess(a, 128, "", "fixture: origin is silent")
+    if os.environ.get("ASK_BOX_PUSH_FAIL") and a[0] == "git" and "push" in a and "-C" in a:
+        top = a[a.index("-C") + 1]
+        subject = real(["git", "-C", top, "log", "-1", "--format=%s"], capture_output=True, text=True, check=True).stdout
+        if "preserve D1 builder notes" in subject:
+            head = real(["git", "-C", top, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+            pathlib.Path(LOG + ".push-refused").write_text(head)
+            if os.environ.get("ASK_BOX_LOST"):   # origin takes it and the reply is lost
+                url = real(["git", "-C", top, "remote", "get-url", "origin"], capture_output=True, text=True, check=True).stdout.strip()
+                real(["git", "-C", top, "push", "-q", url, "HEAD:refs/heads/claude/laptop/build"], check=True)
+            return subprocess.CompletedProcess(a, 1, "", "fixture: rewrite push refused")
     if LANE is not None and len(a) > 2 and a[1].endswith("build-review") and a[2] == "lane":
         open(LOG, "a").write(json.dumps(["lane"]) + "\\n")
         cur = LANE.pop(0) if isinstance(LANE, list) and len(LANE) > 1 else (LANE[0] if isinstance(LANE, list) else LANE)
         return subprocess.CompletedProcess(a, 0, json.dumps(cur), "")
     if RELAY is not None and len(a) > 2 and a[1].endswith("/ask") and a[2] == "relay":
         open(LOG, "a").write(json.dumps(["relay"] + a[3:]) + "\\n")
+        if RELAY == "parse-box":
+            keel = m.v.common.load_source("fixture_box_keel", str(m.v.common.tool("keel")))
+            lines, items, _ = keel.parse(pathlib.Path(a[3]).read_text())
+            it = next(it for it in items if it["id"] == a[4])
+            if keel.answered(it, lines):
+                return subprocess.CompletedProcess(a, 2, "", "ask: D1 is answered already")
+            return subprocess.CompletedProcess(a, 0, "RELAYED TO the skipper", "")
         return subprocess.CompletedProcess(a, 0, RELAY, "")
     if KEEL and a[0].endswith("/keel"):
         open(LOG, "a").write(json.dumps(["keel"] + a[1:]) + "\\n")
@@ -22648,6 +22716,293 @@ sys.exit(m.main())
 for _n, _f in list(vars(_TwoEnds).items()):
     if callable(_f) and not _n.startswith("__"):
         setattr(VendorTests, _n, _f)
+
+
+class BuilderBoxRelayTests(unittest.TestCase):
+    """The blocked relay uses keel's real parse and box rewrite, on scratch git origins only."""
+    setUpClass = classmethod(VendorTests.setUpClass.__func__)
+    setUp = VendorTests.setUp
+    state = VendorTests.state
+    calls = VendorTests.calls
+    drive = _TwoEnds.drive
+    logged = _TwoEnds.logged
+
+    OWNERS = "B. The owner's own words."
+    AGENT = "'-m', 'Co-Authored-By: Codex <test@example.invalid>'"
+
+    def box_relay(self, *, existing=False, origin=False, fail=False, new_doc=False, push_fail=False,
+                  on_main=False, renamed=False, split=False, saved=False, silent=False, stop="",
+                  save="", under=False, after="", saved_msg="fixture: saved on the page", relays=True, ends_on="",
+                  late="", lost=False, before="",
+                  prose="The offer is an assumption.  Keep these words.\nA second sentence — verbatim."):
+        doc = "docs/question.md" if new_doc or on_main or renamed or split or saved else str(self.brief.relative_to(self.wt))
+        text = "## Decision\n\n- **D1 — Which offer?**\n  Reversible: yes\n  ➤ Recommended: A\n  ➤ Answer:\n\n" + prose + "\n\n## Next\n\nKeep this section.\n"
+        if new_doc:
+            text = text.replace("➤ Answer:\n\n", "➤ Answer: ")
+        keel = v.common.load_source("fixture_box_input", str(v.common.tool("keel")))
+        self.assertIn(prose.split("\n")[-1], keel.parse(text)[1][0]["answer"])
+        if before:   # a doc that stood before the run, its own lines under where the builder puts the item
+            (self.wt / "docs").mkdir(exist_ok=True)
+            (self.wt / doc).write_text(before)
+            v.git(self.wt, "add", "--", doc)
+            v.git(self.wt, "commit", "-qm", "fixture: standing doc")
+        if existing:
+            (self.wt / doc).write_text(text)
+            v.git(self.wt, "add", "--", doc)
+            v.git(self.wt, "commit", "-qm", "fixture: existing answer")
+        if on_main:   # an owner's answer main gained after the branch forked: the run merges it in
+            peer = self.root / "main-peer"
+            subprocess.run(["git", "clone", "-q", "--branch", "main", str(self.root / "origin.git"), str(peer)], check=True)
+            (peer / "docs").mkdir(exist_ok=True)
+            (peer / doc).write_text(text)
+            v.git(peer, "add", "--", doc)
+            v.git(peer, "-c", "user.name=t", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture: main's answer")
+            v.git(peer, "push", "-q", "origin", "HEAD")
+        if renamed or split:
+            (self.wt / "docs").mkdir(exist_ok=True)
+            left = "## Other\n\n- **D2 — Which day?**\n  Reversible: yes\n  ➤ Recommended: A\n  ➤ Answer:\n"
+            (self.wt / "docs/old.md").write_text(text + ("\n" + left if split else ""))
+            v.git(self.wt, "add", "--", "docs/old.md")
+            v.git(self.wt, "commit", "-qm", "fixture: existing answer")
+        script = self.root / "write-question.py"
+        script.write_text(("subprocess.run(['git', 'mv', 'docs/old.md', %r], cwd=wt, check=True)\n" % doc if renamed else
+                           "(wt / 'docs/old.md').write_text(%r)\n"
+                           "subprocess.run(['git', 'add', '--', 'docs/old.md'], cwd=wt, check=True)\n" % left if split else "")
+                          + "p = wt / %r\np.parent.mkdir(exist_ok=True)\np.write_text(%r)\n"
+                          "subprocess.run(['git', 'add', '--', str(p)], cwd=wt, check=True)\n"
+                          "subprocess.run(['git', 'commit', '--allow-empty', '-qm', 'fixture: builder question', "
+                          "'-m', 'Co-Authored-By: Codex <test@example.invalid>'], cwd=wt, check=True)\n"
+                          % (doc, text.replace(prose, "") if saved else text)
+                          # a person's Save on keel's page, committed here while the builder still runs
+                          + ("p.write_text(%r)\nsubprocess.run(['git', 'commit', '-qam', %r], "
+                             "cwd=wt, check=True)\n" % (text, saved_msg) if saved else "") + after)
+        doc = ends_on or doc
+        log = self.root / "box-relay.log"
+        r = self.drive(log, relay="parse-box", STUB_RESULT="blocked", STUB_DOC=doc,
+                       CHECKPOINT_STUB=str(script), ASK_BOX_PROSE=prose,
+                       ASK_BOX_ORIGIN=str(self.root / "person") if origin else "",
+                       ASK_BOX_FAIL="1" if fail else "", ASK_BOX_PUSH_FAIL="1" if push_fail else "",
+                       ASK_BOX_SILENT="1" if silent else "", ASK_BOX_STOP=stop,
+                       ASK_BOX_SAVE=save, ASK_BOX_UNDER="1" if under else "",
+                       ASK_BOX_LATE=late, ASK_BOX_LATE_TEXT=text.replace(prose, self.OWNERS), ASK_BOX_WT=str(self.wt),
+                       ASK_BOX_LOST="1" if lost else "")
+        self.assertEqual((r.returncode, self.state()["outcome"]), (1, "held"), r.stdout + r.stderr)
+        self.assertEqual([row[0] for row in self.logged(log)], ["relay"] if relays and not stop else [], r.stdout + r.stderr)
+        return r, self.wt / doc, text, prose
+
+    def origin_answer(self, doc):
+        ask = v.common.load_source("fixture_box_reply", str(v.common.tool("ask")))
+        keel = v.common.load_source("fixture_box_reply_keel", str(v.common.tool("keel")))
+        with patch.object(ask, "memo", return_value=keel):
+            return ask.origin_item_answered(self.wt, "claude/laptop/build", str(doc.relative_to(self.wt)),
+                                           "D1", fetch=False)
+
+    def test_s2_new_builder_prose_is_preserved_outside_the_open_box(self):
+        r, doc, _, prose = self.box_relay()
+        text = doc.read_text()
+        keel = v.common.load_source("fixture_open_box", str(v.common.tool("keel")))
+        lines, items, _ = keel.parse(text)
+        self.assertFalse(keel.answered(items[0], lines))
+        self.assertIn("### Builder notes for D1\n\n> " + prose.replace("\n", "\n> ") + "\n", text)
+        self.assertEqual(text.count(prose.split("\n")[0]), 1)
+        self.assertTrue(text.endswith("## Next\n\nKeep this section.\n"))
+        self.assertTrue(self.state()["relay"]["relayed"], r.stdout + r.stderr)
+        head = v.git(self.wt, "rev-parse", "HEAD")
+        self.assertEqual(head, self.git("rev-parse", "refs/remotes/origin/claude/laptop/build"))
+        self.assertIn("preserve D1 builder notes", v.git(self.wt, "log", "-1", "--format=%s"))
+        self.assertIn("Co-Authored-By: Codex", v.git(self.wt, "log", "-1", "--format=%b"),
+                      "keel takes a commit without an agent's trailer for the owner's edit")
+        self.assertIn("Nothing goes under `➤ Answer:`", self.calls()[0]["prompt"])
+        self.assertIn("notes go above the whole D-list, or under a heading after it", self.calls()[0]["prompt"])
+        self.assertEqual(self.origin_answer(doc), (False, None), "a remote reply must be allowed to queue a resume")
+
+    def test_s2_notes_outside_the_whole_d_list_leave_both_boxes_open(self):
+        keel = v.common.load_source("fixture_two_open_boxes", str(v.common.tool("keel")))
+        dlist = ("- **D1 — Which offer?**\n  Reversible: yes\n  ➤ Recommended: A\n  ➤ Answer:\n\n"
+                 "- **D2 — Which price?**\n  Reversible: yes\n  ➤ Recommended: A\n  ➤ Answer:\n\n")
+        notes = "Notes for D2: I assumed the price is fixed.\n\n"
+        for placement, text in (("above the whole list", notes + dlist),
+                                ("under a heading after the list", dlist + "### Builder notes\n\n" + notes)):
+            with self.subTest(placement=placement):
+                lines, items, _ = keel.parse(text)
+                self.assertEqual([it["id"] for it in items], ["D1", "D2"])
+                for item in items:
+                    self.assertEqual(item["answer"], "")
+                    self.assertFalse(keel.answered(item, lines), item["id"])
+                self.assertEqual(text.count(notes), 1)
+
+    def test_s2_builder_prose_in_a_new_doc_is_relayed_open(self):
+        r, doc, _, prose = self.box_relay(new_doc=True)
+        self.assertTrue(self.state()["relay"]["relayed"], r.stdout + r.stderr)
+        self.assertIn("> " + prose.split("\n")[0], doc.read_text())
+
+    def unmoved(self, **how):
+        r, doc, text, _ = self.box_relay(**how)
+        self.assertEqual(doc.read_text(), text, r.stdout + r.stderr)
+        self.assertFalse(self.state()["relay"]["relayed"])
+        self.assertEqual(self.state()["launcher_commits"], 0)
+
+    def test_s2_an_answer_that_came_in_with_main_is_untouched(self):
+        self.unmoved(on_main=True)
+        self.assertIn("Merge origin/main", v.git(self.wt, "log", "--format=%s"))
+
+    def test_s2_an_answer_in_a_doc_the_builder_renamed_is_untouched(self):
+        self.unmoved(renamed=True)
+
+    def test_s2_an_answer_the_builder_moved_to_another_doc_is_untouched(self):
+        self.unmoved(split=True)
+
+    def test_s2_an_answer_saved_in_the_worktree_during_the_run_is_untouched(self):
+        self.unmoved(saved=True)
+
+    def test_s2_prose_shaped_like_decisions_adds_none(self):
+        r, doc, _, _ = self.box_relay(prose="D1 — I assumed A.\nD2 — the price is assumed too.")
+        keel = v.common.load_source("fixture_shaped_box", str(v.common.tool("keel")))
+        self.assertEqual([it["id"] for it in keel.parse(doc.read_text())[1]], ["D1"])
+        self.assertTrue(self.state()["relay"]["relayed"], r.stdout + r.stderr)
+
+    def test_s2_a_silent_origin_after_a_good_push_keeps_the_open_box(self):
+        r, doc, _, _ = self.box_relay(silent=True)
+        self.assertTrue(self.state()["relay"]["relayed"], r.stdout + r.stderr)
+        self.assertEqual(v.git(self.wt, "rev-parse", "HEAD"),
+                         v.git(self.root / "origin.git", "rev-parse", "refs/heads/claude/laptop/build"))
+
+    def test_s2_a_stop_during_the_rewrite_relays_nothing(self):
+        r, doc, text, _ = self.box_relay(stop="commit")
+        self.assertEqual(doc.read_text(), text, r.stdout + r.stderr)
+        self.assertEqual(v.git(self.wt, "status", "--porcelain"), "")
+
+    def test_s2_a_stop_in_the_read_of_origin_relays_nothing(self):
+        r, doc, text, _ = self.box_relay(stop="read")
+        self.assertEqual(doc.read_text(), text, r.stdout + r.stderr)
+        self.assertEqual(self.state()["launcher_commits"], 0)
+
+    def test_s2_a_stop_in_the_put_back_waits_for_it_and_relays_nothing(self):
+        r, doc, text, _ = self.box_relay(stop="putback", push_fail=True)
+        self.assertEqual(doc.read_text(), text, r.stdout + r.stderr)
+        self.assertEqual(v.git(self.wt, "rev-parse", "HEAD"), self.git("rev-parse", "refs/remotes/origin/claude/laptop/build"))
+        self.assertEqual(v.git(self.wt, "status", "--porcelain"), "")
+
+    def test_s2_an_answer_saved_while_the_rewrite_is_prepared_is_untouched(self):
+        r, doc, text, prose = self.box_relay(save="B. The owner's own words.")
+        self.assertEqual(doc.read_text(), text.replace(prose, "B. The owner's own words."), r.stdout + r.stderr)
+        self.assertEqual(self.state()["launcher_commits"], 0)
+
+    def test_s2_a_saved_answer_in_a_doc_the_builder_then_renamed_is_untouched(self):
+        r, doc, text, _ = self.box_relay(saved=True, after=(
+            "subprocess.run(['git', 'mv', 'docs/question.md', 'docs/renamed.md'], cwd=wt, check=True)\n"
+            "subprocess.run(['git', 'commit', '-qm', 'fixture: renamed', '-m', 'Co-Authored-By: Codex <test@example.invalid>'], "
+            "cwd=wt, check=True)\n"), ends_on="docs/renamed.md")
+        self.assertEqual(doc.read_text(), text, r.stdout + r.stderr)
+        self.assertEqual(self.state()["launcher_commits"], 0)
+
+    def test_s2_a_collaborators_saved_answer_is_untouched(self):
+        keel = v.common.load_source("fixture_box_takein", str(v.common.tool("keel")))
+        viewers = Path(os.environ["REGATTA_CONFIG"]) / "keel/owner-viewers"   # unset, every Save reads as the owner's
+        viewers.parent.mkdir(parents=True, exist_ok=True)
+        viewers.write_text("The Owner\n")
+        self.addCleanup(viewers.unlink)
+        self.unmoved(saved=True, saved_msg=keel.takein_message("docs/question.md", "a Save", saved_by=["Colleague"], items=["D1"]))
+
+    def test_s2_a_brief_steps_line_under_the_item_is_untouched(self):
+        self.unmoved(prose="Steps: S7 of docs/plan.md\n\nThe brief's own text.")
+
+    def test_s2_a_persons_commit_under_a_refused_rewrite_stays_on_the_branch(self):
+        r, doc, text, _ = self.box_relay(push_fail=True, under=True)
+        self.assertEqual(v.git(self.wt, "log", "-1", "--format=%s"), "fixture: saved beside", r.stdout + r.stderr)
+        self.assertEqual(doc.read_text(), text)
+        self.assertEqual(v.git(self.wt, "status", "--porcelain"), "")
+        self.assertFalse(self.state()["relay"]["relayed"])
+
+    def saved_late(self, **how):
+        r, doc, text, prose = self.box_relay(**how)
+        self.assertEqual(v.git(self.wt, "log", "-1", "--format=%s"), "fixture: saved late", r.stdout + r.stderr)
+        self.assertEqual(doc.read_text(), text.replace(prose, self.OWNERS))
+        self.assertEqual(v.git(self.wt, "status", "--porcelain"), "")
+
+    def test_s2_a_save_while_keel_merges_stands(self):
+        self.saved_late(late="merge")
+
+    def test_s2_a_save_between_the_write_and_the_commit_stands(self):
+        self.saved_late(late="commit")
+
+    def test_s2_a_save_then_a_stop_stands(self):
+        r, doc, text, prose = self.box_relay(save=self.OWNERS, stop="read")
+        self.assertEqual(v.git(self.wt, "log", "-1", "--format=%s"), "fixture: saved on the page", r.stdout + r.stderr)
+        self.assertEqual(doc.read_text(), text.replace(prose, self.OWNERS))
+
+    def test_s2_a_push_whose_answer_was_lost_is_not_rewound(self):
+        r, doc, _, _ = self.box_relay(push_fail=True, lost=True, relays=False)
+        self.assertEqual(v.git(self.wt, "rev-parse", "HEAD"),
+                         v.git(self.root / "origin.git", "rev-parse", "refs/heads/claude/laptop/build"), r.stdout + r.stderr)
+        self.assertIn("### Builder notes for D1", doc.read_text())
+
+    def test_s2_a_saved_answer_with_the_builders_line_under_it_is_untouched(self):
+        r, doc, _, prose = self.box_relay(saved=True, prose=self.OWNERS, after=(
+            "p.write_text(p.read_text().replace(%r, %r))\n"
+            "subprocess.run(['git', 'commit', '-qam', 'fixture: noted', %s], cwd=wt, check=True)\n"
+            % (self.OWNERS, self.OWNERS + "\n\nNoted; I assumed the price.", self.AGENT)))
+        self.assertNotIn("### Builder notes", doc.read_text(), r.stdout + r.stderr)
+        self.assertEqual(self.state()["launcher_commits"], 0)
+
+    def test_s2_a_saved_answer_a_preparation_squashed_is_untouched(self):
+        self.unmoved(saved=True, after=(
+            "base = subprocess.run(['git', 'rev-parse', 'HEAD~2'], cwd=wt, check=True, capture_output=True, text=True).stdout.strip()\n"
+            "subprocess.run(['git', 'reset', '-q', '--soft', base], cwd=wt, check=True)\n"
+            "subprocess.run(['git', 'commit', '-qm', 'fixture: prepared', %s], cwd=wt, check=True)\n" % self.AGENT))
+
+    def test_s2_lines_that_stood_in_the_doc_are_no_builder_notes(self):
+        standing = "Task: Build S7 of docs/plan.md\nTier: worker\n\nThe owner's own paragraph."
+        self.unmoved(new_doc=True, before=standing + "\n\n## Next\n\nKeep this section.\n", prose=standing)
+
+    def test_s2_the_rewrite_leaves_the_repos_commit_hooks_their_globs(self):
+        hook = Path(v.git(self.wt, "rev-parse", "--path-format=absolute", "--git-path", "hooks")) / "pre-commit"
+        hook.parent.mkdir(parents=True, exist_ok=True)
+        seen = self.root / "hook-seen"
+        hook.write_text("#!/bin/sh\necho \"[${GIT_LITERAL_PATHSPECS:-}]\" >> '%s'\n" % seen)
+        hook.chmod(0o755)
+        self.box_relay()
+        self.assertEqual(set(seen.read_text().split()), {"[]"})
+
+    def test_s2_an_answer_that_stood_at_the_start_is_untouched(self):
+        _, doc, text, _ = self.box_relay(existing=True)
+        self.assertEqual(doc.read_text(), text)
+        self.assertFalse(self.state()["relay"]["relayed"])
+        self.assertEqual(self.state()["launcher_commits"], 0)
+
+    def test_s2_a_persons_new_origin_answer_is_untouched(self):
+        _, doc, text, prose = self.box_relay(origin=True)
+        self.assertEqual(doc.read_text(), text)
+        remote = v.git(self.root / "origin.git", "show", "refs/heads/claude/laptop/build:" + str(doc.relative_to(self.wt)))
+        self.assertIn("The owner's answer.", remote)
+        self.assertNotIn(prose, remote)
+        self.assertFalse(self.state()["relay"]["relayed"])
+        self.assertEqual(self.state()["launcher_commits"], 0)
+
+    def test_s2_a_failed_box_commit_keeps_the_held_end_and_original_relay(self):
+        r, doc, text, _ = self.box_relay(fail=True)
+        self.assertEqual(doc.read_text(), text)
+        self.assertFalse(self.state()["relay"]["relayed"])
+        self.assertEqual(self.state()["launcher_commits"], 0)
+        self.assertEqual(r.stdout.count("could not move builder notes; relaying as today:"), 1)
+        self.assertEqual(v.git(self.wt, "status", "--porcelain"), "")
+
+    def test_s2_a_failed_box_push_keeps_the_commit_and_relays_only_the_published_box(self):
+        r, doc, text, prose = self.box_relay(push_fail=True)
+        self.assertEqual(doc.read_text(), text)
+        self.assertFalse(self.state()["relay"]["relayed"], r.stdout + r.stderr)
+        self.assertEqual(self.state()["launcher_commits"], 1)
+        self.assertEqual(r.stdout.count("could not move builder notes; relaying as today:"), 1)
+        kept = (self.root / "box-relay.log.push-refused").read_text()
+        self.assertEqual(v.git(self.wt, "rev-parse", "refs/vendor-asks/" + kept), kept)
+        rel = str(doc.relative_to(self.wt))
+        preserved = v.git(self.wt, "show", kept + ":" + rel)
+        keel = v.common.load_source("fixture_rejected_box", str(v.common.tool("keel")))
+        self.assertEqual(keel.parse(preserved)[1][0]["answer"], "")
+        self.assertIn("> " + prose.split("\n")[0], preserved)
+        self.assertEqual(v.git(self.wt, "rev-parse", "HEAD"), self.git("rev-parse", "refs/remotes/origin/claude/laptop/build"))
+        self.assertEqual(v.git(self.wt, "status", "--porcelain"), "")
+        self.assertTrue(self.origin_answer(doc)[0], "this published box is answered, so no open ask may be sent")
 
 
 def buildend_mod():

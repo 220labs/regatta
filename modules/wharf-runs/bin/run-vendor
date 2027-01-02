@@ -5280,6 +5280,125 @@ def run(a):
             return r.returncode, r.returncode == 0 and any("RELAYED TO " in l for l in said), (
                 said[-1].strip() if said else "")
 
+        def doc_at(rev: str, path: str) -> str:
+            """PATH's text at REV, empty where REV has no such file."""
+            held = v.git(wt, "--literal-pathspecs", "ls-tree", rev, "--", path)
+            return v.git(wt, "show", rev + ":" + path) if held else ""
+
+        def begins(it: dict, old: dict) -> bool:
+            """Whether IT's answer is OLD's, or OLD's with more written under it."""
+            new, was = ([" ".join(s.split()) for s in (x["answer"] or "").splitlines() if s.strip()] for x in (it, old))
+            return bool(was) and (new[:len(was)] == was or " ".join(new) == " ".join(was))
+
+        def persons_words(k, rel: str, it: dict) -> bool:
+            """Whether a commit of this run with no agent's trailer (a Save, whoever made it) answered IT in REL, or put
+            its words in a doc since renamed. The branch's own log is read, since a preparation squashes the Save's
+            commit into the vendor's. A read that fails raises."""
+            tips = list(dict.fromkeys(v.git(wt, "log", "-g", "--format=%H", "refs/heads/" + branch).split()))
+            if starting_tip not in tips:
+                raise v.Refused("the branch's log does not reach back to the run's start")
+            log = v.git(wt, "log", "--no-merges", "--format=%H%x1f%B%x1e", "HEAD", *tips, "^" + starting_tip,
+                        "^refs/remotes/origin/" + main)
+            for sha, _, body in (r.strip("\n").partition("\x1f") for r in log.split("\x1e")):
+                if not sha or k.AGENT_TRAILER_RE.search(body):
+                    continue
+                for path in v.git(wt, "diff-tree", "--no-commit-id", "--name-only", "--diff-filter=AM", "-r", "-z", sha).split("\0"):
+                    if not path.endswith(".md"):
+                        continue
+                    was = {x["id"]: x["answer"] for x in k.parse(doc_at(sha + "^", path))[1]}
+                    for x in k.parse(doc_at(sha, path))[1]:
+                        if (x["answer"] or "").strip() and x["answer"] != was.get(x["id"]) and (
+                                (path == rel and x["id"] == it["id"]) or begins(it, x)):
+                            return True
+            return False
+
+        def stood_before(k, rel: str, it: dict, notes: list) -> bool:
+            """Whether IT, its answer or a line of NOTES came from elsewhere than this build: in REL, in the doc REL was
+            renamed from, or (an answer) in a doc changed or gone since, at the run's start or at the main tip merged
+            since. A read that fails raises."""
+            for base in dict.fromkeys((starting_tip, v.git(wt, "merge-base", "HEAD", "refs/remotes/origin/" + main))):
+                moves = v.git(wt, "diff", "-M", "--name-status", "--diff-filter=R", "-z", base, "HEAD").split("\0")
+                same = {rel} | {old for old, new in zip(moves[1::3], moves[2::3]) if new == rel}
+                left = v.git(wt, "diff", "--no-renames", "--name-only", "--diff-filter=DM", "-z", base, "HEAD").split("\0")
+                for path in sorted(same | {p for p in left if p.endswith(".md")}):
+                    text = doc_at(base, path)
+                    if path in same and {s.strip() for s in text.splitlines()} & {s.strip() for s in notes if re.search(r"\w", s)}:
+                        return True
+                    for old in k.parse(text)[1]:
+                        if (path in same and old["id"] == it["id"]) or begins(it, old):
+                            return True
+            return False
+
+        def open_builder_box(rel: str, item: str) -> bool:
+            """Keep a new item's builder prose outside its box, on the builder's published tip alone. False: a rewrite
+            that is not published could not be taken back, so nothing may be relayed."""
+            path, original, written, mine = wt / rel, None, None, ""
+            try:
+                k = v.common.load_source("run_vendor_keel", str(v.common.tool("keel")))
+                before = v.git(wt, "rev-parse", "HEAD")
+                original = path.read_bytes()
+                text = original.decode("utf-8")
+                lines, items, _ = k.parse(text)
+                it = next((it for it in items if it["id"] == item), None)
+                if not it or not (it["answer"] or "").strip():
+                    return True
+                box, end = it["answer_line"], it["answer_end"]
+                notes = "\n".join([k.split_answer(lines[box])[1].strip(), *lines[box + 1:end]]).strip("\n").split("\n")
+                # a brief's own `Steps:` line: quoted, keel would read it no more
+                if k.BRIEF_STEPS_RE.search("\n".join(notes)) or stood_before(k, rel, it, notes) or persons_words(k, rel, it):
+                    return True
+                # A person may have answered on origin after the builder's last commit. An unread or moved
+                # tip grants no rewrite; the ordinary relay still gets its chance below.
+                if origin_holds(before, stops=True) is not True:
+                    return True
+                # quoted: a bare `D2 — …` line under the heading would parse as a decision nobody asked
+                quoted = [("> " + line).rstrip() for line in notes]
+                moved = "\n".join(lines[:box + 1] + ["", "### Builder notes for " + item, "", *quoted, ""] + lines[end:])
+                emptied, _ = k.merge(moved, {"items": {item: ""}})
+                after, now, _ = k.parse(emptied)
+                if [x["id"] for x in now] != [x["id"] for x in items] or any(
+                        k.answered(x, after) for x in now if x["id"] == item):
+                    raise v.Refused("the moved notes would change the doc's decisions")
+                subject = "%s: preserve %s builder notes outside its answer box" % (state["topic"], item)
+                with _stops_wait(later=True):   # a git killed by our stop would leave its index.lock
+                    if path.read_bytes() != original or v.git(wt, "rev-parse", "HEAD") != before:
+                        return True   # a Save landed since the doc was read: the rewrite would undo it
+                    written = emptied.encode("utf-8")
+                    path.write_bytes(written)
+                    # the vendor's trailer: keel reads a commit without one as the owner's own edit of the item
+                    launcher_commit("%s\n\nCo-Authored-By: %s <%s>" % (subject, *vendor_identity(a.cli)), rel)
+                    mine = v.git(wt, "log", "-1", "--format=%H", "--fixed-strings", "--grep=" + subject, before + "..HEAD")
+                if v.git(wt, "rev-parse", mine + "^") != before:
+                    raise v.Refused("a person's commit landed just before the rewrite")
+                push()   # its clean return is the publication: a silent read after it takes nothing back
+            except Exception as ex:  # cq: broad-except a failed box rewrite must still leave the build held and relay its published state
+                published, restored = False, True
+                with _stops_wait(later=True):   # a stop in the put-back would leave it half done, and then relay
+                    try:
+                        if mine:
+                            head = v.git(wt, "rev-parse", "HEAD")
+                            # git moves the tracking ref only on a push origin took
+                            published = v.git(wt, "for-each-ref", "--format=%(objectname)",
+                                              "refs/remotes/origin/" + branch) in (mine, head) or origin_holds(head)
+                            if published is None or not published and head != mine:
+                                raise v.Refused("the rewrite %s stays on the branch" % mine[:12])
+                            if not published:
+                                v.git(wt, "update-ref", "refs/vendor-asks/" + mine, mine)
+                                v.git(wt, "update-ref", "refs/heads/" + branch, mine + "^", mine)
+                                v.git(wt, "--literal-pathspecs", "restore", "--source=" + mine + "^", "--staged",
+                                      *(["--worktree"] if path.read_bytes() == written else []), "--", rel)
+                        elif written is not None and path.read_bytes() == written:
+                            path.write_bytes(original)
+                    except (v.Refused, OSError, subprocess.SubprocessError) as undo:
+                        restored = False   # no relay from an unpublished box whose restoration could not be proved
+                        print("== vendor blocked: the builder notes could not be put back: %s" % one_line(undo))
+                print("== vendor blocked: %s: %s" % ("builder notes moved and published, then" if published else
+                                                     "could not move builder notes; relaying as today", one_line(ex)))
+                if stopped_by_signal(ex):
+                    raise
+                return restored
+            return True
+
         def relay_blocked(result):
             """A blocked result's D-item, relayed once its commit is pushed (pipeline S2); a doc outside the worktree or
             missing is no relay (the record says why, and helm cards the hold)."""
@@ -5289,6 +5408,11 @@ def run(a):
             rel = buildend.doc_in(wt, doc)
             if not rel:
                 state["relay"] = {"item": item, "doc": doc, "relayed": False, "line": "the doc is not in the worktree"}
+                save_state()
+                return
+            if not open_builder_box(rel, item):
+                state["relay"] = {"item": item, "doc": rel, "relayed": False,
+                                  "line": "the published answer box could not be restored"}
                 save_state()
                 return
             rc, relayed, last = relay_item(wt.resolve() / rel, item, "blocked")
@@ -5382,9 +5506,11 @@ def run(a):
                                                          "".join(c + "\n" for c in claims) + ("\n" if claims else ""),
                                                          name, addr))
 
-        def launcher_commit(msg):
-            """Commit what is staged, as the repo's own identity or, where it has none, the vendor's."""
-            v.git(wt, *identity_args(wt, a.cli), "commit", "-m", msg)
+        def launcher_commit(msg, *paths):
+            """Commit staged work or named paths, as the repo's own identity or, where absent, the vendor's."""
+            # `:(literal)`, never --literal-pathspecs: git hands that option on to the repo's own commit hooks
+            v.git(wt, *identity_args(wt, a.cli), "commit", "-m", msg,
+                  *(["--only", "--", *(":(literal)" + p for p in paths)] if paths else []))
             state["launcher_commits"] += 1
             save_state()
 
@@ -5887,11 +6013,14 @@ def run(a):
         check_head = None
         resumed_check = None
 
-        def origin_holds(tip: str) -> "bool | None":
+        def origin_holds(tip: str, stops: bool = False) -> "bool | None":
+            """Whether origin's branch stands at TIP, None where it did not say. STOPS: a stop signal goes on to the caller."""
             ref = "refs/heads/" + branch
             try:
                 return v.git(wt, "ls-remote", "origin", ref, timeout=45).split() == [tip, ref]
-            except (v.Refused, OSError, subprocess.TimeoutExpired):
+            except (v.Refused, OSError, subprocess.TimeoutExpired) as ex:
+                if stops and stopped_by_signal(ex):
+                    raise
                 return None   # silence proves no movement and grants no permission to resume
 
         def keep_step(tip: str) -> bool:
@@ -6794,6 +6923,7 @@ def run(a):
         said_main = None   # the main tip a merge hold met (park-prevention S3: its remedy's key)
         tainted = False
         base_tip = None
+        starting_tip = None
         # the review record's end, once taken: a stop raised after it (the restore push) must not end it again, as a
         # second `end --outcome held` reopens a held record and replaces its reason with the stop's (the D5-A round)
         review_ended = False
@@ -6811,6 +6941,7 @@ def run(a):
             pass
 
         try:
+            starting_tip = v.git(wt, "rev-parse", "HEAD")
             merge_drivers(wt)   # install before any restored turn captures its git trust digest
             buildend.clear(wt)   # a killed launcher's leftover result reads as dirt to the merge of main and to prepare
             # Re-read under the build's lock, before a snapshot is restored or main merged, whose conflict starts a merge
@@ -6959,6 +7090,7 @@ def run(a):
                       "with your own tools before editing. Work only here on %s. You are unattended; "
                       "decide routine details; record an unresolved decision as a D-item and end blocked on it "
                       "(the card below). "
+                      "Nothing goes under `➤ Answer:`; notes go above the whole D-list, or under a heading after it. "
                       "Commit small changes with clear module-prefixed messages and the trailer "
                       "Co-Authored-By: %s <%s> (if your sandbox refuses git writes, leave the clean edits in the worktree "
                       "for the launcher to commit, and write the bug lines your commit would have carried "

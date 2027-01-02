@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Vendor question prompts put notes above the whole D-list or under a heading after it, keeping every answer box empty.
+
 - park-wakes-redo S15 landing review (2027-01-01): the stand child has its own `LAND_PUT_TIMEOUT`, so a document write under way
   at the pass's deadline ends its commit. A preparation that ran nothing, timed out with its group stopped, or was refused before
   it wrote anything (`STAND_UNWRITTEN_RC`) gives its try back, as does an origin or a judge that did not answer after it; a helper
@@ -51,6 +53,12 @@
   `finish-result` or `expire-reservation` word now leaves any half-open breaker trial to that word instead of clearing
   it ahead of the settle, so a trial build ending behind a replaced departure closes, reopens or frees the trial as the
   live round does (`modules/wharf-runs/bin/queue_blame.py`, `modules/wharf-runs/tests/test_queue_blame.py`).
+
+- Vendor blocked asks: a new item's builder prose moves out of its answer box, quoted under its own heading, and the
+  question is relayed open. An answer that stood before the build, came in with main, moved between docs or was saved
+  and committed during the run is left alone, as is a box that holds a brief's `Steps:` line or a line the doc held
+  before the run, and a moved origin tip; a failed publication keeps the rewrite off the branch and relays the published
+  box. Prose the builder wrote as a `>` quote still reads as an answer.
 
 - answer-road-redo S7 landing review (2027-01-01): a requeued finish keeps its `land_as_is` evidence over the landing's own
   review rounds. A host whose round ref diverged from origin's hands the claim back, so another host lands it. An answer whose
