@@ -236,7 +236,7 @@ with patched(r, partial_clone=lambda wt: True):
        ((0, "patch"), None, (0, "patch"), ["a partial clone lacks what a replacement needs"]))
 c2 = Case("un-below", text=report(7).replace("code.py", "docs/a.md")); was = c2.seen()   # in both arms: nothing is drawn
 ck("no finding at the bar: no judge, no chance spent", (c2.ask(), [x["why"] for x in c2.unjudged()], c2.seen()[:4]),
-   ((0, "patch"), ["no finding is at the bar, so no replacement can have fewer"], was[:4]))
+   ((0, "patch"), ["no finding is at the bar: the ordinary fix ends this round"], was[:4]))
 g(c.wt, "mv", "docs/handoff/2026-12-24-dec-order.md", "docs/handoff/2026-12-25-dec-order.md")
 g(c.wt, "checkout", "-q", "HEAD", "--", "docs/handoff"); g(c.wt, "add", "."); g(c.wt, "commit", "-q", "-m", "two briefs"); c.read([])
 ck("two briefs of the topic: the run's is not guessed", (c.ask(), "--brief" in c.got["why"]), ((0, "patch"), True))

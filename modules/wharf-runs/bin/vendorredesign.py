@@ -7,7 +7,7 @@ PROPOSE_REDESIGN block in place of a fix, from the clean reviewed head alone, an
 `vendor.redesign-judge` turn recommends a verdict, and one that does not read whole is PATCH: the ordinary fix. What
 the judge says is read by shape (each section there, each criterion `kept`), never weighed: the checks and the whole
 review after a replacement judge its truth. rebuild() makes that replacement apart from the build and measures it; it
-promotes nothing. promote() does, and only what a review of the whole of it found better: no commit reaches the branch
+promotes nothing. promote() does, and only what a review of the whole of it found no worse: no commit reaches the branch
 before that review, so no review is ever owed.
 """
 import collections
@@ -1453,7 +1453,9 @@ def _unfit(wt: "str | Path", branch: str, session: str, head: str, ruled: dict, 
         br.unread_report(now[2], items, br.root_files(wt, tip))
     if unread:   # as `round --items` asks: an S1 written so reads as nothing found
         return "the replacement's review does not read whole: %s" % unread[0]
-    return "" if now[0] < was[0] else "the replacement has %d finding(s) at the bar, the reviewed round had %d" % (now[0], was[0])
+    # a tie is the replacement's: the next fix turn owes as many findings on either, and these are a first look at new code,
+    # where the reviewed round's may follow a fix round (spend-guard-s2-redo S20, 2027-01-02: 3 against 3, dropped)
+    return "" if now[0] <= was[0] else "the replacement has %d finding(s) at the bar, the reviewed round had %d" % (now[0], was[0])
 
 
 def _round(wt: "str | Path", branch: str) -> "tuple[str, list[dict] | None, str]":
@@ -1519,7 +1521,7 @@ def _settle(wt: "str | Path", branch: str, session: str, head: str, tree: "str |
 def promote(wt: "str | Path", branch: str, session: str, base: str, head: str, ruled: dict, rebuilt: dict, reservation: str, *,
             verdicts: "str | Path | None" = None, items: "int | None" = None, found: "int | None" = None) -> dict:
     """The replacement REBUILT (rebuild()'s answer) put on BRANCH as one forward commit over the reviewed HEAD, once a
-    review of its whole diff, by the caller's proof this very tip's, found it better: {promoted, code, why, tip}. VERDICTS is
+    review of its whole diff, by the caller's proof this very tip's, found it no worse: {promoted, code, why, tip}. VERDICTS is
     that review's verifier's report on the ITEMS it was given, or FOUND 0 where it raised nothing. RESERVATION is the round ref's tip as
     reserve_approach left it. The reviewed round's own findings are read by approach.json's `report`.
 

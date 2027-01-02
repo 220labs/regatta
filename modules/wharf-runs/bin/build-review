@@ -14204,7 +14204,7 @@ def approach_locked(a, session, at, mode, notes, say):
         pilot = {k: x for k, x in vendorredesign.sizes(wt, base, reviewed).items() if k != "paths"}
         pilot["at_bar"] = bar_judge(text, wt, repo)["at_bar"]
         # before the draw, so in both arms alike: the ordinary fix ends such a round
-        unfit = unfit or ("" if pilot["at_bar"] else "no finding is at the bar, so no replacement can have fewer")
+        unfit = unfit or ("" if pilot["at_bar"] else "no finding is at the bar: the ordinary fix ends this round")
     except Exception as err:  # noqa: BLE001  # cq: broad-except landingready's Refused is a fresh class per load
         if not isinstance(err, (vendorlib.Refused, OSError, ValueError, AttributeError, TypeError, subprocess.SubprocessError)) and type(err).__name__ != "Refused":
             raise

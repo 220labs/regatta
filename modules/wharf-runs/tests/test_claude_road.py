@@ -509,9 +509,9 @@ class ClaudeRoadTests(unittest.TestCase):
                 self.assertEqual(early, [], "the trial is told last: it may wait")
                 self.assertEqual(([x["outcome"] for x in self.rows()], self.told()), ([outcome], keys))
 
-    def test_an_s1_or_as_many_findings_drop_it_and_the_branch_is_untouched(self):
+    def test_an_s1_or_more_findings_drop_it_and_the_branch_is_untouched(self):
         for sevs, word, why in ((("S1",), "WRONG", "left an S1 standing"), (("S1",), "UNVERIFIABLE", "left an S1 standing"),
-                                (("S2",) * 7, "WRONG", "7 finding(s) at the bar, the reviewed round had 7")):
+                                (("S2",) * 8, "WRONG", "8 finding(s) at the bar, the reviewed round had 7")):
             with self.subTest(sevs=sevs, word=word):
                 self.setUp()
                 at = Path(self.standing()["folder"])
@@ -531,8 +531,8 @@ class ClaudeRoadTests(unittest.TestCase):
         self.assertEqual(self.call("rebuild", "--finish", *self.verdicts("S2"))["action"], "promoted")
 
     def test_a_refusal_after_a_call_that_sent_nothing_is_a_patch(self):
-        """Origin did not read before any push: a review that found the replacement no better is final once it does."""
-        for sevs, why in ((("S2",) * 7, "7 finding(s) at the bar"), (("S1",), "left an S1 standing")):
+        """Origin did not read before any push: a review that found the replacement worse is final once it does."""
+        for sevs, why in ((("S2",) * 8, "8 finding(s) at the bar"), (("S1",), "left an S1 standing")):
             with self.subTest(sevs=sevs):
                 self.setUp()
                 self.standing()

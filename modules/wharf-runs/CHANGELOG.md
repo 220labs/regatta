@@ -23,6 +23,11 @@
   preceding diagnostic. Multiline messages with different separator lengths now differ in ordinary and sliced
   logs; final elapsed-time summaries and successful-member filtering retain their existing behavior.
 
+- early-redesign: a replacement with as many findings at the bar as the round it answers takes the branch, where it had
+  to have fewer (2027-01-02). The next fix owes as many findings on either, and the replacement's are a first look at new
+  code. A tie, 3 against 3, dropped spend-guard-s2-redo S20, the third whole redesign of three to be thrown away. One
+  standing S1 still drops it.
+
 - early-redesign S3 (2027-01-01): record the frozen first-cohort digest, both stop checks and the recommendation to
   keep the half-and-half on. Separate the manual reconciliation, missing measures and pending seven-day follow-up;
   this cohort cannot establish redesign savings because neither automatic replacement completed as designed.

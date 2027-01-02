@@ -343,8 +343,15 @@ class EarlyRoadCases(SplitResumeCases):
                 self.assertEqual([x["outcome"] for x in self.rows()], ["discarded"])
                 self.assertEqual(self.fixes[0].count("verdict: WRONG"), 8)
 
-    def test_early_a_replacement_whose_review_is_not_better_is_not_promoted(self):
+    def test_early_a_replacement_with_as_many_findings_is_promoted(self):
         s = self.early(counts=(8, 8, 0))
+        self.assertEqual((s["outcome"], [x["outcome"] for x in self.rows()], len(self.fixes)), ("clean", ["replaced"], 1), s["end_reason"] + self.said)
+        self.assertIn("no longer holds the approach you wrote", self.fixes[0])
+        self.assertIn("no worse", self.fixes[0])
+        self.assertEqual(self.fixes[0].count("verdict: WRONG"), 8)
+
+    def test_early_a_replacement_whose_review_is_worse_is_not_promoted(self):
+        s = self.early(counts=(8, 9, 0))
         self.patched(s)
         self.assertEqual([x["outcome"] for x in self.rows()], ["discarded"])
 

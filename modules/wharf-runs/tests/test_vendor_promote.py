@@ -291,7 +291,7 @@ class VendorPromoteTests(unittest.TestCase):
         self.untouched("a sparse checkout", 2, "hides files here from git")
         self.assertEqual(self.pushes, [])
 
-    def test_a_review_that_does_not_show_it_better_leaves_everything(self):
+    def test_a_review_that_shows_it_worse_or_does_not_read_leaves_everything(self):
         (self.state / "empty.md").write_text("")
         (self.state / "prose.md").write_text("It all looks fine to me.\n")
         empty, prose, gone = (self.state / x for x in ("empty.md", "prose.md", "gone.md"))
@@ -301,7 +301,7 @@ class VendorPromoteTests(unittest.TestCase):
                 ("neither", "review does not read", {"verdicts": None, "found": None}), ("a count by hand", "review does not read", {"found": 1}),
                 ("an S1", "an S1 standing", {"text": report("S1")}), ("one not settled", "an S1 standing", {"text": report("S1", word="UNVERIFIABLE")}),
                 ("one it calls carried", "an S1 standing", {"text": report("S1", word="CARRIED")}), ("no severity", "an S1 standing", {"text": report("S?")}),
-                ("as many as before", "has 3 finding(s) at the bar, the reviewed round had 3", {"text": report("S2", "S2", "S2")})):
+                ("more than before", "has 4 finding(s) at the bar, the reviewed round had 3", {"text": report("S2", "S2", "S2", "S2")})):
             with self.subTest(name):
                 self.untouched(name, 2, words, **kw)
         for name, words, text in (
@@ -316,6 +316,9 @@ class VendorPromoteTests(unittest.TestCase):
         (self.state / "pilot.md").write_text("")
         self.untouched("the reviewed round's own report is gone", 2, "reviewed round's report does not read")
         self.assertEqual(self.pushes, [])
+
+    def test_as_many_findings_as_before_is_no_worse(self):
+        self.promoted(self.ask(report("S2", "S2", "S2")))
 
     def test_a_finding_below_the_bar_is_none_by_the_copys_own_path_too(self):
         self.fixture(pilot=("S2",))

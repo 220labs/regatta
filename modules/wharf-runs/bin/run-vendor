@@ -699,7 +699,7 @@ With a proposal, change and commit nothing, write no `Covers:`, `Duplicate:` or 
 typed result: it closes your answer, and the launcher asks the judge. Where the judge says no, you are asked for the fix again.
 """
 EARLY_REPLACED = """The branch no longer holds the approach you wrote. A fresh turn replaced it, a review of the whole replacement found it
-better, and the launcher put it on the branch as commit %s. Read `git show %s` before you fix: the findings below are of
+no worse, and the launcher put it on the branch as commit %s. Read `git show %s` before you fix: the findings below are of
 that code, and the approach it took stays.
 
 """
@@ -6269,7 +6269,7 @@ def run(a):
 
         def early_rebuild(n: int, review: dict) -> "tuple[str, dict]":
             """early_road's answer once a replacement was ruled: made by a fresh turn in a copy, checked there, its whole diff
-            reviewed there, and promoted where that review is better. build-review's `rebuild` keeps its state, asks each
+            reviewed there, and promoted where that review is no worse. build-review's `rebuild` keeps its state, asks each
             question and writes its one log line; dropped anywhere, the branch is as it was and REVIEW stands."""
             nonlocal cost_phase
             vr, made = vendorredesign(), record.parent / (record.stem + ".early-made.json")
