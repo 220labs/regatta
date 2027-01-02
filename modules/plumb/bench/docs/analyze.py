@@ -225,7 +225,7 @@ late = [r for r in stand if r['items_answered'] > 0]
 P('  of these, answered later: %d docs, %d items answered later, of which overruled (new-shape letter/word differs): %d, kept: %d' % (
     len(late), sum(r['items_answered'] for r in late), sum(r['overruled'] for r in late), sum(r['kept'] for r in late)))
 P('  never answered: %d docs (%d D-items)' % (sum(1 for r in stand if r['items_answered'] == 0), sum(r['d_items'] for r in stand if r['items_answered'] == 0)))
-P('  `memo stand --apply` actually run: see stood.py (1 doc, 220-claudia agentic-build, 9 items, 2026-10-14)')
+P('  `memo stand --apply` actually run: see stood.py (1 doc, harbor agentic-build, 9 items, 2026-10-14)')
 P()
 
 # ------------------------------------------------------------------ build

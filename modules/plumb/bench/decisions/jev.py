@@ -10,7 +10,6 @@ Cost is what bin/jev computed from the response's `usage`, so the total is measu
 item is recorded with its error and the run goes on. Stdlib only, Python 3.9.
 """
 import argparse
-import importlib.machinery
 import json
 import os
 import sys
@@ -27,7 +26,16 @@ def load_client():
     """The core's jev, through common.tool() (G37)."""
     sys.path.insert(0, os.path.dirname(HERE))
     import _regatta
-    return importlib.machinery.SourceFileLoader("jev", _regatta.need("jev")).load_module()
+    return _regatta.common().load_source("jev", _regatta.need("jev"))
+
+
+def _source(it: dict) -> str:
+    """Unresolved absolute memo path for bin/jev: repo_path, else projects/file for old rows, else repo."""
+    if it.get("repo_path"): return _regatta.abs_path(it["repo_path"])
+    if it.get("file"):
+        f = os.fsdecode(it["file"])
+        return _regatta.abs_path(f) if (os.path.isabs(f) or f == "~" or f.startswith("~/")) else os.path.join(_regatta.abs_path(_regatta.projects()), f)
+    return it["repo"]
 
 
 def main():
@@ -66,8 +74,8 @@ def main():
         for n, it in enumerate(todo, 1):
             rec = {"key": it["key"], "arm": "jev", "model": a.model}
             try:
-                r = jev.ask(state_for(it), JEV_QUESTIONS, model=a.model, source=it["repo"],
-                            approved=a.approved, caller="bench/decisions/jev.py")
+                r = jev.ask(state_for(it), JEV_QUESTIONS, model=a.model, source=_source(it),
+                            approved=a.approved, caller="bench/decisions/jev.py", prior=it["repo"])
                 ans = r["answers"]
                 spent += r["cost_usd"]
                 rec.update({

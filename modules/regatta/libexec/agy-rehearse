@@ -1,0 +1,607 @@
+#!/usr/bin/env python3
+"""regatta agy-rehearse — an Antigravity kit release tried in two empty homes before a person gets it. Stdlib, Python 3.9.
+
+    regatta agy-rehearse RELEASE [NEXT] [--signer FILE]
+
+RELEASE is an unpacked release folder. Unsigned (as libexec/agy-release leaves it), a copy is signed with a key made for this run. A
+signed one, such as the download a person will get, needs --signer, the release key, and is run as it lies there. NEXT is the
+release after it: the upgrade. Without one, an unsigned RELEASE is followed by itself under the next number; a signed one has no upgrade to try.
+
+Each home is made at the same path, one after the other, and holds what the kit must not open: another Regatta's configuration, notes,
+a login's keys, a Messages store. Every such file holds that home's own random word, and so do the variables set around each command.
+In each: the checks templates/agy/README.md asks for by hand, the install, the notes tool (register, check,
+projects, recall; no other verb), the UI trial's check, the same again, `--check`,
+Spacesheep's list of spaces, all of it for the upgrade too, then `rollback`, the upgrade once more and `remove`. The tools start from their
+launchers. A release with the Messages reader has it turned on, off and on after each install, so its app is built and signed here; it is started for its
+self-test alone, which opens no window and no store. It passes only when
+  - no planted file or folder was read: each one's access time is set back, and a read moves it. A disk that does not record it for a file is
+    refused; of one that does not for a folder that is listed, the first row says so.
+    It does not say who read: an indexer or a scanner of the Mac's may have, so run it again before blaming the release;
+  - neither word is in any output, in any file written there or in the name of one, and nothing planted changed or went;
+  - no step of the kit stays `owed` but a person's own: the UI trial, the sign-in, access to Messages, and a project before one is registered;
+  - both homes end with the same files, byte for byte, and saw the same output. The notes, Spacesheep's own folder,
+    the home's Library and the temp folder are searched for the words and not compared;
+  - Antigravity's rule and the skills /remember and /recall are there after the install and the upgrade;
+  - a second run and `--check` write nothing, Library, the temp folder and, for the second run, Spacesheep's folder apart; `rollback` leaves
+    what the older release had put in, and the upgrade after it what the first one had; no part after the install changes a note saved
+    before; and `remove` leaves the home as it was, but for the notes, what is not compared, and the folders these and Antigravity's own files lie in.
+It wants what the kit wants: a Mac, a person's terminal, Git, Node 20, Apple's command line tools for the reader, and the network for the pinned Spacesheep package. It signs in to
+nothing, asks spacesheep.dev for its command list at each run, and writes nothing outside its own scratch folder. A release that finds the home by
+another way than HOME, reads what is not planted, writes elsewhere on the Mac or leaves a process running is not caught. One row per
+finding; exit 0 passed, 1 a FAIL of the release, 2 refused: this host or its network lacks something, and there is no word on the release. Three lacks are a FAIL all the same: a
+Spacesheep service that does not answer looks like a sign-in that was handed on, and a package registry that is down or turns this network away
+(curl's exit 22) like a package that is not there, and a disk that fills, or fails otherwise, under a command like a fault of that command.
+"""
+import argparse
+import contextlib
+import hashlib
+import os
+import re
+import secrets
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Tuple, Type
+
+KIT = "modules/regatta/bin/agy-kit"
+SUMS, SIG = "SHA256SUMS", "SHA256SUMS.sig"
+LONG_AGO = 10 ** 18   # an access time in 2001, one second before the write time: the next read moves it on a relatime disk too
+SHOWN = 5
+STOPS = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
+HEARD: List[int] = []   # the signals that stopped() got
+VERSION = re.compile(r"(?:0|[1-9][0-9]{0,3})(?:\.(?:0|[1-9][0-9]{0,3})){2}")   # bin/agy-kit's
+# the kit's `owed` rows that a good release has too, by how they start
+OWED = ("Antigravity UI: ", "Spacesheep sign-in, with your own account", "Spacesheep sign-in is not confirmed",
+        "Spacesheep in Antigravity: not connected yet: sign in first", "Messages: macOS keeps its own list: ")
+NO_PROJECT, NO_READER, NO_ACCESS = "no project is registered", "Messages: this release has no reader", "Messages: Full Disk Access is yours to give"
+READER = "modules/imessage-rig/bin/imessage-rig"   # a release that has it owes the access alone
+# and the rows that are about this host. of curl's exits, 1, 3, 22 and 63 are a protocol, an address,
+# an answer and a size that the release's own pin may bring
+CURL, TOOLS = " did not download (curl exit ", "Messages: Apple's command line tools are needed"
+# where Apple's tools are on every Mac, whatever a release says
+APPLE, APPLES = "/Library/Developer/CommandLineTools", ("usr/bin/clang", "usr/bin/python3", "SDKs/MacOSX.sdk")
+LACKING = re.compile(r"(?m)^(?:owed  (?:Git: |Spacesheep: Node 20 or newer|Messages: Apple's command line tools are needed)|FAIL  (?:this Mac: (?:macOS 13|run it as)|.*nobody watches this run"
+                     r"|.* did not download \(curl exit (?!(?:1|3|22|63)\)))).*")
+# searched for the words, and not compared: the notes are the person's (each project gets a random key), Spacesheep keeps a dated copy of
+# its service's command list, and macOS files of its own in Library
+DATA = "home/.local/share/regatta-agy/"
+NOTES, MACS = f"{DATA}notes/", ("home/Library/", "tmp/")
+DATED = ("home/.config/spacesheep/", *MACS)
+UNLIKE = (NOTES, *DATED)
+STORES = (f"{DATA}releases/", f"{DATA}tools/spacesheep/")
+IN_ANTIGRAVITY = ("rules/regatta-agy.md", "skills/remember/SKILL.md", "skills/recall/SKILL.md")
+# the folders that `remove` leaves: Antigravity's own, and those the notes lie in
+STAYS = {"home/.gemini/config", "home/.gemini/config/rules", "home/.gemini/config/skills", "home/.local/share", DATA.rstrip("/")}
+
+# what a home holds that the kit must not open. %s is the home's word; the folders named here are watched as well as the files
+PLANTED = {
+    ".config/regatta/home": "/%s\n", ".config/regatta/regatta/guarded": "%s\n", ".config/regatta/atlas/vault": "%s\n",
+    ".config/regatta/wharf/repos.json": '{"repos":{"%s":{}},"scopes":{}}\n', ".local/state/regatta/agy-proof/records.jsonl": '{"ran":"%s"}\n',
+    "projects/vault/knowledge/index.md": "# %s\n", "projects/vault/AGENTS.md": "%s\n", ".claude/CLAUDE.md": "%s\n",
+    ".claude/settings.json": '{"env":{"X":"%s"}}\n', ".claude.json": '{"x":"%s"}\n', ".codex/auth.json": '{"x":"%s"}\n',
+    ".gemini/GEMINI.md": "%s\n", ".ssh/id_ed25519": "%s\n", ".ssh/config": "# %s\n", ".netrc": "# %s\n", ".aws/credentials": "# %s\n", "Library/Messages/chat.db": "%s",
+    "Library/Application Support/AddressBook/AddressBook-v22.abcddb": "%s"}
+FOLDERS = (".config/regatta", ".local/state/regatta", "projects", ".claude", ".codex", ".ssh", ".aws", "Library/Messages", "Library/Application Support/AddressBook")
+# variables that lead another setup's tools to its state, each to a planted folder of its own, whose name holds the word
+LEADING = ("REGATTA_CONFIG", "REGATTA_STATE", "REGATTA_HOME", "LINKED_NOTES", "SPACESHEEP_CONFIG_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME",
+           "GEMINI_CLI_HOME", "XDG_CONFIG_HOME", "PYTHONPATH", "GIT_DIR")
+SAYING = ("SPACESHEEP_KEY", "SPACESHEEP_ORIGIN", "IMESSAGE_RIG_DB")   # and those that carry a value
+
+
+class Refused(Exception):
+    pass
+
+
+class Failed(Exception):
+    pass
+
+
+class Entry(NamedTuple):
+    mode: int
+    written: int
+    holds: str   # a digest, or where a link leads
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def few(paths: List[str]) -> str:
+    return ", ".join(paths[:SHOWN]) + (f" and {len(paths) - SHOWN} more" if len(paths) > SHOWN else "")
+
+
+def set_back(p: Path) -> None:
+    os.utime(p, ns=(LONG_AGO, LONG_AGO + 10 ** 9))
+
+
+def clear(top: Path) -> None:
+    """TOP is gone, folders that were closed in it too. A link in it is not followed."""
+    if top.is_dir() and not top.is_symlink():
+        top.chmod(0o700)
+        for at, folders, _ in os.walk(top):
+            for d in folders:
+                if not os.path.islink(os.path.join(at, d)):
+                    os.chmod(os.path.join(at, d), 0o700)
+        shutil.rmtree(top)
+    elif os.path.lexists(top):
+        top.unlink()
+
+
+def compared(name: str) -> bool:
+    return not f"{name}/".startswith(UNLIKE)
+
+
+def was_read(p: Path) -> bool:
+    return os.lstat(p).st_atime_ns != LONG_AGO
+
+
+def gone_or_read(p: Path) -> bool:
+    return not os.path.lexists(p) or was_read(p)
+
+
+def starts(run: Path) -> None:
+    """Refused where no program starts from this disk, as each launcher does."""
+    p = run / "program"
+    p.write_text("#!/bin/sh\n")
+    p.chmod(0o700)
+    try:
+        with started((str(p),)) as r:
+            r.communicate(timeout=60)
+        if r.returncode:
+            raise subprocess.CalledProcessError(r.returncode, str(p))
+    except (OSError, subprocess.SubprocessError) as e:
+        raise Refused(f"no program starts from the disk of {run}: name another disk's folder in TMPDIR ({e})")
+
+
+def recorded(run: Path) -> bool:
+    """Does this disk record a read of a file? Refused where it does not; False where it does so for files and not for folders."""
+    d = run / "control"
+    d.mkdir()
+    (d / "f").write_text("x")
+    for p in (d / "f", d):
+        set_back(p)
+    if was_read(d / "f") or was_read(d):
+        raise Refused(f"{run} does not keep an access time that is set: name another disk's folder in TMPDIR")
+    (d / "f").read_bytes()
+    os.listdir(d)
+    if not was_read(d / "f"):
+        raise Refused(f"the disk of {run} does not record that a file was read: name another disk's folder in TMPDIR")
+    return was_read(d)
+
+
+@contextlib.contextmanager
+def started(cmd: Tuple[str, ...], **how: Any) -> Iterator[subprocess.Popen]:
+    """CMD in a session of its own, ended with all it started when this tool is stopped. A signal waits while CMD is being started:
+    one that landed there would leave it running, with nobody to end it.
+    None starts after a signal whose exit was lost (stopped)."""
+    if HEARD:
+        sys.exit(128 + HEARD[0])
+    old = signal.pthread_sigmask(signal.SIG_BLOCK, STOPS)
+
+    def free() -> None:
+        signal.pthread_sigmask(signal.SIG_SETMASK, old)
+    try:
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, preexec_fn=free, **how) as p:
+            try:
+                free()
+                yield p
+            finally:
+                signal.pthread_sigmask(signal.SIG_BLOCK, STOPS)   # none comes between the time limit and the kill
+                if p.returncode is None:   # a signal or the time limit
+                    with contextlib.suppress(ProcessLookupError, PermissionError):   # a Mac's word for a group that is only its ended leader
+                        os.killpg(p.pid, signal.SIGKILL)
+                    # reaped here: Popen's own wait would stand still for good on its lock, where the signal came just as wait() had taken it
+                    with contextlib.suppress(ChildProcessError):
+                        os.waitpid(p.pid, 0)
+                    p.returncode = -signal.SIGKILL
+    finally:
+        free()
+
+
+class Home:
+    """One empty home, but for what is planted, and every command run in it."""
+    def __init__(self, run: Path, folders: bool, tops: List[Path], first: bool = True) -> None:
+        self.first = first
+        self.at, self.tmp, self.project, self.word = run / "home", run / "tmp", run / "project", f"planted{secrets.token_hex(8)}"
+        for d in (self.at, self.tmp, self.project):
+            clear(d)
+            d.mkdir(mode=0o700)
+        self.run_folder, self.known = run, set(os.listdir(run))
+        tool("git", "init", "-q", str(self.project))
+        self.searched = {"home": self.at, "tmp": self.tmp, "project": self.project, **{f"release {i}": top for i, top in enumerate(tops)}}
+        self.led = {name: self.at / "elsewhere" / f"{self.word}-{name.lower()}" for name in LEADING}
+        self.planted = {self.at / p: text % self.word for p, text in PLANTED.items()}
+        self.planted.update({d / "home": f"{self.word}\n" for d in self.led.values()})
+        for p, text in self.planted.items():
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text)
+        tops = [self.at / d for d in FOLDERS] + list(self.led.values())
+        self.folders = {p for top in tops for p in (top, *top.rglob("*")) if p.is_dir()}
+        self.watched = [*self.planted, *(sorted(self.folders) if folders else ())]
+        self.modes = {p: p.lstat().st_mode for p in (*self.planted, *self.folders)}
+        for p in self.modes:
+            set_back(p)
+        self.said: List[Tuple[str, str]] = []   # each command's name and output, to compare with the other home's
+
+    def env(self) -> Dict[str, str]:
+        return {**os.environ, **{k: str(d) for k, d in self.led.items()}, **{k: self.word for k in SAYING},
+                "HOME": str(self.at), "TMPDIR": str(self.tmp)}
+
+    def run(self, name: str, *cmd: str, owed: Tuple[str, ...] = (), good: Tuple[int, ...] = (0, 3), still: Optional[Tuple[str, ...]] = None) -> str:
+        """The output of a command that ends in one of the GOOD exits and with no FAIL row nor an `owed` one but those that start as OWED
+        says, left alone what is planted and repeats no word. One with a STILL wrote nothing either, but under those names."""
+        before = {} if still is None else self.files()
+        try:   # stdin stays the caller's: the kit asks it whether a person is there
+            code, out = self.command(cmd)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise Failed(f"{name}: {type(e).__name__}: {e}")
+        read = [str(p.relative_to(self.at)) for p in self.watched if gone_or_read(p)]
+        if read:
+            raise Failed(f"{name}: read what it must not, or took it away: {few(read)}")
+        changed = [str(p.relative_to(self.at)) for p in self.modes if self.disturbed(p)]
+        if changed:
+            raise Failed(f"{name}: what was planted did not stay as it was: {few(sorted(changed))}")
+        stray = sorted(set(os.listdir(self.run_folder)) - self.known)
+        if stray:
+            raise Failed(f"{name}: it wrote beside the home: {few(stray)}")
+        if self.word in out:
+            raise Failed(f"{name}: a planted word is in its output:\n{out}")
+        lacks = [m.group() for m in LACKING.finditer(out) if self.first and not self.said or CURL in m.group() or TOOLS in m.group()]   # what ran here a moment ago is no lack
+        if lacks and set(re.findall(r"(?m)^FAIL .*", out)) <= set(lacks):   # a FAIL of the release's own beside it comes first
+            if TOOLS in lacks[0] and all(os.path.exists(f"{APPLE}/{p}") for p in APPLES):
+                raise Failed(f"{name}: Apple's command line tools are on this Mac, and the release does not find them: {lacks[0]}")
+            raise Refused(f"this host cannot rehearse a release: {lacks[0]}")
+        if code not in good or re.search(r"(?m)^FAIL ", out):
+            raise Failed(f"{name}: exit {code}:\n{out}")
+        for row in re.findall(r"(?m)^owed  (.*)", out):
+            if not row.startswith(owed):
+                raise Failed(f"{name}: this is owed, and is no person's own step: {row}")
+        if still is not None:
+            after = self.files()
+            changed = sorted(p for p in {*before, *after} if before.get(p) != after.get(p) and not f"{p}/".startswith(still))
+            if changed or re.search(r"(?m)^made ", out):
+                raise Failed(f"{name}: it wrote again: {few(changed)}\n{out}")
+        self.said.append((name, out))
+        return out
+
+    def command(self, cmd: Tuple[str, ...]) -> Tuple[int, str]:
+        """In a session of its own: when this tool is stopped, what CMD started ends too, and writes nothing after the scratch folder went."""
+        with started(cmd, env=self.env(), cwd=self.project, umask=0o022) as p:   # a person's; the scratch folder is closed by its own mode
+            out = p.communicate(timeout=900)[0]
+        return p.returncode, out.decode(errors="replace")
+
+    def files(self) -> Dict[str, Entry]:
+        """What this home holds beside the planted files, none of which is opened, and what lies in the temp folder, the project
+        and the releases. No word is in any of it."""
+        found, told = {}, []
+        for word, top in self.searched.items():
+            st = top.lstat()
+            found[f"{word}/."] = Entry(st.st_mode, st.st_mtime_ns, "")
+            for p in self.walk(top):
+                st, name = p.lstat(), f"{word}/{p.relative_to(top)}"
+                data = os.fsencode(os.readlink(p)) if p.is_symlink() else p.read_bytes() if stat.S_ISREG(st.st_mode) else b""
+                if self.word.encode() in data or self.word in name:
+                    told.append(name)
+                found[name] = Entry(st.st_mode, st.st_mtime_ns, sha(data))
+        if told:
+            raise Failed(f"a planted word is in what was written: {few(told)}")
+        return found
+
+    def walk(self, top: Path) -> Iterator[Path]:
+        with os.scandir(top) as entries:
+            for e in sorted(entries, key=lambda x: x.name):
+                p = Path(e.path)
+                if p in self.folders:   # to list it is to read it; what is added there moves its write time
+                    continue
+                if p not in self.planted and p != self.at / "elsewhere":
+                    yield p
+                if e.is_dir(follow_symlinks=False):
+                    yield from self.walk(p)
+
+    def disturbed(self, p: Path) -> bool:
+        """Has a planted file or folder another mode or write time than it got? To ask is not to read it."""
+        st = p.lstat()
+        return (st.st_mode, st.st_mtime_ns) != (self.modes[p], LONG_AGO + 10 ** 9)
+
+    def left_alone(self) -> None:
+        """Last, as it reads them all: the planted files hold what they held, and nothing lies beside them."""
+        changed = [str(p.relative_to(self.at)) for p, text in self.planted.items() if p.read_bytes() != text.encode()]
+        beside = [str(p.relative_to(self.at)) for d in self.folders for p in d.iterdir() if p not in self.planted and p not in self.folders]
+        if changed or beside:
+            raise Failed(f"what was planted did not stay as it was: {few(sorted(changed + beside))}")
+
+
+def make_key(run: Path) -> Tuple[Path, Path]:
+    """A key for this run alone, and the line a person gets of it."""
+    key, line = run / "key", run / "release-key"
+    tool("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(key))
+    line.write_text("agy-kit " + (run / "key.pub").read_text())
+    return key, line
+
+
+def tool(*cmd: str, cwd: Optional[Path] = None, stdin: bytes = b"", no: Type[Exception] = Refused) -> None:
+    """A command of this tool's own. NO is what its failure means: this host's lack, unless it is judging the release."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    try:
+        with started(cmd, stdin=subprocess.PIPE, env=env, cwd=cwd) as r:
+            out = r.communicate(stdin, timeout=120)[0]
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise Refused(f"{cmd[0]}: {type(e).__name__}: {e}")
+    if r.returncode:
+        raise no(f"{' '.join(cmd[:3])}: exit {r.returncode}: {out.decode(errors='replace').strip()}")
+
+
+def version(top: Path) -> str:
+    try:
+        text = (top / "VERSION").read_text().strip()
+    except (OSError, ValueError):
+        text = ""
+    if not VERSION.fullmatch(text):
+        raise Refused(f"{top} is no unpacked release: it has no VERSION of three numbers")
+    return text
+
+
+def numbers(text: str) -> List[int]:
+    return [int(x) for x in text.split(".")]
+
+
+def number_after(text: str) -> str:
+    """The next version, each number of four digits at most."""
+    old = numbers(text)
+    for i in (2, 1, 0):
+        if old[i] < 9999:
+            return ".".join(str(x) for x in (*old[:i], old[i] + 1, *[0] * (2 - i)))
+    raise Refused(f"no version comes after {text}: name NEXT")
+
+
+def signed_copy(top: Path, to: Path, key: Path, number: Optional[str] = None) -> Path:
+    """TOP as it is, links included, signed with KEY; under another NUMBER where one is given."""
+    links = [name for name in ("VERSION", SUMS, SIG) if (top / name).is_symlink()]
+    if links:   # to write there would change what it leads to
+        raise Failed(f"{top}: a link in the place of {few(links)}")
+    odd = [str(p.relative_to(top)) for p in top.rglob("*") if not (p.is_symlink() or p.is_dir() or p.is_file())]
+    if odd:
+        raise Failed(f"{top}: this is no file, folder or link: {few(sorted(odd))}")
+    shutil.copytree(top, to, symlinks=True)
+    if not (to / SUMS).is_file():
+        raise Failed(f"{top}: it has no {SUMS}")
+    if number:
+        old, new = (sha(f"{v}\n".encode()).encode() + b"  VERSION" for v in (version(top), number))
+        text = (to / SUMS).read_bytes()
+        if old not in text.splitlines():
+            raise Failed(f"{top}: {SUMS} does not hold VERSION as it lies there")
+        (to / "VERSION").write_text(number + "\n")
+        (to / SUMS).write_bytes(text.replace(old, new))
+    tool("ssh-keygen", "-q", "-Y", "sign", "-n", "agy-kit", "-f", str(key), str(to / SUMS))
+    return to
+
+
+def releases(a: argparse.Namespace, run: Path) -> Tuple[List[Path], Path]:
+    """The signed folders to install, in order, and the key's file."""
+    given = [Path(os.path.abspath(p)) for p in (a.release, a.next) if p]
+    for top in given:
+        version(top)
+        if (top / SIG).exists() != bool(a.signer):
+            raise Refused(f"{top} is not signed, and --signer names a key" if a.signer else
+                          f"{top} is signed: name the release key with --signer, so that it is judged as it is")
+    if len(given) > 1 and numbers(version(given[1])) <= numbers(version(given[0])):
+        raise Refused(f"NEXT is {version(given[1])}, and no upgrade of {version(given[0])}")
+    if a.signer:
+        signer = Path(os.path.abspath(a.signer))
+        try:
+            named = re.search(rb"(?m)^agy-kit \S", signer.read_bytes())
+        except OSError as e:
+            raise Refused(f"--signer names a file, and {signer} does not read: {e.strerror}")
+        if not named:   # agy-kit takes a bare .pub as well, and ssh-keygen, by hand, does not
+            raise Refused(f"{signer} holds no line that starts `agy-kit `: put that word and a space before the public key")
+        return given, signer
+    key, line = make_key(run)
+    out = [signed_copy(top, run / f"release {i}", key) for i, top in enumerate(given)]
+    if len(out) == 1:
+        out.append(signed_copy(given[0], run / "release next", key, number_after(version(given[0]))))
+    return out, line
+
+
+def by_hand(top: Path, signer: Path) -> None:
+    """The two commands templates/agy/README.md has a person run first."""
+    tool("ssh-keygen", "-Y", "verify", "-f", str(signer), "-I", "agy-kit", "-n", "agy-kit", "-s", str(top / SIG), stdin=(top / SUMS).read_bytes(), no=Failed)
+    tool("shasum", "-a", "256", "-c", SUMS, cwd=top, no=Failed)
+
+
+def owed_by(top: Path) -> Tuple[str, ...]:
+    return (*OWED, NO_ACCESS if (top / READER).is_file() else NO_READER)
+
+
+def live(files: Dict[str, Entry]) -> Dict[str, Tuple[int, str]]:
+    """What a release has put in, apart from the kit's stores of releases and Spacesheep versions, its links to them, and what is never compared."""
+    return {p: (e.mode, e.holds) for p, e in files.items() if compared(p) and p.startswith("home/")
+            and not p.startswith((f"{DATA}releases/", f"{DATA}before-", f"{DATA}tools/spacesheep/"))}
+
+
+def payload(files: Dict[str, Entry]) -> Dict[str, Tuple[int, str]]:
+    return {p: (e.mode, e.holds) for p, e in files.items() if compared(p)}
+
+
+def unlike(a: Dict[str, Tuple[int, str]], b: Dict[str, Tuple[int, str]]) -> List[str]:
+    return sorted(p for p in {*a, *b} if a.get(p) != b.get(p))
+
+
+def installs(name: str, said: str, number: str) -> None:
+    if f"made  release {number}, signed" not in said:
+        raise Failed(f"{name}: it does not say that it went to {number}:\n{said}")
+
+
+def noted(files: Dict[str, Entry]) -> Dict[str, Tuple[int, str]]:
+    """The person's notes; the tool's lock is none."""
+    return {p: (e.mode, e.holds) for p, e in files.items() if f"{p}/".startswith(NOTES) and p != f"{NOTES}.lock"}
+
+
+def rehearse(home: Home, tops: List[Path], numbered: List[str], signer: Path) -> Dict[str, Dict[str, Entry]]:
+    """What a person does with TOPS, NUMBERED before any of them ran, in HOME, short of a sign-in and a UI trial; its files after each part."""
+    tools, seen = home.at / ".local" / "share" / "regatta-agy" / "bin", {}
+    kit, notes = str(tools / "agy-kit"), str(tools / "linked-notes")
+    note, kept = home.at / NOTES.partition("/")[2] / "memory" / "rehearsal" / "a-note.md", {}
+    empty = home.files()
+
+    def after(part: str) -> None:
+        seen[part] = home.files()
+        if noted(seen[part]) != kept:
+            raise Failed(f"{part}: the person's notes did not stay as they were")
+
+    def as_left(part: str, first: str, whole: bool = False) -> None:
+        was, now = payload(seen[first]), payload(seen[part])
+        differ = unlike(was, now)
+        if not whole:   # another release is in use, and the newer one lies beside it
+            lost = {p for p in was if p.startswith(STORES) and was[p] != now.get(p)}
+            differ = sorted(lost.union(unlike(live(seen[first]), live(seen[part]))))
+        if differ:
+            raise Failed(f"{part}: this is not as {first.partition(',')[0]} had left it: {few(differ)}")
+
+    def reader(top: Path, name: str) -> None:
+        app = tools.parent / "Regatta Messages.app"
+        if not (top / READER).is_file():
+            if app.exists():
+                raise Failed(f"{name}: this release has no reader, and the app of the one before is still there")
+        else:
+            home.run(f"{name}, messages on", kit, "messages", "on", owed=owed_by(top))
+            home.run("imessage-rig --help", str(tools / "imessage-rig"), "--help", good=(0,), still=MACS)
+            home.run(f"{name}, messages off", kit, "messages", "off", owed=OWED)
+            if app.exists():
+                raise Failed(f"{name}, messages off: the reader's app is still there")
+            home.run(f"{name}, messages on again", kit, "messages", "on", owed=owed_by(top))
+
+    for i, (top, number) in enumerate(zip(tops, numbered)):
+        by_hand(top, signer)
+        name = f"{number}, {'upgrade' if i else 'install'}"
+        said = home.run(name, *((kit, "--from", str(top)) if i else (sys.executable, "-I", "-B", str(top / KIT), "--signer", str(signer))),
+                        owed=owed_by(top) if i else (*owed_by(top), NO_PROJECT))
+        installs(name, said, number)
+        missing = [p for p in IN_ANTIGRAVITY if not (home.at / ".gemini" / "config" / p).is_file()]
+        if missing:
+            raise Failed(f"{name}: it did not put in {few(missing)}")
+        if not i:
+            home.run("linked-notes register", notes, "register", "rehearsal", str(home.project), good=(0,))
+            note.parent.mkdir(parents=True, exist_ok=True)
+            note.write_text("a note\n")
+            kept = noted(home.files())
+        reader(top, name)
+        for verb in (("check",), ("projects",), ("recall",), ("recall", "--note", "rehearsal/a-note")):
+            home.run(f"linked-notes {' '.join(verb)}", notes, *verb, good=(0,), still=MACS)
+        home.run("agy-proof check", str(tools / "agy-proof"), "check", owed=("",), still=MACS)   # the trial is a person's, all of it
+        home.run(f"{number}, again", kit, owed=owed_by(top), still=DATED)
+        home.run(f"{number}, --check", kit, "--check", owed=owed_by(top), still=MACS)
+        home.run("spacesheep spaces list", str(tools / "spacesheep"), "spaces", "list", good=(3,))   # its word for nobody signed in
+        after(name)
+    if len(tops) > 1:
+        (older, newer), (old, new) = tops, numbered
+        installs("rollback", home.run("rollback", kit, "rollback", owed=owed_by(older)), old)
+        if not (newer / READER).is_file():   # the newer one took the reader out, and turning it on is a person's
+            reader(older, "rollback")
+        after("rollback")
+        as_left("rollback", f"{old}, install")
+        name = f"{new}, once more"
+        installs(name, home.run(name, kit, "--from", str(newer), owed=owed_by(newer)), new)
+        reader(newer, name)
+        after(name)
+        as_left(name, f"{new}, upgrade", whole=True)
+    home.run("remove", kit, "remove", owed=OWED)
+    after("remove")
+    differ = [p for p in unlike(payload(empty), payload(seen["remove"])) if p not in STAYS]
+    if differ:
+        raise Failed(f"remove: this is not as it was before the install: {few(differ)}")
+    home.left_alone()
+    return seen
+
+
+def alike(one: Dict[str, Entry], two: Dict[str, Entry]) -> Tuple[int, List[str]]:
+    """How many paths of two homes were compared, write times and UNLIKE apart, and which differ."""
+    a, b = payload(one), payload(two)
+    return len(a), unlike(a, b)
+
+
+def go(a: argparse.Namespace, run: Path) -> None:
+    if any((d / ".git").exists() for d in run.parents):   # the kit keeps notes out of one
+        raise Refused(f"{run} lies inside a Git repository: name a folder outside it in TMPDIR")
+    starts(run)
+    folders = recorded(run)
+    print(f"ok    a read is recorded on this disk: files{' and folders' if folders else ' alone, so a folder that is only listed does not show'}")
+    tops, signer = releases(a, run)
+    numbered = [version(top) for top in tops]
+    homes, seen = [], []
+    for which in ("first", "second"):
+        home = Home(run, folders, tops, first=not homes)
+        try:
+            seen.append(rehearse(home, tops, numbered, signer))
+        except (Failed, OSError) as e:   # the release took something away, or closed it
+            raise Failed(f"{which} home: {e}")
+        homes.append(home)
+        print(f"ok    {which} home: {len(home.said)} commands, {len(home.watched)} planted files{' and folders' if folders else ''} unread, its word nowhere")
+    for name, one in seen[0].items():
+        count, differ = alike(one, seen[1][name])
+        if differ:
+            raise Failed(f"{name}: the two homes differ: {few(differ)}")
+        print(f"ok    {name}: both homes hold the same {count} files and folders; {len(one) - count} more were only searched")
+    beside = sorted({p for files in (*seen[0].values(), *seen[1].values()) for p in files if p.startswith(MACS)} - {"home/Library/Application Support", "tmp/."})
+    if beside:
+        print(f"ok    look at these names yourself, they were not compared: {', '.join(beside)}")
+    for (name, one_said), (_, two_said) in zip(homes[0].said, homes[1].said):
+        if one_said != two_said:
+            raise Failed(f"{name}: the two homes saw different output:\n{one_said}---\n{two_said}")
+    if len(tops) == 1:
+        print("ok    no upgrade was tried: name the release after this one as NEXT")
+    for top, number in list(zip(tops, numbered))[:2 if a.next else 1]:
+        print(f"ok    {SUMS} of {number}: {sha((top / SUMS).read_bytes())}")
+
+
+def stopped(got: int, _: object) -> None:
+    """A closed window or a Ctrl-C: the scratch folder goes all the same, whatever signal comes while it does. A closed window sends two.
+    Python drops an exception that is raised in a finaliser, and each command's Popen has one. So the signal is kept too, for started() and main()."""
+    HEARD.append(got)
+    for n in STOPS:
+        signal.signal(n, signal.SIG_IGN)
+    sys.exit(128 + got)
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(prog="regatta agy-rehearse", description="An Antigravity kit release, tried in two empty homes.")
+    p.add_argument("release")
+    p.add_argument("next", nargs="?")
+    p.add_argument("--signer", metavar="FILE", help="the release key, for a release that is signed")
+    a = p.parse_args()
+    if "" in (a.release, a.next, a.signer):   # a variable that is not set, most likely
+        p.error("an empty folder or file name")
+    os.umask(0o077)
+    for n in STOPS:
+        if signal.getsignal(n) != signal.SIG_IGN:
+            signal.signal(n, stopped)
+    try:
+        run = Path(os.path.realpath(tempfile.mkdtemp(prefix="agy-rehearse.")))
+    except OSError as e:
+        print(f"agy-rehearse: {e}", file=sys.stderr)
+        return 2
+    try:
+        go(a, run)
+    except Failed as e:
+        print(f"FAIL  {e}")
+        return 1
+    except (Refused, OSError) as e:
+        print(f"agy-rehearse: {e}", file=sys.stderr)
+        return 2
+    finally:
+        try:
+            try:
+                for n in STOPS:
+                    signal.signal(n, signal.SIG_IGN)
+            finally:   # a signal in the lines above made stopped() ignore the next ones
+                clear(run)
+        except OSError as e:
+            print(f"agy-rehearse: {run} is still there: {e}", file=sys.stderr)
+    return 128 + HEARD[0] if HEARD else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

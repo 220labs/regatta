@@ -38,11 +38,22 @@ from session_status import WAITING, code_rule, is_guarded, slug_of  # noqa: E402
 RULE_OF = {"done": "done", "done — read the note": "done", WAITING: "waiting", "blocked": "blocked"}
 
 
+_JEV = None
+
+
+def _jev() -> object:
+    global _JEV
+    if _JEV is None: _JEV = _regatta.common().load_source("jev", _regatta.need("jev"))
+    return _JEV
+
+
 def repo_of(cwd):
     if not cwd:
         return None
-    p = cwd.split("/.claude/worktrees/")[0]
-    return os.path.basename(p.rstrip("/"))
+    path = _regatta.abs_path(cwd)
+    if not os.path.isdir(path):  # a removed worktree: no checkout is left to name, so its owner's part is the label
+        path = path.split("/.claude" "/worktrees/")[0]
+    return _jev().named(path).label
 
 
 def read(path):

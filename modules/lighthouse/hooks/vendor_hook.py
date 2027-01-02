@@ -9,17 +9,20 @@
 bin/vendor-hooks writes one `guards` entry into each (vendor-hooks-names, 2026-10-31: three entries with one
 command prefix read as one hook three times in Codex's /hooks, and cost three approvals and three Python starts
 per tool call). `guards` runs GUARDS at once — secrets_guard and wharf's checkpoint, each with the whole budget —
-and answers the first deny in that order; with no deny, the trailer. The one-guard and `trailer` forms are what a home not yet re-applied still runs,
+and answers the first deny in that order; with no deny, the trailer. atlas's vault is secrets_guard's wall for a vendor's call (`vault_wall`). The one-guard and `trailer` forms are what a home not yet re-applied still runs,
 and what a suite judges one rule by. Why (the owner's D2-A, 2026-10-29,
 docs/codex-agy-gaps-2026-10-29.md): one rule set, each CLI's own socket — so the decision code stays the
 guard's alone, never a copy, and this file only translates. One adapter per payload shape:
 
 - In: the CLI's PreToolUse stdin becomes one Claude-shaped payload per thing the call touches
   (`hook_event_name`, `tool_name`, `tool_input`, `cwd`, `session_id`, and `regatta_cli`, which the
-  checkpoint hook reads to judge a vendor's call by its gates alone, without the worktree lock).
+  checkpoint hook reads to judge a vendor's call by its gates alone, without the worktree lock; and
+  `regatta_start`, the session's starts from the CLI's own record (session_starts), by which secrets_guard's
+  fence judges the call: `cwd` is the call's workdir, which the model names); and `regatta_workspace`, the
+  session's own workspace (Antigravity's workspacePaths, Codex's start), which exempts a vault from the vault wall.
   - Codex (its hook schema, codex-cli 0.162's embedded `pre-tool-use.command.input`; the hooks docs):
     `tool_name` `Bash` (or its unified-exec names) with `tool_input.command` (or `cmd`) and an optional
-    `workdir`. A command is a string, or an argv list: `["bash", "-lc", "<script>"]` (any of SHELLS, any
+    `workdir` (codex-cli 0.166+ sends `Bash` with `command` alone and the workdir as the event's `cwd`). A command is a string, or an argv list: `["bash", "-lc", "<script>"]` (any of SHELLS, any
     flag cluster ending in `c`) is judged as the script itself, since the guards read shell text and a
     joined argv hides it in quotes; any other list is joined as the shell would read it. `write_stdin`'s
     `chars` (text typed into a running shell) is judged as a command too. `apply_patch` with the patch in `tool_input.command`, one Write per `*** Add File:` or
@@ -54,13 +57,22 @@ guard's alone, never a copy, and this file only translates. One adapter per payl
   allow: given only to that one simple commit, and only once both guards pass the rewritten command
   (decide), so the allow never carries a command a guard would refuse.
 
-Fails open, as the guards do: a crash, a guard that times out or prints no JSON lets the call through
+- `BypassSandbox` (D2 A, docs/vendor-github-parity-redo-2026-12-21.md S6): Antigravity's sandbox has no network, so an
+  unattended turn's `run_command` may ask to leave it for one thing, a gh call: one plain command (run_gh's `plain()`)
+  whose first word is wharf's gh gate by its own path (GATE), which the gate's policy passes in remote-only mode
+  (bypass_why). A bare `gh` is refused with that path as the hint, since a PATH would decide what runs. The guards then
+  judge the same call as the bare `gh` the gate stands for. This one call fails closed: a guard with no answer, no guard
+  there, or a crash of this file refuses it.
+
+Fails open, as the guards do, but for that call: a crash, a guard that times out or prints no JSON lets the call through
 (Codex itself continues past a failed hook: its docs). Every guard run of one call — all of GUARDS and the
 trailer's second pass, in the `guards` form — shares BUDGET seconds, under the entry's 30 s timeout (an apply_patch of many files would otherwise outlive it and be killed
 mid-judgement); past it the rest is not judged, said on stderr. A call this cannot translate is not judged —
 tests/parity.sh is what shows such a gap, as a red row. Tests: tests/parity.sh.
 """
 import concurrent.futures
+import functools
+import importlib.util
 import json
 import os
 import re
@@ -80,6 +92,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # same two from the same checkout: this file sits at <root>/modules/lighthouse/hooks)
 GUARDS = (os.path.join(HERE, "secrets_guard.py"),
           os.path.join(os.path.dirname(os.path.dirname(HERE)), "wharf", "hooks", "checkpoint.py"))
+GATE = os.path.join(os.path.dirname(os.path.dirname(HERE)), "wharf", "gate", "gh")   # never gh-owner beside it
 CLIS = ("codex", "antigravity")
 # the entry forms this adapter answers; bin/vendor-hooks reads this line and refuses to write a `guards` entry
 # for an adapter without it: an older one read `guards` as a guard path that is not there, and allowed every call
@@ -92,8 +105,9 @@ CODEX_SHELL = {"Bash", "exec_command", "shell", "local_shell", "unified_exec"}
 CODEX_STDIN = {"write_stdin"}   # unified exec: text typed into a running shell (`chars`)
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 CLAUDE_TOOLS = {"Bash", "Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Grep", "Glob"}
+WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 AG_TOOLS = {   # Antigravity's tool → Claude's
-    "run_command": "Bash",
+    "run_command": "Bash", "manage_task": "Task",
     "send_command_input": "Stdin", "write_stdin": "Stdin",
     "view_file": "Read", "read_file": "Read", "view_code_item": "Read", "view_file_outline": "Read",
     "view_content_chunk": "Read", "read_url_content": "Read", "read_terminal": "Read",
@@ -108,10 +122,10 @@ AG_PATH_KEYS = {"AbsolutePath", "TargetFile", "Path", "FilePath", "File", "Direc
                 # the snake_case tools' own (`write_file`, `edit_file`, `read_file`; the finish review, 2026-10-31)
                 "file_path", "path", "absolute_path", "target_file", "directory", "dir_path", "paths"}
 # keys that hold text, never a path, however it starts (a file's new content may begin with `/`)
-AG_TEXT_KEYS = {"CodeContent", "ReplacementContent", "TargetContent", "Instruction", "Query", "Pattern",
-                "Description", "explanation", "ReplacementChunks", "CodeMarkdownLanguage", "Includes", "Excludes",
-                "content", "new_string", "old_string", "new_content", "old_content", "text", "query", "pattern",
-                "instruction", "description", "CodeEdit"}
+AG_TEXT_KEYS = {"CodeContent", "ReplacementContent", "TargetContent", "Content", "Target", "Replacement",
+                "Instruction", "Query", "Pattern", "Description", "explanation", "ReplacementChunks",
+                "CodeMarkdownLanguage", "Includes", "Excludes", "content", "new_string", "old_string",
+                "new_content", "old_content", "text", "query", "pattern", "instruction", "description", "CodeEdit"}
 AG_STDIN_SKIP = {"CommandId", "ProcessID", "ProcessId", "Name", "WaitMs", "WaitMsBeforeAsync", "SafeToAutoRun",
                  "explanation", "Terminate", "SessionId", "session_id", "yield_time_ms", "max_output_tokens"}
 PATCH_FILE = re.compile(r"^\*\*\* (Add File|Update File|Delete File|Move to): (.+?)\s*$", re.M)
@@ -149,7 +163,11 @@ def _text(v):
 
 
 def _abs(p, cwd):
-    p = os.path.expanduser(p)
+    if "\x00" not in p:
+        try:
+            p = os.path.expanduser(p)
+        except ValueError:
+            return p
     return p if os.path.isabs(p) else os.path.join(cwd, p)
 
 
@@ -177,10 +195,17 @@ def patch_calls(text, cwd):
     return out
 
 
+def codex_cwd(ev):
+    """The call's cwd from Codex's event, absolute, or None: the session's cwd before codex-cli 0.166, the call's
+    workdir since (so never the session's start: session_starts)."""
+    cwd = ev.get("cwd")
+    return os.path.abspath(os.path.expanduser(cwd)) if isinstance(cwd, str) and cwd else None
+
+
 def codex_calls(ev):
     """Codex's PreToolUse payload → [(Claude tool, tool_input, cwd)]."""
     name, ti = ev.get("tool_name"), ev.get("tool_input")
-    cwd = ev.get("cwd") if isinstance(ev.get("cwd"), str) and ev.get("cwd") else os.getcwd()
+    cwd = codex_cwd(ev) or os.getcwd()
     ti = ti if isinstance(ti, dict) else {"command": ti}
     if name in CODEX_SHELL or name in CODEX_STDIN:
         wd = ti.get("workdir") if isinstance(ti.get("workdir"), str) and ti.get("workdir") else None
@@ -215,18 +240,179 @@ def ag_paths(args, cwd):
     return out
 
 
+def ag_call(ev):
+    call = ev.get("toolCall") if isinstance(ev.get("toolCall"), dict) else {}
+    name = call.get("name") if isinstance(call.get("name"), str) else (ev.get("toolName") or ev.get("tool_name"))
+    args = call.get("args") if isinstance(call.get("args"), dict) else (ev.get("tool_input") if isinstance(ev.get("tool_input"), dict) else {})
+    return (name if isinstance(name, str) else None), args
+
+
+def ag_cwd(ev):
+    wp = next(iter(workspace_paths(ev.get("workspacePaths"))), None)
+    if wp:
+        return wp
+    if os.environ.get("REGATTA_UNATTENDED") and os.environ.get("REGATTA_WORKTREE"):
+        return os.path.abspath(os.path.expanduser(os.environ["REGATTA_WORKTREE"]))
+    return os.getcwd()
+
+
+# agy's own tools that touch no path and run nothing (polling a started command, waiting): allowed unattended beside
+# AG_TOOLS, as main allowed them and the council's agy_hook.py ALLOW records them; sed_file edits a file and stays out
+AG_UNATTENDED_PASS = {"command_status", "wait", "wait_5_seconds"}
+
+
+def ag_unattended_deny(ev):
+    """Why an unattended Antigravity call is denied before the guards run, or None."""
+    if not os.environ.get("REGATTA_UNATTENDED"):
+        return None
+    name, args = ag_call(ev)
+    if name in AG_UNATTENDED_PASS:
+        return None
+    if not name or name not in AG_TOOLS or name == "read_url_content":
+        return f"regatta vendor-hooks: tool {name or '<unnamed>'!r} is not allowed in an unattended Antigravity run"
+    return bypass_why(ev) if ag_is_bypass("antigravity", ev) else None
+
+
+def ag_is_bypass(cli, ev):
+    """True for an unattended Antigravity command that asks to run outside its sandbox."""
+    name, args = ag_call(ev)
+    return bool(cli == "antigravity" and os.environ.get("REGATTA_UNATTENDED") and name == "run_command"
+                and (args.get("BypassSandbox") or args.get("bypass_sandbox")))
+
+
+def _peer(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)   # cq: path-load wharf's gate, by the path the grant is for
+    return mod
+
+
+def bypass_why(ev):
+    """Why a call that leaves the sandbox is refused, or None: the docstring's one form, from a turn whose record says
+    remote-only (an adapter's stamp: without it the gate would run gh in the turn's own folder) and whose gh is the
+    gate's. The repository, the fence and the run's own pull request are the gate's to judge, which reads them itself."""
+    no = "regatta vendor-hooks: run_command BypassSandbox refused: "
+    try:
+        hooks = os.path.join(os.path.dirname(os.path.dirname(GATE)), "hooks")
+        sys.path[:0] = [hooks, os.path.join(os.path.dirname(HERE), "lib")]   # cq: path-load wharf's policy, and the lib that finds the core
+        import find_core
+        find_core.add()
+        import gh_policy
+        import run_context
+        import run_gh
+        gate, line = _peer("_vendor_hook_gate", os.path.join(os.path.dirname(GATE), "gh.py")), ag_call(ev)[1].get("CommandLine")
+        words = run_gh.plain(line, GATE) if isinstance(line, str) else None
+        if words is None:
+            return no + ("it passes one plain gh command alone (no pipe, redirect, variable or second command), started by "
+                         "the gate's own path: %s pr view 7" % GATE)
+        record, cwd = run_context.read(), ag_calls(ev)[0][2]
+        roots = record.get("roots") or {}
+        real = gate.landed(GATE)
+        if not record.get("remote_only") or os.environ.get("GH_TOKEN") != "gh-gate" \
+                or any(real.startswith(gate.landed(r).rstrip("/") + "/") for r in roots):
+            return no + "this turn has no gh gate of its own (its record, its environment, or a gate inside its own folder)"
+        # agy runs the text in `$SHELL -c`, which first reads a file these name: the turn's own .zshenv where none does
+        if gate.landed(os.environ.get("ZDOTDIR") or "/") != gate.landed(gate.NO_GIT) or os.environ.get("BASH_ENV") or os.environ.get("ENV"):
+            return no + "its shell would read a startup file first (ZDOTDIR, BASH_ENV or ENV is not the launcher's)"
+        if os.path.basename(os.environ.get("SHELL") or "sh") not in ("sh", "dash", "bash", "zsh"):
+            return no + "its shell would read a startup file first (SHELL is not sh, dash, bash or zsh)"
+        words = words[1:]
+        names = {words[i][a:b] for i, a, b in gh_policy.file_words(words)}
+
+        def load(name):
+            if name == "-":   # nothing is piped into a plain command
+                raise OSError("no stdin")
+            return gate.take(name, cwd, roots)
+        for name in names:   # looked at, not read: a release's asset may be large
+            os.close(gate.opened(name, cwd, roots, gate.cap(words)))
+        # as if nothing of the run's were in reach: what this refuses, the gate refuses too
+        ctx = gh_policy.Context(unattended=True, fenced=False, remote_only=True, own_repo=gate.NOWHERE, own_pr=0,
+                                repo=gate.FOLDER, files=frozenset(names))
+        verdict = gh_policy.judge(words, ctx, load)
+        return None if verdict.words is not None else no + verdict.why
+    except Exception as e:  # cq: broad-except a call that cannot be judged stays in the sandbox
+        said = str(e) if type(e).__name__ == "Refused" else "it could not be judged (%s)" % type(e).__name__
+        return no + said
+
+
+def as_bare_gh(ev):
+    """EV, a bypass call bypass_why() passed, with the gate's path written `gh`, as the guards know the gate's call."""
+    call = ev["toolCall"] if isinstance(ev.get("toolCall"), dict) else None
+    args = dict(ag_call(ev)[1])
+    args["CommandLine"] = "gh" + args["CommandLine"].lstrip()[len(GATE):]
+    return dict(ev, toolCall=dict(call, args=args)) if call and isinstance(call.get("args"), dict) else dict(ev, tool_input=args)
+
+
+@functools.lru_cache(maxsize=None)   # once a process: a patch may name many files
+def _nolookup():
+    """The core's hooks/nolookup.py (the NAS root, the config dir's `lighthouse/nas`), or None without a core that
+    has it: every path is then looked up, as before it."""
+    try:
+        sys.path.insert(1, os.path.join(os.path.dirname(HERE), "lib"))   # cq: path-load lighthouse's own lib, where find_core sits
+        import find_core
+        find_core.add()
+        import nolookup
+        return nolookup
+    except Exception:   # cq: broad-except a missing or broken core never stops the adapter
+        return None
+
+
+def in_git_dir(path, cwd="."):
+    """True when `path` is `.git` or lies inside a `.git` directory, before or after symlink resolution; under the
+    NAS root by its text alone, since a lookup into a wedged share never returns and no budget bounds the adapter."""
+    if not isinstance(path, str) or not path:
+        return False
+    try:
+        if "\x00" in path:
+            return True
+        os.fsencode(path)   # raises on a lone surrogate, never on a real name's non-UTF-8 byte (\udc80-\udcff)
+        raw = os.path.expanduser(path)
+        norm = os.path.abspath(raw if os.path.isabs(raw) else os.path.join(cwd or ".", raw))
+        if "\x00" in norm:
+            return True
+        os.fsencode(norm)
+        if ".git" in os.path.normpath(norm).casefold().split(os.sep):   # a Mac's disk opens `.GIT` too
+            return True
+        nas = _nolookup()
+        if hasattr(nas, "land"):   # every spelling that leads to the root ends in one text, nothing under it looked up
+            real = nas.land(norm)[0]
+        elif nas is not None and nas.under(norm):   # an older core: the name check above is the verdict
+            return False
+        else:
+            real = os.path.realpath(norm)
+    except (OSError, ValueError):   # a NUL or a lone surrogate: fail closed, as an unreadable path does (Apple's 3.9.6 realpath swallows both)
+        return True
+    return ".git" in os.path.normpath(real).casefold().split(os.sep)
+
+
+def git_write_deny(cli, ev):
+    """Why a file-write call of `cli` into `.git` is denied before the guards run, or None."""
+    calls = codex_calls(ev) if cli == "codex" else ag_calls(ev)
+    for tool, inp, cwd in calls:
+        if tool not in WRITE_TOOLS or not isinstance(inp, dict):
+            continue
+        for k in ("file_path", "notebook_path", "path"):
+            p = inp.get(k)
+            if isinstance(p, str) and in_git_dir(p, cwd):
+                return f"regatta vendor-hooks: refusing to {tool.lower()} {p!r} inside a .git directory"
+    return None
+
+
 def ag_calls(ev):
     """Antigravity's PreToolUse payload → [(Claude tool, tool_input, cwd)]."""
-    call = ev.get("toolCall") if isinstance(ev.get("toolCall"), dict) else {}
-    name = call.get("name") if isinstance(call.get("name"), str) else ev.get("toolName")
-    args = call.get("args") if isinstance(call.get("args"), dict) else {}
+    name, args = ag_call(ev)
     tool = AG_TOOLS.get(name)
     if not tool:
         return []
-    cwd = next(iter(workspace_paths(ev.get("workspacePaths"))), None) or os.getcwd()
+    cwd = ag_cwd(ev)
     wd = args.get("Cwd") if isinstance(args.get("Cwd"), str) and args.get("Cwd") else None
     if tool == "Bash":
         return [("Bash", {"command": _text(args.get("CommandLine"))}, _abs(wd, cwd) if wd else cwd)]
+    if tool == "Task":
+        raw = args.get("Input") if args.get("Input") is not None else args.get("Stdin")
+        if str(args.get("Action") or args.get("action") or "").lower() == "send_input" or raw is not None:
+            return [("Bash", {"command": _text(raw)}, _abs(wd, cwd) if wd else cwd)]
+        return []
     if tool == "Stdin":   # each text argument is shell input; an id, a wait or a flag is not
         return [("Bash", {"command": v}, _abs(wd, cwd) if wd else cwd)
                 for k, v in args.items() if k not in AG_STDIN_SKIP and isinstance(v, str) and v]
@@ -237,37 +423,63 @@ def ag_calls(ev):
     return [(tool, {"file_path": p}, cwd) for p in paths]
 
 
+def session_starts(cli, ev):
+    """Where the CLI's session started, from the CLI's own record, never a call's workdir. Codex: this hook's own
+    cwd, the turn's cwd Codex launches every hook in (bin/vendor-hooks' launcher never changes it); its event `cwd`
+    is the call's workdir since codex-cli 0.166 (hooks/src/events/pre_tool_use.rs at rust-v0.170.0: "The hook
+    process still runs in `cwd`", and stdin's `cwd` is `tool_cwd` when the tool names one). Antigravity: every
+    local workspace path, else an unattended run's REGATTA_WORKTREE, never this process's cwd (not probed for
+    agy; failing closed costs nothing). [] when there is no record: secrets_guard's fence, which judges a vendor call by these
+    (`regatta_start`), then counts the session inside no confidential scope."""
+    if cli == "codex":
+        return [os.getcwd()]
+    wp = workspace_paths(ev.get("workspacePaths"))
+    if wp:
+        return wp
+    if os.environ.get("REGATTA_UNATTENDED") and os.environ.get("REGATTA_WORKTREE"):
+        return [os.path.abspath(os.path.expanduser(os.environ["REGATTA_WORKTREE"]))]
+    return []
+
+
 def claude_payloads(cli, ev):
     """The Claude-shaped PreToolUse payloads one call of `cli` stands for."""
     calls = codex_calls(ev) if cli == "codex" else ag_calls(ev)
     session = ev.get("session_id") or ev.get("conversationId") or ev.get("sessionId")
+    start = session_starts(cli, ev)
+    # the session's own workspace, as the CLI gave it (never a call's workdir, which a Codex event's `cwd` is since
+    # 0.166: session_starts): secrets_guard's vault wall passes a session whose workspace is in atlas's vault (the
+    # owner's choice)
+    own = workspace_paths(ev.get("workspacePaths")) if cli == "antigravity" else start
     return [{"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": inp, "cwd": cwd,
              "session_id": f"{cli}:{session}" if session else cli, "transcript_path": None,
-             "regatta_cli": cli} for tool, inp, cwd in calls]
+             "regatta_cli": cli, "regatta_start": start, "regatta_workspace": own} for tool, inp, cwd in calls]
 
 
 # A guard that gave no answer: not there, crashed, out of time. The guards' own entries pass it (they fail
 # open, as every hook here does); the trailer, whose rewrite is an allow, rewrites only on a clean pass from
 # each guard (the finish review, 2026-10-31: a slow checkpoint read as a pass and carried Codex's allow).
 UNKNOWN = "\0unknown"
+UNJUDGED = "regatta vendor-hooks: run_command BypassSandbox refused: a guard did not judge it; try again"
 
 
 def run_guard(guard, payload, timeout=BUDGET):
     """The guard's deny reason for one Claude payload, None for a clean allow (exit 0, no deny), or UNKNOWN for
     anything that is no answer. A guard that is not there is no answer: python's own exit 2 for a missing script
-    would read as a deny."""
+    would read as a deny. Both ends speak UTF-8 whatever the locale: a guard that cannot encode its refusal
+    (checkpoint's opens with a sign) crashes, and a crash is an allow."""
     if not os.path.isfile(guard):
         return UNKNOWN
     try:
-        p = subprocess.run([sys.executable, guard], input=json.dumps(payload), capture_output=True,
-                           text=True, errors="replace", timeout=timeout)   # bytes that are no UTF-8 raised ValueError: a crash, so an allow
+        p = subprocess.run([sys.executable, guard], input=json.dumps(payload), capture_output=True, encoding="utf-8",
+                           errors="replace", timeout=timeout,   # bytes that are no UTF-8 raised ValueError: a crash, so an allow
+                           env=dict(os.environ, PYTHONIOENCODING="utf-8:replace"))
     except (OSError, subprocess.SubprocessError):
         return UNKNOWN
     if p.returncode not in (0, 2):
         return UNKNOWN
     if p.returncode == 2:
         return (p.stderr or "").strip() or f"refused by {os.path.basename(guard)}"
-    for line in reversed((p.stdout or "").strip().splitlines()):
+    for line in reversed((p.stdout or "").strip().split("\n")):   # splitlines() also cuts at a U+2028 or U+0085 in a refusal
         try:
             out = json.loads(line)
         except ValueError:
@@ -388,13 +600,15 @@ def judge_all(cli, ev, deadline):
 def chain(cli, ev, deadline):
     """The `guards` entry: every guard of GUARDS (judge_all), the first deny in their order the answer; with none,
     the trailer, which rewrites only when every guard gave a clean pass (a guard with no answer leaves the call
-    allowed as it is)."""
+    allowed as it is, but for one that leaves the sandbox)."""
     unknown = False
     for why in judge_all(cli, ev, deadline):
         if why == UNKNOWN:
             unknown = True
         elif why:
             return "deny", why
+    if ag_is_bypass(cli, ev):
+        return ("deny", UNJUDGED) if unknown else ("allow", None)
     return ("allow", None) if unknown else decide(cli, "trailer", ev, deadline)
 
 
@@ -402,13 +616,25 @@ def decide(cli, guard, ev, deadline=None):
     """('deny', reason) | ('rewrite', new command — a string, or the argv list with its script replaced) |
     ('allow', None) for one call of `cli`."""
     deadline = time.monotonic() + BUDGET if deadline is None else deadline
+    if cli == "antigravity":
+        why = ag_unattended_deny(ev)
+        if why:
+            return ("allow", None) if guard == "trailer" else ("deny", why)
+        if ag_is_bypass(cli, ev):
+            if guard == "trailer":
+                return "allow", None
+            ev = as_bare_gh(ev)
+    if guard in ENTRIES or os.path.isfile(guard):
+        why = git_write_deny(cli, ev)
+        if why:
+            return ("allow", None) if guard == "trailer" else ("deny", why)
     if guard == "guards":
         return chain(cli, ev, deadline)
     if guard == "trailer":
         ti = ev.get("tool_input") if cli == "codex" and isinstance(ev.get("tool_input"), dict) else {}
         calls = codex_calls(ev) if cli == "codex" else ag_calls(ev)
         typed = ev.get("tool_name") in CODEX_STDIN if cli == "codex" else \
-            AG_TOOLS.get((ev.get("toolCall") or {}).get("name") or ev.get("toolName")) != "Bash"   # text typed into a shell is no command line; the name read as ag_calls reads it
+            AG_TOOLS.get(ag_call(ev)[0]) != "Bash"   # text typed into a shell is no command line; the name read as ag_calls reads it
         if typed or not (len(calls) == 1 and calls[0][0] == "Bash"):
             return "allow", None
         new = with_trailer(calls[0][1]["command"], trailer_for(cli, ev))
@@ -424,6 +650,8 @@ def decide(cli, guard, ev, deadline=None):
             return "rewrite", raw[:i] + [new] + raw[i + 1:]
         return ("rewrite", new) if isinstance(raw, str) else ("allow", None)
     why = judge(cli, ev, guard, deadline)
+    if why == UNKNOWN and ag_is_bypass(cli, ev):
+        return "deny", UNJUDGED
     return ("deny", why) if why and why != UNKNOWN else ("allow", None)
 
 
@@ -457,17 +685,37 @@ def main(argv, data):
     except ValueError:
         ev = None
     if not isinstance(ev, dict):
-        return answer(cli, {}, "allow", None)
+        return crashed(argv, data)
     verdict, value = decide(cli, guard, ev)
-    return answer(cli, ev, verdict, value)
+    out = answer(cli, ev, verdict, value)
+    if verdict == "rewrite":   # runs as it is printed: its own bytes as UTF-8, or no rewrite (stdout replaces, for a refusal)
+        try:
+            return os.fsencode(out).decode("utf-8")
+        except ValueError:
+            return ""
+    return out
+
+
+def crashed(args, data):
+    """What a crash, or an event that does not read, answers: nothing, the CLI's own "carry on", but a deny to a call that
+    leaves the sandbox, or that may be one."""
+    try:
+        out = ag_is_bypass(args[0] if args else "", dict(json.loads(data)))
+    except BaseException:  # cq: broad-except unread, so it may be one
+        out = args[:1] == ["antigravity"] and bool(os.environ.get("REGATTA_UNATTENDED")) and "ypass" in str(data)
+    return json.dumps({"decision": "deny", "reason": UNJUDGED}) if out else ""
 
 
 if __name__ == "__main__":
-    args = sys.argv[1:]
-    try:
-        out = main(args, sys.stdin.read())
-    except BaseException:   # fail open: the CLI's own "carry on", an empty stdout for both
-        out = ""
+    args, data = sys.argv[1:], ""
+    try:   # in a locale that is not UTF-8, a path's bytes failed the read, or a refusal the write: an allow
+        # the file system's own encoding, so a guard looks up the very bytes the tool will open
+        sys.stdin.reconfigure(encoding=sys.getfilesystemencoding(), errors="surrogateescape")
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        data = sys.stdin.read()
+        out = main(args, data)
+    except BaseException:   # fail open: the CLI's own "carry on", an empty stdout for both; crashed() has the one exception
+        out = crashed(args, data)
     if out:
         sys.stdout.write(out + "\n")
     sys.exit(0)

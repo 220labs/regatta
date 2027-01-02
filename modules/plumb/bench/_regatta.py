@@ -38,6 +38,14 @@ def projects():
     return str(common().PROJECTS)
 
 
+def abs_path(path: object) -> str:
+    """Expand home and join relative paths to cwd without collapsing `..` or resolving links."""
+    s = os.fsdecode(path)
+    if s == "~" or s.startswith("~/"):
+        return os.path.expanduser(s) if os.environ.get("HOME", "").startswith("/") else s
+    return s if os.path.isabs(s) else os.path.join(os.getcwd(), s)
+
+
 def guarded():
     """The repos whose text never leaves the Mac, in order: jev's list (`regatta/guarded`), then the
     registry's `guarded`. Never a literal here: the names are the owner's (regatta's AGENTS.md)."""

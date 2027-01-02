@@ -1,0 +1,550 @@
+#!/usr/bin/env python3
+"""burst — Regatta's autoscaler for self-hosted GitHub Actions runners on GCE Spot VMs, the non-GARM option
+(beside wharf-runs' GARM road; docs/ci-burst-vms-2026-12-03.md, docs/ci-autoscale-2026-12-16.md; the pure rule is
+lib/burst.py and the node/pin/drain/pricing/fixture adapters live in lib/burst_nodes.py).
+
+    burst plan [--json] [--config FILE] [--fixture DIR] [--prices FILE] [--reading FILE] [--status FILE]
+                     what a tick would do now, and why: reads only, writes nothing
+    burst tick --dry-run [same flags]
+                     the same, keeping dry clocks in burst-dry.json (with --fixture DIR, replays a rampctl5.sh
+                     FIX=<dir> directory cleanly without mutating it). Never a gcloud write verb, never a ledger row
+    burst status [--json] [--config FILE] [--status FILE] [--prices FILE]
+                     the config as read, each VM's state, size, family and effective $/runner-hour, the month's
+                     compute spend, disk cost and ceiling
+    burst arm [--off [--vms-stay-up]|--check]
+                     arm on the desk host; install its minute overflow job (attended only). Where the spend guard left a
+                     mark, arm and check refuse, and --off refuses while a VM is up or unread, or the config, the map or the state is: --vms-stay-up is a
+                     person's word that they stay up. With an arm record that does not read, or is lost beside a guarded
+                     state, all three refuse until a person repairs it
+    burst log                   the recent power moves and alarms
+
+The live tick runs only in the armed desk job on the desk's host. It describes, reads guest-attribute SSH host
+keys, starts and stops configured instances (power writes async), drains runners safely without killing jobs, and
+enforces the monthly credit ceiling. Lock, ledger, roster, pinning and alarms live in lib/burst_live.py.
+
+Config (`lighthouse/burst.json` in the regatta config dir, owned by the overlay; absent -> exit 0, nothing called):
+  repo, github_repo, month_ceiling_usd, disk_usd_per_gb_month (0.10), gcloud_configuration, gcloud_account,
+  runner_labels, prices_file, shapes ({family: perf}, default c4a=1.0, n4a=0.84), fallback_prices,
+  not_offered ([region] or {region: why}), quotas ({region_vcpu, project_vcpu, other_vcpu}),
+  exclude_labels (["X64", "macOS"]),
+  bars (defaults: window_min 15, window_mean true, head_pct 0, min_up_min 10, boot_s 300, age_s 45,
+        start_wait_s 480, start_gap_s 180, job_min 8, fit_pct 75, turn 3, max_start 2, max_drain 3,
+        first_small 2, cool_min 30, small_size 8, per_tick_drain 1, tiny_age_s 120, calloff true,
+        gh_budget_min 1500, gh_budget_per_drain 700, ip_usd_per_hour 0.0025, drain_max_min 90,
+        drain_tail_min 10, keepalive_days 7, unit_max_age_s 600, seen_s 1800, unreach_max_min 5),
+  vms ([{name, alias, ops_alias?, project, zone, instance, runner_prefix, gcloud_configuration?, gcloud_account?,
+         machine_type?, family?, runners?, usd_per_hour?, disk_gb, spot?, held?, retired?, bars?}]);
+  disk_gb is required (0 for none): R4 counts the month's disks from day 1.
+  The bars that set how full the runners are kept (docs/ci-autoscale-2026-12-16.md, "A model of runner utilization"):
+    window_min, window_mean  the drain floor: the mean need over the window, never under the need now (false: its peak)
+    start_wait_s   a start waits until the oldest queued suite job has waited this long, and is sized to clear the
+                   backlog in as long again; 0: no wait, sized to the queue less the runners freeing up (`turn`, which
+                   nothing else reads)
+    job_min        minutes of runner time a queued job stands for in that sizing (its own run and the re-queues)
+    fit_pct        a node starts before a smaller one only when the shortfall fills this share of it; 0: price order
+                   after the `first_small` small ones (`first_small` else serves the tiny guard alone)
+    start_gap_s, max_start   the seconds between two ticks that start, and the starts in one
+    calloff        draining nodes, and thin ones (fewer runner units up than slots), get their units back before any
+                   start, at once and for a queued job of any age. Thin is read on the runner_labels road only
+  A VM its project does not list is skipped: no quota, no start, one alarm ("VM not listed: <vm>"). `not_offered`
+  names regions the price catalogue lists but Compute Engine does not sell: never priced from a table, never started.
+  `runners` is a VM's runner slots (default: its vCPUs); price and CPU quotas count the machine type's vCPUs. The
+  Spot table and fallback_prices price a Spot VM of a standard machine type; an on-demand VM (spot false, which
+  needs usd_per_hour) and a highcpu, highmem or custom type bill at usd_per_hour. A VM that names usd_per_hour
+  names `spot` too: true, its price where the table has none, or false. A VM no price reads is never started, and one running unpriced 15 min drains, a held one stays up
+  (alarm "VM unpriced: <vm>" either way): name fallback_prices or usd_per_hour where the Spot price fetch may
+  fail. The live tick fetches the Spot table when prices_file or runner_labels is named, or any Spot VM has no
+  usd_per_hour.
+
+Exit 0 judged (hold, no config, unarmed live tick); 1 live power move failed; 2 usage/config/refusal; 3 unread.
+Python 3.9, stdlib only.
+"""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))  # cq: path-load lighthouse's lib holds the rule and finds the core, as in every lighthouse tool
+import burst as rule  # noqa: E402
+import burst_nodes as nodes  # noqa: E402
+import find_core  # noqa: E402
+import burst_live as live  # noqa: E402
+
+sys.path.insert(0, find_core.hooks())  # cq: path-load the core's hooks dir holds common, as in every lighthouse tool
+import common  # noqa: E402
+
+KEY = "lighthouse/burst.json"
+GCLOUD_VERBS = tuple(("compute", "instances", v) for v in ("describe", "get-guest-attributes", "start", "stop"))
+GCLOUD_TIMEOUT = 15
+DESCRIBE_TIMEOUT = 30
+TIMED_OUT = "timeout"
+READING_TIMEOUT = 100
+SHARED_FRESH = rule.READING_MAX - 5
+READ_VAR = "WHARF_READ_TOKEN"
+READ_TOKEN = None
+
+
+def shed():
+    """The desk's marker and its GitHub token leave this process's environment before any child starts (bin/ops'
+    header): the token reaches the ci-provider reading and, with runner_labels, burst's own `gh api` reads of the
+    queue and its Actions budget (GH_TOKEN, environment only), never gcloud, ssh or helm's ask."""
+    global READ_TOKEN
+    READ_TOKEN = os.environ.pop(READ_VAR, None) or READ_TOKEN
+    os.environ.pop("LIGHTHOUSE_DESK", None)
+
+
+def state_dir():
+    return Path.home() / ".local" / "state" / "regatta"
+
+
+def state_file(dry):
+    return state_dir() / ("burst-dry.json" if dry else "burst.json")
+
+
+def ledger_file():
+    return state_dir() / "burst-ledger.jsonl"
+
+
+def config_path(a):
+    return Path(a.config) if a.config else common.CONFIG / KEY
+
+
+def resolve_cfg_path(raw):
+    p = Path(os.path.expanduser(raw))
+    return p if p.is_absolute() else common.CONFIG / p
+
+
+def prices_path(cfg, a=None):
+    override = getattr(a, "prices", None) if a is not None else None
+    if override:
+        return Path(override)
+    if cfg.get("prices_file"):
+        return resolve_cfg_path(cfg["prices_file"])
+    return state_dir() / "burst-prices.tsv"
+
+
+def prices_of(cfg, a=None):
+    return nodes.load_prices(prices_path(cfg, a))
+
+
+def refresh_prices(cfg, max_age=None):
+    gc = cfg.get("gcloud_configuration") or next(
+        (v.get("gcloud_configuration") for v in cfg["vms"] if v.get("gcloud_configuration")), None)
+    acct = cfg.get("gcloud_account") or next(
+        (v.get("gcloud_account") for v in cfg["vms"] if v.get("gcloud_account")), None)
+    kw = {"gcloud_configuration": gc, "gcloud_account": acct, "not_offered": cfg.get("not_offered") or ()}
+    if max_age is not None:
+        kw["max_age"] = max_age
+    return nodes.fetch_spot_prices(prices_path(cfg), **kw)
+
+
+def load_config(a):
+    """(cfg, path, None), (None, path, None) when there is no config, or (None, path, why)."""
+    path = config_path(a)
+    try:
+        obj = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as e:
+        return (None, path, "unreadable: %s" % e) if path.is_symlink() else (None, path, None)
+    except (OSError, ValueError) as e:
+        return None, path, "unreadable: %s" % e
+    cfg, why = rule.config(obj)
+    return cfg, path, why
+
+
+def inputs(a, ledger=False):
+    """(contents, read errors, ledger rows) as lib/burst_decode.py takes them; rows None are unread, or not asked for."""
+    here = common.CONFIG / "lighthouse"
+    contents, errors = live.read_inputs({"config": config_path(a), "arm": here / "burst-arm.json",
+                                         "state": state_file(False), "budgets": here / "ci-budgets.json"})
+    return contents, errors, ledger_rows()[0] if ledger else None
+
+
+def read_json(path, what):
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8")), None
+    except (OSError, ValueError) as e:
+        return None, "%s %s unread: %s" % (what, path, e)
+
+
+def gcloud(vm, verb, extra=()):
+    """(rc, stdout or why) of one gcloud call on VM, VERB one of GCLOUD_VERBS."""
+    if verb not in GCLOUD_VERBS:
+        raise ValueError("gcloud %s is not a verb burst runs" % " ".join(verb))
+    exe = shutil.which("gcloud")
+    if not exe:
+        return None, "gcloud is not installed here"
+    cmd = [exe] + list(verb) + [vm["instance"]]
+    if vm.get("gcloud_configuration"):
+        cmd.append("--configuration=%s" % vm["gcloud_configuration"])
+    if vm.get("gcloud_account"):
+        cmd.append("--account=%s" % vm["gcloud_account"])
+    cmd += ["--project=%s" % vm["project"], "--zone=%s" % vm["zone"]]
+    if not any(x.startswith("--format") for x in extra):
+        cmd.append("--format=json")
+    cmd += list(extra) + ["--quiet"]
+    if verb[-1] in ("start", "stop"):
+        cmd.append("--async")
+    try:
+        timeout = DESCRIBE_TIMEOUT if verb[-1] in ("describe", "get-guest-attributes") else GCLOUD_TIMEOUT
+        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as e:
+        return TIMED_OUT, "gcloud: %s" % e
+    except OSError as e:
+        return None, "gcloud: %s" % e
+    if r.returncode != 0:
+        lines = (r.stderr.strip() or r.stdout.strip()).splitlines()
+        tail = [x for x in lines if x.startswith("ERROR:")] or lines
+        why = tail[-1] if tail else "no output"
+        if why.endswith(":") and lines[-1] != why:
+            why += " " + lines[-1].strip()   # "Could not fetch resource:" names it on a line of its own
+        return r.returncode, "gcloud exit %d: %s" % (r.returncode, why)
+    return 0, r.stdout
+
+
+def absent(vm, said):
+    """GCE's own 404 on this very instance, the only failure that says it is not there: any other (a login, a
+    network, a project that does not answer) leaves the VM unread, never absent."""
+    return "The resource 'projects/%s/zones/%s/instances/%s' was not found" % (
+        vm["project"], vm["zone"], vm["instance"]) in said
+
+
+def describe(vm):
+    """({"status", "last_start", "last_stop", "machine_type", "ip"}, None) or (None, why)."""
+    rc, out = gcloud(vm, GCLOUD_VERBS[0])
+    if rc not in (0, None, TIMED_OUT) and "database is locked" in out:
+        rc, out = gcloud(vm, GCLOUD_VERBS[0])
+    if rc not in (0, None, TIMED_OUT) and absent(vm, out):
+        return {"status": rule.ABSENT, "last_start": None, "last_stop": None, "machine_type": None, "ip": None}, None
+    if rc != 0:
+        return None, out
+    try:
+        d = json.loads(out)
+    except ValueError:
+        return None, "gcloud describe %s: not JSON" % vm["name"]
+    if not isinstance(d, dict) or not isinstance(d.get("status"), str):
+        return None, "gcloud describe %s: no status" % vm["name"]
+    if d["status"] not in rule.CANON:
+        return None, "gcloud describe %s: unknown state %s" % (vm["name"], d["status"])
+    mt_raw = d.get("machineType")
+    mt = (mt_raw.rsplit("/", 1)[-1] or None) if isinstance(mt_raw, str) else None
+    sched = d.get("scheduling") if isinstance(d.get("scheduling"), dict) else None
+    pm = sched.get("provisioningModel") if sched else None
+    out = {"status": d["status"], "last_start": rule.stamp(d.get("lastStartTimestamp")),
+           "last_stop": rule.stamp(d.get("lastStopTimestamp")), "machine_type": mt,
+           "ip": next((a.get("natIP") for nic in d.get("networkInterfaces", [])
+                       for a in nic.get("accessConfigs", []) if a.get("natIP")), None)}
+    # Legacy preemptible VMs use Spot prices even with STANDARD or no provisioningModel.
+    preemptible = sched is not None and sched.get("preemptible") is True
+    if pm in ("SPOT", "STANDARD") or preemptible and "provisioningModel" not in sched:
+        out["spot"] = pm == "SPOT" or preemptible
+    return out, None
+
+
+def statuses_of(cfg, a):
+    """({vm: status dict or None}, [why…])."""
+    if a.status:
+        got, why = read_json(a.status, "--status")
+        if why:
+            return {vm["name"]: None for vm in cfg["vms"]}, [why]
+        out = {}
+        for vm in cfg["vms"]:
+            s = got.get(vm["name"]) if isinstance(got, dict) else None
+            if isinstance(s, dict) and isinstance(s.get("status"), str):
+                row = {"status": s["status"], "last_start": rule.stamp(s.get("last_start")),
+                       "last_stop": rule.stamp(s.get("last_stop")), "machine_type": s.get("machine_type"),
+                       "up_s": s.get("up_s"), "size": s.get("size"), "family": s.get("family")}
+                if isinstance(s.get("spot"), bool):
+                    row["spot"] = s["spot"]
+                out[vm["name"]] = row
+            else:
+                out[vm["name"]] = None
+        whys = ["%s: no status in %s" % (n, a.status) for n, s in out.items() if s is None]
+        return out, whys
+    out, whys = {}, []
+    if not shutil.which("gcloud"):
+        return {vm["name"]: None for vm in cfg["vms"]}, ["gcloud is not installed here: every VM's state unread"]
+    with ThreadPoolExecutor(max_workers=max(1, min(24, len(cfg["vms"])))) as pool:
+        for vm, (st, why) in zip(cfg["vms"], pool.map(describe, cfg["vms"])):
+            out[vm["name"]] = st
+            if why:
+                whys.append("%s: %s" % (vm["name"], why))
+    return out, whys
+
+
+def shared_file():
+    return state_dir() / "ci-overflow-reading.json"
+
+
+def reading_now(cfg, a):
+    """(reading dict or None, why or None): fresh shared overflow reading if available, else reading_of."""
+    if not a.reading:
+        raw, why = read_json(shared_file(), "the shared reading") if shared_file().exists() else (None, "none")
+        repo = raw.get("repo") if isinstance(raw, dict) else None
+        at = raw.get("at") if isinstance(raw, dict) else None
+        now = time.time()
+        if not why and repo == cfg["repo"] and rule.number(at) and 0 <= now - at <= SHARED_FRESH:
+            got = rule.reading(raw, cfg["vms"], at, cfg=cfg)
+            if got[0] is not None:
+                return got
+    return reading_of(cfg, a)
+
+
+def reading_of(cfg, a):
+    """(reading dict or None, why or None), read from GitHub now (or --reading's file)."""
+    if a.reading:
+        raw, why = read_json(a.reading, "--reading")
+        if why:
+            return None, why
+    else:
+        cp = common.tool("ci-provider")
+        if not cp:
+            return None, "wharf's ci-provider is not installed"
+        repo = common.PROJECTS / cfg["repo"]
+        if not (repo / ".git").exists():
+            return None, "%s is not cloned at %s" % (cfg["repo"], repo)
+        try:
+            r = subprocess.run([str(cp), str(repo), "--overflow", "reading"], stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, timeout=READING_TIMEOUT,
+                               env=dict(os.environ, **({READ_VAR: READ_TOKEN} if READ_TOKEN else {})))
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return None, "ci-provider --overflow reading: %s" % e
+        if r.returncode != 0:
+            tail = (r.stderr.strip() or r.stdout.strip()).splitlines()
+            return None, "ci-provider --overflow reading exit %d: %s" % (r.returncode, tail[-1] if tail else "no output")
+        raw = None
+        for line in reversed(r.stdout.splitlines()):
+            try:
+                raw = json.loads(line)
+                break
+            except ValueError:
+                continue
+        if raw is None:
+            return None, "ci-provider --overflow reading printed no JSON"
+    return rule.reading(raw, cfg["vms"], time.time(), cfg=cfg)
+
+
+def ledger_rows(strict=True):
+    """(rows, None), or (None, why) for a ledger that does not read."""
+    try:
+        with ledger_file().open(encoding="utf-8") as fh:
+            text = fh.read()
+    except FileNotFoundError:
+        return (None, "the ledger is a dangling link") if ledger_file().is_symlink() else ([], None)
+    except (OSError, UnicodeDecodeError) as e:
+        return None, "the ledger %s unread: %s" % (ledger_file(), e)
+    lines = text.splitlines()
+    open_tail = bool(text) and not text.endswith("\n")
+    rows = []
+    for i, line in enumerate(lines):
+        try:
+            row = json.loads(line)
+            if not live.ledger_row(row):
+                return None, "the ledger has an invalid row %d" % (i + 1)
+            rows.append(row)
+        except (ValueError, RecursionError):
+            if not strict and open_tail and i == len(lines) - 1:
+                break
+            return None, "the ledger %s has a torn line %d" % (ledger_file(), i + 1)
+    return rows, None
+
+
+def load_state(dry):
+    try:
+        d = json.loads(state_file(dry).read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(dry, d):
+    f = state_file(dry)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(f.parent), prefix=f.name + ".")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(d, sort_keys=True) + "\n")
+    os.replace(tmp, f)
+
+
+def cmd_status(a):
+    cfg, path, why = load_config(a)
+    if why:
+        print("burst: %s refused: %s" % (path, why), file=sys.stderr)
+        return 2
+    if cfg is None:
+        print("burst: no config (%s): nothing to do" % path)
+        return 0
+    sts, whys = statuses_of(cfg, a)
+    prices = prices_of(cfg, a)
+    now = time.time()
+    rows, lwhy = ledger_rows(strict=False)
+    if lwhy:
+        whys.append(lwhy)
+    spend = rule.month_spend(rows or [], now)
+    disks = rule.disk_month(cfg)
+    if a.json:
+        print(json.dumps({"config": str(path), "ceiling_usd": cfg["month_ceiling_usd"], "spent_usd": round(spend, 4),
+                          "disks_usd_month": round(disks, 4), "vms": {vm["name"]: sts.get(vm["name"]) for vm in cfg["vms"]},
+                          "armed": live.armed(common), "unread": whys}, sort_keys=True))
+    else:
+        print("burst: %s, repo %s" % (path, cfg["repo"]))
+        print("  armed: %s" % live.armed(common))
+        print("  month: %.2f USD of compute spent, %.2f of disks, ceiling %.2f (list-only, from credits)" % (
+            spend, disks, cfg["month_ceiling_usd"]))
+        for vm in cfg["vms"]:
+            s = sts.get(vm["name"])
+            sz, fam = rule.vm_size_family(vm, s)
+            pr_micro, hourly = rule.vm_price_micro(vm, cfg, prices=prices, st=s)
+            hr_s = ("%.3f USD/h" % hourly) if hourly is not None else "unpriced"
+            print("  %s: %s, %s (%s/%d), %.4f USD/runner-h, %s, runners %s-*" % (
+                vm["name"], (s or {}).get("status") or "unread", (s or {}).get("machine_type") or vm.get("machine_type") or "?",
+                fam, sz, pr_micro / 1e6, hr_s, vm["runner_prefix"]))
+        for r, why in sorted(cfg["not_offered"].items()):
+            print("  region %s: not offered%s" % (r, " (%s)" % why if why else ""))
+        for w in whys:
+            print("  unread: %s" % w)
+    return 3 if whys else 0
+
+
+def _plan_inputs(cfg, a, dry_tick):
+    """(sts, rd, prices, state, gh_rem, whys, now) for cmd_plan."""
+    fixture = getattr(a, "fixture", None)
+    if fixture:
+        now = time.time()
+        raw, sts, fx_prices, seed, gh_rem, fwhy = nodes.load_fixture(fixture, cfg, now)
+        if fwhy:
+            return {vm["name"]: None for vm in cfg["vms"]}, None, {}, {}, None, [fwhy], now
+        prices = dict(fx_prices)
+        if getattr(a, "prices", None):
+            prices.update(prices_of(cfg, a))
+        rd, rwhy = rule.reading(raw, cfg["vms"], now, cfg=cfg)
+        whys = [rwhy] if rwhy else []
+        whys += ["%s: no status in %s" % (n, fixture) for n, s in sts.items() if s is None]
+        return sts, rd, prices, {"rule": seed}, gh_rem, whys, now
+    sts, whys = statuses_of(cfg, a)
+    prices = prices_of(cfg, a)
+    state = load_state(dry_tick)
+    if not live.valid_state(state):
+        whys.append("the %s state does not read as one (a live tick stops every VM up on it)" % (
+            "dry" if dry_tick else "live"))
+        state = {}
+    gh_rem = None
+    if cfg.get("runner_labels") and not a.reading:
+        rd, _, gh_rem, rwhy = live.read_nonadmin_readonly(sys.modules[__name__], cfg, sts, state)
+    else:
+        rd, rwhy = reading_now(cfg, a)
+    if rwhy:
+        whys.append(rwhy)
+    now = time.time()
+    return sts, rd, prices, state, gh_rem, whys, now
+
+
+def _print_plan(cfg, v, bill_rows, whys):
+    print("burst %s: %s" % (cfg["repo"], v.why))
+    if v.summary:
+        s = v.summary
+        print("  read  busy: nodes %d, off-GCP %d+%d of %d+%d | queued >=%ds: heavy %d light %d, unserved %d | tiny %d (off-GCP %d)" % (
+            s["busy_nodes"], s["off_heavy_busy"], s["off_light_busy"], s["off_heavy_on"], s["off_light_on"],
+            int(cfg["bars"]["age_s"]), s["qh"], s["ql"], s["unserved"], s["qt"], s["off_tiny_on"]))
+        print("  want  need %d, %s %d (+%d%%) -> want %d | live %d (%d slots: ready %d, boot %d%s), drain %d, off %d | hist %d%s" % (
+            s["need"], "mean" if cfg["bars"]["window_mean"] else "peak", s["peak"], int(cfg["bars"]["head_pct"]),
+            s["want"], s["live"], s["live_slots"],
+            s["ready"], s["boot"], ", thin %d" % s["thin"] if s["thin"] else "", s["draining"], s["off"], s["nhist"], "" if s["warm"] else " (not warm)"))
+    for n in v.absent:
+        print("  skip  %s: its project does not list it" % n)
+    for name, reason in v.skips:
+        print("  skip  %s: %s" % (name, reason))
+    for word, names in (("start", v.starts), ("keep awake", v.undrains), ("drain", v.drains), ("stop", v.stops)):
+        for n in names:
+            print("  would %s %s" % (word, n))
+    for r in bill_rows:
+        print("  would bill %s: %.0f s, %.4f USD%s" % (
+            r["vm"], r["seconds"], r["usd"], " (unread: billed as running)" if r["unread"] else ""))
+    for w in whys:
+        print("  unread: %s" % w)
+
+
+def cmd_plan(a, dry_tick=False):
+    shed()
+    cfg, path, why = load_config(a)
+    if why:
+        print("burst: %s refused: %s" % (path, why), file=sys.stderr)
+        return 2
+    if cfg is None:
+        print("burst: no config (%s): nothing to do" % path)
+        return 0
+    sts, rd, prices, state, gh_rem, whys, now = _plan_inputs(cfg, a, dry_tick)
+    if getattr(a, "fixture", None):
+        bill_rows, prev, pending, spend = [], None, [], 0.0
+    else:
+        rows, lwhy = ledger_rows(strict=False)
+        if lwhy:
+            whys.append(lwhy)
+            rd = None
+        if state.get("bill"):
+            rule.added_bill(state["bill"], cfg, now)
+        bill_rows, prev = rule.bill(state.get("bill") or rule.first_bill(cfg, now), sts, cfg, now, prices=prices)
+        pending = [r for r in rule.uncommitted((state.get("uncommitted") or []) + bill_rows, rows or [])
+                   if rule.month_spend([r], now) > 0]
+        spend = float("inf") if lwhy else rule.month_spend((rows or []) + pending, now)
+    v = rule.judge(rd, sts, cfg, spend, state.get("rule") or {}, now, prices=prices, gh_remaining=gh_rem)
+    if dry_tick and not getattr(a, "fixture", None):
+        if v.starts:
+            v.state["last_start_at"] = now   # the start gap runs in the dry clocks too; a live tick's from the start sent
+        dry = {"rule": v.state, "bill": prev, "uncommitted": pending}
+        for key in ("seen", "units"):  # the non-admin reader's memory, kept as the live tick keeps it
+            if isinstance(state.get(key), dict):
+                dry[key] = state[key]
+        save_state(True, dry)
+    out = v.as_dict()
+    out.update({"unread": whys, "reading": rd, "statuses": sts, "would_bill": bill_rows,
+                "uncommitted": pending, "compute_spend_usd": spend,
+                "plan": "dry tick" if dry_tick else "plan"})
+    if a.json:
+        print(json.dumps(out, sort_keys=True, default=str))
+    else:
+        _print_plan(cfg, v, bill_rows, whys)
+    return 3 if whys or (rd and not 0 <= now - rd["at"] <= rule.READING_MAX) else 0
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(prog="burst", description="non-GARM autoscaler for GCE Spot GitHub Actions runners")
+    sub = ap.add_subparsers(dest="verb", required=True)
+    for name in ("plan", "tick", "status"):
+        p = sub.add_parser(name)
+        p.add_argument("--config", metavar="FILE")
+        p.add_argument("--status", metavar="FILE")
+        p.add_argument("--prices", metavar="FILE")
+        p.add_argument("--json", action="store_true")
+        if name != "status":
+            p.add_argument("--reading", metavar="FILE")
+            p.add_argument("--fixture", metavar="DIR")
+        if name == "tick":
+            p.add_argument("--dry-run", action="store_true")
+    p = sub.add_parser("arm")
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("--off", action="store_true")
+    group.add_argument("--check", action="store_true")
+    p.add_argument("--vms-stay-up", action="store_true", help="with --off on a guarded host, a person's word")
+    sub.add_parser("log")
+    a = ap.parse_args(argv)
+    if a.verb == "arm":
+        if a.vms_stay_up and not a.off:
+            ap.error("--vms-stay-up goes with arm --off")
+        return live.cmd_arm(sys.modules[__name__], a)
+    if a.verb == "log":
+        return live.cmd_log(sys.modules[__name__])
+    if a.verb == "status":
+        return cmd_status(a)
+    if a.verb == "tick" and not a.dry_run:
+        return live.cmd_tick(sys.modules[__name__], a)
+    return cmd_plan(a, dry_tick=a.verb == "tick")
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -60,8 +60,8 @@ case "${1:-}" in
     # The dry run this probe replaced also refused a vault that is not a folder; the job would
     # only die at weekly-run's `cd` each night, with no log line (the landing review, 2026-10-25).
     [ -d "$vault" ] || { echo "aurora: the vault $vault is not a folder — nothing to schedule" >&2; exit 1; }
-    # Only the host aurora/host names gets the job (the core's host rule, common.weekly_host, which
-    # says why): elsewhere weekly-run would only log its skip each night, or its refusal (the key
+    # Only the night's host gets the job, and a standby of the registry's role `night` (exit 6), where each
+    # start skips (the core's host rule, common.weekly_host, which says why): elsewhere weekly-run would only log its skip each night, or its refusal (the key
     # empty or unreadable). The rule's own line is quoted as it is. Any exit but the rule's own (the
     # core not loading, a crash) could not tell: that refuses too, with its exit code and last stderr
     # line — a probe that could not tell never passes.
@@ -71,14 +71,15 @@ case "${1:-}" in
     out=$(python3 "$reg" weekly-host aurora 2>"$err") || rc=$?
     why=$(tail -n 1 "$err"); rm -f "$err"
     case $rc in
-      0) ;;
+      0|6) ;;
       3|4|5) echo "aurora: not loading the job on this host — $(printf '%s\n' "$out" | tail -n 1) (--remove unloads one loaded before)" >&2; exit 1 ;;
       *) echo "aurora: not loading the job — the core's host rule could not tell whether this host runs it (exit $rc${why:+: $why})" >&2; exit 1 ;;
     esac
     # Then the job's own dry run, as before the rule moved into the core: a weekly-run that dies
-    # past the rule would otherwise be loaded and die each night (the finish review, 2026-10-25).
+    # past the rule would otherwise be loaded and die each night (the finish review, 2026-10-25). The rule is
+    # answered above, so the plan is asked past it: a standby's would only skip.
     err=$(mktemp); rc=0
-    out=$("$here/bin/weekly-run" aurora "$vault" --dry-run 2>"$err") || rc=$?
+    out=$(WEEKLY_ANY_HOST=1 "$here/bin/weekly-run" aurora "$vault" --dry-run 2>"$err") || rc=$?
     why=$(tail -n 1 "$err"); rm -f "$err"
     if [ "$rc" != 0 ] || ! printf '%s\n' "$out" | grep -q "the night's order"; then
       echo "aurora: not loading the job — its dry run planned no night (exit $rc${why:+: $why})" >&2

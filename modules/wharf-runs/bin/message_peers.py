@@ -1,4 +1,5 @@
-"""Message-only host discovery for hail and helm; no placement reader imports this file.
+"""Message-only host discovery for hail and helm; no placement reader imports this file, but for dispatch-queue's
+held-host probe, which takes `pairs` alone over placement's own `wharf-runs/ssh`.
 
 The fleet ref avoids a second host list to maintain. Read only its local cache: the sampler's
 `hosts put` refreshes it, and a Stop hook or an explicit hail must never fetch under its lock.
@@ -6,6 +7,7 @@ Importing this module reads no config and starts no process; callers supply the 
 """
 import json
 import math
+import os
 import re
 import subprocess
 import sys
@@ -15,6 +17,7 @@ import time
 HOST_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 MAX_AGE_S = 24 * 3600   # hail's MAIL_SEEN_H: a retired host stops being an automatic peer
 SKEW_S = 300            # a sampler's clock this far ahead of the reader's still reads fresh
+READ_S = 5              # a Stop hook or a hail waits on this read; a report run at launchd's priority sets its own copy longer
 _ROWS = {}
 
 
@@ -34,6 +37,8 @@ def configured_from(core):
     for path in sorted((core.CONFIG / "wharf-runs" / "nodes").glob("*/ssh")):
         name = path.parent.name
         if name.startswith("."):   # the core's nodes_here skips these: the fence and this reader walk one set
+            continue
+        if os.path.lexists(path.parent / "ephemeral"):   # a trial guest: no session there, no alias here (present is the mark, read or not)
             continue
         host = core.config_line("wharf-runs/nodes/%s/name" % name) or name
         alias = core.config_line("wharf-runs/nodes/%s/ssh" % name)
@@ -77,12 +82,19 @@ def rows(core):
             queue = core.tool("dispatch-queue")
             if queue:
                 res = subprocess.run([sys.executable, str(queue), "hosts", "get", "--cached"],
-                                     capture_output=True, text=True, timeout=5)
+                                     capture_output=True, text=True, timeout=READ_S)
                 got = json.loads(res.stdout) if res.returncode == 0 else None
         except (OSError, ValueError, subprocess.TimeoutExpired):
             pass
-        got = got.get("rows") if isinstance(got, dict) else None
-        _ROWS[home] = got if isinstance(got, dict) else None
+        if isinstance(got, dict) and (got.get("unreadable") or ("retired" in got and not isinstance(got["retired"], dict))):
+            # `hosts get` hides rows it cannot judge (an unreadable register, a retired host's): an answer it
+            # could not judge is a ref that did not read, never an empty fleet (host-retire's landing review)
+            got = None
+        rows_v = got.get("rows") if isinstance(got, dict) else None
+        if isinstance(rows_v, dict) and isinstance(got.get("retired"), dict):
+            # a retired host's row is hidden there: here it reads torn, so the walk blocks it whatever it is named
+            rows_v = dict(rows_v, **{h: None for h in got["retired"] if isinstance(h, str)})
+        _ROWS[home] = rows_v if isinstance(rows_v, dict) else None
     return _ROWS[home]
 
 

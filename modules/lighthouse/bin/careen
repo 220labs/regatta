@@ -1,0 +1,352 @@
+#!/usr/bin/env python3
+"""careen — rolls the fleet's cloud agent nodes one a night in the quiet hours: lanes off, wait until the node is empty,
+clean it, recreate it on its kept disk, prove its health, lanes on (docs/node-autoscale-2026-12-26.md; the pure rule and
+the readings' shapes are lib/careen.py's).
+
+    careen plan [--json]        what a tick would do now, and why: each node's phase, the moves, every refusal
+    careen tick [--dry-run] [--json]
+                     with --dry-run: the plan with the demand signals, and one row more in the desk's own log (kept on the
+                     desk alone; a session, another host, a node of the roster or a --config of one's own prints it and
+                     keeps nothing). Without --dry-run: one armed live tick on the desk host alone (sessions, roster nodes
+                     and --fixture/--config/--now refused), rolling one due node from lease through sync, recreate, proof and lift
+    careen status [--json]      each node: its phase and since when, its boots of the last day where there were more than
+                     one, its age, what waits for it by its rows' `waits` and by the queue, and how often the two agreed
+    careen log [-n N] [--days D] [--json]    the last N ticks and ledger rows (20), and the two signals over D days (all kept)
+
+plan, tick --dry-run, status and log write nothing beyond the desk's own log; the live tick rolls only armed on the desk
+host (`lighthouse/careen-arm.json`). Unarmed it still writes: it holds, lifts or calls off a node caught mid-roll, with the
+ledger's rows, and files the alarms still pending. The live reads are lib/careen_live.py's: `dispatch host`, `dispatch-queue hosts get`
+and `list --all`, gcloud describes, one ssh a node. plan, tick --dry-run and status take [--config FILE] and, for kept
+readings in place of the live ones, --fixture DIR [--now EPOCH], which keeps nothing. DIR holds switches.json
+(`dispatch host --json`), hosts.json (`dispatch-queue hosts get`), queue.json (`dispatch-queue list --all --json`),
+groups.json and probes.json (by node; lib/careen.py's header), ledger.jsonl and ticks.jsonl where there are such, and
+careen.json unless --config names another. A file that is missing or does not parse is a reading that did not answer.
+
+Config (`lighthouse/careen.json`, the overlay's):
+  nodes    [{name, builders, ssh, project, zone, group, instance, logins}]: two or more, every key required. `name` is
+           the node's own row, `builders` its builder rows, `logins` how many are signed in there
+  window   {from, to} (03:00 to 05:00, `tz` America/Los_Angeles): when a drain may begin; it may cross midnight
+  bars     recycle_days 6, drain_max_h 6, clean_max_h 2, row_max_min 30, boot_max_min 20, proof_grace_min 25,
+           disk_min_gb 20
+  marker   the words of careen's lane-off, which it alone lifts; gcloud_account, gcloud_configuration
+Exit 0 judged, moves or none, or no config at all (nothing to do); 2 a bad call, a refusal, or a config, an arm record, a
+ledger or, on a live tick, an alarm outbox that cannot be read, or a ledger row or the tick's log row that cannot be
+written; 3 judged with a live reading that did not answer, a move that failed or an alarm not filed yet,
+which the output names.
+"""
+import argparse
+import contextlib
+import json
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))  # cq: path-load lighthouse's lib holds the rule, as in every lighthouse tool
+import careen as rule  # noqa: E402
+import careen_live as live  # noqa: E402
+import careen_hands as hands  # noqa: E402
+import careen_roll as roll  # noqa: E402
+import find_core  # noqa: E402
+
+sys.path.insert(0, find_core.hooks())  # cq: path-load the core's hooks dir holds common, as in every lighthouse tool
+import common  # noqa: E402
+
+KEY = "lighthouse/careen.json"
+READS = ("switches", "hosts", "queue", "groups", "probes")
+
+
+def refuse(why):
+    print("careen: %s" % why, file=sys.stderr)
+    return 2
+
+
+def read_json(path):
+    """PATH's JSON, or None: a reading that did not answer."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
+def read_ledger(path):
+    """The ledger's rows, oldest first; None for a line that does not parse, which the rule refuses. No file: no rows. One
+    that is there and does not open raises, a link to nothing too: read as empty, it would hide a roll under way."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        if path.is_symlink():
+            raise
+        return []
+    out = []
+    for line in text.splitlines():
+        try:
+            out.append(json.loads(line))
+        except (ValueError, RecursionError):
+            out.append(None)
+    return out
+
+
+def outcome(p):
+    """P's moves and refusals in words, a line each."""
+    head = "passed over" if any(m["move"] == "lease" for m in p["moves"]) else "no drain"
+    return ["-> %s %s%s" % (m["move"], m["node"], ": " + m["why"] if m["why"] else "") for m in p["moves"]] \
+        + ["%s: %s" % (head, r) for r in p["refused"]]
+
+
+def said(p):
+    """The plan in words, a line each."""
+    out = ["%-9s %s%s%s" % (v["phase"], v["node"], ", never cleaned" if v["age"] is None else ", %.1f days since its clean" % v["age"],
+                            " (%s)" % v["why"] if v["why"] else "") for v in p["nodes"]]
+    return "\n".join(out + outcome(p))
+
+
+def kept(a, name):
+    """The kept file NAME, the ledger or the ticks: the fixture's own, else this host's."""
+    return Path(a.fixture) / (name + ".jsonl") if getattr(a, "fixture", None) else live.state_dir() / ("careen-%s.jsonl" % name)
+
+
+def ticks_of(a):
+    """The ticks' log, its unread lines left out: it is a record to read back, no rule folds it."""
+    return [t for t in read_ledger(kept(a, "ticks")) if isinstance(t, dict) and rule.number(t.get("at"))]
+
+
+def load(a, read_rows=True):
+    """(cfg, ledger, None), or (None, None, the exit code) once the reason is said."""
+    if a.now is not None and not a.fixture:
+        return None, None, refuse("--now goes with --fixture: live readings are judged at their own time")
+    if a.fixture and not Path(a.fixture).is_dir():
+        return None, None, refuse("--fixture %s: no such folder" % a.fixture)
+    path = Path(a.config) if a.config else Path(a.fixture) / "careen.json" if a.fixture else common.CONFIG / KEY
+    try:
+        if not (a.config or a.fixture or path.exists() or path.is_symlink()):
+            print("careen: no config (%s): nothing to do" % path)
+            return None, None, 0
+        cfg, why = rule.config(json.loads(path.read_text(encoding="utf-8")))
+        ledger = read_ledger(kept(a, "ledger")) if read_rows else []
+    except (OSError, ValueError, RecursionError) as e:
+        return None, None, refuse("unreadable: %s" % e)
+    if why:
+        return None, None, refuse("%s: %s" % (path.name, why))
+    if a.now is not None:
+        try:
+            rule.window(cfg, a.now)
+        except (OSError, OverflowError, ValueError) as e:
+            return None, None, refuse("--now %s: no time this machine can name (%s)" % (a.now, e))
+    return cfg, ledger, None
+
+
+def judge(a, cfg, ledger):
+    """(the plan, the demand, [why each live reading that did not answer is unread])."""
+    if a.fixture:
+        got, whys = {k: read_json(Path(a.fixture) / (k + ".json")) for k in READS}, []
+    else:
+        got, whys = live.read(common, cfg)
+    now = time.time() if a.now is None else a.now   # after the reads: a reading is never dated ahead of its judge
+    return rule.plan(cfg, got, ledger, now), rule.demand(cfg, got["hosts"], got["queue"], got["switches"], now), whys
+
+
+def demand_words(d):
+    """One node's two signals, a line."""
+    said = ", ".join("%s %s (%s of %s)" % (r, x["waits"], x["busy"], x["cap"]) for r, x in d["rows"].items())
+    q = d["queue"]
+    told = "unread" if q is None else ", ".join("%d %s" % (q[k], k) for k in ("eligible", "shut", "pinned", "held"))
+    return "%s | queue: %s | %s" % (said, told, {None: "one cannot tell", True: "they agree", False: "APART"}[d["agree"]])
+
+
+def out(a, words, obj):
+    """WORDS or OBJ, with a line of its own where the ledger and the ticks this host keeps are not the desk's: every age,
+    phase and `since` read from them would else be taken for the desk's."""
+    why = None if a.fixture else live.elsewhere(common)
+    print(json.dumps(dict(obj, kept_here=why), sort_keys=True) if a.json
+          else words + ("\nthe ledger and the ticks read here are this host's own: %s" % why if why else ""))
+
+
+def unread_words(whys):
+    return "".join("\nunread: %s" % w for w in whys)
+
+
+def cmd_plan(a):
+    cfg, ledger, rc = load(a)
+    if cfg is None:
+        return rc
+    p, _, whys = judge(a, cfg, ledger)
+    out(a, said(p) + unread_words(whys), dict(p, unread=whys))
+    return 3 if whys else 0
+
+
+def cmd_tick(a):
+    if not a.dry_run:
+        if live.burst_live.session(common):
+            return refuse("a session never runs the live tick; it runs tick --dry-run")
+        if a.fixture or a.config or a.now is not None:
+            return refuse("--fixture, --config and --now are for plan and tick --dry-run only")
+        cfg, _, rc = load(a, read_rows=False)
+        if cfg is None:
+            return rc
+        why = live.not_desk(common, cfg)
+        if why:
+            return refuse("the live tick runs on the desk host alone (%s)" % why)
+        try:
+            with roll.term_raises(), hands.locked(heal_ledger=None) as root:
+                cfg, _, rc = load(a, read_rows=False)
+                if cfg is None:
+                    return rc
+                why = live.not_desk(common, cfg)
+                if why:
+                    return refuse("the live tick runs on the desk host alone (%s)" % why)
+                mode, arm_why = roll.arm_state(common)
+                try:
+                    hands.mend(root)
+                    ledger = read_ledger(kept(a, "ledger"))
+                except (OSError, ValueError) as e:   # no row to judge by: the leases alone say which nodes may be unproved
+                    h, acted, errs = hands.Hands(common, cfg, root), [], []
+                    roll.keep_shut(h, None, acted, errs, renew=mode == "live")
+                    errs += ["alarm pending: %s" % x for x in roll.flush(h, errs)[0]]
+                    return refuse("unreadable: %s" % e + "".join("\nacted: %s" % x for x in acted) + "".join("\nerror: %s" % x for x in errs))
+                if mode != "live":
+                    acted, errs = roll.disarm_holds(common, cfg, ledger, root, disarmed=mode != "unread")
+                    pending, read = roll.flush(hands.Hands(common, cfg, root), errs)
+                    bad = not read or roll.unwritten(errs) or rule.fold(cfg, ledger)[2] is not None
+                    errs += ["alarm pending: %s" % x for x in pending]
+                    if mode == "unread" or mode != "advise" and (acted or errs):   # `careen log` names what an unarmed tick did
+                        now = time.time()
+                        row = live.tick_row({"at": now, "night": rule.window(cfg, now), "nodes": [], "moves": [],
+                                             "refused": [arm_why] if arm_why else []}, {}, [], dry=False)
+                        bad = not roll.log_row(root, dict(row, acted=acted, errors=errs)) or bad
+                    if mode == "unread":
+                        return refuse("arm record does not read: %s" % arm_why
+                                      + "".join("\nacted: %s" % x for x in acted) + "".join("\nerror: %s" % e for e in errs))
+                    if mode == "advise":
+                        if acted:
+                            ledger = read_ledger(kept(a, "ledger"))
+                        rc = dry_tick(a, cfg, ledger, acted=acted, errs=errs)
+                        return 2 if bad else rc
+                    words = "careen: off (not armed)" + ("".join("\nacted: %s" % x for x in acted)) + ("".join("\nerror: %s" % e for e in errs))
+                    out(a, words, {"mode": mode, "acted": acted, "errors": errs})
+                    return 2 if bad else 3 if errs else 0
+                return live_tick(a, cfg, ledger, root)
+        except (OSError, ValueError, hands.Busy) as e:
+            return refuse(str(e))
+    cfg, _, rc = load(a, read_rows=False)
+    if cfg is None:
+        return rc
+    why = "a fixture" if a.fixture else "a config of its own" if a.config else live.not_desk(common, cfg)
+    try:
+        with contextlib.nullcontext() if why else hands.locked(heal_ledger=False):
+            cfg, ledger, rc = load(a)   # the desk's definitive reads, plan and log all stand under careen.lock
+            return rc if cfg is None else dry_tick(a, cfg, ledger)
+    except (OSError, hands.Busy) as e:
+        return refuse(str(e))
+
+
+def live_tick(a, cfg, ledger, root):
+    rc, row, p, demand, whys = roll.live_tick(common, cfg, ledger, root)
+    extra = ["acted: %s" % x for x in row["acted"]] + ["error: %s" % e for e in row["errors"]] \
+        + ["alarm pending: %s" % x for x in row["alarms_pending"]] + ([row["ping_why"]] if row.get("ping_why") else [])
+    out(a, "\n".join([said(p)] + ["waits for %s: %s" % (n, demand_words(d)) for n, d in demand.items()] + extra)
+        + unread_words(whys), row)
+    return rc
+
+
+def dry_tick(a, cfg, ledger, acted=None, errs=None):
+    p, demand, whys = judge(a, cfg, ledger)
+    row = live.tick_row(p, demand, whys, dry=True)
+    if acted:
+        row["acted"] = list(acted)
+    if errs:
+        row["errors"] = list(errs)
+    extra = ["acted: %s" % x for x in (acted or ())] + ["error: %s" % e for e in (errs or ())]
+    why = "a fixture" if a.fixture else "a config of its own" if a.config else live.not_desk(common, cfg)
+    if not why:
+        try:
+            live.log_tick(kept(a, "ticks"), row)
+        except OSError as e:
+            return refuse("\n".join(["the tick is not logged: %s" % e] + extra))
+    out(a, "\n".join([said(p)] + ["waits for %s: %s" % (n, demand_words(d)) for n, d in demand.items()] + extra)
+        + unread_words(whys) + ("\nnot logged: %s" % why if why else ""), row)
+    return 3 if (whys or errs) else 0
+
+
+def cmd_status(a):
+    cfg, ledger, rc = load(a)
+    if cfg is None:
+        return rc
+    p, demand, whys = judge(a, cfg, ledger)
+    try:
+        ticks = ticks_of(a)
+    except (OSError, ValueError) as e:
+        return refuse("unreadable: %s" % e)
+    agreed, lines, now = rule.agreement(ticks), [], {v["node"]: v for v in p["nodes"]}
+    for name, d in demand.items():
+        v = now.get(name)
+        if v:
+            v["standing"], v["boots"] = rule.standing(ticks, name, v["phase"], p["at"])
+            lines.append("%s: %s%s%s%s" % (name, v["phase"], " since %s" % live.clock(v["standing"]) if v["standing"] else ", first seen so now",
+                                           " (%s)" % v["why"] if v["why"] else "", ", %d boots in its last day" % v["boots"] if v["boots"] > 1 else ""))
+            lines.append("  %s%s" % ("never cleaned" if v["age"] is None else "%.1f days since its clean" % v["age"], ", due" if v["due"] else ""))
+        else:
+            lines.append("%s: not judged" % name)
+        lines.append("  waits: %s" % demand_words(d))
+    lines += outcome(p) + agreement_words(agreed)
+    out(a, "\n".join(lines) + unread_words(whys), dict(p, demand=demand, agreement=agreed, unread=whys))
+    return 3 if whys else 0
+
+
+def agreement_words(agreed):
+    return ["%s: work waited in %d ticks; the two signals agreed in %d, stood apart in %d, one could not tell in %d"
+            % (n, c["work"], c["agreed"], c["apart"], c["unsaid"]) for n, c in agreed.items()]
+
+
+def log_words(r):
+    if "event" in r:
+        back = r["event"] == "passed" and r.get("boot") is None   # a later proof failed
+        return "%s  ledger  %s %s" % (live.clock(r["at"]), r.get("node"), "passed: taken back" if back else r["event"])
+    plan, acted = ["%s %s" % (m.get("move"), m.get("node")) for m in r.get("moves") or []], r.get("acted") or []
+    # a dry tick's moves are its answer; a live one's are only what it set out to do
+    said = ([", ".join(plan)] if plan else []) + (["did " + ", ".join(acted)] if acted else []) if r.get("dry") else [", ".join(acted)] if acted else []
+    said += ["error: %s" % e for e in r.get("errors") or []] + ["alarm pending: %s" % x for x in r.get("alarms_pending") or []]
+    said += [r["ping_why"]] if r.get("ping_why") else []
+    return "%s  %s  %s | %s" % (live.clock(r["at"]), "dry" if r.get("dry") else "live",
+                                ", ".join("%s %s" % (v.get("node"), v.get("phase")) for v in r.get("nodes") or []) or "no node judged",
+                                "; ".join(said or r.get("refused") or []) or "no move")
+
+
+def cmd_log(a):
+    a.fixture = None
+    if a.n < 1:
+        return refuse("-n %d: 1 or more" % a.n)
+    try:
+        ticks = ticks_of(a)
+        rows = [r for r in read_ledger(kept(a, "ledger")) if isinstance(r, dict) and rule.number(r.get("at"))]
+    except (OSError, ValueError) as e:
+        return refuse("unreadable: %s" % e)
+    agreed = rule.agreement(t for t in ticks if a.days is None or time.time() - t["at"] <= a.days * rule.DAY)
+    last = sorted(ticks + rows, key=lambda r: r["at"])[-a.n:]
+    out(a, "\n".join([log_words(r) for r in last] + agreement_words(agreed)) or "careen log: nothing kept yet", {"rows": last, "agreement": agreed})
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="careen", description=__doc__.split("\n", 1)[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name, fn, what in (("plan", cmd_plan, "what a tick would do, and why"), ("tick", cmd_tick, "one tick: live when armed, or --dry-run"),
+                           ("status", cmd_status, "each node, since when, and what waits for it")):
+        s = sub.add_parser(name, help=what)
+        s.add_argument("--fixture", metavar="DIR")
+        s.add_argument("--config", metavar="FILE")
+        s.add_argument("--now", type=float, metavar="EPOCH")
+        if name == "tick":
+            s.add_argument("--dry-run", action="store_true")
+        s.set_defaults(fn=fn)
+    s = sub.add_parser("log", help="the last ticks and ledger rows, and how often the two signals agreed")
+    s.add_argument("-n", type=int, default=20)
+    s.add_argument("--days", type=float)
+    s.set_defaults(fn=cmd_log)
+    for s in sub.choices.values():
+        s.add_argument("--json", action="store_true")
+    a = ap.parse_args(argv)
+    return a.fn(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

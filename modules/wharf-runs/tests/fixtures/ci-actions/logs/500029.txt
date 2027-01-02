@@ -1,0 +1,134 @@
+﻿2026-12-23T16:40:21.9503796Z Current runner version: '2.338.0'
+2026-12-23T16:40:21.9511049Z Runner name: 'runner-21'
+2026-12-23T16:40:21.9511892Z Runner group name: 'Default'
+2026-12-23T16:40:21.9513066Z Machine name: '8d2d2526c6fd'
+2026-12-23T16:40:21.9516188Z ##[group]GITHUB_TOKEN Permissions
+2026-12-23T16:40:21.9518951Z Checks: read
+2026-12-23T16:40:21.9519663Z Contents: read
+2026-12-23T16:40:21.9520209Z Metadata: read
+2026-12-23T16:40:21.9520756Z ##[endgroup]
+2026-12-23T16:40:21.9523109Z Secret source: Actions
+2026-12-23T16:40:21.9524089Z Cache mode: write
+2026-12-23T16:40:21.9524820Z Prepare workflow directory
+2026-12-23T16:40:21.9875849Z Prepare all required actions
+2026-12-23T16:40:21.9973251Z Getting action download info
+2026-12-23T16:40:22.2953477Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-12-23T16:40:22.6084169Z Complete job name: nightly-linux (regatta)
+2026-12-23T16:40:22.6845519Z ##[group]Run actions/checkout@v4
+2026-12-23T16:40:22.6846871Z with:
+2026-12-23T16:40:22.6847556Z   repository: acme/widget
+2026-12-23T16:40:22.6851231Z   token: ***
+2026-12-23T16:40:22.6851748Z   ssh-strict: true
+2026-12-23T16:40:22.6852286Z   ssh-user: git
+2026-12-23T16:40:22.6852879Z   persist-credentials: true
+2026-12-23T16:40:22.6853664Z   clean: true
+2026-12-23T16:40:22.6854299Z   sparse-checkout-cone-mode: true
+2026-12-23T16:40:22.6854858Z   fetch-depth: 1
+2026-12-23T16:40:22.6855441Z   fetch-tags: false
+2026-12-23T16:40:22.6855979Z   show-progress: true
+2026-12-23T16:40:22.6856509Z   lfs: false
+2026-12-23T16:40:22.6857055Z   submodules: false
+2026-12-23T16:40:22.6857590Z   set-safe-directory: true
+2026-12-23T16:40:22.6858139Z   allow-unsafe-pr-checkout: false
+2026-12-23T16:40:22.6864886Z ##[endgroup]
+2026-12-23T16:40:22.7884091Z Syncing repository: acme/widget
+2026-12-23T16:40:22.7912084Z ##[group]Getting Git version info
+2026-12-23T16:40:22.7913838Z Working directory is '/runner/actions-runner/_work/widget/widget'
+2026-12-23T16:40:22.7916959Z [command]/usr/bin/git version
+2026-12-23T16:40:22.7918863Z git version 2.53.0
+2026-12-23T16:40:22.7924669Z ##[endgroup]
+2026-12-23T16:40:22.7933695Z Temporarily overriding HOME='/runner/actions-runner/_work/_temp/00000000-0000-4000-8000-000000000009' before making global git config changes
+2026-12-23T16:40:22.7935298Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-23T16:40:22.7936632Z [command]/usr/bin/git config --global --add safe.directory /runner/actions-runner/_work/widget/widget
+2026-12-23T16:40:22.7939121Z Deleting the contents of '/runner/actions-runner/_work/widget/widget'
+2026-12-23T16:40:22.7940630Z ##[group]Initializing the repository
+2026-12-23T16:40:22.7941608Z [fixture: 16 lines omitted]
+2026-12-23T16:40:22.7978496Z ##[endgroup]
+2026-12-23T16:40:22.7979660Z ##[group]Disabling automatic garbage collection
+2026-12-23T16:40:22.7981198Z [command]/usr/bin/git config --local gc.auto 0
+2026-12-23T16:40:22.7988350Z ##[endgroup]
+2026-12-23T16:40:22.7989284Z ##[group]Setting up auth
+2026-12-23T16:40:22.8060915Z [fixture: 7 lines omitted]
+2026-12-23T16:40:22.9729006Z ##[endgroup]
+2026-12-23T16:40:22.9730407Z ##[group]Fetching the repository
+2026-12-23T16:40:22.9731960Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +a9cd429d84cedf629525a7dc54697918c3d04254:refs/remotes/origin/main
+2026-12-23T16:40:26.6103222Z From https://github.com/acme/widget
+2026-12-23T16:40:26.6162750Z  * [new ref]         a9cd429d84cedf629525a7dc54697918c3d04254 -> origin/main
+2026-12-23T16:40:26.6165408Z ##[endgroup]
+2026-12-23T16:40:26.6166505Z ##[group]Determining the checkout info
+2026-12-23T16:40:26.6167696Z ##[endgroup]
+2026-12-23T16:40:26.6168463Z [command]/usr/bin/git sparse-checkout disable
+2026-12-23T16:40:26.6220827Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-12-23T16:40:26.6261496Z ##[group]Checking out the ref
+2026-12-23T16:40:26.6262863Z [command]/usr/bin/git checkout --progress --force -B main refs/remotes/origin/main
+2026-12-23T16:40:27.1297176Z Switched to a new branch 'main'
+2026-12-23T16:40:27.1300643Z branch 'main' set up to track 'origin/main'.
+2026-12-23T16:40:27.1361853Z ##[endgroup]
+2026-12-23T16:40:27.1413056Z [command]/usr/bin/git log -1 --format=%H
+2026-12-23T16:40:27.1428986Z a9cd429d84cedf629525a7dc54697918c3d04254
+2026-12-23T16:40:27.1677530Z ##[group]Run bash .github/ci/linux-tools.sh
+2026-12-23T16:40:27.1678563Z [36;1mbash .github/ci/linux-tools.sh[0m
+2026-12-23T16:40:27.1720120Z shell: /usr/bin/bash -e {0}
+2026-12-23T16:40:27.1720713Z ##[endgroup]
+2026-12-23T16:40:27.2059953Z Ubuntu 26.04.1 LTS; /bin/sh is /usr/bin/dash; ls (uutils coreutils) 0.10.0
+2026-12-23T16:40:27.3625131Z quality's tools: kept (the runner image's, or an earlier job's)
+2026-12-23T16:40:27.3733779Z Node: node-v22.24.0-linux-arm64, kept (the runner image's)
+2026-12-23T16:40:27.4142729Z claude: 2.1.302, kept (the runner image's, or an earlier job's)
+2026-12-23T16:40:27.4868708Z python3 is /usr/bin/python3: PyYAML 6.0.3; websockets 15.0.1
+2026-12-23T16:40:27.4898794Z v22.24.0
+2026-12-23T16:40:27.5003013Z 2.1.302 (Claude Code)
+2026-12-23T16:40:27.5099956Z quality's tools: ruff 0.17.3; shellcheck 0.11.0
+2026-12-23T16:40:27.5285787Z ##[group]Run if [ "${RUNNER_ENVIRONMENT:-}" = self-hosted ]; then
+2026-12-23T16:40:27.5286432Z [36;1mif [ "${RUNNER_ENVIRONMENT:-}" = self-hosted ]; then[0m
+2026-12-23T16:40:27.5287012Z [36;1m  jh="$RUNNER_TEMP/home"   # linux-tools.sh's job HOME, its git config inside[0m
+2026-12-23T16:40:27.5287604Z [36;1m  export HOME="$jh" TMPDIR="$RUNNER_TEMP/tmp" GIT_CONFIG_GLOBAL="$jh/.gitconfig"[0m
+2026-12-23T16:40:27.5288074Z [36;1mfi[0m
+2026-12-23T16:40:27.5288894Z [36;1mexport PATH="$(cat "$HOME/.linux-path")"[0m
+2026-12-23T16:40:27.5289275Z [36;1mrc=0; bash .github/ci/share.sh linux "$ID" || rc=$?[0m
+2026-12-23T16:40:27.5290274Z [36;1m# what this job downloaded at job time, by phase and by package manager (ci-cache): the night runs every[0m
+2026-12-23T16:40:27.5290954Z [36;1m# suite, so its logs are the list of what the runner image still lacks; never this step's verdict[0m
+2026-12-23T16:40:27.5291648Z [36;1mif [ "${RUNNER_ENVIRONMENT:-}" = self-hosted ] && [ -f .github/ci/fetch-meter.sh ]; then[0m
+2026-12-23T16:40:27.5292172Z [36;1m  bash .github/ci/fetch-meter.sh mark suite || true[0m
+2026-12-23T16:40:27.5292577Z [36;1m  bash .github/ci/fetch-meter.sh report "$ID" || true[0m
+2026-12-23T16:40:27.5292939Z [36;1mfi[0m
+2026-12-23T16:40:27.5293236Z [36;1mexit "$rc"[0m
+2026-12-23T16:40:27.5306720Z shell: /usr/bin/bash -e {0}
+2026-12-23T16:40:27.5307131Z env:
+2026-12-23T16:40:27.5307462Z   ID: regatta
+2026-12-23T16:40:27.5307685Z ##[endgroup]
+2026-12-23T16:40:28.8430034Z === bash modules/regatta/tests/check.sh
+2026-12-23T16:40:29.0230874Z   ok   owned HEAD snapshots bind session and branch; missing, torn, foreign and unwritable proof stays unknown
+2026-12-23T16:40:29.0231898Z discovery
+2026-12-23T16:40:29.0771021Z   ok   the root is the checkout above the core
+2026-12-23T16:40:29.1272553Z   ok   REGATTA_CONFIG names the config dir
+2026-12-23T16:40:29.1822790Z   ok   no registry anywhere: repos_json() is None
+2026-12-23T16:40:29.2352618Z   ok     and cloned_repos() is empty, not an error
+2026-12-23T16:40:29.2965496Z [fixture: 784 lines omitted]
+2026-12-23T16:41:26.4158166Z       G1: 1 of 1 landings on HEAD in the last 7 days touched autofinish_exclude
+2026-12-23T16:41:26.4158760Z     ok   every file a judge loads lies on autofinish_exclude
+2026-12-23T16:41:26.4160390Z     FAIL every file a leak gate loads lies on autofinish_leaks: expected [none] got [modules/wharf-runs/bin/shipforeign.py]
+2026-12-23T16:41:26.4161023Z   every module table a leak gate reads is on both lists
+2026-12-23T16:41:26.4161592Z     ok   every module table a leak gate reads (gate.module_table) lies on autofinish_exclude and autofinish_leaks
+2026-12-23T16:41:26.4162188Z   no entry of autofinish_exclude lies under one of its folder entries
+2026-12-23T16:41:26.4162651Z     ok   no entry of autofinish_exclude lies under one of its folder entries
+2026-12-23T16:41:26.4163200Z   dynamic spec loaders: computed paths remain import and leak edges
+2026-12-23T16:41:26.4163777Z     ok   a variable spec path is detected, unrelated function paths are not, and nolookup is protected
+2026-12-23T16:41:26.4164257Z   classes: 1 failed
+2026-12-23T16:41:26.4164659Z   FAIL tests/classes.sh: the list covers every live path, class 1 and class 2: expected [0] got [1]
+2026-12-23T16:41:35.6543578Z   the walk, on a made-up tree
+2026-12-23T16:41:35.6554468Z     ok   calls (either quote, attribute or bare), constants, and tuples where the gate is loaded, sorted: no comment, docstring, f-string, string, example, file name, tests, shell script or the gate itself
+2026-12-23T16:41:35.6555458Z [fixture: 1703 lines omitted]
+2026-12-23T16:48:29.7093283Z   ok   the read-refusal stand-in forwards keyword paths and still refuses the arm's state
+2026-12-23T16:48:29.8784291Z   ok   a file the arm's user wrote 0600 and the runner may not read: read as that user, so F7 finds the login in agy's log, and in a folder the runner may not list, listed as that user (the build review's round 1); one gone reads as missing, never a crash; a link is no plain file; a socket there is no file, on either road (the build review's round 2); a file or folder that does not read even as the user fails the arm, never skipped unsaid (the runner's road keeps its skip)
+2026-12-23T16:48:29.8810815Z   ok     each read as the user (two by the scan, three by the helper, two refused, one for a red's printout): sudo -n, an environment from nothing, our hook's interpreter isolated, the path an argument (no shell)
+2026-12-23T16:48:29.9195806Z   ok   _acl(): a refusal keeps chmod's reason ahead of a long path (a U+2028 in it too), and a refused batch runs once more, the same paths, said on stderr: a pass then lands, a second refusal refuses the arm (the codex arm, 2026-11-30)
+2026-12-23T16:48:29.9220994Z fence: all ok
+2026-12-23T16:48:29.9312345Z core: 1 failed
+2026-12-23T16:48:29.9728215Z === rc=1 481s
+2026-12-23T16:48:29.9856873Z fetch-meter: regatta — tools 0.0 MB, suite 0.1 MB down; 0.3 MB up
+2026-12-23T16:48:29.9858491Z fetch-meter: id=regatta tools=54 suite=64777 up=352779 flags=0
+2026-12-23T16:48:29.9890809Z ##[error]Process completed with exit code 1.
+2026-12-23T16:48:30.0023078Z Post job cleanup.
+2026-12-23T16:48:30.0701169Z [fixture: 13 lines omitted]
+2026-12-23T16:48:30.1999557Z Cleaning up orphan processes
+2026-12-23T16:48:30.2133332Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
